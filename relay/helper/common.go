@@ -302,6 +302,12 @@ func Done(c *gin.Context) {
 // error event in the client's protocol, and records the failure on the
 // response stream status.
 func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	streamErrorData(c, format, apiError, 0)
+}
+
+// streamErrorData also carries the sequence number Responses clients use to
+// order events: callers that watched the stream pass the events they saw.
+func streamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError, sequenceNumber int) {
 	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
 	if status == nil {
 		status = relaycommon.NewStreamStatus()
@@ -313,7 +319,25 @@ func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
 		return
 	}
-	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+	openAIError := apiError.ToOpenAIError(upstreamURLs...)
+	if format == types.RelayFormatOpenAIResponses {
+		// Responses has no [DONE] marker: the client learns the stream ended by
+		// its terminal event, so an error-shaped chat frame would be ignored.
+		event := dto.ResponsesStreamResponse{
+			Type:           "error",
+			Code:           fmt.Sprintf("%v", openAIError.Code),
+			Message:        openAIError.Message,
+			SequenceNumber: common.GetPointer(sequenceNumber),
+		}
+		data, err := common.Marshal(event)
+		if err != nil {
+			common.SysError(common.LogText("error marshalling Responses error event: %s", err.Error()))
+			return
+		}
+		_ = ResponseChunkData(c, event, string(data))
+		return
+	}
+	_ = ObjectData(c, gin.H{"error": openAIError})
 	Done(c)
 }
 
