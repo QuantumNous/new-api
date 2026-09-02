@@ -71,7 +71,9 @@ export function DataTableBulkActions<TData>({
   )
 
   const buttonSize = inline ? 'max-[350px]:size-7 size-8' : 'size-8'
-  const selectedRows = table.getFilteredSelectedRowModel().rows
+  // flatRows, not rows: in tag mode channels are subRows of tag rows, and
+  // rows only lists selected top-level rows (issue #6885).
+  const selectedRows = table.getFilteredSelectedRowModel().flatRows
   const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
     const id = (row.original as Channel).id
 
