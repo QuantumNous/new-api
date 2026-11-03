@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export { AmbientMesh } from './ambient-mesh'
 export { GlassCard } from './glass-card'
+export { RoutingVisualizer } from './routing-visualizer'
 export { CTA } from './sections/cta'
 export { Features } from './sections/features'
 export { Hero } from './sections/hero'
