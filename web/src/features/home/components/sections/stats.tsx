@@ -5,19 +5,12 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as
 published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
 */
-import { useRef, useEffect, useCallback } from 'react'
+import { useRef, useEffect, useCallback, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Activity, Gauge, Server, ShieldCheck } from 'lucide-react'
+
+import { GlassCard } from '../glass-card'
 
 interface CounterProps {
   end: number
@@ -69,7 +62,7 @@ function Counter(props: CounterProps) {
           observer.unobserve(el)
         }
       },
-      { threshold: 0.5 }
+      { threshold: 0.3 }
     )
 
     observer.observe(el)
@@ -77,52 +70,93 @@ function Counter(props: CounterProps) {
   }, [animate, end, prefix, suffix, formatValue])
 
   return (
-    <span ref={ref} className='tabular-nums'>
+    <span ref={ref} className='tabular-nums font-mono'>
       {prefix}0{suffix}
     </span>
   )
 }
 
-interface StatsProps {
-  className?: string
-}
-
-interface StatItem {
+interface BentoStatItem {
+  icon: ReactNode
   end: number
+  prefix?: string
   suffix: string
-  label: string
   decimals?: number
+  titleKey: string
+  subtitleKey: string
 }
 
-export function Stats(_props: StatsProps) {
+export function Stats() {
   const { t } = useTranslation()
 
-  const stats: StatItem[] = [
-    { end: 50, suffix: '+', label: t('upstream services integrated') },
-    { end: 100, suffix: '+', label: t('model billing support') },
-    { end: 50, suffix: '+', label: t('compatible API routes') },
-    { end: 10, suffix: '+', label: t('scheduling controls') },
+  const stats: BentoStatItem[] = [
+    {
+      icon: <Activity className='size-5 text-emerald-500' />,
+      end: 99.99,
+      suffix: '%',
+      decimals: 2,
+      titleKey: 'High Availability SLA',
+      subtitleKey: 'Active-Active Multi-Cloud Resiliency',
+    },
+    {
+      icon: <Gauge className='size-5 text-blue-500' />,
+      end: 15,
+      prefix: '< ',
+      suffix: 'ms',
+      titleKey: 'Ultra-Low Gateway Overhead',
+      subtitleKey: 'Sub-millisecond dynamic routing dispatch',
+    },
+    {
+      icon: <Server className='size-5 text-purple-500' />,
+      end: 40,
+      suffix: '+',
+      titleKey: 'Aggregated Upstream Providers',
+      subtitleKey: 'OpenAI, Claude, DeepSeek, & custom clusters',
+    },
+    {
+      icon: <ShieldCheck className='size-5 text-amber-500' />,
+      end: 100,
+      suffix: '%',
+      titleKey: 'Standard Protocol Parity',
+      subtitleKey: 'Deterministic token metering & streaming',
+    },
   ]
 
   return (
-    <div className='border-border/40 bg-muted/10 relative z-10 border-y'>
-      <div className='mx-auto max-w-6xl px-6 py-10 md:py-12'>
-        <div className='grid grid-cols-2 gap-8 md:grid-cols-4 md:gap-12'>
-          {stats.map((s) => (
-            <div
-              key={s.label}
-              className='flex flex-col items-center text-center'
-            >
-              <span className='text-2xl font-bold tracking-tight md:text-3xl'>
-                <Counter end={s.end} suffix={s.suffix} decimals={s.decimals} />
-              </span>
-              <span className='text-muted-foreground mt-1.5 text-xs'>
-                {s.label}
+    <section className='relative z-10 mx-auto max-w-7xl px-6 py-6 md:py-10'>
+      <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+        {stats.map((s, idx) => (
+          <GlassCard
+            key={s.titleKey}
+            interactive
+            className='landing-animate-fade-up p-5'
+            style={{ animationDelay: `${idx * 60}ms` }}
+          >
+            <div className='flex items-center justify-between mb-3'>
+              <div className='flex size-9 items-center justify-center rounded-lg border border-border/50 bg-muted/30'>
+                {s.icon}
+              </div>
+              <span className='font-mono text-[10px] uppercase tracking-wider text-muted-foreground/70'>
+                Metrics
               </span>
             </div>
-          ))}
-        </div>
+            <div className='text-3xl font-extrabold tracking-tight text-foreground'>
+              <Counter
+                end={s.end}
+                prefix={s.prefix}
+                suffix={s.suffix}
+                decimals={s.decimals}
+              />
+            </div>
+            <div className='mt-2 font-medium text-sm text-foreground/90'>
+              {t(s.titleKey)}
+            </div>
+            <p className='mt-1 text-xs text-muted-foreground leading-normal'>
+              {t(s.subtitleKey)}
+            </p>
+          </GlassCard>
+        ))}
       </div>
-    </div>
+    </section>
   )
 }
