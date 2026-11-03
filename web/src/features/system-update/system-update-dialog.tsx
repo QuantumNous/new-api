@@ -24,6 +24,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { DEFAULT_SYSTEM_VERSION } from '@/lib/constants'
 import { formatTimestampToDate } from '@/lib/format'
 
 import { getSystemReleaseUrl, parseSystemVersion } from './releases'
@@ -127,7 +128,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
         <div className='min-w-0'>
           <dt className='text-muted-foreground'>{t('Current version')}</dt>
           <dd className='font-medium break-all'>
-            {update.currentVersion || t('Unknown version')}
+            {update.currentVersion || DEFAULT_SYSTEM_VERSION}
           </dd>
         </div>
         <div className='min-w-0'>
