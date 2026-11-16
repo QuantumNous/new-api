@@ -38,9 +38,10 @@ export function useStatus() {
     // Use localStorage data as initial data
     placeholderData: getInitialStatus(),
   })
+  const status = (data as SystemStatus | null) ?? null
 
   return {
-    status: (data as SystemStatus | null) ?? null,
+    status: status ? { ...status, register_enabled: false } : null,
     loading: isLoading,
     error,
   }

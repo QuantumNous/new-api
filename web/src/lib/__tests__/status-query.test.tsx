@@ -90,6 +90,25 @@ afterEach(() => {
 })
 
 describe('shared status query deduplication', () => {
+  test('forces registration disabled in the status hook result', async () => {
+    const queryClient = createQueryClient()
+    apiClient.get = async () => ({
+      data: {
+        success: true,
+        data: { system_name: 'api', register_enabled: true },
+      },
+    })
+
+    const hook = renderHook(() => useStatus(), {
+      wrapper: wrapper(queryClient),
+    })
+
+    await waitFor(() =>
+      expect(hook.result.current.status?.system_name).toBe('api')
+    )
+    expect(hook.result.current.status?.register_enabled).toBe(false)
+  })
+
   test.each(['cold', 'stale'] as const)(
     'deduplicates %s cache requests across guards and hook consumers',
     async (cacheState) => {
