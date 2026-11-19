@@ -8,8 +8,8 @@ export const meta = {
   },
   version: "1.0.0",
   channelTypes: [64],
-  author: { name: "QuantumNous" },
-  models: ["YiSu-1-1-Flash", "YiSu-1-1-Pro"],
+  author: { name: "Yisu" },
+  models: ["YiSu-1-1-Flash", "YiSu-1-1-Pro", "Jojo", "Momo"],
   fetchMode: "per_task",
   // Prefills the Base URL of Task Plugin (61) channels bound to this plugin.
   // Ignored on legacy type-64 channels, which keep the built-in per-type default.
@@ -47,8 +47,8 @@ const MAX_IMAGE_REFS = 9;
 const MAX_VIDEO_REFS = 3;
 const MAX_AUDIO_REFS = 3;
 const MAX_TOTAL_REFS = 12;
-const MIN_DURATION = 5;
-const MAX_DURATION = 14;
+const MIN_DURATION = 4;
+const MAX_DURATION = 15;
 const DEFAULT_DURATION = 5;
 
 // videoRequest validates a client request against the YiSu API contract and

@@ -489,9 +489,9 @@ func TestBuiltInYiSuPluginFollowsVideoAPIContract(t *testing.T) {
 		require.NoError(t, common.Unmarshal(encoded, &result))
 		return result
 	}
-	decode := func(body map[string]any) (map[string]any, error) {
+	decode := func(model string, body map[string]any) (map[string]any, error) {
 		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
-			"model": "YiSu-1-1-Flash",
+			"model": model,
 			"body":  map[string]any{"kind": "json", "value": body},
 		})
 		if err != nil {
@@ -525,7 +525,7 @@ func TestBuiltInYiSuPluginFollowsVideoAPIContract(t *testing.T) {
 	})
 
 	t.Run("request validation", func(t *testing.T) {
-		decoded, err := decode(map[string]any{
+		decoded, err := decode("YiSu-1-1-Flash", map[string]any{
 			"model": "YiSu-1-1-Flash", "prompt": "a cat", "duration": 10, "size": "16:9",
 			"metadata": map[string]any{"quality": "1080p", "references": []any{map[string]any{"type": "video", "url": "https://example.com/clip.mp4"}}},
 		})
@@ -535,7 +535,7 @@ func TestBuiltInYiSuPluginFollowsVideoAPIContract(t *testing.T) {
 		assert.Equal(t, float64(10), body["duration"])
 		assert.Equal(t, "16:9", body["size"])
 
-		defaults, err := decode(map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat"})
+		defaults, err := decode("YiSu-1-1-Flash", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat"})
 		require.NoError(t, err)
 		assert.Equal(t, "text_to_video", defaults["action"])
 		defaultBody, _ := defaults["requestBody"].(map[string]any)
@@ -543,11 +543,20 @@ func TestBuiltInYiSuPluginFollowsVideoAPIContract(t *testing.T) {
 		assert.NotContains(t, defaultBody, "size")
 		assert.NotContains(t, defaultBody, "metadata")
 
+		// Both ends of the allowed duration range are accepted.
+		for _, duration := range []int{4, 15} {
+			boundary, err := decode("YiSu-1-1-Flash", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "duration": duration})
+			require.NoError(t, err, "duration %d", duration)
+			boundaryBody, _ := boundary["requestBody"].(map[string]any)
+			assert.Equal(t, float64(duration), boundaryBody["duration"])
+		}
+
 		invalid := []struct {
 			name string
 			body map[string]any
 		}{
-			{"duration below range", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "duration": 4}},
+			{"duration below range", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "duration": 3}},
+			{"duration above range", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "duration": 16}},
 			{"fractional duration", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "duration": 5.5}},
 			{"bad size", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "size": "21:9"}},
 			{"bad quality", map[string]any{"model": "YiSu-1-1-Flash", "prompt": "a cat", "metadata": map[string]any{"quality": "4k"}}},
@@ -556,8 +565,20 @@ func TestBuiltInYiSuPluginFollowsVideoAPIContract(t *testing.T) {
 		}
 		for _, tc := range invalid {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := decode(tc.body)
+				_, err := decode("YiSu-1-1-Flash", tc.body)
 				require.Error(t, err)
+			})
+		}
+	})
+
+	t.Run("declared models", func(t *testing.T) {
+		for _, model := range plugin.Meta.Models {
+			t.Run(model, func(t *testing.T) {
+				decoded, err := decode(model, map[string]any{"model": model, "prompt": "a cat"})
+				require.NoError(t, err)
+				assert.Equal(t, model, decoded["model"])
+				requestBody, _ := decoded["requestBody"].(map[string]any)
+				assert.Equal(t, model, requestBody["model"], "upstream body must carry the requested model")
 			})
 		}
 	})
