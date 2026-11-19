@@ -6318,6 +6318,7 @@
     "The site is not available at the moment.": "現在、このサイトは利用できません。",
     "The slug is appended to the URL:": "スラッグがURLに追加されます:",
     "The source is unavailable or this browser cannot calculate SHA-256. The gateway checks the published hash during installation.": "ソースを取得できないか、ブラウザが SHA-256 を計算できません。インストール時にゲートウェイが公開ハッシュを確認します。",
+    "The super administrator account cannot create API keys": "スーパー管理者アカウントはAPIキーを作成できません",
     "The sync will fetch missing models and vendors from the selected source. Existing records are updated only when you approve conflicts.": "同期により、選択されたソースから不足しているモデルとベンダーが取得されます。既存のレコードは、競合を承認した場合にのみ更新されます。",
     "The system always bills in USD. Site currency makes entering and converting prices easier; amounts are converted to USD using the site exchange rate. Switching currencies does not change the actual price. Raw billing expressions always use USD.": "システムの内部計算は常に米ドルです。サイト通貨は価格の入力と換算を簡単にするためのもので、金額はサイトの為替レートで米ドルに換算されます。通貨を切り替えても実際の価格は変わりません。課金式の直接編集では常に米ドルを使用します。",
     "The system currently uses: {{domain}}": "現在システムが使っている値：{{domain}}",

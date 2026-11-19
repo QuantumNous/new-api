@@ -6318,6 +6318,7 @@
     "The site is not available at the moment.": "Le site n'est pas disponible pour le moment.",
     "The slug is appended to the URL:": "Le slug est ajouté à l'URL :",
     "The source is unavailable or this browser cannot calculate SHA-256. The gateway checks the published hash during installation.": "Le code est indisponible ou le navigateur ne peut pas calculer SHA-256. La passerelle vérifie l’empreinte publiée à l’installation.",
+    "The super administrator account cannot create API keys": "Le compte super administrateur ne peut pas créer de clés API",
     "The sync will fetch missing models and vendors from the selected source. Existing records are updated only when you approve conflicts.": "La synchronisation récupérera les modèles et fournisseurs manquants à partir de la source sélectionnée. Les enregistrements existants ne sont mis à jour que lorsque vous approuvez les conflits.",
     "The system always bills in USD. Site currency makes entering and converting prices easier; amounts are converted to USD using the site exchange rate. Switching currencies does not change the actual price. Raw billing expressions always use USD.": "Le système facture toujours en USD. La devise du site facilite la saisie et la conversion des prix ; les montants sont convertis en USD au taux du site. Changer de devise ne modifie pas le prix réel. Les expressions de facturation brutes utilisent toujours les USD.",
     "The system currently uses: {{domain}}": "Le système utilise actuellement : {{domain}}",

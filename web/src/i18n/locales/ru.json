@@ -6318,6 +6318,7 @@
     "The site is not available at the moment.": "Сайт в данный момент недоступен.",
     "The slug is appended to the URL:": "Слаг добавляется к URL:",
     "The source is unavailable or this browser cannot calculate SHA-256. The gateway checks the published hash during installation.": "Исходный код недоступен или браузер не может вычислить SHA-256. При установке шлюз проверит опубликованный хеш.",
+    "The super administrator account cannot create API keys": "Учётная запись суперадминистратора не может создавать ключи API",
     "The sync will fetch missing models and vendors from the selected source. Existing records are updated only when you approve conflicts.": "Синхронизация получит отсутствующие модели и поставщиков из выбранного источника. Существующие записи обновляются только после подтверждения конфликтов.",
     "The system always bills in USD. Site currency makes entering and converting prices easier; amounts are converted to USD using the site exchange rate. Switching currencies does not change the actual price. Raw billing expressions always use USD.": "Система всегда рассчитывает стоимость в USD. Валюта сайта упрощает ввод и пересчёт цен; суммы переводятся в USD по курсу сайта. Переключение валюты не меняет фактическую цену. В исходных выражениях тарификации всегда используется USD.",
     "The system currently uses: {{domain}}": "Сейчас система использует: {{domain}}",

@@ -297,6 +297,11 @@ func GetTokenUsage(c *gin.Context) {
 }
 
 func AddToken(c *gin.Context) {
+	// 超级管理员账户不允许创建 API Key
+	if c.GetInt("role") == common.RoleRootUser {
+		common.ApiErrorT(c, "The super administrator account cannot create API keys")
+		return
+	}
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
 	if err != nil {

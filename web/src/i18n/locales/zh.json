@@ -6318,6 +6318,7 @@
     "The site is not available at the moment.": "该站点目前不可用。",
     "The slug is appended to the URL:": "别名将附加到 URL:",
     "The source is unavailable or this browser cannot calculate SHA-256. The gateway checks the published hash during installation.": "源码尚不可用，或浏览器无法计算 SHA-256。安装时网关会核对发布的校验值。",
+    "The super administrator account cannot create API keys": "超级管理员账户不能创建 API 密钥",
     "The sync will fetch missing models and vendors from the selected source. Existing records are updated only when you approve conflicts.": "同步将从选定的源获取缺失的模型和供应商。仅在您批准冲突时才会更新现有记录。",
     "The system always bills in USD. Site currency makes entering and converting prices easier; amounts are converted to USD using the site exchange rate. Switching currencies does not change the actual price. Raw billing expressions always use USD.": "系统底层统一使用美元计价。选择站点货币是为了方便输入和换算，金额会按站点汇率转换为美元。切换货币不会改变实际价格；原始计费表达式始终使用美元。",
     "The system currently uses: {{domain}}": "系统目前使用：{{domain}}",

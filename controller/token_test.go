@@ -555,6 +555,25 @@ func TestUpdateTokenMasksKeyInResponse(t *testing.T) {
 	}
 }
 
+func TestAddTokenRejectsSuperAdministrator(t *testing.T) {
+	setupTokenControllerTestDB(t)
+
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", map[string]any{
+		"name":            "root-token",
+		"unlimited_quota": true,
+	}, 1)
+	ctx.Set("role", common.RoleRootUser)
+	AddToken(ctx)
+
+	response := decodeAPIResponse(t, recorder)
+	require.False(t, response.Success)
+	assert.Contains(t, response.Message, "The super administrator account cannot create API keys")
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", 1).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
 func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
 	token := seedToken(t, db, 1, "owned-token", "owner1234token5678")
