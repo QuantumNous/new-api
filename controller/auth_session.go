@@ -16,13 +16,11 @@ import (
 
 func RefreshAuth(c *gin.Context) {
 	setAuthNoStore(c)
-	rawRefreshToken, err := c.Cookie(service.RefreshCookieName)
-	if err != nil || rawRefreshToken == "" {
-		service.ClearRefreshCookie(c)
-		writeAuthSessionError(c, service.ErrRefreshTokenInvalid)
-		return
-	}
-	bundle, user, err := service.RefreshLoginSession(rawRefreshToken, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
+	// Browsers may hold several same-named refresh cookies (e.g. a stale
+	// host-only console cookie next to the current domain-wide one set by
+	// the login service) and order them oldest-first, so reject only when
+	// none verifies instead of trusting the first one.
+	bundle, user, err := refreshWithAnyCookie(c)
 	if err != nil {
 		if errors.Is(err, service.ErrRefreshTokenInvalid) || errors.Is(err, service.ErrLoginSessionRevoked) {
 			service.ClearRefreshCookie(c)
@@ -42,6 +40,27 @@ func RefreshAuth(c *gin.Context) {
 			"session":           bundle.Session,
 		},
 	})
+}
+
+// refreshWithAnyCookie tries every refresh cookie the browser sent until one
+// verifies, so an older same-named cookie from a previous deployment cannot
+// shadow the current one (browsers order same-path cookies oldest-first).
+func refreshWithAnyCookie(c *gin.Context) (*service.AuthBundle, *model.User, error) {
+	var lastErr error
+	for _, cookie := range c.Request.Cookies() {
+		if cookie.Name != service.RefreshCookieName || cookie.Value == "" {
+			continue
+		}
+		bundle, user, err := service.RefreshLoginSession(cookie.Value, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
+		if err == nil {
+			return bundle, user, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return nil, nil, service.ErrRefreshTokenInvalid
+	}
+	return nil, nil, lastErr
 }
 
 func AuthLogout(c *gin.Context) {

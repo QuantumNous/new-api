@@ -50,9 +50,16 @@ export function useTopNavLinks(): TopNavLink[] {
 
   // Parse HeaderNavModules
   const modules = useMemo(() => {
-    return parseHeaderNavModulesFromStatus(
+    const parsed = parseHeaderNavModulesFromStatus(
       status as Record<string, unknown> | null
     )
+    // Custom deployment: hide Home, Model Square, and About entries in the top navigation
+    return {
+      ...parsed,
+      home: false,
+      about: false,
+      pricing: { ...parsed.pricing, enabled: false },
+    }
   }, [status])
 
   // Documentation link (may be external)

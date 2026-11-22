@@ -37,6 +37,8 @@ type SystemBrandProps = {
    * - 'inline': compact horizontal pill (used inside the top app bar).
    */
   variant?: 'sidebar' | 'inline'
+  /** Show the system version next to the name (inline variant only). */
+  showVersion?: boolean
 }
 
 /**
@@ -73,6 +75,11 @@ export function SystemBrand(props: SystemBrandProps) {
           />
         </div>
         <span className='max-w-[12rem] truncate'>{name}</span>
+        {props.showVersion && (
+          <span className='text-muted-foreground hidden max-w-32 truncate font-mono text-xs @min-[22rem]/system-brand:inline'>
+            {version}
+          </span>
+        )}
       </Link>
     )
   }
