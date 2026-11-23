@@ -731,6 +731,43 @@ func RevokeAllUserSessions(userID int, reason string) (int64, error) {
 	return revokeUserSessions(userID, "", reason)
 }
 
+// RevokeIdleUserSessions revokes active sessions whose last activity is older
+// than common.UserSessionIdleTimeoutHours. A non-positive timeout disables the
+// sweep. It publishes no deny fence before the transaction: a session idle
+// past the timeout cannot hold an active cache snapshot younger than the idle
+// period, while fencing would poison a session that refreshed inside the
+// scan-to-lock window even though the locked update re-check spares it.
+func RevokeIdleUserSessions(now int64) error {
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	idleTimeoutHours := int64(common.UserSessionIdleTimeoutHours)
+	if idleTimeoutHours <= 0 {
+		return nil
+	}
+	idleBefore := now - idleTimeoutHours*60*60
+	for {
+		var candidates []UserSession
+		if err := DB.Where(
+			"status = ? AND expires_at > ? AND last_active_at < ?",
+			UserSessionStatusActive,
+			now,
+			idleBefore,
+		).Order("last_active_at").Limit(userSessionCleanupScanLimit).Find(&candidates).Error; err != nil {
+			return err
+		}
+		if len(candidates) == 0 {
+			return nil
+		}
+		for start := 0; start < len(candidates); start += userSessionCleanupBatchSize {
+			end := min(start+userSessionCleanupBatchSize, len(candidates))
+			if _, err := revokeUserSessionBatch(candidates[start:end], now, idleBefore, "idle_timeout"); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
 	if userID <= 0 {
 		return 0, ErrUserSessionInvalid
@@ -749,50 +786,81 @@ func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
 		if len(candidates) == 0 {
 			return totalAffected, nil
 		}
-		for i := range candidates {
-			if err := writeUserSessionDenyFence(&candidates[i], UserSessionStatusRevoking, now, reason); err != nil {
-				return totalAffected, err
-			}
-		}
-
-		sids := make([]string, 0, len(candidates))
-		for i := range candidates {
-			sids = append(sids, candidates[i].SID)
-		}
-		var affected int64
-		var revoked []UserSession
-		err := DB.Transaction(func(tx *gorm.DB) error {
-			if err := lockForUpdate(tx).Where("sid IN ? AND status = ?", sids, UserSessionStatusActive).Find(&revoked).Error; err != nil {
-				return err
-			}
-			if len(revoked) == 0 {
-				return nil
-			}
-			lockedSIDs := make([]string, 0, len(revoked))
-			for i := range revoked {
-				lockedSIDs = append(lockedSIDs, revoked[i].SID)
-			}
-			result := tx.Model(&UserSession{}).Where("sid IN ? AND status = ?", lockedSIDs, UserSessionStatusActive).Updates(map[string]any{
-				"status":         UserSessionStatusRevoked,
-				"revoked_at":     now,
-				"revoked_reason": reason,
-			})
-			affected = result.RowsAffected
-			return result.Error
-		})
+		affected, err := revokeUserSessionBatch(candidates, now, 0, reason)
 		if err != nil {
 			return totalAffected, err
 		}
 		totalAffected += affected
-		for i := range revoked {
-			revoked[i].Status = UserSessionStatusRevoked
-			revoked[i].RevokedAt = now
-			revoked[i].RevokedReason = reason
-			if err := writeUserSessionCache(revoked[i].cacheEntry(), time.Time{}); err != nil {
-				common.SysLog(common.LogText("failed to finalize bulk user session revoke tombstone: %s", err.Error()))
+	}
+}
+
+// revokeUserSessionBatch revokes one bounded batch of candidate sessions and
+// returns how many rows were actually revoked. With idleBefore positive the
+// batch is an idle sweep: no deny fence is published and both the locked read
+// and the update re-check last_active_at so a session refreshed after the scan
+// survives. Otherwise every candidate is deny-fenced first, matching
+// user-initiated bulk revokes.
+func revokeUserSessionBatch(candidates []UserSession, now int64, idleBefore int64, reason string) (int64, error) {
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+	if idleBefore <= 0 {
+		for i := range candidates {
+			if err := writeUserSessionDenyFence(&candidates[i], UserSessionStatusRevoking, now, reason); err != nil {
+				return 0, err
 			}
 		}
 	}
+	sids := make([]string, 0, len(candidates))
+	for i := range candidates {
+		sids = append(sids, candidates[i].SID)
+	}
+	var revoked []UserSession
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		lockQuery := lockForUpdate(tx).Where("sid IN ? AND status = ?", sids, UserSessionStatusActive)
+		if idleBefore > 0 {
+			lockQuery = lockQuery.Where("last_active_at < ?", idleBefore)
+		}
+		if err := lockQuery.Find(&revoked).Error; err != nil {
+			return err
+		}
+		if len(revoked) == 0 {
+			return nil
+		}
+		lockedSIDs := make([]string, 0, len(revoked))
+		for i := range revoked {
+			lockedSIDs = append(lockedSIDs, revoked[i].SID)
+		}
+		updateQuery := tx.Model(&UserSession{}).Where("sid IN ? AND status = ?", lockedSIDs, UserSessionStatusActive)
+		if idleBefore > 0 {
+			updateQuery = updateQuery.Where("last_active_at < ?", idleBefore)
+		}
+		if err := updateQuery.Updates(map[string]any{
+			"status":         UserSessionStatusRevoked,
+			"revoked_at":     now,
+			"revoked_reason": reason,
+		}).Error; err != nil {
+			return err
+		}
+		// Re-read the rows this transaction actually revoked so tombstones
+		// never target a row that escaped the update predicate between the
+		// locked read and the update.
+		revoked = revoked[:0]
+		return tx.Where("sid IN ? AND status = ? AND revoked_at = ?", lockedSIDs, UserSessionStatusRevoked, now).
+			Find(&revoked).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	for i := range revoked {
+		revoked[i].Status = UserSessionStatusRevoked
+		revoked[i].RevokedAt = now
+		revoked[i].RevokedReason = reason
+		if err := writeUserSessionCache(revoked[i].cacheEntry(), time.Time{}); err != nil {
+			common.SysLog(common.LogText("failed to finalize bulk user session revoke tombstone: %s", err.Error()))
+		}
+	}
+	return int64(len(revoked)), nil
 }
 
 func DeleteExpiredUserSessions(now int64) error {

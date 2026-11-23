@@ -49,17 +49,20 @@ func setupUserSessionTest(t *testing.T) {
 	oldIssuanceLimit := common.UserSessionIssuanceLimit
 	oldIssuanceWindow := common.UserSessionIssuanceWindowSeconds
 	oldRevokedRetention := common.UserSessionRevokedRetentionDays
+	oldIdleTimeout := common.UserSessionIdleTimeoutHours
 	common.RedisEnabled = false
 	common.UserSessionActiveLimit = common.DefaultUserSessionActiveLimit
 	common.UserSessionIssuanceLimit = common.DefaultUserSessionIssuanceLimit
 	common.UserSessionIssuanceWindowSeconds = int64(common.DefaultUserSessionIssuanceWindowSeconds)
 	common.UserSessionRevokedRetentionDays = common.DefaultUserSessionRevokedRetentionDays
+	common.UserSessionIdleTimeoutHours = common.DefaultUserSessionIdleTimeoutHours
 	t.Cleanup(func() {
 		common.RedisEnabled = oldRedisEnabled
 		common.UserSessionActiveLimit = oldActiveLimit
 		common.UserSessionIssuanceLimit = oldIssuanceLimit
 		common.UserSessionIssuanceWindowSeconds = oldIssuanceWindow
 		common.UserSessionRevokedRetentionDays = oldRevokedRetention
+		common.UserSessionIdleTimeoutHours = oldIdleTimeout
 	})
 }
 
@@ -496,6 +499,74 @@ func TestRevokeUserSessionsReturnsCumulativeProgressAndSupportsRetry(t *testing.
 	var activeCount int64
 	require.NoError(t, DB.Model(&UserSession{}).Where("user_id = ? AND status = ?", 1008, UserSessionStatusActive).Count(&activeCount).Error)
 	assert.Zero(t, activeCount)
+}
+
+func TestRevokeIdleUserSessionsSweepsAcrossUsersAndSkipsFreshRows(t *testing.T) {
+	setupUserSessionTest(t)
+	now := time.Now().Unix()
+	common.UserSessionIdleTimeoutHours = 1
+	idleBefore := now - 3600
+	createUserSessionTestUser(t, 1010, 1)
+	createUserSessionTestUser(t, 1011, 1)
+	idle := newTestUserSession("idle-sweep-a", 1010, now-7200)
+	idle.LastActiveAt = now - 7200
+	idleOtherUser := newTestUserSession("idle-sweep-b", 1011, now-7200)
+	idleOtherUser.LastActiveAt = now - 7200
+	fresh := newTestUserSession("idle-fresh", 1010, now-7200)
+	fresh.LastActiveAt = now - 3599
+	boundary := newTestUserSession("idle-boundary", 1010, now-7200)
+	boundary.LastActiveAt = idleBefore
+	idleExpired := newTestUserSession("idle-expired", 1010, now-7200)
+	idleExpired.LastActiveAt = now - 7200
+	idleExpired.ExpiresAt = now - 60
+	idleRevoked := newTestUserSession("idle-revoked", 1010, now-7200)
+	idleRevoked.LastActiveAt = now - 7200
+	idleRevoked.Status = UserSessionStatusRevoked
+	idleRevoked.RevokedAt = now - 7200
+	idleRevoked.RevokedReason = "user_revoked"
+	rows := []UserSession{*idle, *idleOtherUser, *fresh, *boundary, *idleExpired, *idleRevoked}
+	require.NoError(t, DB.Create(&rows).Error)
+
+	require.NoError(t, RevokeIdleUserSessions(now))
+
+	var after []UserSession
+	require.NoError(t, DB.Order("sid").Find(&after).Error)
+	bySID := make(map[string]UserSession, len(after))
+	for _, session := range after {
+		bySID[session.SID] = session
+	}
+	assertRevokedIdle := func(sid string) {
+		got, ok := bySID[sid]
+		require.True(t, ok, "missing session %s", sid)
+		assert.Equal(t, UserSessionStatusRevoked, got.Status)
+		assert.Equal(t, now, got.RevokedAt)
+		assert.Equal(t, "idle_timeout", got.RevokedReason)
+	}
+	assertRevokedIdle(idle.SID)
+	assertRevokedIdle(idleOtherUser.SID)
+	for _, sid := range []string{fresh.SID, boundary.SID, idleExpired.SID} {
+		got, ok := bySID[sid]
+		require.True(t, ok, "missing session %s", sid)
+		assert.Equal(t, UserSessionStatusActive, got.Status)
+		assert.Zero(t, got.RevokedAt)
+	}
+	assert.Equal(t, "user_revoked", bySID[idleRevoked.SID].RevokedReason, "already revoked rows keep their reason")
+}
+
+func TestRevokeIdleUserSessionsDisabledWithNonPositiveTimeout(t *testing.T) {
+	setupUserSessionTest(t)
+	now := time.Now().Unix()
+	common.UserSessionIdleTimeoutHours = 0
+	createUserSessionTestUser(t, 1012, 1)
+	idle := newTestUserSession("idle-disabled", 1012, now-7200)
+	idle.LastActiveAt = now - 7200
+	require.NoError(t, DB.Create(idle).Error)
+
+	require.NoError(t, RevokeIdleUserSessions(now))
+	var session UserSession
+	require.NoError(t, DB.Where("sid = ?", idle.SID).First(&session).Error)
+	assert.Equal(t, UserSessionStatusActive, session.Status)
+	assert.Zero(t, session.RevokedAt)
 }
 
 func TestDeleteExpiredUserSessionsLoopsInChunksAndRechecksPredicate(t *testing.T) {

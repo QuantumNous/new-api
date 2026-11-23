@@ -48,6 +48,7 @@ const (
 	DefaultUserSessionIssuanceWindowSeconds = 24 * 60 * 60
 	DefaultUserSessionRevokedRetentionDays  = 7
 	DefaultUserSessionHourlyAlertThreshold  = 5000
+	DefaultUserSessionIdleTimeoutHours      = 0
 )
 
 var (
@@ -56,6 +57,7 @@ var (
 	UserSessionIssuanceWindowSeconds = int64(DefaultUserSessionIssuanceWindowSeconds)
 	UserSessionRevokedRetentionDays  = DefaultUserSessionRevokedRetentionDays
 	UserSessionHourlyAlertThreshold  = DefaultUserSessionHourlyAlertThreshold
+	UserSessionIdleTimeoutHours      = DefaultUserSessionIdleTimeoutHours
 )
 
 var OptionMap map[string]string

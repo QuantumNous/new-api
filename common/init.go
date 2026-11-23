@@ -152,6 +152,22 @@ func initUserSessionSettings() {
 	UserSessionIssuanceWindowSeconds = int64(positiveUserSessionEnv("USER_SESSION_ISSUANCE_WINDOW_SECONDS", DefaultUserSessionIssuanceWindowSeconds))
 	UserSessionRevokedRetentionDays = positiveUserSessionEnv("USER_SESSION_REVOKED_RETENTION_DAYS", DefaultUserSessionRevokedRetentionDays)
 	UserSessionHourlyAlertThreshold = positiveUserSessionEnv("USER_SESSION_HOURLY_ALERT_THRESHOLD", DefaultUserSessionHourlyAlertThreshold)
+	UserSessionIdleTimeoutHours = GetEnvOrDefault("USER_SESSION_IDLE_TIMEOUT_HOURS", DefaultUserSessionIdleTimeoutHours)
+	const secondsPerHour = 60 * 60
+	if UserSessionIdleTimeoutHours > math.MaxInt64/secondsPerHour {
+		SysError(LogText(
+			"USER_SESSION_IDLE_TIMEOUT_HOURS is too large, using default value: %d (idle revocation disabled)",
+			DefaultUserSessionIdleTimeoutHours,
+		))
+		UserSessionIdleTimeoutHours = DefaultUserSessionIdleTimeoutHours
+	}
+	if UserSessionIdleTimeoutHours < 0 {
+		SysError(LogText(
+			"USER_SESSION_IDLE_TIMEOUT_HOURS must not be negative, using default value: %d (idle revocation disabled)",
+			DefaultUserSessionIdleTimeoutHours,
+		))
+		UserSessionIdleTimeoutHours = DefaultUserSessionIdleTimeoutHours
+	}
 
 	const secondsPerDay = 24 * 60 * 60
 	if int64(UserSessionRevokedRetentionDays) > math.MaxInt64/secondsPerDay {

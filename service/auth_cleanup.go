@@ -42,6 +42,9 @@ func cleanupAuthArtifacts() {
 	if err := model.DeleteExpiredUserSessions(now.Unix()); err != nil {
 		common.SysError(common.LogText("failed to delete expired user sessions: %s", err.Error()))
 	}
+	if err := model.RevokeIdleUserSessions(now.Unix()); err != nil {
+		common.SysError(common.LogText("failed to revoke idle user sessions: %s", err.Error()))
+	}
 	if err := model.DeleteOldRevokedUserSessions(now.Unix()); err != nil {
 		common.SysError(common.LogText("failed to delete old revoked user sessions: %s", err.Error()))
 	}

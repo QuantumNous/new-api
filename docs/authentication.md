@@ -91,6 +91,8 @@
 
 仅 master 节点每小时分批删除过期 Session 和超过保留期的 revoked Session。`USER_SESSION_HOURLY_ALERT_THRESHOLD`（默认 `5000`）只在最近一小时全局签发量异常时记录告警，不会形成可被滥用的全站登录拒绝开关。
 
+`USER_SESSION_IDLE_TIMEOUT_HOURS`（默认 `0`，禁用）配置闲置超时：master 的同一每小时任务会额外扫描 `status=active`、未过期且 `last_active_at` 早于阈值的 Session，批量撤销并写入 `idle_timeout` 撤销原因。`last_active_at` 在登录、refresh 轮换和鉴权版本推进时更新；保持控制台打开的浏览器每 15 分钟刷新 Access Token，因此持续使用的会话不会被误撤销，闲置超过阈值的会话会在下一次扫描被撤销并要求重新登录（对应 OWASP ASVS 5.0 V7.3.1 的 inactivity timeout 要求）。扫描与撤销之间重新活跃的会话会被保留；建议阈值大于 Redis 缓存 TTL（`SYNC_FREQUENCY`），避免撤销后短暂的缓存快照放行窗口。
+
 ## Refresh/Logout 的 Origin 校验
 
 refresh/logout 的 Origin 防护与 Refresh Cookie 的 Secure 模式绑定：
