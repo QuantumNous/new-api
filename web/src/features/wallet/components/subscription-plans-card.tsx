@@ -17,10 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Crown, RefreshCw, Sparkles, Check } from 'lucide-react'
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CurrencyValue } from '@/components/currency-value'
 import {
   StatusBadge,
   dotColorMap,
@@ -56,7 +63,6 @@ import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
-import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -487,9 +493,10 @@ export function SubscriptionPlansCard({
                             <TooltipTrigger
                               render={<span className='cursor-help' />}
                             >
-                              {formatQuota(usedAmount)}/
-                              {formatQuota(totalAmount)} · {t('Remaining')}{' '}
-                              {formatQuota(remainAmount)}
+                              <CurrencyValue quota={usedAmount} />/
+                              <CurrencyValue quota={totalAmount} /> ·{' '}
+                              {t('Remaining')}{' '}
+                              <CurrencyValue quota={remainAmount} />
                             </TooltipTrigger>
                             <TooltipContent>
                               {t('Raw Quota')}: {usedAmount}/{totalAmount} ·{' '}
@@ -529,25 +536,46 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = Number(plan.price_amount || 0).toFixed(2)
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
               const reached = limit > 0 && count >= limit
 
-              const benefits = [
-                `${t('Validity Period')}: ${formatDuration(plan, t)}`,
+              const benefits: { key: string; label: ReactNode }[] = [
+                {
+                  key: 'validity',
+                  label: `${t('Validity Period')}: ${formatDuration(plan, t)}`,
+                },
                 formatResetPeriod(plan, t) !== t('No Reset')
-                  ? `${t('Quota Reset')}: ${formatResetPeriod(plan, t)}`
-                  : null,
+                  ? {
+                      key: 'reset',
+                      label: `${t('Quota Reset')}: ${formatResetPeriod(plan, t)}`,
+                    }
+                  : { key: 'reset', label: null },
                 totalAmount > 0
-                  ? `${t('Total Quota')}: ${formatQuota(totalAmount)}`
-                  : `${t('Total Quota')}: ${t('Unlimited')}`,
-                limit > 0 ? `${t('Purchase Limit')}: ${limit}` : null,
+                  ? {
+                      key: 'quota',
+                      label: (
+                        <>
+                          {t('Total Quota')}:{' '}
+                          <CurrencyValue quota={totalAmount} />
+                        </>
+                      ),
+                    }
+                  : {
+                      key: 'quota',
+                      label: `${t('Total Quota')}: ${t('Unlimited')}`,
+                    },
+                limit > 0
+                  ? { key: 'limit', label: `${t('Purchase Limit')}: ${limit}` }
+                  : { key: 'limit', label: null },
                 plan.upgrade_group
-                  ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
-                  : null,
-              ].filter(Boolean) as string[]
+                  ? {
+                      key: 'group',
+                      label: `${t('Upgrade Group')}: ${plan.upgrade_group}`,
+                    }
+                  : { key: 'group', label: null },
+              ].filter((item) => item.label)
 
               return (
                 <Card
@@ -581,18 +609,25 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        ${price}
+                        <CurrencyValue
+                          amountUSD={Number(plan.price_amount || 0)}
+                          options={{
+                            digitsLarge: 2,
+                            digitsSmall: 2,
+                            abbreviate: false,
+                          }}
+                        />
                       </span>
                     </div>
 
                     <div className='flex-1 space-y-1.5 pb-3'>
-                      {benefits.map((label) => (
+                      {benefits.map((item) => (
                         <div
-                          key={label}
+                          key={item.key}
                           className='text-muted-foreground flex items-center gap-2 text-xs'
                         >
                           <Check className='text-primary h-3 w-3 shrink-0' />
-                          <span>{label}</span>
+                          <span>{item.label}</span>
                         </div>
                       ))}
                     </div>

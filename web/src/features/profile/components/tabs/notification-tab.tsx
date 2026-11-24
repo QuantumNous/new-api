@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
 import { useState, useEffect, useCallback } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -33,11 +34,7 @@ import {
   SettingsSwitchField,
 } from '@/features/system-settings/components/settings-form-layout'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
-import {
-  formatQuota,
-  parseQuotaFromDollars,
-  quotaUnitsToDollars,
-} from '@/lib/format'
+import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 
@@ -363,9 +360,14 @@ export function NotificationTab({
                         )}
                       />
                       <p className='text-muted-foreground text-xs'>
-                        {t('Leave empty to use the site default ({{amount}})', {
-                          amount: formatQuota(quotaRemindThreshold),
-                        })}
+                        <Trans
+                          i18nKey='Leave empty to use the site default (<amount/>)'
+                          components={{
+                            amount: (
+                              <CurrencyValue quota={quotaRemindThreshold} />
+                            ),
+                          }}
+                        />
                       </p>
                     </SettingsControlChildren>
                   )}

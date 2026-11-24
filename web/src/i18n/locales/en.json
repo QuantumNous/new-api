@@ -3474,7 +3474,6 @@
     "Leave empty to use account email": "Leave empty to use account email",
     "Leave empty to use default": "Leave empty to use default",
     "Leave empty to use system temp directory": "Leave empty to use system temp directory",
-    "Leave empty to use the site default ({{amount}})": "Leave empty to use the site default ({{amount}})",
     "Leave empty to use username": "Leave empty to use username",
     "Leave the final split empty as the fallback for models not matched above.": "Leave the final split empty as the fallback for models not matched above.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Leave this empty only for the final fallback split; it catches client models not matched above.",
@@ -5103,7 +5102,6 @@
     "Redemption failed": "Redemption failed",
     "Redemption failed, please try again later": "Redemption failed, please try again later",
     "Redemption quota must be positive": "Redemption quota must be positive",
-    "Redemption successful! Added: {{quota}}": "Redemption successful! Added: {{quota}}",
     "Redirect {{model}}": "Redirect {{model}}",
     "Redirect fetched upstream names to the names your users call.": "Redirect fetched upstream names to the names your users call.",
     "Redirect panel": "Redirect panel",
@@ -7405,6 +7403,9 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "By clicking sign in, you agree to our": "By clicking sign in, you agree to our",
-    "By creating an account, you agree to our": "By creating an account, you agree to our"
+    "By creating an account, you agree to our": "By creating an account, you agree to our",
+    "Redemption successful! Added:": "Redemption successful! Added:",
+    "Leave empty to use the site default (<amount/>)": "Leave empty to use the site default (<amount/>)",
+    "Price (/1K calls)": "Price (/1K calls)"
   }
 }

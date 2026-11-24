@@ -21,6 +21,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CurrencyIcon } from '@/components/currency-value'
 import { StaticDataTable } from '@/components/data-table'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -341,7 +342,12 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
             },
             {
               id: 'price',
-              header: t('Price ($/1K calls)'),
+              header: (
+                <>
+                  <CurrencyIcon />
+                  {t('Price (/1K calls)')}
+                </>
+              ),
               className: 'w-[200px]',
               cell: (row) => {
                 const isInvalid = invalidRowIds.has(row.id)

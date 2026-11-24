@@ -3474,7 +3474,6 @@
     "Leave empty to use account email": "Оставьте пустым, чтобы использовать электронную почту учетной записи",
     "Leave empty to use default": "Оставьте пустым для использования по умолчанию",
     "Leave empty to use system temp directory": "Оставьте пустым для системного временного каталога",
-    "Leave empty to use the site default ({{amount}})": "Оставьте пустым, чтобы использовать значение сайта по умолчанию ({{amount}})",
     "Leave empty to use username": "Оставьте пустым, чтобы использовать имя пользователя",
     "Leave the final split empty as the fallback for models not matched above.": "Оставьте последний маршрут пустым как резервный для моделей, не совпавших выше.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Оставляйте пустым только последнюю резервную ветку; она принимает модели клиента, не совпавшие выше.",
@@ -5103,7 +5102,6 @@
     "Redemption failed": "Погашение не удалось",
     "Redemption failed, please try again later": "Не удалось активировать код, повторите попытку позже",
     "Redemption quota must be positive": "Квота кода активации должна быть положительной",
-    "Redemption successful! Added: {{quota}}": "Погашение успешно! Добавлено: {{quota}}",
     "Redirect {{model}}": "Перенаправить {{model}}",
     "Redirect fetched upstream names to the names your users call.": "Перенаправьте полученные имена провайдера на имена, которые вызывают пользователи.",
     "Redirect panel": "Панель перенаправлений",
@@ -7405,6 +7403,9 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "By clicking sign in, you agree to our": "Нажимая «Войти», вы соглашаетесь с нашими",
-    "By creating an account, you agree to our": "Создавая аккаунт, вы соглашаетесь с нашими"
+    "By creating an account, you agree to our": "Создавая аккаунт, вы соглашаетесь с нашими",
+    "Redemption successful! Added:": "Погашение успешно! Добавлено:",
+    "Leave empty to use the site default (<amount/>)": "Оставьте пустым, чтобы использовать значение сайта по умолчанию (<amount/>)",
+    "Price (/1K calls)": "Цена (/1K вызовов)"
   }
 }

@@ -435,8 +435,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.LogConsumeEnabled = boolValue
 		case "DisplayInCurrencyEnabled":
 			// 兼容旧字段：同步到新配置 general_setting.quota_display_type（运行时生效）
-			// true -> USD, false -> TOKENS
-			newVal := "USD"
+			// true -> GTC, false -> TOKENS
+			newVal := operation_setting.QuotaDisplayTypeGTC
 			if !boolValue {
 				newVal = "TOKENS"
 			}

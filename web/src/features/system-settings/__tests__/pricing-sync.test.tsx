@@ -118,9 +118,9 @@ describe('pricing synchronization', () => {
   it('shows every dollar price inline, including explicit zero cache and audio prices', () => {
     render(<TableFixture prices={prices} />)
     expect(screen.queryAllByText('Model ratio')).toHaveLength(0)
-    expect(screen.getAllByText('$2')).toHaveLength(2)
-    expect(screen.getByText('$8')).toBeVisible()
-    expect(screen.getByText('$0')).toBeVisible()
+    expect(screen.getAllByText('2')).toHaveLength(2)
+    expect(screen.getByText('8')).toBeVisible()
+    expect(screen.getByText('0')).toBeVisible()
     expect(screen.getByText('Cache Read')).toBeVisible()
     expect(
       screen.queryByRole('button', { name: /details/i })
@@ -160,9 +160,9 @@ describe('pricing synchronization', () => {
       />
     )
     expect(screen.queryByText(expression)).not.toBeInTheDocument()
-    expect(screen.getByText('$2')).toBeVisible()
-    expect(screen.getByText('$8')).toBeVisible()
-    expect(screen.getByText('$0')).toBeVisible()
+    expect(screen.getByText('2')).toBeVisible()
+    expect(screen.getByText('8')).toBeVisible()
+    expect(screen.getByText('0')).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Copy billing expression' })
     ).toBeVisible()
@@ -201,8 +201,8 @@ describe('pricing synchronization', () => {
     )
     expect(screen.queryByText(tiered)).not.toBeInTheDocument()
     expect(screen.getByText(/128,000/)).toBeVisible()
-    expect(screen.getByText('$0.2')).toBeVisible()
-    expect(screen.getByText('$0.4')).toBeVisible()
+    expect(screen.getByText('0.2')).toBeVisible()
+    expect(screen.getByText('0.4')).toBeVisible()
     expect(screen.getByText(custom)).toBeVisible()
   })
 
@@ -1065,7 +1065,7 @@ it('adjusts a price from its source cell without expanding the model column or r
   })
   const row = button.closest('tr')
   expect(row).not.toBeNull()
-  expect(button.closest('td')).toHaveTextContent('$7')
+  expect(button.closest('td')).toHaveTextContent('7')
   expect(
     screen.queryByRole('combobox', { name: /Price adjustment for/ })
   ).not.toBeInTheDocument()
@@ -1091,8 +1091,13 @@ it('adjusts a price from its source cell without expanding the model column or r
     })
   ).toBeChecked()
   expect(button).toHaveTextContent('÷ 7')
-  expect(button.closest('td')).toHaveTextContent('$1')
-  expect(button.closest('td')).not.toHaveTextContent('$7')
+  expect(button.closest('td')).toHaveTextContent('1')
+  expect(
+    button.closest('td')?.querySelector('span.font-medium.tabular-nums')
+  ).toHaveTextContent('1')
+  expect(
+    button.closest('td')?.querySelector('span.font-medium.tabular-nums')
+  ).not.toHaveTextContent('7')
   expect(screen.getByText('a').closest('td')).not.toHaveTextContent('÷ 7')
   expect(screen.queryByText('Final saved price')).not.toBeInTheDocument()
   await user.click(button)
@@ -1102,7 +1107,7 @@ it('adjusts a price from its source cell without expanding the model column or r
   await user.click(
     screen.getByRole('menuitemradio', { name: 'Keep source price' })
   )
-  expect(button.closest('td')).toHaveTextContent('$7')
+  expect(button.closest('td')).toHaveTextContent('7')
   expect(button).toHaveAttribute('title', 'Keep source price')
 })
 

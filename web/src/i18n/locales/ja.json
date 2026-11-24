@@ -3474,7 +3474,6 @@
     "Leave empty to use account email": "アカウントのメールアドレスを使用するには空のままにしてください",
     "Leave empty to use default": "デフォルトを使用する場合は空欄にしてください",
     "Leave empty to use system temp directory": "空欄でシステムの一時ディレクトリを使用",
-    "Leave empty to use the site default ({{amount}})": "空欄の場合はシステムのデフォルト値（{{amount}}）を使用します",
     "Leave empty to use username": "ユーザー名を使用するには空のままにしてください",
     "Leave the final split empty as the fallback for models not matched above.": "上のルールに一致しないモデル用のフォールバックとして、最後の分岐を空にします。",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "空にできるのは最後のフォールバック分岐だけです。上の分岐で一致しないクライアントモデルを受けます。",
@@ -5103,7 +5102,6 @@
     "Redemption failed": "交換に失敗しました",
     "Redemption failed, please try again later": "引き換えに失敗しました。しばらくしてから再試行してください",
     "Redemption quota must be positive": "引き換えコードのクォータは正の値にしてください",
-    "Redemption successful! Added: {{quota}}": "引き換え成功！追加：{{quota}}",
     "Redirect {{model}}": "{{model}} をリダイレクト",
     "Redirect fetched upstream names to the names your users call.": "取得した上流の名前を、ユーザーが呼び出す名前にリダイレクトします。",
     "Redirect panel": "リダイレクトパネル",
@@ -7405,6 +7403,9 @@
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム",
     "By clicking sign in, you agree to our": "サインインをクリックすると、以下に同意したことになります：",
-    "By creating an account, you agree to our": "アカウントを作成すると、以下に同意したことになります："
+    "By creating an account, you agree to our": "アカウントを作成すると、以下に同意したことになります：",
+    "Redemption successful! Added:": "引き換え成功！追加：",
+    "Leave empty to use the site default (<amount/>)": "空欄の場合はシステムのデフォルト値（<amount/>）を使用します",
+    "Price (/1K calls)": "価格（/1K 回）"
   }
 }

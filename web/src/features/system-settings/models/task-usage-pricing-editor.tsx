@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { AlertTriangle } from 'lucide-react'
-import { memo, useState } from 'react'
+import { Fragment, memo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -37,11 +37,14 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  formatPricingAmount,
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
+import {
+  PricingAmount,
+  PricingCurrencySymbol,
+} from '@/features/model-pricing/pricing-currency-symbol'
 import {
   combineBillingExpr,
   splitBillingExprAndRequestRules,
@@ -103,15 +106,26 @@ type TaskBillingPreviewProps = {
 
 function TaskBillingPreview(props: TaskBillingPreviewProps) {
   const { t, i18n } = useTranslation()
+  const currency = props.currency ?? USD_PRICING_CURRENCY
   const enumFields = getTaskEnumFields(props.usageSchema)
   const numberFields = getTaskNumberFields(props.usageSchema)
   const result = props.config
     ? evaluateTaskVisualConfig(props.config, props.sample, props.usageSchema)
     : null
 
-  const formulaParts = (result?.parts ?? []).map((part) => {
+  const formulaParts = (result?.parts ?? []).flatMap((part) => {
+    const priceNode = (
+      <PricingAmount
+        value={part.kind === 'constant' ? part.amount : (part.unitPrice ?? 0)}
+        currency={currency}
+      />
+    )
     if (part.kind === 'constant') {
-      return `${t('Additional charge')}: ${formatPricingAmount(part.amount, props.currency)}`
+      return [
+        <Fragment key='constant'>
+          {t('Additional charge')}: {priceNode}
+        </Fragment>,
+      ]
     }
 
     const definition = props.usageSchema[part.field ?? '']
@@ -131,13 +145,20 @@ function TaskBillingPreview(props: TaskBillingPreviewProps) {
       definition?.unit === 'second'
         ? `${formatPricingNumber(part.quantity)}${quantityUnitLabel}`
         : `${formatPricingNumber(part.quantity)} ${quantityUnitLabel}`
-    return `${taskPriceLabel(definition?.description, part.field ?? '', i18n.language)}: ${quantityLabel} × ${formatPricingAmount(part.unitPrice ?? 0, props.currency)}/${priceUnitLabel}`
+    return [
+      <Fragment key={part.field}>
+        {taskPriceLabel(
+          definition?.description,
+          part.field ?? '',
+          i18n.language
+        )}
+        : {quantityLabel} × {priceNode}/{priceUnitLabel}
+      </Fragment>,
+    ]
   })
-  const formulaLeft =
-    formulaParts.length > 0
-      ? formulaParts.join(' + ')
-      : formatPricingAmount(0, props.currency)
-  const formula = `${formulaLeft} = ${formatPricingAmount(result?.total ?? 0, props.currency)}`
+  const totalNode = (
+    <PricingAmount value={result?.total ?? 0} currency={currency} />
+  )
 
   return (
     <div className='bg-muted/30 flex flex-col gap-3 rounded-md border p-3'>
@@ -265,7 +286,18 @@ function TaskBillingPreview(props: TaskBillingPreviewProps) {
               t
             ) || t('All requests')}
           </Badge>
-          <code className='font-mono text-xs break-words'>{formula}</code>
+          <code className='font-mono text-xs break-words'>
+            {formulaParts.length > 0 ? (
+              formulaParts.reduce<ReactNode[]>((acc, part, index) => {
+                if (index > 0) acc.push(' + ')
+                acc.push(part)
+                return acc
+              }, [])
+            ) : (
+              <PricingAmount value={0} currency={currency} />
+            )}{' '}
+            = {totalNode}
+          </code>
         </div>
       ) : (
         <p className='text-muted-foreground text-xs'>
@@ -553,10 +585,11 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
                                 className='font-mono'
                               />
                               <span className='text-muted-foreground shrink-0 text-xs'>
-                                {
-                                  (props.currency ?? USD_PRICING_CURRENCY)
-                                    .symbol
-                                }
+                                <PricingCurrencySymbol
+                                  currency={
+                                    props.currency ?? USD_PRICING_CURRENCY
+                                  }
+                                />
                                 /
                                 {taskUsageUnitLabel(
                                   definition,
@@ -599,8 +632,10 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
                             className='font-mono'
                           />
                           <span className='text-muted-foreground shrink-0 text-xs'>
-                            {(props.currency ?? USD_PRICING_CURRENCY).symbol}/
-                            {t('request')}
+                            <PricingCurrencySymbol
+                              currency={props.currency ?? USD_PRICING_CURRENCY}
+                            />
+                            /{t('request')}
                           </span>
                         </div>
                       </Field>

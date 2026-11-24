@@ -78,6 +78,10 @@ import {
   type PricingConversionPreview,
 } from '@/features/model-pricing/pricing-conversion-dialog'
 import { PricingCurrencySelector } from '@/features/model-pricing/pricing-currency-selector'
+import {
+  PricingCurrencySymbol,
+  PricingPreviewValue,
+} from '@/features/model-pricing/pricing-currency-symbol'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
@@ -1144,7 +1148,9 @@ export const ModelPricingEditorPanel = forwardRef<
                                 <FormLabel>{t('Fixed price')}</FormLabel>
                                 <InputGroup className='has-[[data-pricing-error]]:h-auto has-[[data-pricing-error]]:flex-wrap'>
                                   <InputGroupAddon>
-                                    {currency.symbol}
+                                    <PricingCurrencySymbol
+                                      currency={currency}
+                                    />
                                   </InputGroupAddon>
                                   <FormControl>
                                     <PricingAmountInput
@@ -1220,7 +1226,14 @@ export const ModelPricingEditorPanel = forwardRef<
                               : 'truncate'
                           )}
                         >
-                          {row.value}
+                          {row.multiline ? (
+                            row.value
+                          ) : (
+                            <PricingPreviewValue
+                              value={row.value}
+                              currency={currency}
+                            />
+                          )}
                         </span>
                       </div>
                     ))}

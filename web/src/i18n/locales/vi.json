@@ -3474,7 +3474,6 @@
     "Leave empty to use account email": "Để trống để sử dụng email tài khoản",
     "Leave empty to use default": "Để trống để sử dụng mặc định",
     "Leave empty to use system temp directory": "Để trống để sử dụng thư mục tạm của hệ thống",
-    "Leave empty to use the site default ({{amount}})": "Để trống để dùng giá trị mặc định của trang ({{amount}})",
     "Leave empty to use username": "Để trống để sử dụng tên người dùng",
     "Leave the final split empty as the fallback for models not matched above.": "Để nhánh cuối trống làm dự phòng cho các model chưa khớp ở trên.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Chỉ để trống cho nhánh dự phòng cuối cùng; nhánh này nhận các model client chưa khớp ở trên.",
@@ -5103,7 +5102,6 @@
     "Redemption failed": "Đổi thưởng thất bại",
     "Redemption failed, please try again later": "Đổi mã thất bại, vui lòng thử lại sau",
     "Redemption quota must be positive": "Hạn mức của mã đổi thưởng phải là số dương",
-    "Redemption successful! Added: {{quota}}": "Đổi mã thành công! Đã thêm: {{quota}}",
     "Redirect {{model}}": "Chuyển hướng {{model}}",
     "Redirect fetched upstream names to the names your users call.": "Chuyển hướng các tên thượng nguồn đã lấy sang tên mà người dùng gọi.",
     "Redirect panel": "Bảng chuyển hướng",
@@ -7405,6 +7403,9 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "By clicking sign in, you agree to our": "Bằng cách nhấp đăng nhập, bạn đồng ý với",
-    "By creating an account, you agree to our": "Bằng cách tạo tài khoản, bạn đồng ý với"
+    "By creating an account, you agree to our": "Bằng cách tạo tài khoản, bạn đồng ý với",
+    "Redemption successful! Added:": "Đổi mã thành công! Đã thêm:",
+    "Leave empty to use the site default (<amount/>)": "Để trống để dùng giá trị mặc định của trang (<amount/>)",
+    "Price (/1K calls)": "Giá (/1K lượt gọi)"
   }
 }

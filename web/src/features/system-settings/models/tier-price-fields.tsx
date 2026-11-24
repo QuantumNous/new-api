@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDown } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { PricingCurrency } from '@/features/model-pricing/currency'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
+import { PricingCurrencySymbol } from '@/features/model-pricing/pricing-currency-symbol'
 import { BILLING_EXTRA_VARS } from '@/features/pricing/lib/billing-expr'
 import type { VisualPrice } from '@/features/pricing/lib/billing-expression/visual'
 import {
@@ -60,7 +61,7 @@ const MEDIA_PRICE_VARS = PRICE_VARS.filter(
 type PriceFieldProps = {
   currency: PricingCurrency
   label: string
-  hint?: string
+  hint?: ReactNode
   value: number | string
   onChange: (next: string) => void
   included?: boolean
@@ -207,7 +208,12 @@ export function TierPriceFields(props: TierPriceFieldsProps) {
           }
           value={props.fixedPrice ?? ''}
           onChange={(value) => props.onFixedPriceChange?.(value)}
-          hint={`${props.currency.symbol}/${props.imageCount ? t('image') : t('request')}`}
+          hint={
+            <>
+              <PricingCurrencySymbol currency={props.currency} />/
+              {props.imageCount ? t('image') : t('request')}
+            </>
+          }
           invalid={props.invalidVariables?.includes('fixed')}
         />
       </>
@@ -220,7 +226,7 @@ export function TierPriceFields(props: TierPriceFieldsProps) {
         <div className='flex items-center justify-between gap-3'>
           <Label className='text-sm font-semibold'>{t('Token prices')}</Label>
           <span className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs'>
-            {props.currency.symbol}/{t('1M token')}
+            <PricingCurrencySymbol currency={props.currency} />/{t('1M token')}
           </span>
         </div>
 

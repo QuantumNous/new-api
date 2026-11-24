@@ -34,6 +34,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { CurrencyValue } from '@/components/currency-value'
 import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { GroupBadge } from '@/components/group-badge'
@@ -659,6 +660,7 @@ function PriceSection(props: {
         showRechargePrice: props.showRechargePrice,
         priceRate: props.priceRate,
         usdExchangeRate: props.usdExchangeRate,
+        showCurrencySymbol: false,
         groupRatioMultiplier: 1,
       }),
     // Currency is read indirectly by the price formatter.
@@ -780,7 +782,9 @@ function PriceSection(props: {
                     <DynamicPriceEntryLabel entry={entry} />
                   </div>
                   <div className='text-foreground mt-1 font-mono text-base font-semibold tabular-nums'>
-                    {entry.formattedRange ?? entry.formatted}
+                    <CurrencyValue
+                      formatted={entry.formattedRange ?? entry.formatted}
+                    />
                     <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
                       / {unitLabel}
                     </span>
@@ -815,7 +819,9 @@ function PriceSection(props: {
                       <DynamicPriceEntryLabel entry={entry} />
                     </span>
                     <span className='text-muted-foreground font-mono text-sm tabular-nums'>
-                      {entry.formattedRange ?? entry.formatted}
+                      <CurrencyValue
+                        formatted={entry.formattedRange ?? entry.formatted}
+                      />
                       <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
                         / {unitLabel}
                       </span>
@@ -848,14 +854,17 @@ function PriceSection(props: {
             {t('Per request')}
           </span>
           <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-            {formatFixedPrice(
-              props.model,
-              baseGroupKey,
-              props.showRechargePrice,
-              props.priceRate,
-              props.usdExchangeRate,
-              baseGroupRatioMap
-            )}
+            <CurrencyValue
+              formatted={formatFixedPrice(
+                props.model,
+                baseGroupKey,
+                props.showRechargePrice,
+                props.priceRate,
+                props.usdExchangeRate,
+                baseGroupRatioMap,
+                false
+              )}
+            />
           </span>
         </div>
       </section>
@@ -865,16 +874,19 @@ function PriceSection(props: {
   const secondaryItems = secondaryPriceTypes.filter((p) => p.available)
   const renderPrice = (type: PriceType) => (
     <>
-      {formatGroupPrice(
-        props.model,
-        baseGroupKey,
-        type,
-        props.tokenUnit,
-        props.showRechargePrice,
-        props.priceRate,
-        props.usdExchangeRate,
-        baseGroupRatioMap
-      )}
+      <CurrencyValue
+        formatted={formatGroupPrice(
+          props.model,
+          baseGroupKey,
+          type,
+          props.tokenUnit,
+          props.showRechargePrice,
+          props.priceRate,
+          props.usdExchangeRate,
+          baseGroupRatioMap,
+          false
+        )}
+      />
       <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
         / {tokenUnitLabel}
       </span>
@@ -1162,6 +1174,7 @@ function ProviderGroupPricingSection(
       showRechargePrice,
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
+      showCurrencySymbol: false,
       groupRatioMultiplier: 1,
       usageSchema: props.model.billing_usage_schema,
     })
@@ -1175,6 +1188,7 @@ function ProviderGroupPricingSection(
             showRechargePrice,
             priceRate: props.priceRate,
             usdExchangeRate: props.usdExchangeRate,
+            showCurrencySymbol: false,
             groupRatioMultiplier: ratio,
             usageSchema: props.model.billing_usage_schema,
           }),
@@ -1277,10 +1291,17 @@ function ProviderGroupPricingSection(
                         ),
                         className: `${thClass} text-right`,
                         cellClassName: 'py-2.5 text-right font-mono',
-                        cell: (tier: (typeof dynamicTiers)[number]) =>
-                          formattedPricesByTier
-                            .get(tier)
-                            ?.get(fieldEntry.field) ?? '-',
+                        cell: (tier: (typeof dynamicTiers)[number]) => {
+                          const price =
+                            formattedPricesByTier
+                              .get(tier)
+                              ?.get(fieldEntry.field) ?? '-'
+                          return price === '-' ? (
+                            price
+                          ) : (
+                            <CurrencyValue formatted={price} />
+                          )
+                        },
                       }
                     }),
                   ]}
@@ -1309,14 +1330,21 @@ function ProviderGroupPricingSection(
                           header: t('Example price'),
                           className: `${thClass} text-right`,
                           cellClassName: 'py-2.5 text-right font-mono',
-                          cell: (row) =>
-                            `≈ ${formatTaskUsageUnitPrice(row.total, {
-                              tokenUnit: props.tokenUnit,
-                              showRechargePrice,
-                              priceRate: props.priceRate,
-                              usdExchangeRate: props.usdExchangeRate,
-                              groupRatioMultiplier: ratio,
-                            })}`,
+                          cell: (row) => (
+                            <>
+                              ≈{' '}
+                              <CurrencyValue
+                                formatted={formatTaskUsageUnitPrice(row.total, {
+                                  tokenUnit: props.tokenUnit,
+                                  showRechargePrice,
+                                  priceRate: props.priceRate,
+                                  usdExchangeRate: props.usdExchangeRate,
+                                  showCurrencySymbol: false,
+                                  groupRatioMultiplier: ratio,
+                                })}
+                              />
+                            </>
+                          ),
                         },
                       ]}
                     />
@@ -1352,8 +1380,8 @@ function ProviderGroupPricingSection(
     )
   }
 
-  const renderGroupPrice = (group: string, type: PriceType) =>
-    formatGroupPrice(
+  const renderGroupPrice = (group: string, type: PriceType) => {
+    const price = formatGroupPrice(
       props.model,
       group,
       type,
@@ -1361,17 +1389,23 @@ function ProviderGroupPricingSection(
       showRechargePrice,
       props.priceRate,
       props.usdExchangeRate,
-      props.groupRatio
+      props.groupRatio,
+      false
     )
-  const renderFixedGroupPrice = (group: string) =>
-    formatFixedPrice(
+    return price === '-' ? price : <CurrencyValue formatted={price} />
+  }
+  const renderFixedGroupPrice = (group: string) => {
+    const price = formatFixedPrice(
       props.model,
       group,
       showRechargePrice,
       props.priceRate,
       props.usdExchangeRate,
-      props.groupRatio
+      props.groupRatio,
+      false
     )
+    return price === '-' ? price : <CurrencyValue formatted={price} />
+  }
 
   return (
     <section>

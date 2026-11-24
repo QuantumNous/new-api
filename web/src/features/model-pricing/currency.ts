@@ -60,10 +60,11 @@ export function isValidPricingCurrency(
 
 export function formatPricingAmount(
   value: string | number,
-  currency = USD_PRICING_CURRENCY
+  currency = USD_PRICING_CURRENCY,
+  showSymbol = true
 ): string {
   if (value === '') return ''
   const amount = Number(value) * currency.exchangeRate
   if (!Number.isFinite(amount)) return '—'
-  return `${currency.symbol}${formatPricingNumber(amount)}`
+  return `${showSymbol ? currency.symbol : ''}${formatPricingNumber(amount)}`
 }

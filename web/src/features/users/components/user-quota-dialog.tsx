@@ -16,16 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
-import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
+import { parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
@@ -53,17 +54,34 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const amountValue = Number.parseFloat(amount) || 0
   const quotaValue = parseQuotaFromDollars(Math.abs(amountValue))
 
-  const getPreviewText = () => {
+  const getPreviewText = (): ReactNode => {
     const current = props.currentQuota
     const val = quotaValue
     switch (mode) {
       case 'add':
-        return `${t('Current quota')}: ${formatQuota(current)}  +${formatQuota(val)} = ${formatQuota(current + val)}`
+        return (
+          <>
+            {t('Current quota')}: <CurrencyValue quota={current} /> +{' '}
+            <CurrencyValue quota={val} /> ={' '}
+            <CurrencyValue quota={current + val} />
+          </>
+        )
       case 'subtract':
-        return `${t('Current quota')}: ${formatQuota(current)}  -${formatQuota(val)} = ${formatQuota(current - val)}`
+        return (
+          <>
+            {t('Current quota')}: <CurrencyValue quota={current} /> -{' '}
+            <CurrencyValue quota={val} /> ={' '}
+            <CurrencyValue quota={current - val} />
+          </>
+        )
       case 'override': {
         const overrideQuota = parseQuotaFromDollars(amountValue)
-        return `${t('Current quota')}: ${formatQuota(current)} → ${formatQuota(overrideQuota)}`
+        return (
+          <>
+            {t('Current quota')}: <CurrencyValue quota={current} /> →{' '}
+            <CurrencyValue quota={overrideQuota} />
+          </>
+        )
       }
       default:
         return ''

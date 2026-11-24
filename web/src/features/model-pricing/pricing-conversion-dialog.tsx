@@ -40,6 +40,10 @@ import {
   type PricingValues,
   type LegacyBillingDetails,
 } from './pricing'
+import {
+  PricingCurrencySymbol,
+  PricingPreviewValue,
+} from './pricing-currency-symbol'
 
 export type PricingConversionPreview = {
   modelName: string
@@ -135,7 +139,10 @@ export function PricingConversionDialog(props: {
                 >
                   <dt className='text-muted-foreground text-sm'>{row.label}</dt>
                   <dd className='font-mono text-sm tabular-nums'>
-                    {row.value}
+                    <PricingPreviewValue
+                      value={row.value}
+                      currency={props.currency}
+                    />
                     {row.unit !== 'none' && <> / {unitLabel}</>}
                   </dd>
                 </div>
@@ -163,8 +170,22 @@ export function PricingConversionDialog(props: {
                     {t(row.label)}
                   </dt>
                   <dd className='font-mono text-sm tabular-nums'>
-                    {formatPricingAmount(row.value, props.currency)} /{' '}
-                    {unitLabel}
+                    {props.currency.symbol === '$' ? (
+                      <>
+                        <PricingCurrencySymbol currency={props.currency} />
+                        {formatPricingAmount(
+                          row.value,
+                          props.currency,
+                          false
+                        )}{' '}
+                        / {unitLabel}
+                      </>
+                    ) : (
+                      <>
+                        {formatPricingAmount(row.value, props.currency)} /{' '}
+                        {unitLabel}
+                      </>
+                    )}
                   </dd>
                 </div>
               )

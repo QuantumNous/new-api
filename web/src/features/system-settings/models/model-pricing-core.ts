@@ -265,6 +265,9 @@ export function buildPreviewRows(
   cacheWriteMode?: CacheWriteMode,
   billingDetails?: LegacyBillingDetails
 ): PreviewRow[] {
+  // USD preview values render symbol-less; the guantou icon is added at the
+  // render sites. Other editor currencies keep their symbol in the string.
+  const showPreviewSymbol = currency.symbol !== '$'
   if (mode === 'tiered_expr') {
     const effectiveExpr = combineBillingExpr(billingExpr, requestRuleExpr)
     return [
@@ -287,7 +290,7 @@ export function buildPreviewRows(
           : t('Fixed price'),
         ...(billingDetails?.image_count ? { unit: 'image' as const } : {}),
         value: values.price
-          ? formatPricingAmount(values.price, currency)
+          ? formatPricingAmount(values.price, currency, showPreviewSymbol)
           : t('Empty'),
       },
       ...pricingAdjustmentRows(billingDetails, t),
@@ -296,22 +299,24 @@ export function buildPreviewRows(
 
   let audioInputValue =
     laneEnabled.audioInput && lanePrices.audioInput
-      ? formatPricingAmount(lanePrices.audioInput, currency)
+      ? formatPricingAmount(lanePrices.audioInput, currency, showPreviewSymbol)
       : t('Empty')
   let audioOutputValue =
     laneEnabled.audioOutput && lanePrices.audioOutput
-      ? formatPricingAmount(lanePrices.audioOutput, currency)
+      ? formatPricingAmount(lanePrices.audioOutput, currency, showPreviewSymbol)
       : t('Empty')
   if (billingDetails?.audio_input_price !== undefined) {
     audioInputValue = formatPricingAmount(
       billingDetails.audio_input_price,
-      currency
+      currency,
+      false
     )
   }
   if (billingDetails?.audio_output_price !== undefined) {
     audioOutputValue = formatPricingAmount(
       billingDetails.audio_output_price,
-      currency
+      currency,
+      false
     )
   }
   let createCacheLabel = t('Cache write price')
@@ -325,7 +330,7 @@ export function buildPreviewRows(
       key: 'inputPrice',
       label: t('Input price'),
       value: promptPrice
-        ? formatPricingAmount(promptPrice, currency)
+        ? formatPricingAmount(promptPrice, currency, showPreviewSymbol)
         : t('Empty'),
     },
     {
@@ -333,7 +338,11 @@ export function buildPreviewRows(
       label: t('Completion price'),
       value:
         laneEnabled.completion && lanePrices.completion
-          ? formatPricingAmount(lanePrices.completion, currency)
+          ? formatPricingAmount(
+              lanePrices.completion,
+              currency,
+              showPreviewSymbol
+            )
           : t('Empty'),
     },
     {
@@ -341,7 +350,7 @@ export function buildPreviewRows(
       label: t('Cache read price'),
       value:
         laneEnabled.cache && lanePrices.cache
-          ? formatPricingAmount(lanePrices.cache, currency)
+          ? formatPricingAmount(lanePrices.cache, currency, showPreviewSymbol)
           : t('Empty'),
     },
     {
@@ -349,7 +358,11 @@ export function buildPreviewRows(
       label: createCacheLabel,
       value:
         laneEnabled.createCache && lanePrices.createCache
-          ? formatPricingAmount(lanePrices.createCache, currency)
+          ? formatPricingAmount(
+              lanePrices.createCache,
+              currency,
+              showPreviewSymbol
+            )
           : t('Empty'),
     },
     {
@@ -357,7 +370,7 @@ export function buildPreviewRows(
       label: t('Image input price'),
       value:
         laneEnabled.image && lanePrices.image
-          ? formatPricingAmount(lanePrices.image, currency)
+          ? formatPricingAmount(lanePrices.image, currency, showPreviewSymbol)
           : t('Empty'),
     },
     {
@@ -381,7 +394,8 @@ export function buildPreviewRows(
       label: t('Cache create (1h) price'),
       value: formatPricingAmount(
         Number(lanePrices.createCache) * CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
-        currency
+        currency,
+        false
       ),
     })
   }
@@ -395,7 +409,8 @@ export function buildPreviewRows(
       label: t('Cache create (12h) price'),
       value: formatPricingAmount(
         Number(lanePrices.createCache) * OPENAI_CACHE_CREATION_12H_MULTIPLIER,
-        currency
+        currency,
+        false
       ),
     })
   }

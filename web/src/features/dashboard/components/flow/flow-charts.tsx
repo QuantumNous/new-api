@@ -41,6 +41,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -401,6 +402,17 @@ export function FlowCharts(props: FlowChartsProps) {
       metric === 'quota' ? formatQuota(value) : formatFlowMetricNumber(value),
     [metric]
   )
+  // The visible option label replaces the '$' with the guantou icon; the
+  // search text keeps the plain string formatter.
+  const renderNodeMetricValue = useCallback(
+    (value: number) =>
+      metric === 'quota' ? (
+        <CurrencyValue quota={value} />
+      ) : (
+        formatFlowMetricNumber(value)
+      ),
+    [metric]
+  )
   // Explicit filters (the chips/dropdown control) narrow the rows that feed the
   // chart. They are intentionally independent from the click-to-highlight state
   // below so selecting a filter never dims a node, it removes unrelated rows.
@@ -644,6 +656,7 @@ export function FlowCharts(props: FlowChartsProps) {
             stageLabels={FLOW_STAGE_LABEL_KEYS}
             metricLabel={metricLabel}
             formatMetricValue={formatNodeMetricValue}
+            renderMetricValue={renderNodeMetricValue}
             options={nodeFilterOptions}
             selectedNodes={selectedNodes}
             onToggleNode={toggleFlowNodeFilter}

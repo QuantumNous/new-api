@@ -21,6 +21,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ActivityTimeCell } from '@/components/activity-time-cell'
+import { CurrencyValue } from '@/components/currency-value'
 import { BadgeCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { LongText } from '@/components/long-text'
@@ -33,7 +34,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { getCurrencyDisplay } from '@/lib/currency'
-import { formatQuota } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
@@ -258,7 +258,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
                   {t('Invited {{count}} users', { count: affCount })} ·{' '}
                   {t('Earnings')}:{' '}
                   <span className='tabular-nums'>
-                    {formatQuota(affHistoryQuota)}
+                    <CurrencyValue quota={affHistoryQuota} />
                   </span>
                 </LongText>
               )}

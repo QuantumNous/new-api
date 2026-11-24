@@ -54,6 +54,7 @@ import {
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
+import { PricingCurrencySymbol } from '@/features/model-pricing/pricing-currency-symbol'
 import { getTaskUsagePriceUnitLabelKey } from '@/features/pricing/lib/dynamic-price'
 import {
   getTaskEnumFields,
@@ -217,7 +218,10 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
                     )}
                   </span>
                   <span className='text-muted-foreground text-[11px] font-normal'>
-                    {(props.currency ?? USD_PRICING_CURRENCY).symbol}/
+                    <PricingCurrencySymbol
+                      currency={props.currency ?? USD_PRICING_CURRENCY}
+                    />
+                    /
                     {taskUsageUnitLabel(
                       definition,
                       i18n.language,
@@ -244,8 +248,10 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
                   )}
                 </span>
                 <span className='text-muted-foreground text-[11px] font-normal'>
-                  {(props.currency ?? USD_PRICING_CURRENCY).symbol}/
-                  {t('request')}
+                  <PricingCurrencySymbol
+                    currency={props.currency ?? USD_PRICING_CURRENCY}
+                  />
+                  /{t('request')}
                 </span>
               </div>
               <FillColumnPopover

@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
 import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -40,16 +41,12 @@ import {
   normalizeTierLabel,
   parseTaskTiersFromExpr,
 } from '@/features/pricing/lib/billing-expr'
-import {
-  formatTaskUsageUnitPrice,
-  getTaskUsagePriceUnitLabelKey,
-} from '@/features/pricing/lib/dynamic-price'
+import { getTaskUsagePriceUnitLabelKey } from '@/features/pricing/lib/dynamic-price'
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -80,7 +77,7 @@ import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
 interface DetailSegment {
-  text: string
+  text: ReactNode
   muted?: boolean
   danger?: boolean
 }
@@ -160,7 +157,15 @@ function buildTypeDetailSegments(
       })
     }
     segments.push({
-      text: `${t('Fee')}: ${formatLogQuota(other?.fee_quota ?? log.quota)}`,
+      text: (
+        <>
+          {t('Fee')}:{' '}
+          <CurrencyValue
+            quota={other?.fee_quota ?? log.quota}
+            options={{ digitsLarge: 4, digitsSmall: 6, abbreviate: false }}
+          />
+        </>
+      ),
       muted: true,
     })
     return segments
@@ -171,14 +176,6 @@ function buildTypeDetailSegments(
   const segments: DetailSegment[] = []
 
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
-  const formatPrice = (price: number) =>
-    `${formatBillingCurrencyFromUSD(price, priceOpts)}/M`
-  const formatPriceCompact = (price: number) =>
-    formatBillingCurrencyFromUSD(price, priceOpts)
-  const formatPriceList = (prices: string[], showUnit: boolean) => {
-    const text = prices.join(' / ')
-    return showUnit ? `${text}/M` : text
-  }
   const isTieredExpr = other.billing_mode === 'tiered_expr'
   const tieredSummary = getTieredBillingSummary(other)
   if (isTieredExpr && other.is_task) {
@@ -194,19 +191,43 @@ function buildTypeDetailSegments(
           normalizeTierLabel(other.matched_tier)
     )
     if (tier) {
-      const prices = Object.entries(tier.unitPrices).map(([field, price]) => {
+      const priceOptions = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
+      const priceNodes: ReactNode[] = []
+      Object.entries(tier.unitPrices).forEach(([field, price]) => {
         const definition = usageSchema?.[field]
         const unitKey = getTaskUsagePriceUnitLabelKey(definition?.unit)
         const unitLabel = taskUsageUnitLabel(definition, language, t(unitKey))
-        return `${field} ${formatTaskUsageUnitPrice(price, { tokenUnit: 'M' })}/${unitLabel}`
+        priceNodes.push(
+          <Fragment key={field}>
+            {field}{' '}
+            <CurrencyValue billingAmountUSD={price} options={priceOptions} />/
+            {unitLabel}
+          </Fragment>
+        )
       })
       if (tier.constant > 0) {
-        prices.push(
-          `${t('Additional charge')} ${formatTaskUsageUnitPrice(tier.constant, { tokenUnit: 'M' })}/${t('request')}`
+        priceNodes.push(
+          <Fragment key='constant'>
+            {t('Additional charge')}{' '}
+            <CurrencyValue
+              billingAmountUSD={tier.constant}
+              options={priceOptions}
+            />
+            /{t('request')}
+          </Fragment>
         )
       }
       segments.push({
-        text: `${tier.label || t('Default')} · ${prices.join(' · ')}`,
+        text: (
+          <>
+            {tier.label || t('Default')} ·{' '}
+            {priceNodes.reduce<ReactNode[]>((acc, price, index) => {
+              if (index > 0) acc.push(' · ')
+              acc.push(price)
+              return acc
+            }, [])}
+          </>
+        ),
       })
     } else {
       segments.push({
@@ -216,31 +237,48 @@ function buildTypeDetailSegments(
     }
   } else if (isTieredExpr) {
     if (tieredSummary) {
-      const baseEntries = tieredSummary.priceEntries
-        .filter((entry) => ['inputPrice', 'outputPrice'].includes(entry.field))
-        .map((entry) => formatPriceCompact(entry.price))
+      const baseEntries = tieredSummary.priceEntries.filter((entry) =>
+        ['inputPrice', 'outputPrice'].includes(entry.field)
+      )
       if (baseEntries.length > 0) {
         const tierLabel = tieredSummary.tier.label || t('Default')
         segments.push({
-          text: `${tierLabel} · ${formatPriceList(baseEntries, true)}`,
+          text: (
+            <>
+              {tierLabel} ·{' '}
+              {baseEntries.map((entry, index) => (
+                <Fragment key={entry.field}>
+                  {index > 0 ? ' / ' : ''}
+                  <CurrencyValue amountUSD={entry.price} options={priceOpts} />
+                </Fragment>
+              ))}
+              /M
+            </>
+          ),
         })
       }
 
-      const cacheEntries = tieredSummary.priceEntries
-        .filter((entry) =>
-          [
-            'cacheReadPrice',
-            'cacheCreatePrice',
-            'cacheCreate1hPrice',
-            'cacheCreate12hPrice',
-          ].includes(entry.field)
-        )
-        .map((entry) => {
-          return formatPriceCompact(entry.price)
-        })
+      const cacheEntries = tieredSummary.priceEntries.filter((entry) =>
+        [
+          'cacheReadPrice',
+          'cacheCreatePrice',
+          'cacheCreate1hPrice',
+          'cacheCreate12hPrice',
+        ].includes(entry.field)
+      )
       if (cacheEntries.length > 0) {
         segments.push({
-          text: `${t('Cache')} ${formatPriceList(cacheEntries, false)}`,
+          text: (
+            <>
+              {t('Cache')}{' '}
+              {cacheEntries.map((entry, index) => (
+                <Fragment key={entry.field}>
+                  {index > 0 ? ' / ' : ''}
+                  <CurrencyValue amountUSD={entry.price} options={priceOpts} />
+                </Fragment>
+              ))}
+            </>
+          ),
           muted: true,
         })
       }
@@ -257,14 +295,34 @@ function buildTypeDetailSegments(
               'cacheCreate12hPrice',
             ].includes(entry.field)
         )
-        .map((entry) =>
-          entry.unit
-            ? `${tieredSummary.tier.label || t('Default')} · ${t(entry.shortLabel)} ${formatPriceCompact(entry.price)}/${t(entry.unit)}`
-            : `${t(entry.shortLabel)} ${formatPrice(entry.price)}`
-        )
+        .map((entry) => ({
+          field: entry.field,
+          node: entry.unit ? (
+            <>
+              {tieredSummary.tier.label || t('Default')} · {t(entry.shortLabel)}{' '}
+              <CurrencyValue amountUSD={entry.price} options={priceOpts} />/
+              {t(entry.unit)}
+            </>
+          ) : (
+            <>
+              {t(entry.shortLabel)}{' '}
+              <CurrencyValue amountUSD={entry.price} options={priceOpts} />
+              /M
+            </>
+          ),
+        }))
       if (otherEntries.length > 0) {
         segments.push({
-          text: otherEntries.join(' · '),
+          text: (
+            <>
+              {otherEntries.map((item, index) => (
+                <Fragment key={item.field}>
+                  {index > 0 ? ' · ' : ''}
+                  {item.node}
+                </Fragment>
+              ))}
+            </>
+          ),
           muted: true,
         })
       }
@@ -279,41 +337,110 @@ function buildTypeDetailSegments(
     const isPerCall = isPerCallBilling(modelPrice)
     if (isPerCall && modelPrice != null) {
       segments.push({
-        text: `${t('Per-call')} · ${formatBillingCurrencyFromUSD(modelPrice, priceOpts)}`,
+        text: (
+          <>
+            {t('Per-call')} ·{' '}
+            <CurrencyValue amountUSD={modelPrice} options={priceOpts} />
+          </>
+        ),
       })
     } else if (other.model_ratio != null) {
       const inputPriceUSD = other.model_ratio * 2.0
-      const baseEntries = [formatPriceCompact(inputPriceUSD)]
+      const standardEntries = [
+        {
+          key: 'input',
+          node: <CurrencyValue amountUSD={inputPriceUSD} options={priceOpts} />,
+        },
+      ]
       if (other.completion_ratio != null) {
-        baseEntries.push(
-          formatPriceCompact(inputPriceUSD * other.completion_ratio)
-        )
+        standardEntries.push({
+          key: 'output',
+          node: (
+            <CurrencyValue
+              amountUSD={inputPriceUSD * other.completion_ratio}
+              options={priceOpts}
+            />
+          ),
+        })
       }
       segments.push({
-        text: `${t('Standard')} · ${formatPriceList(baseEntries, true)}`,
+        text: (
+          <>
+            {t('Standard')} ·{' '}
+            {standardEntries.map((item, index) => (
+              <Fragment key={item.key}>
+                {index > 0 ? ' / ' : ''}
+                {item.node}
+              </Fragment>
+            ))}
+            /M
+          </>
+        ),
       })
 
       if (hasAnyCacheTokens(other)) {
         const cacheEntries = [
           other.cache_ratio != null && other.cache_ratio !== 1
-            ? formatPriceCompact(inputPriceUSD * other.cache_ratio)
+            ? {
+                key: 'cache',
+                node: (
+                  <CurrencyValue
+                    amountUSD={inputPriceUSD * other.cache_ratio}
+                    options={priceOpts}
+                  />
+                ),
+              }
             : null,
           other.cache_creation_ratio != null && other.cache_creation_ratio !== 1
-            ? formatPriceCompact(inputPriceUSD * other.cache_creation_ratio)
+            ? {
+                key: 'cache-create',
+                node: (
+                  <CurrencyValue
+                    amountUSD={inputPriceUSD * other.cache_creation_ratio}
+                    options={priceOpts}
+                  />
+                ),
+              }
             : null,
           other.cache_creation_ratio_1h != null &&
           other.cache_creation_ratio_1h !== 0
-            ? formatPriceCompact(inputPriceUSD * other.cache_creation_ratio_1h)
+            ? {
+                key: 'cache-1h',
+                node: (
+                  <CurrencyValue
+                    amountUSD={inputPriceUSD * other.cache_creation_ratio_1h}
+                    options={priceOpts}
+                  />
+                ),
+              }
             : null,
           other.cache_creation_ratio_12h != null &&
           other.cache_creation_ratio_12h !== 0
-            ? formatPriceCompact(inputPriceUSD * other.cache_creation_ratio_12h)
+            ? {
+                key: 'cache-12h',
+                node: (
+                  <CurrencyValue
+                    amountUSD={inputPriceUSD * other.cache_creation_ratio_12h}
+                    options={priceOpts}
+                  />
+                ),
+              }
             : null,
-        ].filter(Boolean) as string[]
+        ].filter(Boolean) as Array<{ key: string; node: ReactNode }>
 
         if (cacheEntries.length > 0) {
           segments.push({
-            text: `${t('Cache')} ${formatPriceList(cacheEntries, false)}`,
+            text: (
+              <>
+                {t('Cache')}{' '}
+                {cacheEntries.map((item, index) => (
+                  <Fragment key={item.key}>
+                    {index > 0 ? ' / ' : ''}
+                    {item.node}
+                  </Fragment>
+                ))}
+              </>
+            ),
             muted: true,
           })
         }

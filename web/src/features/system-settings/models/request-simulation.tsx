@@ -38,9 +38,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
-  formatPricingAmount,
+  USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
+import { PricingAmount } from '@/features/model-pricing/pricing-currency-symbol'
 import { useBillingTime } from '@/features/pricing/hooks/use-billing-time'
 import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
@@ -353,10 +354,10 @@ export function RequestSimulation(props: RequestSimulationProps) {
           >
             <p className='font-medium'>
               {t('Simulated request cost')}:{' '}
-              {formatPricingAmount(
-                success.cost / (props.mode === 'token' ? 1_000_000 : 1),
-                props.currency
-              )}
+              <PricingAmount
+                value={success.cost / (props.mode === 'token' ? 1_000_000 : 1)}
+                currency={props.currency ?? USD_PRICING_CURRENCY}
+              />
               {success.billingUnit === 'request' && `/${t('request')}`}
             </p>
             {success.matchedTier && (

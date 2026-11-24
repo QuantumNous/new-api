@@ -50,10 +50,10 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  formatPricingAmount,
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
+import { PricingAmount } from '@/features/model-pricing/pricing-currency-symbol'
 import { useBillingTime } from '@/features/pricing/hooks/use-billing-time'
 import {
   BILLING_EXTRA_VARS,
@@ -870,7 +870,10 @@ function CostEstimator({ effectiveExpr, fullExpr, currency }: EstimatorProps) {
           <div className='flex items-center gap-2'>
             <span className='font-medium'>
               {t('Estimated cost')}:{' '}
-              {formatPricingAmount(result.cost / 1_000_000, currency)}
+              <PricingAmount
+                value={result.cost / 1_000_000}
+                currency={currency}
+              />
               {result.billingUnit === 'request' && `/${t('request')}`}
             </span>
             {result.matchedTier && (

@@ -20,12 +20,12 @@ import { Share2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { CurrencyValue } from '@/components/currency-value'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatQuota } from '@/lib/format'
 
 import type { UserWalletData } from '../types'
 
@@ -83,16 +83,22 @@ export function AffiliateRewardsCard({
 
         <div className='grid grid-cols-3 gap-1.5 text-center'>
           {[
-            [t('Pending'), formatQuota(user?.aff_quota ?? 0)],
-            [t('Total Earned'), formatQuota(user?.aff_history_quota ?? 0)],
-            [t('Invites'), String(user?.aff_count ?? 0)],
-          ].map(([label, value]) => (
-            <div key={label}>
+            {
+              label: t('Pending'),
+              value: <CurrencyValue quota={user?.aff_quota ?? 0} />,
+            },
+            {
+              label: t('Total Earned'),
+              value: <CurrencyValue quota={user?.aff_history_quota ?? 0} />,
+            },
+            { label: t('Invites'), value: String(user?.aff_count ?? 0) },
+          ].map((item) => (
+            <div key={item.label}>
               <div className='text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase'>
-                {label}
+                {item.label}
               </div>
               <div className='mt-0.5 truncate text-sm font-semibold tabular-nums'>
-                {value}
+                {item.value}
               </div>
             </div>
           ))}

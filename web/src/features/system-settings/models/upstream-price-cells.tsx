@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { CurrencyIcon } from '@/components/currency-value'
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
@@ -34,6 +35,22 @@ import {
   useSyncPriceSelection,
 } from './upstream-ratio-sync-helpers'
 import type { PricingSyncRow } from './upstream-ratio-sync-table'
+
+/**
+ * A sync price value formatted in USD: the '$' symbol is replaced with the
+ * guantou icon.
+ */
+export function SyncPriceValue({ value }: { value: string }) {
+  if (value.startsWith('$')) {
+    return (
+      <>
+        <CurrencyIcon />
+        {value.slice(1)}
+      </>
+    )
+  }
+  return value
+}
 
 export function SyncPriceCell(props: {
   values: PricingSyncValues
@@ -98,7 +115,9 @@ export function SyncPriceCell(props: {
   if (kind === 'request') {
     return (
       <span className='whitespace-nowrap'>
-        <span className='font-medium tabular-nums'>{lines[0].value}</span>
+        <span className='font-medium tabular-nums'>
+          <SyncPriceValue value={lines[0].value} />
+        </span>
         <span className='text-muted-foreground'> / {t('request')}</span>
       </span>
     )
@@ -135,7 +154,9 @@ function SyncPriceMetrics(props: {
           <dt className='text-muted-foreground text-xs! leading-4'>
             {line.label}
           </dt>
-          <dd className='leading-5 font-medium tabular-nums'>{line.value}</dd>
+          <dd className='leading-5 font-medium tabular-nums'>
+            <SyncPriceValue value={line.value} />
+          </dd>
         </div>
       ))}
     </dl>

@@ -3474,7 +3474,6 @@
     "Leave empty to use account email": "留空以使用账户邮箱",
     "Leave empty to use default": "留空使用默认",
     "Leave empty to use system temp directory": "留空使用系统临时目录",
-    "Leave empty to use the site default ({{amount}})": "留空则使用系统默认值（{{amount}}）",
     "Leave empty to use username": "留空以使用用户名",
     "Leave the final split empty as the fallback for models not matched above.": "将最后一个分流留空作为兜底，用于匹配前面未命中的模型。",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "只有最后一个兜底分流可以留空；它会匹配前面未命中的客户端模型。",
@@ -5103,7 +5102,6 @@
     "Redemption failed": "兑换失败",
     "Redemption failed, please try again later": "兑换失败，请稍后重试",
     "Redemption quota must be positive": "兑换码额度必须大于 0",
-    "Redemption successful! Added: {{quota}}": "兑换成功！已添加：{{quota}}",
     "Redirect {{model}}": "重定向 {{model}}",
     "Redirect fetched upstream names to the names your users call.": "把拉取到的上游名称重定向为用户调用的名称。",
     "Redirect panel": "重定向面板",
@@ -7405,6 +7403,9 @@
     "Zhipu V4": "智谱 V4",
     "Zoom": "缩放",
     "By clicking sign in, you agree to our": "点击登录即表示您同意我们的",
-    "By creating an account, you agree to our": "创建账户即表示您同意我们的"
+    "By creating an account, you agree to our": "创建账户即表示您同意我们的",
+    "Redemption successful! Added:": "兑换成功！已添加：",
+    "Leave empty to use the site default (<amount/>)": "留空则使用系统默认值（<amount/>）",
+    "Price (/1K calls)": "价格（/1K 次）"
   }
 }

@@ -140,7 +140,7 @@ const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   locale: undefined,
 }
 
-const DISPLAY_TYPE_VALUES = ['USD', 'CNY', 'TOKENS', 'CUSTOM'] as const
+const DISPLAY_TYPE_VALUES = ['USD', 'CNY', 'TOKENS', 'CUSTOM', 'GTC'] as const
 type DisplayTypeLiteral = (typeof DISPLAY_TYPE_VALUES)[number]
 
 export function isCurrencyDisplayType(
@@ -154,7 +154,7 @@ export function isCurrencyDisplayType(
 
 export function parseCurrencyDisplayType(
   value: unknown,
-  fallback: CurrencyDisplayType = 'USD'
+  fallback: CurrencyDisplayType = 'GTC'
 ): CurrencyDisplayType {
   return isCurrencyDisplayType(value) ? value : fallback
 }
@@ -204,6 +204,9 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
         kind: 'tokens',
         quotaPerUnit: config.quotaPerUnit,
       }
+    // GTC formats like USD (rate 1, '$' strings); the guantou icon is chosen
+    // at the component level from config.quotaDisplayType.
+    case 'GTC':
     case 'USD':
     default:
       return {
@@ -366,6 +369,18 @@ export function getCurrencyDisplay() {
   const config = getConfig()
   const meta = getDisplayMeta(config)
   return { config, meta }
+}
+
+/**
+ * Whether billing amounts display in the guantou coin unit: either the GTC
+ * display mode, or token display mode where billing falls back to GTC. Used
+ * to decide when the '$' symbol is replaced with the guantou currency icon.
+ */
+export function isBillingGTCDisplay(): boolean {
+  const { config } = getCurrencyDisplay()
+  return (
+    config.quotaDisplayType === 'GTC' || config.quotaDisplayType === 'TOKENS'
+  )
 }
 
 /**
@@ -555,6 +570,8 @@ export function getCurrencyLabel(): string {
       return 'CNY'
     case 'CUSTOM':
       return meta.kind === 'custom' ? meta.symbol : 'Custom'
+    case 'GTC':
+      return 'GTC'
     case 'USD':
     default:
       return 'USD'

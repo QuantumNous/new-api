@@ -458,7 +458,11 @@ it('keeps full mobile information without group or quota section headings', asyn
     await renderKeysPage()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     expect(screen.queryByText('额度 ($)')).not.toBeInTheDocument()
-    expect(screen.getByText('($)')).toBeInTheDocument()
+    // The '$' unit label is replaced with the guantou icon on the card.
+    expect(screen.getByText('()')).toBeInTheDocument()
+    expect(
+      screen.getByText('()').querySelector('img[src="/guantou-coin.svg"]')
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: /剩余 80;/ })).toBeInTheDocument()
     expect(screen.getByText('80')).toBeInTheDocument()
     expect(screen.getByText('120')).toBeInTheDocument()
@@ -496,7 +500,7 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   const quota = screen.getByRole('button', {
     name: /Unlimited; Used amount 4,490.16/,
   })
-  expect(quota).toHaveTextContent('Remaining($)UnlimitedUsed amount4,490.16')
+  expect(quota).toHaveTextContent('Remaining()UnlimitedUsed amount4,490.16')
   expect(quota.parentElement).toHaveClass('w-full')
   expect(quota.parentElement).not.toHaveClass('max-w-45')
   expect(quota.querySelector('[data-slot="api-key-quota-values"]')).toHaveClass(

@@ -203,8 +203,8 @@ it('shows each changed price of a modified model as a complete old → new line'
   ).getAllByRole('listitem')
 
   expect(changes).toHaveLength(2)
-  expect(changes[0]).toHaveTextContent('Input $0.27 → $0.3')
-  expect(changes[1]).toHaveTextContent('Output $1.08 → $1.2 +1 more')
+  expect(changes[0]).toHaveTextContent('Input 0.27 → 0.3')
+  expect(changes[1]).toHaveTextContent('Output 1.08 → 1.2 +1 more')
 })
 
 it('counts unsaved models on the save button and in the page status', async () => {
@@ -289,7 +289,7 @@ it('shows the saved and draft prices above the editor and undoes them from there
   })
   expect(within(card).getByText('Saved price')).toBeVisible()
   expect(within(card).getByText('Price after saving')).toBeVisible()
-  expect(within(card).getByText('$0.3').tagName).toBe('MARK')
+  expect(within(card).getByText('0.3').tagName).toBe('MARK')
 
   await user.click(within(card).getByRole('button', { name: 'Undo changes' }))
 

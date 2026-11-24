@@ -33,6 +33,7 @@ import {
   type ModelRow,
   type PriceChangeKind,
 } from './model-pricing-snapshots'
+import { SyncPriceValue } from './upstream-price-cells'
 import {
   getSyncExpressionPricing,
   getSyncPriceLines,
@@ -180,9 +181,13 @@ export function PriceChangeSummary(props: { row: ModelRow }) {
         <li key={change.key} className='max-w-full break-words'>
           {change.label}{' '}
           {change.old !== undefined && (
-            <span className='tabular-nums'>{change.old} → </span>
+            <span className='tabular-nums'>
+              <SyncPriceValue value={change.old} /> →{' '}
+            </span>
           )}
-          <span className='font-semibold tabular-nums'>{change.value}</span>
+          <span className='font-semibold tabular-nums'>
+            <SyncPriceValue value={change.value} />
+          </span>
           {index === 1 && hidden > 0 && (
             <span> {t('+{{count}} more', { count: hidden })}</span>
           )}
@@ -221,10 +226,10 @@ function PriceValues(props: {
                   {compared &&
                   compared.get(priceLineKey(group, line)) !== line.value ? (
                     <mark className='rounded-sm bg-amber-500/25 px-0.5 text-inherit'>
-                      {line.value}
+                      <SyncPriceValue value={line.value} />
                     </mark>
                   ) : (
-                    line.value
+                    <SyncPriceValue value={line.value} />
                   )}
                 </dd>
               </div>

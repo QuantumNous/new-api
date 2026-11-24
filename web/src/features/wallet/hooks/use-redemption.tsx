@@ -20,8 +20,8 @@ import i18next from 'i18next'
 import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { getSelf } from '@/lib/api'
-import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { redeemTopupCode } from '../api'
@@ -46,9 +46,10 @@ export function useRedemption() {
       if (response.success && response.data) {
         const quotaAdded = response.data
         toast.success(
-          i18next.t('Redemption successful! Added: {{quota}}', {
-            quota: formatQuota(quotaAdded),
-          })
+          <>
+            {i18next.t('Redemption successful! Added:')}{' '}
+            <CurrencyValue quota={quotaAdded} />
+          </>
         )
         await getSelf()
         return true

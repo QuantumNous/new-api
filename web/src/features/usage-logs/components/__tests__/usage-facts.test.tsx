@@ -127,8 +127,8 @@ test('splits OpenAI cache writes into 30-minute and 12-hour rows with their pric
   expect(rowValue('Cache Write (30m)')).toBe('500')
   expect(rowValue('Cache Write (12h)')).toBe('1,000')
   expect(screen.queryByText('Cache Write')).toBeNull()
-  expect(rowValue('Cache Creation (30m)')).toBe('$12.5/M')
-  expect(rowValue('Cache Creation (12h)')).toBe('$25/M')
+  expect(rowValue('Cache Creation (30m)')).toBe('12.5/M')
+  expect(rowValue('Cache Creation (12h)')).toBe('25/M')
   queryClient.clear()
 })
 

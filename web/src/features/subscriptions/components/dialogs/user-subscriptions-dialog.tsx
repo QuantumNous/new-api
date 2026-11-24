@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CurrencyValue } from '@/components/currency-value'
 import {
   DataTableRowActionMenu,
   StaticDataTable,
@@ -48,7 +49,6 @@ import {
   SheetDescription,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
-import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getServerMessage } from '@/lib/server-error-message'
 
@@ -339,9 +339,14 @@ export function UserSubscriptionsDialog(props: Props) {
                     const sub = record.subscription
                     const total = Number(sub.amount_total || 0)
                     const used = Number(sub.amount_used || 0)
-                    return total > 0
-                      ? `${formatQuota(used)}/${formatQuota(total)}`
-                      : t('Unlimited')
+                    return total > 0 ? (
+                      <>
+                        <CurrencyValue quota={used} />/
+                        <CurrencyValue quota={total} />
+                      </>
+                    ) : (
+                      t('Unlimited')
+                    )
                   },
                 },
                 {

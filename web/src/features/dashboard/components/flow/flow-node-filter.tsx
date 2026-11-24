@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Filter, X } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
@@ -50,6 +50,8 @@ interface FlowNodeFilterControlProps {
   stageLabels: Record<FlowNodeKind, string>
   metricLabel: string
   formatMetricValue: (value: number) => string
+  /** Rich rendering for the visible option label (search text stays a string). */
+  renderMetricValue?: (value: number) => ReactNode
   options: FlowNodeFilterOption[]
   selectedNodes: FlowNodeFilter[]
   onToggleNode: (filter: FlowNodeFilter) => void
@@ -170,7 +172,9 @@ export function FlowNodeFilterControl(props: FlowNodeFilterControlProps) {
                             <span className='text-muted-foreground flex shrink-0 items-center gap-1 text-xs'>
                               <span>{props.metricLabel}</span>
                               <span className='font-mono'>
-                                {metricValueLabel}
+                                {props.renderMetricValue
+                                  ? props.renderMetricValue(option.valueRaw)
+                                  : metricValueLabel}
                               </span>
                             </span>
                           </CommandItem>

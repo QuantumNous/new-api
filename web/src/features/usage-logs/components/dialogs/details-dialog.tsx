@@ -50,8 +50,10 @@ import {
   Info,
   LogIn,
 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -62,8 +64,7 @@ import { BILLING_PRICING_VARS } from '@/features/pricing/lib/billing-expr'
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import { formatTokens, formatUseTime } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -94,6 +95,11 @@ import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DetailRow, DetailSection } from './log-detail-layout'
+
+const LOG_QUOTA_OPTIONS = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
+const fmtLogQuota = (quota: number) => (
+  <CurrencyValue quota={quota} options={LOG_QUOTA_OPTIONS} />
+)
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -179,9 +185,11 @@ function BillingBreakdown(props: {
   const isTieredExpr = other.billing_mode === 'tiered_expr'
   const tieredSummary = getTieredBillingSummary(other)
 
-  const rows: Array<{ label: string; value: string }> = []
+  const rows: Array<{ label: string; value: ReactNode }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
-  const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
+  const fmtPrice = (usd: number) => (
+    <CurrencyValue amountUSD={usd} options={priceOpts} />
+  )
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
 
   if (isTieredExpr) {
@@ -199,7 +207,11 @@ function BillingBreakdown(props: {
       for (const entry of tieredSummary.priceEntries) {
         rows.push({
           label: t(entry.shortLabel),
-          value: `${fmtPrice(entry.price)}/${entry.unit ? t(entry.unit) : 'M'}`,
+          value: (
+            <>
+              {fmtPrice(entry.price)}/{entry.unit ? t(entry.unit) : 'M'}
+            </>
+          ),
         })
       }
     } else {
@@ -221,13 +233,13 @@ function BillingBreakdown(props: {
     if (other.model_ratio != null) {
       rows.push({
         label: t('Input'),
-        value: `${fmtPrice(baseInputUSD)}/M`,
+        value: <>{fmtPrice(baseInputUSD)}/M</>,
       })
     }
     if (other.completion_ratio != null && other.model_ratio != null) {
       rows.push({
         label: t('Output'),
-        value: `${fmtPrice(baseInputUSD * other.completion_ratio)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.completion_ratio)}/M</>,
       })
     }
   }
@@ -250,7 +262,7 @@ function BillingBreakdown(props: {
     if (other.cache_ratio != null && other.cache_ratio !== 1) {
       rows.push({
         label: t('Cache Read'),
-        value: `${fmtPrice(baseInputUSD * other.cache_ratio)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.cache_ratio)}/M</>,
       })
     }
     if (
@@ -261,7 +273,7 @@ function BillingBreakdown(props: {
         label: hasCacheWrite12h
           ? t('Cache Creation (30m)')
           : t('Cache Creation'),
-        value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.cache_creation_ratio)}/M</>,
       })
     }
     if (
@@ -270,7 +282,7 @@ function BillingBreakdown(props: {
     ) {
       rows.push({
         label: t('Cache Creation (5m)'),
-        value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio_5m)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.cache_creation_ratio_5m)}/M</>,
       })
     }
     if (
@@ -279,7 +291,7 @@ function BillingBreakdown(props: {
     ) {
       rows.push({
         label: t('Cache Creation (1h)'),
-        value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio_1h)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.cache_creation_ratio_1h)}/M</>,
       })
     }
     if (
@@ -288,7 +300,7 @@ function BillingBreakdown(props: {
     ) {
       rows.push({
         label: t('Cache Creation (12h)'),
-        value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio_12h)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.cache_creation_ratio_12h)}/M</>,
       })
     }
   }
@@ -297,7 +309,7 @@ function BillingBreakdown(props: {
     if (other.audio_ratio != null && other.audio_ratio !== 1) {
       rows.push({
         label: t('Audio input'),
-        value: `${fmtPrice(baseInputUSD * other.audio_ratio)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.audio_ratio)}/M</>,
       })
     }
 
@@ -307,14 +319,14 @@ function BillingBreakdown(props: {
     ) {
       rows.push({
         label: t('Audio output'),
-        value: `${fmtPrice(baseInputUSD * other.audio_completion_ratio)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.audio_completion_ratio)}/M</>,
       })
     }
 
     if (other.image_ratio != null && other.image_ratio !== 1) {
       rows.push({
         label: t('Image input'),
-        value: `${fmtPrice(baseInputUSD * other.image_ratio)}/M`,
+        value: <>{fmtPrice(baseInputUSD * other.image_ratio)}/M</>,
       })
     }
   }
@@ -322,14 +334,32 @@ function BillingBreakdown(props: {
   if (other.web_search && other.web_search_call_count) {
     rows.push({
       label: t('Web Search'),
-      value: `${other.web_search_call_count}x${other.web_search_price ? ` (${fmtPrice(other.web_search_price)})` : ''}`,
+      value: (
+        <>
+          {other.web_search_call_count}x
+          {other.web_search_price ? (
+            <> ({fmtPrice(other.web_search_price)})</>
+          ) : (
+            ''
+          )}
+        </>
+      ),
     })
   }
 
   if (other.file_search && other.file_search_call_count) {
     rows.push({
       label: t('File Search'),
-      value: `${other.file_search_call_count}x${other.file_search_price ? ` (${fmtPrice(other.file_search_price)})` : ''}`,
+      value: (
+        <>
+          {other.file_search_call_count}x
+          {other.file_search_price ? (
+            <> ({fmtPrice(other.file_search_price)})</>
+          ) : (
+            ''
+          )}
+        </>
+      ),
     })
   }
 
@@ -381,11 +411,7 @@ function BillingBreakdown(props: {
           ))}
         </>
       )}
-      <DetailRow
-        label={t('Total Cost')}
-        value={formatLogQuota(log.quota)}
-        mono
-      />
+      <DetailRow label={t('Total Cost')} value={fmtLogQuota(log.quota)} mono />
     </DetailSection>
   )
 }
@@ -408,7 +434,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 
   if (!hasTokens) return null
 
-  const rows: Array<{ label: string; value: string }> = []
+  const rows: Array<{ label: string; value: ReactNode }> = []
 
   rows.push({ label: t('Input Tokens'), value: promptTokens.toLocaleString() })
   rows.push({
@@ -916,7 +942,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             )}
             <DetailRow
               label={t('Fee Amount')}
-              value={formatLogQuota(other.fee_quota ?? props.log.quota)}
+              value={fmtLogQuota(other.fee_quota ?? props.log.quota)}
               mono
             />
           </DetailSection>
@@ -1324,7 +1350,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             {other.subscription_pre_consumed != null && (
               <DetailRow
                 label={t('Pre-consumed')}
-                value={formatLogQuota(other.subscription_pre_consumed)}
+                value={fmtLogQuota(other.subscription_pre_consumed)}
                 mono
               />
             )}
@@ -1332,21 +1358,31 @@ export function DetailsDialog(props: DetailsDialogProps) {
               other.subscription_post_delta !== 0 && (
                 <DetailRow
                   label={t('Post Delta')}
-                  value={formatLogQuota(other.subscription_post_delta)}
+                  value={fmtLogQuota(other.subscription_post_delta)}
                   mono
                 />
               )}
             {other.subscription_consumed != null && (
               <DetailRow
                 label={t('Final Consumed')}
-                value={formatLogQuota(other.subscription_consumed)}
+                value={fmtLogQuota(other.subscription_consumed)}
                 mono
               />
             )}
             {other.subscription_remain != null && (
               <DetailRow
                 label={t('Remaining')}
-                value={`${formatLogQuota(other.subscription_remain)}${other.subscription_total != null ? ` / ${formatLogQuota(other.subscription_total)}` : ''}`}
+                value={
+                  <>
+                    {fmtLogQuota(other.subscription_remain)}
+                    {other.subscription_total != null && (
+                      <>
+                        {' / '}
+                        {fmtLogQuota(other.subscription_total)}
+                      </>
+                    )}
+                  </>
+                }
                 mono
               />
             )}

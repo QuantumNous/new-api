@@ -20,6 +20,7 @@ import { Plus, X } from 'lucide-react'
 import { useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyIcon } from '@/components/currency-value'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -112,7 +113,10 @@ export function AmountOptionsVisualEditor({
                 className='text-base'
                 copyable={false}
               >
-                <span className='font-mono'>${amount}</span>
+                <span className='font-mono'>
+                  <CurrencyIcon />
+                  {amount}
+                </span>
                 <Button
                   type='button'
                   variant='ghost'

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyIcon, CurrencyValue } from '@/components/currency-value'
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { StatusBadge } from '@/components/status-badge'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
@@ -33,8 +34,15 @@ export function UserQuotaCell(props: UserQuotaCellProps) {
   const { t } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
 
-  const { meta: currency } = getCurrencyDisplay()
+  const { config, meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  // In GTC display mode the '$' unit label is replaced with the guantou icon.
+  const quotaUnitNode =
+    currency.kind === 'currency' && config.quotaDisplayType === 'GTC' ? (
+      <CurrencyIcon />
+    ) : (
+      quotaUnit
+    )
   const hasQuota = props.remaining !== 0 || props.used !== 0
   const formattedRemaining = formatQuotaWithCurrency(props.remaining, {
     showSymbol: false,
@@ -45,15 +53,32 @@ export function UserQuotaCell(props: UserQuotaCellProps) {
 
   return (
     <QuotaDetailsPopover
-      title={`${t('Quota')} (${quotaUnit})`}
+      title={
+        <>
+          {t('Quota')} ({quotaUnitNode})
+        </>
+      }
       triggerLabel={
         hasQuota
           ? `${t('Available Balance')} ${formattedRemaining}; ${t('Used amount')} ${formattedUsed}`
           : t('No Quota')
       }
       details={[
-        { label: t('Available Balance'), value: formattedRemaining },
-        { label: t('Total Used'), value: formattedUsed },
+        {
+          label: t('Available Balance'),
+          value: (
+            <CurrencyValue
+              quota={props.remaining}
+              options={{ showSymbol: false }}
+            />
+          ),
+        },
+        {
+          label: t('Total Used'),
+          value: (
+            <CurrencyValue quota={props.used} options={{ showSymbol: false }} />
+          ),
+        },
       ]}
     >
       {hasQuota ? (

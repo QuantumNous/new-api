@@ -3474,7 +3474,6 @@
     "Leave empty to use account email": "Laissez vide pour utiliser l'e-mail du compte",
     "Leave empty to use default": "Laisser vide pour utiliser la valeur par défaut",
     "Leave empty to use system temp directory": "Laisser vide pour utiliser le répertoire temporaire",
-    "Leave empty to use the site default ({{amount}})": "Laissez vide pour utiliser la valeur par défaut du site ({{amount}})",
     "Leave empty to use username": "Laissez vide pour utiliser le nom d'utilisateur",
     "Leave the final split empty as the fallback for models not matched above.": "Laissez la dernière répartition vide comme solution de secours pour les modèles non appariés plus haut.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Laissez vide uniquement pour la dernière branche de repli ; elle reçoit les modèles client non associés plus haut.",
@@ -5103,7 +5102,6 @@
     "Redemption failed": "Rédemption échouée",
     "Redemption failed, please try again later": "Échec de l’échange, veuillez réessayer plus tard",
     "Redemption quota must be positive": "Le quota du code d'échange doit être positif",
-    "Redemption successful! Added: {{quota}}": "Échange réussi ! Ajouté : {{quota}}",
     "Redirect {{model}}": "Rediriger {{model}}",
     "Redirect fetched upstream names to the names your users call.": "Redirigez les noms en amont récupérés vers les noms utilisés par vos utilisateurs.",
     "Redirect panel": "Panneau de redirection",
@@ -7405,6 +7403,9 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "By clicking sign in, you agree to our": "En cliquant sur se connecter, vous acceptez nos",
-    "By creating an account, you agree to our": "En créant un compte, vous acceptez nos"
+    "By creating an account, you agree to our": "En créant un compte, vous acceptez nos",
+    "Redemption successful! Added:": "Échange réussi ! Ajouté :",
+    "Leave empty to use the site default (<amount/>)": "Laissez vide pour utiliser la valeur par défaut du site (<amount/>)",
+    "Price (/1K calls)": "Prix (/1K appels)"
   }
 }

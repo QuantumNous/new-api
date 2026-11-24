@@ -51,6 +51,7 @@ import {
   USD_PRICING_CURRENCY,
 } from './currency'
 import { modelPricingDisplay, pricingFromDraft, pricingRow } from './pricing'
+import { PricingPreviewValue } from './pricing-currency-symbol'
 
 export function ModelPricingPanel(props: {
   modelName: string
@@ -220,7 +221,10 @@ export function ModelPricingPanel(props: {
                       <div key={row.key}>
                         <dt className='text-muted-foreground'>{row.label}</dt>
                         <dd className='mt-1 font-mono tabular-nums'>
-                          {row.value}
+                          <PricingPreviewValue
+                            value={row.value}
+                            currency={currency}
+                          />
                           {row.unit !== 'none' && ' / 1M'}
                         </dd>
                       </div>

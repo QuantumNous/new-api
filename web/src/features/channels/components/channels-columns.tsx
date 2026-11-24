@@ -27,11 +27,12 @@ import {
   Shuffle,
   SlidersHorizontal,
 } from 'lucide-react'
-import { useState, useMemo, useContext, useEffect } from 'react'
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CurrencyValue } from '@/components/currency-value'
 import { BadgeListCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { ProviderBadge } from '@/components/provider-badge'
@@ -377,26 +378,38 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   const remainingFull = withSuffix(
     formatCurrencyFromUSD(balance, balanceFormatOptions)
   )
-  const usedDisplay =
+  // Inline values: in the table layout the '$' symbol is replaced with the
+  // guantou icon; the card layout and token displays keep plain strings.
+  const usedInlineOptions =
     usedFull.length > MAX_INLINE_BALANCE_CHARS
-      ? withSuffix(
-          formatQuotaWithCurrency(usedQuota, {
-            compact: true,
-            locale,
-            showSymbol: layout !== 'card',
-          })
-        )
-      : usedFull
-  const remainingDisplay =
+      ? { compact: true, locale }
+      : { digitsLarge: 2, digitsSmall: 4, abbreviate: true }
+  const usedDisplay: ReactNode =
+    layout !== 'card' && !tokenSuffix ? (
+      <CurrencyValue quota={usedQuota} options={usedInlineOptions} />
+    ) : (
+      withSuffix(
+        formatQuotaWithCurrency(usedQuota, {
+          ...usedInlineOptions,
+          showSymbol: layout !== 'card',
+        })
+      )
+    )
+  const remainingInlineOptions =
     remainingFull.length > MAX_INLINE_BALANCE_CHARS
-      ? withSuffix(
-          formatCurrencyFromUSD(balance, {
-            compact: true,
-            locale,
-            showSymbol: layout !== 'card',
-          })
-        )
-      : remainingFull
+      ? { compact: true, locale }
+      : { digitsLarge: 2, digitsSmall: 4, abbreviate: false }
+  const remainingDisplay: ReactNode =
+    layout !== 'card' && !tokenSuffix ? (
+      <CurrencyValue amountUSD={balance} options={remainingInlineOptions} />
+    ) : (
+      withSuffix(
+        formatCurrencyFromUSD(balance, {
+          ...remainingInlineOptions,
+          showSymbol: layout !== 'card',
+        })
+      )
+    )
   const usedLabel = `${t('Used:')} ${usedFull}`
   const remainingLabel = `${t('Remaining:')} ${remainingFull}`
   const maskedUsedLabel = `${t('Used:')} ${SENSITIVE_MASK}`
@@ -410,17 +423,20 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           <TooltipTrigger
             render={
               <StatusBadge
-                label={
-                  sensitiveVisible
-                    ? `${t('Used:')} ${usedDisplay}`
-                    : maskedUsedLabel
-                }
                 variant='neutral'
                 size='sm'
                 copyable={false}
                 showDot={false}
                 className='-ml-1.5 cursor-help'
-              />
+              >
+                {sensitiveVisible ? (
+                  <>
+                    {t('Used:')} {usedDisplay}
+                  </>
+                ) : (
+                  maskedUsedLabel
+                )}
+              </StatusBadge>
             }
           />
           <TooltipContent>
@@ -492,7 +508,9 @@ export function BalanceCell({ channel }: { channel: Channel }) {
       setIsUpdating(false)
     }
   }
-  let remainingBadgeLabel = sensitiveVisible ? remainingDisplay : SENSITIVE_MASK
+  let remainingBadgeLabel: ReactNode = sensitiveVisible
+    ? remainingDisplay
+    : SENSITIVE_MASK
   if (sensitiveVisible && isUpdating) {
     remainingBadgeLabel = t('Updating...')
   } else if (sensitiveVisible && channel.type === 57) {
@@ -516,14 +534,15 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   }
   const remainingBadge = (
     <StatusBadge
-      label={remainingBadgeLabel}
       variant={remainingBadgeVariant}
       size='sm'
       copyable={false}
       showDot={false}
       className='cursor-pointer'
       onClick={isInferenceChannel ? undefined : handleClickUpdate}
-    />
+    >
+      {remainingBadgeLabel}
+    </StatusBadge>
   )
 
   return (
@@ -533,13 +552,14 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           <TooltipTrigger
             render={
               <StatusBadge
-                label={sensitiveVisible ? usedDisplay : SENSITIVE_MASK}
                 variant='neutral'
                 size='sm'
                 copyable={false}
                 showDot={false}
                 className='cursor-help'
-              />
+              >
+                {sensitiveVisible ? usedDisplay : SENSITIVE_MASK}
+              </StatusBadge>
             }
           />
           <TooltipContent>

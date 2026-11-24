@@ -78,7 +78,7 @@ test('the default threshold shows as an amount and is not saved again when only 
   const user = userEvent.setup()
   renderSettings()
   expect(
-    screen.getByRole('spinbutton', { name: 'Default reminder threshold (USD)' })
+    screen.getByRole('spinbutton', { name: 'Default reminder threshold (GTC)' })
   ).toHaveValue(0.002)
   await user.click(screen.getByRole('switch', { name: 'Force AUTH LOGIN' }))
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))
@@ -95,7 +95,7 @@ test('an edited default threshold is saved in quota units', async () => {
   const user = userEvent.setup()
   renderSettings()
   const input = screen.getByRole('spinbutton', {
-    name: 'Default reminder threshold (USD)',
+    name: 'Default reminder threshold (GTC)',
   })
   await user.clear(input)
   await user.type(input, '1')
@@ -115,7 +115,7 @@ test('turning the reminder off hides the default threshold and saves the switch'
   await user.click(screen.getByRole('switch', { name: 'Low balance reminder' }))
   expect(
     screen.queryByRole('spinbutton', {
-      name: 'Default reminder threshold (USD)',
+      name: 'Default reminder threshold (GTC)',
     })
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))

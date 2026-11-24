@@ -25,6 +25,7 @@ import {
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
+import { PricingCurrencySymbol } from '@/features/model-pricing/pricing-currency-symbol'
 import { cn } from '@/lib/utils'
 
 import {
@@ -45,7 +46,9 @@ export function PriceInput(props: {
   return (
     <InputGroup className='has-[[data-pricing-error]]:h-auto has-[[data-pricing-error]]:flex-wrap'>
       <InputGroupAddon>
-        {(props.currency ?? USD_PRICING_CURRENCY).symbol}
+        <PricingCurrencySymbol
+          currency={props.currency ?? USD_PRICING_CURRENCY}
+        />
       </InputGroupAddon>
       <PricingAmountInput
         grouped
@@ -60,7 +63,10 @@ export function PriceInput(props: {
         onChange={props.onChange}
       />
       <InputGroupAddon align='inline-end'>
-        {(props.currency ?? USD_PRICING_CURRENCY).symbol}/1M
+        <PricingCurrencySymbol
+          currency={props.currency ?? USD_PRICING_CURRENCY}
+        />
+        /1M
       </InputGroupAddon>
     </InputGroup>
   )

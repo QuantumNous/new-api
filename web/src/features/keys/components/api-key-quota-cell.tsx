@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyIcon, CurrencyValue } from '@/components/currency-value'
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
@@ -37,8 +38,15 @@ type ApiKeyQuotaCellProps = {
 export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
-  const { meta: currency } = getCurrencyDisplay()
+  const { config, meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  // In GTC display mode the '$' unit label is replaced with the guantou icon.
+  const quotaUnitNode =
+    currency.kind === 'currency' && config.quotaDisplayType === 'GTC' ? (
+      <CurrencyIcon />
+    ) : (
+      quotaUnit
+    )
   const used = props.apiKey.used_quota
   const remaining = props.apiKey.remain_quota
   const total = used + remaining
@@ -50,7 +58,6 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const formattedRemaining = formatQuotaWithCurrency(remaining, {
     showSymbol: false,
   })
-  const formattedTotal = formatQuotaWithCurrency(total, { showSymbol: false })
   const formattedPercentage = new Intl.NumberFormat(
     toIntlLocale(i18n.resolvedLanguage || i18n.language),
     { maximumFractionDigits: 1 }
@@ -74,11 +81,22 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
 
   const details = []
   if (!props.apiKey.unlimited_quota) {
-    details.push({ label: t('Remaining'), value: formattedRemaining })
+    details.push({
+      label: t('Remaining'),
+      value: (
+        <CurrencyValue quota={remaining} options={{ showSymbol: false }} />
+      ),
+    })
   }
-  details.push({ label: t('Used amount'), value: formattedUsed })
+  details.push({
+    label: t('Used amount'),
+    value: <CurrencyValue quota={used} options={{ showSymbol: false }} />,
+  })
   if (!props.apiKey.unlimited_quota) {
-    details.push({ label: t('Current total quota'), value: formattedTotal })
+    details.push({
+      label: t('Current total quota'),
+      value: <CurrencyValue quota={total} options={{ showSymbol: false }} />,
+    })
   }
   if (hasProgress) {
     details.push({
@@ -89,7 +107,11 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
 
   return (
     <QuotaDetailsPopover
-      title={`${t('Quota')} (${quotaUnit})`}
+      title={
+        <>
+          {t('Quota')} ({quotaUnitNode})
+        </>
+      }
       triggerLabel={
         props.variant === 'card'
           ? `${t('Quota')} (${quotaUnit}); ${triggerLabel}`
@@ -132,9 +154,11 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
         )}
       >
         {props.variant === 'card' && (
-          <span className='text-muted-foreground'>
+          <span className='text-muted-foreground inline-flex items-center'>
             {t('Remaining')}
-            <span className='ml-1'>({quotaUnit})</span>
+            <span className='ml-1 inline-flex items-center'>
+              ({quotaUnitNode})
+            </span>
           </span>
         )}
         <span

@@ -20,8 +20,10 @@ import { Tag as TagIcon } from 'lucide-react'
 import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { StaticDataTable } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
+import { isBillingGTCDisplay } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -202,24 +204,81 @@ function formatBreakdownPrice(
   t: (key: string) => string,
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions'],
   language: string
-): string {
-  const amount =
+): ReactNode {
+  // In USD billing display the '$' symbol is replaced with the guantou icon.
+  const showIcon = symbol === '$' && isBillingGTCDisplay()
+
+  let body: ReactNode
+  if (
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
     field.unit === 'image'
-      ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
-      : `${symbol}${(value * rate).toFixed(4)}`
-  if (field.unit === 'second') return `${amount}/${t('s')}`
+  ) {
+    if (showIcon) {
+      body = (
+        <CurrencyValue
+          formatted={formatTaskUsageUnitPrice(value, {
+            tokenUnit: 'M',
+            ...taskPriceOptions,
+            showCurrencySymbol: false,
+          })}
+        />
+      )
+    } else {
+      body = formatTaskUsageUnitPrice(value, {
+        tokenUnit: 'M',
+        ...taskPriceOptions,
+      })
+    }
+  } else if (showIcon) {
+    body = <CurrencyValue formatted={(value * rate).toFixed(4)} />
+  } else {
+    body = `${symbol}${(value * rate).toFixed(4)}`
+  }
+
+  if (field.unit === 'second') {
+    return (
+      <>
+        {body}/{t('s')}
+      </>
+    )
+  }
   if (field.unit === 'count') {
-    return `${amount}/${taskUsageUnitLabel(field, language, t('unit'))}`
+    return (
+      <>
+        {body}/{taskUsageUnitLabel(field, language, t('unit'))}
+      </>
+    )
   }
-  if (field.unit === 'credit') return `${amount}/${t('credit')}`
+  if (field.unit === 'credit') {
+    return (
+      <>
+        {body}/{t('credit')}
+      </>
+    )
+  }
   if (field.unit === 'token' && field.labelKind === 'schema') {
-    return `${amount}/${t('1M token')}`
+    return (
+      <>
+        {body}/{t('1M token')}
+      </>
+    )
   }
-  if (field.unit === 'request') return `${amount}/${t('request')}`
-  if (field.unit === 'image') return `${amount}/${t('image')}`
-  return amount
+  if (field.unit === 'request') {
+    return (
+      <>
+        {body}/{t('request')}
+      </>
+    )
+  }
+  if (field.unit === 'image') {
+    return (
+      <>
+        {body}/{t('image')}
+      </>
+    )
+  }
+  return body
 }
 
 function describeCondition(

@@ -18,10 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CurrencyValue } from '@/components/currency-value'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -34,7 +35,7 @@ const route = getRouteApi('/_authenticated/usage-logs/$section')
 
 function StatBadge(props: {
   label: string
-  value: string | number
+  value: string | number | ReactNode
   accent: string
 }) {
   return (
@@ -90,7 +91,16 @@ export function CommonLogsStats() {
     <div className='flex flex-wrap items-center gap-2'>
       <StatBadge
         label={t('Usage')}
-        value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
+        value={
+          sensitiveVisible ? (
+            <CurrencyValue
+              quota={stats?.quota || 0}
+              options={{ digitsLarge: 4, digitsSmall: 6, abbreviate: false }}
+            />
+          ) : (
+            '••••'
+          )
+        }
         accent='bg-sky-500/70'
       />
       <StatBadge
