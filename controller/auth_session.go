@@ -47,10 +47,7 @@ func RefreshAuth(c *gin.Context) {
 // shadow the current one (browsers order same-path cookies oldest-first).
 func refreshWithAnyCookie(c *gin.Context) (*service.AuthBundle, *model.User, error) {
 	var lastErr error
-	for _, cookie := range c.Request.Cookies() {
-		if cookie.Name != service.RefreshCookieName || cookie.Value == "" {
-			continue
-		}
+	for _, cookie := range refreshCookies(c) {
 		bundle, user, err := service.RefreshLoginSession(cookie.Value, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
 		if err == nil {
 			return bundle, user, nil
@@ -63,15 +60,26 @@ func refreshWithAnyCookie(c *gin.Context) (*service.AuthBundle, *model.User, err
 	return nil, nil, lastErr
 }
 
+// refreshCookies returns every refresh cookie the browser sent, in the order
+// the browser transmitted them (oldest first for same-path cookies). Refresh
+// and logout must consider them all: a stale same-named cookie from an
+// earlier login or a different host scope can shadow the current one, and
+// trusting only the first turns that shadow into a spurious mismatch error.
+func refreshCookies(c *gin.Context) []*http.Cookie {
+	var cookies []*http.Cookie
+	for _, cookie := range c.Request.Cookies() {
+		if cookie.Name != service.RefreshCookieName || cookie.Value == "" {
+			continue
+		}
+		cookies = append(cookies, cookie)
+	}
+	return cookies
+}
+
 func AuthLogout(c *gin.Context) {
 	setAuthNoStore(c)
 	expectedSID := strings.TrimSpace(c.GetHeader("X-Auth-Session"))
-	rawRefreshToken, cookieErr := c.Cookie(service.RefreshCookieName)
-	cookieSID, hasCookieSID := service.RefreshTokenSID(rawRefreshToken)
-	if expectedSID != "" && cookieErr == nil && hasCookieSID && cookieSID != expectedSID {
-		writeAuthSessionError(c, service.ErrLoginSessionMismatch)
-		return
-	}
+	cookies := refreshCookies(c)
 
 	if rawAccessToken, ok := dashboardBearer(c.GetHeader("Authorization")); ok {
 		if identity, err := service.ParseAccessToken(rawAccessToken); err == nil {
@@ -83,14 +91,23 @@ func AuthLogout(c *gin.Context) {
 				writeAuthSessionError(c, err)
 				return
 			}
+			// Revoke and clear the refresh cookie wherever the browser
+			// holds one for this session; stale cookies for other
+			// sessions are left alone.
 			cookieCleared := false
-			if cookieErr == nil && hasCookieSID && cookieSID == identity.SessionID {
-				if err := service.RevokeByRefreshToken(rawRefreshToken, identity.SessionID, "logout"); err != nil {
+			for _, cookie := range cookies {
+				cookieSID, ok := service.RefreshTokenSID(cookie.Value)
+				if !ok || cookieSID != identity.SessionID {
+					continue
+				}
+				if err := service.RevokeByRefreshToken(cookie.Value, identity.SessionID, "logout"); err != nil {
 					writeAuthSessionError(c, err)
 					return
 				}
-				service.ClearRefreshCookie(c)
 				cookieCleared = true
+			}
+			if cookieCleared {
+				service.ClearRefreshCookie(c)
 			}
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
@@ -100,13 +117,33 @@ func AuthLogout(c *gin.Context) {
 			return
 		}
 	}
-	if cookieErr != nil || rawRefreshToken == "" {
+
+	if len(cookies) == 0 {
 		service.ClearRefreshCookie(c)
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 		return
 	}
-	if err := service.RevokeByRefreshToken(rawRefreshToken, expectedSID, "logout"); err != nil {
-		writeAuthSessionError(c, err)
+	// Without a usable access token, each refresh cookie is the only proof of
+	// its own session, so revoke every cookie whose session matches the one
+	// the client declared — all of them when the client declared none. A
+	// cookie can never revoke a session other than its own.
+	matched := false
+	for _, cookie := range cookies {
+		cookieSID, ok := service.RefreshTokenSID(cookie.Value)
+		if !ok {
+			continue
+		}
+		if expectedSID != "" && cookieSID != expectedSID {
+			continue
+		}
+		matched = true
+		if err := service.RevokeByRefreshToken(cookie.Value, expectedSID, "logout"); err != nil {
+			writeAuthSessionError(c, err)
+			return
+		}
+	}
+	if expectedSID != "" && !matched {
+		writeAuthSessionError(c, service.ErrLoginSessionMismatch)
 		return
 	}
 	service.ClearRefreshCookie(c)

@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestAuthLogoutRejectsRefreshCookieSessionMismatch(t *testing.T) {
+func TestAuthLogoutRevokesDeclaredSessionDespiteStaleShadowCookie(t *testing.T) {
 	previousDB := model.DB
 	previousRedis := common.RedisEnabled
 	previousSecret := common.SessionSecret
@@ -48,22 +48,200 @@ func TestAuthLogoutRejectsRefreshCookieSessionMismatch(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/auth/logout", nil)
 	c.Request.Header.Set("Authorization", "Bearer "+sessionA.AccessToken)
 	c.Request.Header.Set("X-Auth-Session", sessionA.Session.SID)
+	// A stale same-named cookie from an older login shadows the current one;
+	// browsers send the oldest first, so logout must look past it.
+	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: sessionB.RefreshToken})
+	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: sessionA.RefreshToken})
+
+	AuthLogout(c)
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Success bool `json:"success"`
+		Data    struct {
+			RevokedSID    string `json:"revoked_sid"`
+			CookieCleared bool   `json:"cookie_cleared"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.True(t, response.Success)
+	assert.Equal(t, sessionA.Session.SID, response.Data.RevokedSID)
+	assert.True(t, response.Data.CookieCleared)
+	storedA, err := model.GetUserSessionBySID(sessionA.Session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, model.UserSessionStatusRevoked, storedA.Status)
+	storedB, err := model.GetUserSessionBySID(sessionB.Session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, model.UserSessionStatusActive, storedB.Status)
+}
+
+func TestAuthLogoutRevokesTokenSessionWhenNoCookieMatches(t *testing.T) {
+	previousDB := model.DB
+	previousRedis := common.RedisEnabled
+	previousSecret := common.SessionSecret
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
+	model.DB = db
+	common.RedisEnabled = false
+	common.SessionSecret = "auth-logout-no-cookie-test-secret"
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.RedisEnabled = previousRedis
+		common.SessionSecret = previousSecret
+	})
+
+	user := &model.User{
+		Username: "logout-no-cookie-user", Password: "unused", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(user).Error)
+	sessionA, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "agent-a")
+	require.NoError(t, err)
+	sessionB, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "agent-b")
+	require.NoError(t, err)
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/auth/logout", nil)
+	c.Request.Header.Set("Authorization", "Bearer "+sessionA.AccessToken)
+	c.Request.Header.Set("X-Auth-Session", sessionA.Session.SID)
+	// Only the stale cookie for a different session is present.
 	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: sessionB.RefreshToken})
 
 	AuthLogout(c)
 
-	assert.Equal(t, http.StatusConflict, recorder.Code)
+	assert.Equal(t, http.StatusOK, recorder.Code)
 	var response struct {
-		Success bool   `json:"success"`
-		Code    string `json:"code"`
+		Success bool `json:"success"`
+		Data    struct {
+			RevokedSID    string `json:"revoked_sid"`
+			CookieCleared bool   `json:"cookie_cleared"`
+		} `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
-	assert.False(t, response.Success)
-	assert.Equal(t, "AUTH_SESSION_MISMATCH", response.Code)
-	for _, sid := range []string{sessionA.Session.SID, sessionB.Session.SID} {
-		stored, err := model.GetUserSessionBySID(sid)
-		require.NoError(t, err)
-		assert.Equal(t, model.UserSessionStatusActive, stored.Status)
+	assert.True(t, response.Success)
+	assert.Equal(t, sessionA.Session.SID, response.Data.RevokedSID)
+	assert.False(t, response.Data.CookieCleared)
+	storedA, err := model.GetUserSessionBySID(sessionA.Session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, model.UserSessionStatusRevoked, storedA.Status)
+	storedB, err := model.GetUserSessionBySID(sessionB.Session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, model.UserSessionStatusActive, storedB.Status)
+}
+
+func TestAuthLogoutByCookieAlone(t *testing.T) {
+	previousDB := model.DB
+	previousRedis := common.RedisEnabled
+	previousSecret := common.SessionSecret
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
+	model.DB = db
+	common.RedisEnabled = false
+	common.SessionSecret = "auth-logout-cookie-alone-test-secret"
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.RedisEnabled = previousRedis
+		common.SessionSecret = previousSecret
+	})
+
+	user := &model.User{
+		Username: "logout-cookie-alone-user", Password: "unused", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(user).Error)
+
+	gin.SetMode(gin.TestMode)
+	tests := []struct {
+		name           string
+		sendHeader     bool
+		cookies        []string
+		expectedStatus int
+		expectRevoked  string
+	}{
+		{
+			name:           "matching cookie after a stale one revokes the declared session",
+			sendHeader:     true,
+			cookies:        []string{"stale", "current"},
+			expectedStatus: http.StatusOK,
+			expectRevoked:  "current",
+		},
+		{
+			name:           "no cookie matches the declared session",
+			sendHeader:     true,
+			cookies:        []string{"stale"},
+			expectedStatus: http.StatusConflict,
+		},
+		{
+			name:           "no declared session revokes every cookie the browser holds",
+			cookies:        []string{"current", "stale"},
+			expectedStatus: http.StatusOK,
+			expectRevoked:  "both",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sessionA, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "agent-a")
+			require.NoError(t, err)
+			sessionB, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "agent-b")
+			require.NoError(t, err)
+			cookieFor := func(marker string) string {
+				if marker == "stale" {
+					return sessionB.RefreshToken
+				}
+				return sessionA.RefreshToken
+			}
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/user/auth/logout", nil)
+			if test.sendHeader {
+				c.Request.Header.Set("X-Auth-Session", sessionA.Session.SID)
+			}
+			for _, cookie := range test.cookies {
+				c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: cookieFor(cookie)})
+			}
+
+			AuthLogout(c)
+
+			assert.Equal(t, test.expectedStatus, recorder.Code)
+			if test.expectedStatus == http.StatusConflict {
+				var response struct {
+					Success bool   `json:"success"`
+					Code    string `json:"code"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+				assert.False(t, response.Success)
+				assert.Equal(t, "AUTH_SESSION_MISMATCH", response.Code)
+				for _, sid := range []string{sessionA.Session.SID, sessionB.Session.SID} {
+					stored, err := model.GetUserSessionBySID(sid)
+					require.NoError(t, err)
+					assert.Equal(t, model.UserSessionStatusActive, stored.Status)
+				}
+				return
+			}
+			var response struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			assert.True(t, response.Success)
+			expectRevoked := sessionA.Session.SID
+			if test.expectRevoked == "both" {
+				expectRevoked = sessionB.Session.SID
+			}
+			stored, err := model.GetUserSessionBySID(expectRevoked)
+			require.NoError(t, err)
+			assert.Equal(t, model.UserSessionStatusRevoked, stored.Status)
+			if test.expectRevoked == "both" {
+				storedA, err := model.GetUserSessionBySID(sessionA.Session.SID)
+				require.NoError(t, err)
+				assert.Equal(t, model.UserSessionStatusRevoked, storedA.Status)
+			}
+		})
 	}
 }
 
