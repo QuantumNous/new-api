@@ -412,7 +412,8 @@ export function parseSubmitResponse(ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  return submitSettings(ctx, actionFor(ctx.requestBody || {}));
+  // Vidu reports credits only on completion.
+  return Object.assign({ credits: 0 }, submitSettings(ctx, actionFor(ctx.requestBody || {})));
 }
 
 export function buildQueryRequest(ctx) {
