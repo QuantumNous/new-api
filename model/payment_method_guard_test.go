@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -254,13 +255,13 @@ func TestRechargeEpayUpdatesPaymentMethodToActual(t *testing.T) {
 	user := insertUserForPaymentGuardTest(t, 503, 0)
 	order := createEpayTestOrder(t, user.Id, "EPAYTESTMETHOD", PaymentProviderEpay, common.TopUpStatusPending)
 
-	alreadyDone, err := RechargeEpay(order.TradeNo, "wxpay", "127.0.0.1")
+	alreadyDone, err := RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
 	require.NoError(t, err)
 	assert.False(t, alreadyDone)
 
 	reloaded := GetTopUpByTradeNo(order.TradeNo)
 	require.NotNil(t, reloaded)
-	assert.Equal(t, "wxpay", reloaded.PaymentMethod)
+	assert.Equal(t, "alipay", reloaded.PaymentMethod)
 	assert.Equal(t, 2*500000, getUserQuotaForPaymentGuardTest(t, user.Id))
 }
 
@@ -352,4 +353,173 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
 		})
 	}
+}
+
+func TestWechatPayQuotaForAmount(t *testing.T) {
+	oldRatio := setting.WechatPayQuotaPerYuan
+	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
+
+	testCases := []struct {
+		name      string
+		amount    int64
+		ratio     int
+		wantQuota int
+		wantErr   bool
+	}{
+		{
+			name:      "ten yuan at one point per yuan",
+			amount:    1000,
+			ratio:     1,
+			wantQuota: 10,
+		},
+		{
+			name:      "ten yuan at five points per yuan",
+			amount:    1000,
+			ratio:     5,
+			wantQuota: 50,
+		},
+		{
+			name:    "zero amount rejected",
+			amount:  0,
+			ratio:   1,
+			wantErr: true,
+		},
+		{
+			name:    "negative amount rejected",
+			amount:  -100,
+			ratio:   1,
+			wantErr: true,
+		},
+		{
+			name:    "fractional yuan rejected",
+			amount:  1001,
+			ratio:   1,
+			wantErr: true,
+		},
+		{
+			name:    "invalid ratio rejected",
+			amount:  1000,
+			ratio:   0,
+			wantErr: true,
+		},
+		{
+			name:    "quota above wallet domain rejected",
+			amount:  (int64(common.MaxWalletQuota) + 100) * 100,
+			ratio:   1,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			setting.WechatPayQuotaPerYuan = tc.ratio
+			quota, err := wechatPayQuotaForAmount(tc.amount)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrInvalidTopUpQuota)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantQuota, quota)
+		})
+	}
+}
+
+func createWechatPayTestOrder(t *testing.T, userID int, tradeNo string, amountCents int64) *TopUp {
+	t.Helper()
+	topUp := &TopUp{
+		UserId:          userID,
+		Amount:          amountCents,
+		Money:           float64(amountCents) / 100,
+		TradeNo:         tradeNo,
+		PaymentMethod:   PaymentMethodWechatPay,
+		PaymentProvider: PaymentProviderWechatPay,
+		CreateTime:      common.GetTimestamp(),
+		Status:          common.TopUpStatusPending,
+	}
+	require.NoError(t, DB.Create(&topUp).Error)
+	return topUp
+}
+
+func TestRechargeWechatPayCreditsQuotaExactlyOnce(t *testing.T) {
+	truncateTables(t)
+
+	oldRatio := setting.WechatPayQuotaPerYuan
+	setting.WechatPayQuotaPerYuan = 1
+	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
+
+	user := insertUserForPaymentGuardTest(t, 600, 0)
+	order := createWechatPayTestOrder(t, user.Id, "WPTESTONCE", 1000)
+
+	alreadyDone, err := RechargeWechatPay(order.TradeNo, "wx_txn_1", 1000, "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, 10, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, common.TopUpStatusSuccess, reloaded.Status)
+	assert.NotZero(t, reloaded.CompleteTime)
+	// The WeChat Pay transaction id is persisted for reconciliation and to
+	// prevent a duplicate settle from overriding it.
+	assert.Equal(t, "wx_txn_1", reloaded.TransactionId)
+
+	// A duplicate callback answers idempotently without a second credit.
+	alreadyDone, err = RechargeWechatPay(order.TradeNo, "wx_txn_1", 1000, "127.0.0.1")
+	require.NoError(t, err)
+	assert.True(t, alreadyDone)
+	assert.Equal(t, 10, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
+func TestRechargeWechatPayRejectsInvalidOrders(t *testing.T) {
+	oldRatio := setting.WechatPayQuotaPerYuan
+	setting.WechatPayQuotaPerYuan = 1
+	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
+
+	t.Run("paid amount does not match stored order", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 601, 7)
+		order := createWechatPayTestOrder(t, user.Id, "WPTESTAMOUNT", 1000)
+		_, err := RechargeWechatPay(order.TradeNo, "wx_txn_2", 900, "127.0.0.1")
+		assert.ErrorIs(t, err, ErrTopUpAmountMismatch)
+		assert.Equal(t, 7, getUserQuotaForPaymentGuardTest(t, user.Id))
+		assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+		// A mismatched payment must not leave a transaction id behind.
+		assert.Empty(t, GetTopUpByTradeNo(order.TradeNo).TransactionId)
+	})
+
+	t.Run("order from another payment provider", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 602, 7)
+		insertTopUpForPaymentGuardTest(t, "WPTESTFOREIGN", user.Id, PaymentProviderStripe)
+		_, err := RechargeWechatPay("WPTESTFOREIGN", "wx_txn_3", 200, "127.0.0.1")
+		assert.ErrorIs(t, err, ErrPaymentMethodMismatch)
+		assert.Equal(t, 7, getUserQuotaForPaymentGuardTest(t, user.Id))
+	})
+
+	t.Run("order that is not pending", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 603, 7)
+		topUp := createWechatPayTestOrder(t, user.Id, "WPTESTEXPIRED", 1000)
+		topUp.Status = common.TopUpStatusExpired
+		require.NoError(t, DB.Save(topUp).Error)
+		_, err := RechargeWechatPay(topUp.TradeNo, "wx_txn_4", 1000, "127.0.0.1")
+		assert.ErrorIs(t, err, ErrTopUpStatusInvalid)
+		assert.Equal(t, 7, getUserQuotaForPaymentGuardTest(t, user.Id))
+	})
+
+	t.Run("missing order", func(t *testing.T) {
+		truncateTables(t)
+		_, err := RechargeWechatPay("WPTESTMISSING", "wx_txn_5", 1000, "127.0.0.1")
+		assert.ErrorIs(t, err, ErrTopUpNotFound)
+	})
+
+	t.Run("quota above wallet domain keeps the order pending", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 604, 3)
+		order := createWechatPayTestOrder(t, user.Id, "WPTESTOVERFLOW", (int64(common.MaxWalletQuota)+100)*100)
+		_, err := RechargeWechatPay(order.TradeNo, "wx_txn_6", order.Amount, "127.0.0.1")
+		assert.ErrorIs(t, err, ErrInvalidTopUpQuota)
+		assert.Equal(t, 3, getUserQuotaForPaymentGuardTest(t, user.Id))
+		assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+	})
 }

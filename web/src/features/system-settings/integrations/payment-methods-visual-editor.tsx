@@ -47,7 +47,6 @@ const PAYMENT_TYPE_ICON_NAMES: Record<string, string> = {
   alipay: 'SiAlipay',
   stripe: 'SiStripe',
   waffo_pancake: 'LuCreditCard',
-  wxpay: 'SiWechat',
 }
 
 function getDefaultIconName(type: string) {
@@ -70,14 +69,6 @@ export function PaymentMethodsVisualEditor({
         icon: getDefaultIconName('alipay'),
         name: '支付宝',
         type: 'alipay',
-      },
-    },
-    {
-      name: t('Epay WeChat Pay'),
-      template: {
-        icon: getDefaultIconName('wxpay'),
-        name: '微信',
-        type: 'wxpay',
       },
     },
     {

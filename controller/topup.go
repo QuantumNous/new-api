@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -26,8 +27,8 @@ import (
 func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
 
-	// 获取支付方式
-	payMethods := operation_setting.PayMethods
+	// 获取支付方式（复制一份，避免下方 append 修改全局配置）
+	payMethods := slices.Clone(operation_setting.PayMethods)
 	if !complianceConfirmed {
 		payMethods = []map[string]string{}
 	}
@@ -97,12 +98,45 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 	}
 
+	// 如果启用了微信支付，添加到支付方法列表
+	enableWechatPay := isWechatPayTopUpEnabled()
+	if enableWechatPay {
+		// 直连微信支付是项目唯一的微信支付通道：过滤掉易支付配置中遗留的
+		// wxpay 条目，避免钱包页面同时出现两个微信支付入口。
+		filtered := make([]map[string]string, 0, len(payMethods))
+		for _, method := range payMethods {
+			if method["type"] == "wxpay" {
+				continue
+			}
+			filtered = append(filtered, method)
+		}
+		payMethods = filtered
+
+		hasWechatPay := false
+		for _, method := range payMethods {
+			if method["type"] == model.PaymentMethodWechatPay {
+				hasWechatPay = true
+				break
+			}
+		}
+
+		if !hasWechatPay {
+			payMethods = append(payMethods, map[string]string{
+				"name":      "WeChat Pay",
+				"type":      model.PaymentMethodWechatPay,
+				"color":     "#07C160",
+				"min_topup": strconv.Itoa(setting.WechatPayMinTopUp),
+			})
+		}
+	}
+
 	data := gin.H{
 		"enable_online_topup":              isEpayTopUpEnabled(),
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
 		"enable_waffo_topup":               enableWaffo,
 		"enable_waffo_pancake_topup":       enableWaffoPancake,
+		"enable_wechatpay_topup":           enableWechatPay,
 		"enable_redemption":                complianceConfirmed,
 		"payment_compliance_confirmed":     complianceConfirmed,
 		"payment_compliance_terms_version": operation_setting.CurrentComplianceTermsVersion,
@@ -112,15 +146,17 @@ func GetTopUpInfo(c *gin.Context) {
 			}
 			return nil
 		}(),
-		"creem_products":          setting.CreemProducts,
-		"pay_methods":             payMethods,
-		"min_topup":               operation_setting.MinTopUp,
-		"stripe_min_topup":        setting.StripeMinTopUp,
-		"waffo_min_topup":         setting.WaffoMinTopUp,
-		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,
-		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
-		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
-		"topup_link":              common.TopUpLink,
+		"creem_products":           setting.CreemProducts,
+		"pay_methods":              payMethods,
+		"min_topup":                operation_setting.MinTopUp,
+		"stripe_min_topup":         setting.StripeMinTopUp,
+		"waffo_min_topup":          setting.WaffoMinTopUp,
+		"waffo_pancake_min_topup":  setting.WaffoPancakeMinTopUp,
+		"wechatpay_min_topup":      setting.WechatPayMinTopUp,
+		"wechatpay_quota_per_yuan": setting.WechatPayQuotaPerYuan,
+		"amount_options":           operation_setting.GetPaymentSetting().AmountOptions,
+		"discount":                 operation_setting.GetPaymentSetting().AmountDiscount,
+		"topup_link":               common.TopUpLink,
 	}
 	common.ApiSuccess(c, data)
 }

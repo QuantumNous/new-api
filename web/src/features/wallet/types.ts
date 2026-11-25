@@ -61,6 +61,31 @@ export type WaffoPancakePaymentResponse = ApiResponse<
 >
 
 /**
+ * WeChat Pay Native order created by the backend
+ */
+export interface WechatPayOrder {
+  /** Merchant order number, used to poll the order status */
+  trade_no: string
+  /** QR code link: render it as a QR image for the user to scan */
+  code_url: string
+  /** Unix timestamp (seconds) after which the order cannot be paid */
+  time_expire: number
+}
+
+/**
+ * WeChat Pay payment response
+ */
+export type WechatPayPaymentResponse = ApiResponse<WechatPayOrder>
+
+/**
+ * WeChat Pay order status response
+ */
+export type WechatPayOrderStatusResponse = ApiResponse<{
+  status: string
+  trade_no: string
+}>
+
+/**
  * Creem product configuration
  */
 export interface CreemProduct {
@@ -150,6 +175,12 @@ export interface TopupInfo {
   enable_waffo_pancake_topup?: boolean
   /** Minimum topup amount for Waffo Pancake */
   waffo_pancake_min_topup?: number
+  /** Whether WeChat Pay topup is enabled */
+  enable_wechatpay_topup?: boolean
+  /** Minimum topup amount for WeChat Pay (CNY yuan) */
+  wechatpay_min_topup?: number
+  /** Quota credited per 1 CNY yuan */
+  wechatpay_quota_per_yuan?: number
   /** Whether redemption code usage is enabled */
   enable_redemption?: boolean
   /** Whether compliance confirmation has been completed */
@@ -202,6 +233,16 @@ export interface WaffoPaymentRequest {
 export interface WaffoPancakePaymentRequest {
   /** Topup amount */
   amount: number
+}
+
+/**
+ * WeChat Pay payment request parameters
+ */
+export interface WechatPayPaymentRequest {
+  /** Topup amount in CNY yuan */
+  amount: number
+  /** Payment method identifier */
+  payment_method: 'wechatpay'
 }
 
 /**

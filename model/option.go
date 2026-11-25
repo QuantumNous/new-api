@@ -128,6 +128,17 @@ func InitOptionMap() {
 	common.OptionMap["WaffoPancakeMinTopUp"] = strconv.Itoa(setting.WaffoPancakeMinTopUp)
 	common.OptionMap["WaffoPancakeStoreID"] = setting.WaffoPancakeStoreID
 	common.OptionMap["WaffoPancakeProductID"] = setting.WaffoPancakeProductID
+	common.OptionMap["WechatPayEnabled"] = strconv.FormatBool(setting.WechatPayEnabled)
+	common.OptionMap["WechatPayMchId"] = setting.WechatPayMchId
+	common.OptionMap["WechatPayAppId"] = setting.WechatPayAppId
+	common.OptionMap["WechatPayApiV3Key"] = setting.WechatPayApiV3Key
+	common.OptionMap["WechatPayMchSerialNo"] = setting.WechatPayMchSerialNo
+	common.OptionMap["WechatPayMchPrivateKeyPath"] = setting.WechatPayMchPrivateKeyPath
+	common.OptionMap["WechatPayPublicKeyId"] = setting.WechatPayPublicKeyId
+	common.OptionMap["WechatPayPublicKeyPath"] = setting.WechatPayPublicKeyPath
+	common.OptionMap["WechatPayNotifyUrl"] = setting.WechatPayNotifyUrl
+	common.OptionMap["WechatPayMinTopUp"] = strconv.Itoa(setting.WechatPayMinTopUp)
+	common.OptionMap["WechatPayQuotaPerYuan"] = strconv.Itoa(setting.WechatPayQuotaPerYuan)
 	common.OptionMap["TopupGroupRatio"] = common.TopupGroupRatio2JSONString()
 	common.OptionMap["Chats"] = setting.Chats2JsonString()
 	common.OptionMap["AutoGroups"] = setting.AutoGroups2JsonString()
@@ -603,6 +614,28 @@ func updateOptionMap(key string, value string) (err error) {
 		setting.WaffoPancakeUnitPrice, _ = strconv.ParseFloat(value, 64)
 	case "WaffoPancakeMinTopUp":
 		setting.WaffoPancakeMinTopUp, _ = strconv.Atoi(value)
+	case "WechatPayEnabled":
+		setting.WechatPayEnabled = value == "true"
+	case "WechatPayMchId":
+		setting.WechatPayMchId = value
+	case "WechatPayAppId":
+		setting.WechatPayAppId = value
+	case "WechatPayApiV3Key":
+		setting.WechatPayApiV3Key = value
+	case "WechatPayMchSerialNo":
+		setting.WechatPayMchSerialNo = value
+	case "WechatPayMchPrivateKeyPath":
+		setting.WechatPayMchPrivateKeyPath = value
+	case "WechatPayPublicKeyId":
+		setting.WechatPayPublicKeyId = value
+	case "WechatPayPublicKeyPath":
+		setting.WechatPayPublicKeyPath = value
+	case "WechatPayNotifyUrl":
+		setting.WechatPayNotifyUrl = value
+	case "WechatPayMinTopUp":
+		setting.WechatPayMinTopUp, _ = strconv.Atoi(value)
+	case "WechatPayQuotaPerYuan":
+		setting.WechatPayQuotaPerYuan, _ = strconv.Atoi(value)
 	case "TopupGroupRatio":
 		err = common.UpdateTopupGroupRatioByJSONString(value)
 	case "GitHubClientId":

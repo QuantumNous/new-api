@@ -29,6 +29,7 @@ import { BillingHistoryDialog } from './components/dialogs/billing-history-dialo
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
+import { WechatPayQrDialog } from './components/dialogs/wechatpay-qr-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
@@ -41,6 +42,7 @@ import {
   useCreemPayment,
   useWaffoPayment,
   useWaffoPancakePayment,
+  useWechatPayPayment,
 } from './hooks'
 import {
   getDefaultPaymentType,
@@ -126,6 +128,18 @@ export function Wallet(props: WalletProps) {
     }
   }, [])
 
+  const {
+    dialogOpen: wechatPayDialogOpen,
+    closeDialog: closeWechatPayDialog,
+    order: wechatPayOrder,
+    status: wechatPayStatus,
+    creating: wechatPayCreating,
+    checking: wechatPayChecking,
+    pollTimedOut: wechatPayPollTimedOut,
+    createOrder: createWechatPayOrder,
+    refreshStatus: refreshWechatPayStatus,
+  } = useWechatPayPayment({ onSuccess: fetchUser })
+
   useEffect(() => {
     fetchUser()
   }, [fetchUser])
@@ -203,6 +217,7 @@ export function Wallet(props: WalletProps) {
         regular: processPayment,
         waffo: processWaffoPayment,
         waffoPancake: processWaffoPancakePayment,
+        wechatpay: createWechatPayOrder,
       }
     )
 
@@ -361,7 +376,9 @@ export function Wallet(props: WalletProps) {
         paymentAmount={paymentAmount}
         paymentMethod={selectedPaymentMethod}
         calculating={calculating}
-        processing={processing || waffoProcessing || pancakeProcessing}
+        processing={
+          processing || waffoProcessing || pancakeProcessing || wechatPayCreating
+        }
         discountRate={getDiscountRate()}
         usdExchangeRate={effectiveUsdExchangeRate}
       />
@@ -385,6 +402,20 @@ export function Wallet(props: WalletProps) {
         onConfirm={handleCreemConfirm}
         product={selectedCreemProduct}
         processing={creemProcessing}
+      />
+
+      <WechatPayQrDialog
+        open={wechatPayDialogOpen}
+        onOpenChange={(open) => {
+          if (!open) closeWechatPayDialog()
+        }}
+        order={wechatPayOrder}
+        status={wechatPayStatus}
+        checking={wechatPayChecking}
+        pollTimedOut={wechatPayPollTimedOut}
+        amountYuan={topupAmount}
+        quotaPerYuan={topupInfo?.wechatpay_quota_per_yuan}
+        onRefresh={refreshWechatPayStatus}
       />
     </>
   )

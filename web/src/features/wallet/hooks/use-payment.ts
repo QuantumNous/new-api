@@ -35,6 +35,7 @@ import {
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
+  isWechatPayPayment,
   submitPaymentForm,
 } from '../lib'
 import type { AmountRequest, AmountResponse } from '../types'
@@ -50,6 +51,7 @@ export interface PaymentAmountCalculators {
   stripe: AmountCalculator
   waffo: AmountCalculator
   waffoPancake: AmountCalculator
+  wechatpay: AmountCalculator
 }
 
 const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
@@ -57,6 +59,13 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
   stripe: calculateStripeAmount,
   waffo: calculateWaffoAmount,
   waffoPancake: calculateWaffoPancakeAmount,
+  // WeChat Pay charges in CNY yuan at a 1:1 money ratio (the quota credited
+  // per yuan is a server-side setting).
+  wechatpay: async (request) => ({
+    success: true,
+    message: 'success',
+    data: String(request.amount),
+  }),
 }
 
 export async function requestPaymentAmount(
@@ -71,6 +80,8 @@ export async function requestPaymentAmount(
     calculator = calculators.waffo
   } else if (isWaffoPancakePayment(paymentType)) {
     calculator = calculators.waffoPancake
+  } else if (isWechatPayPayment(paymentType)) {
+    calculator = calculators.wechatpay
   }
 
   const response = await calculator({ amount: topupAmount })

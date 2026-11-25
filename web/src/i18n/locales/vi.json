@@ -2397,7 +2397,6 @@
     "Epay merchant ID": "ID người bán Epay",
     "Epay safety reminder": "Nhắc nhở an toàn Epay",
     "Epay secret key": "Khóa bí mật Epay",
-    "Epay WeChat Pay": "WeChat Pay qua Epay",
     "Equals": "Bằng",
     "Error": "Lỗi",
     "Error Code (optional)": "Mã lỗi (tùy chọn)",
@@ -6407,7 +6406,6 @@
     "This feature requires signing in to the dashboard": "Tính năng này yêu cầu đăng nhập bảng điều khiển",
     "This field does not support wildcards or regular expressions.": "Trường này không hỗ trợ ký tự đại diện hoặc biểu thức chính quy.",
     "This historical record predates audit-info tracking and cannot be backfilled. The current instance already records server IP, callback IP, payment method, and system version for new top-ups going forward.": "Bản ghi lịch sử này được tạo trước khi tính năng thông tin kiểm toán ra đời nên thiếu dữ liệu kiểm toán. Phiên bản hiện tại đã hỗ trợ ghi lại IP máy chủ, IP gọi lại, phương thức thanh toán và phiên bản hệ thống, nhưng các trường này chỉ được ghi cho các bản ghi mới về sau — không thể bổ sung hồi tố cho bản ghi cũ.",
-    "This identifier is sent to the payment backend when creating an order. Use alipay for Alipay, wxpay for WeChat Pay, stripe for Stripe. Custom values must be supported by your payment provider.": "Mã định danh này được gửi tới backend thanh toán khi tạo đơn hàng. Dùng alipay cho Alipay, wxpay cho WeChat Pay, stripe cho Stripe. Giá trị tùy chỉnh phải được nhà cung cấp thanh toán hỗ trợ.",
     "This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.": "Phiên bản này đang dùng hostname tự động. Hãy đặt NODE_NAME thành một giá trị ổn định và duy nhất để quản lý nhiều phiên bản.",
     "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.": "Đây là mô hình tác vụ được tính phí theo mức sử dụng (ví dụ: số giây, độ phân giải). Giá nhập tại đây đóng vai trò là mức giá cơ sở cho mỗi lượt gọi, không phải giá theo token.",
     "This list does not include the current website. Add {{origin}} if users sign in here.": "Danh sách chưa có trang hiện tại. Thêm {{origin}} nếu người dùng đăng nhập tại đây.",
@@ -7406,6 +7404,17 @@
     "By creating an account, you agree to our": "Bằng cách tạo tài khoản, bạn đồng ý với",
     "Redemption successful! Added:": "Đổi mã thành công! Đã thêm:",
     "Leave empty to use the site default (<amount/>)": "Để trống để dùng giá trị mặc định của trang (<amount/>)",
-    "Price (/1K calls)": "Giá (/1K lượt gọi)"
+    "Price (/1K calls)": "Giá (/1K lượt gọi)",
+    "Payment succeeded": "Thanh toán thành công",
+    "Waiting for payment...": "Đang chờ thanh toán…",
+    "Failed to query order status": "Không thể truy vấn trạng thái đơn hàng",
+    "Scan the QR code with WeChat to complete the payment.": "Quét mã QR bằng WeChat để hoàn tất thanh toán.",
+    "Review the payment result.": "Xem kết quả thanh toán.",
+    "Top-up amount: {{amount}} CNY": "Số tiền nạp: {{amount}} CNY",
+    "Credits {{quota}} quota after payment": "Sẽ cộng {{quota}} hạn mức sau khi thanh toán",
+    "We have not received the payment confirmation yet. If you have paid, check again in a moment.": "Chúng tôi chưa nhận được xác nhận thanh toán. Nếu bạn đã thanh toán, vui lòng kiểm tra lại sau ít phút.",
+    "Check payment status": "Kiểm tra trạng thái thanh toán",
+    "Your balance has been credited.": "Số dư của bạn đã được cộng.",
+    "Payment order has expired, please create a new one": "Đơn thanh toán đã hết hạn, vui lòng tạo đơn mới."
   }
 }

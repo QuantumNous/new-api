@@ -365,6 +365,7 @@ func InitResources() error {
 	}
 
 	service.StartAuthArtifactCleanup()
+	service.StartWechatPayOrderSweep()
 
 	return nil
 }

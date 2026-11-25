@@ -2397,7 +2397,6 @@
     "Epay merchant ID": "ID marchand Epay",
     "Epay safety reminder": "Rappel de sécurité Epay",
     "Epay secret key": "Clé secrète Epay",
-    "Epay WeChat Pay": "WeChat Pay via Epay",
     "Equals": "Égal à",
     "Error": "Erreur",
     "Error Code (optional)": "Code d'erreur (optionnel)",
@@ -6407,7 +6406,6 @@
     "This feature requires signing in to the dashboard": "Cette fonctionnalité nécessite une connexion au tableau de bord",
     "This field does not support wildcards or regular expressions.": "Ce champ ne prend pas en charge les jokers ni les expressions régulières.",
     "This historical record predates audit-info tracking and cannot be backfilled. The current instance already records server IP, callback IP, payment method, and system version for new top-ups going forward.": "Cet enregistrement historique date d'avant le suivi des informations d'audit et ne peut pas être complété rétroactivement. La version actuelle enregistre déjà l'IP du serveur, l'IP de rappel, le mode de paiement et la version du système pour les nouveaux paiements à venir.",
-    "This identifier is sent to the payment backend when creating an order. Use alipay for Alipay, wxpay for WeChat Pay, stripe for Stripe. Custom values must be supported by your payment provider.": "Cet identifiant est envoyé au backend de paiement lors de la création d’une commande. Utilisez alipay pour Alipay, wxpay pour WeChat Pay, stripe pour Stripe. Les valeurs personnalisées doivent être prises en charge par votre fournisseur de paiement.",
     "This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.": "Cette instance utilise un nom d’hôte automatique. Définissez NODE_NAME sur une valeur stable et unique pour la gestion multi-instance.",
     "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.": "Ce modèle de tâche est facturé selon l’utilisation (p. ex. secondes, résolution). Les prix saisis ici servent de tarif de base par appel, et non de prix par jeton.",
     "This list does not include the current website. Add {{origin}} if users sign in here.": "Ce site ne figure pas dans la liste. Ajoutez {{origin}} si les utilisateurs s’y connectent.",
@@ -7406,6 +7404,17 @@
     "By creating an account, you agree to our": "En créant un compte, vous acceptez nos",
     "Redemption successful! Added:": "Échange réussi ! Ajouté :",
     "Leave empty to use the site default (<amount/>)": "Laissez vide pour utiliser la valeur par défaut du site (<amount/>)",
-    "Price (/1K calls)": "Prix (/1K appels)"
+    "Price (/1K calls)": "Prix (/1K appels)",
+    "Payment succeeded": "Paiement réussi",
+    "Waiting for payment...": "En attente du paiement…",
+    "Failed to query order status": "Échec de la requête du statut de la commande",
+    "Scan the QR code with WeChat to complete the payment.": "Scannez le code QR avec WeChat pour finaliser le paiement.",
+    "Review the payment result.": "Consultez le résultat du paiement.",
+    "Top-up amount: {{amount}} CNY": "Montant de la recharge : {{amount}} CNY",
+    "Credits {{quota}} quota after payment": "{{quota}} de quota crédités après le paiement",
+    "We have not received the payment confirmation yet. If you have paid, check again in a moment.": "Nous n’avons pas encore reçu la confirmation de paiement. Si vous avez payé, vérifiez à nouveau dans un instant.",
+    "Check payment status": "Vérifier le statut du paiement",
+    "Your balance has been credited.": "Votre solde a été crédité.",
+    "Payment order has expired, please create a new one": "La commande de paiement a expiré, veuillez en créer une nouvelle."
   }
 }

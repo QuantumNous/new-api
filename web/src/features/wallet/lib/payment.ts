@@ -111,10 +111,20 @@ export function isWaffoPancakePayment(paymentType: string): boolean {
   return paymentType === PAYMENT_TYPES.WAFFO_PANCAKE
 }
 
+/**
+ * Check if payment method is the WeChat Pay Native channel. It shows a QR
+ * code on the wallet page instead of redirecting, so it has its own
+ * processor.
+ */
+export function isWechatPayPayment(paymentType: string): boolean {
+  return paymentType === PAYMENT_TYPES.WECHATPAY
+}
+
 export interface PaymentProcessors {
   regular: (topupAmount: number, paymentType: string) => Promise<boolean>
   waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>
   waffoPancake: (topupAmount: number) => Promise<boolean>
+  wechatpay: (topupAmount: number) => Promise<boolean>
 }
 
 export async function dispatchSelectedPayment(
@@ -132,6 +142,10 @@ export async function dispatchSelectedPayment(
 
   if (isWaffoPancakePayment(paymentMethod.type)) {
     return processors.waffoPancake(topupAmount)
+  }
+
+  if (isWechatPayPayment(paymentMethod.type)) {
+    return processors.wechatpay(topupAmount)
   }
 
   return processors.regular(topupAmount, paymentMethod.type)
@@ -187,6 +201,10 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
 
   if (topupInfo.enable_waffo_pancake_topup) {
     return topupInfo.waffo_pancake_min_topup || DEFAULT_MIN_TOPUP
+  }
+
+  if (topupInfo.enable_wechatpay_topup) {
+    return topupInfo.wechatpay_min_topup || DEFAULT_MIN_TOPUP
   }
 
   return DEFAULT_MIN_TOPUP

@@ -2397,7 +2397,6 @@
     "Epay merchant ID": "ID торговца EasyPay",
     "Epay safety reminder": "Напоминание о безопасности Epay",
     "Epay secret key": "Секретный ключ Epay",
-    "Epay WeChat Pay": "WeChat Pay через Epay",
     "Equals": "Равно",
     "Error": "Ошибка",
     "Error Code (optional)": "Код ошибки (необязательно)",
@@ -6407,7 +6406,6 @@
     "This feature requires signing in to the dashboard": "Для этой функции нужно войти в панель",
     "This field does not support wildcards or regular expressions.": "Это поле не поддерживает подстановочные знаки или регулярные выражения.",
     "This historical record predates audit-info tracking and cannot be backfilled. The current instance already records server IP, callback IP, payment method, and system version for new top-ups going forward.": "Эта историческая запись была создана до появления функции аудита и не содержит данных аудита. Текущая версия уже поддерживает запись IP-адреса сервера, IP обратного вызова, способа оплаты и версии системы, но эти поля будут заполняться только в новых записях — восполнить их в старых записях задним числом невозможно.",
-    "This identifier is sent to the payment backend when creating an order. Use alipay for Alipay, wxpay for WeChat Pay, stripe for Stripe. Custom values must be supported by your payment provider.": "Этот идентификатор отправляется в платежный backend при создании заказа. Для Alipay используйте alipay, для WeChat Pay — wxpay, для Stripe — stripe. Пользовательские значения должны поддерживаться вашим платежным провайдером.",
     "This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.": "Этот экземпляр использует автоматическое имя хоста. Задайте стабильное уникальное значение NODE_NAME для управления несколькими экземплярами.",
     "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.": "Эта модель задач оплачивается по объёму использования (например, секундам или разрешению). Указанные здесь цены действуют как базовая ставка за вызов, а не как цена за токены.",
     "This list does not include the current website. Add {{origin}} if users sign in here.": "Текущего сайта нет в списке. Добавьте {{origin}}, если пользователи входят здесь.",
@@ -7406,6 +7404,17 @@
     "By creating an account, you agree to our": "Создавая аккаунт, вы соглашаетесь с нашими",
     "Redemption successful! Added:": "Погашение успешно! Добавлено:",
     "Leave empty to use the site default (<amount/>)": "Оставьте пустым, чтобы использовать значение сайта по умолчанию (<amount/>)",
-    "Price (/1K calls)": "Цена (/1K вызовов)"
+    "Price (/1K calls)": "Цена (/1K вызовов)",
+    "Payment succeeded": "Платёж выполнен",
+    "Waiting for payment...": "Ожидание платежа…",
+    "Failed to query order status": "Не удалось получить статус заказа",
+    "Scan the QR code with WeChat to complete the payment.": "Отсканируйте QR-код в WeChat, чтобы завершить платёж.",
+    "Review the payment result.": "Проверьте результат платежа.",
+    "Top-up amount: {{amount}} CNY": "Сумма пополнения: {{amount}} CNY",
+    "Credits {{quota}} quota after payment": "После оплаты будет начислено {{quota}} квоты",
+    "We have not received the payment confirmation yet. If you have paid, check again in a moment.": "Мы ещё не получили подтверждение платежа. Если вы оплатили, проверьте ещё раз через некоторое время.",
+    "Check payment status": "Проверить статус платежа",
+    "Your balance has been credited.": "Ваш баланс пополнен.",
+    "Payment order has expired, please create a new one": "Платёжный заказ истёк, создайте новый."
   }
 }

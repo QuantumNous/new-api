@@ -3,12 +3,24 @@ package controller
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
 func isPaymentComplianceConfirmed() bool {
 	return operation_setting.IsPaymentComplianceConfirmed()
+}
+
+func isWechatPayTopUpEnabled() bool {
+	if !isPaymentComplianceConfirmed() {
+		return false
+	}
+	return service.IsWechatPayChannelConfigured()
+}
+
+func isWechatPayWebhookEnabled() bool {
+	return isWechatPayTopUpEnabled()
 }
 
 func isStripeTopUpEnabled() bool {

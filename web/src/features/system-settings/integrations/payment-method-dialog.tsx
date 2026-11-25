@@ -70,7 +70,6 @@ const PAYMENT_TYPE_ICON_NAMES: Record<string, string> = {
   alipay: 'SiAlipay',
   stripe: 'SiStripe',
   waffo_pancake: 'LuCreditCard',
-  wxpay: 'SiWechat',
 }
 
 const getDefaultIconName = (type: string) => PAYMENT_TYPE_ICON_NAMES[type] ?? ''
@@ -90,12 +89,6 @@ export function PaymentMethodDialog({
       label: `${t('Alipay')} (Epay: alipay)`,
       name: t('Alipay'),
       value: 'alipay',
-    },
-    {
-      iconName: 'SiWechat',
-      label: `${t('WeChat Pay')} (Epay: wxpay)`,
-      name: t('WeChat Pay'),
-      value: 'wxpay',
     },
     {
       iconName: 'SiStripe',

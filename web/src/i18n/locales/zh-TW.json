@@ -2397,7 +2397,6 @@
     "Epay merchant ID": "易支付商戶 ID",
     "Epay safety reminder": "Epay 安全提醒",
     "Epay secret key": "Epay 金鑰",
-    "Epay WeChat Pay": "Epay 微信支付",
     "Equals": "等於",
     "Error": "錯誤",
     "Error Code (optional)": "錯誤代碼（可選）",
@@ -6407,7 +6406,6 @@
     "This feature requires signing in to the dashboard": "此功能需要登入面板後使用",
     "This field does not support wildcards or regular expressions.": "這裡不支援萬用字元或正則表達式。",
     "This historical record predates audit-info tracking and cannot be backfilled. The current instance already records server IP, callback IP, payment method, and system version for new top-ups going forward.": "該條歷史記錄缺少審計欄位。目前版本已支援記錄伺服器 IP、Callback IP、支付方式與系統版本等審計資訊；這些欄位僅會寫入後續新產生的記錄，歷史記錄無法自動補齊。",
-    "This identifier is sent to the payment backend when creating an order. Use alipay for Alipay, wxpay for WeChat Pay, stripe for Stripe. Custom values must be supported by your payment provider.": "建立訂單時會把這個標識提交給支付後端。支付寶填 alipay，微信填 wxpay，Stripe 填 stripe。自訂值必須是支付服務支援的標識。",
     "This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.": "該實例正在使用自動主機名稱。請設定穩定且唯一的 NODE_NAME，以便進行多實例管理。",
     "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.": "這是按用量（例如秒數、解析度）計費的任務模型。此處輸入的價格會作為每次呼叫的基礎費率，而不是按 token 計價。",
     "This list does not include the current website. Add {{origin}} if users sign in here.": "清單中還沒有目前網站。如果使用者在這裡登入，請新增 {{origin}}。",
@@ -7406,6 +7404,17 @@
     "By creating an account, you agree to our": "建立帳戶即表示您同意我們的",
     "Redemption successful! Added:": "兌換成功！已新增：",
     "Leave empty to use the site default (<amount/>)": "留空則使用系統預設值（<amount/>）",
-    "Price (/1K calls)": "價格（/1K 次）"
+    "Price (/1K calls)": "價格（/1K 次）",
+    "Payment succeeded": "支付成功",
+    "Waiting for payment...": "等待支付中…",
+    "Failed to query order status": "查詢訂單狀態失敗",
+    "Scan the QR code with WeChat to complete the payment.": "請使用微信掃描 QR Code 完成付款。",
+    "Review the payment result.": "請查看付款結果。",
+    "Top-up amount: {{amount}} CNY": "儲值金額：{{amount}} 元",
+    "Credits {{quota}} quota after payment": "付款後入帳 {{quota}} 額度",
+    "We have not received the payment confirmation yet. If you have paid, check again in a moment.": "尚未收到付款確認。如果您已完成付款，請稍後再查詢。",
+    "Check payment status": "查詢付款狀態",
+    "Your balance has been credited.": "您的餘額已入帳。",
+    "Payment order has expired, please create a new one": "付款訂單已過期，請重新下單。"
   }
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -18,6 +19,7 @@ type TopUp struct {
 	Amount          int64   `json:"amount"`
 	Money           float64 `json:"money"`
 	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	TransactionId   string  `json:"transaction_id" gorm:"type:varchar(64);default:''"`
 	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
 	CreateTime      int64   `json:"create_time"`
@@ -30,6 +32,7 @@ const (
 	PaymentMethodCreem        = "creem"
 	PaymentMethodWaffo        = "waffo"
 	PaymentMethodWaffoPancake = "waffo_pancake"
+	PaymentMethodWechatPay    = "wechatpay"
 	PaymentMethodBalance      = "balance"
 )
 
@@ -39,6 +42,7 @@ const (
 	PaymentProviderCreem        = "creem"
 	PaymentProviderWaffo        = "waffo"
 	PaymentProviderWaffoPancake = "waffo_pancake"
+	PaymentProviderWechatPay    = "wechatpay"
 	PaymentProviderBalance      = "balance"
 )
 
@@ -46,6 +50,7 @@ var (
 	ErrPaymentMethodMismatch = errors.New("payment method mismatch")
 	ErrTopUpNotFound         = errors.New("topup not found")
 	ErrTopUpStatusInvalid    = errors.New("topup status invalid")
+	ErrTopUpAmountMismatch   = errors.New("topup amount mismatch")
 	// The quota errors reach the web console, so they carry message keys.
 	ErrInvalidTopUpQuota        error = common.NewMessage("Invalid top-up quota")
 	ErrTopUpQuotaLimitExceeded  error = common.NewMessage("Top-up quota limit exceeded")
@@ -170,6 +175,42 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 	})
 }
 
+// lockPendingTopUp locks a pending top-up order row inside tx and verifies it
+// belongs to provider. alreadyDone reports an idempotent duplicate (the order
+// was settled earlier); the returned row stays locked for the rest of the
+// transaction.
+func lockPendingTopUp(tx *gorm.DB, tradeNo string, provider string) (topUp *TopUp, alreadyDone bool, err error) {
+	refCol := "`trade_no`"
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		refCol = `"trade_no"`
+	}
+	topUp = &TopUp{}
+	if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
+		return nil, false, ErrTopUpNotFound
+	}
+	if topUp.PaymentProvider != provider {
+		return nil, false, ErrPaymentMethodMismatch
+	}
+	if topUp.Status == common.TopUpStatusSuccess {
+		return topUp, true, nil
+	}
+	if topUp.Status != common.TopUpStatusPending {
+		return nil, false, ErrTopUpStatusInvalid
+	}
+	return topUp, false, nil
+}
+
+// completeTopUp marks a pending top-up order complete and credits its quota
+// inside tx. Callers set provider-specific fields on topUp first.
+func completeTopUp(tx *gorm.DB, topUp *TopUp, quotaToAdd int) error {
+	topUp.CompleteTime = common.GetTimestamp()
+	topUp.Status = common.TopUpStatusSuccess
+	if err := tx.Save(topUp).Error; err != nil {
+		return err
+	}
+	return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+}
+
 // RechargeEpay 原子完成易支付订单：订单行锁、状态校验、成功更新与用户额度增加
 // 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
 // alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
@@ -179,26 +220,17 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		return false, errors.New("payment order number not provided")
 	}
 
-	refCol := "`trade_no`"
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		refCol = `"trade_no"`
-	}
-
 	var quotaToAdd int
 	topUp := &TopUp{}
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
-			return ErrTopUpNotFound
+		locked, done, settleErr := lockPendingTopUp(tx, tradeNo, PaymentProviderEpay)
+		if settleErr != nil {
+			return settleErr
 		}
-		if topUp.PaymentProvider != PaymentProviderEpay {
-			return ErrPaymentMethodMismatch
-		}
-		if topUp.Status == common.TopUpStatusSuccess {
+		topUp = locked
+		if done {
 			alreadyDone = true
 			return nil
-		}
-		if topUp.Status != common.TopUpStatusPending {
-			return ErrTopUpStatusInvalid
 		}
 		if actualPaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
 			topUp.PaymentMethod = actualPaymentMethod
@@ -210,12 +242,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
-		}
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return completeTopUp(tx, topUp, quotaToAdd)
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
@@ -480,12 +507,15 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 		// 计算应充值额度：
 		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
+		// - 微信支付订单：Amount 为支付金额（分），按 wechatPayQuotaForAmount 换算
 		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
 		var quotaErr error
 		if topUp.PaymentProvider == PaymentProviderStripe {
 			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
 				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
 			)
+		} else if topUp.PaymentProvider == PaymentProviderWechatPay {
+			quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount)
 		} else {
 			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
 				decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
@@ -652,6 +682,92 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	}
 
 	return nil
+}
+
+// wechatPayQuotaForAmount converts a WeChat Pay top-up amount in cents into
+// quota. Top-up amounts are whole CNY yuan (an integer multiple of 100 cents),
+// so the conversion is exact: quota = yuan * setting.WechatPayQuotaPerYuan.
+func wechatPayQuotaForAmount(amountCents int64) (int, error) {
+	if amountCents <= 0 || amountCents%100 != 0 {
+		return 0, ErrInvalidTopUpQuota
+	}
+	quotaPerYuan := int64(setting.WechatPayQuotaPerYuan)
+	if quotaPerYuan <= 0 {
+		return 0, ErrInvalidTopUpQuota
+	}
+	quota, err := common.WalletQuotaFromDecimalStrict(
+		decimal.NewFromInt(amountCents).Div(decimal.NewFromInt(100)).Mul(decimal.NewFromInt(quotaPerYuan)),
+	)
+	if err != nil || quota <= 0 {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return quota, nil
+}
+
+// RechargeWechatPay atomically completes a WeChat Pay top-up order. The
+// database row lock plus the pending-status check guarantee a single credit
+// per order across duplicate callbacks and concurrent query sweeps, in the
+// same way as RechargeEpay. paidAmountCents is the amount WeChat Pay reports
+// (callback resource or order query) and must match the locally stored amount,
+// so a mismatched notification cannot credit the wrong quota. alreadyDone
+// reports an idempotent duplicate.
+func RechargeWechatPay(tradeNo string, transactionId string, paidAmountCents int64, callerIp string) (alreadyDone bool, err error) {
+	if tradeNo == "" {
+		return false, errors.New("payment order number not provided")
+	}
+
+	var quotaToAdd int
+	topUp := &TopUp{}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		locked, done, settleErr := lockPendingTopUp(tx, tradeNo, PaymentProviderWechatPay)
+		if settleErr != nil {
+			return settleErr
+		}
+		topUp = locked
+		if done {
+			alreadyDone = true
+			return nil
+		}
+		if paidAmountCents != topUp.Amount {
+			return ErrTopUpAmountMismatch
+		}
+
+		var quotaErr error
+		quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount)
+		if quotaErr != nil {
+			return quotaErr
+		}
+
+		topUp.TransactionId = transactionId
+		return completeTopUp(tx, topUp, quotaToAdd)
+	})
+	if err != nil {
+		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
+			common.SysError(common.LogText("wechatpay topup failed trade_no=%s: %s", tradeNo, err.Error()))
+		}
+		return false, err
+	}
+	if alreadyDone {
+		return true, nil
+	}
+	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("wechatpay topup"))
+
+	common.SysLog(common.LogText("WeChat Pay top-up succeeded trade_no=%s transaction_id=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, transactionId, topUp.UserId, quotaToAdd, topUp.Money))
+	RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "WeChat Pay", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderWechatPay)
+	return false, nil
+}
+
+// ListPendingWechatPayTopUps returns pending WeChat Pay top-up orders created
+// inside the given window, oldest first, capped at limit. It feeds the
+// background query sweep.
+func ListPendingWechatPayTopUps(createdAfter int64, createdBefore int64, limit int) ([]*TopUp, error) {
+	var topUps []*TopUp
+	err := DB.Where("payment_provider = ? AND status = ? AND create_time > ? AND create_time < ?",
+		PaymentProviderWechatPay, common.TopUpStatusPending, createdAfter, createdBefore).
+		Order("id asc").
+		Limit(limit).
+		Find(&topUps).Error
+	return topUps, err
 }
 
 func RechargeWaffoPancake(tradeNo string) (err error) {

@@ -39,6 +39,9 @@ import type {
   WaffoPaymentResponse,
   WaffoPancakePaymentRequest,
   WaffoPancakePaymentResponse,
+  WechatPayPaymentRequest,
+  WechatPayPaymentResponse,
+  WechatPayOrderStatusResponse,
 } from './types'
 
 // ============================================================================
@@ -178,6 +181,31 @@ export async function requestWaffoPancakePayment(
   const res = await api.post('/api/user/waffo-pancake/pay', request, {
     skipBusinessError: true,
   } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Create a WeChat Pay Native payment order and get its QR code link
+ */
+export async function requestWechatPayPayment(
+  request: WechatPayPaymentRequest
+): Promise<WechatPayPaymentResponse> {
+  const res = await api.post('/api/user/wechatpay/pay', request, {
+    skipBusinessError: true,
+  } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Query the status of a WeChat Pay order; the backend converges the order
+ * with WeChat Pay before answering
+ */
+export async function queryWechatPayOrderStatus(
+  tradeNo: string
+): Promise<WechatPayOrderStatusResponse> {
+  const res = await api.get('/api/user/wechatpay/status', {
+    params: { trade_no: tradeNo },
+  })
   return res.data
 }
 

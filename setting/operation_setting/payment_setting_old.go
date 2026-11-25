@@ -17,16 +17,13 @@ var Price = 7.3
 var MinTopUp = 1
 var USDExchangeRate = 7.3
 
+// WeChat Pay is no longer an Epay channel: the direct WeChat Pay integration
+// (payment_wechatpay.go) is the project's single WeChat Pay implementation.
 var PayMethods = []map[string]string{
 	{
 		"name": "支付宝",
 		"icon": "SiAlipay",
 		"type": "alipay",
-	},
-	{
-		"name": "微信",
-		"icon": "SiWechat",
-		"type": "wxpay",
 	},
 	{
 		"name":      "自定义1",

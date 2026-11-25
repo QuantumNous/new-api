@@ -2397,7 +2397,6 @@
     "Epay merchant ID": "Epay merchant ID",
     "Epay safety reminder": "Epay safety reminder",
     "Epay secret key": "Epay secret key",
-    "Epay WeChat Pay": "Epay WeChat Pay",
     "Equals": "Equals",
     "Error": "Error",
     "Error Code (optional)": "Error Code (optional)",
@@ -6407,7 +6406,6 @@
     "This feature requires signing in to the dashboard": "This feature requires signing in to the dashboard",
     "This field does not support wildcards or regular expressions.": "This field does not support wildcards or regular expressions.",
     "This historical record predates audit-info tracking and cannot be backfilled. The current instance already records server IP, callback IP, payment method, and system version for new top-ups going forward.": "This historical record predates audit-info tracking and cannot be backfilled. The current instance already records server IP, callback IP, payment method, and system version for new top-ups going forward.",
-    "This identifier is sent to the payment backend when creating an order. Use alipay for Alipay, wxpay for WeChat Pay, stripe for Stripe. Custom values must be supported by your payment provider.": "This identifier is sent to the payment backend when creating an order. Use alipay for Alipay, wxpay for WeChat Pay, stripe for Stripe. Custom values must be supported by your payment provider.",
     "This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.": "This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.",
     "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.": "This is a task model billed by usage (e.g. seconds, resolution). Prices entered here act as a per-call base rate, not per-token prices.",
     "This list does not include the current website. Add {{origin}} if users sign in here.": "This list does not include the current website. Add {{origin}} if users sign in here.",
@@ -7406,6 +7404,17 @@
     "By creating an account, you agree to our": "By creating an account, you agree to our",
     "Redemption successful! Added:": "Redemption successful! Added:",
     "Leave empty to use the site default (<amount/>)": "Leave empty to use the site default (<amount/>)",
-    "Price (/1K calls)": "Price (/1K calls)"
+    "Price (/1K calls)": "Price (/1K calls)",
+    "Payment succeeded": "Payment succeeded",
+    "Waiting for payment...": "Waiting for payment...",
+    "Failed to query order status": "Failed to query order status",
+    "Scan the QR code with WeChat to complete the payment.": "Scan the QR code with WeChat to complete the payment.",
+    "Review the payment result.": "Review the payment result.",
+    "Top-up amount: {{amount}} CNY": "Top-up amount: {{amount}} CNY",
+    "Credits {{quota}} quota after payment": "Credits {{quota}} quota after payment",
+    "We have not received the payment confirmation yet. If you have paid, check again in a moment.": "We have not received the payment confirmation yet. If you have paid, check again in a moment.",
+    "Check payment status": "Check payment status",
+    "Your balance has been credited.": "Your balance has been credited.",
+    "Payment order has expired, please create a new one": "Payment order has expired, please create a new one"
   }
 }
