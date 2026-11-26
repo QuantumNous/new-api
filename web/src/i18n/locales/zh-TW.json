@@ -7400,6 +7400,7 @@
     "Select amount": "選擇金額",
     "¥{{amount}}": "¥{{amount}}",
     "Online topup is not enabled. Please contact administrator.": "尚未啟用線上儲值。請聯絡管理員。",
-    "Recharge Guantou Coin": "充值 罐頭幣"
+    "Recharge Guantou Coin": "充值罐頭幣",
+    "Your VIP ratio {{ratio}}": "您的 VIP 倍率 {{ratio}}"
   }
 }

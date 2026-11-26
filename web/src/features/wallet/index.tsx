@@ -125,14 +125,12 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
-      const initialAmount = Math.max(
-        DEFAULT_TOPUP_AMOUNT,
-        getMinTopupAmount(topupInfo)
-      )
+      const amountOptions = topupInfo.amount_options ?? []
+      const initialAmount =
+        amountOptions[0] ??
+        Math.max(DEFAULT_TOPUP_AMOUNT, getMinTopupAmount(topupInfo))
       setTopupAmount(initialAmount)
-      setCustomAmountSelected(
-        !(topupInfo.amount_options ?? []).includes(initialAmount)
-      )
+      setCustomAmountSelected(amountOptions.length === 0)
     }
   }, [topupInfo])
 

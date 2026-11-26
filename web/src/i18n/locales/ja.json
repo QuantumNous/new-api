@@ -7400,6 +7400,7 @@
     "Select amount": "金額を選択",
     "¥{{amount}}": "¥{{amount}}",
     "Online topup is not enabled. Please contact administrator.": "オンラインでのチャージは有効になっていません。管理者に連絡してください。",
-    "Recharge Guantou Coin": "Guantou Coinをチャージ"
+    "Recharge Guantou Coin": "Guantou Coinをチャージ",
+    "Your VIP ratio {{ratio}}": "あなたのVIP倍率 {{ratio}}"
   }
 }

@@ -113,10 +113,7 @@ export function AmountOptionsVisualEditor({
                 className='text-base'
                 copyable={false}
               >
-                <span className='font-mono'>
-                  <CurrencyIcon />
-                  {amount}
-                </span>
+                <span className='font-mono'>${amount}</span>
                 <Button
                   type='button'
                   variant='ghost'

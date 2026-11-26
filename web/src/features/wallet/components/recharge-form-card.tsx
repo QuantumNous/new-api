@@ -152,6 +152,8 @@ export function RechargeFormCard({
     selectedAmountValue = CUSTOM_AMOUNT_VALUE
   } else if (amountOptions.includes(topupAmount)) {
     selectedAmountValue = String(topupAmount)
+  } else if (hasAmountOptions) {
+    selectedAmountValue = String(amountOptions[0])
   }
   const showCustomAmount = customSelected || !hasAmountOptions
 
@@ -293,15 +295,20 @@ export function RechargeFormCard({
                     )}
                   </div>
 
-                  <div className='bg-muted/30 flex min-h-9 items-center justify-between gap-2 rounded-md border px-3'>
-                    <span className='flex min-w-0 items-baseline gap-1.5'>
-                      <span className='text-muted-foreground truncate text-xs'>
-                        {t('Amount to pay:')}
-                      </span>
-                      <span className='text-sm font-semibold'>
-                        ¥{formatCurrency(topupAmount)}
-                      </span>
+                  <div className='bg-muted/30 flex min-h-9 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border px-3 py-1.5'>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Amount to pay:')}
                     </span>
+                    <span className='text-sm font-semibold'>
+                      ¥{formatCurrency(topupAmount)}
+                    </span>
+                    <span className='text-muted-foreground text-xs ml-auto'>×</span>
+                    <span className='text-xs'>
+                      {t('Your VIP ratio {{ratio}}', {
+                        ratio: formatNumber(topupGroupRatio),
+                      })}
+                    </span>
+                    <span className='text-muted-foreground text-xs'>=</span>
                     <span className='inline-flex shrink-0 items-center gap-1 text-sm font-semibold'>
                       <CurrencyValue
                         displayAmount={creditedCoins}

@@ -113,6 +113,19 @@ describe('RechargeFormCard amount selector', () => {
     ).toHaveTextContent('¥20')
   })
 
+  it('defaults the dropdown to the first configured amount when no amount matches', () => {
+    const onTopupAmountChange = vi.fn()
+    renderCard(baseTopupInfo, {
+      topupAmount: 200,
+      customSelected: false,
+      onTopupAmountChange,
+    })
+
+    expect(
+      screen.getByRole('combobox', { name: 'Amount (RMB)' })
+    ).toHaveTextContent('¥10')
+  })
+
   it('shows the custom option as selected while in custom amount mode', () => {
     renderCard(baseTopupInfo, { topupAmount: 200, customSelected: true })
 
@@ -211,9 +224,46 @@ describe('RechargeFormCard amount selector', () => {
 
     const row = screen.getByText('Amount to pay:').closest('div')
     expect(row).toHaveTextContent('¥200')
+    expect(row).toHaveTextContent('Your VIP ratio 2')
     const coinAmount = screen.getByText('400')
     expect(coinAmount).toBeVisible()
     expect(coinAmount.closest('div')).toBe(row)
+  })
+
+  it('shows the amount-to-pay formula with the VIP ratio applied', () => {
+    renderCard(
+      { ...baseTopupInfo, topup_group_ratio: 1.2 },
+      { topupAmount: 200, customSelected: true }
+    )
+
+    const row = screen.getByText('Amount to pay:').closest('div')
+    expect(row).toHaveTextContent('¥200')
+    expect(row).toHaveTextContent('×')
+    expect(row).toHaveTextContent('Your VIP ratio 1.2')
+    expect(row).toHaveTextContent('=')
+    expect(row).toHaveTextContent('240')
+  })
+
+  it('shows a VIP ratio of 1 when no group ratio is configured', () => {
+    renderCard(baseTopupInfo, { topupAmount: 200, customSelected: true })
+
+    const row = screen.getByText('Amount to pay:').closest('div')
+    expect(row).toHaveTextContent('¥200')
+    expect(row).toHaveTextContent('Your VIP ratio 1')
+    expect(row).toHaveTextContent('200')
+  })
+
+  it('translates the VIP ratio label into Chinese', async () => {
+    renderCard(
+      { ...baseTopupInfo, topup_group_ratio: 1.2 },
+      { topupAmount: 200, customSelected: true }
+    )
+    await i18n.changeLanguage('zh')
+
+    const row = screen.getByText('待支付金额：').closest('div')
+    expect(row).toHaveTextContent('您的VIP倍率 1.2')
+    expect(row).toHaveTextContent('¥200')
+    expect(row).toHaveTextContent('240')
   })
 
   it('shows the amount to pay with a ¥ symbol and no exchange rate applied', () => {
