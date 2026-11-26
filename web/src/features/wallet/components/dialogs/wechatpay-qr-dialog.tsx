@@ -22,11 +22,10 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-
 import { formatNumber } from '@/lib/format'
 
-import type { WechatPayOrder } from '../../types'
 import type { WechatPayStatus } from '../../hooks/use-wechatpay-payment'
+import type { WechatPayOrder } from '../../types'
 
 interface WechatPayQrDialogProps {
   open: boolean
@@ -57,7 +56,7 @@ export function WechatPayQrDialog(props: WechatPayQrDialogProps) {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={t('WeChat Pay')}
+      title={t('WeChat')}
       description={
         props.status === 'pending'
           ? t('Scan the QR code with WeChat to complete the payment.')
@@ -73,9 +72,7 @@ export function WechatPayQrDialog(props: WechatPayQrDialogProps) {
           onClick={() => props.onOpenChange(false)}
           disabled={props.checking && props.status === 'pending'}
         >
-          {props.status === 'pending'
-            ? t('Close')
-            : t('Done')}
+          {props.status === 'pending' ? t('Close') : t('Done')}
         </Button>
       }
     >
@@ -141,7 +138,7 @@ export function WechatPayQrDialog(props: WechatPayQrDialogProps) {
 
         {props.status === 'expired' && (
           <div className='flex flex-col items-center gap-2 py-4 text-center'>
-            <AlertCircle className='h-12 w-12 text-destructive' />
+            <AlertCircle className='text-destructive h-12 w-12' />
             <span className='font-medium'>
               {t('Payment order has expired, please create a new one')}
             </span>

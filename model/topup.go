@@ -211,6 +211,38 @@ func completeTopUp(tx *gorm.DB, topUp *TopUp, quotaToAdd int) error {
 	return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
 }
 
+// topUpGroupRatioForUser returns the recharge multiplier of the user's
+// current pricing group, defaulting to 1 when the user, its group, or the
+// configured ratio is unknown or invalid. The read goes through tx so the
+// ratio stays stable under the order row lock and single-connection
+// databases cannot deadlock on a second connection.
+func topUpGroupRatioForUser(tx *gorm.DB, userId int) float64 {
+	var group string
+	if err := tx.Model(&User{}).Where("id = ?", userId).Select(commonGroupCol).Find(&group).Error; err != nil {
+		return 1
+	}
+	ratio := common.GetTopupGroupRatio(group)
+	if ratio <= 0 {
+		return 1
+	}
+	return ratio
+}
+
+// topUpCreditedQuota returns the wallet quota credited for a stored top-up
+// amount under the user's pricing-group recharge multiplier. The stored
+// amount is already normalized to display units at order creation.
+func topUpCreditedQuota(tx *gorm.DB, userId int, amount int64) (int, error) {
+	quota, err := common.WalletQuotaFromDecimalStrict(
+		decimal.NewFromInt(amount).
+			Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
+			Mul(decimal.NewFromFloat(topUpGroupRatioForUser(tx, userId))),
+	)
+	if err != nil || quota <= 0 {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return quota, nil
+}
+
 // RechargeEpay 原子完成易支付订单：订单行锁、状态校验、成功更新与用户额度增加
 // 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
 // alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
@@ -236,11 +268,9 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 			topUp.PaymentMethod = actualPaymentMethod
 		}
 		var quotaErr error
-		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, quotaErr = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
+		if quotaErr != nil {
+			return quotaErr
 		}
 		return completeTopUp(tx, topUp, quotaToAdd)
 	})
@@ -509,17 +539,16 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
 		// - 微信支付订单：Amount 为支付金额（分），按 wechatPayQuotaForAmount 换算
 		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
+		// 除 Stripe 外各渠道的额度再乘当前定价分组的充值倍率。
 		var quotaErr error
 		if topUp.PaymentProvider == PaymentProviderStripe {
 			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
 				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
 			)
 		} else if topUp.PaymentProvider == PaymentProviderWechatPay {
-			quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount)
+			quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount, topUpGroupRatioForUser(tx, topUp.UserId))
 		} else {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
+			quotaToAdd, quotaErr = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
 		}
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
@@ -655,11 +684,9 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return errors.New("invalid top-up order status")
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, err = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
+		if err != nil {
+			return err
 		}
 
 		topUp.CompleteTime = common.GetTimestamp()
@@ -687,7 +714,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 // wechatPayQuotaForAmount converts a WeChat Pay top-up amount in cents into
 // quota. Top-up amounts are whole CNY yuan (an integer multiple of 100 cents),
 // so the conversion is exact: quota = yuan * setting.WechatPayQuotaPerYuan.
-func wechatPayQuotaForAmount(amountCents int64) (int, error) {
+func wechatPayQuotaForAmount(amountCents int64, groupRatio float64) (int, error) {
 	if amountCents <= 0 || amountCents%100 != 0 {
 		return 0, ErrInvalidTopUpQuota
 	}
@@ -696,7 +723,9 @@ func wechatPayQuotaForAmount(amountCents int64) (int, error) {
 		return 0, ErrInvalidTopUpQuota
 	}
 	quota, err := common.WalletQuotaFromDecimalStrict(
-		decimal.NewFromInt(amountCents).Div(decimal.NewFromInt(100)).Mul(decimal.NewFromInt(quotaPerYuan)),
+		decimal.NewFromInt(amountCents).Div(decimal.NewFromInt(100)).
+			Mul(decimal.NewFromInt(quotaPerYuan)).
+			Mul(decimal.NewFromFloat(groupRatio)),
 	)
 	if err != nil || quota <= 0 {
 		return 0, ErrInvalidTopUpQuota
@@ -733,7 +762,7 @@ func RechargeWechatPay(tradeNo string, transactionId string, paidAmountCents int
 		}
 
 		var quotaErr error
-		quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount)
+		quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount, topUpGroupRatioForUser(tx, topUp.UserId))
 		if quotaErr != nil {
 			return quotaErr
 		}
@@ -801,11 +830,9 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return errors.New("invalid top-up order status")
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, err = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
+		if err != nil {
+			return err
 		}
 
 		topUp.CompleteTime = common.GetTimestamp()

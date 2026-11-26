@@ -63,6 +63,14 @@ func initCol() {
 	}
 }
 
+// InitColForTest initializes the dialect-specific column quoting used by raw
+// SQL helpers. Production paths run it through InitDB; tests that set DB
+// directly (for example controller tests with an in-memory database) call it
+// so quoted columns are available.
+func InitColForTest() {
+	initCol()
+}
+
 var DB *gorm.DB
 
 var LOG_DB *gorm.DB

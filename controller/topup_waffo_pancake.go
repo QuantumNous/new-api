@@ -34,13 +34,12 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
-		return
-	}
-
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
+		return
+	}
+	if rejectInvalidTopUpQuota(c, id, req.Amount, group) {
 		return
 	}
 
@@ -355,19 +354,18 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	group, err := model.GetUserGroup(id, true)
+	if err != nil {
+		paymentError(c, common.NewMessage("Failed to get the user group"))
+		return
+	}
+	if rejectInvalidTopUpQuota(c, id, req.Amount, group) {
 		return
 	}
 
 	user, err := model.GetUserById(id, false)
 	if err != nil || user == nil {
 		paymentError(c, common.NewMessage("User does not exist"))
-		return
-	}
-
-	group, err := model.GetUserGroup(id, true)
-	if err != nil {
-		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
 

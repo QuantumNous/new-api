@@ -265,6 +265,28 @@ func TestRechargeEpayUpdatesPaymentMethodToActual(t *testing.T) {
 	assert.Equal(t, 2*500000, getUserQuotaForPaymentGuardTest(t, user.Id))
 }
 
+func TestRechargeEpayCreditsQuotaWithGroupRatio(t *testing.T) {
+	truncateTables(t)
+
+	oldQuotaPerUnit := common.QuotaPerUnit
+	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
+	common.QuotaPerUnit = 500000
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2}`))
+	t.Cleanup(func() {
+		common.QuotaPerUnit = oldQuotaPerUnit
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
+	})
+
+	user := insertUserForPaymentGuardTest(t, 506, 0)
+	require.NoError(t, DB.Model(user).Update(commonGroupCol, "vip").Error)
+	order := createEpayTestOrder(t, user.Id, "EPAYTESTRATIO", PaymentProviderEpay, common.TopUpStatusPending)
+
+	alreadyDone, err := RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, 2*500000*2, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
 func TestRechargeEpayRejectsForeignAndNonPendingOrders(t *testing.T) {
 	truncateTables(t)
 
@@ -360,60 +382,89 @@ func TestWechatPayQuotaForAmount(t *testing.T) {
 	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
 
 	testCases := []struct {
-		name      string
-		amount    int64
-		ratio     int
-		wantQuota int
-		wantErr   bool
+		name       string
+		amount     int64
+		ratio      int
+		groupRatio float64
+		wantQuota  int
+		wantErr    bool
 	}{
 		{
-			name:      "ten yuan at one point per yuan",
-			amount:    1000,
-			ratio:     1,
-			wantQuota: 10,
+			name:       "ten yuan at one point per yuan",
+			amount:     1000,
+			ratio:      1,
+			groupRatio: 1,
+			wantQuota:  10,
 		},
 		{
-			name:      "ten yuan at five points per yuan",
-			amount:    1000,
-			ratio:     5,
-			wantQuota: 50,
+			name:       "ten yuan at five points per yuan",
+			amount:     1000,
+			ratio:      5,
+			groupRatio: 1,
+			wantQuota:  50,
 		},
 		{
-			name:    "zero amount rejected",
-			amount:  0,
-			ratio:   1,
-			wantErr: true,
+			name:       "ten yuan doubled by the group ratio",
+			amount:     1000,
+			ratio:      1,
+			groupRatio: 2,
+			wantQuota:  20,
 		},
 		{
-			name:    "negative amount rejected",
-			amount:  -100,
-			ratio:   1,
-			wantErr: true,
+			name:       "group ratio and per-yuan ratio combine",
+			amount:     1000,
+			ratio:      5,
+			groupRatio: 2,
+			wantQuota:  100,
 		},
 		{
-			name:    "fractional yuan rejected",
-			amount:  1001,
-			ratio:   1,
-			wantErr: true,
+			name:       "zero amount rejected",
+			amount:     0,
+			ratio:      1,
+			groupRatio: 1,
+			wantErr:    true,
 		},
 		{
-			name:    "invalid ratio rejected",
-			amount:  1000,
-			ratio:   0,
-			wantErr: true,
+			name:       "negative amount rejected",
+			amount:     -100,
+			ratio:      1,
+			groupRatio: 1,
+			wantErr:    true,
 		},
 		{
-			name:    "quota above wallet domain rejected",
-			amount:  (int64(common.MaxWalletQuota) + 100) * 100,
-			ratio:   1,
-			wantErr: true,
+			name:       "fractional yuan rejected",
+			amount:     1001,
+			ratio:      1,
+			groupRatio: 1,
+			wantErr:    true,
+		},
+		{
+			name:       "invalid ratio rejected",
+			amount:     1000,
+			ratio:      0,
+			groupRatio: 1,
+			wantErr:    true,
+		},
+		{
+			name:       "zero group ratio rejected",
+			amount:     1000,
+			ratio:      1,
+			groupRatio: 0,
+			wantErr:    true,
+		},
+		{
+			name:       "quota above wallet domain rejected",
+			amount:     (int64(common.MaxWalletQuota) + 100) * 100,
+			ratio:      1,
+			groupRatio: 1,
+			wantErr:    true,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			setting.WechatPayQuotaPerYuan = tc.ratio
-			quota, err := wechatPayQuotaForAmount(tc.amount)
+			quota, err := wechatPayQuotaForAmount(tc.amount, tc.groupRatio)
 			if tc.wantErr {
 				require.ErrorIs(t, err, ErrInvalidTopUpQuota)
 				return
@@ -468,6 +519,28 @@ func TestRechargeWechatPayCreditsQuotaExactlyOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, alreadyDone)
 	assert.Equal(t, 10, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
+func TestRechargeWechatPayCreditsQuotaWithGroupRatio(t *testing.T) {
+	truncateTables(t)
+
+	oldRatio := setting.WechatPayQuotaPerYuan
+	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
+	setting.WechatPayQuotaPerYuan = 1
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2}`))
+	t.Cleanup(func() {
+		setting.WechatPayQuotaPerYuan = oldRatio
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
+	})
+
+	user := insertUserForPaymentGuardTest(t, 604, 0)
+	require.NoError(t, DB.Model(user).Update(commonGroupCol, "vip").Error)
+	order := createWechatPayTestOrder(t, user.Id, "WPTESTRATIO", 1000)
+
+	alreadyDone, err := RechargeWechatPay(order.TradeNo, "wx_txn_ratio", 1000, "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, 20, getUserQuotaForPaymentGuardTest(t, user.Id))
 }
 
 func TestRechargeWechatPayRejectsInvalidOrders(t *testing.T) {

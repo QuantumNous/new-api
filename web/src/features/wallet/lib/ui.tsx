@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import i18next from 'i18next'
+import i18next, { type TFunction } from 'i18next'
 import { CreditCard, Landmark } from 'lucide-react'
 import type { ReactNode } from 'react'
 
@@ -24,6 +24,7 @@ import { IconAlipay, IconWeChat, IconStripe } from '@/assets/brand-icons'
 import { ReactIconByName } from '@/components/react-icon-by-name'
 
 import { PAYMENT_TYPES, PAYMENT_ICON_COLORS } from '../constants'
+import type { PaymentMethod } from '../types'
 
 // ============================================================================
 // UI Helper Functions
@@ -53,6 +54,19 @@ function normalizeHttpIconUrl(raw: string | undefined | null): string | null {
     return null
   }
   return url.toString()
+}
+
+/**
+ * Localized display name for a payment method. The direct WeChat Pay channel
+ * always renders its brand name ("微信" in zh) instead of the backend name,
+ * which is English data rather than a translated label. Admin-configured
+ * method names are shown as configured.
+ */
+export function getPaymentMethodDisplayName(
+  method: PaymentMethod,
+  t: TFunction
+): string {
+  return method.type === PAYMENT_TYPES.WECHATPAY ? t('WeChat') : method.name
 }
 
 /**

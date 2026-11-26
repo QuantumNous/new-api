@@ -154,9 +154,16 @@ func GetTopUpInfo(c *gin.Context) {
 		"waffo_pancake_min_topup":  setting.WaffoPancakeMinTopUp,
 		"wechatpay_min_topup":      setting.WechatPayMinTopUp,
 		"wechatpay_quota_per_yuan": setting.WechatPayQuotaPerYuan,
-		"amount_options":           operation_setting.GetPaymentSetting().AmountOptions,
-		"discount":                 operation_setting.GetPaymentSetting().AmountDiscount,
-		"topup_link":               common.TopUpLink,
+		"topup_group_ratio": func() float64 {
+			group, err := model.GetUserGroup(c.GetInt("id"), true)
+			if err != nil {
+				return 1
+			}
+			return common.GetTopupGroupRatio(group)
+		}(),
+		"amount_options": operation_setting.GetPaymentSetting().AmountOptions,
+		"discount":       operation_setting.GetPaymentSetting().AmountDiscount,
+		"topup_link":     common.TopUpLink,
 	}
 	common.ApiSuccess(c, data)
 }
@@ -228,7 +235,21 @@ func getMinTopup() int64 {
 	return int64(minTopup)
 }
 
-func getTopUpQuota(amount int64) (int, error) {
+// getTopupGroupRatio returns the recharge multiplier of a pricing group,
+// treating unknown or non-positive configured values as 1.
+func getTopupGroupRatio(group string) float64 {
+	ratio := common.GetTopupGroupRatio(group)
+	if ratio <= 0 {
+		return 1
+	}
+	return ratio
+}
+
+// getTopUpQuota returns the quota credited for a top-up amount: the amount
+// converted to wallet quota units, then multiplied by the pricing group's
+// recharge multiplier. TOKENS display rounds the amount to whole quota units
+// first, matching the completion-time credit.
+func getTopUpQuota(amount int64, group string) (int, error) {
 	quota := decimal.NewFromInt(amount)
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
@@ -236,7 +257,7 @@ func getTopUpQuota(amount int64) (int, error) {
 	} else {
 		quota = quota.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	}
-	return common.WalletQuotaFromDecimalStrict(quota)
+	return common.WalletQuotaFromDecimalStrict(quota.Mul(decimal.NewFromFloat(getTopupGroupRatio(group))))
 }
 
 func getMaxTopUpAmount() int64 {
@@ -268,8 +289,8 @@ func validateCreditedQuota(quota decimal.Decimal) (int, error) {
 	return value, nil
 }
 
-func validateTopUpQuota(amount int64) (int, error) {
-	quota, err := getTopUpQuota(amount)
+func validateTopUpQuota(amount int64, group string) (int, error) {
+	quota, err := getTopUpQuota(amount, group)
 	if err == nil && quota > 0 {
 		return quota, nil
 	}
@@ -304,8 +325,8 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 	return false
 }
 
-func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
-	creditedQuota, err := validateTopUpQuota(amount)
+func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64, group string) bool {
+	creditedQuota, err := validateTopUpQuota(amount, group)
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
 	}
@@ -328,15 +349,15 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
-		return
-	}
-
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
+	if rejectInvalidTopUpQuota(c, id, req.Amount, group) {
+		return
+	}
+
 	payMoney := getPayMoney(req.Amount, group)
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
@@ -545,12 +566,12 @@ func RequestAmount(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
-		return
-	}
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
+		return
+	}
+	if rejectInvalidTopUpQuota(c, id, req.Amount, group) {
 		return
 	}
 	payMoney := getPayMoney(req.Amount, group)

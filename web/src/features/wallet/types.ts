@@ -33,14 +33,11 @@ export interface ApiResponse<T = unknown> {
  * Standard API response types
  */
 export type TopupInfoResponse = ApiResponse<TopupInfo>
-export type RedemptionResponse = ApiResponse<number>
 export type AmountResponse = ApiResponse<string>
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
 }
 export type StripePaymentResponse = ApiResponse<{ pay_link: string }>
-export type AffiliateCodeResponse = ApiResponse<string>
-export type AffiliateTransferResponse = ApiResponse
 export type CreemPaymentResponse = ApiResponse<{ checkout_url: string }>
 export type WaffoPaymentResponse = ApiResponse<
   { payment_url?: string } | string
@@ -181,30 +178,14 @@ export interface TopupInfo {
   wechatpay_min_topup?: number
   /** Quota credited per 1 CNY yuan */
   wechatpay_quota_per_yuan?: number
+  /** Recharge multiplier of the user's pricing group (1 = no multiplier) */
+  topup_group_ratio?: number
   /** Whether redemption code usage is enabled */
   enable_redemption?: boolean
   /** Whether compliance confirmation has been completed */
   payment_compliance_confirmed?: boolean
   /** Current compliance terms version */
   payment_compliance_terms_version?: string
-}
-
-/**
- * Preset amount option with optional discount
- */
-export interface PresetAmount {
-  /** Preset amount value */
-  value: number
-  /** Optional discount rate (0-1) */
-  discount?: number
-}
-
-/**
- * Redemption code request
- */
-export interface RedemptionRequest {
-  /** Redemption code key */
-  key: string
 }
 
 /**
@@ -251,14 +232,6 @@ export interface WechatPayPaymentRequest {
 export interface AmountRequest {
   /** Topup amount to calculate */
   amount: number
-}
-
-/**
- * Affiliate quota transfer request
- */
-export interface AffiliateTransferRequest {
-  /** Quota amount to transfer */
-  quota: number
 }
 
 /**

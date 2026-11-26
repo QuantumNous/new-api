@@ -20,11 +20,10 @@ import { getServerMessage } from '@/lib/server-error-message'
 
 import {
   PAYMENT_TYPES,
-  DEFAULT_PRESET_MULTIPLIERS,
   DEFAULT_PAYMENT_TYPE,
   DEFAULT_MIN_TOPUP,
 } from '../constants'
-import type { PaymentMethod, PresetAmount, TopupInfo } from '../types'
+import type { PaymentMethod, TopupInfo } from '../types'
 
 // ============================================================================
 // Payment Processing Functions
@@ -208,30 +207,4 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
   }
 
   return DEFAULT_MIN_TOPUP
-}
-
-/**
- * Generate preset amounts based on minimum topup
- */
-export function generatePresetAmounts(minAmount: number): PresetAmount[] {
-  return DEFAULT_PRESET_MULTIPLIERS.map((multiplier) => ({
-    value: minAmount * multiplier,
-  }))
-}
-
-/**
- * Merge custom preset amounts with discounts
- */
-export function mergePresetAmounts(
-  amountOptions: number[],
-  discounts: Record<number, number>
-): PresetAmount[] {
-  if (!amountOptions || amountOptions.length === 0) {
-    return []
-  }
-
-  return amountOptions.map((amount) => ({
-    value: amount,
-    discount: discounts[amount] || 1.0,
-  }))
 }

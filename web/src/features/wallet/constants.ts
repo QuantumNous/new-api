@@ -21,10 +21,9 @@ For commercial licensing, please contact support@quantumnous.com
 // ============================================================================
 
 /**
- * Default preset amount multipliers
- * Used to generate quick select amounts based on minimum topup
+ * Default custom topup amount (RMB)
  */
-export const DEFAULT_PRESET_MULTIPLIERS = [1, 5, 10, 30, 50, 100, 300, 500]
+export const DEFAULT_TOPUP_AMOUNT = 200
 
 /**
  * Payment method types

@@ -21,14 +21,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { getTopupInfo } from '../api'
-import {
-  generatePresetAmounts,
-  mergePresetAmounts,
-  getMinTopupAmount,
-} from '../lib'
 import type {
   TopupInfo,
-  PresetAmount,
   CreemProduct,
   PaymentMethod,
   WaffoPayMethod,
@@ -167,7 +161,6 @@ function parseDiscountMap(data: unknown): Record<number, number> {
 
 export function useTopupInfo() {
   const [topupInfo, setTopupInfo] = useState<TopupInfo | null>(null)
-  const [presetAmounts, setPresetAmounts] = useState<PresetAmount[]>([])
   const [loading, setLoading] = useState(true)
 
   const fetchTopupInfo = useCallback(async () => {
@@ -196,18 +189,6 @@ export function useTopupInfo() {
       }
 
       setTopupInfo(processedData)
-
-      if (processedData.amount_options.length > 0) {
-        const customPresets = mergePresetAmounts(
-          processedData.amount_options,
-          processedData.discount || {}
-        )
-        setPresetAmounts(customPresets)
-      } else {
-        const minTopup = getMinTopupAmount(processedData)
-        const defaultPresets = generatePresetAmounts(minTopup)
-        setPresetAmounts(defaultPresets)
-      }
     } catch (err) {
       handleServerError(err)
     } finally {
@@ -229,7 +210,6 @@ export function useTopupInfo() {
 
   return {
     topupInfo,
-    presetAmounts,
     loading,
     refetch: fetchTopupInfo,
   }
