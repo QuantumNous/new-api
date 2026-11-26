@@ -72,6 +72,12 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		return
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	if routeDecision := ctx.GetString(ginKeySmartRouteDecision); routeDecision != "" {
+		other.SetAdmin("route_strategy", routeDecision)
+	}
+	if ctx.GetBool(ginKeySmartRouteAffinityBroken) {
+		other.SetAdmin("route_affinity_broken", true)
+	}
 	if relayInfo != nil {
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)

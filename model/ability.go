@@ -1,7 +1,9 @@
 package model
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -170,6 +172,97 @@ func GetChannel(
 	}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
+}
+
+func GetCandidateChannelsDB(
+	group string,
+	modelName string,
+	retry int,
+	filters []dto.ChannelFilter,
+	excludeChannelIDs map[int]struct{},
+) ([]*Channel, error) {
+	var abilities []Ability
+	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, modelName, true).Order("priority DESC, weight DESC").Find(&abilities).Error
+	if err != nil {
+		return nil, err
+	}
+	abilities = filterAbilitiesByConstraints(abilities, modelName, filters)
+	if normalized := ratio_setting.RoutingMatchModelName(modelName); len(abilities) == 0 && normalized != "" && normalized != modelName {
+		err = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, normalized, true).Order("priority DESC, weight DESC").Find(&abilities).Error
+		if err != nil {
+			return nil, err
+		}
+		abilities = filterAbilitiesByConstraints(abilities, modelName, filters)
+	}
+	if len(abilities) == 0 {
+		return nil, nil
+	}
+
+	if len(excludeChannelIDs) > 0 {
+		filtered := make([]Ability, 0, len(abilities))
+		for _, ability := range abilities {
+			if _, excluded := excludeChannelIDs[ability.ChannelId]; !excluded {
+				filtered = append(filtered, ability)
+			}
+		}
+		if len(filtered) > 0 {
+			abilities = filtered
+		}
+	}
+
+	priorities := make([]int64, 0)
+	seen := make(map[int64]struct{})
+	for _, ability := range abilities {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if _, ok := seen[priority]; !ok {
+			seen[priority] = struct{}{}
+			priorities = append(priorities, priority)
+		}
+	}
+	slices.SortFunc(priorities, func(a, b int64) int {
+		return cmp.Compare(b, a)
+	})
+	retry = max(0, min(retry, len(priorities)-1))
+	targetPriority := priorities[retry]
+
+	channelIDs := make([]int, 0, len(abilities))
+	seenIDs := make(map[int]struct{}, len(abilities))
+	for _, ability := range abilities {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if priority != targetPriority {
+			continue
+		}
+		if _, ok := seenIDs[ability.ChannelId]; ok {
+			continue
+		}
+		seenIDs[ability.ChannelId] = struct{}{}
+		channelIDs = append(channelIDs, ability.ChannelId)
+	}
+	if len(channelIDs) == 0 {
+		return nil, nil
+	}
+
+	var channels []*Channel
+	if err := DB.Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	channelsByID := make(map[int]*Channel, len(channels))
+	for _, ch := range channels {
+		channelsByID[ch.Id] = ch
+	}
+	ordered := make([]*Channel, 0, len(channelIDs))
+	for _, id := range channelIDs {
+		if ch, ok := channelsByID[id]; ok {
+			ordered = append(ordered, ch)
+		}
+	}
+	return ordered, nil
 }
 
 // filterAbilitiesByConstraints applies the same ChannelSatisfiesFilters

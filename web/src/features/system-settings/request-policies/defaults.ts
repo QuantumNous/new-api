@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ChannelAffinitySettings } from '../general/channel-affinity/types'
+import type { SmartRoutingSettings } from '../types'
 
 export type RetrySettings = {
   RetryTimes: number
@@ -38,6 +39,7 @@ export type HealthSettings = {
 }
 export type RequestPolicySettings = RetrySettings &
   HealthSettings &
+  SmartRoutingSettings &
   Pick<ChannelAffinitySettings, keyof ChannelAffinitySettings>
 
 export const defaultRequestPolicySettings: RequestPolicySettings = {
@@ -60,4 +62,13 @@ export const defaultRequestPolicySettings: RequestPolicySettings = {
   'channel_affinity_setting.max_entries': 100000,
   'channel_affinity_setting.default_ttl_seconds': 3600,
   'channel_affinity_setting.rules': '[]',
+  'smart_routing_setting.strategy': 'weighted_random',
+  'smart_routing_setting.exclude_failed_channels': true,
+  'smart_routing_setting.circuit_breaker_enabled': true,
+  'smart_routing_setting.failure_threshold': 3,
+  'smart_routing_setting.base_cooldown_seconds': 15,
+  'smart_routing_setting.max_cooldown_seconds': 300,
+  'smart_routing_setting.ewma_alpha': 0.2,
+  'smart_routing_setting.min_explore_floor': 0.05,
+  'smart_routing_setting.degraded_success_rate': 0.5,
 }

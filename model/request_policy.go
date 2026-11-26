@@ -39,6 +39,7 @@ func requestPolicyDefaultOptions() map[string]string {
 	for prefix, value := range map[string]any{
 		"channel_affinity_setting.": operation_setting.GetChannelAffinitySetting(),
 		"monitor_setting.":          operation_setting.GetMonitorSetting(),
+		"smart_routing_setting.":    operation_setting.GetSmartRoutingSetting(),
 	} {
 		fields, err := config.ConfigToMap(value)
 		if err != nil {
@@ -59,7 +60,7 @@ func requestPolicyDefaultOptions() map[string]string {
 }
 
 func IsRequestPolicyOption(key string) bool {
-	if strings.HasPrefix(key, "channel_affinity_setting.") {
+	if strings.HasPrefix(key, "channel_affinity_setting.") || strings.HasPrefix(key, "smart_routing_setting.") {
 		return true
 	}
 	switch key {
@@ -101,6 +102,10 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 				return nil, fmt.Errorf("unknown affinity option: %s", key)
 			}
 			affinityFields[field] = value
+		} else if strings.HasPrefix(key, "smart_routing_setting.") {
+			if err := operation_setting.ValidateSmartRoutingOption(key, value); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Decode through JSON so malformed scalar/array values cannot be silently ignored.

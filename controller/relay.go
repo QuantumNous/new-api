@@ -246,12 +246,25 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+			ttftMs := float64(relayInfo.FirstResponseTime.Sub(relayInfo.StartTime).Milliseconds())
+			if ttftMs <= 0 {
+				ttftMs = float64(time.Since(relayInfo.StartTime).Milliseconds())
+			}
+			var tps float64
+			if relayInfo.PerformanceOutputTokens > 0 {
+				elapsedSec := time.Since(relayInfo.StartTime).Seconds()
+				if elapsedSec > 0 {
+					tps = float64(relayInfo.PerformanceOutputTokens) / elapsedSec
+				}
+			}
+			service.RecordRouteSuccess(channel.Id, relayInfo.OriginModelName, ttftMs, tps)
 			relayInfo.LastError = nil
 			return
 		}
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		service.RecordRouteFailure(channel.Id, relayInfo.OriginModelName, newAPIError)
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)

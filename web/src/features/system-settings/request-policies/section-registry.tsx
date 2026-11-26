@@ -20,12 +20,20 @@ import { createSectionRegistry } from '../utils/section-registry'
 import { ChannelHealthSection } from './channel-health-section'
 import type { RequestPolicySettings } from './defaults'
 import { RoutingPolicySection } from './routing-section'
+import { SmartRoutingSection } from './smart-routing-section'
 
 const POLICY_SECTIONS = [
   {
     id: 'routing',
     titleKey: 'Sessions and retries',
     build: () => <RoutingPolicySection />,
+  },
+  {
+    id: 'smart-routing',
+    titleKey: 'Smart routing',
+    build: (settings: RequestPolicySettings) => (
+      <SmartRoutingSection defaultValues={settings} />
+    ),
   },
   {
     id: 'health',

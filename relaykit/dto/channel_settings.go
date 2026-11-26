@@ -39,6 +39,9 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+	// CostMultiplier is a relative cost factor used by the cost_first smart
+	// routing strategy. Values <= 0 default to 1.0.
+	CostMultiplier float64 `json:"cost_multiplier,omitempty"`
 }
 
 // BindsTaskPlugin reports whether the channel is bound to the task plugin,

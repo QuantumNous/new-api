@@ -400,6 +400,24 @@ export type OperationsSettings = {
   'perf_metrics_setting.retention_days': number
 }
 
+export type SmartRoutingStrategy =
+  | 'weighted_random'
+  | 'adaptive_ewma'
+  | 'latency_p2c'
+  | 'cost_first'
+
+export type SmartRoutingSettings = {
+  'smart_routing_setting.strategy': SmartRoutingStrategy
+  'smart_routing_setting.exclude_failed_channels': boolean
+  'smart_routing_setting.circuit_breaker_enabled': boolean
+  'smart_routing_setting.failure_threshold': number
+  'smart_routing_setting.base_cooldown_seconds': number
+  'smart_routing_setting.max_cooldown_seconds': number
+  'smart_routing_setting.ewma_alpha': number
+  'smart_routing_setting.min_explore_floor': number
+  'smart_routing_setting.degraded_success_rate': number
+}
+
 export type SecuritySettings = {
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number

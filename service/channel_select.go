@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -13,7 +14,13 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+)
+
+const (
+	ginKeySmartRouteDecision       = "smart_route_decision"
+	ginKeySmartRouteAffinityBroken = "smart_route_affinity_broken"
 )
 
 func GetChannelConstraints(c *gin.Context) *dto.ChannelConstraints {
@@ -123,6 +130,17 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 	filters := GetChannelConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
+	var excludeIDs map[int]struct{}
+	if operation_setting.GetSmartRoutingSetting().ExcludeFailedChannels && param.Ctx != nil {
+		if used := param.Ctx.GetStringSlice("use_channel"); len(used) > 0 {
+			excludeIDs = make(map[int]struct{}, len(used))
+			for _, raw := range used {
+				if id, convErr := strconv.Atoi(raw); convErr == nil && id > 0 {
+					excludeIDs[id] = struct{}{}
+				}
+			}
+		}
+	}
 
 	if param.TokenGroup == "auto" {
 		autoGroups := GetRequestAutoGroups(param.Ctx, userGroup)
@@ -153,12 +171,18 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(
+			candidates, _ := model.GetCandidateChannels(
 				autoGroup,
 				param.ModelName,
 				priorityRetry,
 				filters,
+				excludeIDs,
 			)
+			var routeDecision string
+			channel, routeDecision = SelectSmartChannel(candidates, param.ModelName)
+			if channel != nil && param.Ctx != nil && routeDecision != "" {
+				param.Ctx.Set(ginKeySmartRouteDecision, routeDecision)
+			}
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -199,14 +223,21 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(
+		var candidates []*model.Channel
+		candidates, err = model.GetCandidateChannels(
 			param.TokenGroup,
 			param.ModelName,
 			max(param.GetRetry()-affinityRetryOffset, 0),
 			filters,
+			excludeIDs,
 		)
 		if err != nil {
 			return nil, param.TokenGroup, err
+		}
+		var routeDecision string
+		channel, routeDecision = SelectSmartChannel(candidates, param.ModelName)
+		if channel != nil && param.Ctx != nil && routeDecision != "" {
+			param.Ctx.Set(ginKeySmartRouteDecision, routeDecision)
 		}
 	}
 	return channel, selectGroup, nil
@@ -336,6 +367,12 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			affinitySatisfied := false
 			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
 				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
+				if affinitySatisfied && RequestPolicy(c).SessionMode != "strict" && !IsChannelHealthyForAffinity(preferred.Id, modelName) {
+					affinitySatisfied = false
+					if c != nil {
+						c.Set(ginKeySmartRouteAffinityBroken, true)
+					}
+				}
 			}
 			if affinitySatisfied {
 				if usingGroup == "auto" {
