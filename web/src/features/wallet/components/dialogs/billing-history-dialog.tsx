@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Hash, Search, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -85,8 +85,19 @@ export function BillingHistoryDialog({
   } = useBillingHistory()
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
+  const [userIdQuery, setUserIdQuery] = useState('')
 
   const totalPages = Math.ceil(total / pageSize)
+
+  // Admin-only filter: narrow the loaded page to a specific user ID.
+  const trimmedUserIdQuery = userIdQuery.trim()
+  const visibleRecords = trimmedUserIdQuery
+    ? records.filter(
+        (record) =>
+          record.user_id != null &&
+          String(record.user_id).includes(trimmedUserIdQuery)
+      )
+    : records
 
   const handleConfirmComplete = async () => {
     if (confirmTradeNo) {
@@ -122,6 +133,18 @@ export function BillingHistoryDialog({
                 className='h-9 pl-10'
               />
             </div>
+            {isAdmin && (
+              <div className='relative w-28 shrink-0 sm:w-36'>
+                <Hash className='text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2' />
+                <Input
+                  placeholder={t('User ID')}
+                  value={userIdQuery}
+                  onChange={(e) => setUserIdQuery(e.target.value)}
+                  className='h-9 pl-10'
+                  inputMode='numeric'
+                />
+              </div>
+            )}
             <Select
               items={[
                 { value: '10', label: t('10 / page') },
@@ -154,7 +177,7 @@ export function BillingHistoryDialog({
             className='max-h-[min(54vh,520px)] overflow-y-auto pr-1'
           >
             <StaticDataTable
-              data={loading ? [] : records}
+              data={loading ? [] : visibleRecords}
               getRowKey={(record) => record.id}
               headerRowClassName={tableStyles.mutedHeaderRow}
               emptyContent={
@@ -170,7 +193,7 @@ export function BillingHistoryDialog({
                       {t('No billing records found')}
                     </p>
                     <p className='mt-1 text-xs'>
-                      {keyword
+                      {keyword || trimmedUserIdQuery
                         ? t('Try adjusting your search')
                         : t('Your transaction history will appear here')}
                     </p>
@@ -190,6 +213,29 @@ export function BillingHistoryDialog({
                   cell: (record) =>
                     getPaymentMethodName(record.payment_method, t),
                 },
+                ...(isAdmin
+                  ? [
+                      {
+                        id: 'user',
+                        header: t('User ID'),
+                        cell: (record) =>
+                          record.user_id == null ? (
+                            <span className='text-muted-foreground'>—</span>
+                          ) : (
+                            <div className='flex items-center gap-1.5'>
+                              <code className='font-mono text-sm'>
+                                {record.user_id}
+                              </code>
+                              <CopyButton
+                                value={String(record.user_id)}
+                                className='h-6 w-6'
+                                iconClassName='h-3 w-3'
+                              />
+                            </div>
+                          ),
+                      },
+                    ]
+                  : []),
                 {
                   id: 'order',
                   header: t('Order Number'),
@@ -203,14 +249,6 @@ export function BillingHistoryDialog({
                         className='h-6 w-6'
                         iconClassName='h-3 w-3'
                       />
-                      {isAdmin && record.user_id != null && (
-                        <StatusBadge
-                          label={`${t('User ID')}: ${record.user_id}`}
-                          variant='neutral'
-                          size='sm'
-                          copyText={String(record.user_id)}
-                        />
-                      )}
                     </div>
                   ),
                 },
