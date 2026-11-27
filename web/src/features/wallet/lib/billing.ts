@@ -60,11 +60,9 @@ export function getStatusConfig(status: TopupStatus): StatusConfig {
  * Epay-era order records; the current WeChat Pay channel is wechatpay.
  */
 export const PAYMENT_METHOD_NAMES: Record<string, string> = {
-  stripe: 'Stripe',
   alipay: 'Alipay',
   wechatpay: 'WeChat',
   wxpay: 'WeChat',
-  waffo: 'Waffo',
 }
 
 /**

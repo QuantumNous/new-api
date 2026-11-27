@@ -24,20 +24,10 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   calculateAmount,
-  calculateStripeAmount,
-  calculateWaffoAmount,
-  calculateWaffoPancakeAmount,
   requestPayment,
-  requestStripePayment,
   isApiSuccess,
 } from '../api'
-import {
-  isStripePayment,
-  isWaffoPayment,
-  isWaffoPancakePayment,
-  isWechatPayPayment,
-  submitPaymentForm,
-} from '../lib'
+import { isWechatPayPayment, submitPaymentForm } from '../lib'
 import type { AmountRequest, AmountResponse } from '../types'
 
 // ============================================================================
@@ -48,17 +38,11 @@ type AmountCalculator = (request: AmountRequest) => Promise<AmountResponse>
 
 export interface PaymentAmountCalculators {
   regular: AmountCalculator
-  stripe: AmountCalculator
-  waffo: AmountCalculator
-  waffoPancake: AmountCalculator
   wechatpay: AmountCalculator
 }
 
 const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
   regular: calculateAmount,
-  stripe: calculateStripeAmount,
-  waffo: calculateWaffoAmount,
-  waffoPancake: calculateWaffoPancakeAmount,
   // WeChat Pay charges in CNY yuan at a 1:1 money ratio (the quota credited
   // per yuan is a server-side setting).
   wechatpay: async (request) => ({
@@ -73,16 +57,9 @@ export async function requestPaymentAmount(
   paymentType: string,
   calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
 ): Promise<number> {
-  let calculator = calculators.regular
-  if (isStripePayment(paymentType)) {
-    calculator = calculators.stripe
-  } else if (isWaffoPayment(paymentType)) {
-    calculator = calculators.waffo
-  } else if (isWaffoPancakePayment(paymentType)) {
-    calculator = calculators.waffoPancake
-  } else if (isWechatPayPayment(paymentType)) {
-    calculator = calculators.wechatpay
-  }
+  const calculator = isWechatPayPayment(paymentType)
+    ? calculators.wechatpay
+    : calculators.regular
 
   const response = await calculator({ amount: topupAmount })
   if (!isApiSuccess(response) || !response.data) {
@@ -124,33 +101,20 @@ export function usePayment() {
       try {
         setProcessing(true)
 
-        const isStripe = isStripePayment(paymentType)
         const amount = Math.floor(topupAmount)
 
-        const response = isStripe
-          ? await requestStripePayment({
-              amount,
-              payment_method: 'stripe',
-            })
-          : await requestPayment({
-              amount,
-              payment_method: paymentType,
-            })
+        const response = await requestPayment({
+          amount,
+          payment_method: paymentType,
+        })
 
         if (!isApiSuccess(response)) {
           handleServerError(response, i18next.t('Payment request failed'))
           return false
         }
 
-        // Handle Stripe payment
-        if (isStripe && response.data?.pay_link) {
-          window.open(response.data.pay_link as string, '_blank')
-          toast.success(i18next.t('Redirecting to payment page...'))
-          return true
-        }
-
-        // Handle non-Stripe payment
-        if (!isStripe && response.data) {
+        // The Epay gateway answers with a form URL; submit it to redirect.
+        if (response.data) {
           const url = (response as unknown as { url?: string }).url
           if (url) {
             submitPaymentForm(url, response.data)

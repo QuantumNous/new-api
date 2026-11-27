@@ -51,13 +51,7 @@ import {
   getPaymentMethodDisplayName,
   getMinTopupAmount,
 } from '../lib'
-import type {
-  PaymentMethod,
-  TopupInfo,
-  CreemProduct,
-  WaffoPayMethod,
-} from '../types'
-import { CreemProductsSection } from './creem-products-section'
+import type { PaymentMethod, TopupInfo } from '../types'
 
 /** Select value for the "enter your own amount" dropdown option. */
 const CUSTOM_AMOUNT_VALUE = 'custom'
@@ -72,14 +66,6 @@ interface RechargeFormCardProps {
   onPaymentMethodSelect: (method: PaymentMethod) => void
   loading?: boolean
   onOpenBilling?: () => void
-  creemProducts?: CreemProduct[]
-  enableCreemTopup?: boolean
-  onCreemProductSelect?: (product: CreemProduct) => void
-  enableWaffoTopup?: boolean
-  waffoPayMethods?: WaffoPayMethod[]
-  waffoMinTopup?: number
-  onWaffoMethodSelect?: (method: WaffoPayMethod, index: number) => void
-  enableWaffoPancakeTopup?: boolean
 }
 
 export function RechargeFormCard({
@@ -91,14 +77,6 @@ export function RechargeFormCard({
   onPaymentMethodSelect,
   loading,
   onOpenBilling,
-  creemProducts,
-  enableCreemTopup,
-  onCreemProductSelect,
-  enableWaffoTopup,
-  waffoPayMethods,
-  waffoMinTopup,
-  onWaffoMethodSelect,
-  enableWaffoPancakeTopup,
 }: RechargeFormCardProps) {
   const { t } = useTranslation()
   const [localAmount, setLocalAmount] = useState(topupAmount.toString())
@@ -119,16 +97,10 @@ export function RechargeFormCard({
   }
 
   const hasConfigurableTopup =
-    topupInfo?.enable_online_topup ||
-    topupInfo?.enable_stripe_topup ||
-    topupInfo?.enable_wechatpay_topup ||
-    enableWaffoTopup ||
-    enableWaffoPancakeTopup
-  const hasAnyTopup = hasConfigurableTopup || enableCreemTopup
+    topupInfo?.enable_online_topup || topupInfo?.enable_wechatpay_topup
+  const hasAnyTopup = hasConfigurableTopup
   const hasStandardPaymentMethods =
     Array.isArray(topupInfo?.pay_methods) && topupInfo.pay_methods.length > 0
-  const hasWaffoPaymentMethods =
-    Array.isArray(waffoPayMethods) && waffoPayMethods.length > 0
   const minTopup = getMinTopupAmount(topupInfo)
   // The recharge multiplier of the user's pricing group applies to the
   // credited Guantou coins only; the amount to pay stays 1:1 in yuan.
@@ -391,7 +363,7 @@ export function RechargeFormCard({
                     })}
                   </div>
                 ) : null}
-                {!hasStandardPaymentMethods && !hasWaffoPaymentMethods && (
+                {!hasStandardPaymentMethods && (
                   <Alert>
                     <AlertDescription>
                       {t(
@@ -401,80 +373,6 @@ export function RechargeFormCard({
                   </Alert>
                 )}
               </div>
-
-              {enableWaffoTopup &&
-                hasWaffoPaymentMethods &&
-                onWaffoMethodSelect && (
-                  <div className='space-y-2.5 sm:space-y-3'>
-                    <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
-                      {t('Waffo Payment')}
-                    </Label>
-                    <div className='grid grid-cols-2 gap-1.5 sm:gap-3'>
-                      {waffoPayMethods?.map((method, index) => {
-                        const methodKey = `${method.payMethodType ?? 'unknown'}-${method.payMethodName ?? method.name}`
-                        const waffoMin = waffoMinTopup || 0
-                        const belowMin = waffoMin > topupAmount
-                        const disabledReason = belowMin
-                          ? t('Minimum topup amount: {{amount}}', {
-                              amount: waffoMin,
-                            })
-                          : undefined
-                        const disabledLabel = belowMin
-                          ? `${t('Minimum:')} ${waffoMin}`
-                          : undefined
-
-                        const methodIcon = method.icon ? (
-                          <img
-                            src={method.icon}
-                            alt={method.name}
-                            className='h-4 w-4 object-contain'
-                          />
-                        ) : (
-                          getPaymentIcon('waffo')
-                        )
-
-                        const button = (
-                          <Button
-                            key={methodKey}
-                            variant='outline'
-                            onClick={() => onWaffoMethodSelect(method, index)}
-                            disabled={belowMin}
-                            title={disabledReason}
-                            aria-label={
-                              disabledReason
-                                ? `${method.name}. ${disabledReason}`
-                                : method.name
-                            }
-                            className='min-h-14 min-w-0 justify-start gap-2 rounded-lg px-3 py-2 text-left'
-                          >
-                            {methodIcon}
-                            <span className='flex min-w-0 flex-col items-start gap-0.5'>
-                              <span className='max-w-full truncate'>
-                                {method.name}
-                              </span>
-                              {disabledLabel && (
-                                <span className='text-muted-foreground max-w-full truncate text-[11px] leading-4 font-normal'>
-                                  {disabledLabel}
-                                </span>
-                              )}
-                            </span>
-                          </Button>
-                        )
-
-                        return belowMin ? (
-                          <TooltipProvider key={methodKey}>
-                            <Tooltip>
-                              <TooltipTrigger render={button} />
-                              <TooltipContent>{disabledReason}</TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
-                        ) : (
-                          button
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
             </>
           )}
         </div>
@@ -485,22 +383,6 @@ export function RechargeFormCard({
           </AlertDescription>
         </Alert>
       )}
-
-      {/* Creem Products Section */}
-      {enableCreemTopup &&
-        Array.isArray(creemProducts) &&
-        creemProducts.length > 0 &&
-        onCreemProductSelect && (
-          <div className='space-y-2.5 border-t pt-4 sm:space-y-3 sm:pt-6'>
-            <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
-              {t('Creem Payment')}
-            </Label>
-            <CreemProductsSection
-              products={creemProducts}
-              onProductSelect={onCreemProductSelect}
-            />
-          </div>
-        )}
     </TitledCard>
   )
 }

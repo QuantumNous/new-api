@@ -19,17 +19,12 @@ var USDExchangeRate = 7.3
 
 // WeChat Pay is no longer an Epay channel: the direct WeChat Pay integration
 // (payment_wechatpay.go) is the project's single WeChat Pay implementation.
+// Alipay is the only remaining Epay channel.
 var PayMethods = []map[string]string{
 	{
 		"name": "支付宝",
 		"icon": "SiAlipay",
 		"type": "alipay",
-	},
-	{
-		"name":      "自定义1",
-		"icon":      "LuCreditCard",
-		"type":      "custom1",
-		"min_topup": "50",
 	},
 }
 

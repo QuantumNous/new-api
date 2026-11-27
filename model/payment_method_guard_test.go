@@ -89,21 +89,6 @@ func getUserQuotaForPaymentGuardTest(t *testing.T, userID int) int {
 	return user.Quota
 }
 
-func TestRechargeWaffoPancake_RejectsMismatchedPaymentMethod(t *testing.T) {
-	truncateTables(t)
-
-	insertUserForPaymentGuardTest(t, 101, 0)
-	insertTopUpForPaymentGuardTest(t, "waffo-pancake-guard", 101, PaymentProviderStripe)
-
-	err := RechargeWaffoPancake("waffo-pancake-guard")
-	require.Error(t, err)
-
-	topUp := GetTopUpByTradeNo("waffo-pancake-guard")
-	require.NotNil(t, topUp)
-	assert.Equal(t, common.TopUpStatusPending, topUp.Status)
-	assert.Equal(t, 0, getUserQuotaForPaymentGuardTest(t, 101))
-}
-
 func TestUpdatePendingTopUpStatus_RejectsMismatchedPaymentProvider(t *testing.T) {
 	testCases := []struct {
 		name                    string
@@ -113,17 +98,17 @@ func TestUpdatePendingTopUpStatus_RejectsMismatchedPaymentProvider(t *testing.T)
 		targetStatus            string
 	}{
 		{
-			name:                    "stripe expire",
-			tradeNo:                 "stripe-expire-guard",
-			storedPaymentProvider:   PaymentProviderCreem,
-			expectedPaymentProvider: PaymentProviderStripe,
+			name:                    "epay expire",
+			tradeNo:                 "epay-expire-guard",
+			storedPaymentProvider:   PaymentProviderWechatPay,
+			expectedPaymentProvider: PaymentProviderEpay,
 			targetStatus:            common.TopUpStatusExpired,
 		},
 		{
-			name:                    "waffo failed",
-			tradeNo:                 "waffo-failed-guard",
-			storedPaymentProvider:   PaymentProviderStripe,
-			expectedPaymentProvider: PaymentProviderWaffo,
+			name:                    "wechatpay failed",
+			tradeNo:                 "wechatpay-failed-guard",
+			storedPaymentProvider:   PaymentProviderEpay,
+			expectedPaymentProvider: PaymentProviderWechatPay,
 			targetStatus:            common.TopUpStatusFailed,
 		},
 	}
@@ -146,9 +131,9 @@ func TestCompleteSubscriptionOrder_RejectsMismatchedPaymentProvider(t *testing.T
 
 	insertUserForPaymentGuardTest(t, 202, 0)
 	plan := insertSubscriptionPlanForPaymentGuardTest(t, 301)
-	insertSubscriptionOrderForPaymentGuardTest(t, "sub-guard-order", 202, plan.Id, PaymentProviderStripe)
+	insertSubscriptionOrderForPaymentGuardTest(t, "sub-guard-order", 202, plan.Id, PaymentProviderEpay)
 
-	err := CompleteSubscriptionOrder("sub-guard-order", `{"provider":"epay"}`, PaymentProviderEpay, "alipay")
+	err := CompleteSubscriptionOrder("sub-guard-order", `{"provider":"wechatpay"}`, PaymentProviderWechatPay, "wechatpay")
 	require.ErrorIs(t, err, ErrPaymentMethodMismatch)
 
 	order := GetSubscriptionOrderByTradeNo("sub-guard-order")
@@ -165,9 +150,9 @@ func TestExpireSubscriptionOrder_RejectsMismatchedPaymentProvider(t *testing.T) 
 
 	insertUserForPaymentGuardTest(t, 303, 0)
 	plan := insertSubscriptionPlanForPaymentGuardTest(t, 401)
-	insertSubscriptionOrderForPaymentGuardTest(t, "sub-expire-guard", 303, plan.Id, PaymentProviderStripe)
+	insertSubscriptionOrderForPaymentGuardTest(t, "sub-expire-guard", 303, plan.Id, PaymentProviderEpay)
 
-	err := ExpireSubscriptionOrder("sub-expire-guard", PaymentProviderCreem)
+	err := ExpireSubscriptionOrder("sub-expire-guard", PaymentProviderWechatPay)
 	require.ErrorIs(t, err, ErrPaymentMethodMismatch)
 
 	order := GetSubscriptionOrderByTradeNo("sub-expire-guard")
@@ -285,6 +270,12 @@ func TestRechargeEpayCreditsQuotaWithGroupRatio(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, alreadyDone)
 	assert.Equal(t, 2*500000*2, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	// The credited quota is persisted on the order for display in the
+	// billing history, computed with the ratio in effect at settlement.
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, int64(2*500000*2), reloaded.CreditedQuota)
 }
 
 func TestRechargeEpayRejectsForeignAndNonPendingOrders(t *testing.T) {
@@ -297,7 +288,7 @@ func TestRechargeEpayRejectsForeignAndNonPendingOrders(t *testing.T) {
 	user := insertUserForPaymentGuardTest(t, 504, 7)
 
 	t.Run("order from another payment provider", func(t *testing.T) {
-		order := createEpayTestOrder(t, user.Id, "EPAYTESTSTRIPE", PaymentProviderStripe, common.TopUpStatusPending)
+		order := createEpayTestOrder(t, user.Id, "EPAYTESTFOREIGN", PaymentProviderWechatPay, common.TopUpStatusPending)
 		_, err := RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
 		assert.ErrorIs(t, err, ErrPaymentMethodMismatch)
 		assert.Equal(t, 7, getUserQuotaForPaymentGuardTest(t, user.Id))
@@ -541,6 +532,12 @@ func TestRechargeWechatPayCreditsQuotaWithGroupRatio(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, alreadyDone)
 	assert.Equal(t, 20, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	// The credited quota is persisted on the order for display in the
+	// billing history, computed with the ratio in effect at settlement.
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, int64(20), reloaded.CreditedQuota)
 }
 
 func TestRechargeWechatPayRejectsInvalidOrders(t *testing.T) {
@@ -563,7 +560,7 @@ func TestRechargeWechatPayRejectsInvalidOrders(t *testing.T) {
 	t.Run("order from another payment provider", func(t *testing.T) {
 		truncateTables(t)
 		user := insertUserForPaymentGuardTest(t, 602, 7)
-		insertTopUpForPaymentGuardTest(t, "WPTESTFOREIGN", user.Id, PaymentProviderStripe)
+		insertTopUpForPaymentGuardTest(t, "WPTESTFOREIGN", user.Id, PaymentProviderEpay)
 		_, err := RechargeWechatPay("WPTESTFOREIGN", "wx_txn_3", 200, "127.0.0.1")
 		assert.ErrorIs(t, err, ErrPaymentMethodMismatch)
 		assert.Equal(t, 7, getUserQuotaForPaymentGuardTest(t, user.Id))

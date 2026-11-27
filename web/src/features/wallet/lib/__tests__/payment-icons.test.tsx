@@ -25,7 +25,6 @@ import { getPaymentIcon } from '../ui'
 test.each([
   [PAYMENT_TYPES.ALIPAY, 'Alipay'],
   [PAYMENT_TYPES.WECHATPAY, 'WeChat'],
-  [PAYMENT_TYPES.STRIPE, 'Stripe'],
 ])(
   'the built-in %s icon preserves the requested size and payment color',
   (type, label) => {

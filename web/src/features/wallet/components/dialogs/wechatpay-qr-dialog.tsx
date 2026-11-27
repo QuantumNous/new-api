@@ -47,11 +47,6 @@ export function WechatPayQrDialog(props: WechatPayQrDialogProps) {
 
   if (!props.order) return null
 
-  const creditedQuota =
-    props.quotaPerYuan && props.quotaPerYuan > 0
-      ? props.amountYuan * props.quotaPerYuan
-      : null
-
   return (
     <Dialog
       open={props.open}
@@ -88,13 +83,6 @@ export function WechatPayQrDialog(props: WechatPayQrDialogProps) {
                   amount: formatNumber(props.amountYuan),
                 })}
               </div>
-              {creditedQuota !== null && (
-                <div className='text-muted-foreground'>
-                  {t('Credits {{quota}} quota after payment', {
-                    quota: formatNumber(creditedQuota),
-                  })}
-                </div>
-              )}
             </div>
             {props.pollTimedOut ? (
               <div className='flex flex-col items-center gap-2'>

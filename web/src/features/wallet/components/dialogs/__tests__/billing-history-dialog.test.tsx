@@ -51,7 +51,7 @@ it('translates billing history statuses and updates them when the language chang
           amount: 10,
           money: 10,
           trade_no: `order-${id}`,
-          payment_method: 'stripe',
+          payment_method: 'alipay',
           create_time: 1,
         })),
       },
@@ -102,4 +102,98 @@ it('renders WeChat Pay records under the WeChat brand name in both languages', a
   await act(() => i18n.changeLanguage('en'))
   expect(screen.getByText('WeChat')).toBeVisible()
   expect(screen.queryByText('WeChat Pay')).not.toBeInTheDocument()
+})
+
+it('shows the paid money as the payment amount and the credited coins after the group ratio', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 0,
+            status: 'success',
+            amount: 1000,
+            money: 10,
+            trade_no: 'order-ratio',
+            payment_method: 'wechatpay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} groupRatio={2} />
+    </I18nextProvider>
+  )
+  await screen.findByText('order-ratio')
+  expect(screen.getByText('支付金额')).toBeVisible()
+  expect(screen.getByText('充值数量')).toBeVisible()
+  expect(screen.getByText('¥10')).toBeVisible()
+  expect(screen.getByText('20')).toBeVisible()
+})
+
+it('defaults the recharge quantity to the paid money when no group ratio is provided', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 0,
+            status: 'success',
+            amount: 1000,
+            money: 10,
+            trade_no: 'order-default-ratio',
+            payment_method: 'wechatpay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('order-default-ratio')
+  expect(screen.getByText('¥10')).toBeVisible()
+  expect(screen.getByText('10')).toBeVisible()
+})
+
+it('prefers the credited quota stored by the backend at settlement time', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 0,
+            status: 'success',
+            amount: 1000,
+            money: 10,
+            credited_quota: 25,
+            trade_no: 'order-credited',
+            payment_method: 'wechatpay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} groupRatio={2} />
+    </I18nextProvider>
+  )
+  await screen.findByText('order-credited')
+  // The stored 25 wins over the fallback estimate 10 × 2 = 20.
+  expect(screen.getByText('25')).toBeVisible()
+  expect(screen.queryByText('20')).not.toBeInTheDocument()
 })

@@ -38,12 +38,6 @@ vi.mock('@/lib/api', () => ({
 vi.mock('../hooks', () => ({
   useTopupInfo: () => ({ topupInfo: null, loading: false }),
   usePayment: () => ({ processing: false, processPayment: vi.fn() }),
-  useCreemPayment: () => ({ processing: false, processCreemPayment: vi.fn() }),
-  useWaffoPayment: () => ({ processing: false, processWaffoPayment: vi.fn() }),
-  useWaffoPancakePayment: () => ({
-    processing: false,
-    processWaffoPancakePayment: vi.fn(),
-  }),
   useWechatPayPayment: () => ({
     dialogOpen: false,
     closeDialog: vi.fn(),

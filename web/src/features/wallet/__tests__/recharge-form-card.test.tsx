@@ -42,10 +42,8 @@ beforeEach(async () => {
 
 const baseTopupInfo: TopupInfo = {
   enable_online_topup: true,
-  enable_stripe_topup: false,
   pay_methods: [],
   min_topup: 1,
-  stripe_min_topup: 1,
   amount_options: [10, 20],
   discount: {},
 }
@@ -345,14 +343,14 @@ describe('RechargeFormCard payment method layout', () => {
       ...baseTopupInfo,
       pay_methods: [
         { name: 'WeChat Pay', type: 'wechatpay', min_topup: 10 },
-        { name: 'Card', type: 'stripe', min_topup: 10 },
+        { name: '支付宝', type: 'alipay', min_topup: 10 },
       ],
     })
 
     const grid = screen.getByRole('button', { name: 'WeChat' }).parentElement
     expect(grid).toHaveClass('grid-cols-2')
     expect(grid).not.toHaveClass('lg:grid-cols-3')
-    expect(screen.getByRole('button', { name: 'Card' }).parentElement).toBe(
+    expect(screen.getByRole('button', { name: '支付宝' }).parentElement).toBe(
       grid
     )
   })

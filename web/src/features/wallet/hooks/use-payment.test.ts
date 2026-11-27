@@ -27,30 +27,10 @@ describe('payment amount routing', () => {
       calls.push('regular')
       return { success: true, data: '1' }
     },
-    stripe: async () => {
-      calls.push('stripe')
-      return { success: true, data: '2' }
-    },
-    waffo: async (request: { amount: number }) => {
-      calls.push(`waffo:${request.amount}`)
-      return { success: true, data: '18.75' }
-    },
-    waffoPancake: async () => {
-      calls.push('pancake')
-      return { success: true, data: '4' }
-    },
     wechatpay: async (request: { amount: number }) => {
       calls.push(`wechatpay:${request.amount}`)
       return { success: true, data: String(request.amount) }
     },
-  })
-
-  test('uses the dedicated Waffo amount calculator', async () => {
-    const calls: string[] = []
-    const amount = await requestPaymentAmount(120, PAYMENT_TYPES.WAFFO, makeCalculators(calls))
-
-    expect(amount).toBe(18.75)
-    expect(calls).toEqual(['waffo:120'])
   })
 
   test('uses the WeChat Pay calculator that charges 1:1 in yuan', async () => {
@@ -59,5 +39,13 @@ describe('payment amount routing', () => {
 
     expect(amount).toBe(50)
     expect(calls).toEqual(['wechatpay:50'])
+  })
+
+  test('uses the regular Epay calculator for other methods', async () => {
+    const calls: string[] = []
+    const amount = await requestPaymentAmount(120, PAYMENT_TYPES.ALIPAY, makeCalculators(calls))
+
+    expect(amount).toBe(1)
+    expect(calls).toEqual(['regular'])
   })
 })

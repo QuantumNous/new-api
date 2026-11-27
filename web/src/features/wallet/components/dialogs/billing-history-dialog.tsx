@@ -46,9 +46,9 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
+import { formatCurrency } from '../../lib'
 import {
   getStatusConfig,
   getPaymentMethodName,
@@ -58,11 +58,19 @@ import {
 interface BillingHistoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /**
+   * Recharge multiplier of the user's pricing group (1 = no multiplier).
+   * Used only as a fallback estimate for records without a stored credited
+   * quota (pending orders and legacy records): expected coins = paid money
+   * times this ratio.
+   */
+  groupRatio?: number
 }
 
 export function BillingHistoryDialog({
   open,
   onOpenChange,
+  groupRatio = 1,
 }: BillingHistoryDialogProps) {
   const { t } = useTranslation()
   const {
@@ -188,6 +196,14 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  // Settled orders carry the credited quota computed by the
+                  // backend at settlement time (with the ratio then in
+                  // effect); pending and legacy records fall back to the
+                  // expected coins for the paid money.
+                  const creditedCoins =
+                    record.credited_quota && record.credited_quota > 0
+                      ? record.credited_quota
+                      : record.money * groupRatio
                   return (
                     <div
                       key={record.id}
@@ -245,25 +261,25 @@ export function BillingHistoryDialog({
                         </div>
                         <div className='space-y-1'>
                           <Label className='text-muted-foreground text-xs'>
-                            {t('Amount')}
+                            {t('Payment Amount')}
+                          </Label>
+                          <div className='text-sm font-semibold text-red-600'>
+                            ¥{formatCurrency(record.money)}
+                          </div>
+                        </div>
+                        <div className='space-y-1'>
+                          <Label className='text-muted-foreground text-xs'>
+                            {t('Recharge Quantity')}
                           </Label>
                           <div className='text-sm font-semibold'>
                             <CurrencyValue
-                              amountUSD={record.amount}
+                              displayAmount={creditedCoins}
                               options={{
                                 digitsLarge: 2,
                                 digitsSmall: 2,
                                 abbreviate: false,
                               }}
                             />
-                          </div>
-                        </div>
-                        <div className='space-y-1'>
-                          <Label className='text-muted-foreground text-xs'>
-                            {t('Payment')}
-                          </Label>
-                          <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
                           </div>
                         </div>
                       </div>

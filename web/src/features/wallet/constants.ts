@@ -31,10 +31,6 @@ export const DEFAULT_TOPUP_AMOUNT = 200
 export const PAYMENT_TYPES = {
   ALIPAY: 'alipay',
   WECHATPAY: 'wechatpay',
-  STRIPE: 'stripe',
-  CREEM: 'creem',
-  WAFFO: 'waffo',
-  WAFFO_PANCAKE: 'waffo_pancake',
 } as const
 
 /**
@@ -48,10 +44,6 @@ export const DEFAULT_PAYMENT_TYPE = PAYMENT_TYPES.ALIPAY
 export const PAYMENT_ICON_COLORS = {
   [PAYMENT_TYPES.ALIPAY]: '#1677FF',
   [PAYMENT_TYPES.WECHATPAY]: '#07C160',
-  [PAYMENT_TYPES.STRIPE]: '#635BFF',
-  [PAYMENT_TYPES.CREEM]: '#6366F1',
-  [PAYMENT_TYPES.WAFFO]: '#2563EB',
-  [PAYMENT_TYPES.WAFFO_PANCAKE]: '#F97316',
 } as const
 
 /**

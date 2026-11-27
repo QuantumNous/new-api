@@ -23,7 +23,6 @@ import { SectionPageLayout } from '@/components/layout'
 import { getSelf } from '@/lib/api'
 
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
-import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { WechatPayQrDialog } from './components/dialogs/wechatpay-qr-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
@@ -32,22 +31,16 @@ import { WalletStatsCard } from './components/wallet-stats-card'
 import {
   DEFAULT_DISCOUNT_RATE,
   DEFAULT_TOPUP_AMOUNT,
-  PAYMENT_TYPES,
 } from './constants'
 import {
   useTopupInfo,
   usePayment,
-  useCreemPayment,
-  useWaffoPayment,
-  useWaffoPancakePayment,
   useWechatPayPayment,
 } from './hooks'
 import { getMinTopupAmount, dispatchSelectedPayment } from './lib'
 import type {
   UserWalletData,
   PaymentMethod,
-  CreemProduct,
-  WaffoPayMethod,
 } from './types'
 
 interface WalletProps {
@@ -62,22 +55,12 @@ export function Wallet(props: WalletProps) {
   const [customAmountSelected, setCustomAmountSelected] = useState(true)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>()
-  const [selectedWaffoMethodIndex, setSelectedWaffoMethodIndex] = useState<
-    number | null
-  >(null)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
-  const [creemDialogOpen, setCreemDialogOpen] = useState(false)
-  const [selectedCreemProduct, setSelectedCreemProduct] =
-    useState<CreemProduct | null>(null)
 
   const { topupInfo, loading: topupLoading } = useTopupInfo()
 
   const { processing, processPayment } = usePayment()
-  const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
-  const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
-  const { processing: pancakeProcessing, processWaffoPancakePayment } =
-    useWaffoPancakePayment()
 
   // Fetch and refresh user data
   const fetchUser = useCallback(async () => {
@@ -142,7 +125,6 @@ export function Wallet(props: WalletProps) {
   // Handle payment method selection
   const handlePaymentMethodSelect = (method: PaymentMethod) => {
     setSelectedPaymentMethod(method)
-    setSelectedWaffoMethodIndex(null)
 
     // Validate minimum topup before showing the confirmation dialog
     const minTopup = getMinTopupAmount(topupInfo)
@@ -160,11 +142,8 @@ export function Wallet(props: WalletProps) {
     const success = await dispatchSelectedPayment(
       selectedPaymentMethod,
       topupAmount,
-      selectedWaffoMethodIndex,
       {
         regular: processPayment,
-        waffo: processWaffoPayment,
-        waffoPancake: processWaffoPancakePayment,
         wechatpay: createWechatPayOrder,
       }
     )
@@ -173,34 +152,6 @@ export function Wallet(props: WalletProps) {
       setConfirmDialogOpen(false)
       await fetchUser()
     }
-  }
-
-  // Handle Creem product selection
-  const handleCreemProductSelect = (product: CreemProduct) => {
-    setSelectedCreemProduct(product)
-    setCreemDialogOpen(true)
-  }
-
-  // Handle Creem payment confirmation
-  const handleCreemConfirm = async () => {
-    if (!selectedCreemProduct) return
-
-    const success = await processCreemPayment(selectedCreemProduct.productId)
-    if (success) {
-      setCreemDialogOpen(false)
-      setSelectedCreemProduct(null)
-      await fetchUser()
-    }
-  }
-
-  const handleWaffoMethodSelect = (method: WaffoPayMethod, index: number) => {
-    setSelectedPaymentMethod({
-      name: method.name,
-      type: PAYMENT_TYPES.WAFFO,
-      icon: method.icon,
-    })
-    setSelectedWaffoMethodIndex(index)
-    setConfirmDialogOpen(true)
   }
 
   // Get discount rate for current topup amount
@@ -227,16 +178,6 @@ export function Wallet(props: WalletProps) {
                   onPaymentMethodSelect={handlePaymentMethodSelect}
                   loading={topupLoading}
                   onOpenBilling={() => setBillingDialogOpen(true)}
-                  creemProducts={topupInfo?.creem_products}
-                  enableCreemTopup={topupInfo?.enable_creem_topup}
-                  onCreemProductSelect={handleCreemProductSelect}
-                  enableWaffoTopup={topupInfo?.enable_waffo_topup}
-                  waffoPayMethods={topupInfo?.waffo_pay_methods}
-                  waffoMinTopup={topupInfo?.waffo_min_topup}
-                  onWaffoMethodSelect={handleWaffoMethodSelect}
-                  enableWaffoPancakeTopup={
-                    topupInfo?.enable_waffo_pancake_topup
-                  }
                 />
               </div>
 
@@ -256,26 +197,14 @@ export function Wallet(props: WalletProps) {
         onConfirm={handlePaymentConfirm}
         topupAmount={topupAmount}
         paymentMethod={selectedPaymentMethod}
-        processing={
-          processing ||
-          waffoProcessing ||
-          pancakeProcessing ||
-          wechatPayCreating
-        }
+        processing={processing || wechatPayCreating}
         discountRate={getDiscountRate()}
       />
 
       <BillingHistoryDialog
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
-      />
-
-      <CreemConfirmDialog
-        open={creemDialogOpen}
-        onOpenChange={setCreemDialogOpen}
-        onConfirm={handleCreemConfirm}
-        product={selectedCreemProduct}
-        processing={creemProcessing}
+        groupRatio={topupInfo?.topup_group_ratio}
       />
 
       <WechatPayQrDialog

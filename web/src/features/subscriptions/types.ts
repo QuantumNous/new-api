@@ -41,9 +41,6 @@ export const subscriptionPlanSchema = z.object({
   total_amount: z.number(),
   upgrade_group: z.string().optional(),
   downgrade_group: z.string().optional(),
-  stripe_price_id: z.string().optional(),
-  creem_product_id: z.string().optional(),
-  waffo_pancake_product_id: z.string().optional(),
 })
 
 export type SubscriptionPlan = z.infer<typeof subscriptionPlanSchema>
@@ -97,19 +94,8 @@ export interface SubscriptionPayRequest {
 export interface SubscriptionPayResponse {
   success: boolean
   message?: string
-  data?: {
-    // Stripe-style hosted checkout link.
-    pay_link?: string
-    // Waffo Pancake / Creem hosted checkout URL.
-    checkout_url?: string
-    // Pancake-only: order metadata + self-service buyer session token,
-    // surfaced for future flows (refund / cancel from new-api's own UI).
-    session_id?: string
-    expires_at?: number | string
-    order_id?: string
-    token?: string
-    token_expires_at?: number | string
-  }
+  // Epay form parameters submitted to the payment gateway.
+  data?: Record<string, unknown>
   url?: string
 }
 

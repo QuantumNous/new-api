@@ -56,7 +56,7 @@ function isSafariBrowser(): boolean {
 }
 
 /**
- * Submit payment form (for non-Stripe payments)
+ * Submit payment form (for the Epay gateway)
  */
 export function submitPaymentForm(
   url: string,
@@ -86,31 +86,6 @@ export function submitPaymentForm(
 }
 
 /**
- * Check if payment method is Stripe
- */
-export function isStripePayment(paymentType: string): boolean {
-  return paymentType === PAYMENT_TYPES.STRIPE
-}
-
-/**
- * Check if payment method is Waffo
- */
-export function isWaffoPayment(paymentType: string): boolean {
-  return paymentType === PAYMENT_TYPES.WAFFO
-}
-
-/**
- * Check if payment method is Waffo Pancake
- *
- * Pancake is a metered-style payment that goes through a dedicated checkout
- * URL flow rather than the generic epay form submission, so it must be
- * special-cased in payment dispatch logic.
- */
-export function isWaffoPancakePayment(paymentType: string): boolean {
-  return paymentType === PAYMENT_TYPES.WAFFO_PANCAKE
-}
-
-/**
  * Check if payment method is the WeChat Pay Native channel. It shows a QR
  * code on the wallet page instead of redirecting, so it has its own
  * processor.
@@ -121,28 +96,14 @@ export function isWechatPayPayment(paymentType: string): boolean {
 
 export interface PaymentProcessors {
   regular: (topupAmount: number, paymentType: string) => Promise<boolean>
-  waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>
-  waffoPancake: (topupAmount: number) => Promise<boolean>
   wechatpay: (topupAmount: number) => Promise<boolean>
 }
 
 export async function dispatchSelectedPayment(
   paymentMethod: PaymentMethod,
   topupAmount: number,
-  waffoMethodIndex: number | null,
   processors: PaymentProcessors
 ): Promise<boolean> {
-  if (isWaffoPayment(paymentMethod.type)) {
-    if (waffoMethodIndex === null) {
-      return false
-    }
-    return processors.waffo(topupAmount, waffoMethodIndex)
-  }
-
-  if (isWaffoPancakePayment(paymentMethod.type)) {
-    return processors.waffoPancake(topupAmount)
-  }
-
   if (isWechatPayPayment(paymentMethod.type)) {
     return processors.wechatpay(topupAmount)
   }
@@ -163,18 +124,6 @@ export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
     return topupInfo.pay_methods[0].type
   }
 
-  if (topupInfo.enable_stripe_topup) {
-    return PAYMENT_TYPES.STRIPE
-  }
-
-  if (topupInfo.enable_waffo_topup) {
-    return PAYMENT_TYPES.WAFFO
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return PAYMENT_TYPES.WAFFO_PANCAKE
-  }
-
   return DEFAULT_PAYMENT_TYPE
 }
 
@@ -188,18 +137,6 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
 
   if (topupInfo.enable_online_topup) {
     return topupInfo.min_topup
-  }
-
-  if (topupInfo.enable_stripe_topup) {
-    return topupInfo.stripe_min_topup
-  }
-
-  if (topupInfo.enable_waffo_topup) {
-    return topupInfo.waffo_min_topup || DEFAULT_MIN_TOPUP
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return topupInfo.waffo_pancake_min_topup || DEFAULT_MIN_TOPUP
   }
 
   if (topupInfo.enable_wechatpay_topup) {

@@ -22,7 +22,4 @@ For commercial licensing, please contact support@quantumnous.com
 
 export * from './use-topup-info'
 export * from './use-payment'
-export * from './use-creem-payment'
-export * from './use-waffo-payment'
-export * from './use-waffo-pancake-payment'
 export * from './use-wechatpay-payment'
