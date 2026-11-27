@@ -74,7 +74,6 @@ func GetTopUpInfo(c *gin.Context) {
 		"pay_methods":                      payMethods,
 		"min_topup":                        operation_setting.MinTopUp,
 		"wechatpay_min_topup":              setting.WechatPayMinTopUp,
-		"wechatpay_quota_per_yuan":         setting.WechatPayQuotaPerYuan,
 		"topup_group_ratio": func() float64 {
 			group, err := model.GetUserGroup(c.GetInt("id"), true)
 			if err != nil {
@@ -262,6 +261,14 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, err)
 		return
 	}
+	// Snapshot the wallet balance so the billing history can show the
+	// before/after balances even after the user spends quota while the
+	// order is pending. Read from the DB, not the possibly stale cache.
+	quotaBefore, err := model.GetUserQuota(id, true)
+	if err != nil {
+		paymentError(c, common.NewMessage("Failed to create order"))
+		return
+	}
 
 	payMoney := getPayMoney(req.Amount, group)
 	if payMoney < 0.01 {
@@ -309,6 +316,7 @@ func RequestEpay(c *gin.Context) {
 		Amount:          amount,
 		Money:           payMoney,
 		CreditedQuota:   int64(creditedQuota),
+		QuotaBefore:     int64(quotaBefore),
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: model.PaymentProviderEpay,

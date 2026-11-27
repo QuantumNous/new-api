@@ -43,8 +43,8 @@ export interface PaymentAmountCalculators {
 
 const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
   regular: calculateAmount,
-  // WeChat Pay charges in CNY yuan at a 1:1 money ratio (the quota credited
-  // per yuan is a server-side setting).
+  // WeChat Pay charges in CNY yuan at a 1:1 money ratio; the credited quota
+  // (coins) is computed server-side from the amount and the group ratio.
   wechatpay: async (request) => ({
     success: true,
     message: 'success',

@@ -16,14 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { BillingHistoryDialog } from '../billing-history-dialog'
 
@@ -37,6 +41,15 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+  // Wallet quota maps 1:1 to display units so balance fixtures stay
+  // human-scale.
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1 },
+  })
+})
+
+afterEach(() => {
+  useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
 })
 
 it('translates billing history statuses and updates them when the language changes', async () => {
@@ -109,7 +122,10 @@ it('shows the paid money as the payment amount and a placeholder when the histor
     data: {
       success: true,
       data: {
-        total: 1,
+        total: 2,
+        // Legacy rows either omit the balance snapshot or carry the Go zero
+        // value for it; both must render placeholders in the quota and
+        // balance columns.
         items: [
           {
             id: 0,
@@ -117,6 +133,16 @@ it('shows the paid money as the payment amount and a placeholder when the histor
             amount: 1000,
             money: 10,
             trade_no: 'order-ratio',
+            payment_method: 'wechatpay',
+            create_time: 1,
+          },
+          {
+            id: 1,
+            status: 'success',
+            amount: 1000,
+            money: 10,
+            quota_before: 0,
+            trade_no: 'order-ratio-zero',
             payment_method: 'wechatpay',
             create_time: 1,
           },
@@ -132,10 +158,11 @@ it('shows the paid money as the payment amount and a placeholder when the histor
   await screen.findByText('order-ratio')
   expect(screen.getByText('支付金额')).toBeVisible()
   expect(screen.getByText('充值数量')).toBeVisible()
-  expect(screen.getByText('¥10')).toBeVisible()
-  // No credited quota was recorded: the row shows a placeholder instead of
-  // estimating from the paid money or the current recharge multiplier.
-  expect(screen.getByText('—')).toBeVisible()
+  expect(screen.getAllByText('¥10')).toHaveLength(2)
+  // Neither the credited quota nor the balance snapshot was recorded: both
+  // columns show a placeholder instead of estimating from the paid money or
+  // the current recharge multiplier.
+  expect(screen.getAllByText('—')).toHaveLength(4)
   expect(screen.queryByText('10')).not.toBeInTheDocument()
   expect(screen.queryByText('20')).not.toBeInTheDocument()
 })
@@ -153,6 +180,7 @@ it('renders the credited quota stored by the backend at order creation', async (
             amount: 1000,
             money: 10,
             credited_quota: 25,
+            quota_before: 25,
             trade_no: 'order-credited',
             payment_method: 'wechatpay',
             create_time: 1,
@@ -167,8 +195,119 @@ it('renders the credited quota stored by the backend at order creation', async (
     </I18nextProvider>
   )
   await screen.findByText('order-credited')
-  // The stored 25 wins over any estimate derived from the paid money.
-  expect(screen.getByText('25')).toBeVisible()
+  const row = screen.getAllByRole('row')[1]
+  const cells = within(row).getAllByRole('cell')
+  // The stored 25 wins over any estimate derived from the paid money, and
+  // the balance column adds it to the snapshot for the after value.
+  expect(cells[4]).toHaveTextContent('25')
+  expect(cells[5]).toHaveTextContent('25→50')
   expect(screen.queryByText('10')).not.toBeInTheDocument()
   expect(screen.queryByText('—')).not.toBeInTheDocument()
+})
+
+it('shows the balance before and after for orders that credit quota', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 2,
+        items: ['success', 'pending'].map((status, id) => ({
+          id,
+          status,
+          amount: 1000,
+          money: 10,
+          credited_quota: 120,
+          quota_before: 200,
+          trade_no: `order-${id}`,
+          payment_method: 'wechatpay',
+          create_time: 1,
+        })),
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('order-0')
+  for (const row of screen.getAllByRole('row').slice(1)) {
+    const balanceCell = within(row).getAllByRole('cell')[5]
+    expect(balanceCell.textContent).toContain('200→320')
+  }
+})
+
+it('shows the credited coins on top of a raw wallet quota snapshot', async () => {
+  // The wallet quota snapshot is stored in raw quota units (coins ×
+  // quotaPerUnit) while credited_quota is coins; the credit must not vanish
+  // in the per-unit conversion when rendering.
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 500000 },
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 0,
+            status: 'pending',
+            amount: 1000,
+            money: 10,
+            credited_quota: 120,
+            quota_before: 100_000_000, // 200 coins at 500000 per coin
+            trade_no: 'order-raw',
+            payment_method: 'wechatpay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('order-raw')
+  const row = screen.getAllByRole('row')[1]
+  const balanceCell = within(row).getAllByRole('cell')[5]
+  expect(balanceCell.textContent).toContain('200→320')
+})
+
+it('shows the same balance on both sides for orders that credit nothing', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 2,
+        items: ['expired', 'failed'].map((status, id) => ({
+          id,
+          status,
+          amount: 1000,
+          money: 10,
+          credited_quota: 120,
+          quota_before: 200,
+          trade_no: `order-${id}`,
+          payment_method: 'wechatpay',
+          create_time: 1,
+        })),
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('order-0')
+  for (const row of screen.getAllByRole('row').slice(1)) {
+    const balanceCell = within(row).getAllByRole('cell')[5]
+    // Failed and expired orders credit nothing: both sides show the
+    // creation-time snapshot.
+    expect(balanceCell.textContent).toContain('200→200')
+  }
+  // A failed record renders the Failed badge, not the pending fallback.
+  expect(screen.getByText('失败')).toBeVisible()
 })

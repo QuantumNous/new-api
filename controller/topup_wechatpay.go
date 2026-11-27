@@ -61,21 +61,28 @@ func RequestWechatPayPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	quotaPerYuan := int64(setting.WechatPayQuotaPerYuan)
-	// Credited quota (per-yuan quota times the pricing group's recharge
-	// multiplier) and the user's wallet ceiling are validated server-side
-	// before any order exists, then stored on the order so settlement credits
-	// exactly what the checkout quoted even if the multiplier or per-yuan
-	// quota changes before payment completes. req.Amount is bounded by this
-	// check, so the cents conversion below cannot overflow int64.
+	// The credited quota is guantou coins: one yuan credits one coin times
+	// the pricing group's recharge multiplier. It and the user's wallet
+	// ceiling are validated server-side before any order exists, then stored
+	// on the order so settlement credits exactly what the checkout quoted
+	// even if the multiplier changes before payment completes. req.Amount is
+	// bounded by this check, so the cents conversion below cannot overflow
+	// int64.
 	creditedQuota, err := validateCreditedQuota(decimal.NewFromInt(req.Amount).
-		Mul(decimal.NewFromInt(quotaPerYuan)).
 		Mul(decimal.NewFromFloat(getTopupGroupRatio(group))))
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(id, creditedQuota)
 	}
 	if err != nil {
 		paymentError(c, err)
+		return
+	}
+	// Snapshot the wallet balance so the billing history can show the
+	// before/after balances even after the user spends quota while the
+	// order is pending. Read from the DB, not the possibly stale cache.
+	quotaBefore, err := model.GetUserQuota(id, true)
+	if err != nil {
+		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
 
@@ -92,6 +99,7 @@ func RequestWechatPayPay(c *gin.Context) {
 		Amount:          req.Amount * 100, // stored in cents, integer-safe
 		Money:           float64(req.Amount),
 		CreditedQuota:   int64(creditedQuota),
+		QuotaBefore:     int64(quotaBefore),
 		TradeNo:         tradeNo,
 		PaymentMethod:   model.PaymentMethodWechatPay,
 		PaymentProvider: model.PaymentProviderWechatPay,

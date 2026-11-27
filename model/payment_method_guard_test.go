@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -403,84 +402,58 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 }
 
 func TestWechatPayQuotaForAmount(t *testing.T) {
-	oldRatio := setting.WechatPayQuotaPerYuan
-	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
-
 	testCases := []struct {
 		name       string
 		amount     int64
-		ratio      int
 		groupRatio float64
 		wantQuota  int
 		wantErr    bool
 	}{
 		{
-			name:       "ten yuan at one point per yuan",
+			name:       "ten yuan credits ten coins",
 			amount:     1000,
-			ratio:      1,
 			groupRatio: 1,
 			wantQuota:  10,
 		},
 		{
-			name:       "ten yuan at five points per yuan",
-			amount:     1000,
-			ratio:      5,
-			groupRatio: 1,
-			wantQuota:  50,
-		},
-		{
 			name:       "ten yuan doubled by the group ratio",
 			amount:     1000,
-			ratio:      1,
 			groupRatio: 2,
 			wantQuota:  20,
 		},
 		{
-			name:       "group ratio and per-yuan ratio combine",
+			name:       "fractional group ratio rounds through quota conversion",
 			amount:     1000,
-			ratio:      5,
-			groupRatio: 2,
-			wantQuota:  100,
+			groupRatio: 1.05,
+			wantQuota:  11,
 		},
 		{
 			name:       "zero amount rejected",
 			amount:     0,
-			ratio:      1,
 			groupRatio: 1,
 			wantErr:    true,
 		},
 		{
 			name:       "negative amount rejected",
 			amount:     -100,
-			ratio:      1,
 			groupRatio: 1,
 			wantErr:    true,
 		},
 		{
 			name:       "fractional yuan rejected",
 			amount:     1001,
-			ratio:      1,
-			groupRatio: 1,
-			wantErr:    true,
-		},
-		{
-			name:       "invalid ratio rejected",
-			amount:     1000,
-			ratio:      0,
 			groupRatio: 1,
 			wantErr:    true,
 		},
 		{
 			name:       "zero group ratio rejected",
 			amount:     1000,
-			ratio:      1,
 			groupRatio: 0,
 			wantErr:    true,
 		},
 		{
 			name:       "quota above wallet domain rejected",
 			amount:     (int64(common.MaxWalletQuota) + 100) * 100,
-			ratio:      1,
 			groupRatio: 1,
 			wantErr:    true,
 		},
@@ -488,7 +461,6 @@ func TestWechatPayQuotaForAmount(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			setting.WechatPayQuotaPerYuan = tc.ratio
 			quota, err := wechatPayQuotaForAmount(tc.amount, tc.groupRatio)
 			if tc.wantErr {
 				require.ErrorIs(t, err, ErrInvalidTopUpQuota)
@@ -519,10 +491,6 @@ func createWechatPayTestOrder(t *testing.T, userID int, tradeNo string, amountCe
 func TestRechargeWechatPayCreditsQuotaExactlyOnce(t *testing.T) {
 	truncateTables(t)
 
-	oldRatio := setting.WechatPayQuotaPerYuan
-	setting.WechatPayQuotaPerYuan = 1
-	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
-
 	user := insertUserForPaymentGuardTest(t, 600, 0)
 	order := createWechatPayTestOrder(t, user.Id, "WPTESTONCE", 1000)
 
@@ -549,12 +517,9 @@ func TestRechargeWechatPayCreditsQuotaExactlyOnce(t *testing.T) {
 func TestRechargeWechatPayCreditsQuotaWithGroupRatio(t *testing.T) {
 	truncateTables(t)
 
-	oldRatio := setting.WechatPayQuotaPerYuan
 	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
-	setting.WechatPayQuotaPerYuan = 1
 	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2}`))
 	t.Cleanup(func() {
-		setting.WechatPayQuotaPerYuan = oldRatio
 		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
 	})
 
@@ -578,19 +543,16 @@ func TestRechargeWechatPayCreditsQuotaWithGroupRatio(t *testing.T) {
 func TestRechargeWechatPayCreditsStoredQuoteIgnoringCurrentRatio(t *testing.T) {
 	truncateTables(t)
 
-	oldRatio := setting.WechatPayQuotaPerYuan
 	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
-	setting.WechatPayQuotaPerYuan = 1
 	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2}`))
 	t.Cleanup(func() {
-		setting.WechatPayQuotaPerYuan = oldRatio
 		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
 	})
 
 	user := insertUserForPaymentGuardTest(t, 605, 0)
 	require.NoError(t, DB.Model(user).Update(commonGroupCol, "vip").Error)
 	// The order stores the quota promised at checkout while the ratio was 2:
-	// 10 CNY × 1 quota per yuan × 2.
+	// 10 CNY credits 10 coins × 2.
 	order := createWechatPayTestOrder(t, user.Id, "WPTESTSTOREDQUOTE", 1000)
 	order.CreditedQuota = 20
 	require.NoError(t, DB.Save(&order).Error)
@@ -609,11 +571,28 @@ func TestRechargeWechatPayCreditsStoredQuoteIgnoringCurrentRatio(t *testing.T) {
 	assert.Equal(t, int64(20), reloaded.CreditedQuota)
 }
 
-func TestRechargeWechatPayRejectsInvalidOrders(t *testing.T) {
-	oldRatio := setting.WechatPayQuotaPerYuan
-	setting.WechatPayQuotaPerYuan = 1
-	t.Cleanup(func() { setting.WechatPayQuotaPerYuan = oldRatio })
+func TestRechargeWechatPayKeepsQuotaBeforeSnapshot(t *testing.T) {
+	truncateTables(t)
 
+	user := insertUserForPaymentGuardTest(t, 606, 500)
+	order := createWechatPayTestOrder(t, user.Id, "WPTESTQUOTABEFORE", 1000)
+	order.QuotaBefore = 500
+	order.CreditedQuota = 10
+	require.NoError(t, DB.Save(&order).Error)
+
+	alreadyDone, err := RechargeWechatPay(order.TradeNo, "wx_txn_before", 1000, "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+
+	// Settlement credits the quota but leaves the creation-time snapshot
+	// untouched: the billing history derives the after balance from it.
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, int64(500), reloaded.QuotaBefore)
+	assert.Equal(t, int64(10), reloaded.CreditedQuota)
+}
+
+func TestRechargeWechatPayRejectsInvalidOrders(t *testing.T) {
 	t.Run("paid amount does not match stored order", func(t *testing.T) {
 		truncateTables(t)
 		user := insertUserForPaymentGuardTest(t, 601, 7)

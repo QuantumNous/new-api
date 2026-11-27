@@ -37,8 +37,6 @@ interface WechatPayQrDialogProps {
   pollTimedOut: boolean
   /** Top-up amount in CNY yuan */
   amountYuan: number
-  /** Quota credited per 1 CNY yuan */
-  quotaPerYuan?: number
   onRefresh: () => void
 }
 

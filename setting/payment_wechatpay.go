@@ -17,7 +17,6 @@ import "github.com/QuantumNous/new-api/common"
 //	WECHATPAY_PLATFORM_PUBLIC_KEY_PATH path to the WeChat Pay public key PEM file
 //	WECHATPAY_NOTIFY_URL               public HTTPS callback URL, must not carry query params
 //	WECHATPAY_MIN_TOPUP                minimum top-up amount in CNY yuan
-//	WECHATPAY_QUOTA_PER_YUAN           quota credited per 1 CNY yuan
 var (
 	WechatPayEnabled           = false
 	WechatPayMchId             = ""
@@ -29,7 +28,6 @@ var (
 	WechatPayPublicKeyPath     = ""
 	WechatPayNotifyUrl         = ""
 	WechatPayMinTopUp          = 10
-	WechatPayQuotaPerYuan      = 1
 )
 
 func init() {
@@ -43,5 +41,4 @@ func init() {
 	WechatPayPublicKeyPath = common.GetEnvOrDefaultString("WECHATPAY_PLATFORM_PUBLIC_KEY_PATH", "")
 	WechatPayNotifyUrl = common.GetEnvOrDefaultString("WECHATPAY_NOTIFY_URL", "")
 	WechatPayMinTopUp = common.GetEnvOrDefault("WECHATPAY_MIN_TOPUP", 10)
-	WechatPayQuotaPerYuan = common.GetEnvOrDefault("WECHATPAY_QUOTA_PER_YUAN", 1)
 }

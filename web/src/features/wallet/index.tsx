@@ -216,7 +216,6 @@ export function Wallet(props: WalletProps) {
         checking={wechatPayChecking}
         pollTimedOut={wechatPayPollTimedOut}
         amountYuan={topupAmount}
-        quotaPerYuan={topupInfo?.wechatpay_quota_per_yuan}
         onRefresh={refreshWechatPayStatus}
       />
     </>

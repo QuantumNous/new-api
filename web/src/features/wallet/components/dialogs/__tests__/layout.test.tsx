@@ -26,6 +26,10 @@ import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { BillingHistoryDialog } from '../billing-history-dialog'
 
@@ -39,10 +43,16 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+  // Wallet quota maps 1:1 to display units so balance fixtures stay
+  // human-scale.
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1 },
+  })
 })
 
 afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
+  useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
 })
 
 function renderDialog(records: unknown[]) {
@@ -67,6 +77,7 @@ function makeRecord(overrides: Record<string, unknown> = {}) {
     amount: 10,
     money: 10,
     credited_quota: 25,
+    quota_before: 200,
     trade_no: 'order-0',
     payment_method: 'wechatpay',
     create_time: 1,
@@ -74,7 +85,7 @@ function makeRecord(overrides: Record<string, unknown> = {}) {
   }
 }
 
-it('renders the six requested columns as table headers in order', async () => {
+it('renders the seven requested columns as table headers in order', async () => {
   renderDialog([makeRecord()])
   await screen.findByText('order-0')
 
@@ -88,6 +99,7 @@ it('renders the six requested columns as table headers in order', async () => {
     '订单号',
     '支付金额',
     '充值数量',
+    '余额变化',
     '结果',
   ])
 })
@@ -110,7 +122,9 @@ it('renders one row per record with the cells in column order', async () => {
   // The quantity column renders the quota stored by the backend at order
   // creation, never an estimate from the paid money.
   expect(cells[4]).toBe('25')
-  expect(cells[5]).toContain('成功')
+  // The balance column shows the wallet quota before and after the top-up.
+  expect(cells[5]).toBe('200→225')
+  expect(cells[6]).toContain('成功')
 })
 
 it('keeps the copy button for the order number inside the order column', async () => {

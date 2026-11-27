@@ -99,8 +99,6 @@ export interface TopupInfo {
   enable_wechatpay_topup?: boolean
   /** Minimum topup amount for WeChat Pay (CNY yuan) */
   wechatpay_min_topup?: number
-  /** Quota credited per 1 CNY yuan */
-  wechatpay_quota_per_yuan?: number
   /** Recharge multiplier of the user's pricing group (1 = no multiplier) */
   topup_group_ratio?: number
   /** Whether redemption code usage is enabled */
@@ -166,7 +164,7 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus = 'success' | 'pending' | 'expired' | 'failed'
 
 /**
  * Topup billing record
@@ -185,6 +183,11 @@ export interface TopupRecord {
    *  unchanged at settlement. Zero for legacy records created before the
    *  value was stored at creation time. */
   credited_quota?: number
+  /** Wallet quota snapshot taken when the order was created. The balance
+   *  column derives the after value from it: success and pending orders
+   *  add credited_quota, failed and expired orders credit nothing. Zero
+   *  for legacy records created before the value was stored. */
+  quota_before?: number
   /** Trade/order number */
   trade_no: string
   /** Payment method type */

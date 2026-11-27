@@ -28,6 +28,7 @@ import {
 } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
+import { getCurrencyDisplay } from '@/lib/currency'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -249,6 +250,60 @@ export function BillingHistoryDialog({
                           abbreviate: false,
                         }}
                       />
+                    )
+                  },
+                },
+                {
+                  id: 'balance',
+                  header: t('Balance Change'),
+                  className: 'text-right',
+                  cellClassName: 'text-right',
+                  cell: (record) => {
+                    // The before value is the wallet quota snapshot taken at
+                    // order creation; the after value adds the credited quota
+                    // for orders that credit it (success, and pending ones
+                    // that will) and stays equal for failed and expired
+                    // orders. Records without a snapshot predate it.
+                    const quotaBefore = record.quota_before
+                    if (quotaBefore == null || quotaBefore <= 0) {
+                      return <span className='text-muted-foreground'>—</span>
+                    }
+
+                    // quota_before is raw wallet quota (coins × quotaPerUnit)
+                    // while credited_quota is coins; convert the credit to
+                    // raw units before adding, or the delta vanishes in the
+                    // per-unit conversion when rendering.
+                    const { config } = getCurrencyDisplay()
+                    const credited =
+                      record.status === 'success' ||
+                      record.status === 'pending'
+                        ? Math.max(record.credited_quota ?? 0, 0)
+                        : 0
+                    const quotaAfter =
+                      quotaBefore + credited * config.quotaPerUnit
+
+                    const quotaOptions = {
+                      digitsLarge: 2,
+                      digitsSmall: 2,
+                      abbreviate: false,
+                    }
+                    return (
+                      <span className='inline-flex items-center gap-1'>
+                        <CurrencyValue
+                          quota={quotaBefore}
+                          options={quotaOptions}
+                        />
+                        <span
+                          aria-hidden='true'
+                          className='text-muted-foreground'
+                        >
+                          →
+                        </span>
+                        <CurrencyValue
+                          quota={quotaAfter}
+                          options={quotaOptions}
+                        />
+                      </span>
                     )
                   },
                 },

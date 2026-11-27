@@ -42,7 +42,7 @@ func IsWechatPayChannelConfigured() bool {
 		strings.TrimSpace(setting.WechatPayPublicKeyPath) == "" {
 		return false
 	}
-	if setting.WechatPayMinTopUp < 1 || setting.WechatPayQuotaPerYuan < 1 {
+	if setting.WechatPayMinTopUp < 1 {
 		return false
 	}
 	return wechatpay.ValidateNotifyURL(setting.WechatPayNotifyUrl) == nil

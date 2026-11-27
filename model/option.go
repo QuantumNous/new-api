@@ -105,7 +105,6 @@ func InitOptionMap() {
 	common.OptionMap["WechatPayPublicKeyPath"] = setting.WechatPayPublicKeyPath
 	common.OptionMap["WechatPayNotifyUrl"] = setting.WechatPayNotifyUrl
 	common.OptionMap["WechatPayMinTopUp"] = strconv.Itoa(setting.WechatPayMinTopUp)
-	common.OptionMap["WechatPayQuotaPerYuan"] = strconv.Itoa(setting.WechatPayQuotaPerYuan)
 	common.OptionMap["TopupGroupRatio"] = common.TopupGroupRatio2JSONString()
 	common.OptionMap["Chats"] = setting.Chats2JsonString()
 	common.OptionMap["AutoGroups"] = setting.AutoGroups2JsonString()
@@ -537,8 +536,6 @@ func updateOptionMap(key string, value string) (err error) {
 		setting.WechatPayNotifyUrl = value
 	case "WechatPayMinTopUp":
 		setting.WechatPayMinTopUp, _ = strconv.Atoi(value)
-	case "WechatPayQuotaPerYuan":
-		setting.WechatPayQuotaPerYuan, _ = strconv.Atoi(value)
 	case "TopupGroupRatio":
 		err = common.UpdateTopupGroupRatioByJSONString(value)
 	case "GitHubClientId":

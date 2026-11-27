@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/setting"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -23,7 +22,12 @@ type TopUp struct {
 	// credited unchanged at settlement. Settlement never recomputes it, so a
 	// later multiplier change cannot alter what the order records. Zero for
 	// legacy orders created before the value was stored at creation time.
-	CreditedQuota   int64  `json:"credited_quota"`
+	CreditedQuota int64 `json:"credited_quota"`
+	// QuotaBefore is the wallet quota snapshot taken when the order was
+	// created, so the billing history can show the balance before and after
+	// the top-up even after the user spends quota while the order is pending.
+	// Zero for legacy orders created before the value was stored.
+	QuotaBefore     int64  `json:"quota_before"`
 	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	TransactionId   string `json:"transaction_id" gorm:"type:varchar(64);default:''"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
@@ -534,19 +538,15 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 }
 
 // wechatPayQuotaForAmount converts a WeChat Pay top-up amount in cents into
-// quota. Top-up amounts are whole CNY yuan (an integer multiple of 100 cents),
-// so the conversion is exact: quota = yuan * setting.WechatPayQuotaPerYuan.
+// the credited wallet quota (guantou coins). Top-up amounts are whole CNY
+// yuan (an integer multiple of 100 cents) and one yuan credits one coin, so
+// the conversion is exact: quota = yuan * groupRatio.
 func wechatPayQuotaForAmount(amountCents int64, groupRatio float64) (int, error) {
 	if amountCents <= 0 || amountCents%100 != 0 {
 		return 0, ErrInvalidTopUpQuota
 	}
-	quotaPerYuan := int64(setting.WechatPayQuotaPerYuan)
-	if quotaPerYuan <= 0 {
-		return 0, ErrInvalidTopUpQuota
-	}
 	quota, err := common.WalletQuotaFromDecimalStrict(
 		decimal.NewFromInt(amountCents).Div(decimal.NewFromInt(100)).
-			Mul(decimal.NewFromInt(quotaPerYuan)).
 			Mul(decimal.NewFromFloat(groupRatio)),
 	)
 	if err != nil || quota <= 0 {
@@ -584,8 +584,7 @@ func RechargeWechatPay(tradeNo string, transactionId string, paidAmountCents int
 		}
 
 		// Credit the quota promised at order creation. Only legacy orders
-		// without a stored quote fall back to the per-yuan quota and group
-		// ratio in effect now.
+		// without a stored quote fall back to the group ratio in effect now.
 		quotaToAdd = int(topUp.CreditedQuota)
 		if quotaToAdd <= 0 {
 			var quotaErr error
