@@ -234,30 +234,6 @@ func paymentError(c *gin.Context, err error) {
 	c.JSON(http.StatusOK, body)
 }
 
-func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decimal) bool {
-	creditedQuota, err := validateCreditedQuota(quota)
-	if err == nil {
-		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
-	}
-	if err != nil {
-		paymentError(c, err)
-		return true
-	}
-	return false
-}
-
-func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64, group string) bool {
-	creditedQuota, err := validateTopUpQuota(amount, group)
-	if err == nil {
-		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
-	}
-	if err != nil {
-		paymentError(c, err)
-		return true
-	}
-	return false
-}
-
 func RequestEpay(c *gin.Context) {
 	var req EpayRequest
 	err := c.ShouldBindJSON(&req)
@@ -275,7 +251,15 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	if rejectInvalidTopUpQuota(c, id, req.Amount, group) {
+	// Validate once and store the promised quota on the order: settlement
+	// credits exactly what the checkout quoted, even if the recharge
+	// multiplier changes before payment completes.
+	creditedQuota, err := validateTopUpQuota(req.Amount, group)
+	if err == nil {
+		err = model.ValidateTopUpQuotaCapacity(id, creditedQuota)
+	}
+	if err != nil {
+		paymentError(c, err)
 		return
 	}
 
@@ -324,6 +308,7 @@ func RequestEpay(c *gin.Context) {
 		UserId:          id,
 		Amount:          amount,
 		Money:           payMoney,
+		CreditedQuota:   int64(creditedQuota),
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: model.PaymentProviderEpay,
@@ -492,7 +477,12 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	if rejectInvalidTopUpQuota(c, id, req.Amount, group) {
+	creditedQuota, err := validateTopUpQuota(req.Amount, group)
+	if err == nil {
+		err = model.ValidateTopUpQuotaCapacity(id, creditedQuota)
+	}
+	if err != nil {
+		paymentError(c, err)
 		return
 	}
 	payMoney := getPayMoney(req.Amount, group)

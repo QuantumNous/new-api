@@ -18,10 +18,11 @@ type TopUp struct {
 	UserId int     `json:"user_id" gorm:"index"`
 	Amount int64   `json:"amount"`
 	Money  float64 `json:"money"`
-	// CreditedQuota is the wallet quota actually credited when the order
-	// settled, computed with the user's pricing-group recharge multiplier at
-	// settlement time. Zero for pending orders and legacy orders settled
-	// before the column existed.
+	// CreditedQuota is the wallet quota promised when the order was created,
+	// computed with the pricing-group recharge multiplier then in effect, and
+	// credited unchanged at settlement. Settlement never recomputes it, so a
+	// later multiplier change cannot alter what the order records. Zero for
+	// legacy orders created before the value was stored at creation time.
 	CreditedQuota   int64  `json:"credited_quota"`
 	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	TransactionId   string `json:"transaction_id" gorm:"type:varchar(64);default:''"`
@@ -198,7 +199,9 @@ func lockPendingTopUp(tx *gorm.DB, tradeNo string, provider string) (topUp *TopU
 }
 
 // completeTopUp marks a pending top-up order complete and credits its quota
-// inside tx. Callers set provider-specific fields on topUp first.
+// inside tx. Callers set provider-specific fields on topUp first. For orders
+// with a quota stored at creation the write below is idempotent; legacy
+// orders get their computed fallback recorded here.
 func completeTopUp(tx *gorm.DB, topUp *TopUp, quotaToAdd int) error {
 	topUp.CompleteTime = common.GetTimestamp()
 	topUp.Status = common.TopUpStatusSuccess
@@ -213,7 +216,8 @@ func completeTopUp(tx *gorm.DB, topUp *TopUp, quotaToAdd int) error {
 // current pricing group, defaulting to 1 when the user, its group, or the
 // configured ratio is unknown or invalid. The read goes through tx so the
 // ratio stays stable under the order row lock and single-connection
-// databases cannot deadlock on a second connection.
+// databases cannot deadlock on a second connection. It is only used to settle
+// legacy orders that predate the stored credited quota.
 func topUpGroupRatioForUser(tx *gorm.DB, userId int) float64 {
 	var group string
 	if err := tx.Model(&User{}).Where("id = ?", userId).Select(commonGroupCol).Find(&group).Error; err != nil {
@@ -227,8 +231,9 @@ func topUpGroupRatioForUser(tx *gorm.DB, userId int) float64 {
 }
 
 // topUpCreditedQuota returns the wallet quota credited for a stored top-up
-// amount under the user's pricing-group recharge multiplier. The stored
-// amount is already normalized to display units at order creation.
+// amount under the user's current pricing-group recharge multiplier. The
+// stored amount is already normalized to display units at order creation.
+// It is only used for legacy orders without a quota stored at creation time.
 func topUpCreditedQuota(tx *gorm.DB, userId int, amount int64) (int, error) {
 	quota, err := common.WalletQuotaFromDecimalStrict(
 		decimal.NewFromInt(amount).
@@ -265,10 +270,15 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if actualPaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
 			topUp.PaymentMethod = actualPaymentMethod
 		}
-		var quotaErr error
-		quotaToAdd, quotaErr = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
-		if quotaErr != nil {
-			return quotaErr
+		// Credit the quota promised at order creation. Only legacy orders
+		// without a stored quote fall back to the group ratio in effect now.
+		quotaToAdd = int(topUp.CreditedQuota)
+		if quotaToAdd <= 0 {
+			var quotaErr error
+			quotaToAdd, quotaErr = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
+			if quotaErr != nil {
+				return quotaErr
+			}
 		}
 		return completeTopUp(tx, topUp, quotaToAdd)
 	})
@@ -477,17 +487,21 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
-		// 计算应充值额度：
+		// 应充值额度优先使用下单时记录的承诺额度；仅历史遗留订单（无记录）
+		// 才按当前倍率换算：
 		// - 微信支付订单：Amount 为支付金额（分），按 wechatPayQuotaForAmount 换算
 		// - 易支付订单：Amount 为额度数量，* QuotaPerUnit 后再乘定价分组充值倍率
-		var quotaErr error
-		if topUp.PaymentProvider == PaymentProviderWechatPay {
-			quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount, topUpGroupRatioForUser(tx, topUp.UserId))
-		} else {
-			quotaToAdd, quotaErr = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
-		}
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd = int(topUp.CreditedQuota)
+		if quotaToAdd <= 0 {
+			var quotaErr error
+			if topUp.PaymentProvider == PaymentProviderWechatPay {
+				quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount, topUpGroupRatioForUser(tx, topUp.UserId))
+			} else {
+				quotaToAdd, quotaErr = topUpCreditedQuota(tx, topUp.UserId, topUp.Amount)
+			}
+			if quotaErr != nil || quotaToAdd <= 0 {
+				return ErrInvalidTopUpQuota
+			}
 		}
 
 		// 标记完成
@@ -569,10 +583,16 @@ func RechargeWechatPay(tradeNo string, transactionId string, paidAmountCents int
 			return ErrTopUpAmountMismatch
 		}
 
-		var quotaErr error
-		quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount, topUpGroupRatioForUser(tx, topUp.UserId))
-		if quotaErr != nil {
-			return quotaErr
+		// Credit the quota promised at order creation. Only legacy orders
+		// without a stored quote fall back to the per-yuan quota and group
+		// ratio in effect now.
+		quotaToAdd = int(topUp.CreditedQuota)
+		if quotaToAdd <= 0 {
+			var quotaErr error
+			quotaToAdd, quotaErr = wechatPayQuotaForAmount(topUp.Amount, topUpGroupRatioForUser(tx, topUp.UserId))
+			if quotaErr != nil {
+				return quotaErr
+			}
 		}
 
 		topUp.TransactionId = transactionId

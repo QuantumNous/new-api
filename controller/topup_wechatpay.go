@@ -64,12 +64,18 @@ func RequestWechatPayPay(c *gin.Context) {
 	quotaPerYuan := int64(setting.WechatPayQuotaPerYuan)
 	// Credited quota (per-yuan quota times the pricing group's recharge
 	// multiplier) and the user's wallet ceiling are validated server-side
-	// before any order exists. req.Amount is bounded by this check, so the
-	// cents conversion below cannot overflow int64.
-	creditedQuota := decimal.NewFromInt(req.Amount).
+	// before any order exists, then stored on the order so settlement credits
+	// exactly what the checkout quoted even if the multiplier or per-yuan
+	// quota changes before payment completes. req.Amount is bounded by this
+	// check, so the cents conversion below cannot overflow int64.
+	creditedQuota, err := validateCreditedQuota(decimal.NewFromInt(req.Amount).
 		Mul(decimal.NewFromInt(quotaPerYuan)).
-		Mul(decimal.NewFromFloat(getTopupGroupRatio(group)))
-	if rejectInvalidCreditedQuota(c, id, creditedQuota) {
+		Mul(decimal.NewFromFloat(getTopupGroupRatio(group))))
+	if err == nil {
+		err = model.ValidateTopUpQuotaCapacity(id, creditedQuota)
+	}
+	if err != nil {
+		paymentError(c, err)
 		return
 	}
 
@@ -85,6 +91,7 @@ func RequestWechatPayPay(c *gin.Context) {
 		UserId:          id,
 		Amount:          req.Amount * 100, // stored in cents, integer-safe
 		Money:           float64(req.Amount),
+		CreditedQuota:   int64(creditedQuota),
 		TradeNo:         tradeNo,
 		PaymentMethod:   model.PaymentMethodWechatPay,
 		PaymentProvider: model.PaymentProviderWechatPay,

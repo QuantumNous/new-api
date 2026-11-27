@@ -272,7 +272,41 @@ func TestRechargeEpayCreditsQuotaWithGroupRatio(t *testing.T) {
 	assert.Equal(t, 2*500000*2, getUserQuotaForPaymentGuardTest(t, user.Id))
 
 	// The credited quota is persisted on the order for display in the
-	// billing history, computed with the ratio in effect at settlement.
+	// billing history. This order has no stored quote (a legacy order), so
+	// settlement falls back to the group ratio in effect now.
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, int64(2*500000*2), reloaded.CreditedQuota)
+}
+
+func TestRechargeEpayCreditsStoredQuoteIgnoringCurrentRatio(t *testing.T) {
+	truncateTables(t)
+
+	oldQuotaPerUnit := common.QuotaPerUnit
+	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
+	common.QuotaPerUnit = 500000
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2}`))
+	t.Cleanup(func() {
+		common.QuotaPerUnit = oldQuotaPerUnit
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
+	})
+
+	user := insertUserForPaymentGuardTest(t, 507, 0)
+	require.NoError(t, DB.Model(user).Update(commonGroupCol, "vip").Error)
+	// The order stores the quota promised at checkout while the ratio was 2.
+	order := createEpayTestOrder(t, user.Id, "EPAYTESTSTOREDQUOTE", PaymentProviderEpay, common.TopUpStatusPending)
+	order.CreditedQuota = 2 * 500000 * 2
+	require.NoError(t, DB.Save(&order).Error)
+
+	// The multiplier changes before payment settles: the credit must follow
+	// the stored quote, not the current ratio (which would credit 3,000,000).
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":3}`))
+
+	alreadyDone, err := RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, 2*500000*2, getUserQuotaForPaymentGuardTest(t, user.Id))
+
 	reloaded := GetTopUpByTradeNo(order.TradeNo)
 	require.NotNil(t, reloaded)
 	assert.Equal(t, int64(2*500000*2), reloaded.CreditedQuota)
@@ -534,7 +568,42 @@ func TestRechargeWechatPayCreditsQuotaWithGroupRatio(t *testing.T) {
 	assert.Equal(t, 20, getUserQuotaForPaymentGuardTest(t, user.Id))
 
 	// The credited quota is persisted on the order for display in the
-	// billing history, computed with the ratio in effect at settlement.
+	// billing history. This order has no stored quote (a legacy order), so
+	// settlement falls back to the group ratio in effect now.
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, int64(20), reloaded.CreditedQuota)
+}
+
+func TestRechargeWechatPayCreditsStoredQuoteIgnoringCurrentRatio(t *testing.T) {
+	truncateTables(t)
+
+	oldRatio := setting.WechatPayQuotaPerYuan
+	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
+	setting.WechatPayQuotaPerYuan = 1
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2}`))
+	t.Cleanup(func() {
+		setting.WechatPayQuotaPerYuan = oldRatio
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
+	})
+
+	user := insertUserForPaymentGuardTest(t, 605, 0)
+	require.NoError(t, DB.Model(user).Update(commonGroupCol, "vip").Error)
+	// The order stores the quota promised at checkout while the ratio was 2:
+	// 10 CNY × 1 quota per yuan × 2.
+	order := createWechatPayTestOrder(t, user.Id, "WPTESTSTOREDQUOTE", 1000)
+	order.CreditedQuota = 20
+	require.NoError(t, DB.Save(&order).Error)
+
+	// The multiplier changes before payment settles: the credit must follow
+	// the stored quote, not the current ratio (which would credit 30).
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":3}`))
+
+	alreadyDone, err := RechargeWechatPay(order.TradeNo, "wx_txn_stored", 1000, "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, 20, getUserQuotaForPaymentGuardTest(t, user.Id))
+
 	reloaded := GetTopUpByTradeNo(order.TradeNo)
 	require.NotNil(t, reloaded)
 	assert.Equal(t, int64(20), reloaded.CreditedQuota)

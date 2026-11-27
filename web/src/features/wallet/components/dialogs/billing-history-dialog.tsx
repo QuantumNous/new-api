@@ -61,19 +61,11 @@ import {
 interface BillingHistoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /**
-   * Recharge multiplier of the user's pricing group (1 = no multiplier).
-   * Used only as a fallback estimate for records without a stored credited
-   * quota (pending orders and legacy records): expected coins = paid money
-   * times this ratio.
-   */
-  groupRatio?: number
 }
 
 export function BillingHistoryDialog({
   open,
   onOpenChange,
-  groupRatio = 1,
 }: BillingHistoryDialogProps) {
   const { t } = useTranslation()
   const {
@@ -238,18 +230,19 @@ export function BillingHistoryDialog({
                   className: 'text-right',
                   cellClassName: 'text-right',
                   cell: (record) => {
-                    // Settled orders carry the credited quota computed by the
-                    // backend at settlement time (with the ratio then in
-                    // effect); pending and legacy records fall back to the
-                    // expected coins for the paid money.
-                    const creditedCoins =
-                      record.credited_quota && record.credited_quota > 0
-                        ? record.credited_quota
-                        : record.money * groupRatio
+                    // The backend stores the quota promised at order creation
+                    // (with the recharge multiplier then in effect) and
+                    // credits it unchanged at settlement. Records without it
+                    // predate that recording; estimating them from the
+                    // current multiplier would misstate history.
+                    const creditedQuota = record.credited_quota
+                    if (!creditedQuota || creditedQuota <= 0) {
+                      return <span className='text-muted-foreground'>—</span>
+                    }
 
                     return (
                       <CurrencyValue
-                        displayAmount={creditedCoins}
+                        displayAmount={creditedQuota}
                         options={{
                           digitsLarge: 2,
                           digitsSmall: 2,

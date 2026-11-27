@@ -66,6 +66,7 @@ function makeRecord(overrides: Record<string, unknown> = {}) {
     status: 'success',
     amount: 10,
     money: 10,
+    credited_quota: 25,
     trade_no: 'order-0',
     payment_method: 'wechatpay',
     create_time: 1,
@@ -106,7 +107,9 @@ it('renders one row per record with the cells in column order', async () => {
   expect(cells[1]).toBe('微信')
   expect(cells[2]).toContain('order-0')
   expect(cells[3]).toBe('¥10')
-  expect(cells[4]).toBe('10')
+  // The quantity column renders the quota stored by the backend at order
+  // creation, never an estimate from the paid money.
+  expect(cells[4]).toBe('25')
   expect(cells[5]).toContain('成功')
 })
 

@@ -204,7 +204,6 @@ export function Wallet(props: WalletProps) {
       <BillingHistoryDialog
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
-        groupRatio={topupInfo?.topup_group_ratio}
       />
 
       <WechatPayQrDialog

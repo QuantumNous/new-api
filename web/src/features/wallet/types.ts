@@ -180,9 +180,10 @@ export interface TopupRecord {
   amount: number
   /** Payment amount (actual money paid) */
   money: number
-  /** Wallet quota credited at settlement, computed with the user's
-   *  pricing-group recharge multiplier in effect at that time. Zero for
-   *  pending orders and legacy records settled before the field existed. */
+  /** Wallet quota promised at order creation, computed with the
+   *  pricing-group recharge multiplier then in effect, and credited
+   *  unchanged at settlement. Zero for legacy records created before the
+   *  value was stored at creation time. */
   credited_quota?: number
   /** Trade/order number */
   trade_no: string
