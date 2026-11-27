@@ -16,11 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Search, Copy, Check, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { CurrencyValue } from '@/components/currency-value'
+import {
+  StaticDataTable,
+  staticDataTableClassNames as tableStyles,
+} from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import {
@@ -35,7 +40,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -45,7 +49,6 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import { formatCurrency } from '../../lib'
@@ -89,7 +92,6 @@ export function BillingHistoryDialog({
   } = useBillingHistory()
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
-  const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
   const totalPages = Math.ceil(total / pageSize)
 
@@ -153,155 +155,141 @@ export function BillingHistoryDialog({
             </Select>
           </div>
 
-          {/* Records List */}
-          <div className='max-h-[min(54vh,520px)] overflow-y-auto pr-1'>
-            {loading && (
-              <div className='space-y-3'>
-                {['first', 'second', 'third', 'fourth', 'fifth'].map(
-                  (placeholder) => (
-                    <div
-                      key={placeholder}
-                      className='rounded-lg border p-3 sm:p-4'
-                    >
-                      <div className='flex items-start justify-between'>
-                        <div className='flex-1 space-y-2'>
-                          <Skeleton className='h-4 w-48' />
-                          <Skeleton className='h-3 w-32' />
-                        </div>
-                        <Skeleton className='h-5 w-16' />
-                      </div>
-                      <div className='mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4'>
-                        <Skeleton className='h-3 w-full' />
-                        <Skeleton className='h-3 w-full' />
-                        <Skeleton className='h-3 w-full' />
-                      </div>
+          {/* Records Table */}
+          <div
+            data-slot='billing-history-scroll-area'
+            className='max-h-[min(54vh,520px)] overflow-y-auto pr-1'
+          >
+            <StaticDataTable
+              data={loading ? [] : records}
+              getRowKey={(record) => record.id}
+              headerRowClassName={tableStyles.mutedHeaderRow}
+              emptyContent={
+                loading ? (
+                  <div className='w-full space-y-2 p-4'>
+                    {Array.from({ length: 5 }, (_, index) => (
+                      <Skeleton key={index} className='h-6 w-full' />
+                    ))}
+                  </div>
+                ) : (
+                  <div className='text-muted-foreground flex min-h-40 flex-col items-center justify-center py-10 text-center'>
+                    <p className='text-sm font-medium'>
+                      {t('No billing records found')}
+                    </p>
+                    <p className='mt-1 text-xs'>
+                      {keyword
+                        ? t('Try adjusting your search')
+                        : t('Your transaction history will appear here')}
+                    </p>
+                  </div>
+                )
+              }
+              columns={[
+                {
+                  id: 'time',
+                  header: t('Time'),
+                  cellClassName: tableStyles.mutedCell,
+                  cell: (record) => formatTimestamp(record.create_time),
+                },
+                {
+                  id: 'method',
+                  header: t('Payment Method'),
+                  cell: (record) =>
+                    getPaymentMethodName(record.payment_method, t),
+                },
+                {
+                  id: 'order',
+                  header: t('Order Number'),
+                  cell: (record) => (
+                    <div className='flex min-w-0 items-center gap-1.5'>
+                      <code className='max-w-44 min-w-0 truncate font-mono text-sm'>
+                        {record.trade_no}
+                      </code>
+                      <CopyButton
+                        value={record.trade_no}
+                        className='h-6 w-6'
+                        iconClassName='h-3 w-3'
+                      />
+                      {isAdmin && record.user_id != null && (
+                        <StatusBadge
+                          label={`${t('User ID')}: ${record.user_id}`}
+                          variant='neutral'
+                          size='sm'
+                          copyText={String(record.user_id)}
+                        />
+                      )}
                     </div>
-                  )
-                )}
-              </div>
-            )}
-            {!loading && records.length === 0 && (
-              <div className='text-muted-foreground flex min-h-40 flex-col items-center justify-center py-10 text-center'>
-                <p className='text-sm font-medium'>
-                  {t('No billing records found')}
-                </p>
-                <p className='mt-1 text-xs'>
-                  {keyword
-                    ? t('Try adjusting your search')
-                    : t('Your transaction history will appear here')}
-                </p>
-              </div>
-            )}
-            {!loading && records.length > 0 && (
-              <div className='space-y-3'>
-                {records.map((record) => {
-                  const statusConfig = getStatusConfig(record.status)
-                  // Settled orders carry the credited quota computed by the
-                  // backend at settlement time (with the ratio then in
-                  // effect); pending and legacy records fall back to the
-                  // expected coins for the paid money.
-                  const creditedCoins =
-                    record.credited_quota && record.credited_quota > 0
-                      ? record.credited_quota
-                      : record.money * groupRatio
-                  return (
-                    <div
-                      key={record.id}
-                      className='rounded-lg border p-3 sm:p-4'
-                    >
-                      {/* Header Row */}
-                      <div className='flex items-start justify-between gap-2'>
-                        <div className='flex-1 space-y-1'>
-                          <div className='flex min-w-0 items-center gap-2'>
-                            <code className='text-foreground truncate font-mono text-sm'>
-                              {record.trade_no}
-                            </code>
-                            <Button
-                              variant='ghost'
-                              size='sm'
-                              className='h-5 w-5 p-0'
-                              onClick={() => copyToClipboard(record.trade_no)}
-                            >
-                              {copiedText === record.trade_no ? (
-                                <Check className='h-3 w-3' />
-                              ) : (
-                                <Copy className='h-3 w-3' />
-                              )}
-                            </Button>
-                            {isAdmin && record.user_id != null && (
-                              <StatusBadge
-                                label={`${t('User ID')}: ${record.user_id}`}
-                                variant='neutral'
-                                size='sm'
-                                copyText={String(record.user_id)}
-                              />
-                            )}
-                          </div>
-                          <div className='text-muted-foreground text-xs'>
-                            {formatTimestamp(record.create_time)}
-                          </div>
-                        </div>
+                  ),
+                },
+                {
+                  id: 'amount',
+                  header: t('Payment Amount'),
+                  className: 'text-right',
+                  cellClassName: 'text-right',
+                  cell: (record) => (
+                    <span className='font-semibold text-red-600'>
+                      ¥{formatCurrency(record.money)}
+                    </span>
+                  ),
+                },
+                {
+                  id: 'quota',
+                  header: t('Recharge Quantity'),
+                  className: 'text-right',
+                  cellClassName: 'text-right',
+                  cell: (record) => {
+                    // Settled orders carry the credited quota computed by the
+                    // backend at settlement time (with the ratio then in
+                    // effect); pending and legacy records fall back to the
+                    // expected coins for the paid money.
+                    const creditedCoins =
+                      record.credited_quota && record.credited_quota > 0
+                        ? record.credited_quota
+                        : record.money * groupRatio
+
+                    return (
+                      <CurrencyValue
+                        displayAmount={creditedCoins}
+                        options={{
+                          digitsLarge: 2,
+                          digitsSmall: 2,
+                          abbreviate: false,
+                        }}
+                      />
+                    )
+                  },
+                },
+                {
+                  id: 'result',
+                  header: t('Result'),
+                  cell: (record) => {
+                    const statusConfig = getStatusConfig(record.status)
+
+                    return (
+                      <div className='flex items-center gap-2'>
                         <StatusBadge
                           label={t(statusConfig.label)}
                           variant={statusConfig.variant}
                           showDot
                           copyable={false}
                         />
-                      </div>
-
-                      {/* Details Grid */}
-                      <div className='mt-3 grid grid-cols-2 gap-3 sm:mt-4 sm:grid-cols-3 sm:gap-4'>
-                        <div className='space-y-1'>
-                          <Label className='text-muted-foreground text-xs'>
-                            {t('Payment Method')}
-                          </Label>
-                          <div className='text-sm font-medium'>
-                            {getPaymentMethodName(record.payment_method, t)}
-                          </div>
-                        </div>
-                        <div className='space-y-1'>
-                          <Label className='text-muted-foreground text-xs'>
-                            {t('Payment Amount')}
-                          </Label>
-                          <div className='text-sm font-semibold text-red-600'>
-                            ¥{formatCurrency(record.money)}
-                          </div>
-                        </div>
-                        <div className='space-y-1'>
-                          <Label className='text-muted-foreground text-xs'>
-                            {t('Recharge Quantity')}
-                          </Label>
-                          <div className='text-sm font-semibold'>
-                            <CurrencyValue
-                              displayAmount={creditedCoins}
-                              options={{
-                                digitsLarge: 2,
-                                digitsSmall: 2,
-                                abbreviate: false,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
-                        <div className='mt-4 flex justify-end'>
+                        {isAdmin && record.status === 'pending' && (
                           <Button
                             size='sm'
                             variant='outline'
+                            className='h-6 px-2 text-xs'
                             onClick={() => setConfirmTradeNo(record.trade_no)}
                             disabled={completing}
                           >
                             {t('Complete Order')}
                           </Button>
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+                        )}
+                      </div>
+                    )
+                  },
+                },
+              ]}
+            />
           </div>
 
           {/* Pagination */}
