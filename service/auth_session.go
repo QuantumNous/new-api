@@ -322,6 +322,11 @@ func ListLoginSessions(userID int, currentSID string) ([]LoginSessionView, error
 	return views, nil
 }
 
+// WriteRefreshCookie writes the rotated refresh cookie. The Domain attribute
+// comes from common.SessionCookieDomain: when configured, a rotation on any
+// subdomain overwrites the cookie the browser holds for the others, so no
+// stale same-named cookie is left behind that a later request would replay
+// past the rotation grace window and get the session revoked as reuse.
 func WriteRefreshCookie(c *gin.Context, rawToken string) {
 	expiresAt := time.Now().Add(LoginSessionTTL)
 	if sid, _, ok := splitRefreshToken(rawToken); ok {
@@ -334,6 +339,7 @@ func WriteRefreshCookie(c *gin.Context, rawToken string) {
 		Name:     RefreshCookieName,
 		Value:    rawToken,
 		Path:     "/api/user/auth",
+		Domain:   common.SessionCookieDomain,
 		MaxAge:   maxAge,
 		Expires:  expiresAt,
 		HttpOnly: true,
@@ -348,6 +354,7 @@ func ClearRefreshCookie(c *gin.Context) {
 		Name:     RefreshCookieName,
 		Value:    "",
 		Path:     "/api/user/auth",
+		Domain:   common.SessionCookieDomain,
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 		HttpOnly: true,
@@ -379,6 +386,7 @@ func writeSessionHintCookie(c *gin.Context, maxAge int, expiresAt time.Time) {
 		Name:     SessionHintCookieName,
 		Value:    SessionHintCookieValue,
 		Path:     "/",
+		Domain:   common.SessionCookieDomain,
 		MaxAge:   maxAge,
 		Expires:  expiresAt,
 		HttpOnly: false,
@@ -392,6 +400,7 @@ func clearSessionHintCookie(c *gin.Context) {
 		Name:     SessionHintCookieName,
 		Value:    "",
 		Path:     "/",
+		Domain:   common.SessionCookieDomain,
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 		HttpOnly: false,

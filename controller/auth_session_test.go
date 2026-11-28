@@ -360,11 +360,11 @@ func TestRefreshAuthTriesEveryRefreshCookie(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/auth/refresh", nil)
-	// A stale same-named cookie from a previous deployment shadows the
-	// current one; browsers send the oldest first, so the handler must
-	// fall through to the second cookie instead of trusting the first.
-	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: "stale-sid.stale-secret"})
+	// A garbage same-named cookie newer than the current one shadows it:
+	// the handler tries the newest cookie first and must fall through to
+	// the older valid one instead of failing outright.
 	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: bundle.RefreshToken})
+	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: "stale-sid.stale-secret"})
 
 	RefreshAuth(c)
 
@@ -375,4 +375,65 @@ func TestRefreshAuthTriesEveryRefreshCookie(t *testing.T) {
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.True(t, response.Success)
 	require.NotEmpty(t, recorder.Header().Values("Set-Cookie"))
+}
+
+func TestRefreshAuthStaleShadowCookieDoesNotRevokeSession(t *testing.T) {
+	// Regression for the domain-wide / host-only cookie split: when another
+	// host rotates the refresh chain and stores the rotated value host-only,
+	// the browser keeps the old domain-wide value and sends both cookies
+	// with the old one first. The handler must try the current value first:
+	// if the stale one were presented after its 30-second grace window,
+	// RotateUserSessionRefresh would treat the replay as theft and revoke
+	// the whole session.
+	previousDB := model.DB
+	previousRedis := common.RedisEnabled
+	previousSecret := common.SessionSecret
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
+	model.DB = db
+	common.RedisEnabled = false
+	common.SessionSecret = "refresh-shadow-session-test-secret"
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.RedisEnabled = previousRedis
+		common.SessionSecret = previousSecret
+	})
+
+	user := &model.User{
+		Username: "refresh-shadow-session-user", Password: "unused", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(user).Error)
+	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "agent")
+	require.NoError(t, err)
+	stale := bundle.RefreshToken
+
+	// One rotation: the chain advances and the pre-rotation token becomes
+	// the "previous" value with a 30-second grace window.
+	rotated, _, err := service.RefreshLoginSession(stale, "", "127.0.0.1", "agent")
+	require.NoError(t, err)
+
+	// The grace window has long expired, so the stale value would read as a
+	// replayed (stolen) token if it were ever presented.
+	require.NoError(t, db.Model(&model.UserSession{}).
+		Where("sid = ?", rotated.Session.SID).
+		Update("previous_valid_until", time.Now().Unix()-1).Error)
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/auth/refresh", nil)
+	// Browsers order same-path cookies oldest first: the stale domain-wide
+	// value precedes the current one on the wire.
+	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: stale})
+	c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: rotated.RefreshToken})
+
+	RefreshAuth(c)
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	var session model.UserSession
+	require.NoError(t, db.Where("sid = ?", rotated.Session.SID).First(&session).Error)
+	assert.Equal(t, model.UserSessionStatusActive, session.Status,
+		"the session must survive: presenting the stale cookie first would have revoked it as refresh_reuse")
 }

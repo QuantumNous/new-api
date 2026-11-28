@@ -42,6 +42,15 @@ var SessionCookieSecure = false
 var DefaultLanguage string
 var SessionCookieTrustedURLs []string
 
+// SessionCookieDomain is the shared Domain attribute written on the console
+// session cookies (SESSION_COOKIE_DOMAIN). When set, every refresh and login
+// writes the rotated refresh cookie with this Domain, so a rotation on one
+// subdomain (e.g. the admin console) overwrites the cookie the browser holds
+// for the other subdomains instead of leaving a stale same-named cookie that
+// a later request would replay past the rotation grace window. Empty keeps
+// the cookies host-only.
+var SessionCookieDomain string
+
 const (
 	DefaultUserSessionActiveLimit           = 50
 	DefaultUserSessionIssuanceLimit         = 100

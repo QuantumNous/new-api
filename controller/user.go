@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -486,6 +488,24 @@ func GetSelf(c *gin.Context) {
 		"data":    responseData,
 	})
 	return
+}
+
+func GetSelfBalance(c *gin.Context) {
+	user, err := model.GetSelfUserById(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+
+	balance := decimal.NewFromInt(int64(user.Quota)).
+		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
+		Round(2).
+		InexactFloat64()
+	common.ApiSuccess(c, balance)
 }
 
 // buildSelfUserData is the single safe dashboard-user DTO used by GetSelf,

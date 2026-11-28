@@ -153,6 +153,7 @@ func initUserSessionSettings() {
 	UserSessionRevokedRetentionDays = positiveUserSessionEnv("USER_SESSION_REVOKED_RETENTION_DAYS", DefaultUserSessionRevokedRetentionDays)
 	UserSessionHourlyAlertThreshold = positiveUserSessionEnv("USER_SESSION_HOURLY_ALERT_THRESHOLD", DefaultUserSessionHourlyAlertThreshold)
 	UserSessionIdleTimeoutHours = GetEnvOrDefault("USER_SESSION_IDLE_TIMEOUT_HOURS", DefaultUserSessionIdleTimeoutHours)
+	SessionCookieDomain = strings.TrimSpace(GetEnvOrDefaultString("SESSION_COOKIE_DOMAIN", ""))
 	const secondsPerHour = 60 * 60
 	if UserSessionIdleTimeoutHours > math.MaxInt64/secondsPerHour {
 		SysError(LogText(

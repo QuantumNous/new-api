@@ -81,6 +81,7 @@ func newAccessTokenTestRouter() *gin.Engine {
 	userRoute := api.Group("/user")
 	selfRoute := userRoute.Group("/", middleware.UserAuth())
 	selfRoute.GET("/self", func(c *gin.Context) { common.ApiSuccess(c, gin.H{"id": c.GetInt("id")}) })
+	selfRoute.GET("/self/balance", GetSelfBalance)
 	selfRoute.POST("/2fa/setup", Setup2FA)
 	selfRoute.POST("/2fa/disable", Disable2FA)
 	tokenRoute := selfRoute.Group("/access_tokens")
@@ -286,6 +287,24 @@ func TestAccessTokenLifecycleAndLateRequests(t *testing.T) {
 	for _, secret := range []string{scoped, legacy, browser, proof, legacyProof, otherRaw, otherProof, "Authorization"} {
 		assert.NotContains(t, string(encoded), secret)
 	}
+}
+
+func TestSelfBalanceRequiresWalletReadScopeAndRoundsToTwoDecimals(t *testing.T) {
+	user, _ := setupAccessTokenAudit(t)
+	previousQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = previousQuotaPerUnit })
+	require.NoError(t, model.DB.Model(user).Update("quota", 6_172_500).Error)
+
+	router := newAccessTokenTestRouter()
+	profileToken, _ := createScopedAccessToken(t, user.Id, 0, "profile:read")
+	response := accessTokenRequest(router, http.MethodGet, "/api/user/self/balance", profileToken, "", "")
+	assert.Equal(t, http.StatusForbidden, response.Code)
+
+	walletToken, _ := createScopedAccessToken(t, user.Id, 0, "wallet:read")
+	response = accessTokenRequest(router, http.MethodGet, "/api/user/self/balance", walletToken, "", "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.JSONEq(t, `{"success":true,"message":"","data":12.35}`, response.Body.String())
 }
 
 // The scope dictionary labels stored grants, so it must not shrink to what the

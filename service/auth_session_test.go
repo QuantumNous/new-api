@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -441,4 +442,52 @@ func TestUserAuthVersionInvalidatesExistingSession(t *testing.T) {
 	assert.ErrorIs(t, err, ErrLoginSessionRevoked)
 	_, err = CreateLoginSessionAtAuthVersion(user.Id, identity.UserAuthVersion, "2fa", "127.0.0.1", "test-agent")
 	assert.ErrorIs(t, err, ErrLoginSessionRevoked, "a pending 2FA flow must not survive an auth-version change")
+}
+
+func TestSessionCookiesCarryConfiguredDomain(t *testing.T) {
+	user := setupAuthSessionTestDB(t)
+	previousDomain := common.SessionCookieDomain
+	common.SessionCookieDomain = "example.com"
+	t.Cleanup(func() { common.SessionCookieDomain = previousDomain })
+
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "agent")
+	require.NoError(t, err)
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	WriteRefreshCookie(c, bundle.RefreshToken)
+
+	cookies := recorder.Result().Cookies()
+	require.Len(t, cookies, 2, "the refresh and hint cookie are written together")
+	for _, cookie := range cookies {
+		assert.Equal(t, "example.com", cookie.Domain, "%s must carry the configured domain", cookie.Name)
+	}
+
+	// Clearing repeats the domain so the browser deletes the same cookie it
+	// stored, not a host-only doppelganger.
+	recorder = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(recorder)
+	ClearRefreshCookie(c)
+	for _, cookie := range recorder.Result().Cookies() {
+		assert.Equal(t, "example.com", cookie.Domain)
+	}
+}
+
+func TestSessionCookiesStayHostOnlyWithoutConfiguredDomain(t *testing.T) {
+	user := setupAuthSessionTestDB(t)
+	previousDomain := common.SessionCookieDomain
+	common.SessionCookieDomain = ""
+	t.Cleanup(func() { common.SessionCookieDomain = previousDomain })
+
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "agent")
+	require.NoError(t, err)
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	WriteRefreshCookie(c, bundle.RefreshToken)
+	for _, cookie := range recorder.Result().Cookies() {
+		assert.Empty(t, cookie.Domain)
+	}
 }

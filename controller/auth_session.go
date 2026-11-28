@@ -43,12 +43,19 @@ func RefreshAuth(c *gin.Context) {
 }
 
 // refreshWithAnyCookie tries every refresh cookie the browser sent until one
-// verifies, so an older same-named cookie from a previous deployment cannot
-// shadow the current one (browsers order same-path cookies oldest-first).
+// verifies, newest first. Browsers order same-path cookies oldest-first, and
+// a stale same-named cookie from a previous deployment or a different host
+// scope can sit ahead of the current one. Trying the oldest first is not just
+// wasteful: RotateUserSessionRefresh treats a previous chain value replayed
+// outside its 30-second grace window as theft and revokes the whole session,
+// so presenting a stale cookie while a newer one is present would kill a
+// healthy session. Reversing the wire order means the current value wins and
+// the stale cookie is never presented.
 func refreshWithAnyCookie(c *gin.Context) (*service.AuthBundle, *model.User, error) {
+	cookies := refreshCookies(c)
 	var lastErr error
-	for _, cookie := range refreshCookies(c) {
-		bundle, user, err := service.RefreshLoginSession(cookie.Value, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
+	for i := len(cookies) - 1; i >= 0; i-- {
+		bundle, user, err := service.RefreshLoginSession(cookies[i].Value, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
 		if err == nil {
 			return bundle, user, nil
 		}
@@ -65,6 +72,8 @@ func refreshWithAnyCookie(c *gin.Context) (*service.AuthBundle, *model.User, err
 // and logout must consider them all: a stale same-named cookie from an
 // earlier login or a different host scope can shadow the current one, and
 // trusting only the first turns that shadow into a spurious mismatch error.
+// refreshWithAnyCookie iterates this list newest first, so callers needing
+// the current value must reverse it themselves.
 func refreshCookies(c *gin.Context) []*http.Cookie {
 	var cookies []*http.Cookie
 	for _, cookie := range c.Request.Cookies() {
