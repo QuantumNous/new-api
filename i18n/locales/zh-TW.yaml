@@ -45,6 +45,7 @@ relay.access_token_unsupported: "暫不支援使用 access token"
 relay.request_rejected: "請求被策略拒絕"
 relay.request_plugin_failed: "請求處理插件執行失敗"
 relay.response_rejected: "回覆被策略中止"
+relay.gemini_unexpected_finish_reason: "Gemini 生成異常結束（finishReason={{.Reason}}）"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}的初始令牌"

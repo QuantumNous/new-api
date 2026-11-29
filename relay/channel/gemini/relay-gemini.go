@@ -16,9 +16,11 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -408,6 +410,33 @@ func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
 		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone
 }
 
+// geminiOpenAIChatFinishError separates upstream generation failures from policy
+// stops before the compatibility converter maps candidate finish reasons.
+func geminiOpenAIChatFinishError(c *gin.Context, response *dto.GeminiChatResponse, stream bool) *types.NewAPIError {
+	for i := range response.Candidates {
+		candidate := &response.Candidates[i]
+		if candidate.FinishReason == nil {
+			continue
+		}
+
+		reason := *candidate.FinishReason
+		if stream && (reason == "" || reason == "FINISH_REASON_UNSPECIFIED") {
+			candidate.FinishReason = nil
+			continue
+		}
+		switch reason {
+		case "STOP", "MAX_TOKENS", "CONTINUATION",
+			"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+			"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR", "ESCALATION":
+			continue
+		}
+
+		message := i18n.T(c, i18n.MsgRelayGeminiUnexpectedFinishReason, map[string]any{"Reason": strconv.Quote(reason)})
+		return types.NewOpenAIError(errors.New(message), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	return nil
+}
+
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
@@ -417,7 +446,15 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 
+	var finishErr *types.NewAPIError
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+		if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
+			finishErr = geminiOpenAIChatFinishError(c, geminiResponse, true)
+			if finishErr != nil {
+				info.StreamStatus.MarkFailed(string(finishErr.GetErrorCode()), string(finishErr.GetErrorType()), finishErr.StatusCode)
+				return false
+			}
+		}
 		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
 
 		response.Id = id
@@ -518,6 +555,9 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return true
 	})
 
+	if finishErr != nil {
+		return usage, finishErr
+	}
 	if err != nil {
 		return usage, err
 	}
@@ -591,10 +631,15 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		}
 		return &usage, nil
 	}
+	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
+	if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
+		if finishErr := geminiOpenAIChatFinishError(c, &geminiResponse, false); finishErr != nil {
+			return &usage, finishErr
+		}
+	}
+
 	fullTextResponse := responseGeminiChat2OpenAI(c, &geminiResponse)
 	fullTextResponse.Model = info.UpstreamModelName
-	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
-
 	fullTextResponse.Usage = usage
 
 	switch info.RelayFormat {

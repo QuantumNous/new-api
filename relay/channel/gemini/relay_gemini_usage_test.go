@@ -11,7 +11,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/tokenkit"
@@ -1027,5 +1029,81 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 			}
 			assert.Equal(t, tt.want, counts)
 		})
+	}
+}
+
+func TestGeminiChatFinishReasons(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	originalTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = originalTimeout })
+
+	cases := []struct {
+		name      string
+		fragments []string
+		finish    string
+		abnormal  string
+	}{
+		{name: "policy rejection", fragments: []string{`{"candidates":[{"finishReason":"SAFETY"}]}`}, finish: "content_filter"},
+		{name: "recitation", fragments: []string{`{"candidates":[{"finishReason":"RECITATION"}]}`}, finish: "content_filter"},
+		{name: "text stop", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}]}`}, finish: "stop"},
+		{name: "length limit", fragments: []string{`{"candidates":[{"finishReason":"MAX_TOKENS"}]}`}, finish: "length"},
+		{name: "tool call", fragments: []string{`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"example","args":{}}}]},"finishReason":"STOP"}]}`}, finish: "tool_calls"},
+		{name: "malformed function call", fragments: []string{`{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}]}`}, abnormal: "MALFORMED_FUNCTION_CALL"},
+		{name: "other", fragments: []string{`{"candidates":[{"finishReason":"OTHER"}]}`}, abnormal: "OTHER"},
+		{name: "unknown", fragments: []string{`{"candidates":[{"finishReason":"FUTURE_FINISH_REASON"}]}`}, abnormal: "FUTURE_FINISH_REASON"},
+		{name: "malformed tool after output", fragments: []string{
+			`{"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}`,
+			`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"invalid","args":{}}}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}`,
+		}, abnormal: "MALFORMED_FUNCTION_CALL"},
+	}
+	for _, tc := range cases {
+		for _, stream := range []bool{false, true} {
+			if !stream && len(tc.fragments) > 1 {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				info := &relaycommon.RelayInfo{
+					RelayFormat: types.RelayFormatOpenAI,
+					RelayMode:   relayconstant.RelayModeChatCompletions,
+					IsStream:    stream,
+					ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-neon"},
+				}
+				body := tc.fragments[0]
+				handler := GeminiChatHandler
+				if stream {
+					body = "data: " + strings.Join(tc.fragments, "\n\ndata: ") + "\n\n"
+					handler = GeminiChatStreamHandler
+				}
+				_, apiErr := handler(c, info, &http.Response{
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					StatusCode: http.StatusOK,
+				})
+				response := recorder.Body.String()
+				if tc.abnormal != "" {
+					require.NotNil(t, apiErr)
+					require.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+					require.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+					require.True(t, types.IsSkipRetryError(apiErr))
+					require.Contains(t, apiErr.ToOpenAIError().Message, "finishReason=\""+tc.abnormal+"\"")
+					require.NotContains(t, response, "content_filter")
+					require.NotContains(t, response, "tool_calls")
+					if stream {
+						require.True(t, info.StreamStatus.ResponseFailed())
+					}
+					if len(tc.fragments) > 1 {
+						require.Contains(t, response, "partial")
+					}
+					return
+				}
+				require.Nil(t, apiErr)
+				require.Contains(t, response, `"finish_reason":"`+tc.finish+`"`)
+			})
+		}
 	}
 }
