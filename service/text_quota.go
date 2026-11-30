@@ -379,9 +379,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	}
 
 	// A successful raw-passthrough endpoint (e.g. /v1/file_parse) is billed per
-	// call and intentionally carries no token usage. Keep its price even though
-	// there are no billable tokens; all other relays with missing usage stay free.
-	if !summary.hasBillableUsage() && !ctx.GetBool("passthrough_per_call_billable") {
+	// call and intentionally carries no token usage. Only a fixed-price (UsePrice)
+	// passthrough keeps its configured price; with ratio pricing the zero-usage
+	// reset must still apply, otherwise the minimum-charge rule would turn it
+	// into a one-quota charge.
+	perCallFlatPrice := ctx.GetBool("passthrough_per_call_billable") && relayInfo.PriceData.UsePrice
+	if !summary.hasBillableUsage() && !perCallFlatPrice {
 		summary.Quota = 0
 	} else if !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
@@ -458,7 +461,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 
-	if !summary.hasBillableUsage() && !ctx.GetBool("passthrough_per_call_billable") {
+	if !summary.hasBillableUsage() && !(ctx.GetBool("passthrough_per_call_billable") && relayInfo.PriceData.UsePrice) {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	} else {

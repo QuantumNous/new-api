@@ -1738,9 +1738,22 @@ func TestPassthroughPerCallBillingFlagKeepsPriceWithoutUsage(t *testing.T) {
 	summary = calculateTextQuotaSummary(c, newRelayInfo(true), &dto.Usage{})
 	require.Equal(t, 50000, summary.Quota)
 
-	// The flag must not turn a token-priced missing-usage relay into a paid call.
+	// The flag must not turn a ratio-priced missing-usage relay into a paid
+	// call: with a nonzero model ratio the minimum-charge rule would otherwise
+	// charge one quota even though nothing was billable.
 	c, _ = gin.CreateTestContext(httptest.NewRecorder())
 	c.Set("passthrough_per_call_billable", true)
-	summary = calculateTextQuotaSummary(c, newRelayInfo(false), &dto.Usage{})
+	ratioInfo := newRelayInfo(false)
+	ratioInfo.PriceData.ModelRatio = 1
+	summary = calculateTextQuotaSummary(c, ratioInfo, &dto.Usage{})
 	require.Zero(t, summary.Quota)
+
+	// A fixed-price passthrough keeps its configured price even when the model
+	// also carries a nonzero ratio (UsePrice takes precedence).
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("passthrough_per_call_billable", true)
+	flatWithRatio := newRelayInfo(true)
+	flatWithRatio.PriceData.ModelRatio = 1
+	summary = calculateTextQuotaSummary(c, flatWithRatio, &dto.Usage{})
+	require.Equal(t, 50000, summary.Quota)
 }
