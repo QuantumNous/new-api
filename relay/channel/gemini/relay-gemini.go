@@ -408,6 +408,57 @@ func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
 		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone
 }
 
+// Gemini can omit candidatesTokensDetails even when it counts candidate tokens.
+// Attribute those tokens to text only when the observed output establishes the modality.
+type geminiOutputModalities struct {
+	text  bool
+	other bool
+}
+
+func (m *geminiOutputModalities) observe(response *dto.GeminiChatResponse) {
+	for _, candidate := range response.Candidates {
+		for _, part := range candidate.Content.Parts {
+			if part.InlineData != nil || part.FileData != nil || part.FunctionCall != nil ||
+				part.FunctionResponse != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil {
+				m.other = true
+			}
+			if part.Text != "" && !part.Thought {
+				m.text = true
+			}
+		}
+	}
+}
+
+// Work on a copy so public aliases and inferred details never enter settlement.
+func (m geminiOutputModalities) chatUsage(usage dto.Usage) dto.Usage {
+	usage.InputTokens = usage.PromptTokens
+	usage.OutputTokens = usage.CompletionTokens
+	if m.text && !m.other && usage.BillingUsage != nil && !usage.BillingUsage.Estimated {
+		meta := usage.BillingUsage.GeminiUsageMetadata
+		if meta != nil && len(meta.CandidatesTokensDetails) == 0 {
+			usage.CompletionTokenDetails.TextTokens = meta.CandidatesTokenCount
+		}
+	}
+	return usage
+}
+
+// The shared usage DTO also serves other protocols. Omit an unknown text
+// count only on the public Gemini-to-Chat response, preserving explicit zeros.
+func marshalGeminiChatCompletion(response any, usage dto.Usage) ([]byte, error) {
+	data, err := common.Marshal(response)
+	if err != nil || usage.CompletionTokenDetails.TextTokens != 0 {
+		return data, err
+	}
+	if billing := usage.BillingUsage; billing != nil && billing.GeminiUsageMetadata != nil {
+		for _, detail := range billing.GeminiUsageMetadata.CandidatesTokensDetails {
+			if detail.Modality == "TEXT" {
+				return data, nil
+			}
+		}
+	}
+	return ojson.DeleteBytes(data, "usage.completion_tokens_details.text_tokens")
+}
+
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
@@ -415,9 +466,23 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 
+	var modalities geminiOutputModalities
+	isChat := info.RelayFormat == types.RelayFormatOpenAI
+	if req, ok := info.Request.(*dto.GeneralOpenAIRequest); isChat && ok {
+		info.ShouldIncludeUsage = req.StreamOptions != nil && req.StreamOptions.IncludeUsage
+	}
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+		if isChat {
+			modalities.observe(geminiResponse)
+			if len(geminiResponse.Candidates) == 0 {
+				return true // usage-only upstream frame was already accumulated
+			}
+		}
 		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
 
+		if isChat {
+			response.Usage = nil
+		}
 		response.Id = id
 		response.Created = createAt
 		response.Model = info.UpstreamModelName
@@ -503,6 +568,21 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, err
 	}
 
+	if isChat {
+		if info.ShouldIncludeUsage {
+			response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, modalities.chatUsage(*usage))
+			data, writeErr := marshalGeminiChatCompletion(response, *response.Usage)
+			if writeErr == nil {
+				writeErr = helper.StringData(c, string(data))
+			}
+			if writeErr != nil {
+				logger.LogError(c, writeErr.Error())
+			}
+		}
+		helper.Done(c)
+		return usage, nil
+	}
+
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil && !info.ClaudeConvertInfo.Done {
 		response = helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
@@ -576,7 +656,10 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
-		responseBody, err = common.Marshal(fullTextResponse)
+		var modalities geminiOutputModalities
+		modalities.observe(&geminiResponse)
+		fullTextResponse.Usage = modalities.chatUsage(usage)
+		responseBody, err = marshalGeminiChatCompletion(fullTextResponse, fullTextResponse.Usage)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}

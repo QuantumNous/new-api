@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -411,6 +412,82 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 				response := request(path, key)
 				assert.Equal(t, http.StatusUnauthorized, response.Code, path)
 				assert.Contains(t, response.Body.String(), `"message":"无效的令牌`, path)
+				if path == "/v1/chat/completions" {
+					assert.Equal(t, "Bearer", response.Header().Get("WWW-Authenticate"))
+					assert.Contains(t, response.Body.String(), `"code":"invalid_api_key"`)
+				}
+			}
+		})
+	}
+}
+
+func TestTokenAuthUnauthorizedErrorContractOnPOST(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	setupDashboardAuthMiddlewareTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
+
+	user := createMiddlewarePATUser(t, "expired-key-owner", "expired-key-owner-pat")
+	expiredKey := "expiredtokenkey0123456789abcdefghijklmnopqrstuv"
+	require.NoError(t, model.DB.Create(&model.Token{
+		UserId:         user.Id,
+		Key:            expiredKey,
+		Name:           "expired key",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    time.Now().Add(-time.Hour).Unix(),
+		UnlimitedQuota: true,
+	}).Error)
+
+	router := gin.New()
+	router.POST("/v1/chat/completions", TokenAuth(), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		name   string
+		header string
+		secret string
+	}{
+		{name: "missing header"},
+		{name: "unknown bearer key", header: "Bearer sk-unknownsecretkey123", secret: "unknownsecretkey123"},
+		{name: "expired bearer key", header: "Bearer sk-" + expiredKey, secret: expiredKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept-Language", "en-US")
+			if tc.header != "" {
+				req.Header.Set("Authorization", tc.header)
+			}
+
+			resp, err := server.Client().Do(req)
+			require.NoError(t, err)
+			body, readErr := io.ReadAll(resp.Body)
+			require.NoError(t, resp.Body.Close())
+			require.NoError(t, readErr)
+
+			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+			assert.Equal(t, "Bearer", resp.Header.Get("WWW-Authenticate"))
+			assert.False(t, resp.Close, "small POST bodies should be drained instead of forcing Connection: close")
+
+			var parsed struct {
+				Error struct {
+					Message string `json:"message"`
+					Type    string `json:"type"`
+					Code    string `json:"code"`
+				} `json:"error"`
+			}
+			require.NoError(t, common.Unmarshal(body, &parsed))
+			assert.Equal(t, "new_api_error", parsed.Error.Type)
+			assert.Equal(t, "invalid_api_key", parsed.Error.Code)
+			assert.Contains(t, parsed.Error.Message, "Invalid token")
+			if tc.secret != "" {
+				assert.NotContains(t, string(body), tc.secret)
 			}
 		})
 	}
