@@ -70,14 +70,14 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	var body []byte
-	var bodyReader io.Reader
+	var bodyReader io.ReadCloser
 	if spec.Validate != nil {
 		// 需要本地校验的端点（SystemOne）体量小，读取字节副本。
 		body, err = storage.Bytes()
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		bodyReader = bytes.NewReader(body)
+		bodyReader = io.NopCloser(bytes.NewReader(body))
 	} else {
 		// multipart 附件可能是磁盘存储：用独立 reader 流式转发，避免
 		// storage.Bytes() 再复制一份到内存（全局上限 128MB，峰值可翻倍）。
@@ -86,6 +86,15 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 	}
+	// A disk-backed reader owns a separate file descriptor. net/http closes
+	// req.Body only after client.Do runs, so release it ourselves on every
+	// earlier return path (validation, URL build, request/client construction).
+	bodyReaderOwned := true
+	defer func() {
+		if bodyReaderOwned {
+			_ = bodyReader.Close()
+		}
+	}()
 	if spec.Validate != nil {
 		if validateErr := spec.Validate(body); validateErr != nil {
 			status := http.StatusBadRequest
@@ -124,6 +133,8 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
 	}
+	// From here on the transport owns req.Body (and closes it even on error).
+	bodyReaderOwned = false
 	resp, err := client.Do(req)
 	if err != nil {
 		// Transport failure is ambiguous: the upstream may already have accepted
@@ -226,12 +237,12 @@ func upstreamPassthroughError(statusCode int, body []byte) *types.NewAPIError {
 		message = strings.TrimSpace(payload.Error.Message)
 	}
 	if message == "" {
-		// 固定上限截断，禁止把完整上游响应回显给调用方。
-		preview := strings.TrimSpace(string(body))
-		if len(preview) > maxPassthroughErrorMessageBytes {
-			preview = preview[:maxPassthroughErrorMessageBytes] + "..."
-		}
-		message = preview
+		message = strings.TrimSpace(string(body))
+	}
+	// 固定上限截断放在最终选定的消息上：结构化 error.message 与原始 body
+	// 回退两条路径都受同一限制，禁止把完整上游错误回显给调用方。
+	if len(message) > maxPassthroughErrorMessageBytes {
+		message = message[:maxPassthroughErrorMessageBytes] + "..."
 	}
 	if message == "" {
 		message = http.StatusText(statusCode)

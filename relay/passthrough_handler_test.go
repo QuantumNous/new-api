@@ -148,6 +148,21 @@ func TestUpstreamPassthroughErrorTruncatesBody(t *testing.T) {
 	}
 }
 
+func TestUpstreamPassthroughErrorTruncatesStructuredMessage(t *testing.T) {
+	// Structured error.message previously bypassed the 512-byte limit.
+	body := []byte(`{"error":{"message":"` + strings.Repeat("y", 4096) + `"}}`)
+	apiErr := upstreamPassthroughError(http.StatusConflict, body)
+	if apiErr == nil {
+		t.Fatal("expected an error")
+	}
+	if len(apiErr.Error()) > maxPassthroughErrorMessageBytes+128 {
+		t.Fatalf("structured error message not truncated: %d bytes", len(apiErr.Error()))
+	}
+	if !strings.Contains(apiErr.Error(), "...") {
+		t.Fatalf("expected truncation marker, got %q", apiErr.Error()[:80])
+	}
+}
+
 func TestUpstreamPassthroughErrorRetryPolicy(t *testing.T) {
 	cases := []struct {
 		status    int
