@@ -72,6 +72,7 @@ export function buildSearchParams(
       return {
         ...baseParams,
         ...(taskFilters.taskId && { filter: taskFilters.taskId }),
+        ...(taskFilters.userId && { userId: taskFilters.userId }),
       }
     }
     default:

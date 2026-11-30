@@ -105,8 +105,15 @@ export function createTimestampColumn<T>(config: {
  * Create a duration column - pill style matching common logs timing
  */
 export function createDurationColumn<T>(config: {
-  submitTimeKey: string
-  finishTimeKey: string
+  /** 旧参数：起止字段，兼容既有调用（如 drawing 日志）。 */
+  submitTimeKey?: string
+  finishTimeKey?: string
+  /** 显式起止字段（排队耗时、生成耗时等派生时长），优先于 submitTimeKey/finishTimeKey。 */
+  startKey?: string
+  endKey?: string
+  /** 列 id，默认 "duration"；同一表格出现多个时长列时必须传入唯一 id。 */
+  id?: string
+  size?: number
   unit?: 'seconds' | 'milliseconds'
   headerLabel: string
   warningThresholdSec?: number
@@ -114,21 +121,26 @@ export function createDurationColumn<T>(config: {
   const {
     submitTimeKey,
     finishTimeKey,
+    startKey = submitTimeKey ?? '',
+    endKey = finishTimeKey ?? '',
+    id = 'duration',
+    size,
     unit = 'milliseconds',
     headerLabel,
     warningThresholdSec = 60,
   } = config
 
   return {
-    id: 'duration',
+    id,
+    size,
     header: ({ column }) => (
       <DataTableColumnHeader column={column} title={headerLabel} />
     ),
     cell: ({ row }) => {
       const log = row.original as Record<string, unknown>
       const duration = formatDuration(
-        log[submitTimeKey] as number | undefined,
-        log[finishTimeKey] as number | undefined,
+        log[startKey] as number | undefined,
+        log[endKey] as number | undefined,
         unit
       )
 
@@ -168,11 +180,13 @@ export function createDurationColumn<T>(config: {
 export function createChannelColumn<T>(config: {
   accessorKey?: string
   headerLabel: string
+  size?: number
 }): ColumnDef<T> {
-  const { accessorKey = 'channel_id', headerLabel } = config
+  const { accessorKey = 'channel_id', headerLabel, size } = config
 
   return {
     accessorKey,
+    size,
     header: ({ column }) => (
       <DataTableColumnHeader column={column} title={headerLabel} />
     ),
@@ -253,11 +267,13 @@ export function createFailReasonColumn<T>(config: {
 export function createProgressColumn<T>(config: {
   accessorKey?: string
   headerLabel: string
+  size?: number
 }): ColumnDef<T> {
-  const { accessorKey = 'progress', headerLabel } = config
+  const { accessorKey = 'progress', headerLabel, size } = config
 
   return {
     accessorKey,
+    size,
     header: ({ column }) => (
       <DataTableColumnHeader column={column} title={headerLabel} />
     ),

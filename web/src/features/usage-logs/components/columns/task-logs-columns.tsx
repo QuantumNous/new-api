@@ -118,7 +118,10 @@ export function useTaskLogsColumns(
 
     if (isAdmin) {
       columns.push(
-        createChannelColumn<TaskLog>({ headerLabel: t('Channel') }),
+        createChannelColumn<TaskLog>({
+          headerLabel: t('Channel'),
+          size: 100,
+        }),
         {
           id: 'user',
           header: t('User'),
@@ -225,16 +228,42 @@ export function useTaskLogsColumns(
         },
         meta: { mobileTitle: true },
       },
+      // Admin-only duration breakdown: queue time and generation time,
+      // placed immediately before the total Duration column.
+      ...(isAdmin
+        ? [
+            createDurationColumn<TaskLog>({
+              startKey: 'submit_time',
+              endKey: 'start_time',
+              unit: 'seconds',
+              id: 'queue_duration',
+              size: 120,
+              headerLabel: t('Queue Duration'),
+              warningThresholdSec: 60,
+            }),
+            createDurationColumn<TaskLog>({
+              startKey: 'start_time',
+              endKey: 'finish_time',
+              unit: 'seconds',
+              id: 'generation_duration',
+              size: 120,
+              headerLabel: t('Generation Duration'),
+              warningThresholdSec: 300,
+            }),
+          ]
+        : []),
       createDurationColumn<TaskLog>({
         submitTimeKey: 'submit_time',
         finishTimeKey: 'finish_time',
         unit: 'seconds',
+        size: 110,
         headerLabel: t('Duration'),
         warningThresholdSec: 300,
       }),
       {
         accessorKey: 'status',
         header: t('Status'),
+        size: 130,
         cell: ({ row }) => {
           const status = row.getValue('status') as string
           return (
@@ -250,16 +279,28 @@ export function useTaskLogsColumns(
           )
         },
       },
-      createProgressColumn<TaskLog>({ headerLabel: t('Progress') }),
-      {
-        id: 'artifacts',
-        header: t('Artifacts'),
-        cell: ({ row }) => (
-          <TaskArtifactsCell key={row.original.task_id} log={row.original} />
-        ),
-        size: 120,
-        maxSize: 140,
-      },
+      createProgressColumn<TaskLog>({
+        headerLabel: t('Progress'),
+        size: 110,
+      }),
+      // The artifacts column is admin-free: admins see the duration breakdown
+      // instead, keeping the row compact.
+      ...(isAdmin
+        ? []
+        : [
+            {
+              id: 'artifacts',
+              header: t('Artifacts'),
+              cell: ({ row }: { row: { original: TaskLog } }) => (
+                <TaskArtifactsCell
+                  key={row.original.task_id}
+                  log={row.original}
+                />
+              ),
+              size: 120,
+              maxSize: 140,
+            } satisfies ColumnDef<TaskLog>,
+          ]),
       {
         accessorKey: 'fail_reason',
         header: t('Details'),

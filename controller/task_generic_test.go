@@ -817,3 +817,48 @@ func TestSelfTaskMediaURLGuard(t *testing.T) {
 	assert.True(t, isTaskMediaFallbackLoop(remoteURL.String(), "task-1"))
 	assert.False(t, isTaskMediaFallbackLoop(remoteURL.String(), "task-2"))
 }
+
+// GetAllTask honors the admin user_id query filter: only that user's tasks are
+// returned, and a non-matching id yields an empty page.
+func TestGetAllTaskFiltersByUserId(t *testing.T) {
+	setupGenericTaskTest(t)
+	require.NoError(t, model.DB.Create(&model.Task{
+		TaskID: "task_other_user", Platform: "document", UserId: 8,
+		Status: model.TaskStatusSuccess, Progress: "100%", SubmitTime: 10, FinishTime: 20,
+	}).Error)
+
+	run := func(query string) (items []struct {
+		UserId int `json:"user_id"`
+	}, total int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("role", common.RoleAdminUser)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/task/?"+query, nil)
+		GetAllTask(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		var response struct {
+			Data struct {
+				Items []struct {
+					UserId int `json:"user_id"`
+				} `json:"items"`
+				Total int `json:"total"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		return response.Data.Items, response.Data.Total
+	}
+
+	filtered, total := run("p=1&page_size=10&user_id=7")
+	require.Len(t, filtered, 1)
+	assert.Equal(t, 7, filtered[0].UserId)
+	assert.Equal(t, 1, total)
+
+	empty, total := run("p=1&page_size=10&user_id=999")
+	assert.Empty(t, empty)
+	assert.Equal(t, 0, total)
+
+	all, total := run("p=1&page_size=10")
+	assert.Len(t, all, 2)
+	assert.Equal(t, 2, total)
+}

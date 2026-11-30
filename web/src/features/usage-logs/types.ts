@@ -69,6 +69,8 @@ export interface DrawingLogFilters extends CommonFilters {
  */
 export interface TaskLogFilters extends CommonFilters {
   taskId?: string
+  /** Admin-only: narrow the task list to a specific user ID. */
+  userId?: string
 }
 
 /**
@@ -493,6 +495,7 @@ export interface GetTaskLogsParams {
   page_size?: number
   channel_id?: string
   task_id?: string
+  user_id?: string
   start_timestamp?: number
   end_timestamp?: number
 }
