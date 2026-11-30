@@ -16,6 +16,9 @@ const (
 	RelayFormatRerank                                = "rerank"
 	RelayFormatEmbedding                             = "embedding"
 
+	RelayFormatSystemOne RelayFormat = "systemone"
+	RelayFormatMinerU    RelayFormat = "mineru"
+
 	RelayFormatTask    = "task"
 	RelayFormatMjProxy = "mj_proxy"
 )
