@@ -22,6 +22,11 @@ import (
 // 避免异常上游把网关内存打满。
 const maxPassthroughResponseBytes = 16 << 20
 
+// maxPassthroughErrorMessageBytes 限制回显给调用方的上游错误体长度。
+// 不能依赖 common.LocalLogPreview（DebugEnabled 时它不截断），否则调试模式下
+// 会把上游内部错误全文（甚至堆栈/内网地址）直接暴露给终端用户。
+const maxPassthroughErrorMessageBytes = 512
+
 // passthroughSpec 描述一个"请求体原样转发"端点。
 type passthroughSpec struct {
 	// UpstreamPath 是拼在渠道 base_url 后面的路径；base_url 已带 /v1 时自动去重。
@@ -64,9 +69,22 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	body, err := storage.Bytes()
-	if err != nil {
-		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	var body []byte
+	var bodyReader io.Reader
+	if spec.Validate != nil {
+		// 需要本地校验的端点（SystemOne）体量小，读取字节副本。
+		body, err = storage.Bytes()
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		bodyReader = bytes.NewReader(body)
+	} else {
+		// multipart 附件可能是磁盘存储：用独立 reader 流式转发，避免
+		// storage.Bytes() 再复制一份到内存（全局上限 128MB，峰值可翻倍）。
+		bodyReader, err = storage.NewReader()
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 	}
 	if spec.Validate != nil {
 		if validateErr := spec.Validate(body); validateErr != nil {
@@ -84,9 +102,14 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 		return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, targetURL, bodyReader)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	// 让上游拿到准确的 Content-Length；同时提供 GetBody 以便传输层重试可重放。
+	req.ContentLength = storage.Size()
+	if body == nil {
+		req.GetBody = func() (io.ReadCloser, error) { return storage.NewReader() }
 	}
 	req.Header.Set("Content-Type", passthroughContentType(c))
 	// 不强制 Accept：file_parse 可能返回 zip，由客户端自己声明更安全。
@@ -113,8 +136,9 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode > 299 {
-		// 上游错误体（413 / 422 / 400）原样交给调用方判断语义：状态码保留，
-		// 消息取上游 error.message；标记为不可重试 —— 413 是稳定失败，重试只会放大延迟。
+		// 上游错误体原样交给调用方判断语义：状态码保留，消息取上游 error.message。
+		// 4xx（除 408/429）是确定性失败（413 = 输入超限），重试只会放大延迟；
+		// 5xx 与 408/429 允许重试，让已配置的 RetryTimes 能切换渠道做故障转移。
 		return upstreamPassthroughError(resp.StatusCode, respBody)
 	}
 
@@ -196,12 +220,22 @@ func upstreamPassthroughError(statusCode int, body []byte) *types.NewAPIError {
 		message = strings.TrimSpace(payload.Error.Message)
 	}
 	if message == "" {
-		message = strings.TrimSpace(common.LocalLogPreview(string(body)))
+		// 固定上限截断，禁止把完整上游响应回显给调用方。
+		preview := strings.TrimSpace(string(body))
+		if len(preview) > maxPassthroughErrorMessageBytes {
+			preview = preview[:maxPassthroughErrorMessageBytes] + "..."
+		}
+		message = preview
 	}
 	if message == "" {
 		message = http.StatusText(statusCode)
 	}
-	return types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeBadResponseStatusCode, statusCode, types.ErrOptionWithSkipRetry())
+	opts := []types.NewAPIErrorOptions{}
+	// 确定性失败不重试；瞬时失败（408/429/5xx）保留重试以启用渠道故障转移。
+	if statusCode >= 400 && statusCode < 500 && statusCode != http.StatusRequestTimeout && statusCode != http.StatusTooManyRequests {
+		opts = append(opts, types.ErrOptionWithSkipRetry())
+	}
+	return types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeBadResponseStatusCode, statusCode, opts...)
 }
 
 // systemOneUsage 把上游 usage.input_tokens 映射成 New-API 的 prompt tokens。

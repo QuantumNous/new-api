@@ -1,10 +1,26 @@
 package relay
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
+
+func ginTestContext(contentType string) (*gin.Context, *httptest.ResponseRecorder) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/file_parse", strings.NewReader(""))
+	if contentType != "" {
+		c.Request.Header.Set("Content-Type", contentType)
+	}
+	return c, recorder
+}
 
 func TestBuildPassthroughURL(t *testing.T) {
 	cases := []struct {
@@ -94,5 +110,75 @@ func TestSystemOneUsageFallsBackToEstimate(t *testing.T) {
 	usage := systemOneUsage(body, info)
 	if usage.PromptTokens <= 0 {
 		t.Fatalf("expected a positive fallback estimate, got %d", usage.PromptTokens)
+	}
+}
+
+func TestPassthroughContentTypePreservesMultipartBoundary(t *testing.T) {
+	// multipart 的 boundary 必须逐字保留，否则上游无法解析表单。
+	cases := []struct {
+		name        string
+		contentType string
+		want        string
+	}{
+		{"empty defaults to json", "", "application/json"},
+		{"json passthrough", "application/json; charset=utf-8", "application/json; charset=utf-8"},
+		{"multipart boundary", "multipart/form-data; boundary=----WebKitFormBoundaryAbC123", "multipart/form-data; boundary=----WebKitFormBoundaryAbC123"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := ginTestContext(tc.contentType)
+			if got := passthroughContentType(c); got != tc.want {
+				t.Fatalf("content type = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpstreamPassthroughErrorTruncatesBody(t *testing.T) {
+	body := []byte(`{"detail":"` + strings.Repeat("x", 4096) + `"}`)
+	apiErr := upstreamPassthroughError(http.StatusBadGateway, body)
+	if apiErr == nil {
+		t.Fatal("expected an error")
+	}
+	if len(apiErr.Error()) > maxPassthroughErrorMessageBytes+64 {
+		t.Fatalf("error message not truncated: %d bytes", len(apiErr.Error()))
+	}
+	if !strings.Contains(apiErr.Error(), "...") {
+		t.Fatalf("expected truncation marker, got %q", apiErr.Error()[:80])
+	}
+}
+
+func TestUpstreamPassthroughErrorRetryPolicy(t *testing.T) {
+	cases := []struct {
+		status    int
+		skipRetry bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusUnprocessableEntity, true},
+		{http.StatusRequestEntityTooLarge, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusBadGateway, false},
+		{http.StatusServiceUnavailable, false},
+	}
+	for _, tc := range cases {
+		apiErr := upstreamPassthroughError(tc.status, []byte(`{"error":{"message":"boom"}}`))
+		if apiErr == nil {
+			t.Fatalf("status %d: expected error", tc.status)
+		}
+		if got := types.IsSkipRetryError(apiErr); got != tc.skipRetry {
+			t.Fatalf("status %d: skipRetry = %v, want %v", tc.status, got, tc.skipRetry)
+		}
+	}
+}
+
+func TestReadLimited(t *testing.T) {
+	body, err := readLimited(strings.NewReader("1234567890"), 10)
+	if err != nil || string(body) != "1234567890" {
+		t.Fatalf("exact limit: body=%q err=%v", body, err)
+	}
+	if _, err := readLimited(strings.NewReader("12345678901"), 10); err == nil {
+		t.Fatal("expected error when response exceeds limit")
 	}
 }
