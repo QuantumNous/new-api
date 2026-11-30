@@ -103,6 +103,7 @@
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} cesse de traiter les requêtes, y compris sur les canaux qui l'ont ajoutée.",
     "{{name}}: {{reason}}": "{{name}} : {{reason}}",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID : {{id}})",
+    "{{percent}}% left": "{{percent}} % restant",
     "{{percent}}% OFF": "-{{percent}} %",
     "{{percent}}% used": "{{percent}} % utilisé",
     "{{processed}} of {{total}} log entries processed.": "{{processed}} sur {{total}} entrées de journal traitées.",

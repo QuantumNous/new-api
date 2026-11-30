@@ -103,6 +103,7 @@
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} 将停止处理请求，包括添加了它的渠道。",
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
+    "{{percent}}% left": "剩余 {{percent}}%",
     "{{percent}}% OFF": "优惠 {{percent}}%",
     "{{percent}}% used": "已用 {{percent}}%",
     "{{processed}} of {{total}} log entries processed.": "已处理 {{processed}} / {{total}} 条日志。",
