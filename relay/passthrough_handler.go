@@ -56,6 +56,10 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 	if info == nil {
 		return types.NewError(errors.New("missing relay info"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
+	// ChannelBaseUrl / ApiKey / ChannelSetting 都是内嵌 ChannelMeta 的提升字段：
+	// 不初始化 ChannelMeta 直接取值会命中 nil 解引用（ChannelMeta 由 Distribute
+	// 写入上下文，每次尝试都要重建）。
+	info.InitChannelMeta(c)
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -85,7 +89,10 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	req.Header.Set("Content-Type", passthroughContentType(c))
-	req.Header.Set("Accept", "application/json")
+	// 不强制 Accept：file_parse 可能返回 zip，由客户端自己声明更安全。
+	if accept := strings.TrimSpace(c.Request.Header.Get("Accept")); accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 	if strings.TrimSpace(info.ApiKey) != "" {
 		req.Header.Set("Authorization", "Bearer "+info.ApiKey)
 	}
