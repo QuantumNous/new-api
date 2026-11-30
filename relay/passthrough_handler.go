@@ -126,7 +126,9 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+		// Transport failure is ambiguous: the upstream may already have accepted
+		// and charged the request. Passthrough is not idempotent, so never retry.
+		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -159,6 +161,10 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 	usage := &dto.Usage{}
 	if spec.BillByTokens {
 		usage = systemOneUsage(respBody, info)
+	} else {
+		// Per-call endpoints have no token usage: mark this successful response
+		// so settlement keeps the configured per-call price (see text_quota.go).
+		c.Set("passthrough_per_call_billable", true)
 	}
 	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
