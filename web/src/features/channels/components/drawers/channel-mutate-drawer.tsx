@@ -335,6 +335,8 @@ const SENSITIVE_FORM_FIELDS = [
   'aws_key_type',
   'aws_api_type',
   'azure_responses_version',
+  'azure_model_router_enabled',
+  'azure_model_router_deployment',
   'force_format',
   'thinking_to_content',
   'proxy',
@@ -642,6 +644,7 @@ export function ChannelMutateDrawer({
   const keyMode = formValues.key_mode
   const currentGroups = formValues.group
   const currentType = formValues.type
+  const azureModelRouterEnabled = formValues.azure_model_router_enabled === true
   const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
     currentType
   )
@@ -3821,6 +3824,53 @@ export function ChannelMutateDrawer({
                     </FormItem>
                   )}
                 />
+                <FormField
+                  control={form.control}
+                  name='azure_model_router_enabled'
+                  render={({ field }) => (
+                    <FormItem className='flex items-center justify-between gap-4'>
+                      <div className='space-y-0.5'>
+                        <FormLabel>{t('Enable Model Router')}</FormLabel>
+                        <FormDescription>
+                          {t(
+                            'Send chat completions, Claude Messages and Responses requests for every model on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.'
+                          )}
+                        </FormDescription>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          disabled={sensitiveLocked}
+                          checked={field.value === true}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+                {azureModelRouterEnabled && (
+                  <FormField
+                    control={form.control}
+                    name='azure_model_router_deployment'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Model Router Deployment')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder='model-router'
+                            disabled={sensitiveLocked}
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Name of the Model Router deployment in Azure. If empty, model-router is used'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
               </>
             )}
 

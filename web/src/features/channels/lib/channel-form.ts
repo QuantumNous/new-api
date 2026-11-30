@@ -283,6 +283,8 @@ export const channelFormSchema = z
     aws_key_type: z.enum(['ak_sk', 'api_key']).optional(), // AWS specific
     aws_api_type: z.enum(['invoke_model', 'mantle']).optional(),
     azure_responses_version: z.string().optional(), // Azure specific
+    azure_model_router_enabled: z.boolean().optional(), // Azure: send chat/Responses requests to the Model Router deployment
+    azure_model_router_deployment: z.string().optional(), // Azure: Model Router deployment name, empty means model-router
     // Field passthrough controls (stored in settings JSON)
     allow_service_tier: z.boolean().optional(), // OpenAI/Anthropic
     disable_store: z.boolean().optional(), // OpenAI only
@@ -489,6 +491,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   aws_key_type: 'ak_sk',
   aws_api_type: 'invoke_model',
   azure_responses_version: '',
+  azure_model_router_enabled: false,
+  azure_model_router_deployment: '',
   // Field passthrough controls
   allow_service_tier: false,
   disable_store: false,
@@ -573,6 +577,8 @@ export function transformChannelToFormDefaults(
   let vertexProjectId = ''
   let vertexApiVersion: 'v1' | 'v1beta1' = 'v1'
   let azureResponsesVersion = ''
+  let azureModelRouterEnabled = false
+  let azureModelRouterDeployment = ''
   let isEnterpriseAccount = false
   let awsKeyType: 'ak_sk' | 'api_key' = 'ak_sk'
   let awsApiType: 'invoke_model' | 'mantle' = 'invoke_model'
@@ -600,6 +606,8 @@ export function transformChannelToFormDefaults(
       vertexApiVersion =
         parsed.vertex_api_version === 'v1beta1' ? 'v1beta1' : 'v1'
       azureResponsesVersion = parsed.azure_responses_version || ''
+      azureModelRouterEnabled = parsed.azure_model_router_enabled === true
+      azureModelRouterDeployment = parsed.azure_model_router_deployment || ''
       isEnterpriseAccount = parsed.openrouter_enterprise === true
       awsKeyType = parsed.aws_key_type || 'ak_sk'
       awsApiType = parsed.aws_api_type || 'invoke_model'
@@ -674,6 +682,8 @@ export function transformChannelToFormDefaults(
     vertex_project_id: vertexProjectId,
     vertex_api_version: vertexApiVersion,
     azure_responses_version: azureResponsesVersion,
+    azure_model_router_enabled: azureModelRouterEnabled,
+    azure_model_router_deployment: azureModelRouterDeployment,
     aws_key_type: awsKeyType,
     aws_api_type: awsApiType,
     allow_service_tier: allowServiceTier,
@@ -781,6 +791,21 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.azure_responses_version = formData.azure_responses_version
   } else if ('azure_responses_version' in settingsObj) {
     delete settingsObj.azure_responses_version
+  }
+
+  // Azure Model Router: the deployment name is kept only while the router is on.
+  const azureModelRouterDeployment =
+    formData.azure_model_router_deployment?.trim() || ''
+  if (formData.type === 3 && formData.azure_model_router_enabled === true) {
+    settingsObj.azure_model_router_enabled = true
+    if (azureModelRouterDeployment) {
+      settingsObj.azure_model_router_deployment = azureModelRouterDeployment
+    } else {
+      delete settingsObj.azure_model_router_deployment
+    }
+  } else {
+    delete settingsObj.azure_model_router_enabled
+    delete settingsObj.azure_model_router_deployment
   }
 
   // Add enterprise account setting for OpenRouter (type 20)

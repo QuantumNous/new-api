@@ -114,7 +114,14 @@ const (
 )
 
 type ChannelOtherSettings struct {
-	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
+	AzureResponsesVersion string `json:"azure_responses_version,omitempty"`
+	// AzureModelRouterEnabled sends GPT-family chat and Responses requests of
+	// an Azure channel to its Model Router deployment, which picks the
+	// underlying model per request.
+	AzureModelRouterEnabled bool `json:"azure_model_router_enabled,omitempty"`
+	// AzureModelRouterDeployment is the Model Router deployment name; empty
+	// means DefaultAzureModelRouterDeployment.
+	AzureModelRouterDeployment            string                `json:"azure_model_router_deployment,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析
 	VertexAPIVersion                      string                `json:"vertex_api_version,omitempty"` // Google 模型（Gemini、Imagen）请求路径版本："v1"（默认）或 "v1beta1"
@@ -151,6 +158,19 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+}
+
+// DefaultAzureModelRouterDeployment is the deployment name Azure AI Foundry
+// suggests for a Model Router deployment.
+const DefaultAzureModelRouterDeployment = "model-router"
+
+// AzureModelRouterDeploymentName returns the configured Model Router
+// deployment, or the default one when unset.
+func (s *ChannelOtherSettings) AzureModelRouterDeploymentName() string {
+	if s == nil || strings.TrimSpace(s.AzureModelRouterDeployment) == "" {
+		return DefaultAzureModelRouterDeployment
+	}
+	return strings.TrimSpace(s.AzureModelRouterDeployment)
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

@@ -7818,6 +7818,10 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "Plugin routes": "Маршруты плагина",
-    "{{on}} of {{total}} on": "Включено {{on}} из {{total}}"
+    "{{on}} of {{total}} on": "Включено {{on}} из {{total}}",
+    "Enable Model Router": "Включить маршрутизатор моделей",
+    "Send chat completions, Claude Messages and Responses requests for every model on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "Отправлять запросы Chat Completions, Claude Messages и Responses для всех моделей этого канала в развертывание Azure Model Router, которое выбирает базовую модель. Оплата рассчитывается по запрошенной модели.",
+    "Model Router Deployment": "Развертывание маршрутизатора моделей",
+    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Имя развертывания Model Router в Azure. Если пусто, используется model-router"
   }
 }

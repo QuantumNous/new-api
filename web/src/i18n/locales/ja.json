@@ -7818,6 +7818,10 @@
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム",
     "Plugin routes": "プラグインルート",
-    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン"
+    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン",
+    "Enable Model Router": "モデルルーターを有効にする",
+    "Send chat completions, Claude Messages and Responses requests for every model on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "このチャネルのすべてのモデルの Chat Completions、Claude Messages、Responses リクエストを Azure モデルルーターのデプロイに送信し、実際に使うモデルはルーターが選択します。課金はリクエストされたモデルで行われます。",
+    "Model Router Deployment": "モデルルーターのデプロイ",
+    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Azure のモデルルーターのデプロイ名。空の場合は model-router を使用します"
   }
 }
