@@ -181,3 +181,61 @@ func TestAzureModelRouterResponsesRequestBody(t *testing.T) {
 		})
 	}
 }
+
+func TestAzureModelRouterSelectedModels(t *testing.T) {
+	selected := dto.ChannelOtherSettings{
+		AzureModelRouterEnabled: true,
+		AzureModelRouterModels:  []string{"gpt-4o", "gpt-5"},
+	}
+	routerURL := "https://example.openai.azure.com/openai/deployments/model-router/chat/completions?api-version=2025-04-01-preview"
+
+	tests := []struct {
+		name          string
+		originModel   string
+		upstreamModel string
+		expected      string
+	}{
+		{name: "selected model is routed", originModel: "gpt-4o", upstreamModel: "gpt-4o", expected: routerURL},
+		{name: "model with reasoning effort suffix matches its base", originModel: "gpt-5-high", upstreamModel: "gpt-5-high", expected: routerURL},
+		{name: "mapped model matches by client model name", originModel: "gpt-4o", upstreamModel: "gpt-4o-prod", expected: routerURL},
+		{
+			name:          "unselected model keeps its own deployment",
+			originModel:   "gpt-4.1",
+			upstreamModel: "gpt-4.1",
+			expected:      "https://example.openai.azure.com/openai/deployments/gpt-4.1/chat/completions?api-version=2025-04-01-preview",
+		},
+		{
+			name:          "selection uses the client model name, not the mapped one",
+			originModel:   "my-alias",
+			upstreamModel: "gpt-4o",
+			expected:      "https://example.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2025-04-01-preview",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := newAzureRouterInfo(relayconstant.RelayModeChatCompletions, types.RelayFormatOpenAI, "/v1/chat/completions", tt.originModel, selected)
+			info.UpstreamModelName = tt.upstreamModel
+			url, err := (&Adaptor{}).GetRequestURL(info)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, url)
+		})
+	}
+
+	t.Run("unselected model keeps its body model and max_tokens", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		info := newAzureRouterInfo(relayconstant.RelayModeChatCompletions, types.RelayFormatOpenAI, "/v1/chat/completions", "gpt-4.1", selected)
+		request := &dto.GeneralOpenAIRequest{
+			Model:     "gpt-4.1",
+			MaxTokens: lo.ToPtr(uint(64)),
+			Messages:  []dto.Message{{Role: "user", Content: "hi"}},
+		}
+		converted, err := (&Adaptor{}).ConvertOpenAIRequest(c, info, request)
+		require.NoError(t, err)
+		out := converted.(*dto.GeneralOpenAIRequest)
+		assert.Equal(t, "gpt-4.1", out.Model)
+		assert.Equal(t, uint(64), lo.FromPtr(out.MaxTokens))
+		assert.Nil(t, out.MaxCompletionTokens)
+	})
+}

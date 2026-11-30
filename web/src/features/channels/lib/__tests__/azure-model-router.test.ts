@@ -108,3 +108,52 @@ test('Model Router settings are dropped for non-Azure channels', () => {
   expect(settings).not.toHaveProperty('azure_model_router_enabled')
   expect(settings).not.toHaveProperty('azure_model_router_deployment')
 })
+
+test('Azure Model Router round-trips selected models, trimmed and deduplicated', () => {
+  const payload = transformFormDataToCreatePayload(
+    azureForm({
+      azure_model_router_enabled: true,
+      azure_model_router_models: [' gpt-4o ', 'gpt-5', 'gpt-4o', ''],
+    })
+  ).channel
+  expect(
+    JSON.parse(payload.settings ?? '{}').azure_model_router_models
+  ).toEqual(['gpt-4o', 'gpt-5'])
+  const channel = channelSchema.parse({
+    ...payload,
+    remark: '',
+    id: 10,
+    status: 1,
+    created_time: 1,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+  })
+  expect(
+    transformChannelToFormDefaults(channel).azure_model_router_models
+  ).toEqual(['gpt-4o', 'gpt-5'])
+})
+
+test('an empty Model Router selection stores no model list', () => {
+  const settings = settingsOf(
+    azureForm({
+      settings: '{"azure_model_router_models":["gpt-4o"]}',
+      azure_model_router_enabled: true,
+      azure_model_router_models: [],
+    })
+  )
+  expect(settings.azure_model_router_enabled).toBe(true)
+  expect(settings).not.toHaveProperty('azure_model_router_models')
+})
+
+test('turning Azure Model Router off also removes the model list', () => {
+  const settings = settingsOf(
+    azureForm({
+      settings:
+        '{"azure_model_router_enabled":true,"azure_model_router_models":["gpt-4o"]}',
+      azure_model_router_enabled: false,
+      azure_model_router_models: ['gpt-4o'],
+    })
+  )
+  expect(settings).not.toHaveProperty('azure_model_router_models')
+})

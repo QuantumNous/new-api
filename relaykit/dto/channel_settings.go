@@ -121,7 +121,11 @@ type ChannelOtherSettings struct {
 	AzureModelRouterEnabled bool `json:"azure_model_router_enabled,omitempty"`
 	// AzureModelRouterDeployment is the Model Router deployment name; empty
 	// means DefaultAzureModelRouterDeployment.
-	AzureModelRouterDeployment            string                `json:"azure_model_router_deployment,omitempty"`
+	AzureModelRouterDeployment string `json:"azure_model_router_deployment,omitempty"`
+	// AzureModelRouterModels limits Model Router to these client model
+	// names; other models keep their own deployments. Empty routes every
+	// model on the channel.
+	AzureModelRouterModels                []string              `json:"azure_model_router_models,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析
 	VertexAPIVersion                      string                `json:"vertex_api_version,omitempty"` // Google 模型（Gemini、Imagen）请求路径版本："v1"（默认）或 "v1beta1"

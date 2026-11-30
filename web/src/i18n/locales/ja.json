@@ -7820,8 +7820,12 @@
     "Plugin routes": "プラグインルート",
     "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン",
     "Enable Model Router": "モデルルーターを有効にする",
-    "Send chat completions, Claude Messages and Responses requests for every model on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "このチャネルのすべてのモデルの Chat Completions、Claude Messages、Responses リクエストを Azure モデルルーターのデプロイに送信し、実際に使うモデルはルーターが選択します。課金はリクエストされたモデルで行われます。",
+    "Send chat completions, Claude Messages and Responses requests on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "このチャネルの Chat Completions、Claude Messages、Responses リクエストを Azure モデルルーターのデプロイに送信し、実際に使うモデルはルーターが選択します。課金はリクエストされたモデルで行われます。",
     "Model Router Deployment": "モデルルーターのデプロイ",
-    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Azure のモデルルーターのデプロイ名。空の場合は model-router を使用します"
+    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Azure のモデルルーターのデプロイ名。空の場合は model-router を使用します",
+    "Models Routed via Model Router": "モデルルーター経由でルーティングするモデル",
+    "All models on this channel": "このチャネルのすべてのモデル",
+    "Add models to this channel first": "先にこのチャネルにモデルを追加してください",
+    "Requests for the selected models use their normal model names and go to Model Router. Other models keep their own deployments. If none is selected, every model is routed": "選択したモデルへのリクエストは通常のモデル名のままモデルルーターに送られます。その他のモデルはそれぞれのデプロイを使います。何も選択しない場合はすべてのモデルがルーティングされます"
   }
 }

@@ -7820,8 +7820,12 @@
     "Plugin routes": "Routes du plugin",
     "{{on}} of {{total}} on": "{{on}} sur {{total}} activées",
     "Enable Model Router": "Activer le routeur de modèles",
-    "Send chat completions, Claude Messages and Responses requests for every model on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "Envoie les requêtes Chat Completions, Claude Messages et Responses de tous les modèles de ce canal au déploiement Azure Model Router, qui choisit le modèle sous-jacent. La facturation utilise le modèle demandé.",
+    "Send chat completions, Claude Messages and Responses requests on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "Envoie les requêtes Chat Completions, Claude Messages et Responses de ce canal au déploiement Azure Model Router, qui choisit le modèle sous-jacent. La facturation utilise le modèle demandé.",
     "Model Router Deployment": "Déploiement du routeur de modèles",
-    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Nom du déploiement Model Router dans Azure. Si vide, model-router est utilisé"
+    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Nom du déploiement Model Router dans Azure. Si vide, model-router est utilisé",
+    "Models Routed via Model Router": "Modèles routés via le routeur de modèles",
+    "All models on this channel": "Tous les modèles de ce canal",
+    "Add models to this channel first": "Ajoutez d'abord des modèles à ce canal",
+    "Requests for the selected models use their normal model names and go to Model Router. Other models keep their own deployments. If none is selected, every model is routed": "Les requêtes des modèles sélectionnés utilisent leur nom de modèle habituel et passent par le routeur de modèles. Les autres modèles gardent leur propre déploiement. Si aucun n'est sélectionné, tous les modèles sont routés"
   }
 }

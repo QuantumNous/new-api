@@ -337,6 +337,7 @@ const SENSITIVE_FORM_FIELDS = [
   'azure_responses_version',
   'azure_model_router_enabled',
   'azure_model_router_deployment',
+  'azure_model_router_models',
   'force_format',
   'thinking_to_content',
   'proxy',
@@ -818,6 +819,16 @@ export function ChannelMutateDrawer({
     () => parseModelsString(currentModels),
     [currentModels]
   )
+
+  // Model Router choices are the channel's models plus any selected model
+  // that was later removed from the channel, so it can still be cleared.
+  const azureModelRouterModelOptions = useMemo(() => {
+    const models = new Set(currentModelsArray)
+    for (const model of formValues.azure_model_router_models ?? []) {
+      models.add(model)
+    }
+    return [...models].map((model) => ({ label: model, value: model }))
+  }, [currentModelsArray, formValues.azure_model_router_models])
 
   const currentTypeLabel = useMemo(
     () =>
@@ -3833,7 +3844,7 @@ export function ChannelMutateDrawer({
                         <FormLabel>{t('Enable Model Router')}</FormLabel>
                         <FormDescription>
                           {t(
-                            'Send chat completions, Claude Messages and Responses requests for every model on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.'
+                            'Send chat completions, Claude Messages and Responses requests on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.'
                           )}
                         </FormDescription>
                       </div>
@@ -3864,6 +3875,35 @@ export function ChannelMutateDrawer({
                         <FormDescription>
                           {t(
                             'Name of the Model Router deployment in Azure. If empty, model-router is used'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
+                {azureModelRouterEnabled && (
+                  <FormField
+                    control={form.control}
+                    name='azure_model_router_models'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Models Routed via Model Router')}
+                        </FormLabel>
+                        <FormControl>
+                          <MultiSelect
+                            options={azureModelRouterModelOptions}
+                            selected={field.value ?? []}
+                            onChange={field.onChange}
+                            placeholder={t('All models on this channel')}
+                            disabled={sensitiveLocked}
+                            emptyText={t('Add models to this channel first')}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Requests for the selected models use their normal model names and go to Model Router. Other models keep their own deployments. If none is selected, every model is routed'
                           )}
                         </FormDescription>
                         <FormMessage />
