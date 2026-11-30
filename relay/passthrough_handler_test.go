@@ -92,7 +92,7 @@ func TestBuildPassthroughURLRejectsBadBase(t *testing.T) {
 func TestSystemOneUsageMapsInputTokens(t *testing.T) {
 	info := &relaycommon.RelayInfo{}
 	body := []byte(`{"answers":{},"model":"d3-turbo","usage":{"input_tokens":215,"output_tokens":0}}`)
-	usage := systemOneUsage(body, info)
+	usage := systemOneUsage(body, nil, info)
 	if usage.PromptTokens != 215 {
 		t.Fatalf("prompt tokens = %d, want 215", usage.PromptTokens)
 	}
@@ -106,10 +106,13 @@ func TestSystemOneUsageMapsInputTokens(t *testing.T) {
 
 func TestSystemOneUsageFallsBackToEstimate(t *testing.T) {
 	info := &relaycommon.RelayInfo{}
-	body := []byte(`{"answers":{"q":{"type":"noul","noul":0.9}},"model":"d3-turbo"}`)
-	usage := systemOneUsage(body, info)
-	if usage.PromptTokens <= 0 {
-		t.Fatalf("expected a positive fallback estimate, got %d", usage.PromptTokens)
+	// 响应体很长但请求体很短：回退估算必须来自请求体，不能按回答长度计费。
+	respBody := []byte(`{"answers":{"q":{"type":"noul","noul":0.9,"text":"` + strings.Repeat("x", 4000) + `"}},"model":"d3-turbo"}`)
+	reqBody := []byte(`{"model":"d3-turbo","state":{},"questions":{}}`)
+	usage := systemOneUsage(respBody, reqBody, info)
+	want := (len(reqBody) + 3) / 4
+	if usage.PromptTokens != want {
+		t.Fatalf("fallback prompt tokens = %d, want %d (request body estimate, not response length)", usage.PromptTokens, want)
 	}
 }
 

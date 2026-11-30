@@ -171,7 +171,7 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 
 	usage := &dto.Usage{}
 	if spec.BillByTokens {
-		usage = systemOneUsage(respBody, info)
+		usage = systemOneUsage(respBody, body, info)
 	} else {
 		// Per-call endpoints have no token usage: mark this successful response
 		// so settlement keeps the configured per-call price (see text_quota.go).
@@ -256,9 +256,11 @@ func upstreamPassthroughError(statusCode int, body []byte) *types.NewAPIError {
 }
 
 // systemOneUsage 把上游 usage.input_tokens 映射成 New-API 的 prompt tokens。
-// 该模型输出恒为 0 token；上游缺 usage 时按 body 长度本地估算，避免计费为 0。
+// 该模型输出恒为 0 token；上游缺 usage 时按请求体长度本地估算，避免计费为 0。
 // 估算刻意不依赖 tokenkit（它依赖进程级初始化），保守取 4 字符 ≈ 1 token。
-func systemOneUsage(body []byte, info *relaycommon.RelayInfo) *dto.Usage {
+// 回退必须以请求体（转发给上游的 body）为基准：用响应体长度会变成按"回答长度"
+// 计费输入，且随回答长短漂移。
+func systemOneUsage(respBody []byte, reqBody []byte, info *relaycommon.RelayInfo) *dto.Usage {
 	var payload struct {
 		Usage struct {
 			InputTokens  int `json:"input_tokens"`
@@ -266,14 +268,14 @@ func systemOneUsage(body []byte, info *relaycommon.RelayInfo) *dto.Usage {
 		} `json:"usage"`
 	}
 	inputTokens := 0
-	if err := json.Unmarshal(body, &payload); err == nil {
+	if err := json.Unmarshal(respBody, &payload); err == nil {
 		inputTokens = payload.Usage.InputTokens
 	}
 	if inputTokens <= 0 && info != nil {
 		inputTokens = info.GetEstimatePromptTokens()
 	}
-	if inputTokens <= 0 {
-		inputTokens = (len(body) + 3) / 4
+	if inputTokens <= 0 && len(reqBody) > 0 {
+		inputTokens = (len(reqBody) + 3) / 4
 	}
 	return &dto.Usage{
 		PromptTokens:     inputTokens,
