@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"embed"
 	"errors"
 	"log"
 	"net/http"
@@ -40,11 +39,8 @@ import (
 	_ "net/http/pprof"
 )
 
-//go:embed web/dist
-var buildFS embed.FS
-
-//go:embed web/dist/index.html
-var indexPage []byte
+// buildFS and indexPage are declared in web_embed.go (default build) or
+// web_embed_noweb.go (API-only build, -tags noweb).
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
@@ -189,8 +185,11 @@ func main() {
 	server.Use(middleware.Version())
 	server.Use(middleware.I18n())
 	middleware.SetUpLogger(server)
-	InjectUmamiAnalytics()
-	InjectGoogleAnalytics()
+	if len(indexPage) > 0 {
+		// The API-only build (noweb tag) has no index page to inject into.
+		InjectUmamiAnalytics()
+		InjectGoogleAnalytics()
+	}
 
 	// 设置路由
 	router.SetRouter(server, router.WebAssets{

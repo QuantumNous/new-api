@@ -1,0 +1,17 @@
+# Web-only image: the management console frontend (web/dist) served by
+# nginx. The SPA calls the API on its own origin (admin.<domain>/api),
+# which the frontdoor nginx routes to the API-only image (Dockerfile.api).
+FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS builder
+
+WORKDIR /build/web
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY ./web ./
+COPY ./VERSION /build/VERSION
+RUN DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
+
+FROM nginx:1.27-alpine
+
+COPY --from=builder /build/web/dist /usr/share/nginx/html
+COPY web/nginx.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80

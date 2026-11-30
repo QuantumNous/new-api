@@ -12,7 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// WebAssets holds the embedded dashboard frontend assets.
+// WebAssets holds the embedded dashboard frontend assets. A nil IndexPage
+// marks the API-only build (noweb tag): SetRouter registers a 404 fallback
+// for unknown paths instead of the dashboard routes.
 type WebAssets struct {
 	BuildFS   embed.FS
 	IndexPage []byte

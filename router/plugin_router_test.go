@@ -1113,6 +1113,22 @@ func performPluginRequest(handler http.Handler, method, path string) *httptest.R
 	return recorder
 }
 
+func TestSetRouterAPIOnlyBuildReturns404ForUnknownPaths(t *testing.T) {
+	// The API-only image is built with -tags noweb, which leaves the
+	// embedded index page nil. SetRouter must then answer unknown paths
+	// with an API 404 instead of the dashboard fallback.
+	t.Setenv("FRONTEND_BASE_URL", "")
+	outer := gin.New()
+	SetRouter(outer, WebAssets{})
+	for _, path := range []string{"/", "/panel", "/security", "/assets/index.js"} {
+		t.Run(path, func(t *testing.T) {
+			response := performPluginRequest(outer, http.MethodGet, path)
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Contains(t, response.Body.String(), "Invalid URL")
+		})
+	}
+}
+
 func TestWebFallbackDoesNotCacheMissingAPIOrAssets(t *testing.T) {
 	outer := gin.New()
 	SetWebRouter(outer, WebAssets{IndexPage: []byte("dashboard")}, func(c *gin.Context) { c.Next() })
