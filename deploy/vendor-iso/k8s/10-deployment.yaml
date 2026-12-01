@@ -1,4 +1,5 @@
-# 供应商平台隔离区：New API + 号商隔离补丁（fork Lightspeed-Intelligence/new-api 分支 feat/vendor-isolation，PR #2）。
+# 供应商平台隔离区：New API + 号商隔离补丁（fork Lightspeed-Intelligence/new-api 分支 feat/vendor-isolation，PR #2；
+# 物料按 PR #2 提交 3330f3a 和它的 docs/vendor-pool-pg-contract.md 写）。
 #
 # 集群：隔离区 ACK Serverless（us-east-1，VPC vpc-0xijftdgk8g1m6sw7tcan 10.88.0.0/16）。不要 apply 到其他集群。
 #
@@ -15,8 +16,8 @@
 #   SESSION_SECRET           登录会话签名
 #   CRYPTO_SECRET            敏感字段加密；写入数据后不能换
 #   SQL_DSN                  postgres://newapi_app:<密码>@<PolarDB 集群地址>:5432/newapi?sslmode=...
-#   POOL_KEY_ENCRYPTION_KEY  号池凭证加密密钥，base64 编码的 32 字节；网关要用同一把。
-#                            TODO：PR #2 aeb8bf1 还没有读取这个变量的代码，变量名以 PR #2 合入代码为准。
+#   POOL_KEY_ENCRYPTION_KEY  供应商 key 的 AES-256-GCM 密钥，标准 base64 编码的 32 字节（契约第 4 节）；网关用同一把。
+#                            没配时 New API 拒绝创建或改写供应商 key，不回退明文。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -87,10 +88,10 @@ spec:
                 secretKeyRef:
                   name: vendor-newapi
                   key: POOL_KEY_ENCRYPTION_KEY
-            # 号商能建的渠道类型（PR #2 controller/vendor_channel.go，环境变量 VENDOR_ALLOWED_CHANNEL_TYPES）：
-            # 33 = AWS，3 = Azure。代码默认值 33（只 AWS）。今晚放不放 Azure 见 RUNBOOK 待确认 Q6。
+            # 供应商渠道允许的类型（PR #2 controller/supplier_channel.go）：33 = AWS，3 = Azure。
+            # 代码默认值同为 "33,3"；显式写出来，改范围时只改这里。
             - name: VENDOR_ALLOWED_CHANNEL_TYPES
-              value: "33"
+              value: "33,3"
             # 单副本即 master（NODE_TYPE 不设 = master）。升多副本时新增的副本才设 slave。
             - name: NODE_TYPE
               value: master
