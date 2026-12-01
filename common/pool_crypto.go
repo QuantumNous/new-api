@@ -3,8 +3,11 @@ package common
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"os"
 	"strings"
@@ -24,6 +27,50 @@ const (
 	PoolKeyPrefix           = "enc:v1:"
 	poolKeyNonceSize        = 12
 )
+
+// Supplier keys are deduplicated by key_fingerprint, the hex HMAC-SHA256 of
+// the normalized key under POOL_KEY_FINGERPRINT_KEY (standard base64 of at
+// least 32 bytes). A keyed hash keeps someone holding the database from
+// testing a known key against it.
+const (
+	PoolKeyFingerprintKeyEnv    = "POOL_KEY_FINGERPRINT_KEY"
+	poolKeyFingerprintMinLength = 32
+)
+
+var (
+	ErrPoolKeyFingerprintKeyMissing = errors.New("POOL_KEY_FINGERPRINT_KEY is not set: supplier keys cannot be stored")
+	ErrPoolKeyFingerprintKeyInvalid = errors.New("POOL_KEY_FINGERPRINT_KEY must be the base64 encoding of at least 32 bytes")
+)
+
+// PoolKeyFingerprintKey reads and validates POOL_KEY_FINGERPRINT_KEY.
+func PoolKeyFingerprintKey() ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv(PoolKeyFingerprintKeyEnv))
+	if raw == "" {
+		return nil, ErrPoolKeyFingerprintKeyMissing
+	}
+	key, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(key) < poolKeyFingerprintMinLength {
+		return nil, ErrPoolKeyFingerprintKeyInvalid
+	}
+	return key, nil
+}
+
+// PoolKeyFingerprint returns the 64-hex-character fingerprint of a normalized
+// supplier key.
+func PoolKeyFingerprint(normalized string) (string, error) {
+	key, err := PoolKeyFingerprintKey()
+	if err != nil {
+		return "", err
+	}
+	return PoolKeyFingerprintWith(key, normalized), nil
+}
+
+// PoolKeyFingerprintWith is PoolKeyFingerprint with a given key.
+func PoolKeyFingerprintWith(key []byte, normalized string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(normalized))
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
 var (
 	ErrPoolKeyEncryptionKeyMissing = errors.New("POOL_KEY_ENCRYPTION_KEY is not set: supplier keys cannot be stored")

@@ -57,3 +57,28 @@ func TestPoolKeyRoundTripAndFailures(t *testing.T) {
 	_, err = DecryptPoolKeyWith(otherKey, first)
 	assert.ErrorIs(t, err, ErrPoolKeyCiphertextInvalid)
 }
+
+func TestPoolKeyFingerprint(t *testing.T) {
+	t.Setenv(PoolKeyFingerprintKeyEnv, "")
+	_, err := PoolKeyFingerprint("test-key")
+	require.ErrorIs(t, err, ErrPoolKeyFingerprintKeyMissing)
+	t.Setenv(PoolKeyFingerprintKeyEnv, base64.StdEncoding.EncodeToString(make([]byte, 31)))
+	_, err = PoolKeyFingerprint("test-key")
+	require.ErrorIs(t, err, ErrPoolKeyFingerprintKeyInvalid)
+	t.Setenv(PoolKeyFingerprintKeyEnv, "not base64!")
+	_, err = PoolKeyFingerprint("test-key")
+	require.ErrorIs(t, err, ErrPoolKeyFingerprintKeyInvalid)
+
+	t.Setenv(PoolKeyFingerprintKeyEnv, poolKeyVectorKey)
+	first, err := PoolKeyFingerprint("test-key")
+	require.NoError(t, err)
+	assert.Len(t, first, 64)
+	again, err := PoolKeyFingerprint("test-key")
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+	other, err := PoolKeyFingerprint("test-key-2")
+	require.NoError(t, err)
+	assert.NotEqual(t, first, other)
+	otherKey := make([]byte, 32)
+	assert.NotEqual(t, first, PoolKeyFingerprintWith(otherKey, "test-key"), "the fingerprint depends on the key")
+}
