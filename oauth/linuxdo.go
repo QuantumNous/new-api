@@ -89,7 +89,7 @@ func (p *LinuxDOProvider) ExchangeToken(ctx context.Context, code string, c *gin
 	}
 	if err := json.NewDecoder(res.Body).Decode(&tokenRes); err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-LinuxDO] ExchangeToken decode error: %s", err.Error()))
-		return nil, err
+		return nil, NewOAuthErrorWithRaw(common.NewMessage(msgTokenFailed, map[string]any{"provider": "Linux DO"}), err.Error())
 	}
 
 	if tokenRes.AccessToken == "" {

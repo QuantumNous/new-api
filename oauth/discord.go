@@ -85,7 +85,7 @@ func (p *DiscordProvider) ExchangeToken(ctx context.Context, code string, c *gin
 	err = json.NewDecoder(res.Body).Decode(&discordResponse)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-Discord] ExchangeToken decode error: %s", err.Error()))
-		return nil, err
+		return nil, NewOAuthErrorWithRaw(common.NewMessage(msgTokenFailed, map[string]any{"provider": "Discord"}), err.Error())
 	}
 
 	if discordResponse.AccessToken == "" {

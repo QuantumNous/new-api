@@ -87,7 +87,7 @@ func (p *GitHubProvider) ExchangeToken(ctx context.Context, code string, c *gin.
 	err = json.NewDecoder(res.Body).Decode(&oAuthResponse)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-GitHub] ExchangeToken decode error: %s", err.Error()))
-		return nil, err
+		return nil, NewOAuthErrorWithRaw(common.NewMessage(msgTokenFailed, map[string]any{"provider": "GitHub"}), err.Error())
 	}
 
 	if oAuthResponse.AccessToken == "" {
