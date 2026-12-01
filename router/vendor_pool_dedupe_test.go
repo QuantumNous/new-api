@@ -141,7 +141,7 @@ func TestVendorKeyFirstComeAndStandby(t *testing.T) {
 		_, total = f.listKeys(t, f.vendorBToken, "&pool_status=pending")
 		assert.Zero(t, total, "a standby key is not pending")
 		_, response := f.call(t, http.MethodGet, "/api/channel/", f.vendorBToken, "")
-		assert.Contains(t, string(response.Data), `"pool_status_counts":{"active":0,"cooling":0,"dead":0,"pending":0,"retired":0,"standby":1}`)
+		assert.Contains(t, string(response.Data), `"pool_status_counts":{"active":0,"cooling":0,"dead":0,"pending":0,"removed":0,"standby":1}`)
 		_, response = f.call(t, http.MethodGet, "/api/supplier/summary", f.vendorBToken, "")
 		assert.Contains(t, string(response.Data), `"standby":1`)
 		views, _ = f.listKeys(t, f.vendorAToken, "")
@@ -175,51 +175,43 @@ func TestVendorKeyFirstComeAndStandby(t *testing.T) {
 		_, response = f.call(t, http.MethodDelete, "/api/channel/"+strconv.Itoa(a2), f.vendorAToken, "")
 		require.True(t, response.Success)
 		assert.Equal(t, []int{c1}, fingerprintHolders(t, fingerprint))
-		views, _ = f.listKeys(t, f.vendorAToken, "&pool_status=retired")
+		views, _ = f.listKeys(t, f.vendorAToken, "&pool_status=removed")
 		assert.Contains(t, views, a2)
 	})
 
-	t.Run("a key change follows the same rule", func(t *testing.T) {
+	t.Run("a key is never replaced in place; remove it and upload the new one", func(t *testing.T) {
 		b2 := f.uploadOne(t, f.vendorBToken, awsKey("test-key-move|us-east-1"))
 		a3 := f.uploadOne(t, f.vendorAToken, awsKey("test-key-move|us-east-1"))
 		require.True(t, loadChannel(t, a3).PoolStandby)
 		moveFingerprint := loadChannel(t, b2).KeyFingerprint
 
-		// B moves its holder to a new key: A's standby takes over the old one.
+		// Neither the holder nor the standby may change its key.
+		for _, edit := range []struct {
+			token string
+			id    int
+		}{{f.vendorBToken, b2}, {f.vendorAToken, a3}} {
+			before := loadChannel(t, edit.id)
+			_, response := f.call(t, http.MethodPut, "/api/channel/", edit.token, `{"id":`+strconv.Itoa(edit.id)+`,"key":"test-key-moved|us-east-1"}`)
+			assert.False(t, response.Success)
+			assert.True(t, strings.HasPrefix(response.Message, "credential_immutable"), response.Message)
+			assert.Contains(t, response.Message, "要换凭证请下线后重新上传")
+			after := loadChannel(t, edit.id)
+			assert.Equal(t, before.Key, after.Key)
+			assert.Equal(t, before.KeyFingerprint, after.KeyFingerprint)
+			assert.Equal(t, before.PoolStandby, after.PoolStandby)
+			assert.Equal(t, before.PoolRev, after.PoolRev, "a refused edit writes nothing")
+		}
+		assert.Equal(t, []int{b2}, fingerprintHolders(t, moveFingerprint))
+
+		// The replacement path: B removes its key and uploads the new one; A's
+		// standby takes over the old credential.
 		before := poolRevOf(t, a3)
-		_, response := f.call(t, http.MethodPut, "/api/channel/", f.vendorBToken, `{"id":`+strconv.Itoa(b2)+`,"key":"test-key-moved|us-east-1"}`)
+		_, response := f.call(t, http.MethodDelete, "/api/channel/"+strconv.Itoa(b2), f.vendorBToken, "")
 		require.True(t, response.Success, response.Message)
-		assert.False(t, loadChannel(t, b2).PoolStandby)
-		assert.NotEqual(t, moveFingerprint, loadChannel(t, b2).KeyFingerprint)
+		b3 := f.uploadOne(t, f.vendorBToken, awsKey("test-key-moved|us-east-1"))
+		assert.False(t, loadChannel(t, b3).PoolStandby)
 		assert.Equal(t, []int{a3}, fingerprintHolders(t, moveFingerprint))
 		assert.Greater(t, poolRevOf(t, a3), before)
-
-		// A holder cannot take a key another supplier holds: the gateway may
-		// already know the channel.
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a3)+`,"key":"test-key-moved|us-east-1"}`)
-		assert.False(t, response.Success)
-		assert.Equal(t, "credential_unavailable", response.Message)
-		assert.Equal(t, "test-key-move|us-east-1", storedPlainKey(t, a3))
-		// Nor a key it lists elsewhere.
-		a4 := f.uploadOne(t, f.vendorAToken, awsKey("test-key-other|us-east-1"))
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a4)+`,"key":"test-key-move|us-east-1"}`)
-		assert.False(t, response.Success)
-		assert.Equal(t, "credential_unavailable", response.Message)
-		// Re-sending its own key is no change.
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a3)+`,"key":" test-key-move|us-east-1 "}`)
-		require.True(t, response.Success, response.Message)
-		assert.Equal(t, []int{a3}, fingerprintHolders(t, moveFingerprint))
-
-		// A type change needs the key sent again.
-		require.NoError(t, model.DB.Create(&model.PoolModelMap{Model: "claude-x", CloudType: "anthropic", UpstreamModel: "claude-x", Enabled: true}).Error)
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a4)+`,"type":14}`)
-		assert.False(t, response.Success)
-		assert.Contains(t, response.Message, "needs the key sent again")
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a4)+`,"settings":"{\"aws_key_type\":\"ak_sk\"}"}`)
-		assert.False(t, response.Success, "a key type change needs the key too")
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a4)+`,"key":"test-key-4","type":33}`)
-		assert.False(t, response.Success)
-		assert.Equal(t, "invalid_format", response.Message)
 	})
 
 	t.Run("the partial unique indexes refuse a second holder or a second listing", func(t *testing.T) {
@@ -291,7 +283,7 @@ func TestVendorKeysNeedTheFingerprintKey(t *testing.T) {
 	}
 	_, response := f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a1)+`,"key":"test-key-nofp|us-east-1"}`)
 	assert.False(t, response.Success)
-	assert.Contains(t, response.Message, common.PoolKeyFingerprintKeyEnv)
+	assert.True(t, strings.HasPrefix(response.Message, "credential_immutable"), response.Message)
 	assert.Equal(t, "test-key-fp|us-east-1", storedPlainKey(t, a1))
 	t.Setenv(common.PoolKeyFingerprintKeyEnv, "dG9vLXNob3J0")
 	response, _, _ = f.upload(t, f.vendorAToken, "single", awsKey("test-key-nofp|us-east-1"))
@@ -503,7 +495,7 @@ func TestVendorUploadRejectionsAndLimits(t *testing.T) {
 		channel["tpm_limit"], channel["tpm_start"], channel["rpm_limit"], channel["daily_usd_limit"] = 1000, 100, 60, 25.5
 		id := f.uploadOne(t, f.vendorAToken, channel)
 		stored := loadChannel(t, id)
-		assert.Equal(t, []any{int64(1000), int64(100), int64(60), 25.5}, []any{stored.DeclaredTPM, stored.TPMStart, stored.RPMLimit, stored.DailyUSDLimit})
+		assert.Equal(t, []any{int64(1000), int64(100), int64(60), 25.5}, []any{stored.DeclaredTPM, stored.DeclaredTPMStart, stored.DeclaredRPM, stored.DailyUSDLimit})
 		_, response := f.call(t, http.MethodGet, "/api/channel/"+strconv.Itoa(id), f.vendorAToken, "")
 		assert.Contains(t, string(response.Data), `"tpm_limit":1000,"tpm_start":100,"rpm_limit":60,"daily_usd_limit":25.5`)
 
@@ -511,7 +503,7 @@ func TestVendorUploadRejectionsAndLimits(t *testing.T) {
 		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(id)+`,"tpm_start":200,"daily_usd_limit":0}`)
 		require.True(t, response.Success, response.Message)
 		stored = loadChannel(t, id)
-		assert.Equal(t, []any{int64(1000), int64(200), int64(60), 0.0}, []any{stored.DeclaredTPM, stored.TPMStart, stored.RPMLimit, stored.DailyUSDLimit})
+		assert.Equal(t, []any{int64(1000), int64(200), int64(60), 0.0}, []any{stored.DeclaredTPM, stored.DeclaredTPMStart, stored.DeclaredRPM, stored.DailyUSDLimit})
 		assert.Greater(t, stored.PoolRev, before)
 		for _, body := range []string{`"rpm_limit":-1`, `"tpm_start":-5`, `"daily_usd_limit":-0.5`} {
 			_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(id)+`,`+body+`}`)
@@ -552,33 +544,51 @@ func TestVendorUploadRejectionsAndLimits(t *testing.T) {
 	})
 }
 
-// contractGatewayGrants returns the SQL block of docs/vendor-pool-pg-contract.md
-// that grants gateway_ro, so the test runs the contract as written.
+// contractGatewayGrants returns the statements of the
+// docs/vendor-pool-pg-contract.md block that grants gateway_pool, so the
+// test runs the contract as written.
 func contractGatewayGrants(t *testing.T) []string {
 	t.Helper()
-	doc, err := os.ReadFile("../docs/vendor-pool-pg-contract.md")
-	require.NoError(t, err)
-	for _, block := range strings.Split(string(doc), "```sql")[1:] {
-		block = block[:strings.Index(block, "```")]
-		if !strings.Contains(block, "CREATE POLICY gateway_supplier_rows") {
-			continue
-		}
-		var statements []string
-		for _, statement := range strings.Split(block, ";") {
-			lines := make([]string, 0)
-			for _, line := range strings.Split(statement, "\n") {
-				if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
-					lines = append(lines, line)
-				}
-			}
-			if len(lines) > 0 {
-				statements = append(statements, strings.Join(lines, "\n"))
+	return sqlStatements(contractSQLBlock(t, "CREATE POLICY gateway_supplier_rows"))
+}
+
+// sqlStatements splits a block of SQL at semicolons, dropping comment lines.
+func sqlStatements(block string) []string {
+	var statements []string
+	for _, statement := range strings.Split(block, ";") {
+		lines := make([]string, 0)
+		for _, line := range strings.Split(statement, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				lines = append(lines, line)
 			}
 		}
-		return statements
+		if len(lines) > 0 {
+			statements = append(statements, strings.Join(lines, "\n"))
+		}
 	}
-	t.Fatal("the contract has no gateway_ro grant block")
-	return nil
+	return statements
+}
+
+// createGatewayPoolRole creates the gateway role and runs the contract's
+// grant block.
+func createGatewayPoolRole(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.Exec(`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gateway_pool') THEN CREATE ROLE gateway_pool NOLOGIN; END IF;
+	END $$`).Error)
+	for _, statement := range contractGatewayGrants(t) {
+		require.NoError(t, model.DB.Exec(statement).Error, statement)
+	}
+}
+
+// asGatewayPool runs run in a transaction as gateway_pool.
+func asGatewayPool(run func(tx *gorm.DB) error) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL ROLE gateway_pool").Error; err != nil {
+			return err
+		}
+		return run(tx)
+	})
 }
 
 func TestGatewayRoleSeesNoStandbyKey(t *testing.T) {
@@ -596,20 +606,8 @@ func TestGatewayRoleSeesNoStandbyKey(t *testing.T) {
 	}())
 	require.True(t, loadChannel(t, standby).PoolStandby)
 
-	require.NoError(t, model.DB.Exec(`DO $$ BEGIN
-		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gateway_ro') THEN CREATE ROLE gateway_ro NOLOGIN; END IF;
-	END $$`).Error)
-	for _, statement := range contractGatewayGrants(t) {
-		require.NoError(t, model.DB.Exec(statement).Error, statement)
-	}
-	asGateway := func(run func(tx *gorm.DB) error) error {
-		return model.DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("SET LOCAL ROLE gateway_ro").Error; err != nil {
-				return err
-			}
-			return run(tx)
-		})
-	}
+	createGatewayPoolRole(t)
+	asGateway := asGatewayPool
 	visible := func() map[int]int64 {
 		rows := map[int]int64{}
 		require.NoError(t, asGateway(func(tx *gorm.DB) error {
@@ -617,7 +615,7 @@ func TestGatewayRoleSeesNoStandbyKey(t *testing.T) {
 				Id      int
 				PoolRev int64
 			}
-			if err := tx.Raw(`SELECT id, supplier_id, type, key, status, models, settings, declared_tpm, tpm_start, rpm_limit,
+			if err := tx.Raw(`SELECT id, supplier_id, type, key, status, models, settings, declared_tpm, declared_tpm_start, declared_rpm,
 				daily_usd_limit, pool_rev, pool_removed_at, created_time FROM channels ORDER BY pool_rev`).Scan(&found).Error; err != nil {
 				return err
 			}
@@ -634,17 +632,17 @@ func TestGatewayRoleSeesNoStandbyKey(t *testing.T) {
 	assert.NotContains(t, rows, standby, "the gateway never sees a standby key")
 	assert.NotContains(t, rows, f.platformID)
 	var limits struct {
-		TPMStart      int64
-		RPMLimit      int64
-		DailyUSDLimit float64
+		DeclaredTPMStart int64
+		DeclaredRPM      int64
+		DailyUSDLimit    float64
 	}
 	require.NoError(t, asGateway(func(tx *gorm.DB) error {
-		return tx.Raw("SELECT tpm_start, rpm_limit, daily_usd_limit FROM channels WHERE id = ?", other).Scan(&limits).Error
+		return tx.Raw("SELECT declared_tpm_start, declared_rpm, daily_usd_limit FROM channels WHERE id = ?", other).Scan(&limits).Error
 	}))
 	assert.Equal(t, struct {
-		TPMStart      int64
-		RPMLimit      int64
-		DailyUSDLimit float64
+		DeclaredTPMStart int64
+		DeclaredRPM      int64
+		DailyUSDLimit    float64
 	}{10, 20, 1.5}, limits)
 	for _, column := range []string{"key_fingerprint", "pool_standby", "base_url"} {
 		err := asGateway(func(tx *gorm.DB) error {
@@ -664,7 +662,7 @@ func TestGatewayRoleSeesNoStandbyKey(t *testing.T) {
 	rows = visible()
 	require.Contains(t, rows, standby, "a promoted key becomes visible")
 	assert.Greater(t, rows[standby], maxRev, "with a pool_rev past the gateway's cursor")
-	assert.Greater(t, rows[holder], maxRev, "the removed holder is re-read as retired")
+	assert.Greater(t, rows[holder], maxRev, "the removed holder is re-read as removed")
 }
 
 func grantVendor(t *testing.T, userID int) {

@@ -207,6 +207,7 @@ type keyView struct {
 	Status                int     `json:"status"`
 	Models                string  `json:"models"`
 	Settings              string  `json:"settings"`
+	AwsApiType            string  `json:"aws_api_type"`
 	PoolStatus            string  `json:"pool_status"`
 	PoolReason            string  `json:"pool_reason"`
 	CoolingUntil          *int64  `json:"cooling_until"`
@@ -216,8 +217,12 @@ type keyView struct {
 	AliveSeconds          int64   `json:"alive_seconds"`
 	CoolingCount          int64   `json:"cooling_count"`
 	TPMLimit              int64   `json:"tpm_limit"`
+	TPMStart              int64   `json:"tpm_start"`
+	RPMLimit              int64   `json:"rpm_limit"`
 	RampPercent           int64   `json:"ramp_percent"`
+	EffectiveTPM          int64   `json:"effective_tpm"`
 	TPMUsedLastMinute     int64   `json:"tpm_used_last_minute"`
+	RPMUsedLastMinute     int64   `json:"rpm_used_last_minute"`
 	RequestsTotal         int64   `json:"requests_total"`
 	RateLimitedTotal      int64   `json:"rate_limited_total"`
 	ErrorsTotal           int64   `json:"errors_total"`
@@ -244,8 +249,27 @@ func (f *vendorFixture) listKeys(t *testing.T, token, query string) (map[int]key
 	return views, page.Total
 }
 
-// keyStatsDDL is the key_stats DDL of docs/vendor-pool-pg-contract.md.
-const keyStatsDDL = `CREATE TABLE key_stats (
+// contractSQLBlock returns the first sql block of
+// docs/vendor-pool-pg-contract.md that contains marker, so the tests run the
+// contract as written.
+func contractSQLBlock(t *testing.T, marker string) string {
+	t.Helper()
+	doc, err := os.ReadFile("../docs/vendor-pool-pg-contract.md")
+	require.NoError(t, err)
+	for _, block := range strings.Split(string(doc), "```sql")[1:] {
+		block = block[:strings.Index(block, "```")]
+		if strings.Contains(block, marker) {
+			return block
+		}
+	}
+	t.Fatalf("the contract has no sql block with %q", marker)
+	return ""
+}
+
+// legacyKeyStatsDDL is key_stats as deployed before the 12-01 alignment,
+// without last_min_requests, last_min_rate_limited, last_min_errors and
+// effective_tpm.
+const legacyKeyStatsDDL = `CREATE TABLE key_stats (
     channel_id         BIGINT PRIMARY KEY,
     state              VARCHAR(16)  NOT NULL DEFAULT 'pending',
     state_reason       VARCHAR(64)  NOT NULL DEFAULT '',
@@ -269,12 +293,17 @@ const keyStatsDDL = `CREATE TABLE key_stats (
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now()
 )`
 
+// createKeyStatsTable creates key_stats with the DDL of contract section 5.
 func createKeyStatsTable(t *testing.T) {
 	t.Helper()
-	ddl := keyStatsDDL
+	createKeyStatsTableFrom(t, contractSQLBlock(t, "CREATE TABLE IF NOT EXISTS key_stats"))
+}
+
+func createKeyStatsTableFrom(t *testing.T, ddl string) {
+	t.Helper()
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		// SQLite reads TIMESTAMP columns back as times; the PostgreSQL run
-		// executes the contract DDL as written.
+		// executes the DDL as written.
 		ddl = strings.NewReplacer("TIMESTAMPTZ", "TIMESTAMP", "now()", "CURRENT_TIMESTAMP").Replace(ddl)
 	}
 	require.NoError(t, model.DB.Exec(ddl).Error)
@@ -308,7 +337,7 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.NotContains(t, stored.Key, "test-key", "the database never holds the plain key")
 		assert.Equal(t, "test-key-a1|us-east-1", storedPlainKey(t, a1))
 		assert.Equal(t, int64(1000), stored.DeclaredTPM)
-		assert.Equal(t, `{"aws_key_type":"api_key"}`, stored.OtherSettings)
+		assert.Equal(t, `{"aws_key_type":"api_key","aws_api_type":"mantle"}`, stored.OtherSettings)
 		assert.Positive(t, stored.PoolRev)
 		assert.Zero(t, stored.PoolRemovedAt)
 		assert.True(t, stored.BaseURL == nil || *stored.BaseURL == "")
@@ -426,19 +455,19 @@ func TestVendorChannelIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("update edits own key, clears upstream overrides and bumps pool_rev", func(t *testing.T) {
+	t.Run("update edits own key but not its credential, clears upstream overrides and bumps pool_rev", func(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", a1).Updates(map[string]any{
 			"setting": `{"proxy":"http://admin-set.example:3128"}`, "model_mapping": `{"x":"y"}`,
 		}).Error)
 		before := poolRevOf(t, a1)
-		body := `{"id":` + strconv.Itoa(a1) + `,"name":"a1-renamed","key":"test-key-a1b|us-west-2","tpm_limit":5,"models":"claude-y",` +
+		body := `{"id":` + strconv.Itoa(a1) + `,"name":"a1-renamed","key":"","tpm_limit":5,"models":"claude-y",` +
 			`"base_url":"https://evil.example","header_override":"{\"X-Evil\":\"1\"}","setting":"{\"proxy\":\"http://evil\"}","group":"default","supplier_id":` + strconv.Itoa(f.supplierB.Id) + `}`
 		recorder, response := f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, body)
 		require.True(t, response.Success, recorder.Body.String())
 		assertNoVendorKey(t, recorder.Body.String())
 		stored := loadChannel(t, a1)
 		assert.Equal(t, "a1-renamed", stored.Name)
-		assert.Equal(t, "test-key-a1b|us-west-2", storedPlainKey(t, a1))
+		assert.Equal(t, "test-key-a1|us-east-1", storedPlainKey(t, a1), "an empty key is no change")
 		assert.Equal(t, int64(5), stored.DeclaredTPM)
 		assert.Equal(t, "claude-y", stored.Models)
 		assert.Equal(t, f.supplierA.Id, stored.SupplierId)
@@ -449,6 +478,11 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.True(t, stored.ModelMapping == nil || *stored.ModelMapping == "")
 		assert.Greater(t, stored.PoolRev, before)
 
+		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a1)+`,"name":"a1-again","key":"test-key-a1b|us-west-2"}`)
+		assert.False(t, response.Success)
+		assert.True(t, strings.HasPrefix(response.Message, "credential_immutable"), response.Message)
+		assert.Equal(t, "test-key-a1|us-east-1", storedPlainKey(t, a1))
+		assert.Equal(t, "a1-renamed", loadChannel(t, a1).Name, "a refused edit changes nothing")
 		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a1)+`,"models":"gpt-z"}`)
 		assert.False(t, response.Success, "gpt-z is not mapped for aws")
 		_, response = f.call(t, http.MethodPut, "/api/channel/", f.vendorAToken, `{"id":`+strconv.Itoa(a1)+`,"status":2}`)
@@ -552,7 +586,7 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.Zero(t, platform.PoolRev, "platform channels carry no pool_rev")
 	})
 
-	t.Run("delete takes a key off the pool but keeps it listed as retired", func(t *testing.T) {
+	t.Run("delete takes a key off the pool but keeps it listed as removed", func(t *testing.T) {
 		before := poolRevOf(t, a2)
 		_, response := f.call(t, http.MethodDelete, "/api/channel/"+strconv.Itoa(a2), f.vendorAToken, "")
 		require.True(t, response.Success, response.Message)
@@ -564,13 +598,13 @@ func TestVendorChannelIsolation(t *testing.T) {
 
 		views, total := f.listKeys(t, f.vendorAToken, "")
 		assert.Equal(t, 2, total)
-		assert.Equal(t, "retired", views[a2].PoolStatus)
+		assert.Equal(t, "removed", views[a2].PoolStatus)
 		assert.Equal(t, "removed", views[a2].PoolReason)
 		require.NotNil(t, views[a2].EndedAt)
 		assert.Equal(t, stored.PoolRemovedAt, *views[a2].EndedAt)
 		_, total = f.listKeys(t, f.vendorAToken, "&include_removed=false")
 		assert.Equal(t, 1, total)
-		views, total = f.listKeys(t, f.vendorAToken, "&pool_status=retired")
+		views, total = f.listKeys(t, f.vendorAToken, "&pool_status=removed")
 		assert.Equal(t, 1, total)
 		assert.Contains(t, views, a2)
 		_, total = f.listKeys(t, f.vendorAToken, "&pool_status=pending")
@@ -707,7 +741,7 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.Equal(t, "dead", views[dead].PoolStatus)
 		assert.Equal(t, "auth_failed", views[dead].PoolReason)
 		assert.Equal(t, int64(30*60), views[dead].AliveSeconds)
-		assert.Equal(t, "retired", views[a2].PoolStatus, "a removed key reads retired whatever key_stats says")
+		assert.Equal(t, "removed", views[a2].PoolStatus, "a removed key reads removed whatever key_stats says")
 
 		bViews, _ := f.listKeys(t, f.vendorBToken, "")
 		assert.Equal(t, "cooling", bViews[b1].PoolStatus)
@@ -740,26 +774,33 @@ func TestVendorChannelIsolation(t *testing.T) {
 		_, response = f.call(t, http.MethodPost, "/api/channel/status/batch", f.adminToken, `{"ids":[`+strconv.Itoa(f.platformID)+`],"status":1}`)
 		require.True(t, response.Success)
 
-		_, response = f.call(t, http.MethodPut, "/api/channel/", f.rootToken, `{"id":`+strconv.Itoa(b1)+`,"supplier_id":0,"declared_tpm":77,"key":"test-key-b1-rotated|us-east-1","base_url":"https://evil.example"}`)
+		_, response = f.call(t, http.MethodPut, "/api/channel/", f.rootToken, `{"id":`+strconv.Itoa(b1)+`,"supplier_id":0,"declared_tpm":77,"base_url":"https://evil.example"}`)
 		require.True(t, response.Success, response.Message)
 		assert.NotContains(t, string(response.Data), "test-key")
 		assert.NotContains(t, string(response.Data), common.PoolKeyPrefix)
 		stored := loadChannel(t, b1)
 		assert.Equal(t, f.supplierB.Id, stored.SupplierId, "an edit never moves ownership")
 		assert.Equal(t, int64(77), stored.DeclaredTPM)
-		assert.Equal(t, "test-key-b1-rotated|us-east-1", storedPlainKey(t, b1), "an admin key edit is encrypted too")
 		assert.True(t, stored.BaseURL == nil || *stored.BaseURL == "")
+		// Not even root replaces the credential of a supplier key.
+		_, response = f.call(t, http.MethodPut, "/api/channel/", f.rootToken, `{"id":`+strconv.Itoa(b1)+`,"key":"test-key-b1-rotated|us-east-1"}`)
+		assert.False(t, response.Success)
+		assert.True(t, strings.HasPrefix(response.Message, "credential_immutable"), response.Message)
+		assert.Equal(t, "test-key-b1|us-east-1", storedPlainKey(t, b1))
 
-		// An admin without sensitive write may re-save the form unchanged, not
-		// replace the key.
+		// An admin without sensitive write may re-save the form unchanged; a
+		// key is refused as for anyone.
 		_, response = f.call(t, http.MethodPut, "/api/channel/", f.adminToken, `{"id":`+strconv.Itoa(b1)+
-			`,"name":"renamed-by-admin","type":33,"key":"","settings":"{\"aws_key_type\":\"api_key\"}"}`)
+			`,"name":"renamed-by-admin","type":33,"key":"","settings":"{\"aws_key_type\":\"api_key\",\"aws_api_type\":\"mantle\"}"}`)
 		require.True(t, response.Success, response.Message)
 		assert.Equal(t, "renamed-by-admin", loadChannel(t, b1).Name)
+		_, response = f.call(t, http.MethodPut, "/api/channel/", f.adminToken, `{"id":`+strconv.Itoa(b1)+`,"settings":"{\"aws_key_type\":\"api_key\"}"}`)
+		assert.False(t, response.Success)
+		assert.Contains(t, response.Message, "sensitive write", "other settings still need sensitive write")
 		_, response = f.call(t, http.MethodPut, "/api/channel/", f.adminToken, `{"id":`+strconv.Itoa(b1)+`,"key":"test-key-admin|us-east-1"}`)
 		assert.False(t, response.Success)
-		assert.Contains(t, response.Message, "sensitive write")
-		assert.Equal(t, "test-key-b1-rotated|us-east-1", storedPlainKey(t, b1))
+		assert.True(t, strings.HasPrefix(response.Message, "credential_immutable"), response.Message)
+		assert.Equal(t, "test-key-b1|us-east-1", storedPlainKey(t, b1))
 
 		recorder, response = f.call(t, http.MethodPost, "/api/channel/", f.rootToken,
 			`{"mode":"single","channel":{"type":1,"key":"test-key-root","name":"root-made","models":"gpt-x","group":"default","supplier_id":0}}`)
