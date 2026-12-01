@@ -426,6 +426,15 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	// `tier("base", c * 2)` also estimates to zero while charging for
 	// completion at settlement. PricesAtZero decides from the expression's
 	// structure whether it can ever charge anything.
+	//
+	// The verdict covers the expression only. Settlement can add a tool-call
+	// surcharge on top of it, which the expression knows nothing about: a
+	// billed model name ending in "search-preview" carries one per request
+	// outside Responses, and a Responses request carries one per built-in tool
+	// the upstream actually calls. A request admitted on this verdict alone can
+	// therefore settle positive against an empty wallet. Closing that gap means
+	// gating admission on what settlement may add, which cannot be known before
+	// the response; until then the verdict stays scoped to the expression.
 	freeModel := false
 	zeroPricedExpression := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
