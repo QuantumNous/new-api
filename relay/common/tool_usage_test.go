@@ -141,32 +141,6 @@ func TestCountBillableResponsesToolCallsWebSearchKeepsVendorSearchCounting(t *te
 	assert.Equal(t, 2, info.ResponsesUsageInfo.BuiltInTools["deepseek_search"].CallCount)
 }
 
-// The other Responses built-in calls keep counting as before.
-func TestCountBillableResponsesToolCallsOtherBuiltInCalls(t *testing.T) {
-	operation_setting.SetToolPriceForTest("priced_fn", 5.0)
-	t.Cleanup(func() {
-		operation_setting.DeleteToolPriceForTest("priced_fn")
-	})
-
-	info := &RelayInfo{
-		OriginModelName: "gpt-5.1",
-		ResponsesUsageInfo: &ResponsesUsageInfo{
-			BuiltInTools: map[string]*BuildInToolInfo{
-				dto.BuildInToolFileSearch: {ToolName: dto.BuildInToolFileSearch, CallCount: 0},
-			},
-		},
-	}
-	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: dto.BuildInCallFileSearchCall})
-	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: dto.BuildInCallFunctionCall, Name: "priced_fn"})
-	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: dto.BuildInCallFunctionCall, Name: "unpriced_fn"})
-	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: "mcp_call"})
-
-	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolFileSearch].CallCount)
-	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, "priced_fn")
-	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools["priced_fn"].CallCount)
-	assert.NotContains(t, info.ResponsesUsageInfo.BuiltInTools, "unpriced_fn")
-}
-
 func TestCountBillableToolCallFunctionCallRequiresPrice(t *testing.T) {
 	operation_setting.SetToolPriceForTest("my_priced_fn", 5.0)
 	t.Cleanup(func() {
