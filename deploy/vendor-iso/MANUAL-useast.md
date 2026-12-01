@@ -469,7 +469,7 @@ wipe "$S/pw_pg_probe"
 ### C4 构建并推送 New API 镜像（必做 **[P5]**，视情况 **[P7]**，构建机）
 
 1. **ACR 公网白名单（P7，视情况）**：实例 → 仓库管理 → 访问控制 → 公网。访问入口已开、白名单没有你的出口 IP 时：添加公网白名单 → `<OPS_EGRESS_IP>/32`，描述 `vendor-iso 构建，推完删`。访问入口原本关着：开它是更大的变更，推完关回去。
-2. **取源码并做两项检查**（PR #2 这轮还在改，下面两项是今晚依赖的）：
+2. **取源码并做两项检查**（12-01 22:00 PR #2 头提交 `dd8a29fac` 两项都已通过；以后 PR #2 再变，照样先跑一遍）：
 
 ```bash
 SRC=~/build/new-api-vendor-iso
@@ -478,13 +478,13 @@ git -C ~/github/new-api worktree add --detach "$SRC" origin/feat/vendor-isolatio
 REV=$(git -C "$SRC" rev-parse --short=12 HEAD); echo "构建提交 $REV"          # 记进上线记录
 git -C "$SRC" grep -l POOL_KEY_FINGERPRINT_KEY -- '*.go' | head -3             # 检查 1：期望有输出
 git -C "$SRC" grep -n -e ChannelTypeVertexAi -e ChannelTypeAnthropic -- controller/supplier_channel.go controller/pool_admin.go   # 检查 2：期望有输出
-git -C "$SRC" diff --stat 3330f3a -- docs/vendor-pool-pg-contract.md          # 契约有改动就读一遍第 5–7 节
+git -C "$SRC" diff --stat dd8a29fac -- docs/vendor-pool-pg-contract.md        # 相对本手册核对时的提交；有改动就读一遍第 4.1、5–7 节
 ```
 
 | 检查 | 没通过意味着 | 怎么办 |
 |---|---|---|
-| 1 `POOL_KEY_FINGERPRINT_KEY` | 这个提交还没有凭证去重 | 可以先上：Secret 多一个键无害；去重功能等下次发版 |
-| 2 41 / 14 的 cloud_type | 号商上 Vertex、Anthropic 的 key 会被拒（12-01 查 `3330f3a`：只有 aws / azure） | 等 PR #2 补上再构建；或者先上，A2 渲染时把 `VENDOR_ALLOWED_CHANNEL_TYPES` 临时改成 `33,3` |
+| 1 `POOL_KEY_FINGERPRINT_KEY` | 这个提交还没有凭证去重（`dd8a29fac` 起已有，而且没配这个键就建不了号池 key） | 不该出现；出现说明取错了提交，停下核对 |
+| 2 41 / 14 的 cloud_type | 号商上 Vertex、Anthropic 的 key 会被拒（`dd8a29fac` 起已支持 gcp / anthropic） | 不该出现；出现说明取错了提交，停下核对 |
 | 契约有改动 | `sql/02`、`sql/03`、`sql/90` 和 A5–A8 的接口可能要跟着改（Q4） | 对比契约第 5–7 节，一致再上 |
 
 3. **构建推送**：
@@ -606,7 +606,6 @@ IMAGE='lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEW
 VENDOR_DOMAIN='<VENDOR_DOMAIN>'        # 还没有域名就填 vendor-pending.invalid，CF1 再换
 mkdir -p ~/vendor-iso-render; RD=~/vendor-iso-render/10-deployment.yaml
 sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/10-deployment.yaml" > "$RD"
-# C4 检查 2 没通过、决定先上时，再加一句：sed -i '' 's#"33,3,41,14"#"33,3"#' "$RD"
 ok=1
 [ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
 case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esac
@@ -773,7 +772,7 @@ curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
   --data-binary '{"model":"<我们的模型名>","cloud_type":"aws","upstream_model":"<云上的模型或部署名>"}' $B/api/pool/model_map; echo
 ```
 
-- **云类型取值**：`3330f3a` 只认 `aws`（type 33）、`azure`（type 3）。Vertex（41）、Anthropic（14）的取值以构建提交里 `controller/pool_admin.go` 的 `validPoolCloudType` 为准（C4 检查 2；待确认）。
+- **云类型取值**：`aws`（type 33）、`azure`（type 3）、`gcp`（type 41，Vertex）、`anthropic`（type 14，原厂），以 PR #2 `dd8a29fac` 契约第 5 节为准。
 - **怎么确认**（号商令牌只存在本机文件里）：
   ```bash
   python3 -c 'import json,os;print(json.dumps({"username":"vendor01","password":os.environ["VENDOR_PW"]}))' \
@@ -1186,7 +1185,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | Q1 | 号商域名；是新 zone 还是现有生产 zone 的子域名 | 你定 | A2 用 `vendor-pending.invalid`；CF 章节最后做；SSL 按「现有 zone」做法 | A2、A3、CF |
 | Q2 | 运维出口 IP | `curl -s https://ifconfig.me` | 连不上隔离区集群 | C1 |
 | Q3 | 首批号商出口 IP（现在只用于可选的 CF6 R2） | 问号商 | 不做 R2 | CF6 |
-| Q4 | PR #2 构建提交是否已含 `POOL_KEY_FINGERPRINT_KEY` 和 41 / 14 的 cloud_type；契约有没有改 | C4 的三条检查 | 见 C4 检查表 | C4、A2、A6、V7 |
+| Q4 | 已关闭（12-01 22:00）：PR #2 `dd8a29fac` 已含 `POOL_KEY_FINGERPRINT_KEY`、gcp / anthropic；构建时仍跑 C4 三条检查防取错提交 | C4 的三条检查 | — | C4、A2、A6、V7 |
 | Q6 | 模型映射表内容 | 你 / 产品 | 号商上不了 key | A6 |
 | Q7 | PolarDB 是否开 SSL | N1 | `sslmode=disable` | A1 |
 | Q9 | ECI 免密拉 ACR 是否生效 | C6 psql Pod 能不能 Ready | C6 拉取 Secret | C6 |
@@ -1208,7 +1207,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 
 | 项 | 版本 / 来源 |
 |---|---|
-| New API 代码 | PR #2 `feat/vendor-isolation` `3330f3a`（12-01 查）；客户端 IP：`middleware/trusted_proxies.go`、`common/trusted_proxies.go`；渠道类型：`controller/supplier_channel.go`；模型映射云类型：`controller/pool_admin.go`；限流默认值：`common/init.go`；接口：`router/channel-router.go`、`router/api-router.go` |
+| New API 代码 | PR #2 `feat/vendor-isolation` `3330f3a`（12-01 查）；客户端 IP：`middleware/trusted_proxies.go`、`common/trusted_proxies.go`；渠道类型：`controller/supplier_channel.go`；模型映射云类型：`controller/supplier_credential.go`（`dd8a29fac`）；限流默认值：`common/init.go`；接口：`router/channel-router.go`、`router/api-router.go` |
 | PG 契约 | PR #2 `docs/vendor-pool-pg-contract.md` |
 | Cloudflare 回源 IP | `https://api.cloudflare.com/client/v4/ips`，2026-12-01，etag `38f79d050aa027e3be3865e495dcc9bc`，IPv4 15 段 |
 | 本次本机实测（12-01，Mac，用完已清理） | K1 新脚本：7 个文件权限 600、长度 24 / 64 / 44、两把 base64 密钥解码 32 字节、密码四类字符齐全；`sql/01–03` + 新增 `sql/92` 在 `postgres:16` 上以 `newapi_app` / `gateway_ro` 实跑通过，92 两次重跑都通过、ROLLBACK 后无残留；gin v1.9.1 `ClientIP()` 在新 `TRUSTED_PROXIES` 下取到真实客户端 IP，只信 `10.88.0.0/16` 时取到 Cloudflare IP，`CF-Connecting-IP` 不起作用 |
