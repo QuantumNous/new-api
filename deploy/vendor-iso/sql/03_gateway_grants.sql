@@ -1,17 +1,20 @@
--- 03：收回网关账号的建表权限，给网关开 New API 表的只读。
+-- 03：给网关账号授权（列级 SELECT + 行级策略 + 两张只读表 + key_stats 读写）。
 -- 在哪跑：隔离区 PolarDB PG 16，库 newapi。
--- 谁跑：以 newapi_app 登录（channels 等表由 New API 启动迁移时建，owner 是 newapi_app，只有它能授权）。
--- 时机：New API 首次启动成功之后（RUNBOOK A2），以及 02 之后。
--- 不做 ALTER DEFAULT PRIVILEGES：New API 以后升级新建的表不应自动对网关可见。
+-- 谁跑：以 newapi_app 登录（全部表的 owner；owner 不受行级策略影响）。从 psql Pod 执行（RUNBOOK A4）。
+-- 时机：New API 首次启动迁移完成（channels、suppliers、pool_model_map 已建）且 02 之后。
+-- 来源：PR #2 docs/vendor-pool-pg-contract.md 第 6 节原文（PR #2 提交 3330f3a）；
+--   只多了一行 DROP POLICY IF EXISTS，让本文件可以重复执行。
+-- 不做 ALTER DEFAULT PRIVILEGES：New API 以后加的列和表不自动对网关可见，要读新列时补列级 GRANT。
 
--- 02 建完 key_stats 就收回。网关若要在运行时自己迁移 key_stats，见 RUNBOOK 待确认 Q5，届时再定。
-REVOKE CREATE ON SCHEMA public FROM gateway_ro;
+GRANT USAGE ON SCHEMA public TO gateway_ro;
 
--- channels 列级 SELECT。列清单以 PR #2 的 docs/vendor-pool-pg-contract.md 为准，该文件还没出现（2026-12-01 查 aeb8bf1）。
--- TODO：把尖括号换成契约里网关要读的列名（逗号分隔）。没换就执行，这一行是语法错误，psql 会在这里停下，不会多授。
-GRANT SELECT (<从 docs/vendor-pool-pg-contract.md 抄列名>) ON TABLE channels TO gateway_ro;
+-- channels：只给列，不给 base_url / setting / header_override 等
+GRANT SELECT (id, supplier_id, type, key, status, models, settings, declared_tpm,
+              pool_rev, pool_removed_at, created_time) ON channels TO gateway_ro;
+-- 行级：网关只看得到供应商渠道（owner newapi_app 不受影响）
+ALTER TABLE channels ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS gateway_supplier_rows ON channels;
+CREATE POLICY gateway_supplier_rows ON channels FOR SELECT TO gateway_ro USING (supplier_id > 0);
 
--- suppliers、pool_model_map：PR #2 aeb8bf1 里还没有这两张表。等 New API 换成带这两张表的镜像、启动迁移建表之后，
--- 以 newapi_app 再执行下面两行（契约若改成列级，照 channels 的写法改）：
--- GRANT SELECT ON TABLE suppliers TO gateway_ro;
--- GRANT SELECT ON TABLE pool_model_map TO gateway_ro;
+GRANT SELECT ON suppliers, pool_model_map TO gateway_ro;
+GRANT SELECT, INSERT, UPDATE ON key_stats TO gateway_ro;
