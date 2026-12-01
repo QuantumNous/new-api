@@ -8,9 +8,11 @@
 
 **不在今晚范围**：网关读号池、网关发布（网关那边自己的发布单）；云效流水线（见待确认 Q11）。
 
-**角色**：**用户** = 你（控制台操作、kubectl、生成并保管密钥、批准生产变更）；**网关同学** = 给出 PG 契约和 key_stats 建表语句、接收网关凭据；**Claude** = 只写物料和做本地实测，不碰任何云资源。
+**角色**：**用户** = 你（控制台操作、kubectl、生成并保管密钥、批准生产变更）；**网关同学** = 按 PG 契约接入、接收网关凭据；**Claude** = 只写物料和做本地实测，不碰任何云资源。
 
 所有相对路径以仓库 `Lightspeed-Intelligence/new-api` 根目录为准，文件在 `deploy/vendor-iso/` 下。
+
+**依据的代码版本**：PR #2（`feat/vendor-isolation`）提交 `3330f3a`（12-01 查）和它的 `docs/vendor-pool-pg-contract.md`（下称「契约」）。C4 构建时 PR #2 的 head 若已不是 `3330f3a`，先对一遍契约和下面 A4–A8 用到的接口再上（Q4）。
 
 ---
 
@@ -38,9 +40,9 @@
 | Q1 | 独立域名 `<VENDOR_DOMAIN>` 和它的证书 `<ALB_CERT_ID>` | 没有就停在 A6：号商入口开不了，其他都能先做 | A2、A3、A7 |
 | Q2 | 运维出口 IP `<OPS_EGRESS_IP>`（API Server 白名单） | 没有就连不上隔离区集群，线 2 的 C1 之后、线 3 全部卡住 | C1 |
 | Q3 | 首批号商出口 IP `<VENDOR1_EGRESS_IP>`（ALB 白名单） | 没有就不 apply ALB，号商进不来 | A7 |
-| Q4 | **PR #2 当前代码（`aeb8bf1`）和已定方案的差距**：`docs/vendor-pool-pg-contract.md` 还没出现；代码里没有 `users.supplier_id`、`suppliers`、`pool_model_map`、内置供应商 `internal`，也没有读取 `POOL_KEY_ENCRYPTION_KEY`。当前代码的归属是 `channels.owner_id` = 号商的用户 ID，管理员加的渠道 `owner_id = 0`（归平台） | 按 `aeb8bf1` 上线：号商 = 普通用户 + `vendor_channel:manage`；我方 key 由管理员加（`owner_id = 0`）。`sql/03` 的 channels 列级授权等契约出来再执行；PR #2 更新后重新构建镜像，重做 C4、A2（Recreate 发布，几十秒中断，网关不受影响） | A4、A5、A6、A10 |
-| Q5 | key_stats 的建法：网关启动时自己建（网关账号要长期保留建表权限），还是像 `sql/02` 这样手工建一次 | 手工建一次（表结构取自网关仓库 `b4aee24`），建完收回建表权限 | A4 |
-| Q6 | 号商能建的渠道类型：今晚只放 AWS（33），还是 AWS + Azure（`33,3`） | 只放 AWS（`VENDOR_ALLOWED_CHANNEL_TYPES=33`，与代码默认值相同）；首批号商给的是 Azure 再改 | A2 |
+| Q4 | PR #2 还在变：今晚构建时的 head 若晚于 `3330f3a`，`sql/02`、`sql/03`、`sql/90` 和 A5–A8 的接口可能要跟着改 | C4 记下构建提交；不是 `3330f3a` 就先对比契约第 5–7 节和 `router/channel-router.go`，一致再上 | C4、A4–A8 |
+| Q5 | 需求里写「key_stats 由网关建」，契约第 1 节定的是：部署时由 `newapi_app` 执行建表语句（表归 `newapi_app`），网关只有 SELECT / INSERT / UPDATE | 按契约做（`sql/02` 以 `newapi_app` 执行） | A4 |
+| Q6 | 模型映射表 `pool_model_map` 的内容：我们的模型名 × 云类型（aws / azure）→ 云上的模型或部署名。号商上 key 时 `models` 里每个名字都必须在表里，否则被拒 | 没有就停在 A6 第 4 项：号商上不了 key（我方 A5 不受限制） | A6、A8 |
 | Q7 | PolarDB 有没有开 SSL | 没开就 `sslmode=disable`，开了就 `require`（N1 核对） | A1、N7 |
 | Q8 | PolarDB 集群地址的域名在生产 VPC 里能不能解析 | N7 探针先用域名；出现 `dns` 失败就改用私网 IP `10.88.2.135`，并告诉网关同学（IP 在 PolarDB 换交换机时会变） | N7、A10 |
 | Q9 | ECI 免密拉 ACR（注解 `k8s.aliyun.com/acr-instance-ids`）在隔离区集群里是否生效（未实测） | 不生效就改用拉取 Secret，做法见 C6「拉不到镜像时」 | C6、A2 |
@@ -71,7 +73,7 @@
 |---|---|
 | 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
 | PG 库 | `newapi`（owner `newapi_app`）、`probe`（owner `pg_probe`，探针用，验完删） |
-| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_ro`（网关用：channels 列级 SELECT、suppliers / pool_model_map SELECT、key_stats 读写，key_stats 归它）、`pg_probe`（探针用，验完删） |
+| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_ro`（网关用：channels 列级 SELECT + 行级只看 `supplier_id > 0`、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE；契约第 6 节）、`pg_probe`（探针用，验完删） |
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`（键 `SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`）；生产 `vendor-iso-test/pg-probe`（键 `PGHOST`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`） |
 | ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
 
@@ -101,7 +103,7 @@
 线 2 集群与镜像  C1 建集群 ─────────────────────────────┐
                  C2 ACR 仓库 → C3 ACR 加 VPC              ├→ C6 集群就绪（命名空间、网络策略、拉镜像、连 PG）
                          └→ C4 构建 New API、C5 转存 psql ┘
-线 3 应用与账号  A1 Secret（等 C6、N6）→ A2 部署（等 C4）→ A3 首次初始化 → A4 SQL → A5 我方 key → A6 号商账号
+线 3 应用与账号  A1 Secret（等 C6、N6）→ A2 部署（等 C4）→ A3 首次初始化 → A4 SQL → A5 我方 key（internal）→ A6 供应商与号商账号
                  → A7 ALB / 证书 / DNS → A8 号商令牌与冒烟 → A9 出网全禁验证 → A10 交接给网关
 ```
 
@@ -110,7 +112,7 @@
 | 共用 | K1 | 你，本机脚本 | 否 |
 | 线 1 | N1–N9 共 9 步 | 你，VPC / PolarDB 控制台；N7、N9 用 kubectl | P1、P2、P3、P4、P8 |
 | 线 2 | C1–C6 共 6 步 | 你，ACK / ACR 控制台；C4、C5、C6 用本机命令 | P5、P6、P7 |
-| 线 3 | A1–A10 共 10 步 | 你，本机命令；A5 用 New API 后台；A7 证书和 DNS 用控制台；A8 号商自己做 | 无 |
+| 线 3 | A1–A10 共 10 步 | 你，本机命令（A3、A5、A6 经 port-forward 调 New API 接口）；A7 证书和 DNS 用控制台；A8 号商自己做 | 无 |
 
 ---
 
@@ -306,7 +308,7 @@ kubectl delete ns vendor-iso-test
 
 ### C4 构建并推送 New API 镜像（你，本机命令；可能要 P7）
 
-镜像用 fork `feat/vendor-isolation` 分支的仓库根 `Dockerfile` 构建。PR #2 当前 head 是 `aeb8bf1cf`（12-01 查）。
+镜像用 fork `feat/vendor-isolation` 分支的仓库根 `Dockerfile` 构建。物料按 PR #2 提交 `3330f3a` 写（12-01 查），构建出来的提交不是它时见 Q4。
 
 ```bash
 SRC=~/build/new-api-vendor-iso
@@ -384,7 +386,7 @@ kubectl -n vendor-platform get pod vendor-psql -o wide       # IP 应在 10.88.1
     kubectl -n vendor-platform patch serviceaccount default -p '{"imagePullSecrets":[{"name":"vendor-acr-pull"}]}'
     kubectl -n vendor-platform delete pod vendor-psql   # 然后重新 apply 上面的 psql Pod
     ```
-- psql Pod 留给 A4 用，A4 之后删。
+- psql Pod 留给 A4、A5 用，A5 之后删。
 - **回滚**：`kubectl -n vendor-platform delete pod vendor-psql`；整体放弃时 `kubectl delete ns vendor-platform`。
 
 ---
@@ -484,7 +486,7 @@ done
 | `DrawingEnabled` / `TaskEnabled` / `TaskPluginEnabled` | false | 关绘图和异步任务 | true |
 | `ServerAddress` | `https://<VENDOR_DOMAIN>` | 站点地址 | 空 |
 
-另外 Deployment 的环境变量关了两个会主动访问上游的后台任务：`CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED=false`（代码默认 true）、`UPDATE_TASK=false`（代码默认 true）。号商的渠道（`owner_id > 0`）PR #2 本身就保证 New API 不测试、不查余额、不转发。
+另外 Deployment 的环境变量关了两个会主动访问上游的后台任务：`CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED=false`（代码默认 true）、`UPDATE_TASK=false`（代码默认 true）。供应商渠道（`supplier_id > 0`，含我方 `internal` 的）PR #2 本身就保证 New API 不测试、不查余额、不转发（契约第 2 节）。
 
 - **怎么验**：`curl -s $B/api/setup` 返回 `"status":true`；`curl -s -H @"$d/root.hdr" $B/api/option/` 里上表各键都是目标值；注册被拒：`curl -s -X POST $B/api/user/register -H 'Content-Type: application/json' --data-binary '{"username":"probe1","password":"Probe-12345678"}'` 返回 `New user registration has been disabled by administrator`。
 - 这个终端（`$d/root.hdr`、`ROOT_PW`）留到 A6 用完。
@@ -492,64 +494,110 @@ done
 
 ### A4 SQL：收紧权限、建 key_stats、网关授权、核对（你，psql Pod）
 
-依赖：A2（New API 启动时建好了 channels 等表）、C6 的 psql Pod。
+依赖：A2（New API 启动迁移已建好 channels、suppliers、pool_model_map，并插入了内置供应商 `internal`）、C6 的 psql Pod。
 
 ```bash
-for f in 01_db_hardening 02_key_stats 03_gateway_grants 90_verify; do
+for f in 01_db_hardening 02_key_stats 03_gateway_grants 90_verify 91_verify_as_gateway; do
   kubectl -n vendor-platform cp deploy/vendor-iso/sql/$f.sql vendor-psql:/tmp/$f.sql
 done
 H=pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com
 psql_as() {  # 用法：psql_as <账号> <sql 文件名>；密码交互输入（先 pbcopy < "$S/pw_<账号>"）
   kubectl -n vendor-platform exec -it vendor-psql -- psql "host=$H port=5432 dbname=newapi user=$1" -v ON_ERROR_STOP=1 -f /tmp/$2.sql
 }
-pbcopy < "$S/pw_newapi_app"; psql_as newapi_app 01_db_hardening
-pbcopy < "$S/pw_gateway_ro"; psql_as gateway_ro 02_key_stats
-pbcopy < "$S/pw_newapi_app"; psql_as newapi_app 03_gateway_grants
+pbcopy < "$S/pw_newapi_app"
+psql_as newapi_app 01_db_hardening
+psql_as newapi_app 02_key_stats
+psql_as newapi_app 03_gateway_grants
 psql_as newapi_app 90_verify
+pbcopy < "$S/pw_gateway_ro"
+psql_as gateway_ro 91_verify_as_gateway
 pbcopy < /dev/null
-kubectl -n vendor-platform delete pod vendor-psql
 ```
 
-- **03 今晚的预期**：第一行 `REVOKE CREATE` 成功；第二条 `GRANT SELECT (<…>)` 报语法错误停下。这是故意的：channels 的列清单要等 PR #2 的 `docs/vendor-pool-pg-contract.md`（Q4）。契约出来后把列名填进 `sql/03`，重起 psql Pod 再跑 03 和 90。`suppliers`、`pool_model_map` 两行也等 PR #2 建出这两张表再执行。
-- **怎么验**：90 输出每行 `expected` 等于 `actual`。契约没出来之前，`gw channels some column SELECT` 一行是 `false`（还没授列），其他行都应一致。第二段输出网关能读的 channels 列，契约出来后逐个对照。
-- 01 报 `must be owner of schema public`：改用 PolarDB 高权限账号执行 01 的 schema 那几行。
-- **回滚**：`REVOKE ALL ON TABLE channels FROM gateway_ro;`（newapi_app 执行）；key_stats 由 `gateway_ro` 执行 `DROP TABLE key_stats;`。
+| 文件 | 以谁执行 | 做什么 | 来源 |
+|---|---|---|---|
+| `01_db_hardening` | `newapi_app` | 收回 PUBLIC 对库和 public schema 的默认权限，给 `gateway_ro` 连接和 schema 用法 | 本仓库 |
+| `02_key_stats` | `newapi_app` | 建 key_stats（New API 代码不建这张表） | 契约第 5 节原文 |
+| `03_gateway_grants` | `newapi_app` | channels 11 列的列级 SELECT、开行级安全并建策略 `gateway_supplier_rows`（只看 `supplier_id > 0`）、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE | 契约第 6 节原文，多一行 `DROP POLICY IF EXISTS` 以便重跑 |
+| `90_verify` | `newapi_app` | 17 项核对 | 期望值取自契约 |
+| `91_verify_as_gateway` | `gateway_ro` | 从网关视角看：平台渠道一行都看不到 | — |
 
-### A5 我方自己的 key（你，New API 后台，经 port-forward）
+- **怎么验**：01–03 每条都返回 `REVOKE / GRANT / CREATE TABLE / ALTER TABLE / DROP POLICY / CREATE POLICY`；90 的 17 行 `expected` 都等于 `actual`；91 的 `platform_rows_visible_expect_0` 是 0。A5 加完我方 key 后再跑一次 91，`supplier_rows` 应大于 0。
+- 01 报 `must be owner of schema public`：改用 PolarDB 高权限账号执行 01 的 schema 那两行。
+- psql Pod 留到 A5 之后再删：`kubectl -n vendor-platform delete pod vendor-psql`。
+- **回滚**（以 `newapi_app` 执行）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_ro;`；key_stats 不要了再 `DROP TABLE key_stats;`。
 
-- **在哪**：浏览器打开 `http://127.0.0.1:13000`，用 `vroot` 登录 → 渠道 → 添加渠道。
-- **填什么**：按我们自己账号的云类型、key、模型列表填。管理员加的渠道在当前代码里 `owner_id = 0`，即归平台（方案里的内置供应商 `internal`）。
-- **TODO（Q4）**：PR #2 加上 `suppliers` 表和内置供应商 `internal` 后，按 PR #2 的说明补一次归属设置。
-- **怎么验**：渠道列表里有这一条；号商（A8）看不到它。
-- **回滚**：删除该渠道。
+### A5 我方自己的 key，归内置供应商 `internal`（你，root 经 port-forward）
 
-### A6 号商账号（你，root 经 port-forward）
+管理员调 `POST /api/channel/` 时 `channel.supplier_id` 不填，就归 `internal`（契约第 7 节）：key 以 `enc:v1:` 密文入库，New API 不转发、不测试，网关按供应商渠道读。管理员加的 key 不受模型映射表限制；类型同样只能是 33（AWS）或 3（Azure）。**不要填 `supplier_id: 0`**，那是原版平台渠道，New API 会自己用它转发。
 
-号商 = **普通用户**（role 1）+ 授权 `vendor_channel:manage`。依据 PR #2 `aeb8bf1`：`service/authz/resources_vendor.go`（权限定义）、`controller/user.go` 的 `updateAdminPermissionsForUserInTx`（只有 root 能给普通用户授这一项）、`router/channel-router.go`（号商能用的接口）。
+key 是密钥，不进命令行参数：先把它写进 600 文件（例如从密码库复制后 `pbpaste > "$S/internal_key_1"`，再 `pbcopy < /dev/null`），脚本按路径读。
+
+```bash
+# 接着 A3 的终端（有 $B、$d/root.hdr）
+KEYFILE="$S/internal_key_1" python3 -c '
+import json, os
+key = open(os.environ["KEYFILE"]).read().strip()
+# AWS：key 为 "apikey|region"（aws_key_type=api_key）或 "ak|sk|region"（aws_key_type=ak_sk）
+# Azure：type 改 3，key 为 API key，settings 改 {"azure_resource": "<资源名>", "api_version": "<可空>"}
+print(json.dumps({"mode": "single", "channel": {"type": 33, "key": key, "name": "internal-aws-01",
+                  "models": "<我们的模型名，逗号分隔>", "declared_tpm": 0,
+                  "settings": json.dumps({"aws_key_type": "ak_sk"})}}))' \
+  | curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/channel/; echo
+rm -P "$S/internal_key_1"
+```
+
+- **怎么验**：返回 `"success":true` 和渠道 id；A4 的 91 再跑一次 `supplier_rows` 变成 1；`newapi_app` 查 `SELECT id, supplier_id, left(key, 7) FROM channels;`，这一行 `supplier_id` 是 `internal` 的 id（`SELECT id FROM suppliers WHERE code = 'internal'`），key 前缀是 `enc:v1:`。
+- **回滚**：root `DELETE /api/channel/<id>`（软删除，`pool_removed_at` 置为当前时间，网关视为 retired）。
+
+### A6 号商：供应商、模型映射、账号与绑定（你，root 经 port-forward）
+
+号商 = **普通用户**（role 1）+ 授权 `vendor_channel:manage` + `users.supplier_id` 绑定到一家非 `internal` 的供应商（契约第 7 节；PR #2 `middleware/vendor_auth.go` 的 `bindVendorSupplier`：没绑定或绑到 `internal` 的号商请求一律 403 `VENDOR_SUPPLIER_NOT_BOUND`）。
 
 接着 A3 的终端：
 ```bash
-read -rs 'VENDOR_PW?号商初始密码（线下单独交给号商）: '; echo; export VENDOR_PW
+# 1) 建供应商（code 只能是小写字母数字和 _-，2–64 位；target_tpm 是我们希望这一家提供的容量，可以先填 0 以后改）
+curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
+  --data-binary '{"code":"vendor01","name":"<号商名>","target_tpm":0}' $B/api/pool/suppliers; echo
+#    记下返回的 data.id → SUPPLIER_ID
+SUPPLIER_ID=<上一步的 id>
+
+# 2) 建号商账号（普通用户 + vendor_channel:manage；只有 root 能授这一项，建普通用户不需要二次验证）
+read -rs 'VENDOR_PW?号商初始密码（线下单独交给号商）: '; echo; export VENDOR_PW     # bash 用：read -rs -p '…' VENDOR_PW
 python3 -c '
 import json, os
 print(json.dumps({"username": "vendor01", "display_name": "<号商名>", "password": os.environ["VENDOR_PW"], "role": 1,
                   "admin_permissions": {"vendor_channel": {"manage": True}}}))' \
   | curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/user/; echo
+VENDOR_UID=$(curl -s -H @"$d/root.hdr" "$B/api/user/search?keyword=vendor01" \
+  | python3 -c 'import sys,json;d=json.load(sys.stdin)["data"];items=d["items"] if isinstance(d,dict) else d;print([u["id"] for u in items if u["username"]=="vendor01"][0])')
+echo "号商用户 id $VENDOR_UID"
+
+# 3) 绑定账号到供应商（root）
+printf '{"user_id":%d,"supplier_id":%d}' "$VENDOR_UID" "$SUPPLIER_ID" \
+  | curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/pool/supplier_users; echo
+
+# 4) 模型映射（Q6；每个「我们的模型名 × 云类型」一条，号商上 key 的 models 必须都在这里）
+curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
+  --data-binary '{"model":"<我们的模型名>","cloud_type":"aws","upstream_model":"<云上的模型或部署名>"}' $B/api/pool/model_map; echo
 ```
 
-- 用户名不超过 12 个字符。建普通用户不需要二次验证（建管理员才要）。
-- **TODO（Q4）**：PR #2 加上 `users.supplier_id` 后，这里补设号商对应的 supplier。
-- **怎么验**（用号商账号登录拿令牌，只在本机内存里用）：
+- 用户名不超过 12 个字符。
+- **怎么验**（用号商账号登录拿令牌，只在本机文件里用）：
   ```bash
   python3 -c 'import json,os;print(json.dumps({"username":"vendor01","password":os.environ["VENDOR_PW"]}))' \
     | curl -s -X POST $B/api/user/login -H 'Content-Type: application/json' --data-binary @- \
     | python3 -c 'import sys,json;print("Authorization: Bearer "+json.load(sys.stdin)["data"]["access_token"])' > "$d/v.hdr"
-  curl -s -H @"$d/v.hdr" $B/api/vendor/summary; echo          # 期望 "success":true,"total_keys":0
-  curl -s -o /dev/null -w '%{http_code}\n' -H @"$d/v.hdr" $B/api/user/        # 期望 403
-  curl -s -o /dev/null -w '%{http_code}\n' -H @"$d/v.hdr" $B/api/option/      # 期望 403
+  curl -s -H @"$d/v.hdr" $B/api/supplier/summary; echo            # 期望 "success":true，keys 各项为 0，target_tpm 为第 1 步的值
+  curl -s -H @"$d/v.hdr" "$B/api/channel/?p=1&page_size=10"; echo # 期望 "total":0（看不到 A5 的我方 key）
+  for p in /api/user/ /api/option/ /api/channel/test /api/pool/suppliers; do
+    curl -s -o /dev/null -w "$p %{http_code}\n" -H @"$d/v.hdr" $B$p    # 期望都是 403
+  done
+  curl -s -H @"$d/root.hdr" $B/api/pool/model_map; echo           # 第 4 步的映射都在
   unset ROOT_PW VENDOR_PW; rm -P "$d"/*; rmdir "$d"
   ```
-- **回滚**：root 在用户管理里禁用或删除 `vendor01`。
+- 第 3 步之前用号商令牌调任何号商接口都应该是 403 `VENDOR_SUPPLIER_NOT_BOUND`。
+- **回滚**：root 在用户管理里禁用或删除 `vendor01`；解绑：`{"user_id":<id>,"supplier_id":0}` 再调一次第 3 步；停用这家：`PUT /api/pool/suppliers/<id>` 设 `"status":2`；模型映射 `DELETE /api/pool/model_map/<id>`。
 
 ### A7 ALB、证书、DNS（你，控制台 + kubectl；A3 之后）
 
@@ -575,29 +623,23 @@ print(json.dumps({"username": "vendor01", "display_name": "<号商名>", "passwo
 ### A8 号商建访问令牌、冒烟（号商 + 你）
 
 - **号商操作**：登录 `https://<VENDOR_DOMAIN>` → 改初始密码、开两步验证 → 个人设置 → 访问令牌 → 新建：权限只勾「Vendor Channels / Manage own vendor channels」（scope `vendor_channel:manage`），设有效期。新建时要再验证一次密码；令牌只显示一次，号商自己填进上号器。
-- **号商能用的接口**（PR #2 `router/channel-router.go` 的 `vendorChannelHandlers` 和 `registerVendorStatsRoutes`；请求头 `Authorization: Bearer <令牌>`）：
+- **号商能用的接口**（契约第 7 节；PR #2 `router/channel-router.go` 的 `vendorChannelHandlers` 和 `registerSupplierRoutes`；请求头 `Authorization: Bearer <令牌>`）：
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/channel/` | 列出自己的渠道（不含 key） |
-| GET | `/api/channel/search` | 搜索自己的渠道 |
-| GET | `/api/channel/:id` | 查一条（只能是自己的） |
-| POST | `/api/channel/` | 上 key（单个或批量）；只收 type、key、name、models、tag、declared_tpm、aws_key_type，其余字段（base_url、代理、请求头等）丢弃 |
-| PUT | `/api/channel/` | 改自己的渠道 |
-| DELETE | `/api/channel/:id` | 下 key |
-| POST | `/api/channel/batch` | 批量下 key |
-| POST | `/api/channel/status/batch` | 批量启停 |
-| POST | `/api/channel/tag/disabled`、`/api/channel/tag/enabled` | 按 tag 启停 |
-| PUT | `/api/channel/tag` | 按 tag 改 |
-| GET | `/api/vendor/key_stats` | 每把 key 的网关状态和用量（读 key_stats） |
-| GET | `/api/vendor/summary` | 自己这一家的汇总 |
+| GET | `/api/channel/`、`/api/channel/search`、`/api/channel/:id` | 只看本家 key，带状态和用量字段（`pool_status`、`alive_seconds`、`requests_total` 等，契约第 7 节）；参数 `pool_status`、`include_removed`、`status`、`type`、`tag`；任何响应都不含 key |
+| POST | `/api/channel/`（`mode` = `single` / `batch`） | 上 key；`models` 为空时取映射表里该云的全部启用模型；只收 type、key、name、remark、models、tag、tpm_limit（或 declared_tpm）、settings，其余字段（base_url、代理、请求头等）不解析 |
+| PUT | `/api/channel/` | 改 name / remark / key / models / tag / tpm_limit / settings / type；已下线的 key 不能改 |
+| DELETE | `/api/channel/:id`；POST `/api/channel/batch` | 下 key（软删除，网关视为 retired） |
+| POST | `/api/channel/status/batch`、`/api/channel/tag/enabled`、`/api/channel/tag/disabled`；PUT `/api/channel/tag` | 启停、按标签操作；已下线的 key 不会被重新启用 |
+| GET | `/api/supplier/summary` | 本家汇总，含 `need_more_keys`、`gap_tpm` |
 
-其他渠道接口（测试、查余额、取 key、排序等）对号商一律 403。渠道类型只允许 `VENDOR_ALLOWED_CHANNEL_TYPES`（今晚 33 = AWS，Q6）。
+其他渠道接口（测试、查余额、取 key、排序等）和 `/api/pool/*` 对号商一律 403。渠道类型只允许 `VENDOR_ALLOWED_CHANNEL_TYPES`（33 = AWS，3 = Azure）。
 
 - **冒烟**：
   1. 号商用上号器传 1 个 key。
-  2. 号商 `GET /api/channel/` 只看到这一条，响应里没有 `key` 字段；`GET /api/vendor/key_stats` 有这一条（网关还没写 key_stats，`state` 为 null）；`GET /api/vendor/summary` 的 `state_counts` 是 `{"untracked":1}`。
-  3. 你用 `vroot` 登录后台：渠道列表里这一条的 `owner_id` 是 `vendor01` 的用户 ID；A5 加的我方渠道号商看不到。
+  2. 号商 `GET /api/channel/` 只看到这一条，`pool_status` 是 `pending`（网关还没写 key_stats），响应里没有 `key` 字段；`GET /api/supplier/summary` 的 `keys.pending` 是 1。
+  3. `newapi_app` 查 `SELECT id, supplier_id, left(key, 7) FROM channels;`：这一条的 `supplier_id` 是 A6 的 `SUPPLIER_ID`，key 前缀 `enc:v1:`；A5 的我方 key 号商看不到。
   4. 没有发生测活：`kubectl -n vendor-platform logs deploy/vendor-newapi --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出。
 - **回滚**：号商或 root 撤销令牌；root 删除该渠道。
 
@@ -622,12 +664,10 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 
 | 交什么 | 怎么交 |
 |---|---|
-| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`（N7 出现 `dns` 时改给 `10.88.2.135`，Q8） |
+| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`，账号 `gateway_ro`（N7 出现 `dns` 时改给 `10.88.2.135`，Q8） |
 | `gateway_ro` 密码、`POOL_KEY_ENCRYPTION_KEY` | 经团队密码库，不走聊天和工单。对方写进网关的 Secret 后，双方各自对文件算 `shasum -a 256 <文件> \| cut -c1-8`，sha8 一致即同一把 |
-| 网关能读什么 | A4 的 90 输出；channels 列清单等契约（Q4） |
-| key_stats | 已按 `sql/02` 建好，归 `gateway_ro`；网关要改表结构先改契约（Q5） |
-
----
+| 网关能读写什么 | 契约第 2、5、6 节；A4 的 90、91 输出 |
+| 拉取方式和解密 | 契约第 3 节（`pool_rev` 增量游标，回看重读 + 定期全量对账）、第 4 节（AES-256-GCM，`enc:v1:` 前缀，有测试向量） |
 
 ## 7. 整体回滚
 
@@ -679,15 +719,17 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 
 ## 附录 C 号商在 PR #2 里能看到什么、能做什么
 
-依据 PR #2 `aeb8bf1`：`router/channel-router.go`、`middleware/vendor_auth.go`、`middleware/auth.go`、`controller/vendor_channel.go`、`service/authz/resources_vendor.go`、`router/vendor_channel_test.go`。
+依据 PR #2 `3330f3a`：契约第 2、7 节，`router/channel-router.go`、`middleware/vendor_auth.go`、`middleware/auth.go`、`controller/supplier_channel.go`、`controller/pool_admin.go`、`service/authz/resources_vendor.go`，以及 A6 / A8 的本地实测。
 
-| 类别 | 号商（普通用户 + `vendor_channel:manage`） |
+| 类别 | 号商（普通用户 + `vendor_channel:manage` + 绑定供应商） |
 |---|---|
-| 渠道 | 只能看、改、删 `owner_id` 等于自己的渠道；任何响应都不含 key；写入只收 type、key、name、models、tag、declared_tpm、aws_key_type；渠道类型受 `VENDOR_ALLOWED_CHANNEL_TYPES` 限制，`TaskPlugin`、`Codex` 两类永远不允许 |
-| New API 对号商渠道 | 不选路、不测试、不查余额、不查上游模型（`owner_id > 0`） |
-| 统计 | `/api/vendor/key_stats`、`/api/vendor/summary` 只汇总自己的渠道 |
-| 其他后台接口 | 号商是普通用户，管理员接口（用户、日志、设置、兑换码等）一律 403 |
-| 访问令牌 | 只能给自己建；号商令牌必须带 `vendor_channel:manage` 才能调号商接口 |
+| 渠道 | 只能看、改、下线 `supplier_id` 等于自己所绑供应商的 key；任何响应都不含 key（明文或密文）；只收契约列出的字段；模型必须在映射表里；类型受 `VENDOR_ALLOWED_CHANNEL_TYPES` 限制，`TaskPlugin`、`Codex` 两类永远不允许 |
+| 存储 | key 以 AES-256-GCM 密文（`enc:v1:`）入库；`POOL_KEY_ENCRYPTION_KEY` 没配时拒绝写入，不回退明文 |
+| New API 对供应商渠道 | 不选路、不测试、不查余额、不查上游模型；`group` 固定 `vendor-isolated` |
+| 统计 | 渠道列表里的状态和用量字段、`/api/supplier/summary`，都只算本家 |
+| 其他后台接口 | 号商是普通用户，管理员接口（用户、日志、设置、`/api/pool/*` 等）一律 403 |
+| 访问令牌 | 只能给自己建；号商令牌要带 `vendor_channel:manage`（或旧版令牌）才能调号商接口 |
+| 没绑供应商 / 绑到 `internal` | 号商接口一律 403 `VENDOR_SUPPLIER_NOT_BOUND`；root 绑到 `internal` 会被拒 |
 
 ## 附录 D 本地实测记录（2026-12-01，Mac 本机 Docker，用完已清理）
 
@@ -695,12 +737,12 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 |---|---|---|
 | 探针脚本 | 从 `probe/pg-rw-job.yaml` 原样取出脚本；`postgres:16-alpine`（同一 digest）以 uid 70、只读根文件系统运行；对端社区版 `postgres:16` | 正常时每秒一行 ok；PG 暂停 6 秒记 `timeout`、PG 停掉记 `dns`（docker 网络里容器名解析不到）、恢复后自动转 ok；汇总的总次数、失败次数、最长连续失败秒数、p50/p99 与逐行输出核对一致；SIGTERM 时先打印汇总再以 4 退出；Secret 缺键以 3 退出；日志里没有主机名和密码 |
 | K1 生成密钥 | 本机临时目录 | 6 个文件权限 600、目录 700；长度 28 / 64 / 44，POOL key 解码 32 字节；值未输出；用完已删 |
-| 镜像构建 | PR #2 `aeb8bf1` 源码（`git archive` 导出），仓库根 `Dockerfile`，本机原生 arm64 | 第一次在 `go mod download` 报 `proxy.golang.org … EOF`；按 C4 的做法加 `GOPROXY=https://goproxy.cn,direct` 后构建成功。amd64 构建没在本机跑 |
-| SQL 01 / 02 | 社区版 `postgres:16`，超级用户模拟控制台建 `newapi_app`、`gateway_ro` 和库 `newapi`（owner `newapi_app`） | 01 以 `newapi_app` 执行通过（public schema 的 REVOKE/GRANT 不需要高权限）；02 以 `gateway_ro` 执行通过，key_stats owner 为 `gateway_ro` |
-| New API 启动 | 上面的镜像，环境变量与 `k8s/10-deployment.yaml` 一致，`SQL_DSN` 用 `newapi_app` | 迁移成功；重启后第二次启动正常；key_stats 归网关账号不影响启动 |
+| 镜像构建 | PR #2 `3330f3a` 源码（`git archive` 导出），仓库根 `Dockerfile`，本机原生 arm64 | 直接构建在 `go mod download` 报 `proxy.golang.org … EOF`；用 C4 里那条 `sed` 加 `GOPROXY=https://goproxy.cn,direct` 后构建成功。amd64 构建没在本机跑 |
+| SQL 01–03、90、91 | 社区版 `postgres:16`，超级用户模拟控制台建 `newapi_app`、`gateway_ro` 和库 `newapi`（owner `newapi_app`）；New API 先启动完成迁移 | 01–03 以 `newapi_app` 执行通过（public schema 的 REVOKE / GRANT 不需要高权限），03 重复执行也通过；90 的 17 行全部一致；91 在加了 `internal` key、号商 key 和一条 `supplier_id = 0` 的平台渠道后，`gateway_ro` 看到 0 条平台渠道、2 条供应商渠道；号商下线的 key 在网关视角是 `status = 2`、`pool_removed_at > 0` |
+| New API 启动 | 上面的镜像，非密钥环境变量从 `k8s/10-deployment.yaml` 原样取出，`SQL_DSN` 用 `newapi_app` | 迁移成功并自动建出 `internal` 供应商；重启后第二次启动正常 |
 | A3 | 同上，port-forward 换成本机端口映射 | setup、登录、9 个 option、注册被拒全部符合 |
-| A6 / A8 | 同上，建 `vendor01`、`vendor99` 两个号商 | 普通用户 + `vendor_channel:manage` 建成功（不需要二次验证）；号商调 `/api/user/`、`/api/option/`、`/api/channel/test` 均 403；`vendor99` 上 type 33 成功、base_url 被丢弃、type 1 被拒（`channel type is not allowed for vendor channels`）；`vendor01` 列表为空、查 `vendor99` 的渠道返回 `record not found`；root 加的渠道 `owner_id = 0`、号商的 `owner_id` = 号商用户 ID；`/api/vendor/key_stats`、`/api/vendor/summary` 能联表读网关账号所有的 key_stats（网关写入一行后 summary 从 `untracked` 变成 `pending`） |
-| SQL 03 / 90 | 同上，New API 已迁移出全部表 | 03 原样执行：`REVOKE` 成功后在列清单占位处报语法错误停下，没有多授；90 只有 `gw channels some column SELECT` 一行不一致。把占位换成测试用列清单后，90 全部一致；`gateway_ro` 读授权列成功，读 `key` 列、读 `users`、建表均被拒，写 key_stats 成功 |
+| A5 | 同上，key 从 600 文件读 | 管理员不填 `supplier_id` 的 key 归 `internal`，库里是 `enc:v1:` 密文 |
+| A6 / A8 | 同上，建 2 家供应商、2 个号商 | 建供应商、建号商、按 `user/search` 取 id、绑定都成功；绑到 `internal` 被拒；绑定前号商接口 403 `VENDOR_SUPPLIER_NOT_BOUND`；号商上 type 33 成功，列表里 `cloud_type=aws`、`pool_status=pending`、没有 key 字段；模型不在映射表、type 1 都被拒；另一家号商列表为 0；summary 的 `keys.pending=1`、`need_more_keys=true`；号商调 `/api/user/`、`/api/option/`、`/api/channel/test`、`/api/pool/suppliers` 均 403；号商下线后 `pool_status=retired` |
 | 清单校验 | kubeconform v0.8.0（容器版），Kubernetes 1.33 schema，严格模式 | `k8s/`、`probe/` 共 12 个资源：11 个通过，AlbConfig 是 CRD 跳过 |
 
 **没有实测的**：PolarDB 上的 SQL 行为与控制台建账号；VPC 对等连接、路由、安全组；ACK Serverless、ECI 免密拉取、`eci-vswitch` 注解、Poseidon 网络策略、ALB 注解与访问白名单；ACR VPC 访问；上号器。
