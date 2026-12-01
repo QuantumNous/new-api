@@ -246,6 +246,24 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 			Arguments: chatArgumentsRawMessage(toolCall.Function.Arguments),
 		}, nil
 	}
+	if toolCall.Type == dto.CustomType && len(toolCall.Custom) > 0 {
+		var custom struct {
+			Name  string `json:"name"`
+			Input string `json:"input"`
+		}
+		if err := kitutil.Unmarshal(toolCall.Custom, &custom); err == nil {
+			namespace, name := tools.ResponsesToolName(strings.TrimSpace(custom.Name))
+			return dto.ResponsesOutput{
+				Type:      responsesOutputTypeCustomToolCall,
+				ID:        callID,
+				Status:    status,
+				CallId:    callID,
+				Name:      name,
+				Namespace: namespace,
+				Input:     chatArgumentsRawMessage(custom.Input),
+			}, nil
+		}
+	}
 	return dto.ResponsesOutput{
 		Type:      toolCall.Type,
 		ID:        callID,
