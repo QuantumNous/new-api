@@ -1,5 +1,5 @@
-# 供应商平台隔离区（夜A）：命名空间。
-# 集群：隔离区 ACK Serverless（us-east-1，VPC vendor-iso 10.88.0.0/16）。不要 apply 到其他集群。
+# 供应商平台隔离区：命名空间。
+# 集群：隔离区 ACK Serverless（us-east-1，VPC vpc-0xijftdgk8g1m6sw7tcan 10.88.0.0/16）。不要 apply 到其他集群。
 apiVersion: v1
 kind: Namespace
 metadata:

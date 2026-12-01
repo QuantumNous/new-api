@@ -1,10 +1,11 @@
-# 供应商平台隔离区（夜A）：网络策略。需要 ACK Serverless Pro 集群 + Poseidon 组件，
-# 安装时勾选「为 ACS/ECI 实例启用 NetworkPolicy」（RUNBOOK 第 1 步）。集群不支持时不要 apply 本文件，
+# 供应商平台隔离区：网络策略。需要 ACK Serverless Pro 集群 + Poseidon 组件，
+# 安装时勾选「为 ACS/ECI 实例启用 NetworkPolicy」（RUNBOOK C1）。集群不支持时不要 apply 本文件，
 # 改用 ECI 专用安全组（RUNBOOK 附录 B），Deployment 里的 eci-security-group 注解去掉注释。
 #
-# 这一层是「纵深」：隔离区 VPC 本身没有 NAT、ECI 不绑 EIP，Pod 本来就出不了公网。
-# 这里再把 Pod 能连的内网地址收窄到 PG 和集群 DNS，挡住 VPC 内其他地址和阿里云内网服务端点（100.64.0.0/10）。
-# 镜像拉取由 ECI 在容器启动前完成，是否受本策略约束未实测（RUNBOOK 第 7 步有验证方法）。
+# 这一层是「纵深」：隔离区 VPC 本身没有 NAT、ECI 不绑 EIP，Pod 本来就出不了公网；
+# 到生产只有对等连接这一条路，且集群安全组出方向拒绝 172.16.0.0/12（RUNBOOK N8）。
+# 这里再把 Pod 能连的内网地址收窄到 PG 和集群 DNS，挡住 VPC 内其他地址、对等连接对端和阿里云内网服务端点（100.64.0.0/10）。
+# 镜像拉取由 ECI 在容器启动前完成，是否受本策略约束未实测（RUNBOOK C6 用 psql Pod 先验）。
 
 # 1) 命名空间默认全拒（进、出都拒）。
 apiVersion: networking.k8s.io/v1
@@ -19,7 +20,7 @@ spec:
     - Egress
 ---
 # 2) New API 与一次性 psql 运维 Pod：只出到 PG（交换机 vendor-iso-1b 10.88.2.0/24 的 5432）和集群 DNS。
-#    PolarDB 集群地址固定在建集群时选的交换机里；执行人在 RUNBOOK 第 0 步核对它确实落在 10.88.2.0/24。
+#    PolarDB 集群地址 pc-0xir7cuuq82lulka1 的私网 IP 是 10.88.2.135（12-01 核实），落在这一段。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

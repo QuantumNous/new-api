@@ -1,4 +1,4 @@
-# 供应商平台隔离区（夜A）：Service。ALB Ingress 后端直接挂 ECI Pod IP。
+# 供应商平台隔离区：Service。ALB Ingress 后端直接挂 ECI Pod IP。
 apiVersion: v1
 kind: Service
 metadata:

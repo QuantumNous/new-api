@@ -1,18 +1,22 @@
-# 供应商平台隔离区（夜A）：New API 官方原版 v1.0.0-rc.52。
+# 供应商平台隔离区：New API + 号商隔离补丁（fork Lightspeed-Intelligence/new-api 分支 feat/vendor-isolation，PR #2）。
 #
-# ${image}、${vendor_domain} 由流水线（deploy/vendor-iso/pipeline.yaml）或执行人手工替换，取值形如
-#   image         = <ACR_VPC_REGISTRY>/vendor-iso/new-api:v1.0.0-rc.52
-#   vendor_domain = 号商访问的独立域名（未定，占位 <VENDOR_DOMAIN>），不带 https://
+# 集群：隔离区 ACK Serverless（us-east-1，VPC vpc-0xijftdgk8g1m6sw7tcan 10.88.0.0/16）。不要 apply 到其他集群。
+#
+# ${image}、${vendor_domain} 由执行人在 apply 前替换（RUNBOOK A2），取值形如
+#   image         = lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@sha256:<C4 记下的 digest>
+#                   必须按 digest 引用，不用 tag（RUNBOOK A2 的渲染命令会检查）
+#   vendor_domain = 号商访问的独立域名（占位 <VENDOR_DOMAIN>），不带 https://
 #   未替换就 apply 会让 Pod 启动即退出（SESSION_COOKIE_TRUSTED_URL 校验失败），不会带病上线。
-# 上游镜像 calciumion/new-api:v1.0.0-rc.52 的多架构索引 digest：
-#   sha256:3015ce453f9a0cc1b4f332e145b5006a813f0b9a03e7c7573fde9a6ae528f015（2026-12-01 实拉核对）
 #
-# 副本数固定 1，理由和升到 2 的条件见 RUNBOOK「附录 A 多副本」。
-# Secret 只引用名字和键名，值由执行人生成后写入（RUNBOOK 第 5 步）：
-#   vendor-newapi-db  / dsn             New API 连隔离区 PG 的 DSN
-#   vendor-newapi-app / session_secret  登录会话签名；多副本时必须一致
-#   vendor-newapi-app / crypto_secret   敏感字段加密；一旦写入数据就不能换
-#   vendor-acr-pull                     拉 ACR 镜像的 dockerconfigjson
+# 副本数固定 1，发布策略 Recreate：只有 master 跑数据库迁移和定时任务，滚动发布会短暂出现两个 master。
+# 理由和升到 2 副本的条件见 RUNBOOK 附录 A。
+#
+# Secret vendor-newapi（RUNBOOK A1 建；这里只引用名字和键名）：
+#   SESSION_SECRET           登录会话签名
+#   CRYPTO_SECRET            敏感字段加密；写入数据后不能换
+#   SQL_DSN                  postgres://newapi_app:<密码>@<PolarDB 集群地址>:5432/newapi?sslmode=...
+#   POOL_KEY_ENCRYPTION_KEY  号池凭证加密密钥，base64 编码的 32 字节；网关要用同一把。
+#                            TODO：PR #2 aeb8bf1 还没有读取这个变量的代码，变量名以 PR #2 合入代码为准。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,10 +30,7 @@ spec:
   revisionHistoryLimit: 5
   progressDeadlineSeconds: 600
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       app: vendor-newapi
@@ -41,12 +42,15 @@ spec:
       annotations:
         # 不给 ECI 绑公网 EIP：隔离区出网全禁。
         k8s.aliyun.com/eci-with-eip: "false"
-        # 若集群不支持 NetworkPolicy（见 RUNBOOK 第 1 步 / 附录 B），改用专用安全组：
-        # 去掉下一行注释并填安全组 ID，安全组规则见附录 B。
+        # 免密拉同账号美东 ACR 企业版 lightspeed（cri-osnpqvv6y9x9qrqw），走它的 VPC 地址。
+        # 不生效时（Pod 事件里拉镜像 401/403）改用 imagePullSecrets，见 RUNBOOK C6「拉不到镜像时」。
+        k8s.aliyun.com/acr-instance-ids: "cri-osnpqvv6y9x9qrqw"
+        # 只放在交换机 1a（10.88.1.0/24）。1b（10.88.2.0/24）是 PolarDB 所在段，生产路由表把它指向了对等连接，
+        # Pod 不放进这一段，生产侧就没有到 Pod 的路由。
+        k8s.aliyun.com/eci-vswitch: "vsw-0xi2pijvf6nh70kzi2quj"
+        # 若集群不支持 NetworkPolicy（RUNBOOK C1 / 附录 B），改用专用安全组：去掉下一行注释并填安全组 ID。
         # k8s.aliyun.com/eci-security-group: "<SG_VENDOR_NEWAPI_POD>"
     spec:
-      imagePullSecrets:
-        - name: vendor-acr-pull
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
@@ -66,18 +70,27 @@ spec:
             - name: SQL_DSN
               valueFrom:
                 secretKeyRef:
-                  name: vendor-newapi-db
-                  key: dsn
+                  name: vendor-newapi
+                  key: SQL_DSN
             - name: SESSION_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: vendor-newapi-app
-                  key: session_secret
+                  name: vendor-newapi
+                  key: SESSION_SECRET
             - name: CRYPTO_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: vendor-newapi-app
-                  key: crypto_secret
+                  name: vendor-newapi
+                  key: CRYPTO_SECRET
+            - name: POOL_KEY_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: POOL_KEY_ENCRYPTION_KEY
+            # 号商能建的渠道类型（PR #2 controller/vendor_channel.go，环境变量 VENDOR_ALLOWED_CHANNEL_TYPES）：
+            # 33 = AWS，3 = Azure。代码默认值 33（只 AWS）。今晚放不放 Azure 见 RUNBOOK 待确认 Q6。
+            - name: VENDOR_ALLOWED_CHANNEL_TYPES
+              value: "33"
             # 单副本即 master（NODE_TYPE 不设 = master）。升多副本时新增的副本才设 slave。
             - name: NODE_TYPE
               value: master
@@ -85,7 +98,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            # 连接池：默认 MaxOpen=1000，压到 20；PG 侧 vendor_newapi 的 CONNECTION LIMIT 是 60。
+            # 连接池：代码默认 MaxOpen=1000，压到 20。
             - name: SQL_MAX_OPEN_CONNS
               value: "20"
             - name: SQL_MAX_IDLE_CONNS
@@ -98,7 +111,7 @@ spec:
               value: "true"
             - name: SESSION_COOKIE_TRUSTED_URL
               value: https://${vendor_domain}
-            # 夜A 不用中转能力，关掉会主动访问上游的后台任务（出网本来就禁，这里避免无谓的失败重试）。
+            # 隔离区 New API 只存凭证不中转，关掉会主动访问上游的后台任务（出网本来就禁，这里避免无谓的失败重试）。
             # CHANNEL_TEST_ENABLED=false 会强制覆盖界面上的「定时测试渠道」开关。
             - name: CHANNEL_TEST_ENABLED
               value: "false"
