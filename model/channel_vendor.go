@@ -20,20 +20,21 @@ const VendorChannelGroup = "vendor-isolated"
 // migrates it (docs/vendor-pool-pg-contract.md).
 const keyStatsTable = "key_stats"
 
-// Pool statuses of a supplier key. The gateway writes all but retired and
-// standby to key_stats; a key taken off the pool reads as retired, and a
-// listed standby key as standby, whatever key_stats says.
+// Pool statuses of a supplier key, named as the gateway writes them to
+// key_stats.state (pending/active/cooling/dead/removed); standby is New
+// API's own. A key taken off the pool reads as removed, and a listed standby
+// key as standby, whatever key_stats says.
 const (
 	PoolStatusPending = "pending"
 	PoolStatusActive  = "active"
 	PoolStatusCooling = "cooling"
 	PoolStatusDead    = "dead"
-	PoolStatusRetired = "retired"
+	PoolStatusRemoved = "removed"
 	PoolStatusStandby = "standby"
 )
 
 // PoolStatuses lists every pool status in display order.
-var PoolStatuses = []string{PoolStatusPending, PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRetired, PoolStatusStandby}
+var PoolStatuses = []string{PoolStatusPending, PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRemoved, PoolStatusStandby}
 
 // IsSupplierChannel reports whether a supplier owns the channel. New API
 // never relays through, tests, or queries the upstream of such a channel.
@@ -62,15 +63,42 @@ type KeyStat struct {
 	CacheWriteTokens *int64     `gorm:"column:cache_write_tokens"`
 	ListCostUsd      *float64   `gorm:"column:list_cost_usd"`
 	LastUsedAt       *time.Time `gorm:"column:last_used_at"`
+	// LastMinRequests and EffectiveTPM came with the 12-01 alignment; a
+	// key_stats table created before reads them as missing.
+	LastMinRequests *int64 `gorm:"column:last_min_requests"`
+	EffectiveTPM    *int64 `gorm:"column:effective_tpm"`
 }
 
-const keyStatColumns = `channel_id, state, state_reason, active_at, ended_at, cooldown_until, cooldown_count,
-	ramp_pct, last_min_tokens, requests, rate_limited, errors_total, input_tokens, output_tokens,
-	cache_read_tokens, cache_write_tokens, list_cost_usd, last_used_at`
+var keyStatColumns = []string{"channel_id", "state", "state_reason", "active_at", "ended_at", "cooldown_until", "cooldown_count",
+	"ramp_pct", "last_min_tokens", "requests", "rate_limited", "errors_total", "input_tokens", "output_tokens",
+	"cache_read_tokens", "cache_write_tokens", "list_cost_usd", "last_used_at"}
+
+// keyStatAlignedColumns are read only when the table has them (deploy SQL 02
+// adds them to an older table).
+var keyStatAlignedColumns = []string{"last_min_requests", "effective_tpm"}
 
 // KeyStatsTableExists reports whether the gateway has created key_stats.
 func KeyStatsTableExists() bool {
 	return DB.Migrator().HasTable(keyStatsTable)
+}
+
+// keyStatSelectColumns is keyStatColumns plus the aligned columns the table has.
+func keyStatSelectColumns() ([]string, error) {
+	columnTypes, err := DB.Migrator().ColumnTypes(keyStatsTable)
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(columnTypes))
+	for _, columnType := range columnTypes {
+		present[columnType.Name()] = true
+	}
+	columns := append([]string(nil), keyStatColumns...)
+	for _, column := range keyStatAlignedColumns {
+		if present[column] {
+			columns = append(columns, column)
+		}
+	}
+	return columns, nil
 }
 
 // GetKeyStats returns the key_stats rows of the channels, by channel id.
@@ -81,11 +109,15 @@ func GetKeyStats(channelIDs []int) (map[int]KeyStat, error) {
 	if len(channelIDs) == 0 || !KeyStatsTableExists() {
 		return stats, nil
 	}
+	columns, err := keyStatSelectColumns()
+	if err != nil {
+		return nil, err
+	}
 	var rows []KeyStat
 	for start := 0; start < len(channelIDs); start += 500 {
 		end := min(start+500, len(channelIDs))
 		var chunk []KeyStat
-		if err := DB.Table(keyStatsTable).Select(keyStatColumns).Where("channel_id IN ?", channelIDs[start:end]).Scan(&chunk).Error; err != nil {
+		if err := DB.Table(keyStatsTable).Select(columns).Where("channel_id IN ?", channelIDs[start:end]).Scan(&chunk).Error; err != nil {
 			return nil, err
 		}
 		rows = append(rows, chunk...)
@@ -99,7 +131,7 @@ func GetKeyStats(channelIDs []int) (map[int]KeyStat, error) {
 // PoolStatusOf is the status a supplier sees for a key.
 func PoolStatusOf(channel *Channel, stat *KeyStat) string {
 	if channel.PoolRemovedAt > 0 {
-		return PoolStatusRetired
+		return PoolStatusRemoved
 	}
 	if channel.PoolStandby {
 		return PoolStatusStandby
@@ -108,7 +140,7 @@ func PoolStatusOf(channel *Channel, stat *KeyStat) string {
 		return PoolStatusPending
 	}
 	switch *stat.State {
-	case PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRetired:
+	case PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRemoved:
 		return *stat.State
 	default:
 		return PoolStatusPending
@@ -116,12 +148,12 @@ func PoolStatusOf(channel *Channel, stat *KeyStat) string {
 }
 
 // keyStatsTrackedStates are the key_stats states that are not pending.
-var keyStatsTrackedStates = []string{PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRetired}
+var keyStatsTrackedStates = []string{PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRemoved}
 
 // FilterChannelsByPoolStatus confines a channels query to one pool status the
 // way PoolStatusOf decides it.
 func FilterChannelsByPoolStatus(query *gorm.DB, status string) *gorm.DB {
-	if status == PoolStatusRetired {
+	if status == PoolStatusRemoved {
 		return query.Where("channels.pool_removed_at > 0")
 	}
 	query = query.Where("channels.pool_removed_at = 0")
@@ -148,7 +180,7 @@ func FilterChannelsByPoolStatus(query *gorm.DB, status string) *gorm.DB {
 
 // RemoveSupplierChannels takes the supplier's channels among ids off the pool:
 // they stay in the table, disabled, with pool_removed_at set, so the gateway
-// sees them as retired. Keys already removed are left as they are. A
+// sees them as removed. Keys already removed are left as they are. A
 // supplierID of 0 removes supplier channels of any supplier (admins). In the
 // same transaction, every fingerprint a removed key held passes to its
 // earliest standby key.
@@ -212,14 +244,10 @@ const supplierKeyAttempts = 3
 
 // placeSupplierKey decides how a supplier may list a fingerprint: refused
 // when the supplier already lists it, standby when another supplier holds
-// it. excludeID leaves out the channel being edited.
-func placeSupplierKey(tx *gorm.DB, supplierID int, fingerprint string, excludeID int) (standby bool, err error) {
+// it.
+func placeSupplierKey(tx *gorm.DB, supplierID int, fingerprint string) (standby bool, err error) {
 	listed := func() *gorm.DB {
-		query := tx.Model(&Channel{}).Where("key_fingerprint = ? AND supplier_id > 0 AND pool_removed_at = 0", fingerprint)
-		if excludeID > 0 {
-			query = query.Where("id <> ?", excludeID)
-		}
-		return query
+		return tx.Model(&Channel{}).Where("key_fingerprint = ? AND supplier_id > 0 AND pool_removed_at = 0", fingerprint)
 	}
 	var own int64
 	if err := listed().Where("supplier_id = ?", supplierID).Count(&own).Error; err != nil {
@@ -283,7 +311,7 @@ func InsertSupplierChannel(channel *Channel) error {
 	var err error
 	for range supplierKeyAttempts {
 		err = DB.Transaction(func(tx *gorm.DB) error {
-			standby, err := placeSupplierKey(tx, channel.SupplierId, channel.KeyFingerprint, 0)
+			standby, err := placeSupplierKey(tx, channel.SupplierId, channel.KeyFingerprint)
 			if err != nil {
 				return err
 			}
@@ -305,52 +333,25 @@ func InsertSupplierChannel(channel *Channel) error {
 	return err
 }
 
-// UpdateSupplierChannel writes updates to a listed supplier channel. A new
-// fingerprint is placed by the first-come rule: refused when the supplier
-// lists it elsewhere, and refused when another supplier holds it unless the
-// channel is standby already, since the gateway may know the channel and
-// would never learn that it went standby. A holder that changes its key
-// hands its old fingerprint to the earliest standby.
-func UpdateSupplierChannel(id, supplierID int, updates map[string]any, fingerprint string) error {
-	var err error
-	for range supplierKeyAttempts {
-		err = DB.Transaction(func(tx *gorm.DB) error {
-			var current Channel
-			if err := tx.Select("id", "supplier_id", "key_fingerprint", "pool_standby").
-				Where("id = ? AND supplier_id = ? AND pool_removed_at = 0", id, supplierID).First(&current).Error; err != nil {
-				return err
-			}
-			released := ""
-			if fingerprint != "" && fingerprint != current.KeyFingerprint {
-				standby, err := placeSupplierKey(tx, supplierID, fingerprint, id)
-				if err != nil {
-					return err
-				}
-				if standby && !current.PoolStandby {
-					return ErrSupplierKeyUnavailable
-				}
-				updates["key_fingerprint"] = fingerprint
-				updates["pool_standby"] = standby
-				if !current.PoolStandby {
-					released = current.KeyFingerprint
-				}
-			}
-			if err := tx.Model(&Channel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-				return err
-			}
-			if released != "" {
-				return promoteSupplierStandby(tx, released)
-			}
-			return nil
-		})
-		if !isUniqueViolation(err) {
-			break
+// UpdateSupplierChannel writes updates to a listed supplier channel of the
+// supplier; gorm.ErrRecordNotFound means it is gone or removed. The key and
+// its fingerprint are never in updates: a supplier key cannot be changed in
+// place (a new credential is removed and uploaded again), so the first-come
+// placement of the channel never changes here.
+func UpdateSupplierChannel(id, supplierID int, updates map[string]any) error {
+	for _, column := range []string{"key", "key_fingerprint", "pool_standby", "supplier_id", "pool_removed_at"} {
+		if _, ok := updates[column]; ok {
+			return errors.New("a supplier channel update cannot write " + column)
 		}
 	}
-	if isUniqueViolation(err) {
-		return ErrSupplierKeyUnavailable
+	result := DB.Model(&Channel{}).Where("id = ? AND supplier_id = ? AND pool_removed_at = 0", id, supplierID).Updates(updates)
+	if result.Error != nil {
+		return result.Error
 	}
-	return err
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // CountSupplierChannelsByPoolStatus counts the channels of scope (a fresh

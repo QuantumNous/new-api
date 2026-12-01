@@ -338,6 +338,11 @@ func migrateDB() error {
 	if err := migrateOptionPrimaryKey(DB); err != nil {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
+	// Before AutoMigrate, or it would add the new limit columns empty beside
+	// the old ones.
+	if err := renameSupplierLimitColumns(DB); err != nil {
+		return fmt.Errorf("rename supplier limit columns: %w", err)
+	}
 
 	err := DB.AutoMigrate(
 		&Channel{},

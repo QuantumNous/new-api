@@ -37,14 +37,24 @@ type Supplier struct {
 }
 
 // PoolModelMap maps one of our model names to the upstream model of a cloud
-// type. A supplier key may only serve models listed here for its cloud type.
+// type in a region; region "*" is the fallback for every region the map does
+// not name. A supplier key may only serve models that have an enabled row
+// for its cloud type, in any region.
 type PoolModelMap struct {
 	Id            int    `json:"id"`
-	Model         string `json:"model" gorm:"type:varchar(255);not null;uniqueIndex:idx_pool_model_map_model_cloud"`
-	CloudType     string `json:"cloud_type" gorm:"type:varchar(16);not null;uniqueIndex:idx_pool_model_map_model_cloud"`
+	Model         string `json:"model" gorm:"type:varchar(255);not null;uniqueIndex:idx_pool_model_map_model_cloud_region,priority:1"`
+	CloudType     string `json:"cloud_type" gorm:"type:varchar(16);not null;uniqueIndex:idx_pool_model_map_model_cloud_region,priority:2"`
+	Region        string `json:"region" gorm:"type:varchar(64);not null;default:'*';uniqueIndex:idx_pool_model_map_model_cloud_region,priority:3"`
 	UpstreamModel string `json:"upstream_model" gorm:"type:varchar(255);not null"`
 	Enabled       bool   `json:"enabled" gorm:"not null;default:true"`
 }
+
+// PoolModelMapAnyRegion is the region of a fallback mapping.
+const PoolModelMapAnyRegion = "*"
+
+// poolModelMapLegacyIndex is the (model, cloud_type) unique index the table
+// had before the region column; migrateSupplierPool drops it.
+const poolModelMapLegacyIndex = "idx_pool_model_map_model_cloud"
 
 func (PoolModelMap) TableName() string {
 	return "pool_model_map"
@@ -63,6 +73,11 @@ func PoolRevSupported() bool {
 // trigger and the key fingerprint indexes, and makes sure the internal
 // supplier exists.
 func migrateSupplierPool(db *gorm.DB) error {
+	if db.Migrator().HasIndex(&PoolModelMap{}, poolModelMapLegacyIndex) {
+		if err := db.Migrator().DropIndex(&PoolModelMap{}, poolModelMapLegacyIndex); err != nil {
+			return fmt.Errorf("drop %s: %w", poolModelMapLegacyIndex, err)
+		}
+	}
 	if err := installPoolRevTrigger(db); err != nil {
 		return fmt.Errorf("install pool_rev trigger: %w", err)
 	}
@@ -95,6 +110,43 @@ func installKeyFingerprintIndexes(db *gorm.DB) error {
 		if err := db.Exec(statement).Error; err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// supplierLimitColumnRenames are the declared limit columns renamed to the
+// gateway's names on 12-01 (old name, new name).
+var supplierLimitColumnRenames = [][2]string{
+	{"rpm_limit", "declared_rpm"},
+	{"tpm_start", "declared_tpm_start"},
+}
+
+// renameSupplierLimitColumns renames the old limit columns of channels before
+// AutoMigrate runs, so the values carry over and a column grant follows the
+// column. It is idempotent: nothing to do once the old column is gone. If
+// both columns exist (a build without this step ran AutoMigrate), values of
+// the old one fill the new one where it is still 0 and the old one is left
+// in place.
+func renameSupplierLimitColumns(db *gorm.DB) error {
+	migrator := db.Migrator()
+	if !migrator.HasTable(&Channel{}) {
+		return nil
+	}
+	for _, rename := range supplierLimitColumnRenames {
+		from, to := rename[0], rename[1]
+		if !migrator.HasColumn(&Channel{}, from) {
+			continue
+		}
+		if !migrator.HasColumn(&Channel{}, to) {
+			if err := migrator.RenameColumn(&Channel{}, from, to); err != nil {
+				return fmt.Errorf("rename channels.%s to %s: %w", from, to, err)
+			}
+			continue
+		}
+		if err := db.Exec(fmt.Sprintf("UPDATE channels SET %s = %s WHERE %s = 0 AND %s <> 0", to, from, to, from)).Error; err != nil {
+			return fmt.Errorf("copy channels.%s into %s: %w", from, to, err)
+		}
+		common.SysLog(common.LogText("channels.%s is left beside %s; drop it once nothing reads it", from, to))
 	}
 	return nil
 }
@@ -214,15 +266,16 @@ func SetUserSupplierID(userID int, supplierID int) error {
 
 func ListPoolModelMaps() ([]PoolModelMap, error) {
 	maps := make([]PoolModelMap, 0)
-	err := DB.Order("model, cloud_type").Find(&maps).Error
+	err := DB.Order("model, cloud_type, region").Find(&maps).Error
 	return maps, err
 }
 
-// EnabledPoolModels returns the enabled model names mapped for a cloud type.
+// EnabledPoolModels returns the model names that have an enabled mapping for
+// a cloud type in any region, once each.
 func EnabledPoolModels(cloudType string) ([]string, error) {
 	models := make([]string, 0)
 	err := DB.Model(&PoolModelMap{}).Where("cloud_type = ? AND enabled = ?", cloudType, true).
-		Order("model").Pluck("model", &models).Error
+		Distinct("model").Order("model").Pluck("model", &models).Error
 	return models, err
 }
 

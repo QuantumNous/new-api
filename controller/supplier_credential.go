@@ -293,13 +293,19 @@ func checkGCPServiceAccountKey(key string) (supplierKeyForm, string) {
 	return supplierKeyForm{stored: string(stored), normalized: account.ClientEmail + "\x00" + account.PrivateKeyID}, ""
 }
 
-// supplierKeyKind names what decides the format of a channel's key: a change
-// of kind needs the key sent again.
-func supplierKeyKind(channelType int, settings supplierSettings) string {
+// supplierCredentialKind names what, besides the key itself, decides which
+// credential a channel holds: the type, the key format (aws_key_type,
+// vertex_key_type) and the Azure resource the key belongs to. A change of it
+// is a change of credential, which a listed key does not allow. How the
+// gateway calls the cloud (aws_api_type, vertex_region, api_version) is not
+// part of it.
+func supplierCredentialKind(channelType int, settings supplierSettings) string {
 	kind := strconv.Itoa(channelType)
 	switch channelType {
 	case constant.ChannelTypeAws:
 		kind += "/" + string(settings.AwsKeyType)
+	case constant.ChannelTypeAzure:
+		kind += "/" + settings.AzureResource
 	case constant.ChannelTypeVertexAi:
 		kind += "/" + string(settings.VertexKeyType)
 	}
