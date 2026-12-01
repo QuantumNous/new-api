@@ -416,18 +416,26 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 
 	// A zero-priced expression means the model is free, mirroring the
 	// modelRatio == 0 / modelPrice == 0 checks on the ratio and per-call
-	// paths. Without this, a free tiered_expr model (such as `p * 0 + c * 0`)
-	// still opens a BillingSession, which rejects users whose balance is
-	// already <= 0 even though nothing would be charged.
+	// paths. It only applies when free-model pre-consume is disabled:
+	// EnableFreeModelPreConsume is what decides whether a free model still has
+	// to pass the wallet balance check, and the ratio path reads it the same
+	// way.
+	//
+	// rawCost == 0 alone is not proof of a free model: the estimate runs with
+	// completion, cache and media tokens at zero, so an expression such as
+	// `tier("base", c * 2)` also estimates to zero while charging for
+	// completion at settlement. PricesAtZero re-runs the expression across
+	// every token dimension before the request is exempted from the gate.
 	freeModel := false
+	zeroPricedExpression := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 		if groupRatioInfo.GroupRatio == 0 {
 			preConsumedQuota = 0
 			freeModel = true
+		} else if rawCost == 0 && billingexpr.PricesAtZero(exprStr, exprHash, requestInput) {
+			freeModel = true
+			zeroPricedExpression = true
 		}
-	}
-	if preConsumedQuota == 0 {
-		freeModel = true
 	}
 
 	snapshot := &billingexpr.BillingSnapshot{
@@ -447,6 +455,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		EstimatedFixedPrice:       trace.FixedPrice,
 		QuotaPerUnit:              common.QuotaPerUnit,
 		ExprVersion:               billingexpr.ExprVersion(exprStr),
+		ZeroPricedExpression:      zeroPricedExpression,
 	}
 	info.TieredBillingSnapshot = snapshot
 	info.BillingRequestInput = &requestInput

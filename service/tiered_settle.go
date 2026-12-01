@@ -222,12 +222,15 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 		// already yields 0 for a zero group ratio.
 		return nil
 	}
-	if snap.EstimatedQuotaBeforeGroup == 0 {
-		// The expression itself prices at zero (a free model, e.g.
-		// `p * 0 + c * 0`), independent of the group ratio. There is nothing to
-		// reserve, and opening a session here would gate the request on the
-		// user's balance and reject free traffic from users already in arrears,
-		// so keep the FreeModel decision made by the price helper.
+	if snap.ZeroPricedExpression {
+		// The expression prices at zero for any token usage, so there is
+		// nothing to reserve and nothing to settle. Opening a session here
+		// would gate the request on the user's balance and reject free traffic
+		// from users already in arrears, so keep the FreeModel decision made
+		// by the price helper. A zero estimate is not enough on its own:
+		// estimates run with completion tokens at zero, so a completion-priced
+		// expression would otherwise skip the balance check and be charged
+		// after settlement.
 		return nil
 	}
 
@@ -260,9 +263,9 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 		requestInput = *relayInfo.BillingRequestInput
 	}
 	if relayInfo.BillingImageCount != nil {
-		requestInput.ImageCount = *relayInfo.BillingImageCount
+		requestInput.ImageCount = relayInfo.BillingImageCount
 	} else if snap.EstimatedImageCount != nil {
-		requestInput.ImageCount = *snap.EstimatedImageCount
+		requestInput.ImageCount = snap.EstimatedImageCount
 	}
 
 	tr, err := billingexpr.ComputeTieredQuotaWithRequest(snap, params, requestInput)
