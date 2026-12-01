@@ -802,3 +802,54 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+// A zero-priced expression is classified as free only when free-model
+// pre-consume is disabled, and only after every token dimension is probed.
+// A completion-priced expression estimates to zero (the estimate runs with
+// completion tokens at 0) but must keep the wallet gate.
+func TestModelPriceHelperTieredZeroPricedExpression(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"free-test":"tiered_expr","output-only-test":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"free-test":"tier(\"base\", p * 0 + c * 0)","output-only-test":"tier(\"base\", c * 2)"}`,
+		"group_ratio_setting.group_ratio": `{"default":1.5}`,
+	}))
+
+	quotaSetting := operation_setting.GetQuotaSetting()
+	original := quotaSetting.EnableFreeModelPreConsume
+	quotaSetting.EnableFreeModelPreConsume = false
+	t.Cleanup(func() { quotaSetting.EnableFreeModelPreConsume = original })
+
+	for _, tc := range []struct {
+		name     string
+		model    string
+		wantFree bool
+	}{
+		{name: "zero-priced expression is free", model: "free-test", wantFree: true},
+		{name: "completion-priced expression keeps the gate", model: "output-only-test", wantFree: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				OriginModelName:     tc.model,
+				UserGroup:           "default",
+				UsingGroup:          "default",
+				BillingRequestInput: &billingexpr.RequestInput{},
+			}
+
+			price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantFree, price.FreeModel)
+			require.NotNil(t, info.TieredBillingSnapshot)
+			assert.Equal(t, tc.wantFree, info.TieredBillingSnapshot.ZeroPricedExpression)
+		})
+	}
+}
