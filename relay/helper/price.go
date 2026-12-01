@@ -414,12 +414,20 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, err
 	}
 
+	// A zero-priced expression means the model is free, mirroring the
+	// modelRatio == 0 / modelPrice == 0 checks on the ratio and per-call
+	// paths. Without this, a free tiered_expr model (such as `p * 0 + c * 0`)
+	// still opens a BillingSession, which rejects users whose balance is
+	// already <= 0 even though nothing would be charged.
 	freeModel := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 		if groupRatioInfo.GroupRatio == 0 {
 			preConsumedQuota = 0
 			freeModel = true
 		}
+	}
+	if preConsumedQuota == 0 {
+		freeModel = true
 	}
 
 	snapshot := &billingexpr.BillingSnapshot{
