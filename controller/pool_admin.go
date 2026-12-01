@@ -332,10 +332,6 @@ type poolModelMapInput struct {
 	Enabled       *bool   `json:"enabled"`
 }
 
-func validPoolCloudType(cloudType string) bool {
-	return cloudType == poolCloudAWS || cloudType == poolCloudAzure
-}
-
 func validPoolModelName(name string) bool {
 	return name != "" && len(name) <= 255 && !strings.Contains(name, ",")
 }
@@ -362,7 +358,7 @@ func CreatePoolModelMap(c *gin.Context) {
 		Enabled:       input.Enabled == nil || *input.Enabled,
 	}
 	if !validPoolModelName(entry.Model) || !validPoolCloudType(entry.CloudType) || entry.UpstreamModel == "" || len(entry.UpstreamModel) > 255 {
-		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws or azure"))
+		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws, azure, gcp or anthropic"))
 		return
 	}
 	var existing int64

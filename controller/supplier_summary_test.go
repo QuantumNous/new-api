@@ -16,10 +16,14 @@ func TestBuildSupplierSummary(t *testing.T) {
 		{PoolStatus: "dead", Status: common.ChannelStatusEnabled, EndedAt: &ended, AliveSeconds: 600, CreatedAt: now - 7200},
 		{PoolStatus: "dead", Status: common.ChannelStatusEnabled, EndedAt: &ended, AliveSeconds: 0, CreatedAt: now - 7200},
 		{PoolStatus: "retired", Status: common.ChannelStatusManuallyDisabled, CreatedAt: now - 2*86400},
+		{PoolStatus: "active", Status: common.ChannelStatusEnabled, RampPercent: 100, CreatedAt: now - 2*86400},
+		{PoolStatus: "active", Status: common.ChannelStatusManuallyDisabled, CreatedAt: now - 2*86400},
+		{PoolStatus: "standby", Status: common.ChannelStatusEnabled, TPMLimit: 7000, CreatedAt: now - 2*86400},
 	}
 	summary := buildSupplierSummary(views, 800, now)
-	assert.Equal(t, map[string]int64{"pending": 0, "active": 2, "cooling": 0, "dead": 2, "removed": 1}, summary.Keys)
-	assert.Equal(t, int64(1000), summary.CapacityTPMDeclared, "a disabled key adds no capacity")
+	assert.Equal(t, map[string]int64{"pending": 0, "active": 4, "cooling": 0, "dead": 2, "removed": 1, "standby": 1}, summary.Keys)
+	assert.Equal(t, int64(1000), summary.CapacityTPMDeclared, "a disabled or standby key adds no capacity")
+	assert.Equal(t, int64(1), summary.KeysWithoutLimit, "only enabled active keys without tpm_limit count")
 	assert.Equal(t, int64(500), summary.CapacityTPMCurrent)
 	assert.InDelta(t, 0.5, summary.Utilization, 1e-9)
 	assert.Zero(t, summary.GapTPM, "over target means no gap")

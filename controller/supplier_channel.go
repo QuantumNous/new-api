@@ -2,6 +2,8 @@ package controller
 
 import (
 	"errors"
+	"maps"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -26,10 +28,6 @@ import (
 // supplierChannelInput alone, carries an encrypted key, and keeps base URL,
 // proxy, overrides and mappings empty.
 
-// vendorAllowedChannelTypesEnv lists, comma separated, the channel types a
-// supplier channel may have; unset means AWS and Azure.
-const vendorAllowedChannelTypesEnv = "VENDOR_ALLOWED_CHANNEL_TYPES"
-
 var errVendorDatabase = common.NewMessage("Database error, please contact the administrator")
 
 // errVendorChannelNotUsable answers an admin action that would send a vendor
@@ -38,51 +36,51 @@ var errVendorChannelNotUsable = errors.New("vendor channels are only stored for 
 
 var errSupplierChannelRemoved = errors.New("the key has been removed from the pool; upload it again as a new key")
 
-// Cloud types of supplier channels, as the gateway and pool_model_map name them.
-const (
-	poolCloudAWS   = "aws"
-	poolCloudAzure = "azure"
-)
-
-func poolCloudType(channelType int) string {
-	switch channelType {
-	case constant.ChannelTypeAws:
-		return poolCloudAWS
-	case constant.ChannelTypeAzure:
-		return poolCloudAzure
-	default:
-		return ""
-	}
-}
-
 // supplierChannelInput is everything a vendor or an admin may write to a
 // supplier channel; any other channel field in the request is never decoded.
 type supplierChannelInput struct {
-	Id          int     `json:"id"`
-	Type        int     `json:"type"`
-	Key         string  `json:"key"`
-	Name        string  `json:"name"`
-	Remark      *string `json:"remark"`
-	Models      string  `json:"models"`
-	Tag         *string `json:"tag"`
-	DeclaredTPM *int64  `json:"declared_tpm"`
-	TPMLimit    *int64  `json:"tpm_limit"`
-	Settings    string  `json:"settings"`
+	Id            int      `json:"id"`
+	Type          int      `json:"type"`
+	Key           string   `json:"key"`
+	Name          string   `json:"name"`
+	Remark        *string  `json:"remark"`
+	Models        string   `json:"models"`
+	Tag           *string  `json:"tag"`
+	DeclaredTPM   *int64   `json:"declared_tpm"`
+	TPMLimit      *int64   `json:"tpm_limit"`
+	TPMStart      *int64   `json:"tpm_start"`
+	RPMLimit      *int64   `json:"rpm_limit"`
+	DailyUSDLimit *float64 `json:"daily_usd_limit"`
+	Settings      string   `json:"settings"`
 }
 
-// tpmLimit is the declared TPM of the input; tpm_limit wins over
-// declared_tpm. ok is false when neither is sent.
-func (input *supplierChannelInput) tpmLimit() (value int64, ok bool, err error) {
-	switch {
-	case input.TPMLimit != nil:
-		value, ok = *input.TPMLimit, true
-	case input.DeclaredTPM != nil:
-		value, ok = *input.DeclaredTPM, true
+// maxDailyUSDLimit bounds daily_usd_limit to what its numeric(18,6) column holds.
+const maxDailyUSDLimit = 1e12
+
+// limitUpdates returns the declared limits the input sends, by column, all
+// checked not negative; tpm_limit wins over declared_tpm.
+func (input *supplierChannelInput) limitUpdates() (map[string]any, error) {
+	updates := map[string]any{}
+	tpm := input.TPMLimit
+	if tpm == nil {
+		tpm = input.DeclaredTPM
 	}
-	if value < 0 {
-		return 0, ok, errors.New("tpm_limit cannot be negative")
+	for column, value := range map[string]*int64{"declared_tpm": tpm, "tpm_start": input.TPMStart, "rpm_limit": input.RPMLimit} {
+		if value == nil {
+			continue
+		}
+		if *value < 0 {
+			return nil, errors.New("tpm_limit, tpm_start and rpm_limit cannot be negative")
+		}
+		updates[column] = *value
 	}
-	return value, ok, nil
+	if input.DailyUSDLimit != nil {
+		if *input.DailyUSDLimit < 0 || *input.DailyUSDLimit > maxDailyUSDLimit {
+			return nil, errors.New("daily_usd_limit must be between 0 and 1e12")
+		}
+		updates["daily_usd_limit"] = *input.DailyUSDLimit
+	}
+	return updates, nil
 }
 
 type supplierAddChannelRequest struct {
@@ -93,7 +91,7 @@ type supplierAddChannelRequest struct {
 func vendorAllowedChannelTypes() []int {
 	raw, ok := os.LookupEnv(vendorAllowedChannelTypesEnv)
 	if !ok {
-		raw = strconv.Itoa(constant.ChannelTypeAws) + "," + strconv.Itoa(constant.ChannelTypeAzure)
+		return slices.Clone(defaultVendorChannelTypes)
 	}
 	types := make([]int, 0)
 	for part := range strings.SplitSeq(raw, ",") {
@@ -109,9 +107,17 @@ func vendorAllowedChannelTypes() []int {
 // background, which would send a supplier key upstream.
 var vendorDeniedChannelTypes = []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeCodex}
 
+// checkVendorChannelType refuses a type a supplier channel may not have, and
+// names the ones it may.
 func checkVendorChannelType(channelType int) error {
-	if slices.Contains(vendorDeniedChannelTypes, channelType) || !slices.Contains(vendorAllowedChannelTypes(), channelType) {
-		return errors.New("channel type is not allowed for vendor channels")
+	allowed := make([]string, 0)
+	for _, allowedType := range vendorAllowedChannelTypes() {
+		if poolCloudType(allowedType) != "" && !slices.Contains(vendorDeniedChannelTypes, allowedType) {
+			allowed = append(allowed, strconv.Itoa(allowedType))
+		}
+	}
+	if poolCloudType(channelType) == "" || !slices.Contains(allowed, strconv.Itoa(channelType)) {
+		return errors.New("channel type is not allowed for vendor channels; allowed types: " + strings.Join(allowed, ","))
 	}
 	return nil
 }
@@ -167,11 +173,14 @@ func resolveSupplierModels(models string, channelType int, mapped bool) (string,
 
 // supplierSettings is everything a supplier channel keeps in its settings
 // column, which the gateway reads. An Azure endpoint is given by resource
-// name and API version; the gateway builds the URL, so no address is stored.
+// name and API version, a Vertex one by region; the gateway builds the URL,
+// so no address is stored.
 type supplierSettings struct {
-	AwsKeyType    dto.AwsKeyType `json:"aws_key_type,omitempty"`
-	AzureResource string         `json:"azure_resource,omitempty"`
-	ApiVersion    string         `json:"api_version,omitempty"`
+	AwsKeyType    dto.AwsKeyType    `json:"aws_key_type,omitempty"`
+	AzureResource string            `json:"azure_resource,omitempty"`
+	ApiVersion    string            `json:"api_version,omitempty"`
+	VertexKeyType dto.VertexKeyType `json:"vertex_key_type,omitempty"`
+	VertexRegion  string            `json:"vertex_region,omitempty"`
 }
 
 var (
@@ -182,29 +191,9 @@ var (
 // sanitizeSupplierSettings keeps only the settings of supplierSettings that
 // apply to the channel type and validates them.
 func sanitizeSupplierSettings(channelType int, raw string) (string, error) {
-	var settings supplierSettings
-	if strings.TrimSpace(raw) != "" {
-		if err := common.UnmarshalJsonStr(raw, &settings); err != nil {
-			return "", errors.New("invalid channel settings format")
-		}
-	}
-	kept := supplierSettings{}
-	switch channelType {
-	case constant.ChannelTypeAws:
-		switch settings.AwsKeyType {
-		case "", dto.AwsKeyTypeAKSK, dto.AwsKeyTypeApiKey:
-		default:
-			return "", errors.New("invalid aws_key_type")
-		}
-		kept.AwsKeyType = settings.AwsKeyType
-	case constant.ChannelTypeAzure:
-		if !azureResourcePattern.MatchString(settings.AzureResource) {
-			return "", errors.New("azure_resource must match ^[a-z0-9][a-z0-9-]{1,62}$")
-		}
-		if settings.ApiVersion != "" && !azureApiVersionPattern.MatchString(settings.ApiVersion) {
-			return "", errors.New("api_version must look like 2024-10-21 or 2024-10-21-preview")
-		}
-		kept.AzureResource, kept.ApiVersion = settings.AzureResource, settings.ApiVersion
+	kept, err := parseSupplierSettings(channelType, raw)
+	if err != nil {
+		return "", err
 	}
 	if kept == (supplierSettings{}) {
 		return "", nil
@@ -214,6 +203,49 @@ func sanitizeSupplierSettings(channelType int, raw string) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// parseSupplierSettings is sanitizeSupplierSettings before encoding. A Vertex
+// key type left empty is json, as New API reads it.
+func parseSupplierSettings(channelType int, raw string) (supplierSettings, error) {
+	var settings supplierSettings
+	if strings.TrimSpace(raw) != "" {
+		if err := common.UnmarshalJsonStr(raw, &settings); err != nil {
+			return supplierSettings{}, errors.New("invalid channel settings format")
+		}
+	}
+	kept := supplierSettings{}
+	switch channelType {
+	case constant.ChannelTypeAws:
+		switch settings.AwsKeyType {
+		case "", dto.AwsKeyTypeAKSK, dto.AwsKeyTypeApiKey:
+		default:
+			return supplierSettings{}, errors.New("invalid aws_key_type")
+		}
+		kept.AwsKeyType = settings.AwsKeyType
+	case constant.ChannelTypeAzure:
+		if !azureResourcePattern.MatchString(settings.AzureResource) {
+			return supplierSettings{}, errors.New("azure_resource must match ^[a-z0-9][a-z0-9-]{1,62}$")
+		}
+		if settings.ApiVersion != "" && !azureApiVersionPattern.MatchString(settings.ApiVersion) {
+			return supplierSettings{}, errors.New("api_version must look like 2024-10-21 or 2024-10-21-preview")
+		}
+		kept.AzureResource, kept.ApiVersion = settings.AzureResource, settings.ApiVersion
+	case constant.ChannelTypeVertexAi:
+		switch settings.VertexKeyType {
+		case "", dto.VertexKeyTypeJSON:
+			kept.VertexKeyType = dto.VertexKeyTypeJSON
+		case dto.VertexKeyTypeAPIKey:
+			kept.VertexKeyType = dto.VertexKeyTypeAPIKey
+		default:
+			return supplierSettings{}, errors.New("vertex_key_type must be json or api_key")
+		}
+		if settings.VertexRegion != "" && !vertexRegionPattern.MatchString(settings.VertexRegion) {
+			return supplierSettings{}, errors.New("vertex_region must match ^(global|[a-z]+-[a-z]+[0-9]+)$")
+		}
+		kept.VertexRegion = settings.VertexRegion
+	}
+	return kept, nil
 }
 
 // storedSupplierSettings re-sanitizes stored settings for display; invalid
@@ -233,27 +265,22 @@ func checkSupplierRemark(remark *string) error {
 	return nil
 }
 
-// encryptSupplierKey trims and encrypts one key. A key with a line break is
-// refused: a supplier channel holds exactly one key.
-func encryptSupplierKey(key string) (string, error) {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return "", errors.New("channel key cannot be empty")
-	}
-	if strings.Contains(key, "\n") {
-		return "", errors.New("a vendor channel holds exactly one key")
-	}
-	return common.EncryptPoolKey(key)
-}
-
 func supplierDatabaseError(c *gin.Context, action string, err error) {
 	common.SysError(common.LogText("supplier channel %s failed: user_id=%d, error=%v", action, c.GetInt("id"), err))
 	common.ApiError(c, errVendorDatabase)
 }
 
-// createSupplierChannels creates one supplier channel per key ("single" or
-// "batch" mode) for the supplier. mapped requires every model to be in
-// pool_model_map (vendors).
+// supplierKeyRejection is one key of an upload that was not created.
+type supplierKeyRejection struct {
+	InputIndex int    `json:"input_index"`
+	Reason     string `json:"reason"`
+}
+
+// createSupplierChannels creates one supplier channel per key for the
+// supplier: "single" takes one key, "batch" and "multi_to_single" split the
+// key field (splitSupplierKeys). Each key is checked and created on its own;
+// one that fails goes to rejected with its reason and the others are still
+// created. mapped requires every model to be in pool_model_map (vendors).
 func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddChannelRequest, mapped bool) {
 	if !model.PoolRevSupported() {
 		common.ApiError(c, model.ErrPoolRevUnsupported)
@@ -268,7 +295,7 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
-	tpm, _, err := input.tpmLimit()
+	limits, err := input.limitUpdates()
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -277,7 +304,12 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
-	settings, err := sanitizeSupplierSettings(input.Type, input.Settings)
+	settings, err := parseSupplierSettings(input.Type, input.Settings)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	storedSettings, err := sanitizeSupplierSettings(input.Type, input.Settings)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -287,68 +319,94 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
-
-	var keys []string
-	switch request.Mode {
-	case "single":
-		keys = []string{input.Key}
-	case "batch":
-		keys = strings.Split(input.Key, "\n")
-	case "multi_to_single":
-		common.ApiError(c, errors.New("multi-key channels are not allowed for vendors"))
+	keys, inputIndices, err := splitSupplierKeys(request.Mode, input.Type, settings, input.Key)
+	if err != nil {
+		common.ApiError(c, err)
 		return
-	default:
-		common.ApiErrorT(c, "Unsupported add mode")
+	}
+	if len(keys) == 0 {
+		common.ApiError(c, errors.New("channel key cannot be empty"))
+		return
+	}
+	if limit := vendorMaxKeysPerRequest(); len(keys) > limit {
+		common.ApiError(c, errors.New("at most "+strconv.Itoa(limit)+" keys can be added in one request"))
+		return
+	}
+	if err := checkSupplierKeySecrets(); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 
 	now := common.GetTimestamp()
-	channels := make([]model.Channel, 0, len(keys))
-	inputIndices := make([]int, 0, len(keys))
+	ids := make([]int, 0, len(keys))
+	results := make([]gin.H, 0, len(keys))
+	rejected := make([]supplierKeyRejection, 0)
 	for i, key := range keys {
-		if request.Mode == "batch" && strings.TrimSpace(key) == "" {
+		form, reason := checkSupplierKey(input.Type, settings, key)
+		if reason != "" {
+			rejected = append(rejected, supplierKeyRejection{InputIndex: inputIndices[i], Reason: reason})
 			continue
 		}
-		encrypted, err := encryptSupplierKey(key)
+		encrypted, fingerprint, err := encryptSupplierKeyForm(form)
 		if err != nil {
-			common.ApiError(c, err)
+			supplierDatabaseError(c, "encrypt", err)
 			return
 		}
-		channels = append(channels, model.Channel{
-			Type:          input.Type,
-			Key:           encrypted,
-			Name:          input.Name,
-			Remark:        input.Remark,
-			Models:        models,
-			Tag:           input.Tag,
-			Group:         model.VendorChannelGroup,
-			Status:        common.ChannelStatusEnabled,
-			CreatedTime:   now,
-			OtherSettings: settings,
-			SupplierId:    supplierID,
-			DeclaredTPM:   tpm,
-		})
-		inputIndices = append(inputIndices, i)
-	}
-	if len(channels) == 0 {
-		common.ApiError(c, errors.New("channel key cannot be empty"))
-		return
-	}
-	if err := model.BatchInsertChannels(channels); err != nil {
-		supplierDatabaseError(c, "create", err)
-		return
-	}
-	ids := make([]int, len(channels))
-	results := make([]gin.H, 0, len(channels))
-	for i, channel := range channels {
-		ids[i] = channel.Id
+		channel := model.Channel{
+			Type:           input.Type,
+			Key:            encrypted,
+			KeyFingerprint: fingerprint,
+			Name:           input.Name,
+			Remark:         input.Remark,
+			Models:         models,
+			Tag:            input.Tag,
+			Group:          model.VendorChannelGroup,
+			Status:         common.ChannelStatusEnabled,
+			CreatedTime:    now,
+			OtherSettings:  storedSettings,
+			SupplierId:     supplierID,
+		}
+		applySupplierLimits(&channel, limits)
+		if err := model.InsertSupplierChannel(&channel); err != nil {
+			if errors.Is(err, model.ErrSupplierKeyUnavailable) {
+				rejected = append(rejected, supplierKeyRejection{InputIndex: inputIndices[i], Reason: keyRejectCredentialUnavailable})
+				continue
+			}
+			if len(ids) > 0 {
+				model.BumpSyncTopic(model.SyncTopicChannels)
+			}
+			supplierDatabaseError(c, "create", err)
+			return
+		}
+		ids = append(ids, channel.Id)
 		results = append(results, gin.H{"input_index": inputIndices[i], "channel_id": channel.Id})
 	}
-	data := gin.H{"ids": ids, "results": results}
+	data := gin.H{"ids": ids, "results": results, "rejected": rejected}
+	if len(ids) == 0 {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "no key was added; see data.rejected", "data": data})
+		return
+	}
+	model.BumpSyncTopic(model.SyncTopicChannels)
 	if len(ids) == 1 {
 		data["id"] = ids[0]
 	}
 	common.ApiSuccess(c, data)
+}
+
+// applySupplierLimits sets the declared limits of limitUpdates on a new channel.
+func applySupplierLimits(channel *model.Channel, limits map[string]any) {
+	if value, ok := limits["declared_tpm"].(int64); ok {
+		channel.DeclaredTPM = value
+	}
+	if value, ok := limits["tpm_start"].(int64); ok {
+		channel.TPMStart = value
+	}
+	if value, ok := limits["rpm_limit"].(int64); ok {
+		channel.RPMLimit = value
+	}
+	if value, ok := limits["daily_usd_limit"].(float64); ok {
+		channel.DailyUSDLimit = value
+	}
 }
 
 // updateSupplierChannel edits the fields of supplierChannelInput the request
@@ -409,14 +467,6 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 		}
 		updates["remark"] = input.Remark
 	}
-	if _, ok := requestData["key"]; ok && strings.TrimSpace(input.Key) != "" {
-		encrypted, err := encryptSupplierKey(input.Key)
-		if err != nil {
-			common.ApiError(c, err)
-			return nil, false
-		}
-		updates["key"] = encrypted
-	}
 	if _, ok := requestData["models"]; ok || typeSent {
 		models := origin.Models
 		if ok {
@@ -432,27 +482,72 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 	if _, ok := requestData["tag"]; ok {
 		updates["tag"] = input.Tag
 	}
-	if tpm, ok, err := input.tpmLimit(); err != nil {
+	limits, err := input.limitUpdates()
+	if err != nil {
 		common.ApiError(c, err)
 		return nil, false
-	} else if ok {
-		updates["declared_tpm"] = tpm
 	}
+	maps.Copy(updates, limits)
+
+	originSettings, err := parseSupplierSettings(origin.Type, origin.OtherSettings)
+	if err != nil {
+		originSettings = supplierSettings{}
+	}
+	settings := originSettings
 	if _, ok := requestData["settings"]; ok || typeSent {
 		raw := origin.OtherSettings
 		if ok {
 			raw = input.Settings
 		}
-		settings, err := sanitizeSupplierSettings(channelType, raw)
+		if settings, err = parseSupplierSettings(channelType, raw); err != nil {
+			common.ApiError(c, err)
+			return nil, false
+		}
+		encoded, err := sanitizeSupplierSettings(channelType, raw)
 		if err != nil {
 			common.ApiError(c, err)
 			return nil, false
 		}
-		updates["settings"] = settings
+		updates["settings"] = encoded
 	}
 
-	if err := model.DB.Model(&model.Channel{}).Where("id = ? AND supplier_id = ?", origin.Id, origin.SupplierId).Updates(updates).Error; err != nil {
-		supplierDatabaseError(c, "update", err)
+	// A new key is checked against the type and settings it will have; the
+	// stored key cannot be checked, so a change of key kind needs the key.
+	fingerprint := ""
+	_, keySent := requestData["key"]
+	keySent = keySent && strings.TrimSpace(input.Key) != ""
+	if !keySent && supplierKeyKind(channelType, settings) != supplierKeyKind(origin.Type, originSettings) {
+		common.ApiError(c, errors.New("changing the type or the key type needs the key sent again"))
+		return nil, false
+	}
+	if keySent {
+		if err := checkSupplierKeySecrets(); err != nil {
+			common.ApiError(c, err)
+			return nil, false
+		}
+		form, reason := checkSupplierKey(channelType, settings, input.Key)
+		if reason != "" {
+			common.ApiError(c, errors.New(reason))
+			return nil, false
+		}
+		encrypted, keyFingerprint, err := encryptSupplierKeyForm(form)
+		if err != nil {
+			supplierDatabaseError(c, "encrypt", err)
+			return nil, false
+		}
+		updates["key"] = encrypted
+		fingerprint = keyFingerprint
+	}
+
+	if err := model.UpdateSupplierChannel(origin.Id, origin.SupplierId, updates, fingerprint); err != nil {
+		switch {
+		case errors.Is(err, model.ErrSupplierKeyUnavailable):
+			common.ApiError(c, err)
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			common.ApiError(c, errSupplierChannelRemoved)
+		default:
+			supplierDatabaseError(c, "update", err)
+		}
 		return nil, false
 	}
 	var updated model.Channel
@@ -486,6 +581,9 @@ type supplierKeyView struct {
 	AliveSeconds          int64   `json:"alive_seconds"`
 	CoolingCount          int64   `json:"cooling_count"`
 	TPMLimit              int64   `json:"tpm_limit"`
+	TPMStart              int64   `json:"tpm_start"`
+	RPMLimit              int64   `json:"rpm_limit"`
+	DailyUSDLimit         float64 `json:"daily_usd_limit"`
 	RampPercent           int64   `json:"ramp_percent"`
 	TPMUsedLastMinute     int64   `json:"tpm_used_last_minute"`
 	RequestsTotal         int64   `json:"requests_total"`
@@ -532,6 +630,7 @@ func newSupplierKeyView(channel *model.Channel, stat *model.KeyStat, now int64) 
 		CreatedAt:  channel.CreatedTime,
 		TPMLimit:   channel.DeclaredTPM,
 	}
+	view.TPMStart, view.RPMLimit, view.DailyUSDLimit = channel.TPMStart, channel.RPMLimit, channel.DailyUSDLimit
 	if channel.Remark != nil {
 		view.Remark = *channel.Remark
 	}
@@ -604,6 +703,7 @@ func supplierKeyViews(channels []*model.Channel) ([]supplierKeyView, error) {
 type supplierSummary struct {
 	Keys                map[string]int64 `json:"keys"`
 	CapacityTPMDeclared int64            `json:"capacity_tpm_declared"`
+	KeysWithoutLimit    int64            `json:"keys_without_limit"`
 	CapacityTPMCurrent  int64            `json:"capacity_tpm_current"`
 	TPMUsedLastMinute   int64            `json:"tpm_used_last_minute"`
 	Utilization         float64          `json:"utilization"`
@@ -626,11 +726,13 @@ var summaryKeyBuckets = map[string]string{
 	model.PoolStatusCooling: "cooling",
 	model.PoolStatusDead:    "dead",
 	model.PoolStatusRetired: "removed",
+	model.PoolStatusStandby: "standby",
 }
 
 // buildSupplierSummary aggregates the views of every key of one supplier.
 // Capacity counts enabled active keys only: declared is Σ tpm_limit, current is
-// Σ tpm_limit × ramp_percent / 100. Last 24h counts keys created in the
+// Σ tpm_limit × ramp_percent / 100, and keys_without_limit counts those of
+// them with no tpm_limit, which add nothing to capacity. Last 24h counts keys created in the
 // window, and keys that died (pool_status dead) with ended_at in the window,
 // whose alive_seconds it averages.
 func buildSupplierSummary(views []supplierKeyView, targetTPM int64, now int64) supplierSummary {
@@ -645,6 +747,9 @@ func buildSupplierSummary(views []supplierKeyView, targetTPM int64, now int64) s
 		if view.PoolStatus == model.PoolStatusActive && view.Status == common.ChannelStatusEnabled {
 			summary.CapacityTPMDeclared += view.TPMLimit
 			summary.CapacityTPMCurrent += view.TPMLimit * view.RampPercent / 100
+			if view.TPMLimit == 0 {
+				summary.KeysWithoutLimit++
+			}
 		}
 		summary.TPMUsedLastMinute += view.TPMUsedLastMinute
 		if view.CreatedAt >= since {

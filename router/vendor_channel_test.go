@@ -21,6 +21,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 type vendorFixture struct {
@@ -61,6 +63,11 @@ func setupVendorChannelTest(t *testing.T) *vendorFixture {
 	_, err := rand.Read(encryptionKey)
 	require.NoError(t, err)
 	t.Setenv(common.PoolKeyEncryptionKeyEnv, base64.StdEncoding.EncodeToString(encryptionKey))
+	fingerprintKey := make([]byte, 32)
+	_, err = rand.Read(fingerprintKey)
+	require.NoError(t, err)
+	t.Setenv(common.PoolKeyFingerprintKeyEnv, base64.StdEncoding.EncodeToString(fingerprintKey))
+	resetVendorTestDatabase(t)
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = true, false, false
 	common.SQLitePath = filepath.Join(t.TempDir(), "vendor.db")
 	require.NoError(t, model.InitDB())
@@ -322,16 +329,18 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.True(t, internal.BaseURL == nil || *internal.BaseURL == "")
 	})
 
-	t.Run("create rejects disallowed types, multi-key, unmapped models and a missing encryption key", func(t *testing.T) {
+	t.Run("create rejects disallowed types, malformed keys, unmapped models and a missing encryption key", func(t *testing.T) {
 		_, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken, `{"mode":"single","channel":{"type":1,"key":"test-key-x"}}`)
 		assert.False(t, response.Success)
-		_, response = f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken, `{"mode":"multi_to_single","channel":{"type":33,"key":"test-key-x\ntest-key-y"}}`)
-		assert.False(t, response.Success)
+		recorder, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken, `{"mode":"multi_to_single","channel":{"type":33,"key":"test-key-x\ntest-key-y"}}`)
+		assert.False(t, response.Success, "AWS keys without a region are malformed")
+		assert.Contains(t, recorder.Body.String(), `"rejected":[{"input_index":0,"reason":"invalid_format"},{"input_index":1,"reason":"invalid_format"}]`)
+		assertNoVendorKey(t, recorder.Body.String())
 		_, response = f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken, `{"mode":"single","channel":{"type":33,"key":"test-key-x|us-east-1","models":"claude-x,gpt-z"}}`)
 		assert.False(t, response.Success)
 		assert.Contains(t, response.Message, "gpt-z", "gpt-z is mapped for azure only")
 
-		recorder, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken, `{"mode":"single","channel":{"type":33,"key":"test-key-all|us-east-1","name":"all-models"}}`)
+		recorder, response = f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken, `{"mode":"single","channel":{"type":33,"key":"test-key-all|us-east-1","name":"all-models"}}`)
 		require.True(t, response.Success, recorder.Body.String())
 		var data struct {
 			ID int `json:"id"`
@@ -659,8 +668,8 @@ func TestVendorChannelIsolation(t *testing.T) {
 	t.Run("key stats and summary cover only own keys", func(t *testing.T) {
 		_, response := f.call(t, http.MethodGet, "/api/supplier/summary", f.vendorAToken, "")
 		require.True(t, response.Success)
-		assert.JSONEq(t, `{"keys":{"pending":1,"active":0,"cooling":0,"dead":0,"removed":1},"capacity_tpm_declared":0,
-			"capacity_tpm_current":0,"tpm_used_last_minute":0,"utilization":0,"target_tpm":0,"gap_tpm":0,"need_more_keys":false,
+		assert.JSONEq(t, `{"keys":{"pending":1,"active":0,"cooling":0,"dead":0,"removed":1,"standby":0},"capacity_tpm_declared":0,
+			"keys_without_limit":0,"capacity_tpm_current":0,"tpm_used_last_minute":0,"utilization":0,"target_tpm":0,"gap_tpm":0,"need_more_keys":false,
 			"last_24h":{"added":2,"died":0,"avg_alive_seconds":0}}`, string(response.Data), "no key_stats table yet")
 
 		createKeyStatsTable(t)
@@ -713,8 +722,8 @@ func TestVendorChannelIsolation(t *testing.T) {
 		_, response = f.call(t, http.MethodGet, "/api/supplier/summary", f.vendorAToken, "")
 		require.True(t, response.Success)
 		// a1 is the only active key: declared 5, current 5×60/100 = 3.
-		assert.JSONEq(t, `{"keys":{"pending":0,"active":1,"cooling":0,"dead":1,"removed":1},"capacity_tpm_declared":5,
-			"capacity_tpm_current":3,"tpm_used_last_minute":1200,"utilization":400,"target_tpm":3000,"gap_tpm":2995,"need_more_keys":true,
+		assert.JSONEq(t, `{"keys":{"pending":0,"active":1,"cooling":0,"dead":1,"removed":1,"standby":0},"capacity_tpm_declared":5,
+			"keys_without_limit":0,"capacity_tpm_current":3,"tpm_used_last_minute":1200,"utilization":400,"target_tpm":3000,"gap_tpm":2995,"need_more_keys":true,
 			"last_24h":{"added":3,"died":1,"avg_alive_seconds":1800}}`, string(response.Data))
 		_, response = f.call(t, http.MethodGet, "/api/supplier/summary", f.vendorBToken, "")
 		assert.Contains(t, string(response.Data), `"cooling":1`)
@@ -827,7 +836,7 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.True(t, entry.Enabled)
 		_, response = f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken, `{"model":"claude-z","cloud_type":"azure","upstream_model":"again"}`)
 		assert.False(t, response.Success)
-		_, response = f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken, `{"model":"claude-z","cloud_type":"gcp","upstream_model":"x"}`)
+		_, response = f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken, `{"model":"claude-z","cloud_type":"openrouter","upstream_model":"x"}`)
 		assert.False(t, response.Success)
 		_, response = f.call(t, http.MethodPut, "/api/pool/model_map/"+strconv.Itoa(entry.Id), f.rootToken, `{"enabled":false}`)
 		require.True(t, response.Success)
@@ -860,4 +869,22 @@ func TestVendorChannelIsolation(t *testing.T) {
 		recorder, _ := f.call(t, http.MethodGet, "/api/channel/", f.vendorAToken, "")
 		assert.Equal(t, http.StatusForbidden, recorder.Code, "a revoked vendor loses access")
 	})
+}
+
+// resetVendorTestDatabase empties the PostgreSQL test database of
+// TEST_CHANNEL_SQL_DSN so every test starts from a fresh migration, as the
+// SQLite runs do with a new file. It only ever touches that test database.
+func resetVendorTestDatabase(t *testing.T) {
+	t.Helper()
+	dsn := os.Getenv("TEST_CHANNEL_SQL_DSN")
+	if !strings.HasPrefix(dsn, "postgres") {
+		return
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	defer sqlDB.Close()
+	require.NoError(t, db.Exec("DROP SCHEMA public CASCADE").Error)
+	require.NoError(t, db.Exec("CREATE SCHEMA public").Error)
 }

@@ -103,12 +103,19 @@ func vendorChannelPage(c *gin.Context, filter func(*gorm.DB) *gorm.DB) {
 		supplierDatabaseError(c, "key stats", err)
 		return
 	}
+	// pool_status_counts covers the filtered keys, like type_counts.
+	statusCounts, err := model.CountSupplierChannelsByPoolStatus(func() *gorm.DB { return filter(vendorChannels(c)) })
+	if err != nil {
+		supplierDatabaseError(c, "count pool statuses", err)
+		return
+	}
 	common.ApiSuccess(c, gin.H{
-		"items":       items,
-		"total":       total,
-		"page":        pageInfo.GetPage(),
-		"page_size":   pageInfo.GetPageSize(),
-		"type_counts": typeCounts,
+		"items":              items,
+		"total":              total,
+		"page":               pageInfo.GetPage(),
+		"page_size":          pageInfo.GetPageSize(),
+		"type_counts":        typeCounts,
+		"pool_status_counts": statusCounts,
 	})
 }
 
@@ -158,8 +165,8 @@ func VendorGetChannel(c *gin.Context) {
 	common.ApiSuccess(c, views[0])
 }
 
-// VendorAddChannel creates one key per line ("single" or "batch" mode) for
-// the caller's supplier; every model must be in pool_model_map.
+// VendorAddChannel creates one channel per key for the caller's supplier (see
+// createSupplierChannels); every model must be in pool_model_map.
 func VendorAddChannel(c *gin.Context) {
 	request := supplierAddChannelRequest{}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.Channel == nil {
