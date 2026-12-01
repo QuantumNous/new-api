@@ -42,6 +42,12 @@ type FilterDef = {
     count?: number
   }[]
   singleSelect?: boolean
+  /**
+   * Translate option labels as i18n keys. Defaults to `true`. Set `false`
+   * for user-defined values such as group names, and pass fixed labels
+   * (like "All Groups") already translated.
+   */
+  translateOptionLabels?: boolean
 }
 
 type SearchDraft = {
@@ -272,6 +278,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
             title={filter.title}
             options={filter.options}
             singleSelect={filter.singleSelect}
+            translateOptionLabels={filter.translateOptionLabels}
           />
         )
       }),
