@@ -232,6 +232,8 @@ GRANT SELECT ON suppliers, pool_model_map TO gateway_ro;
 GRANT SELECT, INSERT, UPDATE ON key_stats TO gateway_ro;
 ```
 
+行级策略的前提是 New API 用表 owner（`newapi_app`）连接：owner 不受策略约束。如果 New API 改用非 owner 角色连接，开启 RLS 后它会读不到任何渠道，必须先给该角色补策略（或 `BYPASSRLS`）。
+
 New API 以后加列（GORM AutoMigrate）不会自动授权给 `gateway_ro`，网关要读新列时需要补一条列级 GRANT。
 
 ## 7. New API 侧接口（号商与管理员）

@@ -741,6 +741,17 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.Equal(t, "test-key-b1-rotated|us-east-1", storedPlainKey(t, b1), "an admin key edit is encrypted too")
 		assert.True(t, stored.BaseURL == nil || *stored.BaseURL == "")
 
+		// An admin without sensitive write may re-save the form unchanged, not
+		// replace the key.
+		_, response = f.call(t, http.MethodPut, "/api/channel/", f.adminToken, `{"id":`+strconv.Itoa(b1)+
+			`,"name":"renamed-by-admin","type":33,"key":"","settings":"{\"aws_key_type\":\"api_key\"}"}`)
+		require.True(t, response.Success, response.Message)
+		assert.Equal(t, "renamed-by-admin", loadChannel(t, b1).Name)
+		_, response = f.call(t, http.MethodPut, "/api/channel/", f.adminToken, `{"id":`+strconv.Itoa(b1)+`,"key":"test-key-admin|us-east-1"}`)
+		assert.False(t, response.Success)
+		assert.Contains(t, response.Message, "sensitive write")
+		assert.Equal(t, "test-key-b1-rotated|us-east-1", storedPlainKey(t, b1))
+
 		recorder, response = f.call(t, http.MethodPost, "/api/channel/", f.rootToken,
 			`{"mode":"single","channel":{"type":1,"key":"test-key-root","name":"root-made","models":"gpt-x","group":"default","supplier_id":0}}`)
 		require.True(t, response.Success, recorder.Body.String())

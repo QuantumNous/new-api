@@ -94,10 +94,8 @@ func AdminUpdateChannel(c *gin.Context) {
 		UpdateChannel(c)
 		return
 	}
-	var requestData map[string]any
-	_ = common.Unmarshal(rawBody, &requestData)
-	for field := range channelSensitiveFields {
-		if _, sent := requestData[field]; sent && !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		if field, changed := supplierSensitiveChange(probe.Id, rawBody); changed {
 			common.ApiError(c, errors.New("changing "+field+" requires the channel sensitive write permission"))
 			return
 		}
@@ -108,6 +106,34 @@ func AdminUpdateChannel(c *gin.Context) {
 	}
 	updated.Key = ""
 	common.ApiSuccess(c, updated)
+}
+
+// supplierSensitiveChange reports the first sensitive field the edit would
+// change: a new key, another type, or other settings. The other sensitive
+// channel fields are never stored on a supplier channel.
+func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
+	var input supplierChannelInput
+	var requestData map[string]any
+	if common.Unmarshal(rawBody, &input) != nil || common.Unmarshal(rawBody, &requestData) != nil {
+		return "", false
+	}
+	var origin model.Channel
+	if err := model.DB.Omit("key").First(&origin, "id = ?", id).Error; err != nil {
+		return "", false
+	}
+	if _, ok := requestData["key"]; ok && strings.TrimSpace(input.Key) != "" {
+		return "key", true
+	}
+	channelType := origin.Type
+	if _, ok := requestData["type"]; ok && input.Type != origin.Type {
+		return "type", true
+	}
+	if _, ok := requestData["settings"]; ok {
+		if settings, err := sanitizeSupplierSettings(channelType, input.Settings); err != nil || settings != origin.OtherSettings {
+			return "settings", true
+		}
+	}
+	return "", false
 }
 
 // AdminDeleteChannel takes a supplier channel off the pool instead of
