@@ -375,6 +375,9 @@ func sendFetchModelsRequest(method string, requestURL string, channel *model.Cha
 }
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
+	if channel.IsVendorOwned() {
+		return nil, errVendorChannelNotUsable
+	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
 		if !ok {
@@ -1114,7 +1117,7 @@ func findEnabledChannelsAfterID(lastID int, batchSize int) ([]*model.Channel, er
 	var channels []*model.Channel
 	query := model.DB.
 		Select(channelUpstreamModelUpdateSelectFields).
-		Where("status = ?", common.ChannelStatusEnabled).
+		Where("status = ? AND owner_id = ?", common.ChannelStatusEnabled, 0).
 		Order("id asc").
 		Limit(batchSize)
 	if lastID > 0 {

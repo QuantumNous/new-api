@@ -860,6 +860,8 @@ func AddChannel(c *gin.Context) {
 	}
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
+	// Only the vendor endpoints create vendor channels.
+	addChannelRequest.Channel.OwnerId = 0
 	keys := make([]string, 0)
 	inputIndices := make([]int, 0)
 	switch addChannelRequest.Mode {
@@ -1841,6 +1843,11 @@ func CopyChannel(c *gin.Context) {
 	if (origin.Type == constant.ChannelTypeTaskPlugin || len(origin.GetSetting().TaskPluginBindings()) > 0) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "task plugin channels require the task_plugin.bind permission"})
+		return
+	}
+	// A copy would be a platform channel holding the vendor's key.
+	if origin.IsVendorOwned() {
+		common.ApiError(c, errVendorChannelNotUsable)
 		return
 	}
 

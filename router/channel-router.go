@@ -39,7 +39,13 @@ func joinPaths(absolutePath, relativePath string) string {
 
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	channelRoute := apiRouter.Group("/channel")
-	channelRoute.Use(middleware.AdminAuth())
+	vendorRoutes := map[string]bool{}
+	for _, route := range channelPermissionRoutes {
+		if _, ok := vendorChannelHandlers[route.method+" "+route.path]; ok {
+			vendorRoutes[route.method+" "+joinPaths(channelRoute.BasePath(), route.path)] = true
+		}
+	}
+	channelRoute.Use(middleware.AdminOrVendorAuth(vendorRoutes))
 
 	channelRoute.POST("/:id/key",
 		middleware.RootAuth(),
@@ -50,8 +56,47 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	)
 
 	for _, route := range channelPermissionRoutes {
-		handlePermissionRoute(channelRoute, route.method, route.path, route.permission, route.handler)
+		vendorHandler, ok := vendorChannelHandlers[route.method+" "+route.path]
+		if !ok {
+			handlePermissionRoute(channelRoute, route.method, route.path, route.permission, route.handler)
+			continue
+		}
+		middleware.DeclareAccessTokenPermissionRoute(route.method, joinPaths(channelRoute.BasePath(), route.path), route.permission)
+		adminHandler := route.handler
+		channelRoute.Handle(route.method, route.path, middleware.RequirePermissionOrVendor(route.permission), func(c *gin.Context) {
+			if middleware.IsVendorRequest(c) {
+				vendorHandler(c)
+				return
+			}
+			adminHandler(c)
+		})
 	}
+}
+
+// vendorChannelHandlers lists, by "METHOD path" of channelPermissionRoutes,
+// the only channel routes a vendor may call and the handler that serves the
+// vendor there. Admins keep the route's own handler. Every other channel route
+// answers a vendor with 403.
+var vendorChannelHandlers = map[string]gin.HandlerFunc{
+	"GET /":              controller.VendorListChannels,
+	"GET /search":        controller.VendorSearchChannels,
+	"GET /:id":           controller.VendorGetChannel,
+	"POST /":             controller.VendorAddChannel,
+	"PUT /":              controller.VendorUpdateChannel,
+	"DELETE /:id":        controller.VendorDeleteChannel,
+	"POST /batch":        controller.VendorDeleteChannelBatch,
+	"POST /status/batch": controller.VendorBatchUpdateChannelStatus,
+	"POST /tag/disabled": controller.VendorDisableTagChannels,
+	"POST /tag/enabled":  controller.VendorEnableTagChannels,
+	"PUT /tag":           controller.VendorEditTagChannels,
+}
+
+// registerVendorStatsRoutes serves a vendor the gateway's stats of its own keys.
+func registerVendorStatsRoutes(apiRouter *gin.RouterGroup) {
+	vendorRoute := apiRouter.Group("/vendor")
+	vendorRoute.Use(middleware.UserAuth(), middleware.DisableCache())
+	handlePermissionRoute(vendorRoute, http.MethodGet, "/key_stats", authz.VendorChannelManage, controller.GetVendorKeyStats)
+	handlePermissionRoute(vendorRoute, http.MethodGet, "/summary", authz.VendorChannelManage, controller.GetVendorSummary)
 }
 
 var channelPermissionRoutes = []permissionRoute{

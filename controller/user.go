@@ -1068,9 +1068,11 @@ func CreateUser(c *gin.Context) {
 }
 
 func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, userRole int, permissions map[string]map[string]bool) (bool, error) {
+	// A common user keeps no admin override but may hold a common-user grant
+	// such as the vendor grant, which only root changes and only by naming it.
 	if permissions == nil {
 		if userRole < common.RoleAdminUser && c.GetInt("role") == common.RoleRootUser {
-			return true, authz.ClearUserAuthorizationInTx(tx, userID)
+			return true, authz.ClearAdminOnlyPermissionsInTx(tx, userID)
 		}
 		return false, nil
 	}
@@ -1078,7 +1080,7 @@ func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, 
 		return false, fmt.Errorf("only root can update admin permissions")
 	}
 	if userRole < common.RoleAdminUser {
-		return true, authz.ClearUserAuthorizationInTx(tx, userID)
+		return true, authz.SetCommonUserPermissionsInTx(tx, userID, permissions)
 	}
 	return true, authz.SetUserPermissionsInTx(tx, userID, permissions)
 }

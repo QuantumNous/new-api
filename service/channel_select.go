@@ -311,7 +311,8 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			))
 		}
 		channel, err := model.CacheGetChannel(pin.ChannelId)
-		if err != nil {
+		// New API never relays through a vendor key, even when pinned to it.
+		if err != nil || channel.IsVendorOwned() {
 			return nil, "", pinnedChannelUnavailable(pin, http.StatusBadRequest, i18n.MsgDistributorInvalidChannelId)
 		}
 		if channel.Status != common.ChannelStatusEnabled {
@@ -335,7 +336,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			affinityUsable := false
 			preferred, err := model.CacheGetChannel(preferredChannelID)
 			affinitySatisfied := false
-			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
+			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled && !preferred.IsVendorOwned() {
 				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
 			}
 			if affinitySatisfied {

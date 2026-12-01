@@ -2,6 +2,7 @@ package authz
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/QuantumNous/new-api/common"
@@ -160,4 +161,43 @@ func userOverridePolicies(e *casbin.SyncedEnforcer, resource string, actions map
 		return overrides[i].Action < overrides[j].Action
 	})
 	return overrides
+}
+
+// SetCommonUserPermissionsInTx is SetUserPermissionsInTx for a common user.
+// It removes every override a common user cannot hold and applies only the
+// common-user permissions the request names; one the request leaves out
+// keeps its stored grant.
+func SetCommonUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap) error {
+	if err := ClearAdminOnlyPermissionsInTx(tx, userID); err != nil {
+		return err
+	}
+	grantable := PermissionsMap{}
+	for resource, actions := range permissions {
+		for action, allowed := range actions {
+			if !commonUserGrantable(Permission{Resource: resource, Action: action}) {
+				continue
+			}
+			if grantable[resource] == nil {
+				grantable[resource] = map[string]bool{}
+			}
+			grantable[resource][action] = allowed
+		}
+	}
+	return SetUserPermissionsInTx(tx, userID, grantable)
+}
+
+// ClearAdminOnlyPermissionsInTx removes the overrides a common user cannot hold and
+// keeps the common-user grants, such as the vendor grant.
+func ClearAdminOnlyPermissionsInTx(tx *gorm.DB, userID int) error {
+	for _, resource := range registry {
+		if slices.ContainsFunc(resource.Actions, func(action ActionDefinition) bool {
+			return commonUserGrantable(Permission{Resource: resource.Resource, Action: action.Action})
+		}) {
+			continue
+		}
+		if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ?", "p", UserSubject(userID), resource.Resource).Delete(&model.CasbinRule{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

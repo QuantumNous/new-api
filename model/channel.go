@@ -60,6 +60,13 @@ type Channel struct {
 
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
 
+	// OwnerId is the vendor user that owns the channel; 0 means the platform
+	// owns it. New API never relays through, tests, or queries a channel with
+	// OwnerId > 0: it only stores the key for an external gateway.
+	OwnerId int `json:"owner_id" gorm:"type:bigint;default:0;index"`
+	// DeclaredTPM is the tokens-per-minute ceiling the vendor declares for the key.
+	DeclaredTPM int64 `json:"declared_tpm" gorm:"type:bigint;default:0"`
+
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see

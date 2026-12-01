@@ -50,6 +50,14 @@ func validUserInfo(username string, role int) bool {
 }
 
 func authHelper(c *gin.Context, minRole int) {
+	authHelperWithVendor(c, minRole, nil)
+}
+
+// authHelperWithVendor is authHelper that also admits a vendor below minRole
+// on the routes vendorRoutes lists ("METHOD /full/path"). A vendor request is
+// marked for the handlers, and its access token needs the vendor scope rather
+// than the route's admin scope.
+func authHelperWithVendor(c *gin.Context, minRole int, vendorRoutes map[string]bool) {
 	if _, started := c.Get(accessTokenAuditContextKey); !started {
 		defer finishAccessTokenAudit(c)
 	}
@@ -62,14 +70,22 @@ func authHelper(c *gin.Context, minRole int) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
 		return
 	}
+	vendor := false
 	if user.Role < minRole {
-		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
-		return
+		vendor = vendorRoutes[c.Request.Method+" "+c.FullPath()] && authz.IsVendor(user.Id, user.Role)
+		if !vendor {
+			abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+			return
+		}
 	}
 	var lookup *accessTokenLookup
 	if useAccessToken {
 		lookup = requestAccessTokenLookup(c)
-		if !enforceAccessTokenRoute(c, lookup, true) {
+		if vendor {
+			if !enforceVendorAccessToken(c, lookup) {
+				return
+			}
+		} else if !enforceAccessTokenRoute(c, lookup, true) {
 			return
 		}
 	}
@@ -80,6 +96,9 @@ func authHelper(c *gin.Context, minRole int) {
 	setDashboardAuthContext(c, user, identity, useAccessToken)
 	if lookup != nil {
 		setAccessTokenContext(c, lookup)
+	}
+	if vendor {
+		c.Set(vendorRequestContextKey, true)
 	}
 
 	// 管理/root 写操作审计兜底：内聚在鉴权链路里，保证任何经过 AdminAuth/RootAuth

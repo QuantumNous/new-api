@@ -131,17 +131,17 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 		resource.Actions = slices.Clone(resource.Actions)
 		resources[resource.group] = append(resources[resource.group], resource)
 	}
-	if role >= common.RoleAdminUser {
-		for _, definition := range authz.Catalog() {
-			resource := AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey}
-			for _, action := range definition.Actions {
-				if authz.Can(userID, role, authz.Permission{Resource: definition.Resource, Action: action.Action}) {
-					resource.Actions = append(resource.Actions, action)
-				}
+	// A common user holds no Casbin permission but a common-user grant such as
+	// the vendor grant, so Can decides for every role.
+	for _, definition := range authz.Catalog() {
+		resource := AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey}
+		for _, action := range definition.Actions {
+			if authz.Can(userID, role, authz.Permission{Resource: definition.Resource, Action: action.Action}) {
+				resource.Actions = append(resource.Actions, action)
 			}
-			if len(resource.Actions) > 0 {
-				resources[AccessTokenGroupAdmin] = append(resources[AccessTokenGroupAdmin], resource)
-			}
+		}
+		if len(resource.Actions) > 0 {
+			resources[AccessTokenGroupAdmin] = append(resources[AccessTokenGroupAdmin], resource)
 		}
 	}
 	groups := make([]AccessTokenCatalogGroup, 0, 3)
