@@ -110,7 +110,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 | P7 | 视情况 | ACR 公网白名单加构建机出口 IP | 同上 | 只多放一个 IP 推镜像。公网入口原本关着的话，开它算更大的变更，推完关回去 | 删该 IP（原来关着就关回去） | C4 |
 | P8 | **不需要** | （原计划）生产安全组出方向放行 5432 | `sg-0xi0ke0c0loewq7o8hcm` | 12-01 已核实出方向 172.16.0.0/12、100.64.0.0/10、0.0.0.0/0 全 Accept | — | — |
 | P9 | 视情况 | Cloudflare 加 DNS 记录、SSL 设置、WAF 规则 | `<VENDOR_DOMAIN>` 所在 zone | 新 zone：不影响任何现有业务。**挂在现有生产 zone 下的子域名**：只加记录和「按主机名限定」的规则，**不改 zone 级设置**（SSL 模式、最低 TLS 版本等会影响整个 zone） | 删记录和规则 | CF5、CF6 |
-| P10 | 不在今晚（网关发布时） | 网关命名空间新建 Secret，放 `POOL_KEY_ENCRYPTION_KEY` 和 `gateway_ro` 密码 | 生产集群 `tipsy-chat-ask`，网关命名空间 | 新建一个 Secret，不改网关现有 Secret；网关 Deployment 引用它由网关发布单做 | `kp -n <网关命名空间> delete secret vendor-pool-gateway` | A10 |
+| P10 | 不在今晚（网关发布时） | 网关命名空间新建 Secret，放 `POOL_KEY_ENCRYPTION_KEY` 和 `gateway_pool` 密码 | 生产集群 `tipsy-chat-ask`，网关命名空间 | 新建一个 Secret，不改网关现有 Secret；网关 Deployment 引用它由网关发布单做 | `kp -n <网关命名空间> delete secret vendor-pool-gateway` | A10 |
 
 ---
 
@@ -158,7 +158,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 |---|---|
 | 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
 | PG 库 | `newapi`（owner `newapi_app`）；`probe`（owner `pg_probe`，只在做 N7 时建，验完删） |
-| PG 账号 | `newapi_app`（New API 用，拥有全部表）；`gateway_ro`（网关用）；`pg_probe`（只在做 N7 时建） |
+| PG 账号 | `newapi_app`（New API 用，拥有全部表）；`gateway_pool`（网关用）；`pg_probe`（只在做 N7 时建） |
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`，5 个键：`SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`；生产 `vendor-iso-test/pg-probe`（N7）；生产网关命名空间 `vendor-pool-gateway`（P10） |
 | ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
 | ALB | `vendor-iso-alb`（由 AlbConfig 建） |
@@ -200,7 +200,7 @@ def pw():
         if p[0] in LOWER + UPPER and all(any(c in g for c in p) for g in (LOWER, UPPER, DIGIT, SPECIAL)):
             return p
 b64_32 = lambda: base64.b64encode(secrets.token_bytes(32)).decode()
-vals = {'pw_newapi_app': pw, 'pw_gateway_ro': pw, 'pw_pg_probe': pw,
+vals = {'pw_newapi_app': pw, 'pw_gateway_pool': pw, 'pw_pg_probe': pw,
         'SESSION_SECRET': lambda: secrets.token_hex(32), 'CRYPTO_SECRET': lambda: secrets.token_hex(32),
         'POOL_KEY_ENCRYPTION_KEY': b64_32, 'POOL_KEY_FINGERPRINT_KEY': b64_32}
 for name, gen in vals.items():
@@ -220,8 +220,9 @@ for f in "$S"/*; do printf '%-26s len=%s sha8=%s\n' "${f##*/}" "$(wc -c < "$f" |
 | 权限 | `ls -ld "$S"` 是 `drwx------`；文件都是 `-rw-------` |
 | 记录 | 把 7 个 sha8 记进上线记录（交接时双方对 sha8） |
 
+- **12-01 夜之前跑过 K1、手上是 `pw_gateway_ro`**：网关账号已改名 `gateway_pool`（PG 契约变更记录第 7 条），文件跟着改名 `mv "$S/pw_gateway_ro" "$S/pw_gateway_pool"`，不要重新生成；PolarDB 里已经建了 `gateway_ro` 账号的，见 A4 开头的「账号改名」。
 - **之前按旧版 RUNBOOK 生成过 `pw_*`（28 位纯字母数字）**：PolarDB 账号还没建，就 `wipe "$S"/pw_*` 后重跑上面的脚本；账号已经建好且能登录，就保留。
-- **保管**：当晚把 `CRYPTO_SECRET`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`、`pw_newapi_app`、`pw_gateway_ro` 存进团队密码库（`pbcopy < 文件` 粘贴进密码库，再 `pbcopy < /dev/null`）。
+- **保管**：当晚把 `CRYPTO_SECRET`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`、`pw_newapi_app`、`pw_gateway_pool` 存进团队密码库（`pbcopy < 文件` 粘贴进密码库，再 `pbcopy < /dev/null`）。
 - **回滚**：上线收尾（第 11 节做完）后 `wipe "$S"/*; rmdir "$S"`。密码库里留一份。
 
 ---
@@ -302,10 +303,10 @@ for f in "$S"/*; do printf '%-26s len=%s sha8=%s\n' "${f##*/}" "$(wc -c < "$f" |
 
 1. 账号管理 → 创建账号，每个账号：
 
-| 输入框 | `newapi_app` | `gateway_ro` | `pg_probe`（只在做 N7 时建） |
+| 输入框 | `newapi_app` | `gateway_pool` | `pg_probe`（只在做 N7 时建） |
 |---|---|---|---|
 | 账号类型 | 普通账号 | 普通账号 | 普通账号 |
-| 密码 / 确认密码 | `pbcopy < "$S/pw_newapi_app"` 后粘贴两次 | `pbcopy < "$S/pw_gateway_ro"` | `pbcopy < "$S/pw_pg_probe"` |
+| 密码 / 确认密码 | `pbcopy < "$S/pw_newapi_app"` 后粘贴两次 | `pbcopy < "$S/pw_gateway_pool"` | `pbcopy < "$S/pw_pg_probe"` |
 | 备注 | New API | 网关只读+key_stats | 连通探针，验完删 |
 
    每建完一个 `pbcopy < /dev/null`。
@@ -691,6 +692,8 @@ done
 
 依赖：A2（启动迁移已建好 `channels`、`suppliers`、`pool_model_map` 和内置供应商 `internal`）、C6 的 psql Pod。
 
+**账号改名**（只在 12-01 夜之前已经在 PolarDB 建过 `gateway_ro` 账号时做；新建的直接建 `gateway_pool`）：网关账号改名 `gateway_pool`（PG 契约变更记录第 7 条）。PolarDB 控制台账号管理里没有改名：用高权限账号执行 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（已有授权跟着走；SCRAM 密码改名后仍有效，MD5 密码会被清空、要在控制台重设），或者删掉 `gateway_ro`、按 N6 新建 `gateway_pool`。之后照常跑下面的 01–03（可重复执行），03 会补新列授权。
+
 ```bash
 for f in 01_db_hardening 02_key_stats 03_gateway_grants 90_verify 91_verify_as_gateway 92_gateway_rw_check; do
   kubectl -n vendor-platform cp "$M/sql/$f.sql" vendor-psql:/tmp/$f.sql
@@ -703,21 +706,21 @@ psql_as newapi_app 01_db_hardening
 psql_as newapi_app 02_key_stats
 psql_as newapi_app 03_gateway_grants
 psql_as newapi_app 90_verify
-pbcopy < "$S/pw_gateway_ro"
-psql_as gateway_ro 91_verify_as_gateway
+pbcopy < "$S/pw_gateway_pool"
+psql_as gateway_pool 91_verify_as_gateway
 pbcopy < /dev/null
 ```
 
 | 文件 | 以谁 | 做什么 | 期望输出 |
 |---|---|---|---|
-| `01_db_hardening` | `newapi_app` | 收回 PUBLIC 默认权限，给 `gateway_ro` 连接和 schema 用法 | `REVOKE` / `GRANT` |
-| `02_key_stats` | `newapi_app` | 建 key_stats（契约第 5 节原文） | `CREATE TABLE` |
-| `03_gateway_grants` | `newapi_app` | channels 11 列列级 SELECT + 行级策略（只看 `supplier_id > 0`）；suppliers / pool_model_map SELECT；key_stats SELECT / INSERT / UPDATE | `GRANT` / `ALTER TABLE` / `DROP POLICY`（首次有 NOTICE 正常）/ `CREATE POLICY` |
-| `90_verify` | `newapi_app` | 17 项核对 | 每行 `expected` = `actual` |
-| `91_verify_as_gateway` | `gateway_ro` | 网关视角看不到平台渠道 | `platform_rows_visible_expect_0` = 0 |
+| `01_db_hardening` | `newapi_app` | 收回 PUBLIC 默认权限，给 `gateway_pool` 连接和 schema 用法 | `REVOKE` / `GRANT` |
+| `02_key_stats` | `newapi_app` | 建 key_stats（契约第 5 节原文）；表已存在时补 12-01 新加的四列 | `CREATE TABLE`、四条 `ALTER TABLE`（首次建表时这四条有「already exists, skipping」NOTICE，正常） |
+| `03_gateway_grants` | `newapi_app` | channels 14 列列级 SELECT + 行级策略（只看非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）；suppliers / pool_model_map SELECT；key_stats SELECT / INSERT / UPDATE | `GRANT` / `ALTER TABLE` / `DROP POLICY`（首次有 NOTICE 正常）/ `CREATE POLICY` |
+| `90_verify` | `newapi_app` | 20 项核对（含旧列 `rpm_limit` / `tpm_start` 已改名、key_stats 四个新列、`pool_model_map` 三列唯一） | 每行 `expected` = `actual` |
+| `91_verify_as_gateway` | `gateway_pool` | 网关视角看不到平台渠道 | `platform_rows_visible_expect_0` = 0 |
 
 - 01 报 `must be owner of schema public`：用 PolarDB 高权限账号执行 01 里 schema 那两行。
-- **回滚**（以 `newapi_app`）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_ro;`；不要 key_stats 了再 `DROP TABLE key_stats;`。
+- **回滚**（以 `newapi_app`）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_pool;`；不要 key_stats 了再 `DROP TABLE key_stats;`。
 
 ### A5 我方自己的 key，归 `internal`（可选，T2）
 
@@ -730,6 +733,7 @@ KEYFILE="$S/internal_key_1" python3 -c '
 import json, os
 key = open(os.environ["KEYFILE"]).read().strip()
 # AWS（type 33）：key 为 "apikey|region"（aws_key_type=api_key）或 "ak|sk|region"（aws_key_type=ak_sk）
+# AWS 走 Bedrock Mantle 时 settings 再加 "aws_api_type": "mantle"（默认 invoke_model）
 # Azure（type 3）：key 为 API key，settings 改 {"azure_resource": "<资源名>", "api_version": "<可空>"}
 # Vertex（41）、Anthropic（14）：key 格式和 settings 以 PR #2 构建提交的契约为准（待确认）
 print(json.dumps({"mode": "single", "channel": {"type": 33, "key": key, "name": "internal-aws-01",
@@ -739,8 +743,8 @@ print(json.dumps({"mode": "single", "channel": {"type": 33, "key": key, "name": 
 wipe "$S/internal_key_1"
 ```
 
-- **怎么确认**：返回 `"success":true`；再跑一次 `psql_as gateway_ro 91_verify_as_gateway`，`supplier_rows` 变成 1。
-- **回滚**：`curl -s -X DELETE -H @"$d/root.hdr" $B/api/channel/<id>`（软删除，网关视为 retired）。
+- **怎么确认**：返回 `"success":true`；再跑一次 `psql_as gateway_pool 91_verify_as_gateway`，`supplier_rows` 变成 1。
+- **回滚**：`curl -s -X DELETE -H @"$d/root.hdr" $B/api/channel/<id>`（软删除，网关视为 removed）。
 
 ### A6 号商：供应商、模型映射、账号与绑定（必做，T2）
 
@@ -1062,7 +1066,7 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
 |---|---|---|
 | GET | `/api/channel/`、`/api/channel/search`、`/api/channel/:id` | 只看本家 key 和状态、用量；参数 `pool_status`、`include_removed`、`status`、`type`、`tag`；响应不含 key |
 | POST | `/api/channel/`（`mode` = `single` / `batch`） | 上 key；`models` 为空时取映射表里该云的全部启用模型 |
-| PUT | `/api/channel/` | 改 name / remark / key / models / tag / tpm_limit / settings / type；已下线的不能改 |
+| PUT | `/api/channel/` | 改 name / remark / models / tag / tpm_limit / tpm_start / rpm_limit / daily_usd_limit / settings；已下线的不能改。**不能改凭证**（key、type、aws_key_type、vertex_key_type、azure_resource），返回 `credential_immutable`，要换凭证请下线后重新上传（PG 契约变更记录第 4 条） |
 | DELETE / POST | `/api/channel/:id`、`/api/channel/batch` | 下 key（软删除） |
 | POST / PUT | `/api/channel/status/batch`、`/api/channel/tag/enabled`、`/api/channel/tag/disabled`、`/api/channel/tag` | 启停、按标签操作 |
 | GET | `/api/supplier/summary` | 本家汇总，含 `need_more_keys`、`gap_tpm` |
@@ -1071,7 +1075,7 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
 - **冒烟**：
   1. 号商用上号器传 1 个 key。
   2. 号商 `GET /api/channel/` 只看到这一条，`pool_status` 是 `pending`（网关还没写 key_stats），响应里没有 `key` 字段；`/api/supplier/summary` 的 `keys.pending` 是 1。
-  3. 你在 T2 跑 `psql_as gateway_ro 92_gateway_rw_check`（V2）：`encrypted_keys` 增加 1、`plaintext_keys_expect_0` 是 0。
+  3. 你在 T2 跑 `psql_as gateway_pool 92_gateway_rw_check`（V2）：`encrypted_keys` 增加 1、`plaintext_keys_expect_0` 是 0。
   4. 没有发生测活：`kubectl -n vendor-platform logs deploy/vendor-newapi --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出。
 - **回滚**：号商或 root 撤销令牌；root 删除该渠道。
 
@@ -1079,11 +1083,12 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
 
 | 交什么 | 怎么交 |
 |---|---|
-| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`，账号 `gateway_ro`（用域名；美西已验主备切换不用改） |
-| `gateway_ro` 密码、`POOL_KEY_ENCRYPTION_KEY` | **不经聊天、不经工单**，二选一：① 推荐：你直接在生产网关命名空间建一个新 Secret（下面命令）；② 网关同学从团队密码库取，自己写进网关的 Secret |
+| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`，账号 `gateway_pool`（用域名；美西已验主备切换不用改） |
+| `gateway_pool` 密码、`POOL_KEY_ENCRYPTION_KEY` | **不经聊天、不经工单**，二选一：① 推荐：你直接在生产网关命名空间建一个新 Secret（下面命令）；② 网关同学从团队密码库取，自己写进网关的 Secret |
 | `POOL_KEY_FINGERPRINT_KEY` | 网关是否需要以 PR #2 契约为准（Q17）；默认不交 |
 | 能读写什么 | 契约第 2、5、6 节；A4 的 90、91 和 V2（92）的输出 |
-| 拉取和解密 | 契约第 3 节（`pool_rev` 增量游标，回看重读 + 定期全量对账）、第 4 节（AES-256-GCM，`enc:v1:`，有测试向量） |
+| 拉取和解密 | 契约第 3 节（推荐每 5–10 秒全量读未下线的行，读到 0 行当异常、保留上一份；`pool_rev` 增量是以后的备选）、第 4 节（AES-256-GCM，`enc:v1:`，有测试向量）。同一个 `channels.id` 的凭证不会变（契约变更记录第 4 条） |
+| 写 key_stats | 契约第 5 节：累计列各副本按增量加，此刻的值单副本覆盖写，`at_ms` 只是最后写入时间；状态和原因按第 5 节的表，已下线写 `removed` |
 | 新渠道类型 | 41（Vertex）、14（Anthropic）的 key 格式和 settings 以 PR #2 最新契约为准，网关要支持这两类 |
 
 方式 ①（T1；新建独立 Secret，不改网关现有 Secret；键名先和网关同学对好，Q17）：
@@ -1092,7 +1097,7 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
 GW_NS=<网关命名空间>
 kp -n "$GW_NS" create secret generic vendor-pool-gateway \
   --from-file=POOL_KEY_ENCRYPTION_KEY="$S/POOL_KEY_ENCRYPTION_KEY" \
-  --from-file=POOL_PG_PASSWORD="$S/pw_gateway_ro"
+  --from-file=POOL_PG_PASSWORD="$S/pw_gateway_pool"
 kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节数：44、24
 ```
 
@@ -1106,8 +1111,8 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | # | 验什么 | 怎么验 | 期望 |
 |---|---|---|---|
 | V1 | 生产 prod-b → 隔离区 PG 网络通 | N7 的汇总（做了的话）；没做就以美西 12-01 结论为准，网关接入时再看 | `失败次数=0` |
-| V2 | 网关能读 channels、写 key_stats | T2：`pbcopy < "$S/pw_gateway_ro"; psql_as gateway_ro 92_gateway_rw_check; pbcopy < /dev/null` | `rows_visible` ≥ 1（A5 或 A8 之后）、`platform_rows_expect_0` = 0、`plaintext_keys_expect_0` = 0、两条 `INSERT 0 1`、`write_state_expect_active` = active、`leftover_rows_expect_0` = 0（整段 ROLLBACK，不留数据） |
-| V3 | 权限没有多给 | `psql_as newapi_app 90_verify` | 17 行 `expected` = `actual` |
+| V2 | 网关能读 channels、写 key_stats | T2：`pbcopy < "$S/pw_gateway_pool"; psql_as gateway_pool 92_gateway_rw_check; pbcopy < /dev/null` | `rows_visible` ≥ 1（A5 或 A8 之后）、`platform_rows_expect_0` = 0、`plaintext_keys_expect_0` = 0、四条 `INSERT 0 1`、`write_state_expect_active` = active、`write_requests_expect_2` = 2（两次增量相加）、`write_effective_tpm_expect_1000` = 1000、`leftover_rows_expect_0` = 0（整段 ROLLBACK，不留数据） |
+| V3 | 权限没有多给 | `psql_as newapi_app 90_verify` | 20 行 `expected` = `actual` |
 | V4 | 号商令牌只看得到自己的 | 号商令牌 `GET /api/channel/` | 只有自己上的 key；看不到 A5 的 `internal` key |
 | V5 | 号商越权被拒 | A6「怎么确认」的 for 循环；再加 `curl -s -o /dev/null -w '%{http_code}\n' -X POST -H @"$d/v.hdr" $B/api/channel/1/key` | 全是 403 |
 | V6 | 没绑供应商的号商被拒 | 可选：建临时号商 `vendor99`（A6 第 2 步换名字），不做第 3 步，用它的令牌调 `/api/supplier/summary`；验完删账号 | 403，`VENDOR_SUPPLIER_NOT_BOUND` |
@@ -1140,7 +1145,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | 4 | `kubectl -n vendor-platform scale deploy/vendor-newapi --replicas=0` | 可 |
 | 5 | 要保留号商已上的 key：到此为止，库不动 | — |
 | 6 | 生产侧：删 P10 Secret（网关已引用就先回滚网关）→ 删 N3 路由（P2）→ 删 N4 路由 → 删对等连接（P1）→ 删 PG 白名单 `gateway_prod_b`（P3）；N7 没收尾就做 N9 | 可（重建） |
-| 7 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_ro` | **不可逆** |
+| 7 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_pool` | **不可逆** |
 | 8 | `kubectl delete ns vendor-platform`（Secret 一起删） | 不可逆 |
 | 9 | 删除隔离区集群（先关删除保护）；ACR 访问控制删隔离区 VPC（P6）；删 ACR 仓库和命名空间（P5） | 不可逆 |
 

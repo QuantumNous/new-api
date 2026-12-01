@@ -1,5 +1,7 @@
 # 供应商平台隔离区 · 上线 runbook（2026-12-01 晚）
 
+> **12-01 夜对齐网关**：网关账号 `gateway_ro` 改名 `gateway_pool`，已下线状态 `retired` 改名 `removed`，channels 授权列改为 14 列（含改名后的 `declared_tpm_start`、`declared_rpm`），见 PG 契约「变更记录」。本文正文已随之改名，附录 D 的实测记录保留当时的名字。
+>
 > **手动执行请照 [`MANUAL-useast.md`](MANUAL-useast.md)**（12-01 晚定稿：用户本人执行；号商入口走 Cloudflare；P4 改可选、P8 不需要；Secret 5 项；渠道类型 `33,3,41,14`）。本文保留为设计依据和附录，两份冲突时以 MANUAL 为准。
 
 **今晚的终点**：
@@ -76,7 +78,7 @@
 |---|---|
 | 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
 | PG 库 | `newapi`（owner `newapi_app`）、`probe`（owner `pg_probe`，探针用，验完删） |
-| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_ro`（网关用：channels 列级 SELECT + 行级只看 `supplier_id > 0`、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE；契约第 6 节）、`pg_probe`（探针用，验完删） |
+| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_pool`（网关用：channels 列级 SELECT + 行级只看 `supplier_id > 0`、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE；契约第 6 节）、`pg_probe`（探针用，验完删） |
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`（5 个键 `SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`）；生产 `vendor-iso-test/pg-probe`（键 `PGHOST`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`） |
 | ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
 
@@ -180,7 +182,7 @@
 
 - **在哪**：PolarDB `pc-0xir7cuuq82lulka1` → 配置与管理 → 账号管理 / 数据库管理。
 - **填什么**：
-  1. 账号管理 → 创建账号，账号类型「普通账号」，建 3 个：`newapi_app`、`gateway_ro`、`pg_probe`；密码分别从 `$S/pw_newapi_app`、`$S/pw_gateway_ro`、`$S/pw_pg_probe` 粘贴（见 K1）。
+  1. 账号管理 → 创建账号，账号类型「普通账号」，建 3 个：`newapi_app`、`gateway_pool`、`pg_probe`；密码分别从 `$S/pw_newapi_app`、`$S/pw_gateway_pool`、`$S/pw_pg_probe` 粘贴（见 K1）。
   2. 数据库管理 → 创建数据库：`newapi`，所有者 `newapi_app`，编码 UTF8；`probe`，所有者 `pg_probe`。
 - **怎么验**：账号列表 3 个普通账号；数据库列表 `newapi`（owner `newapi_app`）、`probe`（owner `pg_probe`）。库内的权限收紧在 A4 做（PG 只能从 VPC 里连，控制台建完这一步就够 N7 用）。
 - **回滚**：删除库 `probe`、`newapi`，再删 3 个账号（删 `newapi` 前先把 New API 缩到 0）。
@@ -491,23 +493,23 @@ psql_as newapi_app 01_db_hardening
 psql_as newapi_app 02_key_stats
 psql_as newapi_app 03_gateway_grants
 psql_as newapi_app 90_verify
-pbcopy < "$S/pw_gateway_ro"
-psql_as gateway_ro 91_verify_as_gateway
+pbcopy < "$S/pw_gateway_pool"
+psql_as gateway_pool 91_verify_as_gateway
 pbcopy < /dev/null
 ```
 
 | 文件 | 以谁执行 | 做什么 | 来源 |
 |---|---|---|---|
-| `01_db_hardening` | `newapi_app` | 收回 PUBLIC 对库和 public schema 的默认权限，给 `gateway_ro` 连接和 schema 用法 | 本仓库 |
+| `01_db_hardening` | `newapi_app` | 收回 PUBLIC 对库和 public schema 的默认权限，给 `gateway_pool` 连接和 schema 用法 | 本仓库 |
 | `02_key_stats` | `newapi_app` | 建 key_stats（New API 代码不建这张表） | 契约第 5 节原文 |
-| `03_gateway_grants` | `newapi_app` | channels 11 列的列级 SELECT、开行级安全并建策略 `gateway_supplier_rows`（只看 `supplier_id > 0`）、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE | 契约第 6 节原文，多一行 `DROP POLICY IF EXISTS` 以便重跑 |
+| `03_gateway_grants` | `newapi_app` | channels 14 列的列级 SELECT、开行级安全并建策略 `gateway_supplier_rows`（只看非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE | 契约第 6 节原文，多一行 `DROP POLICY IF EXISTS` 以便重跑 |
 | `90_verify` | `newapi_app` | 17 项核对 | 期望值取自契约 |
-| `91_verify_as_gateway` | `gateway_ro` | 从网关视角看：平台渠道一行都看不到 | — |
+| `91_verify_as_gateway` | `gateway_pool` | 从网关视角看：平台渠道一行都看不到 | — |
 
 - **怎么验**：01–03 每条都返回 `REVOKE / GRANT / CREATE TABLE / ALTER TABLE / DROP POLICY / CREATE POLICY`；90 的 17 行 `expected` 都等于 `actual`；91 的 `platform_rows_visible_expect_0` 是 0。A5 加完我方 key 后再跑一次 91，`supplier_rows` 应大于 0。
 - 01 报 `must be owner of schema public`：改用 PolarDB 高权限账号执行 01 的 schema 那两行。
 - psql Pod 留到 A5 之后再删：`kubectl -n vendor-platform delete pod vendor-psql`。
-- **回滚**（以 `newapi_app` 执行）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_ro;`；key_stats 不要了再 `DROP TABLE key_stats;`。
+- **回滚**（以 `newapi_app` 执行）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_pool;`；key_stats 不要了再 `DROP TABLE key_stats;`。
 
 ### A5 我方自己的 key，归内置供应商 `internal`（你，root 经 port-forward）
 
@@ -530,7 +532,7 @@ rm -P "$S/internal_key_1"
 ```
 
 - **怎么验**：返回 `"success":true` 和渠道 id；A4 的 91 再跑一次 `supplier_rows` 变成 1；`newapi_app` 查 `SELECT id, supplier_id, left(key, 7) FROM channels;`，这一行 `supplier_id` 是 `internal` 的 id（`SELECT id FROM suppliers WHERE code = 'internal'`），key 前缀是 `enc:v1:`。
-- **回滚**：root `DELETE /api/channel/<id>`（软删除，`pool_removed_at` 置为当前时间，网关视为 retired）。
+- **回滚**：root `DELETE /api/channel/<id>`（软删除，`pool_removed_at` 置为当前时间，网关视为 removed）。
 
 ### A6 号商：供应商、模型映射、账号与绑定（你，root 经 port-forward）
 
@@ -604,8 +606,8 @@ curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
 |---|---|---|
 | GET | `/api/channel/`、`/api/channel/search`、`/api/channel/:id` | 只看本家 key，带状态和用量字段（`pool_status`、`alive_seconds`、`requests_total` 等，契约第 7 节）；参数 `pool_status`、`include_removed`、`status`、`type`、`tag`；任何响应都不含 key |
 | POST | `/api/channel/`（`mode` = `single` / `batch`） | 上 key；`models` 为空时取映射表里该云的全部启用模型；只收 type、key、name、remark、models、tag、tpm_limit（或 declared_tpm）、settings，其余字段（base_url、代理、请求头等）不解析 |
-| PUT | `/api/channel/` | 改 name / remark / key / models / tag / tpm_limit / settings / type；已下线的 key 不能改 |
-| DELETE | `/api/channel/:id`；POST `/api/channel/batch` | 下 key（软删除，网关视为 retired） |
+| PUT | `/api/channel/` | 改 name / remark / models / tag / tpm_limit / tpm_start / rpm_limit / daily_usd_limit / settings；已下线的不能改。**不能改凭证**（key、type、aws_key_type、vertex_key_type、azure_resource），返回 `credential_immutable`，要换凭证请下线后重新上传（PG 契约变更记录第 4 条） |
+| DELETE | `/api/channel/:id`；POST `/api/channel/batch` | 下 key（软删除，网关视为 removed） |
 | POST | `/api/channel/status/batch`、`/api/channel/tag/enabled`、`/api/channel/tag/disabled`；PUT `/api/channel/tag` | 启停、按标签操作；已下线的 key 不会被重新启用 |
 | GET | `/api/supplier/summary` | 本家汇总，含 `need_more_keys`、`gap_tpm` |
 
@@ -639,8 +641,8 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 
 | 交什么 | 怎么交 |
 |---|---|
-| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`，账号 `gateway_ro`（N7 出现 `dns` 时改给 `10.88.2.135`，Q8） |
-| `gateway_ro` 密码、`POOL_KEY_ENCRYPTION_KEY` | 经团队密码库，不走聊天和工单。对方写进网关的 Secret 后，双方各自对文件算 `shasum -a 256 <文件> \| cut -c1-8`，sha8 一致即同一把 |
+| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`，账号 `gateway_pool`（N7 出现 `dns` 时改给 `10.88.2.135`，Q8） |
+| `gateway_pool` 密码、`POOL_KEY_ENCRYPTION_KEY` | 经团队密码库，不走聊天和工单。对方写进网关的 Secret 后，双方各自对文件算 `shasum -a 256 <文件> \| cut -c1-8`，sha8 一致即同一把 |
 | 网关能读写什么 | 契约第 2、5、6 节；A4 的 90、91 输出 |
 | 拉取方式和解密 | 契约第 3 节（`pool_rev` 增量游标，回看重读 + 定期全量对账）、第 4 节（AES-256-GCM，`enc:v1:` 前缀，有测试向量） |
 
@@ -655,7 +657,7 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 | 3 | `kubectl -n vendor-platform scale deploy/vendor-newapi --replicas=0` | 否 |
 | 4 | 要保留号商已上的 key：到此为止，库不动 | — |
 | 5 | 生产侧：删 N3 路由（P2）→ 删 N4 路由 → 删对等连接（P1）→ 删 PG 白名单分组 `gateway_prod_b`（P3）；探针没删就 N9 | 否 |
-| 6 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_ro` | **是** |
+| 6 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_pool` | **是** |
 | 7 | `kubectl delete ns vendor-platform` | 是（Secret 一起删） |
 | — | Cloudflare 记录、规则、Origin CA 证书的回滚见 MANUAL-useast 第 12 节 | — |
 | 8 | 删除隔离区集群；ACR 访问控制删除隔离区 VPC（P6）；删除 ACR 仓库（P5） | 是 |

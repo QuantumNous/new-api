@@ -222,7 +222,7 @@ func TestSupplierLimitUpdates(t *testing.T) {
 	input := supplierChannelInput{DeclaredTPM: &five, TPMLimit: &ten, TPMStart: &five, RPMLimit: &ten, DailyUSDLimit: &usd}
 	updates, err := input.limitUpdates()
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"declared_tpm": ten, "tpm_start": five, "rpm_limit": ten, "daily_usd_limit": usd}, updates)
+	assert.Equal(t, map[string]any{"declared_tpm": ten, "declared_tpm_start": five, "declared_rpm": ten, "daily_usd_limit": usd}, updates)
 	for _, bad := range []supplierChannelInput{{TPMStart: &negative}, {RPMLimit: &negative}, {TPMLimit: &negative}, {DailyUSDLimit: new(-0.5)}, {DailyUSDLimit: new(2e12)}} {
 		_, err := bad.limitUpdates()
 		assert.Error(t, err)

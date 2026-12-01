@@ -109,8 +109,9 @@ func AdminUpdateChannel(c *gin.Context) {
 }
 
 // supplierSensitiveChange reports the first sensitive field the edit would
-// change: a new key, another type, or other settings. The other sensitive
-// channel fields are never stored on a supplier channel.
+// change: other settings. A new key or another type is refused for every
+// caller (errSupplierCredentialImmutable), and the other sensitive channel
+// fields are never stored on a supplier channel.
 func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
 	var input supplierChannelInput
 	var requestData map[string]any
@@ -121,15 +122,8 @@ func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
 	if err := model.DB.Omit("key").First(&origin, "id = ?", id).Error; err != nil {
 		return "", false
 	}
-	if _, ok := requestData["key"]; ok && strings.TrimSpace(input.Key) != "" {
-		return "key", true
-	}
-	channelType := origin.Type
-	if _, ok := requestData["type"]; ok && input.Type != origin.Type {
-		return "type", true
-	}
 	if _, ok := requestData["settings"]; ok {
-		if settings, err := sanitizeSupplierSettings(channelType, input.Settings); err != nil || settings != origin.OtherSettings {
+		if settings, err := sanitizeSupplierSettings(origin.Type, input.Settings); err != nil || settings != origin.OtherSettings {
 			return "settings", true
 		}
 	}
@@ -328,12 +322,21 @@ func BindPoolSupplierUser(c *gin.Context) {
 type poolModelMapInput struct {
 	Model         *string `json:"model"`
 	CloudType     *string `json:"cloud_type"`
+	Region        *string `json:"region"`
 	UpstreamModel *string `json:"upstream_model"`
 	Enabled       *bool   `json:"enabled"`
 }
 
 func validPoolModelName(name string) bool {
 	return name != "" && len(name) <= 255 && !strings.Contains(name, ",")
+}
+
+// poolModelMapRegionPattern is a cloud region or region group as the gateway
+// names it (us-east-1, europe-west4, eastus, eu); "*" is the fallback.
+var poolModelMapRegionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+func validPoolModelMapRegion(region string) bool {
+	return region == model.PoolModelMapAnyRegion || poolModelMapRegionPattern.MatchString(region)
 }
 
 func ListPoolModelMaps(c *gin.Context) {
@@ -354,20 +357,29 @@ func CreatePoolModelMap(c *gin.Context) {
 	entry := model.PoolModelMap{
 		Model:         strings.TrimSpace(*input.Model),
 		CloudType:     strings.TrimSpace(*input.CloudType),
+		Region:        model.PoolModelMapAnyRegion,
 		UpstreamModel: strings.TrimSpace(*input.UpstreamModel),
 		Enabled:       input.Enabled == nil || *input.Enabled,
+	}
+	if input.Region != nil && strings.TrimSpace(*input.Region) != "" {
+		entry.Region = strings.TrimSpace(*input.Region)
 	}
 	if !validPoolModelName(entry.Model) || !validPoolCloudType(entry.CloudType) || entry.UpstreamModel == "" || len(entry.UpstreamModel) > 255 {
 		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws, azure, gcp or anthropic"))
 		return
 	}
+	if !validPoolModelMapRegion(entry.Region) {
+		common.ApiError(c, errors.New("region is * (every other region) or a region name: lower-case letters, digits and -, at most 64 bytes"))
+		return
+	}
 	var existing int64
-	if err := model.DB.Model(&model.PoolModelMap{}).Where("model = ? AND cloud_type = ?", entry.Model, entry.CloudType).Count(&existing).Error; err != nil {
+	if err := model.DB.Model(&model.PoolModelMap{}).Where("model = ? AND cloud_type = ? AND region = ?", entry.Model, entry.CloudType, entry.Region).
+		Count(&existing).Error; err != nil {
 		supplierDatabaseError(c, "check model map", err)
 		return
 	}
 	if existing > 0 {
-		common.ApiError(c, errors.New("the model is already mapped for this cloud type"))
+		common.ApiError(c, errors.New("the model is already mapped for this cloud type and region"))
 		return
 	}
 	if err := model.DB.Create(&entry).Error; err != nil {
@@ -384,8 +396,8 @@ func UpdatePoolModelMap(c *gin.Context) {
 		return
 	}
 	var input poolModelMapInput
-	if err := c.ShouldBindJSON(&input); err != nil || input.Model != nil || input.CloudType != nil {
-		common.ApiError(c, errors.New("only upstream_model and enabled can be changed; delete and recreate to change model or cloud_type"))
+	if err := c.ShouldBindJSON(&input); err != nil || input.Model != nil || input.CloudType != nil || input.Region != nil {
+		common.ApiError(c, errors.New("only upstream_model and enabled can be changed; delete and recreate to change model, cloud_type or region"))
 		return
 	}
 	updates := map[string]any{}

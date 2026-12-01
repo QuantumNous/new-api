@@ -73,11 +73,13 @@ type Channel struct {
 	// PoolRemovedAt is when the key was taken off the pool (unix seconds); 0
 	// means it is still listed. A removed key stays in the table, disabled.
 	PoolRemovedAt int64 `json:"pool_removed_at" gorm:"type:bigint;default:0"`
-	// TPMStart, RPMLimit and DailyUSDLimit are the other declared limits of
-	// the key; 0 means not declared.
-	TPMStart      int64   `json:"tpm_start" gorm:"type:bigint;default:0"`
-	RPMLimit      int64   `json:"rpm_limit" gorm:"type:bigint;default:0"`
-	DailyUSDLimit float64 `json:"daily_usd_limit" gorm:"type:numeric(18,6);default:0"`
+	// DeclaredTPMStart, DeclaredRPM and DailyUSDLimit are the other declared
+	// limits of the key; 0 means not declared. The column names are the
+	// gateway's (declared_tpm_start, declared_rpm); the JSON names stay the
+	// vendor-facing tpm_start and rpm_limit.
+	DeclaredTPMStart int64   `json:"tpm_start" gorm:"column:declared_tpm_start;type:bigint;default:0"`
+	DeclaredRPM      int64   `json:"rpm_limit" gorm:"column:declared_rpm;type:bigint;default:0"`
+	DailyUSDLimit    float64 `json:"daily_usd_limit" gorm:"type:numeric(18,6);default:0"`
 	// KeyFingerprint is the keyed hash of the normalized key
 	// (common.PoolKeyFingerprint). At most one listed, non-standby supplier
 	// channel holds a fingerprint; see model/channel_vendor.go.
@@ -1125,7 +1127,7 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 
 func DeleteDisabledChannel() (int64, error) {
 	// Supplier channels are never deleted: a removed key stays, disabled,
-	// so the gateway sees it retired.
+	// so the gateway sees it removed.
 	result := DB.Where("(status = ? or status = ?) AND supplier_id = 0", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
 	if result.Error == nil {
 		BumpSyncTopic(SyncTopicChannels)

@@ -218,7 +218,7 @@ func VendorDeleteChannelBatch(c *gin.Context) {
 }
 
 // removeVendorChannels takes the caller's keys off the pool (see
-// model.RemoveSupplierChannels); they stay listed as retired.
+// model.RemoveSupplierChannels); they stay listed as removed.
 func removeVendorChannels(c *gin.Context, ids []int, batch bool) {
 	owned, err := vendorOwnsAll(c, ids)
 	if err != nil {
