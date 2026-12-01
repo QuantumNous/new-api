@@ -628,7 +628,7 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 // its detail next to the USD balance the query writes.
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
 	var result channelBalanceResult
-	if channel.IsVendorOwned() {
+	if channel.IsSupplierChannel() {
 		return result, errVendorChannelNotUsable
 	}
 	var err error
@@ -723,7 +723,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel.IsVendorOwned() {
+	if channel.IsSupplierChannel() {
 		common.ApiError(c, errVendorChannelNotUsable)
 		return
 	}
@@ -790,7 +790,7 @@ func updateAllChannelsBalance(ctx context.Context, report func(processed, total 
 	}
 	enabled := make([]*model.Channel, 0, len(channels))
 	for _, channel := range channels {
-		if channel.Status == common.ChannelStatusEnabled && !channel.IsVendorOwned() {
+		if channel.Status == common.ChannelStatusEnabled && !channel.IsSupplierChannel() {
 			enabled = append(enabled, channel)
 		}
 	}

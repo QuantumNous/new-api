@@ -98,6 +98,9 @@ func authHelperWithVendor(c *gin.Context, minRole int, vendorRoutes map[string]b
 		setAccessTokenContext(c, lookup)
 	}
 	if vendor {
+		if !bindVendorSupplier(c, user.Id) {
+			return
+		}
 		c.Set(vendorRequestContextKey, true)
 	}
 

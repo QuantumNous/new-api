@@ -89,7 +89,9 @@ var channelReadOnlyFields = map[string]struct{}{
 	"balance_updated_time": {},
 	"used_quota":           {},
 	"balance_detail":       {},
-	"owner_id":             {},
+	"supplier_id":          {},
+	"pool_rev":             {},
+	"pool_removed_at":      {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -116,8 +118,14 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	}
 	// Ownership is set once at creation; an edit never moves a channel
 	// between the platform and a vendor.
-	if _, ok := requestData["owner_id"]; ok {
-		channel.OwnerId = 0
+	if _, ok := requestData["supplier_id"]; ok {
+		channel.SupplierId = 0
+	}
+	if _, ok := requestData["pool_rev"]; ok {
+		channel.PoolRev = 0
+	}
+	if _, ok := requestData["pool_removed_at"]; ok {
+		channel.PoolRemovedAt = 0
 	}
 }
 

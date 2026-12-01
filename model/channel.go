@@ -60,12 +60,19 @@ type Channel struct {
 
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
 
-	// OwnerId is the vendor user that owns the channel; 0 means the platform
-	// owns it. New API never relays through, tests, or queries a channel with
-	// OwnerId > 0: it only stores the key for an external gateway.
-	OwnerId int `json:"owner_id" gorm:"type:bigint;default:0;index"`
-	// DeclaredTPM is the tokens-per-minute ceiling the vendor declares for the key.
+	// SupplierId is the supplier (suppliers.id) that owns the key; 0 means a
+	// platform channel. New API never relays through, tests, or queries a
+	// channel with SupplierId > 0: it only stores the key for the gateway,
+	// which reads it straight from the database (docs/vendor-pool-pg-contract.md).
+	SupplierId int `json:"supplier_id" gorm:"type:bigint;default:0;index"`
+	// DeclaredTPM is the tokens-per-minute ceiling declared for the key.
 	DeclaredTPM int64 `json:"declared_tpm" gorm:"type:bigint;default:0"`
+	// PoolRev is the gateway's incremental cursor. A database trigger sets it
+	// from pool_rev_seq on every insert and update of a supplier channel.
+	PoolRev int64 `json:"pool_rev" gorm:"type:bigint;default:0;index"`
+	// PoolRemovedAt is when the key was taken off the pool (unix seconds); 0
+	// means it is still listed. A removed key stays in the table, disabled.
+	PoolRemovedAt int64 `json:"pool_removed_at" gorm:"type:bigint;default:0"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
@@ -893,6 +900,14 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if common.MemoryCacheEnabled {
 		channelCache, _ := CacheGetChannel(channelId)
 		if channelCache == nil {
+			// A supplier channel created after the last cache load; a manual
+			// change still applies.
+			if usingKey == "" && status != common.ChannelStatusAutoDisabled {
+				if ids, err := SupplierChannelIDs([]int{channelId}); err == nil && len(ids) == 1 {
+					rows, err := SetSupplierChannelsStatus(0, ids, status)
+					return err == nil && rows > 0
+				}
+			}
 			return false
 		}
 		// A request failure must not replace an admin's manual disable;
@@ -1097,7 +1112,9 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 }
 
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
+	// Supplier channels are never deleted: a removed key stays, disabled,
+	// so the gateway sees it retired.
+	result := DB.Where("(status = ? or status = ?) AND supplier_id = 0", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
 	if result.Error == nil {
 		BumpSyncTopic(SyncTopicChannels)
 	}

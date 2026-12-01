@@ -861,7 +861,7 @@ func AddChannel(c *gin.Context) {
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
 	// Only the vendor endpoints create vendor channels.
-	addChannelRequest.Channel.OwnerId = 0
+	addChannelRequest.Channel.SupplierId = 0
 	keys := make([]string, 0)
 	inputIndices := make([]int, 0)
 	switch addChannelRequest.Mode {
@@ -1846,7 +1846,7 @@ func CopyChannel(c *gin.Context) {
 		return
 	}
 	// A copy would be a platform channel holding the vendor's key.
-	if origin.IsVendorOwned() {
+	if origin.IsSupplierChannel() {
 		common.ApiError(c, errVendorChannelNotUsable)
 		return
 	}

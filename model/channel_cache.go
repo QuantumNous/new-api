@@ -62,7 +62,7 @@ func InitChannelCache() {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
 		}
-		if channel.IsVendorOwned() {
+		if channel.IsSupplierChannel() {
 			continue // New API never relays through a vendor key
 		}
 		groups := strings.SplitSeq(channel.Group, ",")

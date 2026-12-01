@@ -1,0 +1,421 @@
+package controller
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service/authz"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// Admin side of the supplier pool: the admin channel handlers send supplier
+// channels through the supplier code in supplier_channel.go, and /api/pool
+// manages suppliers, their vendor accounts and pool_model_map.
+
+func restoreRequestBody(c *gin.Context, rawBody []byte) {
+	c.Request.Body = io.NopCloser(bytes.NewReader(rawBody))
+}
+
+// AdminAddChannel is AddChannel for admins. channel.supplier_id picks the
+// owner: absent means the internal supplier, a supplier id makes a supplier
+// channel of that supplier, and an explicit 0 makes a platform channel that
+// New API relays through, created by the original AddChannel.
+func AdminAddChannel(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var probe struct {
+		Channel *struct {
+			SupplierId *int `json:"supplier_id"`
+		} `json:"channel"`
+	}
+	if err := common.Unmarshal(rawBody, &probe); err != nil || probe.Channel == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if probe.Channel.SupplierId != nil && *probe.Channel.SupplierId == 0 {
+		restoreRequestBody(c, rawBody)
+		AddChannel(c)
+		return
+	}
+	var supplier *model.Supplier
+	if probe.Channel.SupplierId == nil {
+		supplier, err = model.GetInternalSupplier()
+	} else {
+		supplier, err = model.GetSupplierByID(*probe.Channel.SupplierId)
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiError(c, errors.New("supplier does not exist"))
+		return
+	}
+	if err != nil {
+		supplierDatabaseError(c, "load supplier", err)
+		return
+	}
+	var request supplierAddChannelRequest
+	if err := common.Unmarshal(rawBody, &request); err != nil || request.Channel == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	createSupplierChannels(c, supplier.Id, request, false)
+}
+
+// AdminUpdateChannel is UpdateChannel for admins; a supplier channel is
+// edited like a vendor edits it, so its key is encrypted and no upstream
+// override is stored. Ownership never changes.
+func AdminUpdateChannel(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var probe struct {
+		Id int `json:"id"`
+	}
+	_ = common.Unmarshal(rawBody, &probe)
+	supplierIDs, err := model.SupplierChannelIDs([]int{probe.Id})
+	if err != nil {
+		supplierDatabaseError(c, "load", err)
+		return
+	}
+	if len(supplierIDs) == 0 {
+		restoreRequestBody(c, rawBody)
+		UpdateChannel(c)
+		return
+	}
+	var requestData map[string]any
+	_ = common.Unmarshal(rawBody, &requestData)
+	for field := range channelSensitiveFields {
+		if _, sent := requestData[field]; sent && !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+			common.ApiError(c, errors.New("changing "+field+" requires the channel sensitive write permission"))
+			return
+		}
+	}
+	updated, ok := updateSupplierChannel(c, model.DB.Model(&model.Channel{}).Where("supplier_id > 0"), rawBody, false)
+	if !ok {
+		return
+	}
+	updated.Key = ""
+	common.ApiSuccess(c, updated)
+}
+
+// AdminDeleteChannel takes a supplier channel off the pool instead of
+// deleting it; a platform channel is deleted by DeleteChannel.
+func AdminDeleteChannel(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	supplierIDs, err := model.SupplierChannelIDs([]int{id})
+	if err != nil {
+		supplierDatabaseError(c, "load", err)
+		return
+	}
+	if len(supplierIDs) == 0 {
+		DeleteChannel(c)
+		return
+	}
+	if _, err := model.RemoveSupplierChannels(0, supplierIDs); err != nil {
+		supplierDatabaseError(c, "remove", err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+}
+
+// AdminDeleteChannelBatch takes supplier channels off the pool and deletes
+// platform channels; one batch may not mix the two.
+func AdminDeleteChannelBatch(c *gin.Context) {
+	rawBody, err := c.GetRawData()
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var request ChannelBatch
+	if err := common.Unmarshal(rawBody, &request); err != nil || len(request.Ids) == 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	ids := uniqueVendorIDs(request.Ids)
+	supplierIDs, err := model.SupplierChannelIDs(ids)
+	if err != nil {
+		supplierDatabaseError(c, "load", err)
+		return
+	}
+	if len(supplierIDs) == 0 {
+		restoreRequestBody(c, rawBody)
+		DeleteChannelBatch(c)
+		return
+	}
+	if len(supplierIDs) != len(ids) {
+		common.ApiError(c, errors.New("a batch cannot mix supplier channels with platform channels"))
+		return
+	}
+	removed, err := model.RemoveSupplierChannels(0, supplierIDs)
+	if err != nil {
+		supplierDatabaseError(c, "remove", err)
+		return
+	}
+	common.ApiSuccess(c, removed)
+}
+
+var supplierCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,63}$`)
+
+func ListPoolSuppliers(c *gin.Context) {
+	suppliers, err := model.ListSuppliers()
+	if err != nil {
+		supplierDatabaseError(c, "list suppliers", err)
+		return
+	}
+	common.ApiSuccess(c, suppliers)
+}
+
+func CreatePoolSupplier(c *gin.Context) {
+	var request struct {
+		Code      string `json:"code"`
+		Name      string `json:"name"`
+		TargetTPM int64  `json:"target_tpm"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil || !supplierCodePattern.MatchString(request.Code) || request.TargetTPM < 0 || len(request.Name) > 128 {
+		common.ApiError(c, errors.New("code must match ^[a-z0-9][a-z0-9_-]{1,63}$, name at most 128 bytes, target_tpm not negative"))
+		return
+	}
+	supplier := model.Supplier{Code: request.Code, Name: request.Name, TargetTPM: request.TargetTPM, Status: model.SupplierStatusEnabled}
+	if err := model.DB.Create(&supplier).Error; err != nil {
+		var existing int64
+		if model.DB.Model(&model.Supplier{}).Where("code = ?", request.Code).Count(&existing).Error == nil && existing > 0 {
+			common.ApiError(c, errors.New("supplier code already exists"))
+			return
+		}
+		supplierDatabaseError(c, "create supplier", err)
+		return
+	}
+	common.ApiSuccess(c, supplier)
+}
+
+// UpdatePoolSupplier sets the name, target_tpm or status of a supplier.
+func UpdatePoolSupplier(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var request struct {
+		Name      *string `json:"name"`
+		TargetTPM *int64  `json:"target_tpm"`
+		Status    *int    `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	updates := map[string]any{}
+	if request.Name != nil {
+		if len(*request.Name) > 128 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		updates["name"] = *request.Name
+	}
+	if request.TargetTPM != nil {
+		if *request.TargetTPM < 0 {
+			common.ApiError(c, errors.New("target_tpm cannot be negative"))
+			return
+		}
+		updates["target_tpm"] = *request.TargetTPM
+	}
+	if request.Status != nil {
+		if *request.Status != model.SupplierStatusEnabled && *request.Status != model.SupplierStatusDisabled {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		updates["status"] = *request.Status
+	}
+	if _, err := model.GetSupplierByID(id); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			common.ApiError(c, err)
+			return
+		}
+		supplierDatabaseError(c, "load supplier", err)
+		return
+	}
+	if len(updates) > 0 {
+		if err := model.DB.Model(&model.Supplier{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			supplierDatabaseError(c, "update supplier", err)
+			return
+		}
+	}
+	supplier, err := model.GetSupplierByID(id)
+	if err != nil {
+		supplierDatabaseError(c, "load supplier", err)
+		return
+	}
+	common.ApiSuccess(c, supplier)
+}
+
+// BindPoolSupplierUser makes a common user the vendor account of a supplier
+// (supplier_id 0 unbinds). The vendor grant is given separately, through the
+// user's permission override. No user can act for the internal supplier.
+func BindPoolSupplierUser(c *gin.Context) {
+	var request struct {
+		UserId     int `json:"user_id"`
+		SupplierId int `json:"supplier_id"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil || request.UserId <= 0 || request.SupplierId < 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	role, err := model.GetUserRole(request.UserId)
+	if err != nil {
+		common.ApiError(c, gorm.ErrRecordNotFound)
+		return
+	}
+	if role != common.RoleCommonUser {
+		common.ApiError(c, errors.New("only a common user can act for a supplier"))
+		return
+	}
+	if request.SupplierId > 0 {
+		supplier, err := model.GetSupplierByID(request.SupplierId)
+		if err != nil {
+			common.ApiError(c, errors.New("supplier does not exist"))
+			return
+		}
+		if supplier.Code == model.InternalSupplierCode {
+			common.ApiError(c, errors.New("no user can act for the internal supplier"))
+			return
+		}
+	}
+	if err := model.SetUserSupplierID(request.UserId, request.SupplierId); err != nil {
+		supplierDatabaseError(c, "bind supplier user", err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"user_id": request.UserId, "supplier_id": request.SupplierId})
+}
+
+type poolModelMapInput struct {
+	Model         *string `json:"model"`
+	CloudType     *string `json:"cloud_type"`
+	UpstreamModel *string `json:"upstream_model"`
+	Enabled       *bool   `json:"enabled"`
+}
+
+func validPoolCloudType(cloudType string) bool {
+	return cloudType == poolCloudAWS || cloudType == poolCloudAzure
+}
+
+func validPoolModelName(name string) bool {
+	return name != "" && len(name) <= 255 && !strings.Contains(name, ",")
+}
+
+func ListPoolModelMaps(c *gin.Context) {
+	maps, err := model.ListPoolModelMaps()
+	if err != nil {
+		supplierDatabaseError(c, "list model map", err)
+		return
+	}
+	common.ApiSuccess(c, maps)
+}
+
+func CreatePoolModelMap(c *gin.Context) {
+	var input poolModelMapInput
+	if err := c.ShouldBindJSON(&input); err != nil || input.Model == nil || input.CloudType == nil || input.UpstreamModel == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	entry := model.PoolModelMap{
+		Model:         strings.TrimSpace(*input.Model),
+		CloudType:     strings.TrimSpace(*input.CloudType),
+		UpstreamModel: strings.TrimSpace(*input.UpstreamModel),
+		Enabled:       input.Enabled == nil || *input.Enabled,
+	}
+	if !validPoolModelName(entry.Model) || !validPoolCloudType(entry.CloudType) || entry.UpstreamModel == "" || len(entry.UpstreamModel) > 255 {
+		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws or azure"))
+		return
+	}
+	var existing int64
+	if err := model.DB.Model(&model.PoolModelMap{}).Where("model = ? AND cloud_type = ?", entry.Model, entry.CloudType).Count(&existing).Error; err != nil {
+		supplierDatabaseError(c, "check model map", err)
+		return
+	}
+	if existing > 0 {
+		common.ApiError(c, errors.New("the model is already mapped for this cloud type"))
+		return
+	}
+	if err := model.DB.Create(&entry).Error; err != nil {
+		supplierDatabaseError(c, "create model map", err)
+		return
+	}
+	common.ApiSuccess(c, entry)
+}
+
+func UpdatePoolModelMap(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var input poolModelMapInput
+	if err := c.ShouldBindJSON(&input); err != nil || input.Model != nil || input.CloudType != nil {
+		common.ApiError(c, errors.New("only upstream_model and enabled can be changed; delete and recreate to change model or cloud_type"))
+		return
+	}
+	updates := map[string]any{}
+	if input.UpstreamModel != nil {
+		upstream := strings.TrimSpace(*input.UpstreamModel)
+		if upstream == "" || len(upstream) > 255 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		updates["upstream_model"] = upstream
+	}
+	if input.Enabled != nil {
+		updates["enabled"] = *input.Enabled
+	}
+	var entry model.PoolModelMap
+	if err := model.DB.First(&entry, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			common.ApiError(c, err)
+			return
+		}
+		supplierDatabaseError(c, "load model map", err)
+		return
+	}
+	if len(updates) > 0 {
+		if err := model.DB.Model(&model.PoolModelMap{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			supplierDatabaseError(c, "update model map", err)
+			return
+		}
+	}
+	if err := model.DB.First(&entry, "id = ?", id).Error; err != nil {
+		supplierDatabaseError(c, "load model map", err)
+		return
+	}
+	common.ApiSuccess(c, entry)
+}
+
+// DeletePoolModelMap deletes a mapping. Keys already listing the model keep
+// it; new keys can no longer name it.
+func DeletePoolModelMap(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	result := model.DB.Delete(&model.PoolModelMap{}, "id = ?", id)
+	if result.Error != nil {
+		supplierDatabaseError(c, "delete model map", result.Error)
+		return
+	}
+	if result.RowsAffected == 0 {
+		common.ApiError(c, gorm.ErrRecordNotFound)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+}

@@ -8,9 +8,10 @@ const (
 )
 
 // VendorChannelManage makes a common user a vendor: the user may manage the
-// channels it owns through the vendor subset of /api/channel and read their
-// stats under /api/vendor. No role holds it by default; root grants it to a
-// common user through the per-user permission override.
+// keys of the supplier it is bound to (users.supplier_id) through the vendor
+// subset of /api/channel and read the supplier summary under /api/supplier.
+// No role holds it by default; root grants it to a common user through the
+// per-user permission override and binds the user through /api/pool.
 var VendorChannelManage = Permission{Resource: ResourceVendorChannel, Action: ActionManage}
 
 func init() {
@@ -20,7 +21,7 @@ func init() {
 		Actions: []ActionDefinition{{
 			Action:         ActionManage,
 			LabelKey:       "Manage own vendor channels",
-			DescriptionKey: "Add, edit, enable, disable, and delete channels the account owns, and view their key stats.",
+			DescriptionKey: "Add, edit, enable, disable, and remove the keys of the account's supplier, and view their stats.",
 		}},
 	})
 }

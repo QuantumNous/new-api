@@ -316,7 +316,7 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 			// The existing cache status path removes disabled channels. Restore
 			// this scheduled result to selection immediately when it enables one.
 			channelSyncLock.Lock()
-			if cached, ok := channelsIDM[channelID]; ok && !cached.IsVendorOwned() {
+			if cached, ok := channelsIDM[channelID]; ok && !cached.IsSupplierChannel() {
 				if group2model2channels == nil {
 					group2model2channels = make(map[string]map[string][]int)
 				}

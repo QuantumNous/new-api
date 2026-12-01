@@ -180,7 +180,7 @@ func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError
 		return nil
 	}
 	ch, err := model.CacheGetChannel(pin.ChannelId)
-	if err == nil && ch.IsVendorOwned() {
+	if err == nil && ch.IsSupplierChannel() {
 		err = errors.New("the channel of the origin task is not usable")
 	}
 	if err != nil {

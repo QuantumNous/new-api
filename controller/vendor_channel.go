@@ -3,153 +3,29 @@ package controller
 import (
 	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 // The vendor handlers serve the /api/channel routes a vendor may call (see
-// vendorChannelHandlers in router/channel-router.go). Every query is confined
-// to owner_id = the caller, a channel of anyone else reads as missing, and no
-// response carries a key: channels are answered as vendorChannelView.
+// vendorChannelHandlers in router/channel-router.go) and /api/supplier. Every
+// query is confined to supplier_id = the caller's supplier, a channel of
+// anyone else reads as missing, and no response carries a key: keys are
+// answered as supplierKeyView.
 
-// vendorAllowedChannelTypesEnv lists, comma separated, the channel types a
-// vendor may create; unset means AWS only.
-const vendorAllowedChannelTypesEnv = "VENDOR_ALLOWED_CHANNEL_TYPES"
-
-var errVendorDatabase = common.NewMessage("Database error, please contact the administrator")
-
-// errVendorChannelNotUsable answers an admin action that would send a vendor
-// key upstream from New API, such as a test, a balance or a model list query.
-var errVendorChannelNotUsable = errors.New("vendor channels are only stored for the gateway and are never used by New API")
-
-// vendorChannelView is everything a vendor sees of a channel.
-type vendorChannelView struct {
-	Id          int     `json:"id"`
-	Type        int     `json:"type"`
-	Name        string  `json:"name"`
-	Status      int     `json:"status"`
-	Models      string  `json:"models"`
-	Tag         *string `json:"tag"`
-	Group       string  `json:"group"`
-	DeclaredTPM int64   `json:"declared_tpm"`
-	CreatedTime int64   `json:"created_time"`
-	Settings    string  `json:"settings"`
-}
-
-func newVendorChannelView(channel *model.Channel) vendorChannelView {
-	return vendorChannelView{
-		Id:          channel.Id,
-		Type:        channel.Type,
-		Name:        channel.Name,
-		Status:      channel.Status,
-		Models:      channel.Models,
-		Tag:         channel.Tag,
-		Group:       channel.Group,
-		DeclaredTPM: channel.DeclaredTPM,
-		CreatedTime: channel.CreatedTime,
-		Settings:    vendorSettings(channel.GetOtherSettings().AwsKeyType),
-	}
-}
-
-// vendorChannelInput is everything a vendor may write; any other channel
-// field in the request is never decoded.
-type vendorChannelInput struct {
-	Id          int     `json:"id"`
-	Type        int     `json:"type"`
-	Key         string  `json:"key"`
-	Name        string  `json:"name"`
-	Models      string  `json:"models"`
-	Tag         *string `json:"tag"`
-	DeclaredTPM int64   `json:"declared_tpm"`
-	Settings    string  `json:"settings"`
-}
-
-type vendorAddChannelRequest struct {
-	Mode    string              `json:"mode"`
-	Channel *vendorChannelInput `json:"channel"`
+func vendorSupplierID(c *gin.Context) int {
+	return c.GetInt(middleware.VendorSupplierContextKey)
 }
 
 func vendorChannels(c *gin.Context) *gorm.DB {
-	return model.DB.Model(&model.Channel{}).Where("owner_id = ?", c.GetInt("id"))
-}
-
-func vendorAllowedChannelTypes() []int {
-	raw, ok := os.LookupEnv(vendorAllowedChannelTypesEnv)
-	if !ok {
-		raw = strconv.Itoa(constant.ChannelTypeAws)
-	}
-	types := make([]int, 0)
-	for part := range strings.SplitSeq(raw, ",") {
-		if channelType, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && channelType > 0 {
-			types = append(types, channelType)
-		}
-	}
-	return types
-}
-
-// vendorDeniedChannelTypes are never vendor types whatever the allow list
-// says: New API refreshes or logs in with their stored credentials in the
-// background, which would send a vendor key upstream.
-var vendorDeniedChannelTypes = []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeCodex}
-
-func checkVendorChannelType(channelType int) error {
-	if slices.Contains(vendorDeniedChannelTypes, channelType) || !slices.Contains(vendorAllowedChannelTypes(), channelType) {
-		return errors.New("channel type is not allowed for vendor channels")
-	}
-	return nil
-}
-
-func checkVendorModels(models string) error {
-	for _, name := range strings.Split(models, ",") {
-		if len(name) > 255 {
-			return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": name})
-		}
-	}
-	return nil
-}
-
-// sanitizeVendorSettings keeps only aws_key_type of the submitted settings.
-func sanitizeVendorSettings(raw string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return "", nil
-	}
-	var settings dto.ChannelOtherSettings
-	if err := common.UnmarshalJsonStr(raw, &settings); err != nil {
-		return "", errors.New("invalid channel settings format")
-	}
-	switch settings.AwsKeyType {
-	case "", dto.AwsKeyTypeAKSK, dto.AwsKeyTypeApiKey:
-	default:
-		return "", errors.New("invalid aws_key_type")
-	}
-	return vendorSettings(settings.AwsKeyType), nil
-}
-
-func vendorSettings(awsKeyType dto.AwsKeyType) string {
-	if awsKeyType == "" {
-		return ""
-	}
-	encoded, err := common.Marshal(dto.ChannelOtherSettings{AwsKeyType: awsKeyType})
-	if err != nil {
-		return ""
-	}
-	return string(encoded)
-}
-
-func vendorDatabaseError(c *gin.Context, action string, err error) {
-	common.SysError(common.LogText("vendor channel %s failed: user_id=%d, error=%v", action, c.GetInt("id"), err))
-	common.ApiError(c, errVendorDatabase)
+	return model.DB.Model(&model.Channel{}).Where("channels.supplier_id = ?", vendorSupplierID(c))
 }
 
 // uniqueVendorIDs returns the positive ids once each, or nil when there are none.
@@ -176,6 +52,9 @@ func vendorOwnsAll(c *gin.Context, ids []int) (bool, error) {
 	return count == int64(len(ids)), nil
 }
 
+// applyVendorChannelFilters applies the list filters: status (channel
+// status), type, tag, pool_status (one of model.PoolStatuses) and
+// include_removed (default true; false hides retired keys).
 func applyVendorChannelFilters(c *gin.Context, query *gorm.DB) *gorm.DB {
 	query = applyChannelStatusFilter(query, parseStatusFilter(c.Query("status")))
 	if channelType, err := strconv.Atoi(c.Query("type")); err == nil && channelType >= 0 {
@@ -184,6 +63,12 @@ func applyVendorChannelFilters(c *gin.Context, query *gorm.DB) *gorm.DB {
 	if tag := c.Query("tag"); tag != "" {
 		query = query.Where("tag = ?", tag)
 	}
+	if poolStatus := c.Query("pool_status"); poolStatus != "" {
+		query = model.FilterChannelsByPoolStatus(query, poolStatus)
+	}
+	if includeRemoved, err := strconv.ParseBool(c.DefaultQuery("include_removed", "true")); err == nil && !includeRemoved {
+		query = query.Where("channels.pool_removed_at = 0")
+	}
 	return query
 }
 
@@ -191,14 +76,14 @@ func vendorChannelPage(c *gin.Context, filter func(*gorm.DB) *gorm.DB) {
 	pageInfo := common.GetPageQuery(c)
 	var total int64
 	if err := filter(vendorChannels(c)).Count(&total).Error; err != nil {
-		vendorDatabaseError(c, "count", err)
+		supplierDatabaseError(c, "count", err)
 		return
 	}
 	channels := make([]*model.Channel, 0)
 	if err := filter(vendorChannels(c)).Omit("key").Order("id desc").
 		Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).
 		Find(&channels).Error; err != nil {
-		vendorDatabaseError(c, "list", err)
+		supplierDatabaseError(c, "list", err)
 		return
 	}
 	var typeRows []struct {
@@ -206,16 +91,17 @@ func vendorChannelPage(c *gin.Context, filter func(*gorm.DB) *gorm.DB) {
 		Count int64
 	}
 	if err := filter(vendorChannels(c)).Select("type, count(*) as count").Group("type").Find(&typeRows).Error; err != nil {
-		vendorDatabaseError(c, "count types", err)
+		supplierDatabaseError(c, "count types", err)
 		return
 	}
 	typeCounts := make(map[int64]int64, len(typeRows))
 	for _, row := range typeRows {
 		typeCounts[row.Type] = row.Count
 	}
-	items := make([]vendorChannelView, 0, len(channels))
-	for _, channel := range channels {
-		items = append(items, newVendorChannelView(channel))
+	items, err := supplierKeyViews(channels)
+	if err != nil {
+		supplierDatabaseError(c, "key stats", err)
+		return
 	}
 	common.ApiSuccess(c, gin.H{
 		"items":       items,
@@ -233,7 +119,7 @@ func VendorListChannels(c *gin.Context) {
 }
 
 // VendorSearchChannels matches the keyword against the id and the name only,
-// never the key or the base URL.
+// never the key.
 func VendorSearchChannels(c *gin.Context) {
 	keyword := c.Query("keyword")
 	modelKeyword := c.Query("model")
@@ -261,206 +147,44 @@ func VendorGetChannel(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		vendorDatabaseError(c, "get", err)
+		supplierDatabaseError(c, "get", err)
 		return
 	}
-	common.ApiSuccess(c, newVendorChannelView(&channel))
+	views, err := supplierKeyViews([]*model.Channel{&channel})
+	if err != nil {
+		supplierDatabaseError(c, "key stats", err)
+		return
+	}
+	common.ApiSuccess(c, views[0])
 }
 
-// VendorAddChannel creates one channel per key ("single" or "batch" mode).
-// The channel is built from vendorChannelInput alone, so base URL, proxy,
-// overrides and mappings stay empty, and its group is VendorChannelGroup.
+// VendorAddChannel creates one key per line ("single" or "batch" mode) for
+// the caller's supplier; every model must be in pool_model_map.
 func VendorAddChannel(c *gin.Context) {
-	request := vendorAddChannelRequest{}
+	request := supplierAddChannelRequest{}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.Channel == nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	input := request.Channel
-	if err := checkVendorChannelType(input.Type); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if err := checkVendorModels(input.Models); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if input.DeclaredTPM < 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	settings, err := sanitizeVendorSettings(input.Settings)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-
-	var keys []string
-	switch request.Mode {
-	case "single":
-		keys = []string{input.Key}
-	case "batch":
-		keys = strings.Split(input.Key, "\n")
-	case "multi_to_single":
-		common.ApiError(c, errors.New("multi-key channels are not allowed for vendors"))
-		return
-	default:
-		common.ApiErrorT(c, "Unsupported add mode")
-		return
-	}
-
-	ownerID := c.GetInt("id")
-	now := common.GetTimestamp()
-	channels := make([]model.Channel, 0, len(keys))
-	inputIndices := make([]int, 0, len(keys))
-	for i, key := range keys {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
-		if request.Mode == "single" && strings.Contains(key, "\n") {
-			common.ApiError(c, errors.New("a vendor channel holds exactly one key"))
-			return
-		}
-		channels = append(channels, model.Channel{
-			Type:          input.Type,
-			Key:           key,
-			Name:          input.Name,
-			Models:        input.Models,
-			Tag:           input.Tag,
-			Group:         model.VendorChannelGroup,
-			Status:        common.ChannelStatusEnabled,
-			CreatedTime:   now,
-			OtherSettings: settings,
-			OwnerId:       ownerID,
-			DeclaredTPM:   input.DeclaredTPM,
-		})
-		inputIndices = append(inputIndices, i)
-	}
-	if len(channels) == 0 {
-		common.ApiError(c, errors.New("channel key cannot be empty"))
-		return
-	}
-	if err := model.BatchInsertChannels(channels); err != nil {
-		vendorDatabaseError(c, "create", err)
-		return
-	}
-	ids := make([]int, len(channels))
-	results := make([]gin.H, 0, len(channels))
-	for i, channel := range channels {
-		ids[i] = channel.Id
-		results = append(results, gin.H{"input_index": inputIndices[i], "channel_id": channel.Id})
-	}
-	data := gin.H{"ids": ids, "results": results}
-	if len(ids) == 1 {
-		data["id"] = ids[0]
-	}
-	common.ApiSuccess(c, data)
+	createSupplierChannels(c, vendorSupplierID(c), request, true)
 }
 
-// VendorUpdateChannel edits the fields vendorChannelInput names that the
-// request sends, and on every edit resets base URL, setting (with its
-// proxy), overrides, mappings and group to the vendor defaults.
 func VendorUpdateChannel(c *gin.Context) {
 	rawBody, err := c.GetRawData()
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	var input vendorChannelInput
-	var requestData map[string]any
-	if common.Unmarshal(rawBody, &input) != nil || common.Unmarshal(rawBody, &requestData) != nil || input.Id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	updated, ok := updateSupplierChannel(c, vendorChannels(c), rawBody, true)
+	if !ok {
 		return
 	}
-	if _, ok := requestData["status"]; ok {
-		common.ApiErrorT(c, "Invalid parameters")
+	views, err := supplierKeyViews([]*model.Channel{updated})
+	if err != nil {
+		supplierDatabaseError(c, "key stats", err)
 		return
 	}
-	var origin model.Channel
-	if err := vendorChannels(c).Omit("key").First(&origin, "id = ?", input.Id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			common.ApiError(c, err)
-			return
-		}
-		vendorDatabaseError(c, "get", err)
-		return
-	}
-
-	updates := map[string]any{
-		"group":               model.VendorChannelGroup,
-		"base_url":            "",
-		"setting":             "",
-		"header_override":     "",
-		"param_override":      "",
-		"model_mapping":       "",
-		"status_code_mapping": "",
-	}
-	if _, ok := requestData["name"]; ok {
-		updates["name"] = input.Name
-	}
-	if _, ok := requestData["type"]; ok {
-		if err := checkVendorChannelType(input.Type); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		updates["type"] = input.Type
-	}
-	if _, ok := requestData["key"]; ok {
-		key := strings.TrimSpace(input.Key)
-		if strings.Contains(key, "\n") {
-			common.ApiError(c, errors.New("a vendor channel holds exactly one key"))
-			return
-		}
-		if key != "" {
-			updates["key"] = key
-		}
-	}
-	if _, ok := requestData["models"]; ok {
-		if err := checkVendorModels(input.Models); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		updates["models"] = input.Models
-	}
-	if _, ok := requestData["tag"]; ok {
-		updates["tag"] = input.Tag
-	}
-	if _, ok := requestData["declared_tpm"]; ok {
-		if input.DeclaredTPM < 0 {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		updates["declared_tpm"] = input.DeclaredTPM
-	}
-	if _, ok := requestData["settings"]; ok {
-		settings, err := sanitizeVendorSettings(input.Settings)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		updates["settings"] = settings
-	}
-
-	if err := vendorChannels(c).Where("id = ?", origin.Id).Updates(updates).Error; err != nil {
-		vendorDatabaseError(c, "update", err)
-		return
-	}
-	var updated model.Channel
-	if err := vendorChannels(c).Omit("key").First(&updated, "id = ?", origin.Id).Error; err != nil {
-		vendorDatabaseError(c, "reload", err)
-		return
-	}
-	if err := updated.UpdateAbilities(nil); err != nil {
-		vendorDatabaseError(c, "update abilities", err)
-		return
-	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
-	model.InitChannelCache()
-	if proxy := origin.GetSetting().Proxy; proxy != "" {
-		service.InvalidateProxyClient(proxy)
-	}
-	common.ApiSuccess(c, newVendorChannelView(&updated))
+	common.ApiSuccess(c, views[0])
 }
 
 func VendorDeleteChannel(c *gin.Context) {
@@ -469,7 +193,7 @@ func VendorDeleteChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	deleteVendorChannels(c, []int{id}, false)
+	removeVendorChannels(c, []int{id}, false)
 }
 
 func VendorDeleteChannelBatch(c *gin.Context) {
@@ -483,39 +207,28 @@ func VendorDeleteChannelBatch(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	deleteVendorChannels(c, ids, true)
+	removeVendorChannels(c, ids, true)
 }
 
-func deleteVendorChannels(c *gin.Context, ids []int, batch bool) {
+// removeVendorChannels takes the caller's keys off the pool (see
+// model.RemoveSupplierChannels); they stay listed as retired.
+func removeVendorChannels(c *gin.Context, ids []int, batch bool) {
 	owned, err := vendorOwnsAll(c, ids)
 	if err != nil {
-		vendorDatabaseError(c, "check ownership", err)
+		supplierDatabaseError(c, "check ownership", err)
 		return
 	}
 	if !owned {
 		common.ApiError(c, gorm.ErrRecordNotFound)
 		return
 	}
-	var existing []*model.Channel
-	if err := vendorChannels(c).Where("id IN ?", ids).Find(&existing).Error; err != nil {
-		vendorDatabaseError(c, "load", err)
-		return
-	}
-	deleted, err := model.DeleteVendorChannels(c.GetInt("id"), ids)
+	removed, err := model.RemoveSupplierChannels(vendorSupplierID(c), ids)
 	if err != nil {
-		vendorDatabaseError(c, "delete", err)
+		supplierDatabaseError(c, "remove", err)
 		return
 	}
-	service.RevokeDeletedChannelCredentials(existing)
-	model.InitChannelCache()
-	for _, channel := range existing {
-		if proxy := channel.GetSetting().Proxy; proxy != "" {
-			service.InvalidateProxyClient(proxy)
-		}
-	}
-	closeActiveChannelWebSockets(ids)
 	if batch {
-		common.ApiSuccess(c, deleted)
+		common.ApiSuccess(c, removed)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
@@ -534,36 +247,19 @@ func VendorBatchUpdateChannelStatus(c *gin.Context) {
 	}
 	owned, err := vendorOwnsAll(c, ids)
 	if err != nil {
-		vendorDatabaseError(c, "check ownership", err)
+		supplierDatabaseError(c, "check ownership", err)
 		return
 	}
 	if !owned {
 		common.ApiError(c, gorm.ErrRecordNotFound)
 		return
 	}
-	common.ApiSuccess(c, setVendorChannelStatus(ids, request.Status, "manual batch operation"))
-}
-
-// setVendorChannelStatus sets the status of channels already confirmed to be
-// the caller's and returns how many changed.
-func setVendorChannelStatus(ids []int, status int, reason string) int {
-	changed := 0
-	var disabled []int
-	for _, id := range ids {
-		if model.UpdateChannelStatus(id, "", status, reason) {
-			changed++
-			if status != common.ChannelStatusEnabled {
-				disabled = append(disabled, id)
-			}
-		}
+	changed, err := model.SetSupplierChannelsStatus(vendorSupplierID(c), ids, request.Status)
+	if err != nil {
+		supplierDatabaseError(c, "update status", err)
+		return
 	}
-	if changed > 0 {
-		model.InitChannelCache()
-	}
-	if len(disabled) > 0 {
-		closeActiveChannelWebSockets(disabled)
-	}
-	return changed
+	common.ApiSuccess(c, changed)
 }
 
 func setVendorTagStatus(c *gin.Context, status int) {
@@ -574,10 +270,13 @@ func setVendorTagStatus(c *gin.Context, status int) {
 	}
 	var ids []int
 	if err := vendorChannels(c).Where("tag = ?", request.Tag).Pluck("id", &ids).Error; err != nil {
-		vendorDatabaseError(c, "list tag", err)
+		supplierDatabaseError(c, "list tag", err)
 		return
 	}
-	setVendorChannelStatus(ids, status, "manual tag operation")
+	if _, err := model.SetSupplierChannelsStatus(vendorSupplierID(c), ids, status); err != nil {
+		supplierDatabaseError(c, "update status", err)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
@@ -590,7 +289,9 @@ func VendorEnableTagChannels(c *gin.Context) {
 }
 
 // VendorEditTagChannels renames the tag or replaces the models of the
-// caller's channels with the tag; the routing fields of ChannelTag are ignored.
+// caller's keys with the tag that are still in the pool; the routing fields
+// of ChannelTag are ignored. The models must be mapped for every cloud type
+// among those keys.
 func VendorEditTagChannels(c *gin.Context) {
 	request := ChannelTag{}
 	if err := c.ShouldBindJSON(&request); err != nil {
@@ -601,44 +302,56 @@ func VendorEditTagChannels(c *gin.Context) {
 		common.ApiErrorT(c, "Tag cannot be empty")
 		return
 	}
+	tagged := func() *gorm.DB {
+		return vendorChannels(c).Where("tag = ? AND pool_removed_at = 0", request.Tag)
+	}
 	updates := map[string]any{}
 	if request.NewTag != nil && *request.NewTag != request.Tag {
 		updates["tag"] = request.NewTag
 	}
 	if request.Models != nil && *request.Models != "" {
-		if err := checkVendorModels(*request.Models); err != nil {
-			common.ApiError(c, err)
+		var types []int
+		if err := tagged().Distinct("type").Pluck("type", &types).Error; err != nil {
+			supplierDatabaseError(c, "list tag", err)
 			return
 		}
-		updates["models"] = *request.Models
+		models := *request.Models
+		for _, channelType := range types {
+			resolved, err := resolveSupplierModels(*request.Models, channelType, true)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			models = resolved
+		}
+		updates["models"] = models
 	}
 	if len(updates) > 0 {
-		if err := vendorChannels(c).Where("tag = ?", request.Tag).Updates(updates).Error; err != nil {
-			vendorDatabaseError(c, "edit tag", err)
+		if err := tagged().Updates(updates).Error; err != nil {
+			supplierDatabaseError(c, "edit tag", err)
 			return
 		}
 		model.BumpSyncTopic(model.SyncTopicChannels)
-		model.InitChannelCache()
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
-// GetVendorKeyStats lists the caller's channels with the gateway's key stats.
-func GetVendorKeyStats(c *gin.Context) {
-	stats, err := model.GetVendorKeyStats(c.GetInt("id"))
+// GetSupplierSummary aggregates every key of the caller's supplier.
+func GetSupplierSummary(c *gin.Context) {
+	supplier, err := model.GetSupplierByID(vendorSupplierID(c))
 	if err != nil {
-		vendorDatabaseError(c, "key stats", err)
+		supplierDatabaseError(c, "load supplier", err)
 		return
 	}
-	common.ApiSuccess(c, stats)
-}
-
-// GetVendorSummary aggregates the caller's key stats.
-func GetVendorSummary(c *gin.Context) {
-	summary, err := model.GetVendorSummary(c.GetInt("id"))
-	if err != nil {
-		vendorDatabaseError(c, "summary", err)
+	channels := make([]*model.Channel, 0)
+	if err := vendorChannels(c).Omit("key").Find(&channels).Error; err != nil {
+		supplierDatabaseError(c, "list", err)
 		return
 	}
-	common.ApiSuccess(c, summary)
+	views, err := supplierKeyViews(channels)
+	if err != nil {
+		supplierDatabaseError(c, "key stats", err)
+		return
+	}
+	common.ApiSuccess(c, buildSupplierSummary(views, supplier.TargetTPM, common.GetTimestamp()))
 }

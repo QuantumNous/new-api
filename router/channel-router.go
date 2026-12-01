@@ -91,12 +91,23 @@ var vendorChannelHandlers = map[string]gin.HandlerFunc{
 	"PUT /tag":           controller.VendorEditTagChannels,
 }
 
-// registerVendorStatsRoutes serves a vendor the gateway's stats of its own keys.
-func registerVendorStatsRoutes(apiRouter *gin.RouterGroup) {
-	vendorRoute := apiRouter.Group("/vendor")
-	vendorRoute.Use(middleware.UserAuth(), middleware.DisableCache())
-	handlePermissionRoute(vendorRoute, http.MethodGet, "/key_stats", authz.VendorChannelManage, controller.GetVendorKeyStats)
-	handlePermissionRoute(vendorRoute, http.MethodGet, "/summary", authz.VendorChannelManage, controller.GetVendorSummary)
+// registerSupplierRoutes serves a vendor its supplier summary, and admins
+// the supplier pool: suppliers, their vendor accounts and pool_model_map.
+func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
+	supplierRoute := apiRouter.Group("/supplier")
+	supplierRoute.Use(middleware.UserAuth(), middleware.DisableCache())
+	handlePermissionRoute(supplierRoute, http.MethodGet, "/summary", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.GetSupplierSummary)
+
+	poolRoute := apiRouter.Group("/pool")
+	poolRoute.Use(middleware.AdminAuth(), middleware.DisableCache())
+	handlePermissionRoute(poolRoute, http.MethodGet, "/suppliers", authz.ChannelRead, controller.ListPoolSuppliers)
+	handlePermissionRoute(poolRoute, http.MethodPost, "/suppliers", authz.ChannelSensitiveWrite, controller.CreatePoolSupplier)
+	handlePermissionRoute(poolRoute, http.MethodPut, "/suppliers/:id", authz.ChannelSensitiveWrite, controller.UpdatePoolSupplier)
+	handlePermissionRoute(poolRoute, http.MethodPost, "/supplier_users", authz.ChannelSensitiveWrite, middleware.RootAuth(), controller.BindPoolSupplierUser)
+	handlePermissionRoute(poolRoute, http.MethodGet, "/model_map", authz.ChannelRead, controller.ListPoolModelMaps)
+	handlePermissionRoute(poolRoute, http.MethodPost, "/model_map", authz.ChannelSensitiveWrite, controller.CreatePoolModelMap)
+	handlePermissionRoute(poolRoute, http.MethodPut, "/model_map/:id", authz.ChannelSensitiveWrite, controller.UpdatePoolModelMap)
+	handlePermissionRoute(poolRoute, http.MethodDelete, "/model_map/:id", authz.ChannelSensitiveWrite, controller.DeletePoolModelMap)
 }
 
 var channelPermissionRoutes = []permissionRoute{
@@ -114,16 +125,16 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/update_balance", permission: authz.ChannelOperate, handler: controller.UpdateAllChannelsBalance},
 	{method: http.MethodGet, path: "/update_balance/:id", permission: authz.ChannelOperate, handler: controller.UpdateChannelBalance},
 	{method: http.MethodGet, path: "/update_balance/task/:task_id", permission: authz.ChannelOperate, handler: controller.GetChannelBalanceTask},
-	{method: http.MethodPost, path: "/", permission: authz.ChannelSensitiveWrite, handler: controller.AddChannel},
-	{method: http.MethodPut, path: "/", permission: authz.ChannelWrite, handler: controller.UpdateChannel},
+	{method: http.MethodPost, path: "/", permission: authz.ChannelSensitiveWrite, handler: controller.AdminAddChannel},
+	{method: http.MethodPut, path: "/", permission: authz.ChannelWrite, handler: controller.AdminUpdateChannel},
 	{method: http.MethodPost, path: "/status/batch", permission: authz.ChannelOperate, handler: controller.BatchUpdateChannelStatus},
 	{method: http.MethodPost, path: "/:id/status", permission: authz.ChannelOperate, handler: controller.UpdateChannelStatus},
 	{method: http.MethodDelete, path: "/disabled", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteDisabledChannel},
 	{method: http.MethodPost, path: "/tag/disabled", permission: authz.ChannelOperate, handler: controller.DisableTagChannels},
 	{method: http.MethodPost, path: "/tag/enabled", permission: authz.ChannelOperate, handler: controller.EnableTagChannels},
 	{method: http.MethodPut, path: "/tag", permission: authz.ChannelWrite, handler: controller.EditTagChannels},
-	{method: http.MethodDelete, path: "/:id", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteChannel},
-	{method: http.MethodPost, path: "/batch", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteChannelBatch},
+	{method: http.MethodDelete, path: "/:id", permission: authz.ChannelSensitiveWrite, handler: controller.AdminDeleteChannel},
+	{method: http.MethodPost, path: "/batch", permission: authz.ChannelSensitiveWrite, handler: controller.AdminDeleteChannelBatch},
 	{method: http.MethodPost, path: "/fix", permission: authz.ChannelOperate, handler: controller.FixChannelsAbilities},
 	{method: http.MethodGet, path: "/fetch_models/:id", permission: authz.ChannelOperate, handler: controller.FetchUpstreamModels},
 	{method: http.MethodGet, path: "/:id/vllm/status", permission: authz.ChannelRead, handler: controller.GetVLLMChannelStatus},
