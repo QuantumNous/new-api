@@ -682,7 +682,7 @@ done
 |---|---|
 | `curl -s $B/api/setup` | `"status":true` |
 | `curl -s -H @"$d/root.hdr" $B/api/option/` | 上表各键是目标值 |
-| `curl -s -X POST $B/api/user/register -H 'Content-Type: application/json' --data-binary '{"username":"probe1","password":"Probe-12345678"}'` | `New user registration has been disabled by administrator` |
+| `curl -s -X POST $B/api/user/register -H 'Content-Type: application/json' --data-binary '{"username":"probe1","password":"not-a-real-password"}'` | `New user registration has been disabled by administrator` |
 
 - 这个终端（`$d/root.hdr`、`ROOT_PW`）留到 A6 用完。
 - **回滚**：option 改回原值。要整个重来：缩容到 0 → PolarDB 控制台删库 `newapi` 重建（N6 第 2 项）→ 从 A2 重做。
