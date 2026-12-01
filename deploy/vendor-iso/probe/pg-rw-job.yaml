@@ -1,0 +1,191 @@
+# 网关 → 隔离区 PG 读写探针（VPC 对等连接验收用）。
+#
+# 在哪跑：生产 ACK Serverless 集群 tipsy-chat-ask，命名空间 vendor-iso-test（probe/00-namespace.yaml）。
+#   Pod 落在交换机 prod-b 172.19.144.0/20，和网关同一段，走的就是网关以后的路径：
+#   生产路由表 10.88.2.0/24 → 对等连接 → 隔离区 PolarDB（白名单 172.19.144.0/20）。
+# 生产集群写操作，apply 前要用户批准（RUNBOOK「需用户批准的生产变更」P4）。
+#
+# 做什么：每秒新建一次连接，先 upsert 再 select 表 probe_rw（两条语句分两个事务，
+#   顺带验证 PolarDB 集群地址读写分离下的「写后读」一致），每秒输出一行：
+#     <UTC 时间> ok <耗时>ms
+#     <UTC 时间> fail <耗时>ms <原因分类>
+#   结束时输出：总次数、失败次数、最长连续失败秒数、p50/p99（只统计 ok 的耗时）。
+#   原因只输出分类（timeout/dns/refused/no_route/auth/missing_object/read_only/mismatch/other），
+#   不输出 psql 的报错原文，也不打印任何环境变量：日志里没有连接串、主机名和密码。
+#
+# 连接参数：Secret pg-probe（用户自己建，键 PGHOST / PGUSER / PGPASSWORD / PGDATABASE，
+#   libpq 直接读这四个环境变量）。建法见 RUNBOOK N7，值不进命令行参数。
+#   建议账号 pg_probe、库 probe（RUNBOOK N6），表 probe_rw 由本 Job 自己建（CREATE TABLE IF NOT EXISTS）。
+#
+# 时长：PROBE_SECONDS=2280 秒后自己收尾退出；activeDeadlineSeconds=2400 是硬上限
+#   （含 ECI 创建和拉镜像的时间）。提前被终止（SIGTERM）也会先打印汇总再退出。
+# 退出码：0 = 全部成功；1 = 有失败；3 = Secret 缺键；4 = 被提前终止。
+#
+# 资源：0.25 核 / 256Mi。ECI 会按规格向上取整（0.25 核最小规格是 0.5GiB），计费按取整后的规格。
+# 镜像：postgres:16-alpine 多架构索引 digest（2026-12-01 本机 docker pull 的 RepoDigests，psql 16.16）。
+#   生产集群拉不到 Docker Hub 时，改成 RUNBOOK C5 转存到美东 ACR 的同一 digest。
+#
+# 看结果：kubectl -n vendor-iso-test logs -f job/pg-rw-probe
+# 回滚：kubectl delete ns vendor-iso-test
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pg-rw-probe
+  namespace: vendor-iso-test
+  labels:
+    app: pg-rw-probe
+    app.kubernetes.io/part-of: vendor-iso
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: pg-rw-probe
+        app.kubernetes.io/part-of: vendor-iso
+      annotations:
+        k8s.aliyun.com/eci-with-eip: "false"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+      containers:
+        - name: probe
+          image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: pg-probe
+          env:
+            - name: PROBE_SECONDS
+              value: "2280"
+            # 单次尝试的上限：连接超时 PGCONNECT_TIMEOUT 秒，整次 psql 再多给 2 秒，超了就 KILL 记 timeout。
+            - name: PGCONNECT_TIMEOUT
+              value: "3"
+            - name: PGAPPNAME
+              value: vendor-iso-pg-probe
+            - name: TZ
+              value: UTC
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              dur=${PROBE_SECONDS:-2280}
+              hard=$(( ${PGCONNECT_TIMEOUT:-3} + 2 ))
+              for v in PGHOST PGUSER PGPASSWORD PGDATABASE; do
+                if [ -z "${!v:-}" ]; then echo "Secret pg-probe 缺键 $v，退出"; exit 3; fi
+              done
+
+              now_ms() { local t=$EPOCHREALTIME; REPLY=$(( ${t%.*} * 1000 + 10#${t#*.} / 1000 )); }
+              stamp() { printf -v REPLY '%(%Y-%m-%dT%H:%M:%S)T.%03dZ' $(( $1 / 1000 )) $(( $1 % 1000 )); }
+              classify() {
+                case "$1" in
+                  '') REPLY=timeout ;;
+                  *"timeout expired"*|*"timed out"*) REPLY=timeout ;;
+                  *"could not translate host name"*|*"Name does not resolve"*|*"Try again"*) REPLY=dns ;;
+                  *"Connection refused"*) REPLY=refused ;;
+                  *"No route to host"*|*"Network unreachable"*|*"Network is unreachable"*) REPLY=no_route ;;
+                  *"password authentication failed"*|*"pg_hba.conf"*|*"permission denied"*|*"not allowed"*) REPLY=auth ;;
+                  *"does not exist"*) REPLY=missing_object ;;
+                  *"read-only"*) REPLY=read_only ;;
+                  *) REPLY=other ;;
+                esac
+              }
+              ensure_table() {
+                timeout -s KILL "$hard" psql -X -q -v ON_ERROR_STOP=1 \
+                  -c 'CREATE TABLE IF NOT EXISTS probe_rw (id bigint PRIMARY KEY, seq bigint NOT NULL, probed_at timestamptz NOT NULL)' \
+                  >/dev/null 2>&1
+              }
+
+              run_id=$EPOCHSECONDS
+              total=0; fails=0; lat=()
+              streak_start=-1; streak_n=0; max_streak_ms=0; max_streak_n=0
+              interrupted=0
+
+              summary() {
+                local end_ms p50=- p99=- pmax=- n idx sorted
+                now_ms; end_ms=$REPLY
+                if [ "$streak_start" -ge 0 ]; then
+                  (( end_ms - streak_start > max_streak_ms )) && max_streak_ms=$(( end_ms - streak_start ))
+                  (( streak_n > max_streak_n )) && max_streak_n=$streak_n
+                fi
+                n=${#lat[@]}
+                if [ "$n" -gt 0 ]; then
+                  mapfile -t sorted < <(printf '%s\n' "${lat[@]}" | sort -n)
+                  idx=$(( (50 * n + 99) / 100 - 1 )); p50=${sorted[$idx]}
+                  idx=$(( (99 * n + 99) / 100 - 1 )); p99=${sorted[$idx]}
+                  pmax=${sorted[$(( n - 1 ))]}
+                fi
+                printf '汇总 总次数=%d 失败次数=%d 最长连续失败秒数=%d.%03d（连续失败 %d 次） p50=%sms p99=%sms 最大=%sms（耗时只统计 ok）\n' \
+                  "$total" "$fails" $(( max_streak_ms / 1000 )) $(( max_streak_ms % 1000 )) "$max_streak_n" "$p50" "$p99" "$pmax"
+                if [ "$interrupted" -eq 1 ]; then echo '结论 被提前终止'; elif [ "$fails" -eq 0 ]; then echo '结论 全部成功'; else echo '结论 有失败'; fi
+              }
+              trap 'interrupted=1; summary; exit 4' TERM INT
+
+              echo "开始 每秒一次 upsert+select probe_rw，计划 ${dur} 秒；单次上限 ${hard} 秒；最长连续失败秒数 = 从第一次失败开始到下一次成功开始"
+              ensure_table || true
+              now_ms; start=$REPLY; deadline=$(( start + dur * 1000 )); next=$start
+              while :; do
+                now_ms; t0=$REPLY
+                [ "$t0" -ge "$deadline" ] && break
+                seq=$(( total + 1 ))
+                out=$(timeout -s KILL "$hard" psql -X -q -A -t -v ON_ERROR_STOP=1 \
+                  -c "INSERT INTO probe_rw (id, seq, probed_at) VALUES ($run_id, $seq, now()) ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, probed_at = EXCLUDED.probed_at" \
+                  -c "SELECT seq FROM probe_rw WHERE id = $run_id" 2>&1)
+                rc=$?
+                now_ms; t1=$REPLY; d=$(( t1 - t0 ))
+                total=$seq
+                stamp "$t0"; ts=$REPLY
+                if [ "$rc" -eq 0 ] && [ "$out" = "$seq" ]; then
+                  lat+=("$d")
+                  if [ "$streak_start" -ge 0 ]; then
+                    (( t0 - streak_start > max_streak_ms )) && max_streak_ms=$(( t0 - streak_start ))
+                    (( streak_n > max_streak_n )) && max_streak_n=$streak_n
+                    streak_start=-1; streak_n=0
+                  fi
+                  echo "$ts ok ${d}ms"
+                else
+                  fails=$(( fails + 1 ))
+                  if [ "$rc" -eq 0 ]; then REPLY=mismatch; else classify "$out"; fi
+                  reason=$REPLY
+                  [ "$streak_start" -lt 0 ] && streak_start=$t0
+                  streak_n=$(( streak_n + 1 ))
+                  echo "$ts fail ${d}ms $reason"
+                  [ "$reason" = missing_object ] && { ensure_table || true; }
+                fi
+                next=$(( next + 1000 ))
+                now_ms
+                if [ "$next" -gt "$REPLY" ]; then
+                  w=$(( next - REPLY ))
+                  sleep "$(( w / 1000 )).$(printf '%03d' $(( w % 1000 )))"
+                else
+                  next=$REPLY
+                fi
+              done
+              summary
+              [ "$fails" -eq 0 ] && exit 0 || exit 1
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

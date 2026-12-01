@@ -1,0 +1,11 @@
+# 网关 → 隔离区 PG 连通探针：命名空间。
+# 集群：生产 ACK Serverless 集群 tipsy-chat-ask（us-east-1，交换机 prod-b 172.19.144.0/20）。
+# 生产集群写操作，apply 前要用户批准（RUNBOOK「需用户批准的生产变更」P4）。
+# 回滚：kubectl delete ns vendor-iso-test（Job、Pod、Secret pg-probe 一起删）。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vendor-iso-test
+  labels:
+    app.kubernetes.io/part-of: vendor-iso
+    purpose: pg-probe
