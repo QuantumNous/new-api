@@ -32,6 +32,46 @@ var reservedBillableToolNames = map[string]struct{}{
 // .agents/rules/billing.md).
 const MaxBillableToolCallCount = 10_000
 
+// CountBillableResponsesToolCalls counts the billable tool calls of one
+// Responses output item. A web_search_call bills one search only when its
+// action runs a search: opening a page or searching inside a page reads a
+// page the search already returned and carries no search charge. A web search
+// action without a known discriminator stays billable, so an upstream that
+// reports no action keeps its previous accounting.
+//
+// A channel whose upstream prices search under its own price list
+// (WebSearchBillingKey) owns the split between a search and a page fetch, so
+// every web_search_call item keeps counting there.
+func (info *RelayInfo) CountBillableResponsesToolCalls(item *dto.ResponsesOutput) {
+	if info == nil || item == nil {
+		return
+	}
+	switch item.Type {
+	case dto.BuildInCallWebSearchCall:
+		if info.WebSearchBillingKey == "" && !billableWebSearchAction(item.WebSearchActionType()) {
+			return
+		}
+		info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+	case dto.BuildInCallFileSearchCall:
+		info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+	case dto.BuildInCallFunctionCall:
+		info.CountBillableToolCall(dto.BuildInCallFunctionCall, item.Name)
+	}
+}
+
+// billableWebSearchAction reports whether a Responses web_search_call action
+// is charged as a web search. Only the "search" action runs a query and
+// carries the tool call cost; "open_page" and "find_in_page" read a page the
+// search already returned. An unknown action stays billable.
+func billableWebSearchAction(actionType string) bool {
+	switch actionType {
+	case "open_page", "find_in_page":
+		return false
+	default:
+		return true
+	}
+}
+
 // CountBillableToolCall is the single entry point for per-call tool billing counts.
 // Built-in call types always count; custom function/tool_use names only count when priced.
 func (info *RelayInfo) CountBillableToolCall(itemType string, functionName string) {

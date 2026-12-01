@@ -1,6 +1,7 @@
 package common
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -54,6 +55,116 @@ func TestCountBillableToolCallWebSearchUsesChannelBillingKey(t *testing.T) {
 	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, "deepseek_search")
 	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools["deepseek_search"].CallCount)
 	assert.Equal(t, 0, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearch].CallCount)
+}
+
+// A Responses web_search_call bills one search only when its action runs a
+// search. Opening a page or searching inside a page reads a page the search
+// already returned and carries no search charge, so those items bill nothing.
+// An item without a known action stays billable.
+func TestCountBillableResponsesToolCallsWebSearchAction(t *testing.T) {
+	operation_setting.SetToolPriceForTest("priced_fn", 5.0)
+	t.Cleanup(func() {
+		operation_setting.DeleteToolPriceForTest("priced_fn")
+	})
+
+	tests := []struct {
+		name      string
+		item      dto.ResponsesOutput
+		wantCount int
+	}{
+		{
+			name:      "search action bills one search",
+			item:      dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall, Action: json.RawMessage(`{"type":"search","query":"q"}`)},
+			wantCount: 1,
+		},
+		{
+			name:      "open page action bills nothing",
+			item:      dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall, Action: json.RawMessage(`{"type":"open_page","url":"https://example.org/"}`)},
+			wantCount: 0,
+		},
+		{
+			name:      "find in page action bills nothing",
+			item:      dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall, Action: json.RawMessage(`{"type":"find_in_page","url":"https://example.org/","pattern":"p"}`)},
+			wantCount: 0,
+		},
+		{
+			name:      "missing action bills one search",
+			item:      dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall},
+			wantCount: 1,
+		},
+		{
+			name:      "unknown action bills one search",
+			item:      dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall, Action: json.RawMessage(`{"type":"future_action"}`)},
+			wantCount: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := &RelayInfo{
+				OriginModelName: "gpt-5.1",
+				ResponsesUsageInfo: &ResponsesUsageInfo{
+					BuiltInTools: map[string]*BuildInToolInfo{
+						dto.BuildInToolWebSearch: {ToolName: dto.BuildInToolWebSearch, CallCount: 0},
+					},
+				},
+			}
+			info.CountBillableResponsesToolCalls(&tt.item)
+			require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearch)
+			assert.Equal(t, tt.wantCount, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearch].CallCount)
+		})
+	}
+}
+
+// A channel whose upstream prices search itself owns the split between a
+// search and a page fetch, so every web_search_call item keeps counting there.
+func TestCountBillableResponsesToolCallsWebSearchKeepsVendorSearchCounting(t *testing.T) {
+	info := &RelayInfo{
+		OriginModelName:     "gpt-5.1-codex",
+		WebSearchBillingKey: "deepseek_search",
+		ResponsesUsageInfo: &ResponsesUsageInfo{
+			BuiltInTools: map[string]*BuildInToolInfo{
+				"deepseek_search": {ToolName: "deepseek_search", CallCount: 0},
+			},
+		},
+	}
+
+	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{
+		Type:   dto.BuildInCallWebSearchCall,
+		Action: json.RawMessage(`{"type":"search","query":"q"}`),
+	})
+	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{
+		Type:   dto.BuildInCallWebSearchCall,
+		Action: json.RawMessage(`{"type":"open_page","url":"https://example.org/"}`),
+	})
+
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, "deepseek_search")
+	assert.Equal(t, 2, info.ResponsesUsageInfo.BuiltInTools["deepseek_search"].CallCount)
+}
+
+// The other Responses built-in calls keep counting as before.
+func TestCountBillableResponsesToolCallsOtherBuiltInCalls(t *testing.T) {
+	operation_setting.SetToolPriceForTest("priced_fn", 5.0)
+	t.Cleanup(func() {
+		operation_setting.DeleteToolPriceForTest("priced_fn")
+	})
+
+	info := &RelayInfo{
+		OriginModelName: "gpt-5.1",
+		ResponsesUsageInfo: &ResponsesUsageInfo{
+			BuiltInTools: map[string]*BuildInToolInfo{
+				dto.BuildInToolFileSearch: {ToolName: dto.BuildInToolFileSearch, CallCount: 0},
+			},
+		},
+	}
+	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: dto.BuildInCallFileSearchCall})
+	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: dto.BuildInCallFunctionCall, Name: "priced_fn"})
+	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: dto.BuildInCallFunctionCall, Name: "unpriced_fn"})
+	info.CountBillableResponsesToolCalls(&dto.ResponsesOutput{Type: "mcp_call"})
+
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolFileSearch].CallCount)
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, "priced_fn")
+	assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools["priced_fn"].CallCount)
+	assert.NotContains(t, info.ResponsesUsageInfo.BuiltInTools, "unpriced_fn")
 }
 
 func TestCountBillableToolCallFunctionCallRequiresPrice(t *testing.T) {

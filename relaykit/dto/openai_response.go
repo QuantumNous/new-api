@@ -560,6 +560,28 @@ func NormalizeResponsesWebSearchAction(raw json.RawMessage) (json.RawMessage, er
 	return encoded, nil
 }
 
+// WebSearchActionType returns the discriminator of a web_search_call action:
+// "search", "open_page", or "find_in_page". The "find" alias of
+// NormalizeResponsesWebSearchAction canonicalizes to "find_in_page". It
+// returns "" when the item carries no action or an action this version does
+// not know.
+func (r *ResponsesOutput) WebSearchActionType() string {
+	if r == nil || len(r.Action) == 0 {
+		return ""
+	}
+	var action struct {
+		Type string `json:"type"`
+	}
+	if err := kitutil.Unmarshal(r.Action, &action); err != nil {
+		return ""
+	}
+	actionType := strings.TrimSpace(action.Type)
+	if actionType == "find" {
+		return "find_in_page"
+	}
+	return actionType
+}
+
 // ArgumentsString returns function call arguments in the string form expected by Chat Completions.
 func (r *ResponsesOutput) ArgumentsString() string {
 	if r == nil {
