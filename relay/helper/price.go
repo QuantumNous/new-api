@@ -424,15 +424,21 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	// rawCost == 0 alone is not proof of a free model: the estimate runs with
 	// completion, cache and media tokens at zero, so an expression such as
 	// `tier("base", c * 2)` also estimates to zero while charging for
-	// completion at settlement. PricesAtZero re-runs the expression across
-	// every token dimension before the request is exempted from the gate.
+	// completion at settlement. PricesAtZero decides from the expression's
+	// structure whether it can ever charge anything.
 	freeModel := false
 	zeroPricedExpression := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 		if groupRatioInfo.GroupRatio == 0 {
 			preConsumedQuota = 0
 			freeModel = true
-		} else if rawCost == 0 && billingexpr.PricesAtZero(exprStr, exprHash, requestInput) {
+		}
+		// Classify the expression independently of the group ratio. A
+		// zero-ratio group makes the request free on its own, but the request
+		// may still be routed to a paid group afterwards, and then
+		// PrepareTieredBillingForSelectedGroup needs the expression's own
+		// verdict to keep a genuinely zero-priced request from being gated.
+		if rawCost == 0 && billingexpr.PricesAtZero(exprStr, exprHash) {
 			freeModel = true
 			zeroPricedExpression = true
 		}

@@ -81,10 +81,10 @@ type BillingSnapshot struct {
 	ExprVersion               int            `json:"expr_version"`
 	TaskUsageBilling          bool           `json:"task_usage_billing,omitempty"`
 	UsageFacts                map[string]any `json:"usage_facts,omitempty"`
-	// ZeroPricedExpression records that the expression prices at zero for
-	// every token usage, so no billing session is needed regardless of the
-	// group ratio. Set by the price helper after probing every token
-	// dimension; false in snapshots written by older builds.
+	// ZeroPricedExpression records that the expression is structurally priced
+	// at zero and can never charge, so no billing session is needed regardless
+	// of the group ratio. Set by the price helper from the expression's
+	// structure; false in snapshots written by older builds.
 	ZeroPricedExpression bool `json:"zero_priced_expression,omitempty"`
 }
 
