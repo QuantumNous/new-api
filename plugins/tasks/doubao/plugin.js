@@ -27,12 +27,14 @@ const DEFAULT_VIDEO_PROFILE = { resolutions: SEEDANCE_RESOLUTIONS, maxDuration: 
 // documented transparency combination rules are enforced locally. rgba marks
 // native transparency output (background auto, no transparent input needed);
 // layerImages is the ceiling of layer_decomposition_options.max_images and
-// replaces MAX_IMAGE_OUTPUTS for the model.
+// replaces MAX_IMAGE_OUTPUTS for the model. midTierMaxPixels marks a model
+// priced in three output tiers: `WxH` outputs above it are the top tier.
 const IMAGE_MODELS = {
   "doubao-seedream-5-5-261028": {
     presets: ["1K", "1.5K", "2K"],
     minPixels: 921600,
-    maxPixels: 4624220,
+    maxPixels: 8294400,
+    midTierMaxPixels: 4624220,
     maxReferenceImages: 10,
     sequential: false,
     layers: true,
@@ -186,6 +188,13 @@ const IMAGE_USAGE_SCHEMA = {
     unitLabel: IMAGE_UNIT_LABEL,
     description: { en: "Image generation unit price (above 1.5K)", zh: "图片生成单价（1.5K 以上）" },
   },
+  // Successful output images above a profile's midTierMaxPixels.
+  images_above_2k: {
+    type: "number",
+    unit: "count",
+    unitLabel: IMAGE_UNIT_LABEL,
+    description: { en: "Image generation unit price (above 2K)", zh: "图片生成单价（2K 以上）" },
+  },
   // Reference images: request count at submit, usage.input_images on completion.
   // Seedream 5.0 pro charges from the second image; the expression carries that
   // rule, for example max(u("input_images") - 1, 0) * price.
@@ -219,6 +228,10 @@ function seedreamUsageSchema(profile) {
   } else {
     schema.images_above_1_5k = { ...IMAGE_USAGE_SCHEMA.images_above_1_5k, description: { en: "Image generation unit price", zh: "图片生成单价" } };
   }
+  if (profile.midTierMaxPixels) {
+    schema.images_above_1_5k = { ...IMAGE_USAGE_SCHEMA.images_above_1_5k, description: { en: "Image generation unit price (above 1.5K up to 2K)", zh: "图片生成单价（1.5K 以上至 2K）" } };
+    schema.images_above_2k = IMAGE_USAGE_SCHEMA.images_above_2k;
+  }
   schema.input_images = IMAGE_USAGE_SCHEMA.input_images;
   if (profile.layers) schema.layer_decomposition = IMAGE_USAGE_SCHEMA.layer_decomposition;
   return schema;
@@ -236,9 +249,10 @@ function seedreamUsageExamples(profile) {
   else examples.push({ label: "2K · 1 张 · 2 张参考图", facts: seedreamUsageFacts(0, 1, 2, false) });
   if (profile.sequential) examples.push({ label: "2K · 4 张组图", facts: seedreamUsageFacts(0, 4, 0, false) });
   if (profile.layers) examples.push({ label: "图层拆分 · 2K 底图 + 4 层 1.5K", facts: seedreamUsageFacts(4, 1, 1, true) });
+  if (profile.midTierMaxPixels) examples.push({ label: "3K · 1 张", facts: { ...seedreamUsageFacts(0, 0, 0, false), images_above_2k: 1 } });
   // Examples are complete vectors over the profile schema alone.
   const keys = Object.keys(seedreamUsageSchema(profile));
-  return examples.map((example) => ({ label: example.label, facts: Object.fromEntries(keys.map((key) => [key, example.facts[key]])) }));
+  return examples.map((example) => ({ label: example.label, facts: Object.fromEntries(keys.map((key) => [key, example.facts[key] ?? 0])) }));
 }
 
 // Usage facts for one Seedance capability profile: the pricing table then
@@ -633,10 +647,13 @@ function convertImage(ctx) {
   if (layered) imageCount = layerImages;
   else if (sequential === "auto") imageCount = Math.max(1, Math.min(maxImages, 15 - images.length)); // reference + generated images ≤ 15
   const higherTier = size.pixels === null || size.pixels > IMAGE_TIER_MAX_PIXELS;
+  const topTier = profile.midTierMaxPixels && size.pixels > profile.midTierMaxPixels;
+  const facts = seedreamUsageFacts(higherTier ? 0 : imageCount, higherTier && !topTier ? imageCount : 0, images.length, layered);
+  if (profile.midTierMaxPixels) facts.images_above_2k = topTier ? imageCount : 0;
   return {
     body: body,
     action: images.length ? "image_to_image" : "text_to_image",
-    facts: seedreamUsageFacts(higherTier ? 0 : imageCount, higherTier ? imageCount : 0, images.length, layered),
+    facts: facts,
   };
 }
 
@@ -682,6 +699,7 @@ function imageUsage(body, profile) {
   if (hasLowerImageTier(profile)) {
     let lower = 0,
       higher = 0,
+      top = 0,
       sized = true;
     for (const item of payloads) {
       const dims = imageSizePixels(item.size);
@@ -689,12 +707,14 @@ function imageUsage(body, profile) {
         sized = false;
         break;
       }
-      if (dims.pixels > IMAGE_TIER_MAX_PIXELS) higher += 1;
+      if (profile.midTierMaxPixels && dims.pixels > profile.midTierMaxPixels) top += 1;
+      else if (dims.pixels > IMAGE_TIER_MAX_PIXELS) higher += 1;
       else lower += 1;
     }
     if (sized) {
       facts.images_up_to_1_5k = lower;
       facts.images_above_1_5k = higher;
+      if (profile.midTierMaxPixels) facts.images_above_2k = top;
     }
   } else {
     facts.images_above_1_5k = payloads.length;
@@ -945,7 +965,7 @@ export function extractUsage(ctx) {
     // Legacy per-call pricing multiplies the price by every ratio returned
     // here, so the reservation ratio is the total requested output count
     // alone; task expressions read the tiered facts and the reference count.
-    if (ctx.usagePurpose === "billing_ratios") return { image_count: facts.images_up_to_1_5k + facts.images_above_1_5k };
+    if (ctx.usagePurpose === "billing_ratios") return { image_count: facts.images_up_to_1_5k + facts.images_above_1_5k + (facts.images_above_2k || 0) };
     return facts;
   }
   const req = ctx.requestBody || {};

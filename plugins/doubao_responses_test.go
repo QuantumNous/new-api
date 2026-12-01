@@ -123,6 +123,11 @@ func TestDoubaoImageSubmission(t *testing.T) {
 		maps.Copy(merged, overrides)
 		return merged
 	}
+	threeTier := func(overrides map[string]any) map[string]any {
+		merged := facts(map[string]any{"images_above_2k": float64(0)})
+		maps.Copy(merged, overrides)
+		return merged
+	}
 	for _, tc := range []struct {
 		name       string
 		model      string
@@ -175,13 +180,19 @@ func TestDoubaoImageSubmission(t *testing.T) {
 			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(17), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.5 generates a transparent image from text", "doubao-seedream-5-5-261028",
 			map[string]any{"prompt": "a glass cat", "background": "transparent", "size": "1K"},
-			"text_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(1)})},
+			"text_to_image", nil, threeTier(map[string]any{"images_up_to_1_5k": float64(1)})},
 		{"5.5 layer decomposition reserves the default max_images", "doubao-seedream-5-5-261028",
 			map[string]any{"image": reference, "layer_decomposition": true},
-			"image_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(30), "input_images": float64(1), "layer_decomposition": true})},
+			"image_to_image", nil, threeTier(map[string]any{"images_above_1_5k": float64(30), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.5 layer decomposition reserves the requested max_images", "doubao-seedream-5-5-261028",
 			map[string]any{"image": reference, "layer_decomposition": true, "size": "1K", "layer_decomposition_options": map[string]any{"max_images": 100}},
-			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(100), "input_images": float64(1), "layer_decomposition": true})},
+			"image_to_image", nil, threeTier(map[string]any{"images_up_to_1_5k": float64(100), "input_images": float64(1), "layer_decomposition": true})},
+		{"5.5 keeps the 4.62 megapixel boundary in the middle tier", "doubao-seedream-5-5-261028",
+			map[string]any{"prompt": "a poster", "size": "2312x2000"},
+			"text_to_image", nil, threeTier(map[string]any{"images_above_1_5k": float64(1)})},
+		{"5.5 above 2K reserves the top tier", "doubao-seedream-5-5-261028",
+			map[string]any{"prompt": "a poster", "size": "2880x2880"},
+			"text_to_image", nil, threeTier(map[string]any{"images_above_2k": float64(1)})},
 		{"endpoint ids use the permissive profile", "ep-20260918-seedream",
 			map[string]any{"prompt": "a cat", "size": "4K", "sequential_image_generation": "auto"},
 			"text_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(15)})},
@@ -247,9 +258,10 @@ func TestDoubaoImageSubmission(t *testing.T) {
 	// decomposition only where it is supported.
 	t.Run("image models serve Responses and OpenAI Images host protocols", func(t *testing.T) {
 		layered := []string{"images_up_to_1_5k", "images_above_1_5k", "input_images", "layer_decomposition"}
+		threeTierKeys := append([]string{"images_above_2k"}, layered...)
 		oneTier := []string{"images_above_1_5k", "input_images"}
 		for name, usageKeys := range map[string][]string{
-			"doubao-seedream-5-5-261028":       layered,
+			"doubao-seedream-5-5-261028":       threeTierKeys,
 			"doubao-seedream-5-0-pro-260628":   layered,
 			"doubao-seedream-5-0-flash-260915": layered,
 			"doubao-seedream-5-0-lite-260128":  oneTier,
@@ -540,6 +552,8 @@ func TestDoubaoImageValidation(t *testing.T) {
 		{"presets follow the model", v45, map[string]any{"prompt": "a cat", "size": "1K"}, "size must be one of 2K, 4K"},
 		{"5.0 flash tops out at 2K", flash, map[string]any{"prompt": "a cat", "size": "4K"}, "size must be one of 1K, 1.5K, 2K"},
 		{"pixel sizes follow the model", v45, map[string]any{"prompt": "a cat", "size": "1500x1500"}, "outside the model's pixel"},
+		{"5.5 stops at 2880x2880", "doubao-seedream-5-5-261028", map[string]any{"prompt": "a cat", "size": "2881x2880"}, "outside the model's pixel"},
+		{"5.0 pro stops at 2K", pro, map[string]any{"prompt": "a cat", "size": "2880x2880"}, "outside the model's pixel"},
 		{"aspect ratios are bounded", v40, map[string]any{"prompt": "a cat", "size": "8192x480"}, "outside the model's pixel"},
 		{"layer decomposition needs one image", pro, map[string]any{"layer_decomposition": true}, "requires exactly one input image"},
 		{"layer decomposition follows the model", v40, map[string]any{"prompt": "a cat", "image": reference, "layer_decomposition": true}, "layer_decomposition is not supported"},
@@ -709,6 +723,13 @@ func TestDoubaoImageResults(t *testing.T) {
 		immediate := parseResponse(t, pro, request, layerBody)
 		assert.Equal(t, "SUCCESS", immediate.Status)
 		assert.Equal(t, map[string]any{"images_up_to_1_5k": float64(1), "images_above_1_5k": float64(2), "input_images": float64(1)}, immediate.UsageFacts)
+	})
+
+	t.Run("5.5 settles each image at its own of three tiers", func(t *testing.T) {
+		const v55 = "doubao-seedream-5-5-261028"
+		payload := map[string]any{"data": []any{map[string]any{"url": first, "size": "2880x2880"}}, "usage": map[string]any{"generated_images": 1}}
+		immediate := parseResponse(t, v55, map[string]any{"model": v55, "prompt": "a cat", "size": "2880x2880"}, payload)
+		assert.Equal(t, map[string]any{"images_up_to_1_5k": float64(0), "images_above_1_5k": float64(0), "images_above_2k": float64(1)}, immediate.UsageFacts)
 	})
 
 	t.Run("reference images settle from usage.input_images", func(t *testing.T) {
