@@ -352,12 +352,14 @@ docker push "$REG/vendor-iso/postgres:16-alpine"     # 最后一行 digest: sha2
 
 ```bash
 export KUBECONFIG=~/.kube/vendor-iso.kubeconfig
-test "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso && echo 隔离区集群
-kubectl apply -f deploy/vendor-iso/k8s/00-namespace.yaml
-kubectl apply -f deploy/vendor-iso/k8s/40-networkpolicy.yaml     # C1 装不上 Poseidon 就跳过，改用附录 B
-
-PSQL_IMAGE=lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/postgres@<PSQL_DIGEST>
-sed "s#\${psql_image}#$PSQL_IMAGE#" deploy/vendor-iso/k8s/90-psql-pod.yaml | kubectl apply -f -
+PSQL_IMAGE='lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/postgres@<PSQL_DIGEST>'   # 换成 C5 的 digest
+ok=1
+[ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
+case "$PSQL_IMAGE" in *'<'*) echo 'PSQL_IMAGE 占位没替换'; ok=0;; esac
+[ "$ok" = 1 ] && kubectl apply -f deploy/vendor-iso/k8s/00-namespace.yaml \
+  && kubectl apply -f deploy/vendor-iso/k8s/40-networkpolicy.yaml \
+  && sed "s#\${psql_image}#$PSQL_IMAGE#" deploy/vendor-iso/k8s/90-psql-pod.yaml | kubectl apply -f -
+# C1 装不上 Poseidon 时：去掉上面 40-networkpolicy.yaml 那一行，改用附录 B
 kubectl -n vendor-platform wait pod/vendor-psql --for=condition=Ready --timeout=300s
 kubectl -n vendor-platform exec vendor-psql -- pg_isready -h pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com -p 5432
 kubectl -n vendor-platform get pod vendor-psql -o wide       # IP 应在 10.88.1.0/24
@@ -417,16 +419,16 @@ kubectl -n vendor-platform create secret generic vendor-newapi \
 依赖：A1、C4。
 
 ```bash
-test "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso || echo '不是隔离区集群，停下'
-IMAGE=lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEWAPI_DIGEST>
-VENDOR_DOMAIN=<VENDOR_DOMAIN>
-case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用，停下';; esac
-mkdir -p ~/vendor-iso-render
-sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" \
-  deploy/vendor-iso/k8s/10-deployment.yaml > ~/vendor-iso-render/10-deployment.yaml
-grep -nE '\$\{|<' ~/vendor-iso-render/10-deployment.yaml && echo '还有没替换的占位，停下'
-kubectl apply -f ~/vendor-iso-render/10-deployment.yaml -f deploy/vendor-iso/k8s/20-service.yaml
-kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
+IMAGE='lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEWAPI_DIGEST>'   # 换成 C4 的 digest
+VENDOR_DOMAIN='<VENDOR_DOMAIN>'                                                                 # 换成域名
+mkdir -p ~/vendor-iso-render; R=~/vendor-iso-render/10-deployment.yaml
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" deploy/vendor-iso/k8s/10-deployment.yaml > "$R"
+ok=1
+[ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
+case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esac
+grep -v '^[[:space:]]*#' "$R" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
+[ "$ok" = 1 ] && kubectl apply -f "$R" -f deploy/vendor-iso/k8s/20-service.yaml \
+  && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
 ```
 
 - **为什么 1 副本、Recreate**：只有 master 跑数据库迁移和定时任务；滚动发布会短暂出现两个 master。详见附录 A。
@@ -557,7 +559,7 @@ print(json.dumps({"username": "vendor01", "display_name": "<号商名>", "passwo
    sed -e "s#<ALB_CERT_ID>#<证书 ID>#" -e "s#<VENDOR1_EGRESS_IP>#<号商出口 IP>#" \
      deploy/vendor-iso/k8s/30-albconfig.yaml > ~/vendor-iso-render/30-albconfig.yaml
    sed -e "s#<VENDOR_DOMAIN>#<域名>#" deploy/vendor-iso/k8s/31-ingress.yaml > ~/vendor-iso-render/31-ingress.yaml
-   grep -n '<' ~/vendor-iso-render/3*.yaml && echo '还有占位没替换，停下'
+   for f in ~/vendor-iso-render/3*.yaml; do grep -v '^[[:space:]]*#' "$f" | grep -n '<' && echo "$f 还有占位没替换，不要 apply"; done
    kubectl apply -f ~/vendor-iso-render/30-albconfig.yaml
    kubectl get albconfig vendor-iso-alb -o yaml | grep -i dnsname     # 记下 ALB 域名；也可在 ALB 控制台看「DNS 名称」
    kubectl apply -f ~/vendor-iso-render/31-ingress.yaml
