@@ -112,6 +112,9 @@ type User struct {
 	LastLoginAt          int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 	AuthVersion          int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
 	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
+	// SupplierId is the supplier a vendor account acts for; 0 means the user
+	// is not a vendor. Only SetUserSupplierID writes it.
+	SupplierId int `json:"supplier_id" gorm:"type:bigint;not null;default:0;index"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -841,6 +844,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		"aff_quota",
 		"aff_history",
 		"auth_version",
+		"supplier_id",
 	).Updates(newUser).Error; err != nil {
 		return err
 	}

@@ -235,6 +235,11 @@ func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {
 }
 
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {
+	// A vendor channel gets no abilities, so neither routing path selects it
+	// and its models never reach model lists or pricing.
+	if channel.IsSupplierChannel() {
+		return nil
+	}
 	models_ := strings.Split(channel.Models, ",")
 	groups_ := strings.Split(channel.Group, ",")
 	abilitySet := make(map[string]struct{})
@@ -306,8 +311,11 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 		return err
 	}
 
-	// Then add new abilities
+	// Then add new abilities; a vendor channel keeps none (see AddAbilities).
 	models_ := channel.GetModels()
+	if channel.IsSupplierChannel() {
+		models_ = nil
+	}
 	groups_ := strings.Split(channel.Group, ",")
 	abilitySet := make(map[string]struct{})
 	abilities := make([]Ability, 0, len(models_))

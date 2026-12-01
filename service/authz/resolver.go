@@ -1,16 +1,20 @@
 package authz
 
-import "slices"
+import (
+	"slices"
 
-import "github.com/casbin/casbin/v2"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/casbin/casbin/v2"
+)
 
 // Can reports whether the subject may perform the permission. A superuser role
 // short-circuits to allow. Otherwise a per-user override wins, then the union of
-// the subject's role baselines applies.
+// the subject's role baselines applies. A common user holds no role and is
+// allowed only an explicit per-user grant of a common-user permission.
 func Can(userID int, systemRole int, permission Permission) bool {
 	roles := resolveSubjectRoles(userID, systemRole)
 	if len(roles) == 0 {
-		return false
+		return systemRole == common.RoleCommonUser && commonUserGrantable(permission) && explicitUserAllows(userID, permission)
 	}
 	if slices.ContainsFunc(roles, isSuperuserRole) {
 		return true
@@ -48,6 +52,15 @@ func Capabilities(userID int, systemRole int) PermissionsMap {
 		result[resource.Resource] = actions
 	}
 	return result
+}
+
+func explicitUserAllows(userID int, permission Permission) bool {
+	e := currentEnforcer()
+	if e == nil {
+		return false
+	}
+	effect, ok := explicitSubjectEffect(e, UserSubject(userID), permission)
+	return ok && effect == EffectAllow
 }
 
 func roleBaselineAllows(e *casbin.SyncedEnforcer, roleKey string, permission Permission) bool {

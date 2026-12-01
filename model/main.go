@@ -376,8 +376,13 @@ func migrateDB() error {
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},
+		&Supplier{},
+		&PoolModelMap{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := migrateSupplierPool(DB); err != nil {
 		return err
 	}
 	if err := InitializeUserAuthVersions(); err != nil {

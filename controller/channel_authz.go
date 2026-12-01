@@ -89,6 +89,10 @@ var channelReadOnlyFields = map[string]struct{}{
 	"balance_updated_time": {},
 	"used_quota":           {},
 	"balance_detail":       {},
+	"supplier_id":          {},
+	"pool_rev":             {},
+	"pool_removed_at":      {},
+	"pool_standby":         {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -112,6 +116,20 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	}
 	if _, ok := requestData["balance_detail"]; ok {
 		channel.BalanceDetail = nil
+	}
+	// Ownership is set once at creation; an edit never moves a channel
+	// between the platform and a vendor.
+	if _, ok := requestData["supplier_id"]; ok {
+		channel.SupplierId = 0
+	}
+	if _, ok := requestData["pool_rev"]; ok {
+		channel.PoolRev = 0
+	}
+	if _, ok := requestData["pool_removed_at"]; ok {
+		channel.PoolRemovedAt = 0
+	}
+	if _, ok := requestData["pool_standby"]; ok {
+		channel.PoolStandby = false
 	}
 }
 
@@ -137,4 +155,8 @@ var channelNonSensitiveFields = map[string]struct{}{
 	"remark":              {},
 	"channel_info":        {},
 	"multi_key_mode":      {},
+	"declared_tpm":        {},
+	"tpm_start":           {},
+	"rpm_limit":           {},
+	"daily_usd_limit":     {},
 }
