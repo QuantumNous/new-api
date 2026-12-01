@@ -1,256 +1,458 @@
-# 供应商平台隔离区 · 夜A 上线 runbook
+# 供应商平台隔离区 · 上线 runbook（2026-12-01 晚）
 
-**夜A 的终点**：首批 1 家号商能用上号器把 key 传进隔离区里的 New API。今晚网关不读这些 key。
+**今晚的终点**：
 
-**夜A 的范围**：官方 New API `v1.0.0-rc.52` 原版镜像（不带隔离补丁，补丁在另一条线开发，第 2 家号商接入前上），只开 1 家号商。
+1. 隔离区里的 New API（带号商隔离补丁，fork 分支 `feat/vendor-isolation`，PR #2）上线，经独立域名对首批号商开放。
+2. 号商用访问令牌能上 key、下 key、看到自己 key 的状态；看不到别家的，拿不回任何 key。
+3. 生产 VPC 里网关所在的交换机能读写隔离区 PG（VPC 对等连接），探针 Job 连续 38 分钟验证。
 
-**起点**：隔离区 VPC `vendor-iso` 和 PolarDB PG `vendor-iso-pg` 已经建好（由另一个脚本建，NLB 和终端节点服务也在那边）。
+**不在今晚范围**：网关读号池、网关发布（网关那边自己的发布单）；云效流水线（见待确认 Q11）。
 
-角色：**我** = Claude（只写物料、做本地实测，不碰云上资源）；**你** = 用户（放行、生产写、生成并保管密钥）；**基础资源** = 建 VPC / PG / NLB 的那个脚本或它的负责人。
+**角色**：**用户** = 你（控制台操作、kubectl、生成并保管密钥、批准生产变更）；**网关同学** = 给出 PG 契约和 key_stats 建表语句、接收网关凭据；**Claude** = 只写物料和做本地实测，不碰任何云资源。
 
----
-
-## 0. 先拍板（开工前要定的 4 件事）
-
-| # | 要定什么 | 选项 | 我的推荐 | 不定会怎样 |
-|---|---|---|---|---|
-| D1 | **镜像仓库**：`lightspeed` 在 cn-hongkong，隔离区在 us-east-1 | A 按原决定给 `lightspeed` 加隔离区 VPC 访问；B 用一个 us-east-1 的 ACR 企业版实例（已有就用，没有就新开），加隔离区 VPC 访问 | **B**。ACR 文档写明 VPC 访问控制只能加同地域的 VPC，跨地域要用云企业网把 VPC 连起来，这和「隔离区不加入云企业网」冲突。A 大概率做不通 | 第 7 步拉不到镜像，Pod 一直 `ImagePullBackOff` |
-| D2 | **集群 API Server 怎么让部署方连上** | a 绑 EIP 加访问控制白名单（你的出口 IP；以后走流水线还要加云效出口 IP）；b 只开内网（隔离区里又没有能出网的跳板，那就没人能 kubectl） | **a**，白名单只留你的出口 IP；今晚你从本机 kubectl 部署，流水线以后再接 | 第 7 步以后的所有 kubectl 都做不了 |
-| D3 | **接受号商拿「管理员」角色**（原版没有号商权限点，详见附录 C） | 接受，按附录 C 收窄权限；或者不接受，今晚改成由我方 root 代录 key | 接受，同时做 D4，并给访问令牌只勾渠道权限 | 号商自己上不了 key |
-| D4 | **ALB 加访问白名单**（只放行号商和我方出口 IP） | 加 / 不加 | **加**。号商账号权限偏大，入口越窄越好 | 管理后台对全网开放 |
-
-另外两个只需要补值的占位：独立域名 `<VENDOR_DOMAIN>`、它的 HTTPS 证书。
+所有相对路径以仓库 `Lightspeed-Intelligence/new-api` 根目录为准，文件在 `deploy/vendor-iso/` 下。
 
 ---
 
-## 1. 占位与 Secret 清单
+## 0.1 需用户批准的生产变更
 
-### 1.1 占位
+下面每一项都动了生产或生产共享资源，执行前逐项批准。其余步骤只动隔离区里新建的资源。
+
+| 编号 | 变更 | 对象 | 影响面 | 怎么验 | 怎么回滚 | 步骤 |
+|---|---|---|---|---|---|---|
+| P1 | 建 VPC 对等连接：生产 ↔ 隔离区 | 生产 VPC `vpc-0xi6wcu1km5p29pqn8hrg`、隔离区 VPC `vpc-0xijftdgk8g1m6sw7tcan` | 只建连接，不加路由前没有任何流量能过 | 对等连接状态「已激活」 | 先删 P2、N4 的路由，再删对等连接 | N2 |
+| P2 | 生产路由表加一条：`10.88.2.0/24` → 对等连接 | 生产系统路由表 `vtb-0xief1kcjqzpq1ga6u9ri` | 生产 VPC 里所有交换机都多了一条去 `10.88.2.0/24` 的路由；这一段在生产没有在用（N1 核对），现有流量不变 | 路由条目状态「可用」；N7 探针通 | 删除这条路由条目 | N3 |
+| P3 | 隔离区 PG 白名单加 `172.19.144.0/20` | PolarDB `pc-0xir7cuuq82lulka1` | 资源在隔离区，但效果是让生产交换机 prod-b 能连 PG | 白名单里出现新分组；N7 探针通 | 删除该白名单分组 | N5 |
+| P4 | 生产集群建命名空间 `vendor-iso-test`、Secret `pg-probe`、Job `pg-rw-probe`；验完删除命名空间 | ACK `tipsy-chat-ask`（`cdabe95251a0843e983951d48046d1b21`） | 一个 0.25 核的 Pod 跑 40 分钟，每秒连一次隔离区 PG；不碰网关的命名空间 | Job 日志「结论 全部成功」 | `kubectl delete ns vendor-iso-test` | N7、N9 |
+| P5 | 美东 ACR 建命名空间 `vendor-iso`、仓库 `new-api` / `postgres`，并推镜像 | ACR 企业版 `lightspeed` = `cri-osnpqvv6y9x9qrqw`（us-east-1） | 只新增，不动已有命名空间和仓库 | 控制台能看到 tag 和 digest | 删除仓库 / 命名空间 | C2、C4、C5 |
+| P6 | 美东 ACR 访问控制加隔离区 VPC（交换机 1a） | 同上 | 在隔离区交换机 1a 里占一个 IP，加一条 PrivateZone 解析；已绑定的 VPC 不受影响 | 访问控制里状态「已生效」；C6 能拉镜像 | 访问控制里删除该 VPC | C3 |
+| P7 | （视情况）美东 ACR 公网访问白名单加构建机出口 IP | 同上 | 只多放行一个 IP 推镜像 | `docker login` 成功 | 删除该 IP | C4 |
+| P8 | （视情况）生产安全组出方向放行 `10.88.2.0/24` TCP 5432 | `sg-0xi0ke0c0loewq7o8hcm` | 只有当这个安全组的出方向不是默认全放行时才需要；N1 核对 | N7 探针通 | 删除该规则 | N1、N7 |
+
+---
+
+## 0.2 待确认
+
+| 编号 | 事项 | 不确认时今晚怎么做 | 影响步骤 |
+|---|---|---|---|
+| Q1 | 独立域名 `<VENDOR_DOMAIN>` 和它的证书 `<ALB_CERT_ID>` | 没有就停在 A6：号商入口开不了，其他都能先做 | A2、A3、A7 |
+| Q2 | 运维出口 IP `<OPS_EGRESS_IP>`（API Server 白名单） | 没有就连不上隔离区集群，线 2 的 C1 之后、线 3 全部卡住 | C1 |
+| Q3 | 首批号商出口 IP `<VENDOR1_EGRESS_IP>`（ALB 白名单） | 没有就不 apply ALB，号商进不来 | A7 |
+| Q4 | **PR #2 当前代码（`aeb8bf1`）和已定方案的差距**：`docs/vendor-pool-pg-contract.md` 还没出现；代码里没有 `users.supplier_id`、`suppliers`、`pool_model_map`、内置供应商 `internal`，也没有读取 `POOL_KEY_ENCRYPTION_KEY`。当前代码的归属是 `channels.owner_id` = 号商的用户 ID，管理员加的渠道 `owner_id = 0`（归平台） | 按 `aeb8bf1` 上线：号商 = 普通用户 + `vendor_channel:manage`；我方 key 由管理员加（`owner_id = 0`）。`sql/03` 的 channels 列级授权等契约出来再执行；PR #2 更新后重新构建镜像，重做 C4、A2（Recreate 发布，几十秒中断，网关不受影响） | A4、A5、A6、A10 |
+| Q5 | key_stats 的建法：网关启动时自己建（网关账号要长期保留建表权限），还是像 `sql/02` 这样手工建一次 | 手工建一次（表结构取自网关仓库 `b4aee24`），建完收回建表权限 | A4 |
+| Q6 | 号商能建的渠道类型：今晚只放 AWS（33），还是 AWS + Azure（`33,3`） | 只放 AWS（`VENDOR_ALLOWED_CHANNEL_TYPES=33`，与代码默认值相同）；首批号商给的是 Azure 再改 | A2 |
+| Q7 | PolarDB 有没有开 SSL | 没开就 `sslmode=disable`，开了就 `require`（N1 核对） | A1、N7 |
+| Q8 | PolarDB 集群地址的域名在生产 VPC 里能不能解析 | N7 探针先用域名；出现 `dns` 失败就改用私网 IP `10.88.2.135`，并告诉网关同学（IP 在 PolarDB 换交换机时会变） | N7、A10 |
+| Q9 | ECI 免密拉 ACR（注解 `k8s.aliyun.com/acr-instance-ids`）在隔离区集群里是否生效（未实测） | 不生效就改用拉取 Secret，做法见 C6「拉不到镜像时」 | C6、A2 |
+| Q10 | 生产集群能不能拉 Docker Hub 的 `postgres:16-alpine` | 拉不到就把 Job 的镜像换成 C5 转存到美东 ACR 的那一份 | N7 |
+| Q11 | 云效流水线 | 原 `pipeline.yaml` 已删：它转存的是原版镜像，和现在的方案不符。今晚本机构建、本机 kubectl。以后接流水线要先定：tipsy-pipelines 对 `env=prod` 只允许 main/master/dev/next，而镜像来自 `feat/vendor-isolation` | C4、A2 |
+| Q12 | ALB 白名单只放号商，我方怎么从公网验证 | 验证时临时加 `<OPS_EGRESS_IP>/32`，验完删 | A7 |
+
+---
+
+## 1. 资源与名字
+
+**已核实（美东 us-east-1，12-01）**
+
+| 资源 | ID / 值 |
+|---|---|
+| 隔离区 VPC | `vpc-0xijftdgk8g1m6sw7tcan`（10.88.0.0/16），未加入云企业网 |
+| 隔离区交换机 1a | `vsw-0xi2pijvf6nh70kzi2quj`（10.88.1.0/24）：放 New API、psql Pod、ACR 的 VPC 地址 |
+| 隔离区交换机 1b | `vsw-0xiukojlyuy67v3anlleg`（10.88.2.0/24）：PolarDB 所在段，生产路由表只指向这一段 |
+| 隔离区系统路由表 | `vtb-0xib1u5br24ge7s0e58xt` |
+| 隔离区 PG | PolarDB PG 16 `pc-0xir7cuuq82lulka1`，2 节点；集群地址 `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`（私网 IP 10.88.2.135）；无公网地址；白名单 10.88.0.0/16 |
+| 生产 VPC | `vpc-0xi6wcu1km5p29pqn8hrg`（172.16.0.0/12），系统路由表 `vtb-0xief1kcjqzpq1ga6u9ri` |
+| 网关所在集群 | ACK Serverless `tipsy-chat-ask`（`cdabe95251a0843e983951d48046d1b21`），只用交换机 prod-b `vsw-0xi555yxljfz8idxwhvux`（172.19.144.0/20），安全组 `sg-0xi0ke0c0loewq7o8hcm` |
+| 美东 ACR | 企业版 `lightspeed` = `cri-osnpqvv6y9x9qrqw`（香港另有同名实例，不用）。公网域名 `lightspeed-registry.us-east-1.cr.aliyuncs.com`、VPC 域名 `lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com`（按 ACR 企业版的命名规则推出来的，以控制台「访问控制」页显示为准） |
+
+**今晚新建的名字**
+
+| 类别 | 名字 |
+|---|---|
+| 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
+| PG 库 | `newapi`（owner `newapi_app`）、`probe`（owner `pg_probe`，探针用，验完删） |
+| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_ro`（网关用：channels 列级 SELECT、suppliers / pool_model_map SELECT、key_stats 读写，key_stats 归它）、`pg_probe`（探针用，验完删） |
+| k8s Secret | 隔离区 `vendor-platform/vendor-newapi`（键 `SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`）；生产 `vendor-iso-test/pg-probe`（键 `PGHOST`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`） |
+| ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
+
+**占位**
 
 | 占位 | 含义 | 谁给 | 在哪用 |
 |---|---|---|---|
-| `<VENDOR_DOMAIN>` | 号商访问的独立域名（不带 `https://`） | 你 | Deployment 的 `${vendor_domain}`、Ingress、流水线 |
-| `<ALB_CERT_ID>` | 该域名证书在数字证书管理服务里的证书 ID | 你 | `k8s/30-albconfig.yaml` |
-| `<VSW_VENDOR_ISO_1A_ID>` / `<VSW_VENDOR_ISO_1B_ID>` | 两个交换机的 vsw ID | 基础资源 | `k8s/30-albconfig.yaml` |
-| `<PG_ENDPOINT>` | PolarDB 主地址（私网域名） | 基础资源 | DSN、psql |
-| `<PG_ADMIN_USER>` | PolarDB 高权限账号名 | 基础资源 | 第 6 步 |
-| `<ACR_VPC_REGISTRY>` | 隔离区集群拉镜像的 ACR VPC 域名，形如 `<实例名>-registry-vpc.<地域>.cr.aliyuncs.com` | 你（D1 定了以后） | `${image}`、`${psql_image}`、流水线 |
-| `<ACR_REGION>` / `<ACR_INSTANCE>` / `<ACR_PUSH_CONN>` | 推镜像的实例和云效服务连接 | 你 | 流水线 |
-| `<VENDOR_ISO_CLUSTER_CONN>` | 云效里新集群的 Kubernetes 服务连接（不和 `tipsy-chat-ask` 共用凭据） | 你 | 流水线 |
+| `<VENDOR_DOMAIN>` | 号商访问的独立域名，不带 `https://` | 你（Q1） | A2、A3、A7 |
+| `<ALB_CERT_ID>` | 该域名证书在数字证书管理服务里的 ID（us-east-1 可用） | 你（Q1） | A7 |
+| `<OPS_EGRESS_IP>` | 运维出口 IP | 你（Q2） | C1、A7 |
+| `<VENDOR1_EGRESS_IP>` | 首批号商出口 IP | 号商（Q3） | A7 |
+| `<NEWAPI_DIGEST>` | C4 推送后得到的 `sha256:…` | C4 输出 | A2 |
+| `<PSQL_DIGEST>` | C5 推送后得到的 `sha256:…` | C5 输出 | C6 |
+| `<PROD_CONTEXT>` | 本机 kubeconfig 里 `tipsy-chat-ask` 的 context 名 | 你 | N7、N9 |
 
-### 1.2 Secret（只写名字和键名；值由你生成，不进对话、文件、工单）
+---
 
-| Secret（命名空间 `vendor-platform`） | 键 | 内容 | 能不能换 |
+## 2. 三条线与依赖
+
+三条线可以由不同的人在不同的终端同时做。**线 1 的 N7 / N9 连生产集群，线 2、线 3 连隔离区集群：分开终端，各自固定 `KUBECONFIG`，不要在同一个终端里切 context。**
+
+```
+共用准备  K1 生成密钥文件（三条线都要用，最先做）
+
+线 1 网络与 PG   N1 核对 → N2 对等连接 → N3 生产路由 → N4 隔离区路由 → N5 PG 白名单 → N6 PG 账号与库 → N7 探针 → N9 收尾
+                                                                            N8 集群安全组（等 C1）┘ （N8 在 N7 跑的时候做）
+线 2 集群与镜像  C1 建集群 ─────────────────────────────┐
+                 C2 ACR 仓库 → C3 ACR 加 VPC              ├→ C6 集群就绪（命名空间、网络策略、拉镜像、连 PG）
+                         └→ C4 构建 New API、C5 转存 psql ┘
+线 3 应用与账号  A1 Secret（等 C6、N6）→ A2 部署（等 C4）→ A3 首次初始化 → A4 SQL → A5 我方 key → A6 号商账号
+                 → A7 ALB / 证书 / DNS → A8 号商令牌与冒烟 → A9 出网全禁验证 → A10 交接给网关
+```
+
+| 线 | 步骤 | 谁做 | 生产变更 |
 |---|---|---|---|
-| `vendor-newapi-db` | `dsn` | `postgres://vendor_newapi:<密码>@<PG_ENDPOINT>:5432/vendor_newapi?sslmode=disable` | 改 PG 密码后同步改，重启 Pod |
-| `vendor-newapi-app` | `session_secret` | 随机 64 位十六进制 | 换了所有人要重新登录 |
-| `vendor-newapi-app` | `crypto_secret` | 随机 64 位十六进制 | **写入数据后不能换** |
-| `vendor-acr-pull` | `.dockerconfigjson` | ACR 拉镜像账号 | 随时可换 |
-
-网关只读账号 `vendor_gateway_ro` 今晚**不设密码**（不能登录），等网关接入那天再设，并写进网关那边的 Secret。
+| 共用 | K1 | 你，本机脚本 | 否 |
+| 线 1 | N1–N9 共 9 步 | 你，VPC / PolarDB 控制台；N7、N9 用 kubectl | P1、P2、P3、P4、P8 |
+| 线 2 | C1–C6 共 6 步 | 你，ACK / ACR 控制台；C4、C5、C6 用本机命令 | P5、P6、P7 |
+| 线 3 | A1–A10 共 10 步 | 你，本机命令；A5 用 New API 后台；A7 证书和 DNS 用控制台；A8 号商自己做 | 无 |
 
 ---
 
-## 2. 步骤总览
+## 3. 共用准备
 
-| 步 | 做什么 | 谁 | 生产写 | 必做 |
-|---|---|---|---|---|
-| 0 | 核对隔离区现状（无 NAT、无 0.0.0.0/0 路由、PG 地址在 1b） | 你 / 基础资源 | 否 | 必做 |
-| 1 | 建 ACK Serverless Pro 集群 | 你 | 是 | 必做 |
-| 2 | 镜像仓库能被隔离区访问（按 D1） | 你 | 是 | 必做 |
-| 3 | 镜像同步（新 API 原版 + psql） | 你（或流水线） | 是（写 ACR） | 必做 |
-| 4 | 命名空间、网络策略 | 你 | 是 | 必做 |
-| 5 | 建 Secret | 你 | 是 | 必做 |
-| 6 | SQL 初始化 01、02 | 你 | 是 | 必做 |
-| 7 | 部署 New API（不带入口） | 你（或流水线） | 是 | 必做 |
-| 8 | New API 首次初始化（走 port-forward，不走公网） | 你 | 是 | 必做 |
-| 9 | SQL 03（网关授权）+ 90 核对 | 你 | 是 | 必做（今晚网关不读，但授权留到以后会忘） |
-| 10 | ALB、证书、DNS | 你 | 是 | 必做 |
-| 11 | 给号商建账号、授渠道权限 | 你 | 是 | 必做 |
-| 12 | 号商建访问令牌给上号器 | 号商 | 是 | 必做 |
-| 13 | 冒烟：号商上 1 个 key | 号商 + 你 | 是 | 必做 |
-| 14 | 出网全禁验证 | 你 | 否 | 必做 |
-| 15 | 整体回滚（出问题时） | 你 | 是 | 按需 |
+### K1 生成密钥文件（你，本机脚本）
 
-文件都在仓库 `Lightspeed-Intelligence/new-api` 的 `deploy/vendor-iso/` 下；下面的相对路径都以仓库根目录为准。
+所有密钥都在本机生成，写进只有你能读的目录，**值不进命令行参数、不进对话、不进工单**；之后的步骤只按文件路径引用。
+
+```bash
+umask 077; S=~/vendor-iso-secrets; mkdir -p -m 700 "$S"
+python3 - "$S" <<'EOF'
+import base64, os, secrets, string, sys
+d = sys.argv[1]
+alpha = string.ascii_letters + string.digits
+def pw():  # PolarDB 要求 8–32 位、至少三类字符；只用字母数字，放进 DSN 不用转义
+    while True:
+        p = ''.join(secrets.choice(alpha) for _ in range(28))
+        if any(c.islower() for c in p) and any(c.isupper() for c in p) and any(c.isdigit() for c in p):
+            return p
+vals = {'pw_newapi_app': pw, 'pw_gateway_ro': pw, 'pw_pg_probe': pw,
+        'SESSION_SECRET': lambda: secrets.token_hex(32), 'CRYPTO_SECRET': lambda: secrets.token_hex(32),
+        'POOL_KEY_ENCRYPTION_KEY': lambda: base64.b64encode(secrets.token_bytes(32)).decode()}
+for name, gen in vals.items():
+    path = os.path.join(d, name)
+    if os.path.exists(path):  # 已有的不覆盖：CRYPTO_SECRET、POOL_KEY_ENCRYPTION_KEY 用过就不能换
+        continue
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, gen().encode()); os.close(fd)
+EOF
+for f in "$S"/*; do printf '%-24s len=%s sha8=%s\n' "${f##*/}" "$(wc -c < "$f" | tr -d ' ')" "$(shasum -a 256 "$f" | cut -c1-8)"; done
+```
+
+- **怎么验**：输出 6 行，长度：`pw_*` 各 28，`SESSION_SECRET`、`CRYPTO_SECRET` 各 64，`POOL_KEY_ENCRYPTION_KEY` 44（base64 解码后 32 字节）。文件末尾没有换行。把 sha8 记进上线记录，交接时双方对 sha8（A10）。
+- **保管**：`CRYPTO_SECRET`、`POOL_KEY_ENCRYPTION_KEY` 丢了，已加密的数据就解不开；当晚存进团队密码库（从文件复制，不经过对话）。
+- **在控制台里填密码时**：`pbcopy < "$S/pw_newapi_app"` 后粘贴，填完 `pbcopy < /dev/null` 清空剪贴板。
+- **回滚**：上线收尾后 `rm -P "$S"/*; rmdir "$S"`（密码库里留一份）。
 
 ---
 
-## 3. 逐步说明
+## 4. 线 1：网络与 PG
 
-### 第 0 步 核对隔离区现状
+### N1 只读核对（你，控制台；不改任何东西）
 
-- **做什么**：确认后面的步骤依赖的前提成立。
-- **在哪**：VPC 控制台（us-east-1）、PolarDB 控制台。
-- **核对项**：
-  1. VPC `vendor-iso` 的路由表里没有 `0.0.0.0/0` 自定义路由；「NAT 网关」「VPN 网关」「IPv6 网关」按该 VPC 过滤都为空。
-  2. 云企业网的实例里搜不到这个 VPC。
-  3. PolarDB `vendor-iso-pg` 的**主地址**解析出来的 IP 在 `10.88.2.0/24`（网络策略只放行这一段的 5432）。不在的话把 `k8s/40-networkpolicy.yaml` 里的 `10.88.2.0/24` 改成实际网段再用。
-  4. PolarDB 白名单是 `10.88.0.0/16`；PolarDB 是否开了 SSL（决定 DSN 用 `sslmode=disable` 还是 `require`）。
+| 核对项 | 在哪看 | 期望 | 不符合时 |
+|---|---|---|---|
+| 隔离区路由表 `vtb-0xib1u5br24ge7s0e58xt` 没有 `0.0.0.0/0` 自定义路由 | VPC → 路由表 | 只有系统路由 | 停下，先查是谁加的 |
+| 隔离区 VPC 没有 NAT 网关、VPN 网关、IPv6 网关，也不在云企业网里 | VPC → NAT 网关等按 VPC 过滤；云企业网实例搜 VPC | 都为空 | 停下 |
+| 生产路由表 `vtb-0xief1kcjqzpq1ga6u9ri` 没有和 `10.88.2.0/24` 重叠的条目 | VPC → 路由表 → 路由条目（含云企业网学到的） | 没有；有更大的段（如 `10.0.0.0/8` 指向云企业网）也可以，`/24` 更精确会优先，但要记下来 | 有完全相同的 `10.88.2.0/24`：停下 |
+| 生产安全组 `sg-0xi0ke0c0loewq7o8hcm` 出方向 | ECS → 安全组 → 出方向 | 默认全放行（没有出方向规则，或有放行 `0.0.0.0/0`） | 有出方向限制：做 P8（放行 `10.88.2.0/24` TCP 5432） |
+| PolarDB SSL | PolarDB → 集群 → 安全管理 → SSL | 记下开没开（Q7） | — |
+
 - **生产写**：否。**回滚**：无。
 
-### 第 1 步 建 ACK Serverless Pro 集群
+### N2 建 VPC 对等连接（你，VPC 控制台；P1）
 
-- **在哪**：容器服务 ACK 控制台 → 集群列表 → 创建集群 → ACK Serverless 集群。
-- **怎么填**：
-  - 地域 美国（弗吉尼亚）us-east-1；集群规格 **Pro 版**（网络策略组件只支持 Pro）。
-  - 专有网络 `vendor-iso`；交换机 `vendor-iso-1a`、`vendor-iso-1b`。
-  - **取消勾选「配置 SNAT」**。勾着的话，VPC 里没有 NAT 时它会自动建一个，隔离区就能出网了。
-  - Service CIDR 选一个不和 `10.88.0.0/16` 重叠的段（如 `172.21.0.0/20`）。
-  - API Server：按 D2，绑定 EIP，建好后到「集群信息 → 基本信息 → API Server 访问控制」只放行你的出口 IP。
-  - 组件：勾选 **ALB Ingress**；安装 **Poseidon** 并勾「为 ACS/ECI 实例启用 NetworkPolicy」；不装 Nginx Ingress。日志组件要装的话只走内网端点。
-- **建完做一个防呆标记**（流水线靠它认集群，防止 kubeconfig 指错）：
-  ```bash
-  kubectl create configmap vendor-iso-cluster-marker -n kube-public --from-literal=cluster=vendor-iso
-  ```
-- **怎么验**：`kubectl get ns` 能返回；VPC 控制台 NAT 网关列表仍为空；组件管理里 Poseidon、ALB Ingress Controller 状态为「运行中」。
-- **装不上 Poseidon 时**：跳过 `k8s/40-networkpolicy.yaml`，改用附录 B 的 ECI 专用安全组。
-- **生产写**：是。**回滚**：删除集群（删除时勾选一并删除它创建的资源）。
+- **在哪**：VPC 控制台 → 对等连接 → 创建对等连接。
+- **填什么**：名称 `prod-to-vendor-iso`；发起端 VPC `vpc-0xi6wcu1km5p29pqn8hrg`；接收端 同账号、同地域（us-east-1）、VPC `vpc-0xijftdgk8g1m6sw7tcan`。
+- **怎么验**：状态「已激活」（同账号一般创建即激活；显示「待接收」就在接收端点「接收」）。
+- **回滚**：先删 N3、N4 的路由，再删对等连接。
 
-### 第 2 步 让隔离区能访问镜像仓库（按 D1）
+### N3 生产路由表加去 PG 段的路由（你，VPC 控制台；P2）
 
-- **方案 B（推荐）**：
-  1. 在 us-east-1 找到或新开一个 ACR 企业版实例；开通云解析 PrivateZone。
-  2. 实例 → 仓库管理 → 访问控制 → 专有网络 → 添加专有网络：选 `vendor-iso`、交换机任选其一。VPC 访问控制有配额，初始可能为 0，要先买配额。
-  3. 建命名空间 `vendor-iso`，仓库 `new-api`、`postgres`（或打开命名空间的「自动创建仓库」）。
-  4. 实例的公网访问只放行推镜像那台机器或云效的出口 IP。
-  5. 给隔离区建一个**只读**的拉取账号（实例 → 访问凭证；或 RAM 子账号只授该命名空间的拉取权限），用于 `vendor-acr-pull`。
-- **方案 A（原决定）**：`lightspeed` → 访问控制 → 专有网络 → 添加，看能不能选到 us-east-1 的 `vendor-iso`。选不到就回到 B。
-- **怎么验**：访问控制里该 VPC 状态从「创建中」变成「已生效」；实例的 VPC 域名即 `<ACR_VPC_REGISTRY>`。真正能不能拉，在第 7 步看 Pod 事件。
-- **生产写**：是。**回滚**：在访问控制里删除该 VPC。
+- **在哪**：路由表 `vtb-0xief1kcjqzpq1ga6u9ri` → 添加路由条目。
+- **填什么**：目标网段 `10.88.2.0/24`；下一跳类型「VPC 对等连接」；选 N2 建的连接。**只加这一条**，不加 `10.88.0.0/16`。
+- **怎么验**：条目状态「可用」。
+- **回滚**：删除这条路由条目。
 
-### 第 3 步 镜像同步
+### N4 隔离区路由表加回程路由（你，VPC 控制台）
 
-上游镜像已核实（2026-12-01）：`calciumion/new-api:v1.0.0-rc.52` 的多架构索引 digest 是
-`sha256:3015ce453f9a0cc1b4f332e145b5006a813f0b9a03e7c7573fde9a6ae528f015`。
-本机 `docker pull` 实拉得到这个值，和上游发布流水线（QuantumNous/new-api run 46042739742）推送日志里的一致。
+- **在哪**：路由表 `vtb-0xib1u5br24ge7s0e58xt` → 添加路由条目。
+- **填什么**：目标网段 `172.19.144.0/20`；下一跳「VPC 对等连接」，选 N2 的连接。**只加这一条**，不加 `172.16.0.0/12`。
+- **怎么验**：条目状态「可用」。
+- **回滚**：删除这条路由条目。
 
-- **今晚最快：从一台能上外网的机器手工同步**（你的电脑即可）：
-  ```bash
-  SRC=calciumion/new-api@sha256:3015ce453f9a0cc1b4f332e145b5006a813f0b9a03e7c7573fde9a6ae528f015
-  DST=<ACR 公网域名>/vendor-iso/new-api:v1.0.0-rc.52
-  docker login <ACR 公网域名>          # 交互输入密码，不要用 -p
-  docker pull --platform linux/amd64 "$SRC"
-  docker tag "$SRC" "$DST" && docker push "$DST"
-  PSQL_SRC=postgres@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
-  docker pull --platform linux/amd64 "$PSQL_SRC"
-  docker tag "$PSQL_SRC" <ACR 公网域名>/vendor-iso/postgres:16 && docker push <ACR 公网域名>/vendor-iso/postgres:16
-  ```
-- **以后走流水线**：`deploy/vendor-iso/pipeline.yaml` 第一阶段用 `image/*.Dockerfile`（只有一行按 digest 写死的 `FROM`）构建并推送。登记方法见文件头注释。
-- **怎么验**：ACR 控制台里 `vendor-iso/new-api` 有 tag `v1.0.0-rc.52`，镜像架构为 amd64。
-- **生产写**：是（写 ACR）。**回滚**：删除该 tag。
+### N5 PG 白名单加网关交换机（你，PolarDB 控制台；P3）
 
-### 第 4 步 命名空间与网络策略
+- **在哪**：PolarDB `pc-0xir7cuuq82lulka1` → 集群白名单 → 添加白名单分组（不改原来放 `10.88.0.0/16` 的分组）。
+- **填什么**：分组名 `gateway_prod_b`；地址 `172.19.144.0/20`。
+- **怎么验**：白名单列表里两个分组：`10.88.0.0/16`、`172.19.144.0/20`。
+- **回滚**：删除 `gateway_prod_b` 分组。
+
+### N6 PG 账号与库（你，PolarDB 控制台）
+
+- **在哪**：PolarDB `pc-0xir7cuuq82lulka1` → 配置与管理 → 账号管理 / 数据库管理。
+- **填什么**：
+  1. 账号管理 → 创建账号，账号类型「普通账号」，建 3 个：`newapi_app`、`gateway_ro`、`pg_probe`；密码分别从 `$S/pw_newapi_app`、`$S/pw_gateway_ro`、`$S/pw_pg_probe` 粘贴（见 K1）。
+  2. 数据库管理 → 创建数据库：`newapi`，所有者 `newapi_app`，编码 UTF8；`probe`，所有者 `pg_probe`。
+- **怎么验**：账号列表 3 个普通账号；数据库列表 `newapi`（owner `newapi_app`）、`probe`（owner `pg_probe`）。库内的权限收紧在 A4 做（PG 只能从 VPC 里连，控制台建完这一步就够 N7 用）。
+- **回滚**：删除库 `probe`、`newapi`，再删 3 个账号（删 `newapi` 前先把 New API 缩到 0）。
+
+### N7 探针：生产交换机读写隔离区 PG（你，kubectl 连生产集群；P4）
+
+依赖：N2–N6 做完；N1 里如需 P8 也已做完。
 
 ```bash
+# 专用终端，固定连生产集群
+kubectl config use-context <PROD_CONTEXT>
+kubectl get ns kube-system >/dev/null && kubectl config current-context   # 确认是 tipsy-chat-ask
+
+kubectl apply -f deploy/vendor-iso/probe/00-namespace.yaml
+S=~/vendor-iso-secrets
+kubectl -n vendor-iso-test create secret generic pg-probe \
+  --from-literal=PGHOST=pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com \
+  --from-literal=PGUSER=pg_probe --from-literal=PGDATABASE=probe \
+  --from-file=PGPASSWORD="$S/pw_pg_probe"
+kubectl apply -f deploy/vendor-iso/probe/pg-rw-job.yaml
+kubectl -n vendor-iso-test logs -f job/pg-rw-probe
+```
+
+主机名、账号名、库名不是密钥，可以用 `--from-literal`；密码只用 `--from-file`。
+
+- **期望输出**：每秒一行 `<时间> ok <耗时>ms`；38 分钟后最后两行
+  `汇总 总次数=… 失败次数=0 最长连续失败秒数=0.000（连续失败 0 次） p50=…ms p99=…ms …` 和 `结论 全部成功`。把这两行贴进上线记录。
+- **N7 跑着的时候做 N8**：加完安全组规则后探针仍然全是 ok，说明拒绝规则不影响这条路径。
+- **失败时看原因分类**（日志只有分类，不打印报错原文和连接参数）：
+
+| 分类 | 先查 |
+|---|---|
+| `timeout` / `no_route` | N3、N4 路由；对等连接状态；P8 |
+| `dns` | Q8：把 `PGHOST` 换成 `10.88.2.135` 重跑（`kubectl -n vendor-iso-test delete job pg-rw-probe secret pg-probe`，再建一遍） |
+| `auth` | N5 白名单；`pg_probe` 密码 |
+| `refused` | PG 端口 / 地址 |
+| `missing_object` / `other` | 账号对库 `probe` 有没有建表权限（owner 应是 `pg_probe`） |
+
+- **拉不到镜像**（Q10）：把 Job 的 `image` 换成 C5 转存到美东 ACR 的那一份，用生产集群现有的拉取方式。
+- **回滚**：`kubectl delete ns vendor-iso-test`。
+
+### N8 隔离区集群安全组出方向拒绝生产网段（你，ECS 控制台）
+
+依赖：C1 建完集群。
+
+- **在哪**：ACK 控制台 → 集群 `vendor-iso` → 集群信息 → 基本信息，找到集群（ECI Pod）用的安全组 ID → ECS 控制台 → 安全组 → 出方向 → 手动添加。
+- **填什么**：授权策略「拒绝」；优先级 1；协议「全部」；目的 `172.16.0.0/12`；描述 `vendor-iso 不主动访问生产`。
+- **为什么不影响网关**：安全组有状态，生产侧主动发起的连接，回包不受出方向规则约束；PolarDB 本身也不在这个安全组里。
+- **怎么验**：规则列表里有这一条，排在放行规则前面；N7 探针在加规则前后都是 ok。Pod 侧到生产网段不通在 A9 验（那里还有网络策略一层）。
+- **回滚**：删除这条规则。
+
+### N9 探针收尾（你；P4 的回滚）
+
+```bash
+kubectl config use-context <PROD_CONTEXT>
+kubectl delete ns vendor-iso-test
+```
+然后在 PolarDB 控制台删库 `probe`、删账号 `pg_probe`，本机 `rm -P ~/vendor-iso-secrets/pw_pg_probe`。
+
+- **怎么验**：`kubectl get ns vendor-iso-test` 返回 NotFound；控制台里库和账号都没了。
+
+---
+
+## 5. 线 2：集群与镜像
+
+### C1 建隔离区 ACK Serverless 集群（你，ACK 控制台）
+
+- **在哪**：容器服务 ACK → 集群列表 → 创建集群 → ACK Serverless 集群。
+- **填什么**：
+
+| 项 | 值 |
+|---|---|
+| 名称 / 地域 / 规格 | `vendor-iso` / 美国（弗吉尼亚）us-east-1 / **Pro 版**（网络策略只支持 Pro） |
+| 专有网络 | `vpc-0xijftdgk8g1m6sw7tcan` |
+| 交换机 | `vsw-0xi2pijvf6nh70kzi2quj`（1a）、`vsw-0xiukojlyuy67v3anlleg`（1b） |
+| 配置 SNAT | **取消勾选**。勾着的话它会自动建 NAT 网关，隔离区就能出网了 |
+| API Server 访问 | 勾选「使用 EIP 暴露 API Server」 |
+| 安全组 | 自动创建**普通**安全组（N8 要加拒绝规则；企业级安全组只支持放行规则） |
+| Service CIDR | `192.168.0.0/20`（不和 10.88.0.0/16、生产 172.16.0.0/12 重叠） |
+| 组件 | 勾 **ALB Ingress**（不在这里建 ALB 实例，A7 用 AlbConfig 建）；装 **Poseidon** 并勾「为 ACS/ECI 实例启用 NetworkPolicy」；不装 Nginx Ingress；不装日志组件 |
+
+- **建完**：
+  1. 集群信息 → 基本信息 → API Server 访问控制：白名单只放 `<OPS_EGRESS_IP>/32`。
+  2. 下载公网 kubeconfig 存成 `~/.kube/vendor-iso.kubeconfig`，`chmod 600`。线 2、线 3 的终端都先 `export KUBECONFIG=~/.kube/vendor-iso.kubeconfig`。
+  3. 打防呆标记（A2、C6 靠它确认连的是隔离区集群）：
+     ```bash
+     kubectl create configmap vendor-iso-cluster-marker -n kube-public --from-literal=cluster=vendor-iso
+     ```
+- **怎么验**：`kubectl get ns` 能返回；从白名单外的出口连不上 API Server；VPC 里 NAT 网关列表仍为空；组件管理里 Poseidon、ALB Ingress Controller「运行中」；安全组类型是「普通安全组」。
+- **装不上 Poseidon 时**：C6 跳过 `40-networkpolicy.yaml`，改用附录 B 的 ECI 专用安全组。
+- **回滚**：删除集群（勾选一并删除它创建的资源），再核对 NAT 网关列表为空。
+
+### C2 美东 ACR 命名空间与仓库（你，ACR 控制台；P5）
+
+- **在哪**：容器镜像服务 → 实例列表 → 美国（弗吉尼亚）→ `lightspeed`（实例 ID 必须是 `cri-osnpqvv6y9x9qrqw`，香港的同名实例不用）。
+- **填什么**：命名空间 `vendor-iso`（自动创建仓库关闭，默认仓库类型私有）；仓库 `new-api`、`postgres`（私有，代码源选本地仓库）。
+- **怎么验**：命名空间下两个空仓库。
+- **回滚**：删除这两个仓库和命名空间。
+
+### C3 美东 ACR 加隔离区 VPC 访问（你，ACR 控制台；P6）
+
+- **在哪**：实例 `cri-osnpqvv6y9x9qrqw` → 仓库管理 → 访问控制 → 专有网络 → 添加专有网络。
+- **填什么**：VPC `vpc-0xijftdgk8g1m6sw7tcan`；交换机选 **1a** `vsw-0xi2pijvf6nh70kzi2quj`（ACR 在这个交换机里占一个 IP；不放 1b，因为生产路由表指向 1b）。需要开通云解析 PrivateZone 的，按提示开通；VPC 访问控制有配额，配额为 0 时先申请。
+- **怎么验**：该 VPC 状态从「创建中」变成「已生效」；记下页面上显示的 VPC 域名，应为 `lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com`（不一致就以页面为准，替换下文所有这个域名）。真能不能拉在 C6 验。
+- **回滚**：访问控制里删除该 VPC。
+
+### C4 构建并推送 New API 镜像（你，本机命令；可能要 P7）
+
+镜像用 fork `feat/vendor-isolation` 分支的仓库根 `Dockerfile` 构建。PR #2 当前 head 是 `aeb8bf1cf`（12-01 查）。
+
+```bash
+SRC=~/build/new-api-vendor-iso
+git -C ~/github/new-api fetch origin feat/vendor-isolation
+git -C ~/github/new-api worktree add --detach "$SRC" origin/feat/vendor-isolation
+REV=$(git -C "$SRC" rev-parse --short=12 HEAD); echo "构建提交 $REV"     # 记进上线记录
+
+REG=lightspeed-registry.us-east-1.cr.aliyuncs.com
+docker login "$REG"        # 交互输入用户名和 ACR 访问凭证的密码，不要用 -p
+docker buildx build --platform linux/amd64 -t "$REG/vendor-iso/new-api:$REV" \
+  --metadata-file ~/vendor-iso-build.json --push "$SRC"
+python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/vendor-iso-build.json")))["containerimage.digest"])'
+```
+
+- 输出的 `sha256:…` 就是 `<NEWAPI_DIGEST>`。
+- `docker login` 失败且提示网络不通：ACR 公网访问没放行本机出口，做 P7。
+- Apple 芯片的 Mac 构建 amd64 走模拟，比原生慢很多；有 amd64 的 Linux 机器就在那上面跑同样的命令。
+- **`go mod download` 报 `proxy.golang.org … EOF`**（本机 12-01 实测会遇到）：只在临时副本里给构建阶段加国内代理再构建，模块内容由 `go.sum` 校验，产物不变：
+  ```bash
+  sed -i '' 's#^ENV GO111MODULE=on CGO_ENABLED=0 GOWORK=off#& GOPROXY=https://goproxy.cn,direct#' "$SRC/Dockerfile"
+  ```
+  改过的话在上线记录里写一句；这个改动不提交。
+- **怎么验**：`docker buildx imagetools inspect "$REG/vendor-iso/new-api:$REV"` 显示 `Platform: linux/amd64`，Digest 和上面一致；ACR 控制台里有这个 tag。
+- **回滚**：删除该 tag。用完 `git -C ~/github/new-api worktree remove "$SRC"`。
+
+### C5 转存 psql 运维镜像（你，本机命令）
+
+隔离区出不了网，psql Pod 的镜像也要放进 ACR。和探针用同一个 `postgres:16-alpine`（索引 digest `sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d`，12-01 本机实拉）。
+
+```bash
+SRC_IMG=postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+docker pull --platform linux/amd64 "$SRC_IMG"
+docker tag "$SRC_IMG" "$REG/vendor-iso/postgres:16-alpine"
+docker push "$REG/vendor-iso/postgres:16-alpine"     # 最后一行 digest: sha256:… 就是 <PSQL_DIGEST>
+```
+
+- 推上去的是单架构镜像，digest 和上游索引不同，属正常。
+- **回滚**：删除该 tag。
+
+### C6 集群就绪：命名空间、网络策略、拉镜像、连 PG（你，kubectl 连隔离区集群）
+
+依赖：C1、C3、C5。
+
+```bash
+export KUBECONFIG=~/.kube/vendor-iso.kubeconfig
+test "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso && echo 隔离区集群
 kubectl apply -f deploy/vendor-iso/k8s/00-namespace.yaml
-kubectl apply -f deploy/vendor-iso/k8s/40-networkpolicy.yaml   # 第 1 步装不上 Poseidon 就跳过，改用附录 B
-```
-- **策略内容**：命名空间默认进出全拒；`vendor-newapi` 和一次性 `vendor-psql` 只出到 `10.88.2.0/24:5432` 和集群 DNS；New API 只接受来自 `10.88.0.0/16`（ALB 回源）和 `100.64.0.0/10`（负载均衡健康检查常用段，ALB 是否用它未实测）的 3000 端口。
-- **为什么策略里没放行 ACR**：Pod 里的进程不需要访问 ACR，镜像由 ECI 在容器启动前拉。网络策略是否也管到 ECI 拉镜像这一步，我没实测；第 7 步 Pod 能起来就说明不受影响，起不来看事件里是不是拉镜像超时。
-- **怎么验**：`kubectl -n vendor-platform get networkpolicy` 能看到 3 条。
-- **生产写**：是。**回滚**：`kubectl delete -f deploy/vendor-iso/k8s/40-networkpolicy.yaml`。
+kubectl apply -f deploy/vendor-iso/k8s/40-networkpolicy.yaml     # C1 装不上 Poseidon 就跳过，改用附录 B
 
-### 第 5 步 建 Secret（你做，值不经过任何人）
-
-PG 账号密码用 `openssl rand -hex 24` 生成（十六进制，DSN 里不用转义）。下面命令里的值都不进命令行参数（`printf`、`read` 是 shell 内建命令）。
-
-```bash
-umask 077; d=$(mktemp -d "$HOME/vendor-iso-secrets.XXXXXX")
-
-# 1) 会话与加密密钥
-openssl rand -hex 32 > "$d/session_secret"
-openssl rand -hex 32 > "$d/crypto_secret"
-kubectl -n vendor-platform create secret generic vendor-newapi-app \
-  --from-file=session_secret="$d/session_secret" --from-file=crypto_secret="$d/crypto_secret"
-
-# 2) DSN（第 6 步给 vendor_newapi 设的那个密码）
-read -rs -p 'vendor_newapi 的密码: ' PW; echo
-printf 'postgres://vendor_newapi:%s@%s:5432/vendor_newapi?sslmode=disable' "$PW" '<PG_ENDPOINT>' > "$d/dsn"; unset PW
-kubectl -n vendor-platform create secret generic vendor-newapi-db --from-file=dsn="$d/dsn"
-
-# 3) ACR 拉取凭据
-python3 - "$d/dockerconfig.json" <<'EOF'
-import base64, getpass, json, sys
-srv = input('ACR VPC 域名: ').strip(); user = input('ACR 拉取账号: ').strip(); pw = getpass.getpass('ACR 密码: ')
-auth = base64.b64encode(f'{user}:{pw}'.encode()).decode()
-open(sys.argv[1], 'w').write(json.dumps({'auths': {srv: {'auth': auth}}}))
-EOF
-kubectl -n vendor-platform create secret generic vendor-acr-pull \
-  --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$d/dockerconfig.json"
-
-# 清理本地副本（macOS 用 rm -P，Linux 用 shred -u）
-rm -P "$d"/* 2>/dev/null || shred -u "$d"/*; rmdir "$d"
-```
-- `session_secret` / `crypto_secret` 另存一份到团队密码库：`crypto_secret` 丢了，已加密的数据就解不开了。
-- 第 6 步还没设密码的话，先做第 6 步再回来建 `vendor-newapi-db`。
-- **怎么验**：`kubectl -n vendor-platform describe secret vendor-newapi-app vendor-newapi-db vendor-acr-pull`，只显示键名和字节数：`session_secret`、`crypto_secret` 各 64 字节，`dsn` 非 0。
-- **生产写**：是。**回滚**：`kubectl -n vendor-platform delete secret <名字>`。
-
-### 第 6 步 SQL 初始化 01、02
-
-PG 只对 `10.88.0.0/16` 开白名单，没有跳板机，所以在集群里临时起一个带 psql 的 Pod 连过去。
-
-```bash
-sed 's#${psql_image}#<ACR_VPC_REGISTRY>/vendor-iso/postgres:16#' deploy/vendor-iso/k8s/90-psql-pod.yaml | kubectl apply -f -
+PSQL_IMAGE=lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/postgres@<PSQL_DIGEST>
+sed "s#\${psql_image}#$PSQL_IMAGE#" deploy/vendor-iso/k8s/90-psql-pod.yaml | kubectl apply -f -
 kubectl -n vendor-platform wait pod/vendor-psql --for=condition=Ready --timeout=300s
-# 去掉 01 里的密码占位，改成在 psql 里用 \password 交互输入（密码不落文件、不进 SQL 历史）
-sed "s/ PASSWORD '<由执行人生成，存入 Secret>'//" deploy/vendor-iso/sql/01_roles_and_db.sql > /tmp/01.nopw.sql
-kubectl -n vendor-platform cp /tmp/01.nopw.sql vendor-psql:/tmp/01.sql
-kubectl -n vendor-platform cp deploy/vendor-iso/sql/02_key_stats.sql vendor-psql:/tmp/02.sql
-kubectl -n vendor-platform cp deploy/vendor-iso/sql/03_gateway_grants.sql vendor-psql:/tmp/03.sql
-kubectl -n vendor-platform cp deploy/vendor-iso/sql/90_verify.sql vendor-psql:/tmp/90.sql
-
-# 用高权限账号（交互输密码）
-kubectl -n vendor-platform exec -it vendor-psql -- psql "host=<PG_ENDPOINT> port=5432 user=<PG_ADMIN_USER> dbname=postgres"
-#   postgres=> \i /tmp/01.sql
-#   postgres=> \password vendor_newapi        -- 输入第 5 步要用的那个密码，两次
-#   postgres=> \q
-# 以 vendor_newapi 建 key_stats
-kubectl -n vendor-platform exec -it vendor-psql -- psql "host=<PG_ENDPOINT> port=5432 user=vendor_newapi dbname=vendor_newapi" -f /tmp/02.sql
+kubectl -n vendor-platform exec vendor-psql -- pg_isready -h pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com -p 5432
+kubectl -n vendor-platform get pod vendor-psql -o wide       # IP 应在 10.88.1.0/24
 ```
-- `vendor_gateway_ro` 今晚不执行 `\password`，没有密码就登录不了。
-- PolarDB 上 `GRANT vendor_newapi TO CURRENT_USER WITH SET TRUE` 若报权限错误：改在 PolarDB 控制台「账号管理」建这两个普通账号、「数据库管理」建库 `vendor_newapi` 并把所有者选成 `vendor_newapi`，然后跳过 01，从 02 继续。
-- psql Pod 留着给第 9 步用，第 9 步后删。
-- **怎么验**：01 每条都返回 `CREATE ROLE / GRANT ROLE / CREATE DATABASE / REVOKE / GRANT`；02 返回 `CREATE TABLE`。
-- **生产写**：是。**回滚**：`sql/99_rollback.sql`（删库删账号，要你批）。
 
-### 第 7 步 部署 New API（先不建入口）
+- **怎么验**：`kubectl -n vendor-platform get networkpolicy` 3 条；psql Pod Ready（说明经 VPC 拉到了 ACR 镜像）；`pg_isready` 输出 `accepting connections`（说明网络策略放行了 PG，且 PG 白名单放行了 10.88.1.0/24）。
+- **拉不到镜像时**（`kubectl -n vendor-platform describe pod vendor-psql` 看事件）：
+  - 超时、解析失败：C3 没生效，或 PrivateZone 没关联到隔离区 VPC。
+  - 401 / 403 / unauthorized：免密没生效（Q9）。改用拉取 Secret，挂到命名空间默认服务账号上，清单不用改：
+    ```bash
+    umask 077; d=$(mktemp -d ~/vendor-iso-acr.XXXXXX)
+    python3 - "$d/dockerconfig.json" <<'EOF'
+    import base64, getpass, json, sys
+    srv = 'lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com'
+    user = input('ACR 拉取账号: ').strip(); pw = getpass.getpass('ACR 密码: ')
+    auth = base64.b64encode(f'{user}:{pw}'.encode()).decode()
+    open(sys.argv[1], 'w').write(json.dumps({'auths': {srv: {'auth': auth}}}))
+    EOF
+    kubectl -n vendor-platform create secret generic vendor-acr-pull \
+      --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$d/dockerconfig.json"
+    rm -P "$d"/*; rmdir "$d"
+    kubectl -n vendor-platform patch serviceaccount default -p '{"imagePullSecrets":[{"name":"vendor-acr-pull"}]}'
+    kubectl -n vendor-platform delete pod vendor-psql   # 然后重新 apply 上面的 psql Pod
+    ```
+- psql Pod 留给 A4 用，A4 之后删。
+- **回滚**：`kubectl -n vendor-platform delete pod vendor-psql`；整体放弃时 `kubectl delete ns vendor-platform`。
 
-今晚从你本机部署：
+---
+
+## 6. 线 3：应用与账号
+
+终端：`export KUBECONFIG=~/.kube/vendor-iso.kubeconfig`，`S=~/vendor-iso-secrets`。
+
+### A1 建 Secret `vendor-newapi`（你，本机命令）
+
+依赖：K1、N6、C6。
+
 ```bash
-mkdir -p /tmp/vendor-iso-render
-sed -e 's#${image}#<ACR_VPC_REGISTRY>/vendor-iso/new-api:v1.0.0-rc.52#g' \
-    -e 's#${vendor_domain}#<VENDOR_DOMAIN>#g' \
-    deploy/vendor-iso/k8s/10-deployment.yaml > /tmp/vendor-iso-render/10-deployment.yaml
-grep -n '\${' /tmp/vendor-iso-render/10-deployment.yaml && echo '还有没替换的变量' || true
-kubectl apply -f /tmp/vendor-iso-render/10-deployment.yaml -f deploy/vendor-iso/k8s/20-service.yaml
+umask 077; S=~/vendor-iso-secrets
+SSLMODE=disable     # Q7：PolarDB 开了 SSL 就改成 require
+printf 'postgres://newapi_app:%s@%s:5432/newapi?sslmode=%s' "$(cat "$S/pw_newapi_app")" \
+  pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com "$SSLMODE" > "$S/SQL_DSN"
+kubectl -n vendor-platform create secret generic vendor-newapi \
+  --from-file=SESSION_SECRET="$S/SESSION_SECRET" \
+  --from-file=CRYPTO_SECRET="$S/CRYPTO_SECRET" \
+  --from-file=SQL_DSN="$S/SQL_DSN" \
+  --from-file=POOL_KEY_ENCRYPTION_KEY="$S/POOL_KEY_ENCRYPTION_KEY"
+```
+
+`printf` 是 shell 内建命令，密码不会出现在进程列表里；`cat` 的参数只有文件名。
+
+- **怎么验**：`kubectl -n vendor-platform describe secret vendor-newapi` 只显示键名和字节数：`SESSION_SECRET` 64、`CRYPTO_SECRET` 64、`POOL_KEY_ENCRYPTION_KEY` 44、`SQL_DSN` 非 0。
+- **回滚**：`kubectl -n vendor-platform delete secret vendor-newapi`。
+
+### A2 部署 New API，先不建入口（你，本机命令）
+
+依赖：A1、C4。
+
+```bash
+test "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso || echo '不是隔离区集群，停下'
+IMAGE=lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEWAPI_DIGEST>
+VENDOR_DOMAIN=<VENDOR_DOMAIN>
+case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用，停下';; esac
+mkdir -p ~/vendor-iso-render
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" \
+  deploy/vendor-iso/k8s/10-deployment.yaml > ~/vendor-iso-render/10-deployment.yaml
+grep -nE '\$\{|<' ~/vendor-iso-render/10-deployment.yaml && echo '还有没替换的占位，停下'
+kubectl apply -f ~/vendor-iso-render/10-deployment.yaml -f deploy/vendor-iso/k8s/20-service.yaml
 kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
 ```
-以后走流水线：第三阶段做同样的事（只动命名空间、Deployment、Service），并先检查集群标记。
 
-- **为什么是 1 副本**：见附录 A。
+- **为什么 1 副本、Recreate**：只有 master 跑数据库迁移和定时任务；滚动发布会短暂出现两个 master。详见附录 A。
 - **怎么验**：
-  - Pod `Running` 且 `1/1 Ready`。
-  - `kubectl -n vendor-platform logs deploy/vendor-newapi | head -20` 有 `using PostgreSQL as database`、`database migration started`、`system is not initialized and no root user exists`，没有 `FATAL`。
-  - 起不来时 `kubectl -n vendor-platform describe pod -l app=vendor-newapi` 看事件：拉镜像失败回第 2 步；`invalid SESSION_COOKIE_TRUSTED_URL` 说明域名变量没替换。
-- **生产写**：是。**回滚**：`kubectl -n vendor-platform rollout undo deploy/vendor-newapi`；首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi svc/vendor-newapi`。
+  - Pod `1/1 Running`，`kubectl -n vendor-platform get pod -l app=vendor-newapi -o wide` 的 IP 在 `10.88.1.0/24`。
+  - `kubectl -n vendor-platform logs deploy/vendor-newapi | head -30` 有 `using PostgreSQL as database` 和 `system is not initialized and no root user exists`，没有 `FATAL`。
+  - 起不来：`describe pod` 看事件。拉镜像失败回 C6；`invalid SESSION_COOKIE_TRUSTED_URL` 是域名没替换；连库失败看 `SQL_DSN` 和 N6。
+- **回滚**：`kubectl -n vendor-platform rollout undo deploy/vendor-newapi`；首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi svc/vendor-newapi`。
 
-### 第 8 步 New API 首次初始化（入口没建之前做完）
+### A3 首次初始化：建 root、关注册（你，port-forward；入口建之前必须做完）
 
-**为什么必须先做这一步再建 ALB**：原版 New API 首次启动后，谁先调用 `/api/setup` 谁就成了 root。入口一开，公网上的任何人都可能抢先。
+**为什么先做这一步再建 ALB**：New API 首次启动后，谁先调 `/api/setup` 谁就成了 root。入口一开，公网上任何人都可能抢先。
 
-另开一个终端保持端口转发：
+另开一个终端保持转发：
 ```bash
+export KUBECONFIG=~/.kube/vendor-iso.kubeconfig
 kubectl -n vendor-platform port-forward deploy/vendor-newapi 13000:3000
 ```
-在原终端执行（全部在本地实测过，见附录 D）：
+
+原终端：
 ```bash
-B=http://127.0.0.1:13000; umask 077; d=$(mktemp -d "$HOME/vendor-iso-init.XXXXXX")
-curl -s $B/api/setup        # 期望 "status":false,"root_init":false,"database_type":"postgres"
+B=http://127.0.0.1:13000; umask 077; d=$(mktemp -d ~/vendor-iso-init.XXXXXX)
+curl -s $B/api/setup; echo        # 期望 "status":false,"root_init":false,"database_type":"postgres"
 
 # 1) 建 root（用户名不超过 12 个字符，不要叫 root）
-read -rs -p 'root 密码（存进密码库）: ' ROOT_PW; echo; export ROOT_PW
+read -rs 'ROOT_PW?root 密码（存进密码库）: '; echo; export ROOT_PW     # bash 用：read -rs -p '…' ROOT_PW
 python3 -c 'import json,os;p=os.environ["ROOT_PW"];print(json.dumps({"username":"vroot","password":p,"confirmPassword":p,"SelfUseModeEnabled":False,"DemoSiteEnabled":False}))' \
   | curl -s -X POST $B/api/setup -H 'Content-Type: application/json' --data-binary @-; echo
 
@@ -274,104 +476,132 @@ done
 |---|---|---|---|
 | `RegisterEnabled` | false | 关闭新用户注册 | true |
 | `PasswordRegisterEnabled` | false | 关闭密码注册 | true |
-| `monitor_setting.auto_test_channel_enabled` | false | 关定时测试渠道（另有环境变量 `CHANNEL_TEST_ENABLED=false` 强制覆盖） | false |
+| `monitor_setting.auto_test_channel_enabled` | false | 关定时测试渠道（环境变量 `CHANNEL_TEST_ENABLED=false` 另有强制覆盖） | false |
 | `AutomaticDisableChannelEnabled` | false | 关失败自动禁用渠道 | false |
 | `AutomaticEnableChannelEnabled` | false | 关测试成功自动启用 | false |
-| `DrawingEnabled` / `TaskEnabled` / `TaskPluginEnabled` | false | 关绘图和异步任务（夜A 不中转） | true |
+| `DrawingEnabled` / `TaskEnabled` / `TaskPluginEnabled` | false | 关绘图和异步任务 | true |
 | `ServerAddress` | `https://<VENDOR_DOMAIN>` | 站点地址 | 空 |
 
-环境变量里另外关了两个会主动访问上游的后台任务：`CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED=false`（上游模型更新检测，代码默认 true）、`UPDATE_TASK=false`（异步任务轮询，代码默认 true）。定时余额更新只在设了 `CHANNEL_UPDATE_FREQUENCY` 时开，这里没设。
+另外 Deployment 的环境变量关了两个会主动访问上游的后台任务：`CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED=false`（代码默认 true）、`UPDATE_TASK=false`（代码默认 true）。号商的渠道（`owner_id > 0`）PR #2 本身就保证 New API 不测试、不查余额、不转发。
 
-- **怎么验**：
-  - `curl -s $B/api/setup` 返回 `"status":true`。
-  - `curl -s -H @"$d/root.hdr" $B/api/option/` 里上表各键都是目标值。
-  - 注册接口被拒：`curl -s -X POST $B/api/user/register -H 'Content-Type: application/json' --data-binary '{"username":"probe1","password":"Probe-12345678"}'` 返回 `New user registration has been disabled by administrator`。
-- `"$d/root.hdr"` 留到第 11 步用完再删（`rm -P "$d"/*; rmdir "$d"`）。
-- **生产写**：是。**回滚**：option 改回原值；要重来就 `sql/99_rollback.sql` 后从第 6 步重做。
+- **怎么验**：`curl -s $B/api/setup` 返回 `"status":true`；`curl -s -H @"$d/root.hdr" $B/api/option/` 里上表各键都是目标值；注册被拒：`curl -s -X POST $B/api/user/register -H 'Content-Type: application/json' --data-binary '{"username":"probe1","password":"Probe-12345678"}'` 返回 `New user registration has been disabled by administrator`。
+- 这个终端（`$d/root.hdr`、`ROOT_PW`）留到 A6 用完。
+- **回滚**：option 改回原值。要整个重来：缩容到 0 → PolarDB 控制台删库 `newapi` 重建（N6 第 2 项）→ 从 A2 重做。
 
-### 第 9 步 网关授权与核对（SQL 03、90）
+### A4 SQL：收紧权限、建 key_stats、网关授权、核对（你，psql Pod）
 
-`channels` 表在第 7 步 New API 启动时才建，所以 03 放在这里。
+依赖：A2（New API 启动时建好了 channels 等表）、C6 的 psql Pod。
+
 ```bash
-kubectl -n vendor-platform exec -it vendor-psql -- psql "host=<PG_ENDPOINT> port=5432 user=vendor_newapi dbname=vendor_newapi" -f /tmp/03.sql
-kubectl -n vendor-platform exec -it vendor-psql -- psql "host=<PG_ENDPOINT> port=5432 user=vendor_newapi dbname=vendor_newapi" -f /tmp/90.sql
+for f in 01_db_hardening 02_key_stats 03_gateway_grants 90_verify; do
+  kubectl -n vendor-platform cp deploy/vendor-iso/sql/$f.sql vendor-psql:/tmp/$f.sql
+done
+H=pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com
+psql_as() {  # 用法：psql_as <账号> <sql 文件名>；密码交互输入（先 pbcopy < "$S/pw_<账号>"）
+  kubectl -n vendor-platform exec -it vendor-psql -- psql "host=$H port=5432 dbname=newapi user=$1" -v ON_ERROR_STOP=1 -f /tmp/$2.sql
+}
+pbcopy < "$S/pw_newapi_app"; psql_as newapi_app 01_db_hardening
+pbcopy < "$S/pw_gateway_ro"; psql_as gateway_ro 02_key_stats
+pbcopy < "$S/pw_newapi_app"; psql_as newapi_app 03_gateway_grants
+psql_as newapi_app 90_verify
+pbcopy < /dev/null
 kubectl -n vendor-platform delete pod vendor-psql
 ```
-- **怎么验**：90 输出 14 行，每行 `expected` 等于 `actual`（网关账号对 `channels` 只有 SELECT；对 `key_stats` 有 SELECT/INSERT/UPDATE、没有 DELETE；对其他表一律没有权限）。
-- **生产写**：是。**回滚**：`REVOKE ALL ON channels, key_stats FROM vendor_gateway_ro;`
 
-### 第 10 步 ALB、证书、DNS
+- **03 今晚的预期**：第一行 `REVOKE CREATE` 成功；第二条 `GRANT SELECT (<…>)` 报语法错误停下。这是故意的：channels 的列清单要等 PR #2 的 `docs/vendor-pool-pg-contract.md`（Q4）。契约出来后把列名填进 `sql/03`，重起 psql Pod 再跑 03 和 90。`suppliers`、`pool_model_map` 两行也等 PR #2 建出这两张表再执行。
+- **怎么验**：90 输出每行 `expected` 等于 `actual`。契约没出来之前，`gw channels some column SELECT` 一行是 `false`（还没授列），其他行都应一致。第二段输出网关能读的 channels 列，契约出来后逐个对照。
+- 01 报 `must be owner of schema public`：改用 PolarDB 高权限账号执行 01 的 schema 那几行。
+- **回滚**：`REVOKE ALL ON TABLE channels FROM gateway_ro;`（newapi_app 执行）；key_stats 由 `gateway_ro` 执行 `DROP TABLE key_stats;`。
 
-1. **证书**：数字证书管理服务里上传或签发 `<VENDOR_DOMAIN>` 的证书，记下证书 ID → `<ALB_CERT_ID>`。ALB 只能用和它同地域可用的证书，选 us-east-1。
-2. **ALB 实例与 443 监听**：替换 `k8s/30-albconfig.yaml` 里的 3 个占位（D4 选了白名单就去掉 `aclConfig` 的注释，填出口 IP），然后 apply。`addressType`、`zoneMappings` 建了就改不了，填错只能删掉重建。
-3. **入口规则**：替换 `k8s/31-ingress.yaml` 里的 `<VENDOR_DOMAIN>`，然后 apply。
-   ```bash
-   sed -e 's#<VSW_VENDOR_ISO_1A_ID>#vsw-xxxx#' -e 's#<VSW_VENDOR_ISO_1B_ID>#vsw-yyyy#' -e 's#<ALB_CERT_ID>#证书ID#' \
-       deploy/vendor-iso/k8s/30-albconfig.yaml > /tmp/vendor-iso-render/30-albconfig.yaml
-   sed -e 's#<VENDOR_DOMAIN>#你的域名#' deploy/vendor-iso/k8s/31-ingress.yaml > /tmp/vendor-iso-render/31-ingress.yaml
-   grep -n '<' /tmp/vendor-iso-render/3*.yaml && echo '还有占位没替换' || true
-   kubectl apply -f /tmp/vendor-iso-render/30-albconfig.yaml
-   kubectl get albconfig vendor-iso-alb -o yaml | grep -i dnsname   # 记下 ALB 域名；字段名以实际输出为准，也可在 ALB 控制台看「DNS 名称」
-   kubectl apply -f /tmp/vendor-iso-render/31-ingress.yaml
-   ```
-4. **DNS**：在域名解析里加 CNAME：`<VENDOR_DOMAIN>` → 上一步的 ALB 域名。
-- **怎么验**：
-  - `curl -s https://<VENDOR_DOMAIN>/api/status` 返回 `"success":true`，证书链正常（不加 `-k`）。
-  - `curl -s -m 5 http://<VENDOR_DOMAIN>/` 连不上（不开 80）。
-  - ALB 控制台里后端服务器组健康检查为「正常」。如果一直不健康，先看是不是网络策略挡了健康检查来源（`k8s/40-networkpolicy.yaml` 第 3 条），按 ALB 控制台显示的回源地址段补上。
-  - 开了白名单：从白名单外的出口访问应被拒。
-- **生产写**：是。**回滚**：删 DNS 记录 → `kubectl delete -f 31-ingress.yaml -f 30-albconfig.yaml`（ALB 实例随 AlbConfig 删除）。
+### A5 我方自己的 key（你，New API 后台，经 port-forward）
 
-### 第 11 步 给号商建账号、授渠道权限
+- **在哪**：浏览器打开 `http://127.0.0.1:13000`，用 `vroot` 登录 → 渠道 → 添加渠道。
+- **填什么**：按我们自己账号的云类型、key、模型列表填。管理员加的渠道在当前代码里 `owner_id = 0`，即归平台（方案里的内置供应商 `internal`）。
+- **TODO（Q4）**：PR #2 加上 `suppliers` 表和内置供应商 `internal` 后，按 PR #2 的说明补一次归属设置。
+- **怎么验**：渠道列表里有这一条；号商（A8）看不到它。
+- **回滚**：删除该渠道。
 
-原版 New API 的渠道接口都要求「管理员」角色（普通用户进不了 `/api/channel`），所以号商账号只能建成管理员，再用权限覆盖收窄。完整的可见范围和风险见附录 C。
+### A6 号商账号（你，root 经 port-forward）
 
-接着第 8 步的同一个终端（要用到 `$d/root.hdr` 和 `ROOT_PW`；port-forward 或公网域名都可以，下面用公网）：
+号商 = **普通用户**（role 1）+ 授权 `vendor_channel:manage`。依据 PR #2 `aeb8bf1`：`service/authz/resources_vendor.go`（权限定义）、`controller/user.go` 的 `updateAdminPermissionsForUserInTx`（只有 root 能给普通用户授这一项）、`router/channel-router.go`（号商能用的接口）。
+
+接着 A3 的终端：
 ```bash
-B=https://<VENDOR_DOMAIN>
-read -rs -p '号商初始密码（线下单独交给号商）: ' VENDOR_PW; echo; export VENDOR_PW
-# 建管理员要先过一次密码复核，拿一次性凭证
-python3 -c 'import json,os;print(json.dumps({"method":"password","scope":"admin.user.create","context":{"role":10},"password":os.environ["ROOT_PW"]}))' \
-  | curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/verify \
-  | python3 -c 'import sys,json;print("X-Security-Proof: "+json.load(sys.stdin)["data"]["proof_token"])' > "$d/proof.hdr"
+read -rs 'VENDOR_PW?号商初始密码（线下单独交给号商）: '; echo; export VENDOR_PW
 python3 -c '
-import json,os
-print(json.dumps({"username":"vendor01","display_name":"<号商名>","password":os.environ["VENDOR_PW"],"role":10,
-  "admin_permissions":{"channel":{"read":True,"write":True,"sensitive_write":True,"operate":False,"secret_view":False}}}))' \
-  | curl -s -X POST -H @"$d/root.hdr" -H @"$d/proof.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/user/; echo
-unset ROOT_PW VENDOR_PW; rm -P "$d"/*; rmdir "$d"
+import json, os
+print(json.dumps({"username": "vendor01", "display_name": "<号商名>", "password": os.environ["VENDOR_PW"], "role": 1,
+                  "admin_permissions": {"vendor_channel": {"manage": True}}}))' \
+  | curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/user/; echo
 ```
 
-| 渠道权限点 | 授予 | 理由 |
+- 用户名不超过 12 个字符。建普通用户不需要二次验证（建管理员才要）。
+- **TODO（Q4）**：PR #2 加上 `users.supplier_id` 后，这里补设号商对应的 supplier。
+- **怎么验**（用号商账号登录拿令牌，只在本机内存里用）：
+  ```bash
+  python3 -c 'import json,os;print(json.dumps({"username":"vendor01","password":os.environ["VENDOR_PW"]}))' \
+    | curl -s -X POST $B/api/user/login -H 'Content-Type: application/json' --data-binary @- \
+    | python3 -c 'import sys,json;print("Authorization: Bearer "+json.load(sys.stdin)["data"]["access_token"])' > "$d/v.hdr"
+  curl -s -H @"$d/v.hdr" $B/api/vendor/summary; echo          # 期望 "success":true,"total_keys":0
+  curl -s -o /dev/null -w '%{http_code}\n' -H @"$d/v.hdr" $B/api/user/        # 期望 403
+  curl -s -o /dev/null -w '%{http_code}\n' -H @"$d/v.hdr" $B/api/option/      # 期望 403
+  unset ROOT_PW VENDOR_PW; rm -P "$d"/*; rmdir "$d"
+  ```
+- **回滚**：root 在用户管理里禁用或删除 `vendor01`。
+
+### A7 ALB、证书、DNS（你，控制台 + kubectl；A3 之后）
+
+1. **证书**：数字证书管理服务里上传或签发 `<VENDOR_DOMAIN>` 的证书，选 us-east-1 可用，记下证书 ID → `<ALB_CERT_ID>`。
+2. **ALB 与入口**：
+   ```bash
+   sed -e "s#<ALB_CERT_ID>#<证书 ID>#" -e "s#<VENDOR1_EGRESS_IP>#<号商出口 IP>#" \
+     deploy/vendor-iso/k8s/30-albconfig.yaml > ~/vendor-iso-render/30-albconfig.yaml
+   sed -e "s#<VENDOR_DOMAIN>#<域名>#" deploy/vendor-iso/k8s/31-ingress.yaml > ~/vendor-iso-render/31-ingress.yaml
+   grep -n '<' ~/vendor-iso-render/3*.yaml && echo '还有占位没替换，停下'
+   kubectl apply -f ~/vendor-iso-render/30-albconfig.yaml
+   kubectl get albconfig vendor-iso-alb -o yaml | grep -i dnsname     # 记下 ALB 域名；也可在 ALB 控制台看「DNS 名称」
+   kubectl apply -f ~/vendor-iso-render/31-ingress.yaml
+   ```
+   `addressType`、`zoneMappings` 建了就改不了，填错只能删掉 AlbConfig 重建。
+3. **DNS**：加 CNAME：`<VENDOR_DOMAIN>` → ALB 域名。
+- **怎么验**：
+  - ALB 控制台：只有 443 监听；后端服务器组健康检查「正常」。一直不健康：先看集群安全组入方向是否放行 `10.88.0.0/16` TCP 3000（不放就加一条），再看网络策略（`40-networkpolicy.yaml` 第 3 条）。
+  - 从白名单外的出口访问被拒。
+  - 我方要从公网验证（Q12）：ALB 控制台给该监听的白名单临时加 `<OPS_EGRESS_IP>/32`，`curl -s https://<VENDOR_DOMAIN>/api/status` 返回 `"success":true`（不加 `-k`），`curl -s -m 5 http://<VENDOR_DOMAIN>/` 连不上；验完删掉这个 IP。
+- **回滚**：删 DNS 记录 → `kubectl delete -f ~/vendor-iso-render/31-ingress.yaml -f ~/vendor-iso-render/30-albconfig.yaml`（ALB 实例随 AlbConfig 删除）。
+
+### A8 号商建访问令牌、冒烟（号商 + 你）
+
+- **号商操作**：登录 `https://<VENDOR_DOMAIN>` → 改初始密码、开两步验证 → 个人设置 → 访问令牌 → 新建：权限只勾「Vendor Channels / Manage own vendor channels」（scope `vendor_channel:manage`），设有效期。新建时要再验证一次密码；令牌只显示一次，号商自己填进上号器。
+- **号商能用的接口**（PR #2 `router/channel-router.go` 的 `vendorChannelHandlers` 和 `registerVendorStatsRoutes`；请求头 `Authorization: Bearer <令牌>`）：
+
+| 方法 | 路径 | 用途 |
 |---|---|---|
-| `channel.read` 查看渠道（不含 key） | 是 | 上号器要看到自己传过的渠道 |
-| `channel.write` 改模型、分组等非敏感项 | 是 | 上号器可能要改模型列表 |
-| `channel.sensitive_write` 新建渠道、改 key 和 base_url、删除渠道 | 是 | 上 key 就是新建渠道；管理员默认没有这一项 |
-| `channel.operate` 测试渠道、查余额、启停 | 否 | 测试会向上游发请求；启停留给我方 |
-| `channel.secret_view` 看完整 key | 否 | 另外取 key 的接口本身只允许 root |
+| GET | `/api/channel/` | 列出自己的渠道（不含 key） |
+| GET | `/api/channel/search` | 搜索自己的渠道 |
+| GET | `/api/channel/:id` | 查一条（只能是自己的） |
+| POST | `/api/channel/` | 上 key（单个或批量）；只收 type、key、name、models、tag、declared_tpm、aws_key_type，其余字段（base_url、代理、请求头等）丢弃 |
+| PUT | `/api/channel/` | 改自己的渠道 |
+| DELETE | `/api/channel/:id` | 下 key |
+| POST | `/api/channel/batch` | 批量下 key |
+| POST | `/api/channel/status/batch` | 批量启停 |
+| POST | `/api/channel/tag/disabled`、`/api/channel/tag/enabled` | 按 tag 启停 |
+| PUT | `/api/channel/tag` | 按 tag 改 |
+| GET | `/api/vendor/key_stats` | 每把 key 的网关状态和用量（读 key_stats） |
+| GET | `/api/vendor/summary` | 自己这一家的汇总 |
 
-- 用户名不超过 12 个字符。初始密码线下交给号商，请号商首次登录改密码并开两步验证。
-- **怎么验**：用号商账号登录后台，渠道页能进；「测试」按钮返回权限不足；系统设置页进不去。
-- **生产写**：是。**回滚**：root 在用户管理里禁用或删除 `vendor01`。
+其他渠道接口（测试、查余额、取 key、排序等）对号商一律 403。渠道类型只允许 `VENDOR_ALLOWED_CHANNEL_TYPES`（今晚 33 = AWS，Q6）。
 
-### 第 12 步 号商为上号器建访问令牌
+- **冒烟**：
+  1. 号商用上号器传 1 个 key。
+  2. 号商 `GET /api/channel/` 只看到这一条，响应里没有 `key` 字段；`GET /api/vendor/key_stats` 有这一条（网关还没写 key_stats，`state` 为 null）；`GET /api/vendor/summary` 的 `state_counts` 是 `{"untracked":1}`。
+  3. 你用 `vroot` 登录后台：渠道列表里这一条的 `owner_id` 是 `vendor01` 的用户 ID；A5 加的我方渠道号商看不到。
+  4. 没有发生测活：`kubectl -n vendor-platform logs deploy/vendor-newapi --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出。
+- **回滚**：号商或 root 撤销令牌；root 删除该渠道。
 
-- **号商操作**：登录 `https://<VENDOR_DOMAIN>` → 个人设置里的访问令牌 → 新建：权限只勾「渠道」下的查看、编辑渠道路由、编辑敏感渠道设置（即 `channel:read`、`channel:write`、`channel:sensitive_write`），有效期 7–30 天。新建时要再输一次密码。令牌只显示一次，号商自己填进上号器。
-- **调用方式**：请求头 `Authorization: Bearer <令牌>`。上号器的具体配置以上号器自己的说明为准（我没见过这个工具，未核实）。
-- **本地实测的边界**：这种令牌调 `/api/user/`、`/api/log/`、`/api/option/`、取 key、测试渠道都返回 403；调新建渠道成功。
-- **生产写**：是。**回滚**：号商或 root 在访问令牌列表里撤销。
+### A9 出网全禁验证（你）
 
-### 第 13 步 冒烟：号商上 1 个 key
-
-1. 号商用上号器传 1 个 key。
-2. 你用 root 登录后台确认：渠道列表多了这一条，名称、类型、模型对得上；状态没有被系统改成「自动禁用」。
-3. 确认没有发生测活：渠道详情里「最后测试时间」为空；`kubectl -n vendor-platform logs deploy/vendor-newapi --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出。
-4. （可选）确认网关以后能读到：等网关接入那天用 `vendor_gateway_ro` 执行 `SELECT id, name, type, status FROM channels;`（不要查 `key` 列）。
-- **生产写**：是（号商写入）。**回滚**：root 删除该渠道。
-
-### 第 14 步 出网全禁验证
-
-控制台侧（第 0 步做过的再看一遍，集群建完后最容易变）：VPC 里仍然没有 NAT 网关；路由表没有 `0.0.0.0/0`；ECI 实例没有绑 EIP（ECI 控制台看 Pod 对应实例的公网 IP 为空）；VPC 不在云企业网里。
+控制台侧：VPC 里仍然没有 NAT 网关；隔离区路由表除了 N4 那条，没有别的自定义路由；ECI 实例没有公网 IP；VPC 不在云企业网里。
 
 Pod 侧（镜像自带 `wget`）：
 ```bash
@@ -380,94 +610,95 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null https://www.aliyun.com
 kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://1.1.1.1; echo "公网 IP exit=$?"'
 kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null https://oss-us-east-1-internal.aliyuncs.com; echo "OSS 内网端点 exit=$?"'
 kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://100.100.100.200/latest/meta-data/; echo "元数据服务 exit=$?"'
+kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; echo "生产 prod-b 段 exit=$?"'
 ```
-- **期望**：4 条都是非 0（超时或拒绝）。前两条失败说明没有公网路径；后两条失败说明网络策略生效（没有策略时阿里云内网端点 `100.64.0.0/10`、`100.100.x.x` 是通的）。
-- **已知残留（不在今晚范围）**：Pod 能通过集群 DNS 解析公网域名，理论上存在 DNS 隧道外传的可能。要堵需要给 VPC 配云防火墙 DNS 防护或 PrivateZone 只解析白名单，单独评估。
-- **生产写**：否。**回滚**：无。
+- **期望**：5 条都非 0。前两条说明没有公网路径；中间两条说明网络策略生效；最后一条说明到生产不通（网络策略 + N8 安全组两层）。
+- **已知残留（不在今晚范围）**：Pod 能经集群 DNS 解析公网域名，理论上有 DNS 隧道外传的可能；要堵需要云防火墙 DNS 防护或 PrivateZone 白名单，单独评估。
+- **回滚**：无。
 
-### 第 15 步 整体回滚
+### A10 交接给网关同学（你）
+
+| 交什么 | 怎么交 |
+|---|---|
+| PG 地址 | `pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com:5432`，库 `newapi`（N7 出现 `dns` 时改给 `10.88.2.135`，Q8） |
+| `gateway_ro` 密码、`POOL_KEY_ENCRYPTION_KEY` | 经团队密码库，不走聊天和工单。对方写进网关的 Secret 后，双方各自对文件算 `shasum -a 256 <文件> \| cut -c1-8`，sha8 一致即同一把 |
+| 网关能读什么 | A4 的 90 输出；channels 列清单等契约（Q4） |
+| key_stats | 已按 `sql/02` 建好，归 `gateway_ro`；网关要改表结构先改契约（Q5） |
+
+---
+
+## 7. 整体回滚
 
 按建的倒序，每一步都要你确认：
 
 | 顺序 | 动作 | 不可逆 |
 |---|---|---|
 | 1 | 删 DNS 记录（先切断号商入口） | 否 |
-| 2 | `kubectl delete -f 31-ingress.yaml -f 30-albconfig.yaml`（ALB 一起删） | 否 |
+| 2 | `kubectl delete -f ~/vendor-iso-render/31-ingress.yaml -f ~/vendor-iso-render/30-albconfig.yaml` | 否 |
 | 3 | `kubectl -n vendor-platform scale deploy/vendor-newapi --replicas=0` | 否 |
 | 4 | 要保留号商已上的 key：到此为止，库不动 | — |
-| 5 | 彻底放弃：`sql/99_rollback.sql`（删库删账号） | **是** |
-| 6 | `kubectl delete ns vendor-platform` | 是（Secret 一起删） |
-| 7 | 删除 ACK Serverless 集群；ACR 访问控制删除该 VPC | 是 |
+| 5 | 生产侧：删 N3 路由（P2）→ 删 N4 路由 → 删对等连接（P1）→ 删 PG 白名单分组 `gateway_prod_b`（P3）；探针没删就 N9 | 否 |
+| 6 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_ro` | **是** |
+| 7 | `kubectl delete ns vendor-platform` | 是（Secret 一起删） |
+| 8 | 删除隔离区集群；ACR 访问控制删除隔离区 VPC（P6）；删除 ACR 仓库（P5） | 是 |
 
 ---
 
 ## 附录 A 多副本：为什么先 1 个，升到 2 个要满足什么
 
-结论：今晚 1 副本。New API 多副本**不要求 Redis**，但要求 `SESSION_SECRET`、`CRYPTO_SECRET` 各副本一致，并且要想清楚 master 放几个。
+结论：今晚 1 副本，发布策略 Recreate。多副本**不要求 Redis**，但要求 `SESSION_SECRET`、`CRYPTO_SECRET` 各副本一致，并且只能有一个 master。
 
-| 问题 | 源码依据（v1.0.0-rc.52） | 对我们的影响 |
+| 问题 | 源码依据（v1.0.0-rc.52 核过，PR #2 未改这几处） | 对我们的影响 |
 |---|---|---|
-| `NODE_TYPE` | `common/init.go:91`：`NODE_TYPE != "slave"` 就是 master。只有 master 跑数据库迁移（`model/main.go:215`）、重置内置角色权限（`service/authz/enforcer.go:34`）、系统定时任务（`service/system_task.go:125`）、令牌刷新、订阅重置、登录会话清理等 | 1 副本时它就是 master。升多副本推荐 1 个 master + N 个 slave（另建一个 Deployment，设 `NODE_TYPE=slave`）。代码也支持多个 master（定时任务用数据库租约去重），但其余 master 任务会多跑 |
-| `SESSION_SECRET` | `common/constants.go:35`：不设就是每个进程启动时随机生成的 UUID；登录令牌靠它签名 | 不一致的话，A 副本签发的登录在 B 副本失效。已经从 Secret 注入，满足 |
-| `CRYPTO_SECRET` | `common/init.go:62-66`：不设就等于 `SESSION_SECRET` | 必须一致且不能换。已单独从 Secret 注入，满足 |
-| Redis | `common/redis.go:25`：不设 `REDIS_CONN_STRING` 就不启用。配置、渠道、权限的变更靠数据库版本号轮询同步（`service/node_sync.go:20`，每 3 秒），另有每 60 秒的全量重载 | 不是必需。没有 Redis 时限流是每个副本各算各的（总上限 ≈ 单副本上限 × 副本数），用户和会话缓存也在各副本内存里 |
-| 数据库连接 | 默认 `SQL_MAX_OPEN_CONNS=1000`（`model/main.go:212`） | 已压到 20；`vendor_newapi` 账号 `CONNECTION LIMIT 60`，最多撑 2 个副本加运维余量 |
+| `NODE_TYPE` | `common/init.go`：`NODE_TYPE != "slave"` 就是 master。只有 master 跑数据库迁移（`model/main.go`）、重置内置角色权限（`service/authz/enforcer.go`）、系统定时任务（`service/system_task.go`）等 | 1 副本时它就是 master。升多副本用 1 个 master + N 个 slave（另建一个 `NODE_TYPE=slave` 的 Deployment） |
+| `SESSION_SECRET` | `common/constants.go`：不设就是进程启动时随机生成；登录令牌靠它签名 | 已从 Secret 注入 |
+| `CRYPTO_SECRET` | `common/init.go`：不设就等于 `SESSION_SECRET` | 已单独从 Secret 注入，不能换 |
+| Redis | `common/redis.go`：不设 `REDIS_CONN_STRING` 就不启用；配置、渠道、权限的变更靠数据库版本号轮询同步（每 3 秒）和每 60 秒全量重载 | 不是必需。没有 Redis 时限流各副本各算 |
+| 数据库连接 | 代码默认 `SQL_MAX_OPEN_CONNS=1000` | 已压到 20 |
 
-**为什么今晚 1 个就够**：夜A 的使用者是 1 家号商在后台上 key，流量是人工操作量级；网关以后直接读 PG，不经过 New API，New API 重启几十秒不影响网关。1 副本也避免了多 master 的额外问题。
+**为什么 1 个就够**：使用者是号商在后台和上号器里上 key，流量是人工操作量级；网关直接读 PG，不经过 New API，New API 重启几十秒不影响网关。
 
-**升到 2 副本的条件（同时满足）**：
-1. 有了可用性要求（比如多家号商同时上 key，或隔离补丁上线后号商依赖后台看 key 状态）。
-2. 新增一个 `NODE_TYPE=slave` 的 Deployment（或接受 2 个 master），两个 Deployment 共用同一组 Secret。
-3. 副本分到 1a、1b 两个可用区（拓扑分布约束），加 PodDisruptionBudget。
-4. 核对连接预算：每副本 20 × 副本数 ≤ 60 − 运维预留。
-5. 需要全局一致的限流时再加 Redis（隔离区里另建，同样不出网）。
+**升到 2 副本的条件（同时满足）**：有了可用性要求；新增一个 `NODE_TYPE=slave` 的 Deployment，两个 Deployment 共用同一个 Secret；slave 的 `eci-vswitch` 同样只放 1a，或者先把生产路由表的 `10.88.2.0/24` 收窄到 PG 的 IP 再放开 1b；加 PodDisruptionBudget；需要全局一致的限流时再在隔离区里建 Redis。
 
 ## 附录 B 不支持 NetworkPolicy 时：ECI 专用安全组
 
-在 VPC `vendor-iso` 建安全组 `sg-vendor-newapi-pod`（普通安全组），**删掉默认的出方向全放行**，规则如下：
+在 VPC `vpc-0xijftdgk8g1m6sw7tcan` 建普通安全组 `sg-vendor-newapi-pod`，**删掉默认的出方向全放行**，规则如下：
 
-| 方向 | 协议:端口 | 对端 | 用途 |
-|---|---|---|---|
-| 出 | TCP 5432 | 10.88.2.0/24 | PolarDB |
-| 出 | UDP/TCP 53 | 100.100.2.136/32、100.100.2.138/32 | VPC DNS（ECI 用安全组时可能绕过 CoreDNS 直接问 VPC DNS，未实测） |
-| 出 | TCP 443 | ACR VPC 访问地址所在交换机网段 | 拉镜像（第 2 步占用的那个 IP） |
-| 出 | TCP 443 | 100.64.0.0/10 | OSS 内网（ACR 镜像层存在 OSS）。放开后 OSS 内网端点可达，有外传到他人 bucket 的残留风险 |
-| 入 | TCP 3000 | 10.88.0.0/16、100.64.0.0/10 | ALB 回源与健康检查 |
+| 方向 | 策略 | 协议:端口 | 对端 | 用途 |
+|---|---|---|---|---|
+| 出 | 拒绝（优先级 1） | 全部 | 172.16.0.0/12 | 不主动访问生产（同 N8） |
+| 出 | 允许 | TCP 5432 | 10.88.2.0/24 | PolarDB |
+| 出 | 允许 | UDP/TCP 53 | 100.100.2.136/32、100.100.2.138/32 | VPC DNS（ECI 用安全组时可能直接问 VPC DNS，未实测） |
+| 出 | 允许 | TCP 443 | ACR 在交换机 1a 里占的 IP（C3） | 拉镜像 |
+| 出 | 允许 | TCP 443 | 100.64.0.0/10 | OSS 内网（镜像层）。放开后 OSS 内网端点可达，有外传到他人 bucket 的残留风险 |
+| 入 | 允许 | TCP 3000 | 10.88.0.0/16、100.64.0.0/10 | ALB 回源与健康检查 |
 
-然后在 `k8s/10-deployment.yaml` 去掉 `k8s.aliyun.com/eci-security-group` 那行的注释并填安全组 ID，重新部署。第 14 步的 OSS 那条预期会变成「通」，记录下来即可。
+然后在 `k8s/10-deployment.yaml` 去掉 `k8s.aliyun.com/eci-security-group` 那行的注释并填安全组 ID，重新部署。A9 的 OSS 那条预期变成「通」，记录下来即可。
 
-## 附录 C 号商在原版 New API 里能看到什么、能做什么（夜A 风险）
+## 附录 C 号商在 PR #2 里能看到什么、能做什么
 
-依据：`router/channel-router.go:42`（渠道接口要求管理员）、`service/authz/resources_channel.go`（渠道 5 个权限点，管理员默认有查看、操作、编辑，没有敏感编辑和看 key）、`router/api-router.go:154` 等（其余后台接口只看是否管理员，原版不能逐项收回）。下表除「能删渠道」外都在本地实测过。
+依据 PR #2 `aeb8bf1`：`router/channel-router.go`、`middleware/vendor_auth.go`、`middleware/auth.go`、`controller/vendor_channel.go`、`service/authz/resources_vendor.go`、`router/vendor_channel_test.go`。
 
-| 类别 | 号商（管理员 + 附录里的覆盖） | 风险与对策 |
-|---|---|---|
-| 渠道 | 能看**全部**渠道的名称、模型、分组、状态、base_url；看不到 key；能新建、改 key、删除任意渠道（含「删除所有已禁用渠道」） | 原版没有「只看自己的」。夜A 只有 1 家号商，**隔离区 New API 里不要放任何我方或其他号商的渠道**。第 2 家号商前必须上隔离补丁 |
-| 用户 | 能看所有用户列表（含 root 的用户名）、新建和禁用普通用户、调整普通用户额度；不能建管理员、不能动 root | 注册已关；号商建出来的用户在夜A 没用处（出网全禁，转发不了）。root 定期看用户列表 |
-| 日志与看板 | 能看全站使用日志和统计 | 夜A 没有转发流量，日志基本为空 |
-| 兑换码、分组、模型元数据 | 管理员默认可管理 | 夜A 不用这些功能，影响面在隔离区内 |
-| 系统设置 | 进不去（root 专属） | — |
-| 访问令牌 | 可以给自己建令牌，范围不超过自己的权限 | 第 12 步只勾渠道三项；有效期 7–30 天 |
-
-缓解：D4 的 ALB 白名单；号商开两步验证；root 每天看一次渠道列表和用户列表。
+| 类别 | 号商（普通用户 + `vendor_channel:manage`） |
+|---|---|
+| 渠道 | 只能看、改、删 `owner_id` 等于自己的渠道；任何响应都不含 key；写入只收 type、key、name、models、tag、declared_tpm、aws_key_type；渠道类型受 `VENDOR_ALLOWED_CHANNEL_TYPES` 限制，`TaskPlugin`、`Codex` 两类永远不允许 |
+| New API 对号商渠道 | 不选路、不测试、不查余额、不查上游模型（`owner_id > 0`） |
+| 统计 | `/api/vendor/key_stats`、`/api/vendor/summary` 只汇总自己的渠道 |
+| 其他后台接口 | 号商是普通用户，管理员接口（用户、日志、设置、兑换码等）一律 403 |
+| 访问令牌 | 只能给自己建；号商令牌必须带 `vendor_channel:manage` 才能调号商接口 |
 
 ## 附录 D 本地实测记录（2026-12-01，Mac 本机 Docker，用完已清理）
 
-环境：社区版 `postgres:16`（16.15），另建一个非超级用户 `CREATEROLE CREATEDB` 账号模拟 PolarDB 高权限账号；`calciumion/new-api:v1.0.0-rc.52`（同一索引 digest，本机是 arm64 子镜像）。
+| 项 | 环境 | 结果 |
+|---|---|---|
+| 探针脚本 | 从 `probe/pg-rw-job.yaml` 原样取出脚本；`postgres:16-alpine`（同一 digest）以 uid 70、只读根文件系统运行；对端社区版 `postgres:16` | 正常时每秒一行 ok；PG 暂停 6 秒记 `timeout`、PG 停掉记 `dns`（docker 网络里容器名解析不到）、恢复后自动转 ok；汇总的总次数、失败次数、最长连续失败秒数、p50/p99 与逐行输出核对一致；SIGTERM 时先打印汇总再以 4 退出；Secret 缺键以 3 退出；日志里没有主机名和密码 |
+| K1 生成密钥 | 本机临时目录 | 6 个文件权限 600、目录 700；长度 28 / 64 / 44，POOL key 解码 32 字节；值未输出；用完已删 |
+| 镜像构建 | PR #2 `aeb8bf1` 源码（`git archive` 导出），仓库根 `Dockerfile`，本机原生 arm64 | 第一次在 `go mod download` 报 `proxy.golang.org … EOF`；按 C4 的做法加 `GOPROXY=https://goproxy.cn,direct` 后构建成功。amd64 构建没在本机跑 |
+| SQL 01 / 02 | 社区版 `postgres:16`，超级用户模拟控制台建 `newapi_app`、`gateway_ro` 和库 `newapi`（owner `newapi_app`） | 01 以 `newapi_app` 执行通过（public schema 的 REVOKE/GRANT 不需要高权限）；02 以 `gateway_ro` 执行通过，key_stats owner 为 `gateway_ro` |
+| New API 启动 | 上面的镜像，环境变量与 `k8s/10-deployment.yaml` 一致，`SQL_DSN` 用 `newapi_app` | 迁移成功；重启后第二次启动正常；key_stats 归网关账号不影响启动 |
+| A3 | 同上，port-forward 换成本机端口映射 | setup、登录、9 个 option、注册被拒全部符合 |
+| A6 / A8 | 同上，建 `vendor01`、`vendor99` 两个号商 | 普通用户 + `vendor_channel:manage` 建成功（不需要二次验证）；号商调 `/api/user/`、`/api/option/`、`/api/channel/test` 均 403；`vendor99` 上 type 33 成功、base_url 被丢弃、type 1 被拒（`channel type is not allowed for vendor channels`）；`vendor01` 列表为空、查 `vendor99` 的渠道返回 `record not found`；root 加的渠道 `owner_id = 0`、号商的 `owner_id` = 号商用户 ID；`/api/vendor/key_stats`、`/api/vendor/summary` 能联表读网关账号所有的 key_stats（网关写入一行后 summary 从 `untracked` 变成 `pending`） |
+| SQL 03 / 90 | 同上，New API 已迁移出全部表 | 03 原样执行：`REVOKE` 成功后在列清单占位处报语法错误停下，没有多授；90 只有 `gw channels some column SELECT` 一行不一致。把占位换成测试用列清单后，90 全部一致；`gateway_ro` 读授权列成功，读 `key` 列、读 `users`、建表均被拒，写 key_stats 成功 |
+| 清单校验 | kubeconform v0.8.0（容器版），Kubernetes 1.33 schema，严格模式 | `k8s/`、`probe/` 共 12 个资源：11 个通过，AlbConfig 是 CRD 跳过 |
 
-| 项 | 结果 |
-|---|---|
-| 01 用模拟高权限账号执行；去掉密码的版本 + 事后改密码 | 通过；库 owner 为 `vendor_newapi` |
-| 02 以 `vendor_newapi` 执行 | 通过 |
-| New API 以 `vendor_newapi` 启动，AutoMigrate 建表（public 下共 39 张，含 key_stats） | 通过；重启后第二次启动正常 |
-| 03 + 90 核对 | 14 项全部符合；网关账号插入/更新 `key_stats` 成功，删除 `key_stats`、改 `channels`、读 `users`、建表均被拒 |
-| `/api/status` 作探针 | 返回 200，不依赖数据库 |
-| 第 8 步 setup、登录、改 option、注册被拒 | 通过 |
-| 第 11 步建管理员 + 渠道权限覆盖 | 通过；数据库里生成 `operate` 拒绝、`sensitive_write` 允许两条覆盖 |
-| 第 12 步令牌：渠道三项；用它新建渠道（假 key） | 新建成功；用户、日志、设置、取 key、测试渠道均 403 |
-| 号商会话权限 | 测试渠道被拒、系统设置被拒；用户列表和日志**可见**（附录 C） |
-| `SESSION_COOKIE_TRUSTED_URL` 未替换 | 进程立即退出（exit 1），符合预期 |
-| 清单校验 | kubeconform（Kubernetes 1.33 schema，严格模式）9 个资源通过，AlbConfig 是 CRD 跳过；本机 `kubectl --dry-run=client` 离线跑不了（需要连 API Server），没用 |
-| 流水线 | 部署脚本用假 kubectl 跑通、占位未替换时会停；tipsy-pipelines 的 pipelint 只报两条占位错误（集群连接未登记、审批人 ID 是占位） |
-
-**没有实测的**：PolarDB 上的 SQL 行为；ACK Serverless、ECI、Poseidon 网络策略、ALB 注解与健康检查来源段；ACR 跨地域访问；云效步骤本身；上号器。
+**没有实测的**：PolarDB 上的 SQL 行为与控制台建账号；VPC 对等连接、路由、安全组；ACK Serverless、ECI 免密拉取、`eci-vswitch` 注解、Poseidon 网络策略、ALB 注解与访问白名单；ACR VPC 访问；上号器。
