@@ -1,0 +1,152 @@
+# 供应商平台隔离区（夜A）：New API 官方原版 v1.0.0-rc.52。
+#
+# ${image}、${vendor_domain} 由流水线（deploy/vendor-iso/pipeline.yaml）或执行人手工替换，取值形如
+#   image         = <ACR_VPC_REGISTRY>/vendor-iso/new-api:v1.0.0-rc.52
+#   vendor_domain = 号商访问的独立域名（未定，占位 <VENDOR_DOMAIN>），不带 https://
+#   未替换就 apply 会让 Pod 启动即退出（SESSION_COOKIE_TRUSTED_URL 校验失败），不会带病上线。
+# 上游镜像 calciumion/new-api:v1.0.0-rc.52 的多架构索引 digest：
+#   sha256:3015ce453f9a0cc1b4f332e145b5006a813f0b9a03e7c7573fde9a6ae528f015（2026-12-01 实拉核对）
+#
+# 副本数固定 1，理由和升到 2 的条件见 RUNBOOK「附录 A 多副本」。
+# Secret 只引用名字和键名，值由执行人生成后写入（RUNBOOK 第 5 步）：
+#   vendor-newapi-db  / dsn             New API 连隔离区 PG 的 DSN
+#   vendor-newapi-app / session_secret  登录会话签名；多副本时必须一致
+#   vendor-newapi-app / crypto_secret   敏感字段加密；一旦写入数据就不能换
+#   vendor-acr-pull                     拉 ACR 镜像的 dockerconfigjson
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vendor-newapi
+  namespace: vendor-platform
+  labels:
+    app: vendor-newapi
+    app.kubernetes.io/part-of: vendor-iso
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: vendor-newapi
+  template:
+    metadata:
+      labels:
+        app: vendor-newapi
+        app.kubernetes.io/part-of: vendor-iso
+      annotations:
+        # 不给 ECI 绑公网 EIP：隔离区出网全禁。
+        k8s.aliyun.com/eci-with-eip: "false"
+        # 若集群不支持 NetworkPolicy（见 RUNBOOK 第 1 步 / 附录 B），改用专用安全组：
+        # 去掉下一行注释并填安全组 ID，安全组规则见附录 B。
+        # k8s.aliyun.com/eci-security-group: "<SG_VENDOR_NEWAPI_POD>"
+    spec:
+      imagePullSecrets:
+        - name: vendor-acr-pull
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: new-api
+          image: ${image}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "3000"
+            - name: TZ
+              value: UTC
+            - name: SQL_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi-db
+                  key: dsn
+            - name: SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi-app
+                  key: session_secret
+            - name: CRYPTO_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi-app
+                  key: crypto_secret
+            # 单副本即 master（NODE_TYPE 不设 = master）。升多副本时新增的副本才设 slave。
+            - name: NODE_TYPE
+              value: master
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # 连接池：默认 MaxOpen=1000，压到 20；PG 侧 vendor_newapi 的 CONNECTION LIMIT 是 60。
+            - name: SQL_MAX_OPEN_CONNS
+              value: "20"
+            - name: SQL_MAX_IDLE_CONNS
+              value: "5"
+            # 只信任隔离区 VPC 内的反代（ALB）写的 X-Forwarded-For。
+            - name: TRUSTED_PROXIES
+              value: 10.88.0.0/16
+            # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这个域名。
+            - name: SESSION_COOKIE_SECURE
+              value: "true"
+            - name: SESSION_COOKIE_TRUSTED_URL
+              value: https://${vendor_domain}
+            # 夜A 不用中转能力，关掉会主动访问上游的后台任务（出网本来就禁，这里避免无谓的失败重试）。
+            # CHANNEL_TEST_ENABLED=false 会强制覆盖界面上的「定时测试渠道」开关。
+            - name: CHANNEL_TEST_ENABLED
+              value: "false"
+            - name: CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED
+              value: "false"
+            - name: UPDATE_TASK
+              value: "false"
+            - name: SHUTDOWN_TIMEOUT_SECONDS
+              value: "45"
+          resources:
+            # ECI 按 limits 取整到规格；1C2G 是 ECI 通用规格。本地实测空载内存约 90MiB。
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          # /api/status 只读内存里的配置，不打数据库，适合作探针。
+          startupProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}

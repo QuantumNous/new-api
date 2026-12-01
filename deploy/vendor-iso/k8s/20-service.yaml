@@ -1,0 +1,19 @@
+# 供应商平台隔离区（夜A）：Service。ALB Ingress 后端直接挂 ECI Pod IP。
+apiVersion: v1
+kind: Service
+metadata:
+  name: vendor-newapi
+  namespace: vendor-platform
+  labels:
+    app: vendor-newapi
+    app.kubernetes.io/part-of: vendor-iso
+spec:
+  type: ClusterIP
+  selector:
+    app: vendor-newapi
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+  sessionAffinity: None

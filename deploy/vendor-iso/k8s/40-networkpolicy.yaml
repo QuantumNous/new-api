@@ -1,0 +1,77 @@
+# 供应商平台隔离区（夜A）：网络策略。需要 ACK Serverless Pro 集群 + Poseidon 组件，
+# 安装时勾选「为 ACS/ECI 实例启用 NetworkPolicy」（RUNBOOK 第 1 步）。集群不支持时不要 apply 本文件，
+# 改用 ECI 专用安全组（RUNBOOK 附录 B），Deployment 里的 eci-security-group 注解去掉注释。
+#
+# 这一层是「纵深」：隔离区 VPC 本身没有 NAT、ECI 不绑 EIP，Pod 本来就出不了公网。
+# 这里再把 Pod 能连的内网地址收窄到 PG 和集群 DNS，挡住 VPC 内其他地址和阿里云内网服务端点（100.64.0.0/10）。
+# 镜像拉取由 ECI 在容器启动前完成，是否受本策略约束未实测（RUNBOOK 第 7 步有验证方法）。
+
+# 1) 命名空间默认全拒（进、出都拒）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: vendor-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# 2) New API 与一次性 psql 运维 Pod：只出到 PG（交换机 vendor-iso-1b 10.88.2.0/24 的 5432）和集群 DNS。
+#    PolarDB 集群地址固定在建集群时选的交换机里；执行人在 RUNBOOK 第 0 步核对它确实落在 10.88.2.0/24。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vendor-newapi-egress
+  namespace: vendor-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [vendor-newapi, vendor-psql]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.88.2.0/24
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 3) New API 只接受 3000 端口，来源限 ALB 回源与健康检查：ALB 回源用它在交换机里的地址（10.88.0.0/16）；
+#    100.64.0.0/10 是阿里云负载均衡健康检查常用地址段，ALB 是否用它未实测，先放行（只放入方向，不影响出网）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vendor-newapi-ingress
+  namespace: vendor-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: vendor-newapi
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.88.0.0/16
+        - ipBlock:
+            cidr: 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 3000

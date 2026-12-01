@@ -1,0 +1,44 @@
+# 供应商平台隔离区（夜A）：公网 ALB 实例与 HTTPS 监听（ACK ALB Ingress Controller）。
+#
+# 一次性资源，执行人在 RUNBOOK 第 10 步手工 apply；流水线不碰这个文件。
+# 占位要在 apply 前替换（替换后的文件不提交）：
+#   <VSW_VENDOR_ISO_1A_ID>  交换机 vendor-iso-1a（10.88.1.0/24，us-east-1a）的 vsw ID
+#   <VSW_VENDOR_ISO_1B_ID>  交换机 vendor-iso-1b（10.88.2.0/24，us-east-1b）的 vsw ID
+#   <ALB_CERT_ID>           <VENDOR_DOMAIN> 的证书在数字证书管理服务里的证书 ID（形如 12345678-us-east-1）
+# 注意：addressType 和 zoneMappings 只在创建时生效，之后改不了；填错只能删掉 AlbConfig 重建。
+# 只开 443，不建 80 监听（不做 HTTP→HTTPS 跳转，80 端口直接不通）。
+apiVersion: alibabacloud.com/v1
+kind: AlbConfig
+metadata:
+  name: vendor-iso-alb
+spec:
+  config:
+    name: vendor-iso-alb
+    addressType: Internet
+    zoneMappings:
+      - vSwitchId: <VSW_VENDOR_ISO_1A_ID>
+      - vSwitchId: <VSW_VENDOR_ISO_1B_ID>
+  listeners:
+    - port: 443
+      protocol: HTTPS
+      caEnabled: false
+      certificates:
+        - CertificateId: <ALB_CERT_ID>
+          IsDefault: true
+      # 可选（推荐夜A 打开）：只放行号商和我方的出口 IP，见 RUNBOOK 第 10 步「访问白名单」。
+      # aclConfig:
+      #   aclType: White
+      #   aclEntries:
+      #     - <号商出口 IP>/32
+      #     - <我方出口 IP>/32
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: vendor-iso-alb
+spec:
+  controller: ingress.k8s.alibabacloud/alb
+  parameters:
+    apiGroup: alibabacloud.com
+    kind: AlbConfig
+    name: vendor-iso-alb

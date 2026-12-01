@@ -1,0 +1,32 @@
+# 供应商平台隔离区（夜A）：一次性 psql 运维 Pod，只在跑 sql/ 下的初始化脚本时临时起，用完删。
+# 隔离区 PG 只对 10.88.0.0/16 开白名单，又没有跳板机，所以从集群里起一个带 psql 的 Pod 连过去。
+# ${psql_image} 形如 <ACR_VPC_REGISTRY>/vendor-iso/postgres:16（流水线镜像同步阶段一起转存）。
+# 标签 app=vendor-psql 被 40-networkpolicy.yaml 放行到 PG:5432 和 DNS，别处不通。
+apiVersion: v1
+kind: Pod
+metadata:
+  name: vendor-psql
+  namespace: vendor-platform
+  labels:
+    app: vendor-psql
+    app.kubernetes.io/part-of: vendor-iso
+  annotations:
+    k8s.aliyun.com/eci-with-eip: "false"
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  activeDeadlineSeconds: 7200
+  imagePullSecrets:
+    - name: vendor-acr-pull
+  containers:
+    - name: psql
+      image: ${psql_image}
+      command: ["sleep", "7200"]
+      resources:
+        requests:
+          cpu: "0.5"
+          memory: 1Gi
+        limits:
+          cpu: "0.5"
+          memory: 1Gi

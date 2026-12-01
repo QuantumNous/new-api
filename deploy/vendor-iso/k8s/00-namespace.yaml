@@ -1,0 +1,8 @@
+# 供应商平台隔离区（夜A）：命名空间。
+# 集群：隔离区 ACK Serverless（us-east-1，VPC vendor-iso 10.88.0.0/16）。不要 apply 到其他集群。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vendor-platform
+  labels:
+    app.kubernetes.io/part-of: vendor-iso
