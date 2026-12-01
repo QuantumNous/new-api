@@ -1,10 +1,13 @@
 package model
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -17,18 +20,20 @@ const VendorChannelGroup = "vendor-isolated"
 // migrates it (docs/vendor-pool-pg-contract.md).
 const keyStatsTable = "key_stats"
 
-// Pool statuses of a supplier key. The gateway writes all but retired to
-// key_stats; a key taken off the pool reads as retired whatever key_stats says.
+// Pool statuses of a supplier key. The gateway writes all but retired and
+// standby to key_stats; a key taken off the pool reads as retired, and a
+// listed standby key as standby, whatever key_stats says.
 const (
 	PoolStatusPending = "pending"
 	PoolStatusActive  = "active"
 	PoolStatusCooling = "cooling"
 	PoolStatusDead    = "dead"
 	PoolStatusRetired = "retired"
+	PoolStatusStandby = "standby"
 )
 
 // PoolStatuses lists every pool status in display order.
-var PoolStatuses = []string{PoolStatusPending, PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRetired}
+var PoolStatuses = []string{PoolStatusPending, PoolStatusActive, PoolStatusCooling, PoolStatusDead, PoolStatusRetired, PoolStatusStandby}
 
 // IsSupplierChannel reports whether a supplier owns the channel. New API
 // never relays through, tests, or queries the upstream of such a channel.
@@ -96,6 +101,9 @@ func PoolStatusOf(channel *Channel, stat *KeyStat) string {
 	if channel.PoolRemovedAt > 0 {
 		return PoolStatusRetired
 	}
+	if channel.PoolStandby {
+		return PoolStatusStandby
+	}
 	if stat == nil || stat.State == nil {
 		return PoolStatusPending
 	}
@@ -117,6 +125,10 @@ func FilterChannelsByPoolStatus(query *gorm.DB, status string) *gorm.DB {
 		return query.Where("channels.pool_removed_at > 0")
 	}
 	query = query.Where("channels.pool_removed_at = 0")
+	if status == PoolStatusStandby {
+		return query.Where("channels.pool_standby = ?", true)
+	}
+	query = query.Where("channels.pool_standby = ?", false)
 	hasStats := KeyStatsTableExists()
 	switch status {
 	case PoolStatusPending:
@@ -137,27 +149,222 @@ func FilterChannelsByPoolStatus(query *gorm.DB, status string) *gorm.DB {
 // RemoveSupplierChannels takes the supplier's channels among ids off the pool:
 // they stay in the table, disabled, with pool_removed_at set, so the gateway
 // sees them as retired. Keys already removed are left as they are. A
-// supplierID of 0 removes supplier channels of any supplier (admins).
+// supplierID of 0 removes supplier channels of any supplier (admins). In the
+// same transaction, every fingerprint a removed key held passes to its
+// earliest standby key.
 func RemoveSupplierChannels(supplierID int, ids []int) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	query := DB.Model(&Channel{}).Where("id IN ? AND supplier_id > 0 AND pool_removed_at = 0", ids)
-	if supplierID > 0 {
-		query = query.Where("supplier_id = ?", supplierID)
-	}
-	result := query.Updates(map[string]any{
-		"pool_removed_at": common.GetTimestamp(),
-		"status":          common.ChannelStatusManuallyDisabled,
+	var removed int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		listed := func() *gorm.DB {
+			query := tx.Model(&Channel{}).Where("id IN ? AND supplier_id > 0 AND pool_removed_at = 0", ids)
+			if supplierID > 0 {
+				query = query.Where("supplier_id = ?", supplierID)
+			}
+			return query
+		}
+		var held []string
+		if err := listed().Where("pool_standby = ? AND key_fingerprint <> ''", false).Pluck("key_fingerprint", &held).Error; err != nil {
+			return err
+		}
+		result := listed().Updates(map[string]any{
+			"pool_removed_at": common.GetTimestamp(),
+			"status":          common.ChannelStatusManuallyDisabled,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		removed = result.RowsAffected
+		for _, fingerprint := range held {
+			if err := promoteSupplierStandby(tx, fingerprint); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
-	if result.Error != nil {
-		return 0, result.Error
+	if err != nil {
+		return 0, err
 	}
-	if result.RowsAffected > 0 {
+	if removed > 0 {
 		refreshCachedSupplierStatus(ids)
 		BumpSyncTopic(SyncTopicChannels)
 	}
-	return result.RowsAffected, nil
+	return removed, nil
+}
+
+// The first-come rule of supplier keys. Among listed keys
+// (pool_removed_at = 0) a fingerprint has at most one holder
+// (pool_standby = false), the first to upload it; a later upload by another
+// supplier is kept as standby, which the gateway cannot see, and the earliest
+// standby takes over when the holder is removed. A supplier never lists the
+// same key twice. The partial unique indexes of installKeyFingerprintIndexes
+// back both rules under concurrent writes.
+
+// ErrSupplierKeyUnavailable refuses a key the rule does not admit. Its text
+// is the rejection reason vendors see; it never says who holds the key.
+var ErrSupplierKeyUnavailable = errors.New("credential_unavailable")
+
+// supplierKeyAttempts bounds the retries after a unique index refused a
+// write that a concurrent write made stale.
+const supplierKeyAttempts = 3
+
+// placeSupplierKey decides how a supplier may list a fingerprint: refused
+// when the supplier already lists it, standby when another supplier holds
+// it. excludeID leaves out the channel being edited.
+func placeSupplierKey(tx *gorm.DB, supplierID int, fingerprint string, excludeID int) (standby bool, err error) {
+	listed := func() *gorm.DB {
+		query := tx.Model(&Channel{}).Where("key_fingerprint = ? AND supplier_id > 0 AND pool_removed_at = 0", fingerprint)
+		if excludeID > 0 {
+			query = query.Where("id <> ?", excludeID)
+		}
+		return query
+	}
+	var own int64
+	if err := listed().Where("supplier_id = ?", supplierID).Count(&own).Error; err != nil {
+		return false, err
+	}
+	if own > 0 {
+		return false, ErrSupplierKeyUnavailable
+	}
+	var holders int64
+	if err := listed().Where("pool_standby = ?", false).Count(&holders).Error; err != nil {
+		return false, err
+	}
+	return holders > 0, nil
+}
+
+// promoteSupplierStandby makes the earliest standby key of a fingerprint its
+// holder when no listed key holds it. The update stamps a new pool_rev, so
+// the gateway picks the key up as a new one.
+func promoteSupplierStandby(tx *gorm.DB, fingerprint string) error {
+	var holders int64
+	if err := tx.Model(&Channel{}).Where("key_fingerprint = ? AND supplier_id > 0 AND pool_removed_at = 0 AND pool_standby = ?", fingerprint, false).
+		Count(&holders).Error; err != nil {
+		return err
+	}
+	if holders > 0 {
+		return nil
+	}
+	var next []int
+	if err := tx.Model(&Channel{}).Where("key_fingerprint = ? AND supplier_id > 0 AND pool_removed_at = 0 AND pool_standby = ?", fingerprint, true).
+		Order("id").Limit(1).Pluck("id", &next).Error; err != nil {
+		return err
+	}
+	if len(next) == 0 {
+		return nil
+	}
+	return tx.Model(&Channel{}).Where("id = ? AND pool_standby = ?", next[0], true).Update("pool_standby", false).Error
+}
+
+// isUniqueViolation reports whether a write was refused by a unique index.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505"
+	}
+	return strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// InsertSupplierChannel inserts one supplier channel under the first-come
+// rule and sets its PoolStandby; ErrSupplierKeyUnavailable means the rule
+// refused it. The caller bumps the channel sync topic.
+func InsertSupplierChannel(channel *Channel) error {
+	if channel.SupplierId <= 0 || channel.KeyFingerprint == "" {
+		return errors.New("a supplier channel needs a supplier and a key fingerprint")
+	}
+	var err error
+	for range supplierKeyAttempts {
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			standby, err := placeSupplierKey(tx, channel.SupplierId, channel.KeyFingerprint, 0)
+			if err != nil {
+				return err
+			}
+			channel.Id = 0
+			channel.PoolStandby = standby
+			if err := tx.Create(channel).Error; err != nil {
+				return err
+			}
+			return channel.AddAbilities(tx)
+		})
+		if !isUniqueViolation(err) {
+			break
+		}
+	}
+	if isUniqueViolation(err) {
+		channel.Id = 0
+		return ErrSupplierKeyUnavailable
+	}
+	return err
+}
+
+// UpdateSupplierChannel writes updates to a listed supplier channel. A new
+// fingerprint is placed by the first-come rule: refused when the supplier
+// lists it elsewhere, and refused when another supplier holds it unless the
+// channel is standby already, since the gateway may know the channel and
+// would never learn that it went standby. A holder that changes its key
+// hands its old fingerprint to the earliest standby.
+func UpdateSupplierChannel(id, supplierID int, updates map[string]any, fingerprint string) error {
+	var err error
+	for range supplierKeyAttempts {
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			var current Channel
+			if err := tx.Select("id", "supplier_id", "key_fingerprint", "pool_standby").
+				Where("id = ? AND supplier_id = ? AND pool_removed_at = 0", id, supplierID).First(&current).Error; err != nil {
+				return err
+			}
+			released := ""
+			if fingerprint != "" && fingerprint != current.KeyFingerprint {
+				standby, err := placeSupplierKey(tx, supplierID, fingerprint, id)
+				if err != nil {
+					return err
+				}
+				if standby && !current.PoolStandby {
+					return ErrSupplierKeyUnavailable
+				}
+				updates["key_fingerprint"] = fingerprint
+				updates["pool_standby"] = standby
+				if !current.PoolStandby {
+					released = current.KeyFingerprint
+				}
+			}
+			if err := tx.Model(&Channel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+				return err
+			}
+			if released != "" {
+				return promoteSupplierStandby(tx, released)
+			}
+			return nil
+		})
+		if !isUniqueViolation(err) {
+			break
+		}
+	}
+	if isUniqueViolation(err) {
+		return ErrSupplierKeyUnavailable
+	}
+	return err
+}
+
+// CountSupplierChannelsByPoolStatus counts the channels of scope (a fresh
+// channels query each call) by pool status, every status present.
+func CountSupplierChannelsByPoolStatus(scope func() *gorm.DB) (map[string]int64, error) {
+	counts := make(map[string]int64, len(PoolStatuses))
+	for _, status := range PoolStatuses {
+		var count int64
+		if err := FilterChannelsByPoolStatus(scope(), status).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		counts[status] = count
+	}
+	return counts, nil
 }
 
 // refreshCachedSupplierStatus copies the stored status of the channels into

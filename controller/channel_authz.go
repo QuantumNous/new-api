@@ -92,6 +92,7 @@ var channelReadOnlyFields = map[string]struct{}{
 	"supplier_id":          {},
 	"pool_rev":             {},
 	"pool_removed_at":      {},
+	"pool_standby":         {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -127,6 +128,9 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	if _, ok := requestData["pool_removed_at"]; ok {
 		channel.PoolRemovedAt = 0
 	}
+	if _, ok := requestData["pool_standby"]; ok {
+		channel.PoolStandby = false
+	}
 }
 
 // channelNonSensitiveFields lists routing / server-managed channel
@@ -152,4 +156,7 @@ var channelNonSensitiveFields = map[string]struct{}{
 	"channel_info":        {},
 	"multi_key_mode":      {},
 	"declared_tpm":        {},
+	"tpm_start":           {},
+	"rpm_limit":           {},
+	"daily_usd_limit":     {},
 }

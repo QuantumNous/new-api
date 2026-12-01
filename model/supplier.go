@@ -60,12 +60,43 @@ func PoolRevSupported() bool {
 }
 
 // migrateSupplierPool runs after AutoMigrate: it installs the pool_rev
-// trigger and makes sure the internal supplier exists.
+// trigger and the key fingerprint indexes, and makes sure the internal
+// supplier exists.
 func migrateSupplierPool(db *gorm.DB) error {
 	if err := installPoolRevTrigger(db); err != nil {
 		return fmt.Errorf("install pool_rev trigger: %w", err)
 	}
+	if err := installKeyFingerprintIndexes(db); err != nil {
+		return fmt.Errorf("install key fingerprint indexes: %w", err)
+	}
 	return EnsureInternalSupplier(db)
+}
+
+// Partial unique indexes behind the first-come rule of supplier keys
+// (model/channel_vendor.go): among listed keys (pool_removed_at = 0), one
+// fingerprint has at most one holder (pool_standby = false), and at most one
+// key per supplier. They settle concurrent uploads the application checks
+// cannot see.
+const (
+	keyFingerprintHolderIndex   = "uidx_channels_key_fingerprint_holder"
+	keyFingerprintSupplierIndex = "uidx_channels_key_fingerprint_supplier"
+)
+
+func installKeyFingerprintIndexes(db *gorm.DB) error {
+	if !PoolRevSupported() {
+		return nil
+	}
+	for _, statement := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS ` + keyFingerprintHolderIndex + ` ON channels (key_fingerprint)
+			WHERE key_fingerprint <> '' AND pool_removed_at = 0 AND pool_standby = false`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS ` + keyFingerprintSupplierIndex + ` ON channels (supplier_id, key_fingerprint)
+			WHERE key_fingerprint <> '' AND pool_removed_at = 0`,
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // installPoolRevTrigger makes the database stamp every insert and update of

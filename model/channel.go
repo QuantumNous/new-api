@@ -73,6 +73,18 @@ type Channel struct {
 	// PoolRemovedAt is when the key was taken off the pool (unix seconds); 0
 	// means it is still listed. A removed key stays in the table, disabled.
 	PoolRemovedAt int64 `json:"pool_removed_at" gorm:"type:bigint;default:0"`
+	// TPMStart, RPMLimit and DailyUSDLimit are the other declared limits of
+	// the key; 0 means not declared.
+	TPMStart      int64   `json:"tpm_start" gorm:"type:bigint;default:0"`
+	RPMLimit      int64   `json:"rpm_limit" gorm:"type:bigint;default:0"`
+	DailyUSDLimit float64 `json:"daily_usd_limit" gorm:"type:numeric(18,6);default:0"`
+	// KeyFingerprint is the keyed hash of the normalized key
+	// (common.PoolKeyFingerprint). At most one listed, non-standby supplier
+	// channel holds a fingerprint; see model/channel_vendor.go.
+	KeyFingerprint string `json:"-" gorm:"type:varchar(64);default:'';index"`
+	// PoolStandby marks a supplier key another supplier already holds. The
+	// gateway never sees it until it is promoted.
+	PoolStandby bool `json:"pool_standby" gorm:"not null;default:false"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
