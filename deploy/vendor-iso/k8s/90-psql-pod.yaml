@@ -1,0 +1,42 @@
+# 供应商平台隔离区：一次性 psql 运维 Pod，只在跑 sql/ 下的脚本时临时起，用完删（RUNBOOK C6 起、A5 之后删）。
+# 隔离区 PG 只对 10.88.0.0/16 和网关段开白名单、不开公网，所以从集群里起一个带 psql 的 Pod 连过去。
+# ${psql_image} = lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/postgres@<PSQL_DIGEST>
+#   （postgres:16-alpine@sha256:f2f98726… 的 amd64 镜像转存到美东 ACR，<PSQL_DIGEST> 是 RUNBOOK C5 推送时输出的 digest）。
+# 标签 app=vendor-psql 被 40-networkpolicy.yaml 放行到 PG:5432 和 DNS，别处不通。
+apiVersion: v1
+kind: Pod
+metadata:
+  name: vendor-psql
+  namespace: vendor-platform
+  labels:
+    app: vendor-psql
+    app.kubernetes.io/part-of: vendor-iso
+  annotations:
+    k8s.aliyun.com/eci-with-eip: "false"
+    k8s.aliyun.com/acr-instance-ids: "cri-osnpqvv6y9x9qrqw"
+    k8s.aliyun.com/eci-vswitch: "vsw-0xi2pijvf6nh70kzi2quj"
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  activeDeadlineSeconds: 7200
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+  containers:
+    - name: psql
+      image: ${psql_image}
+      command: ["sleep", "7200"]
+      env:
+        - name: HOME
+          value: /tmp
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: 250m
+          memory: 512Mi
+      securityContext:
+        allowPrivilegeEscalation: false
