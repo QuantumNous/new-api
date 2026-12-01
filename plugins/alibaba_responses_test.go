@@ -43,7 +43,7 @@ func TestAlibabaResponsesProtocol(t *testing.T) {
 	})
 
 	t.Run("selects image and video usage profiles for every declared model", func(t *testing.T) {
-		require.Len(t, plugin.Meta.UsageProfiles, 9)
+		require.Len(t, plugin.Meta.UsageProfiles, 11)
 		covered := make(map[string]bool)
 		for _, profile := range plugin.Meta.UsageProfiles {
 			for _, name := range profile.Models {
@@ -387,6 +387,12 @@ func TestAlibabaWanModelCapabilities(t *testing.T) {
 		{"wanx2.1-t2v-turbo", map[string]any{"prompt": "a cat"}, "720P", []string{"480P", "720P"}, "1280*720", "", "video-generation", 5},
 		{"wanx2.1-i2v-plus", map[string]any{"img_url": "https://cdn.example/first.png"}, "720P", []string{"720P"}, "", "", "video-generation", 5},
 		{"wanx2.1-i2v-turbo", map[string]any{"img_url": "https://cdn.example/first.png"}, "720P", []string{"480P", "720P"}, "", "", "video-generation", 5},
+		{"happyhorse-1.1-t2v", map[string]any{"prompt": "a cat"}, "1080P", []string{"480P", "720P", "1080P"}, "", "16:9", "video-generation", 5},
+		{"happyhorse-1.1-i2v", map[string]any{"media": []any{map[string]any{"type": "first_frame", "url": "https://cdn.example/first.png"}}}, "1080P", []string{"480P", "720P", "1080P"}, "", "", "video-generation", 5},
+		{"happyhorse-1.1-r2v", map[string]any{"prompt": "[Image 1] runs", "media": []any{map[string]any{"type": "reference_image", "url": "https://cdn.example/ref.png"}}}, "1080P", []string{"480P", "720P", "1080P"}, "", "16:9", "video-generation", 5},
+		{"happyhorse-1.0-t2v", map[string]any{"prompt": "a cat"}, "1080P", []string{"720P", "1080P"}, "", "16:9", "video-generation", 5},
+		{"happyhorse-1.0-i2v", map[string]any{"media": []any{map[string]any{"type": "first_frame", "url": "https://cdn.example/first.png"}}}, "1080P", []string{"720P", "1080P"}, "", "", "video-generation", 5},
+		{"happyhorse-1.0-r2v", map[string]any{"prompt": "[Image 1] runs", "media": []any{map[string]any{"type": "reference_image", "url": "https://cdn.example/ref.png"}}}, "1080P", []string{"720P", "1080P"}, "", "16:9", "video-generation", 5},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			value, err := plugin.Engine.CallPath(t.Context(), "native", []string{"createVideoTask"}, map[string]any{
@@ -560,6 +566,8 @@ func TestAlibabaWanDurationValidation(t *testing.T) {
 		{"wan2.2-kf2v-flash", []int{5}, []any{3, 10}},
 		{"wanx2.1-i2v-turbo", []int{3, 4, 5}, []any{2, 6}},
 		{"wan2.2-s2v", []int{1, 19}, []any{-1, 0, 20, 3601}},
+		{"happyhorse-1.1-i2v", []int{3, 15}, []any{-1, 0, 2, 16, 2.5}},
+		{"happyhorse-1.0-r2v", []int{3, 15}, []any{-1, 0, 2, 16, 2.5}},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			request := map[string]any{"model": tc.model, "prompt": "a cat", "image": "https://cdn.example/first.png"}
@@ -653,6 +661,112 @@ func TestAlibabaWanMediaInputs(t *testing.T) {
 	}
 }
 
+func TestAlibabaHappyHorseInputs(t *testing.T) {
+	plugin := newAlibabaPlugin(t)
+	first := "https://cdn.example/first.png"
+	second := "https://cdn.example/second.png"
+	for _, tc := range []struct {
+		name       string
+		model      string
+		request    map[string]any
+		input      map[string]any
+		parameters map[string]any
+		facts      map[string]any
+	}{
+		{
+			"t2v sends documented options only, without prompt rewriting", "happyhorse-1.1-t2v",
+			map[string]any{"prompt": "a cat", "ratio": "4:5", "watermark": false, "seed": 0, "negative_prompt": "blur", "prompt_extend": true},
+			map[string]any{"prompt": "a cat"},
+			map[string]any{"resolution": "1080P", "ratio": "4:5", "duration": float64(5), "watermark": false, "seed": float64(0)},
+			map[string]any{"seconds": float64(5), "resolution": "1080P"},
+		},
+		{
+			"r2v keeps the images list with repeats so [Image N] keeps its image", "happyhorse-1.1-r2v",
+			map[string]any{"prompt": "[Image 1] and [Image 2] meet [Image 3]", "images": []any{first, first, second}, "seconds": 8, "size": "1280x720"},
+			map[string]any{"prompt": "[Image 1] and [Image 2] meet [Image 3]", "media": []any{
+				map[string]any{"type": "reference_image", "url": first}, map[string]any{"type": "reference_image", "url": first}, map[string]any{"type": "reference_image", "url": second},
+			}},
+			map[string]any{"resolution": "720P", "ratio": "16:9", "duration": float64(8)},
+			map[string]any{"seconds": float64(8), "resolution": "720P"},
+		},
+		{
+			"i2v takes one image under several aliases as the first frame, which sets the ratio", "happyhorse-1.1-i2v",
+			map[string]any{"image": first, "ratio": "9:16", "resolution": "480p", "duration": 3, "metadata": map[string]any{"input": map[string]any{"img_url": first}}},
+			map[string]any{"media": []any{map[string]any{"type": "first_frame", "url": first}}},
+			map[string]any{"resolution": "480P", "duration": float64(3)},
+			map[string]any{"seconds": float64(3), "resolution": "480P"},
+		},
+		{
+			"i2v reads a top-level first_frame_url", "happyhorse-1.0-i2v",
+			map[string]any{"first_frame_url": first},
+			map[string]any{"media": []any{map[string]any{"type": "first_frame", "url": first}}},
+			map[string]any{"resolution": "1080P", "duration": float64(5)},
+			map[string]any{"seconds": float64(5), "resolution": "1080P"},
+		},
+		{
+			"native input overrides a top-level image alias", "happyhorse-1.1-i2v",
+			map[string]any{"img_url": first, "metadata": map[string]any{"input": map[string]any{"img_url": second}}},
+			map[string]any{"media": []any{map[string]any{"type": "first_frame", "url": second}}},
+			map[string]any{"resolution": "1080P", "duration": float64(5)},
+			map[string]any{"seconds": float64(5), "resolution": "1080P"},
+		},
+		{
+			"native input and parameters win", "happyhorse-1.0-r2v",
+			map[string]any{"prompt": "a cat", "duration": 5, "metadata": map[string]any{
+				"input":      map[string]any{"prompt": "[Image 1] dances", "media": []any{map[string]any{"type": "reference_image", "url": first}}},
+				"parameters": map[string]any{"resolution": "720P", "ratio": "21:9", "duration": 15},
+			}},
+			map[string]any{"prompt": "[Image 1] dances", "media": []any{map[string]any{"type": "reference_image", "url": first}}},
+			map[string]any{"resolution": "720P", "ratio": "21:9", "duration": float64(15)},
+			map[string]any{"seconds": float64(15), "resolution": "720P"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := maps.Clone(tc.request)
+			request["model"] = tc.model
+			body, facts, url := submitAlibabaRequest(t, plugin, tc.model, request)
+			assert.Equal(t, "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", url)
+			assert.Equal(t, tc.input, body["input"])
+			assert.Equal(t, tc.parameters, body["parameters"])
+			assert.Equal(t, tc.facts, facts)
+		})
+	}
+
+	references := make([]any, 10)
+	for index := range references {
+		references[index] = fmt.Sprintf("https://cdn.example/%d.png", index)
+	}
+	for _, tc := range []struct {
+		name    string
+		model   string
+		request map[string]any
+		message string
+	}{
+		{"t2v rejects images", "happyhorse-1.1-t2v", map[string]any{"prompt": "a cat", "image": first}, "takes no image fields"},
+		{"t2v rejects a top-level first frame", "happyhorse-1.1-t2v", map[string]any{"prompt": "a cat", "first_frame_url": first}, "takes no image fields"},
+		{"t2v needs a prompt", "happyhorse-1.1-t2v", map[string]any{}, "requires a prompt"},
+		{"i2v takes one frame", "happyhorse-1.1-i2v", map[string]any{"images": []any{first, second}}, "takes 1 first_frame media, got 2"},
+		{"i2v needs a frame", "happyhorse-1.1-i2v", map[string]any{"prompt": "a cat"}, "takes 1 first_frame media, got 0"},
+		{"i2v rejects other media", "happyhorse-1.1-i2v", map[string]any{"media": []any{map[string]any{"type": "last_frame", "url": first}}}, "does not take input.media of type last_frame"},
+		{"images and media together are ambiguous", "happyhorse-1.1-i2v", map[string]any{"image": first, "media": []any{map[string]any{"type": "first_frame", "url": second}}}, "not both"},
+		{"r2v needs a reference", "happyhorse-1.1-r2v", map[string]any{"prompt": "a cat"}, "takes 1 to 9 reference_image media, got 0"},
+		{"r2v takes at most nine references", "happyhorse-1.1-r2v", map[string]any{"prompt": "a cat", "images": references}, "takes 1 to 9 reference_image media, got 10"},
+		{"r2v needs a prompt", "happyhorse-1.1-r2v", map[string]any{"image": first}, "requires a prompt"},
+		{"1.0 has no 480P", "happyhorse-1.0-t2v", map[string]any{"prompt": "a cat", "resolution": "480P"}, "resolution must be one of 720P, 1080P"},
+		{"ratio outside the documented set", "happyhorse-1.1-t2v", map[string]any{"prompt": "a cat", "ratio": "adaptive"}, "ratio must be one of"},
+		{"smart duration is Wan3 only", "happyhorse-1.1-t2v", map[string]any{"prompt": "a cat", "auto_duration": true}, "between 3 and 15"},
+		{"negative seed", "happyhorse-1.1-t2v", map[string]any{"prompt": "a cat", "seed": -1}, "seed must be"},
+		{"watermark must be boolean", "happyhorse-1.1-t2v", map[string]any{"prompt": "a cat", "metadata": map[string]any{"parameters": map[string]any{"watermark": "false"}}}, "watermark must be a boolean"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := maps.Clone(tc.request)
+			request["model"] = tc.model
+			_, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{"requestBody": request, "upstreamModel": tc.model})
+			require.ErrorContains(t, err, tc.message)
+		})
+	}
+}
+
 func TestAlibabaWanCompletionFactsAndArtifacts(t *testing.T) {
 	plugin := newAlibabaPlugin(t)
 	for _, tc := range []struct {
@@ -669,6 +783,7 @@ func TestAlibabaWanCompletionFactsAndArtifacts(t *testing.T) {
 		{"flash silent output settles as silent", "wan2.6-i2v-flash", map[string]any{"duration": 5, "SR": 720, "audio": false}, map[string]any{"seconds": float64(5), "resolution": "720P", "audio": false}},
 		{"flash without audio flag keeps the estimate", "wan2.6-i2v-flash", map[string]any{"duration": 5, "SR": 1080}, map[string]any{"seconds": float64(5), "resolution": "1080P"}},
 		{"audio flag is ignored for models priced without it", "wan2.6-i2v", map[string]any{"duration": 5, "SR": 1080, "audio": false}, map[string]any{"seconds": float64(5), "resolution": "1080P"}},
+		{"HappyHorse bills the total duration", "happyhorse-1.1-r2v", map[string]any{"duration": 8, "input_video_duration": 0, "output_video_duration": 8, "SR": 720, "ratio": "16:9", "video_count": 1}, map[string]any{"seconds": float64(8), "resolution": "720P"}},
 		{"missing usage keeps reservation", "wan2.7-t2v", map[string]any{}, nil},
 		{"oversized duration rejected by host", "wan2.2-s2v", map[string]any{"duration": 1e30, "SR": 480}, nil},
 		{"negative input cannot reduce Wan3 charge", "wan3.0-video", map[string]any{"input_video_duration": -5, "output_video_duration": 10}, nil},
