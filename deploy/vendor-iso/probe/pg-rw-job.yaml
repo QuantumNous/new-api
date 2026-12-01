@@ -3,7 +3,7 @@
 # 在哪跑：生产 ACK Serverless 集群 tipsy-chat-ask，命名空间 vendor-iso-test（probe/00-namespace.yaml）。
 #   Pod 落在交换机 prod-b 172.19.144.0/20，和网关同一段，走的就是网关以后的路径：
 #   生产路由表 10.88.2.0/24 → 对等连接 → 隔离区 PolarDB（白名单 172.19.144.0/20）。
-# 生产集群写操作，apply 前要用户批准（RUNBOOK「需用户批准的生产变更」P4）。
+# 生产集群写操作，apply 前要用户批准（MANUAL-useast 生产变更 P4，可选：美西 12-01 已用同样拓扑实测，建议仍短跑 10 分钟）。
 #
 # 做什么：每秒新建一次连接，先 upsert 再 select 表 probe_rw（两条语句分两个事务，
 #   顺带验证 PolarDB 集群地址读写分离下的「写后读」一致），每秒输出一行：
@@ -17,7 +17,7 @@
 #   libpq 直接读这四个环境变量）。建法见 RUNBOOK N7，值不进命令行参数。
 #   建议账号 pg_probe、库 probe（RUNBOOK N6），表 probe_rw 由本 Job 自己建（CREATE TABLE IF NOT EXISTS）。
 #
-# 时长：PROBE_SECONDS=2280 秒后自己收尾退出；activeDeadlineSeconds=2400 是硬上限
+# 时长：PROBE_SECONDS=600 秒（10 分钟）后自己收尾退出；activeDeadlineSeconds=900 是硬上限
 #   （含 ECI 创建和拉镜像的时间）。提前被终止（SIGTERM）也会先打印汇总再退出。
 # 退出码：0 = 全部成功；1 = 有失败；3 = Secret 缺键；4 = 被提前终止。
 #
@@ -37,7 +37,7 @@ metadata:
     app.kubernetes.io/part-of: vendor-iso
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 2400
+  activeDeadlineSeconds: 900
   ttlSecondsAfterFinished: 86400
   template:
     metadata:
@@ -64,7 +64,7 @@ spec:
                 name: pg-probe
           env:
             - name: PROBE_SECONDS
-              value: "2280"
+              value: "600"
             # 单次尝试的上限：连接超时 PGCONNECT_TIMEOUT 秒，整次 psql 再多给 2 秒，超了就 KILL 记 timeout。
             - name: PGCONNECT_TIMEOUT
               value: "3"
@@ -76,7 +76,7 @@ spec:
           args:
             - |
               set -u
-              dur=${PROBE_SECONDS:-2280}
+              dur=${PROBE_SECONDS:-600}
               hard=$(( ${PGCONNECT_TIMEOUT:-3} + 2 ))
               for v in PGHOST PGUSER PGPASSWORD PGDATABASE; do
                 if [ -z "${!v:-}" ]; then echo "Secret pg-probe 缺键 $v，退出"; exit 3; fi

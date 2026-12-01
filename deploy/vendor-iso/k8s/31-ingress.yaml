@@ -1,6 +1,6 @@
-# 供应商平台隔离区：号商入口。<VENDOR_DOMAIN> → 公网 ALB:443 → Service vendor-newapi → New API:3000。
+# 供应商平台隔离区：号商入口。<VENDOR_DOMAIN>（Cloudflare 代理）→ 公网 ALB:443 → Service vendor-newapi → New API:3000。
 #
-# 一次性资源，执行人在 RUNBOOK A7、New API 首次初始化（A3）完成之后才 apply
+# 一次性资源，执行人在 MANUAL-useast CF4、New API 首次初始化（A3）完成之后才 apply
 # （先 apply 会让公网的人抢先访问 /api/setup 建 root）。
 # 占位：<VENDOR_DOMAIN> 替换成号商访问的独立域名。
 apiVersion: networking.k8s.io/v1

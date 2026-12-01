@@ -9,6 +9,8 @@
 #   vendor_domain = 号商访问的独立域名（占位 <VENDOR_DOMAIN>），不带 https://
 #   未替换就 apply 会让 Pod 启动即退出（SESSION_COOKIE_TRUSTED_URL 校验失败），不会带病上线。
 #
+# 操作步骤见 MANUAL-useast.md（手动执行版，12-01 晚定稿）。
+#
 # 副本数固定 1，发布策略 Recreate：只有 master 跑数据库迁移和定时任务，滚动发布会短暂出现两个 master。
 # 理由和升到 2 副本的条件见 RUNBOOK 附录 A。
 #
@@ -18,6 +20,8 @@
 #   SQL_DSN                  postgres://newapi_app:<密码>@<PolarDB 集群地址>:5432/newapi?sslmode=...
 #   POOL_KEY_ENCRYPTION_KEY  供应商 key 的 AES-256-GCM 密钥，标准 base64 编码的 32 字节（契约第 4 节）；网关用同一把。
 #                            没配时 New API 拒绝创建或改写供应商 key，不回退明文。
+#   POOL_KEY_FINGERPRINT_KEY 凭证去重指纹用的密钥，标准 base64 编码、解码后 ≥32 字节（PR #2 3330f3a 之后新增；
+#                            构建用的提交还不读它时，多注入一个变量无害）。网关是否需要以 PR #2 契约为准。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -88,10 +92,16 @@ spec:
                 secretKeyRef:
                   name: vendor-newapi
                   key: POOL_KEY_ENCRYPTION_KEY
-            # 供应商渠道允许的类型（PR #2 controller/supplier_channel.go）：33 = AWS，3 = Azure。
-            # 代码默认值同为 "33,3"；显式写出来，改范围时只改这里。
+            - name: POOL_KEY_FINGERPRINT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: POOL_KEY_FINGERPRINT_KEY
+            # 供应商渠道允许的类型（PR #2 controller/supplier_channel.go）：33 = AWS，3 = Azure，41 = GCP Vertex，14 = Anthropic 原厂。
+            # 代码默认值是 "33,3"（12-01 用户定放开 41、14）。PR #2 3330f3a 里 41、14 还没有 cloud_type 和模型映射，
+            # 号商上这两类 key 会被拒；构建前按 MANUAL-useast C4 的检查确认 PR #2 已支持。
             - name: VENDOR_ALLOWED_CHANNEL_TYPES
-              value: "33,3"
+              value: "33,3,41,14"
             # 单副本即 master（NODE_TYPE 不设 = master）。升多副本时新增的副本才设 slave。
             - name: NODE_TYPE
               value: master
@@ -104,9 +114,13 @@ spec:
               value: "20"
             - name: SQL_MAX_IDLE_CONNS
               value: "5"
-            # 只信任隔离区 VPC 内的反代（ALB）写的 X-Forwarded-For。
+            # 取客户端真实 IP：New API 用 gin 的 c.ClientIP()，只认 X-Forwarded-For / X-Real-IP，不读 CF-Connecting-IP。
+            # 链路是 号商 → Cloudflare → ALB → Pod：ALB 在 X-Forwarded-For 末尾追加 Cloudflare 回源 IP，
+            # gin 从右往左跳过受信地址，所以要同时信任 ALB 所在段（10.88.0.0/16）和 Cloudflare 回源 IPv4 段。
+            # Cloudflare 段取自 https://api.cloudflare.com/client/v4/ips（2026-12-01，etag 38f79d050aa027e3be3865e495dcc9bc，15 段），
+            # 和 30-albconfig.yaml 的 aclEntries 必须一致；定期核对见 MANUAL-useast CF8。
             - name: TRUSTED_PROXIES
-              value: 10.88.0.0/16
+              value: "10.88.0.0/16,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22"
             # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这个域名。
             - name: SESSION_COOKIE_SECURE
               value: "true"
