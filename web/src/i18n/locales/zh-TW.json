@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} 執行失敗：{{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} 將停止處理請求，包括新增了它的渠道。",
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
+    "{{on}} of {{total}} on": "已開啟 {{on}}/{{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
     "{{percent}}% OFF": "優惠 {{percent}}%",
     "{{percent}}% used": "已用 {{percent}}%",
@@ -470,6 +471,7 @@
     "AK/SK mode: use AccessKey|SecretAccessKey|Region": "AK/SK 模式：使用 AccessKey|SecretAccessKey|Region",
     "Ali": "阿里百煉",
     "Alipay": "支付寶",
+    "Alipay channel ID (optional)": "支付寶渠道 ID（選填）",
     "All": "全部",
     "All API tokens": "全部 API 金鑰",
     "All balances updated": "所有餘額已更新",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "外掛登入失敗：{{error}}",
     "Plugin metadata": "外掛元数据",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "外掛中繼資料包含未知欄位「{{field}}」。如果外掛來自官方市集，可能需要較新版本的 new-api。請嘗試更新 new-api 後重新安裝外掛。",
+    "Plugin routes": "外掛路由",
     "Plugin sandbox": "外掛沙盒",
     "Plugin saved, activation required": "外掛已儲存，待啟用",
     "Plugin setting updated": "外掛設定已更新",
@@ -7688,6 +7691,7 @@
     "WeChat ID is empty!": "微信 ID 為空！",
     "WeChat login QR code": "微信登入二維碼",
     "WeChat Pay": "微信支付",
+    "WeChat Pay channel ID (optional)": "微信支付渠道 ID（選填）",
     "WeChat sign in": "微信登入",
     "Week": "本週",
     "Weekday": "星期",
@@ -7816,8 +7820,6 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放",
-    "Plugin routes": "外掛路由",
-    "{{on}} of {{total}} on": "已開啟 {{on}}/{{total}}"
+    "Zoom": "縮放"
   }
 }

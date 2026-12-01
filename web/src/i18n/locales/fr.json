@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "Échec de {{name}} : {{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} cesse de traiter les requêtes, y compris sur les canaux qui l'ont ajoutée.",
     "{{name}}: {{reason}}": "{{name}} : {{reason}}",
+    "{{on}} of {{total}} on": "{{on}} sur {{total}} activées",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID : {{id}})",
     "{{percent}}% OFF": "-{{percent}} %",
     "{{percent}}% used": "{{percent}} % utilisé",
@@ -470,6 +471,7 @@
     "AK/SK mode: use AccessKey|SecretAccessKey|Region": "Mode AK/SK : utiliser AccessKey|SecretAccessKey|Region",
     "Ali": "Alibaba Bailian",
     "Alipay": "Alipay",
+    "Alipay channel ID (optional)": "ID du canal Alipay (facultatif)",
     "All": "Tout",
     "All API tokens": "Tous les jetons API",
     "All balances updated": "Tous les soldes ont été mis à jour",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "La connexion via le plugin a échoué : {{error}}",
     "Plugin metadata": "Métadonnées du plugin",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "Les métadonnées du plugin contiennent un champ inconnu « {{field}} ». Si ce plugin provient de la marketplace officielle, il peut nécessiter une version plus récente de new-api. Mettez à jour new-api puis réinstallez le plugin.",
+    "Plugin routes": "Routes du plugin",
     "Plugin sandbox": "Bac à sable du plugin",
     "Plugin saved, activation required": "Plugin enregistré, activation requise",
     "Plugin setting updated": "Paramètre des plugins mis à jour",
@@ -7688,6 +7691,7 @@
     "WeChat ID is empty!": "L’ID WeChat est vide !",
     "WeChat login QR code": "Code QR de connexion WeChat",
     "WeChat Pay": "WeChat Pay",
+    "WeChat Pay channel ID (optional)": "ID du canal WeChat Pay (facultatif)",
     "WeChat sign in": "Connexion WeChat",
     "Week": "Semaine",
     "Weekday": "Jour de la semaine",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom",
-    "Plugin routes": "Routes du plugin",
-    "{{on}} of {{total}} on": "{{on}} sur {{total}} activées"
+    "Zoom": "Zoom"
   }
 }

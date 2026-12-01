@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} failed: {{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} stops processing requests, including on channels that added it.",
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
+    "{{on}} of {{total}} on": "{{on}} of {{total}} on",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
     "{{percent}}% OFF": "{{percent}}% OFF",
     "{{percent}}% used": "{{percent}}% used",
@@ -470,6 +471,7 @@
     "AK/SK mode: use AccessKey|SecretAccessKey|Region": "AK/SK mode: use AccessKey|SecretAccessKey|Region",
     "Ali": "Alibaba Bailian",
     "Alipay": "Alipay",
+    "Alipay channel ID (optional)": "Alipay channel ID (optional)",
     "All": "All",
     "All API tokens": "All API tokens",
     "All balances updated": "All balances updated",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "Plugin login failed: {{error}}",
     "Plugin metadata": "Plugin metadata",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.",
+    "Plugin routes": "Plugin routes",
     "Plugin sandbox": "Plugin sandbox",
     "Plugin saved, activation required": "Plugin saved, activation required",
     "Plugin setting updated": "Plugin setting updated",
@@ -7688,6 +7691,7 @@
     "WeChat ID is empty!": "WeChat ID is empty!",
     "WeChat login QR code": "WeChat login QR code",
     "WeChat Pay": "WeChat Pay",
+    "WeChat Pay channel ID (optional)": "WeChat Pay channel ID (optional)",
     "WeChat sign in": "WeChat sign in",
     "Week": "Week",
     "Weekday": "Weekday",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom",
-    "Plugin routes": "Plugin routes",
-    "{{on}} of {{total}} on": "{{on}} of {{total}} on"
+    "Zoom": "Zoom"
   }
 }

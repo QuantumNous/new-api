@@ -138,6 +138,9 @@ const BILLING_SECTIONS = [
           EpayId: settings.EpayId,
           EpayKey: settings.EpayKey,
           EpaySignType: settings['payment_setting.epay_sign_type'],
+          EpayAlipayChannelId:
+            settings['payment_setting.epay_alipay_channel_id'],
+          EpayWxpayChannelId: settings['payment_setting.epay_wxpay_channel_id'],
           EpayMerchantPrivateKey:
             settings['payment_setting.epay_merchant_private_key'],
           EpayPlatformPublicKey:

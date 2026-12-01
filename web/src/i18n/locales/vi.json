@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} bị lỗi: {{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} sẽ ngừng xử lý yêu cầu, kể cả trên các kênh đã thêm nó.",
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
+    "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
     "{{percent}}% OFF": "Giảm {{percent}}%",
     "{{percent}}% used": "Đã dùng {{percent}}%",
@@ -470,6 +471,7 @@
     "AK/SK mode: use AccessKey|SecretAccessKey|Region": "Chế độ AK/SK: sử dụng AccessKey|SecretAccessKey|Region",
     "Ali": "Alibaba Bailian",
     "Alipay": "Alipay",
+    "Alipay channel ID (optional)": "ID kênh Alipay (không bắt buộc)",
     "All": "All",
     "All API tokens": "Tất cả khóa API",
     "All balances updated": "Đã cập nhật tất cả số dư",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "Đăng nhập qua plugin thất bại: {{error}}",
     "Plugin metadata": "Siêu dữ liệu plugin",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "Siêu dữ liệu plugin chứa trường không xác định \"{{field}}\". Nếu plugin được tải từ chợ chính thức, có thể cần phiên bản new-api mới hơn. Hãy cập nhật new-api rồi cài đặt lại plugin.",
+    "Plugin routes": "Tuyến của plugin",
     "Plugin sandbox": "Môi trường thử nghiệm plugin",
     "Plugin saved, activation required": "Đã lưu plugin, cần kích hoạt",
     "Plugin setting updated": "Đã cập nhật cài đặt plugin",
@@ -7688,6 +7691,7 @@
     "WeChat ID is empty!": "ID WeChat trống!",
     "WeChat login QR code": "Mã QR đăng nhập WeChat",
     "WeChat Pay": "WeChat Pay",
+    "WeChat Pay channel ID (optional)": "ID kênh WeChat Pay (không bắt buộc)",
     "WeChat sign in": "Đăng nhập WeChat",
     "Week": "Tuần",
     "Weekday": "Thứ trong tuần",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom",
-    "Plugin routes": "Tuyến của plugin",
-    "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}"
+    "Zoom": "Zoom"
   }
 }
