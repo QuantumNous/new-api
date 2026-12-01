@@ -81,7 +81,11 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 			ext := filepath.Ext(fileHeader.Filename)
 			duration, err := common.GetAudioDuration(c.Request.Context(), file, ext)
 			if err != nil {
-				return 0, fmt.Errorf("error getting audio duration: %v", err)
+				logger.LogWarn(c, common.LogText("failed to get audio duration, fall back to size estimate: %v", err))
+            	if fileHeader.Size > 0 {
+               	totalAudioToken += common.QuotaRound(math.Ceil(float64(fileHeader.Size) / 1000.0))
+     				}
+     		continue
 			}
 			// duration 来自用户上传文件的元数据，可被伪造成天文数字或负数。
 			// 负值会让 token 估算变成负数（低估预扣费），先钳到 0 再转换。
