@@ -82,6 +82,7 @@ var accessTokenHelperRoutes = map[string]authz.Permission{
 	"GET /api/audit":                 authz.AuditRead,
 	"GET /api/supplier/summary":      authz.VendorChannelManage,
 	"GET /api/pool/suppliers":        authz.ChannelRead,
+	"GET /api/pool/keys":             authz.ChannelRead,
 	"POST /api/pool/suppliers":       authz.ChannelSensitiveWrite,
 	"PUT /api/pool/suppliers/:id":    authz.ChannelSensitiveWrite,
 	"POST /api/pool/supplier_users":  authz.ChannelSensitiveWrite,

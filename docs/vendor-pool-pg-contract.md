@@ -498,6 +498,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `POST /api/supplier/quota_groups`、`PUT/DELETE /api/supplier/quota_groups/:id` | 号商 | 建组（`supplier_id` 取登录身份，请求体里的不读）、改组、删组 |
 | `POST /api/supplier/quota_groups/:id/keys` | 号商 | `{"add":[key id…],"remove":[key id…]}` 关联 / 解除，全部通过才写 |
 | `GET /api/pool/quota_groups?supplier_id=`、`GET/PUT/DELETE /api/pool/quota_groups/:id`、`POST /api/pool/quota_groups`、`POST /api/pool/quota_groups/:id/keys` | 管理员 | 同号商接口，可跨家看、改（读要渠道读权限，写要渠道敏感写权限）；`POST` 必须带 `supplier_id`（可以是 `internal`）；key 仍只能关联同一家的组 |
+| `GET /api/pool/keys` | 管理员 | 12-03。只读，跨家看号商 key 的状态和消耗（渠道读权限），见下面「管理员看号商 key」 |
 
 **上 key**（`POST /api/channel/`）
 
@@ -567,6 +568,28 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `need_more_keys` | `gap_tpm > 0` |
 | `last_24h.added` | `created_at` 在近 24 小时内的 key 数（含已下线的） |
 | `last_24h.died` / `avg_alive_seconds` | `pool_status = dead` 且 `ended_at` 在近 24 小时内的 key 数，及其 `alive_seconds` 的平均值 |
+
+**管理员看号商 key**（12-03，`GET /api/pool/keys`）
+
+- 只列供应商渠道（`supplier_id > 0`，含 `internal`），平台渠道（`supplier_id = 0`）任何参数下都不出现。权限：管理员 + 渠道读（`authz.ChannelRead`）；普通用户、号商回 403。
+- 参数：`supplier_id`（不填 = 所有供应商；填了须是正整数，否则请求拒绝）、`p` / `page_size`（项目通用分页）、`status`（渠道状态，正整数按值精确匹配，如 `1` 启用、`2` 手动停用）、`pool_status`（`pending|active|cooling|dead|removed|standby`）、`include_removed`（默认 `false`，不列已下线的；`pool_status=removed` 时视为 `true`）、`keyword`（按 `name` 模糊匹配，或等于 `id`）。按 `id` 倒序。
+- `items` 每条是号商列表的 key 字段（上表）再加 `supplier_id`、`supplier_code`、`supplier_name`；不含 `key`（明文或密文）。
+- `summary` 覆盖同一筛选条件下的全部 key（不分页）：`keys_total`、`pool_status_counts`（六个键都有）、`usd_total`（`key_stats.list_cost_usd` 之和），以及 `suppliers`（按 `supplier_id` 升序，每家同样四项加 `supplier_id`、`supplier_code`、`supplier_name`；没有 key 的供应商不出现）。
+
+```json
+{"success": true, "message": "", "data": {
+  "items": [{"id": 4, "name": "vendor", "pool_status": "active", "usd_total": 2, "supplier_id": 3, "supplier_code": "supplier-b", "supplier_name": "B", "...": "其余同号商列表"}],
+  "total": 3, "page": 1, "page_size": 100,
+  "summary": {
+    "keys_total": 3, "usd_total": 3.75,
+    "pool_status_counts": {"pending": 0, "active": 2, "cooling": 1, "dead": 0, "removed": 0, "standby": 0},
+    "suppliers": [{"supplier_id": 2, "supplier_code": "supplier-a", "supplier_name": "A", "keys_total": 2, "usd_total": 1.75,
+      "pool_status_counts": {"pending": 0, "active": 1, "cooling": 1, "dead": 0, "removed": 0, "standby": 0}},
+      {"supplier_id": 3, "supplier_code": "supplier-b", "supplier_name": "B", "keys_total": 1, "usd_total": 2,
+      "pool_status_counts": {"pending": 0, "active": 1, "cooling": 0, "dead": 0, "removed": 0, "standby": 0}}]
+  }
+}}
+```
 
 ## 8. 验证记录
 

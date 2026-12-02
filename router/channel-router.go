@@ -116,6 +116,7 @@ func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	poolRoute := apiRouter.Group("/pool")
 	poolRoute.Use(middleware.AdminAuth(), middleware.DisableCache())
 	handlePermissionRoute(poolRoute, http.MethodGet, "/suppliers", authz.ChannelRead, controller.ListPoolSuppliers)
+	handlePermissionRoute(poolRoute, http.MethodGet, "/keys", authz.ChannelRead, controller.AdminListPoolKeys)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/suppliers", authz.ChannelSensitiveWrite, controller.CreatePoolSupplier)
 	handlePermissionRoute(poolRoute, http.MethodPut, "/suppliers/:id", authz.ChannelSensitiveWrite, controller.UpdatePoolSupplier)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/supplier_users", authz.ChannelSensitiveWrite, middleware.RootAuth(), controller.BindPoolSupplierUser)
