@@ -24,6 +24,7 @@ import {
   StaticDataTable,
   type StaticDataTableColumn,
 } from '@/components/data-table'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Switch } from '@/components/ui/switch'
@@ -35,15 +36,42 @@ import { formatUSD, formatUnixTime } from '../lib/format'
 import type { VendorKey } from '../types'
 import { PoolStatusBadge } from './pool-status-badge'
 
-type VendorKeysTableProps = {
-  keys: VendorKey[]
+type EditableTableProps = {
+  readOnly?: false
   selectedIds: Set<number>
   onSelectedIdsChange: (ids: Set<number>) => void
   onToggleStatus: (key: VendorKey, enabled: boolean) => void
   onEdit: (key: VendorKey) => void
   onRemove: (key: VendorKey) => void
   statusPendingIds?: Set<number>
+}
+
+/** View only: no selection, no enable switch, no edit or remove. */
+type ReadOnlyTableProps = {
+  readOnly: true
+}
+
+type VendorKeysTableProps<K extends VendorKey> = {
+  keys: K[]
   isLoading?: boolean
+  /** Shown right after the selection column, e.g. the supplier. */
+  leadingColumns?: StaticDataTableColumn<K>[]
+  emptyText?: string
+} & (EditableTableProps | ReadOnlyTableProps)
+
+/** Columns that change a key; a read-only table leaves them out. */
+const EDITING_COLUMN_IDS = new Set(['select', 'actions'])
+
+const NO_SELECTION = new Set<number>()
+
+function noop() {}
+
+const READ_ONLY_HANDLERS: EditableTableProps = {
+  selectedIds: NO_SELECTION,
+  onSelectedIdsChange: noop,
+  onToggleStatus: noop,
+  onEdit: noop,
+  onRemove: noop,
 }
 
 /** A removed key is gone from the pool: it can be neither edited nor toggled. */
@@ -51,22 +79,29 @@ function isRemovedKey(key: VendorKey): boolean {
   return poolStatusOf(key.pool_status) === 'removed'
 }
 
-export function VendorKeysTable(props: VendorKeysTableProps) {
+export function VendorKeysTable<K extends VendorKey>(
+  props: VendorKeysTableProps<K>
+) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const readOnly = props.readOnly === true
+  // The editing cells are dropped below when read only; these keep them typed.
+  const handlers: EditableTableProps = props.readOnly
+    ? READ_ONLY_HANDLERS
+    : props
   const selectable = props.keys.filter((key) => !isRemovedKey(key))
   const allSelected =
     selectable.length > 0 &&
-    selectable.every((key) => props.selectedIds.has(key.id))
+    selectable.every((key) => handlers.selectedIds.has(key.id))
 
-  const columns = useMemo<StaticDataTableColumn<VendorKey>[]>(() => {
+  const columns = useMemo<StaticDataTableColumn<K>[]>(() => {
     const toggleOne = (id: number, checked: boolean) => {
-      const next = new Set(props.selectedIds)
+      const next = new Set(handlers.selectedIds)
       if (checked) next.add(id)
       else next.delete(id)
-      props.onSelectedIdsChange(next)
+      handlers.onSelectedIdsChange(next)
     }
-    return [
+    const all: StaticDataTableColumn<K>[] = [
       {
         id: 'select',
         className: 'w-8',
@@ -76,7 +111,7 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
             checked={allSelected}
             disabled={selectable.length === 0}
             onCheckedChange={(checked) =>
-              props.onSelectedIdsChange(
+              handlers.onSelectedIdsChange(
                 checked ? new Set(selectable.map((key) => key.id)) : new Set()
               )
             }
@@ -85,12 +120,13 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
         cell: (key) => (
           <Checkbox
             aria-label={t('Select {{name}}', { name: key.name || key.id })}
-            checked={props.selectedIds.has(key.id)}
+            checked={handlers.selectedIds.has(key.id)}
             disabled={isRemovedKey(key)}
             onCheckedChange={(checked) => toggleOne(key.id, checked === true)}
           />
         ),
       },
+      ...(props.leadingColumns ?? []),
       {
         id: 'name',
         header: t('Name'),
@@ -125,14 +161,29 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
       {
         id: 'status',
         header: t('Enabled'),
-        cell: (key) => (
-          <Switch
-            aria-label={t('Enable {{name}}', { name: key.name || key.id })}
-            checked={key.status === CHANNEL_STATUS.ENABLED}
-            disabled={isRemovedKey(key) || props.statusPendingIds?.has(key.id)}
-            onCheckedChange={(checked) => props.onToggleStatus(key, checked)}
-          />
-        ),
+        cell: (key) =>
+          readOnly ? (
+            <StatusBadge
+              label={t(
+                key.status === CHANNEL_STATUS.ENABLED ? 'Enabled' : 'Disabled'
+              )}
+              variant={
+                key.status === CHANNEL_STATUS.ENABLED ? 'success' : 'neutral'
+              }
+              copyable={false}
+            />
+          ) : (
+            <Switch
+              aria-label={t('Enable {{name}}', { name: key.name || key.id })}
+              checked={key.status === CHANNEL_STATUS.ENABLED}
+              disabled={
+                isRemovedKey(key) || handlers.statusPendingIds?.has(key.id)
+              }
+              onCheckedChange={(checked) =>
+                handlers.onToggleStatus(key, checked)
+              }
+            />
+          ),
       },
       {
         id: 'pool_status',
@@ -222,7 +273,7 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
               className='size-8'
               aria-label={t('Edit {{name}}', { name: key.name || key.id })}
               disabled={isRemovedKey(key)}
-              onClick={() => props.onEdit(key)}
+              onClick={() => handlers.onEdit(key)}
             >
               <Pencil className='size-4' />
             </Button>
@@ -232,7 +283,7 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
               className='text-destructive size-8'
               aria-label={t('Remove {{name}}', { name: key.name || key.id })}
               disabled={isRemovedKey(key)}
-              onClick={() => props.onRemove(key)}
+              onClick={() => handlers.onRemove(key)}
             >
               <Trash2 className='size-4' />
             </Button>
@@ -240,7 +291,10 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
         ),
       },
     ]
-  }, [props, t, locale, allSelected, selectable])
+    return readOnly
+      ? all.filter((column) => !EDITING_COLUMN_IDS.has(column.id))
+      : all
+  }, [props, handlers, readOnly, t, locale, allSelected, selectable])
 
   return (
     <StaticDataTable
@@ -250,7 +304,7 @@ export function VendorKeysTable(props: VendorKeysTableProps) {
       emptyContent={
         props.isLoading
           ? t('Loading...')
-          : t('No keys yet. Add your first key.')
+          : (props.emptyText ?? t('No keys yet. Add your first key.'))
       }
     />
   )

@@ -159,6 +159,14 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           {
+            // Read-only view of every supplier's keys; the /supplier-keys
+            // route guard requires the same admin role.
+            title: t('Supplier Keys'),
+            url: '/supplier-keys',
+            icon: KeyRound,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
             title: t('Models'),
             url: '/models/metadata',
             icon: Box,

@@ -41,7 +41,7 @@ var newAPIReservedKeys = []string{
 	"my-keys",
 	"oauth", "otp", "pg", "playground", "pricing", "privacy-policy", "profile", "rankings",
 	"redemption-codes", "register", "request-processing", "reset", "security", "setup", "sign-in",
-	"sign-up", "subscriptions", "suno", "system-info", "system-settings", "task-plugins", "usage-logs",
+	"sign-up", "subscriptions", "suno", "supplier-keys", "system-info", "system-settings", "task-plugins", "usage-logs",
 	"user", "user-agreement", "users", "v1", "v1beta", "wallet",
 }
 
