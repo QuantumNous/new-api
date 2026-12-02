@@ -26,10 +26,10 @@ GRANT SELECT ON suppliers, pool_model_map TO gateway_pool;
 -- key_stats：表级读写（含第 5 节全部列，含 12-01 新加的四列），不给 DELETE
 GRANT SELECT, INSERT, UPDATE ON key_stats TO gateway_pool;
 
--- 配额组（12-02）：channels 的组归属和区域；quota_groups 只给限流要用的列（不给 name、account_label、account_fingerprint）
+-- 配额组（12-02）：channels 的组归属和区域；quota_groups 只给限流要用的列和账号指纹（不给 name、account_label）
 GRANT SELECT (quota_group_id, pool_region) ON channels TO gateway_pool;
-GRANT SELECT (id, supplier_id, cloud_type, region, aws_api_type, declared_tpm, declared_tpm_start, declared_rpm,
-              declared_tpd, daily_usd_limit, status) ON quota_groups TO gateway_pool;
+GRANT SELECT (id, supplier_id, cloud_type, region, aws_api_type, account_fingerprint, declared_tpm, declared_tpm_start,
+              declared_rpm, declared_tpd, daily_usd_limit, status) ON quota_groups TO gateway_pool;
 GRANT SELECT ON quota_group_limits TO gateway_pool;
 -- group_stats：表级读写，不给 DELETE（同 key_stats）
 GRANT SELECT, INSERT, UPDATE ON group_stats TO gateway_pool;

@@ -57,7 +57,7 @@ UNION ALL
 SELECT 'gw quota_groups table-level SELECT', 'false', has_table_privilege('gateway_pool', 'public.quota_groups', 'SELECT')::text
 UNION ALL
 SELECT 'gw quota_groups readable columns',
-       'aws_api_type,cloud_type,daily_usd_limit,declared_rpm,declared_tpd,declared_tpm,declared_tpm_start,id,region,status,supplier_id',
+       'account_fingerprint,aws_api_type,cloud_type,daily_usd_limit,declared_rpm,declared_tpd,declared_tpm,declared_tpm_start,id,region,status,supplier_id',
        coalesce(string_agg(column_name::text, ',' ORDER BY column_name), '')
   FROM information_schema.column_privileges
  WHERE grantee = 'gateway_pool' AND table_schema = 'public' AND table_name = 'quota_groups' AND privilege_type = 'SELECT'

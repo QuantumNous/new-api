@@ -32,6 +32,7 @@
 | # | 依据 | 改了什么 | 本文位置 |
 | --- | --- | --- | --- |
 | 9 | 配额组方案（飞书 FX8edrFHeocU0yx8BUxcfr5incd；Corewise 文档第 6 节修订），用户 12-02 定上线 | 新增配额组：同一云账号的多把 key 共享配额。新表 `quota_groups`、`quota_group_limits`（New API 启动迁移建），`group_stats`（部署跑 `sql/02b_group_stats.sql` 建，网关写）；`channels` 加 `quota_group_id`（0 = 不在组，存量全是 0，行为不变）、`pool_region`（上 key 时从明文取的区域，不是密钥）；`pool_model_map` 加 `output_burndown`（默认 1）。网关账号补授权；上 key 多一种拒绝原因 `quota_group_mismatch`；号商汇总按组去重；网关怎么消费见第 5 节末「网关侧建议（未实现）」 | 第 1、2、5、6、7 节 |
+| 10 | 用户 12-02 夜「还需要给网关服务授权可读账号指纹」 | `gateway_pool` 对 `quota_groups.account_fingerprint` 加列级 `SELECT`（网关用它识别同一云账号）。`name`、`account_label` 仍不给 | 第 1、5、6 节 |
 
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
@@ -54,7 +55,7 @@
 | `pool_rev_seq`（序列）、`channels_pool_rev`（触发器） | New API 启动迁移 | 数据库自己 | 无需权限 |
 | `uidx_channels_key_fingerprint_holder`、`uidx_channels_key_fingerprint_supplier`（部分唯一索引，第 4.1 节） | New API 启动迁移 | 数据库自己 | 无需权限 |
 | `key_stats` | 部署时由 `newapi_app` 执行第 5 节 DDL（New API 代码不建、不迁移） | 网关 | `SELECT, INSERT, UPDATE` |
-| `quota_groups`（12-02） | New API 启动迁移 | New API（号商与管理员接口） | 列级 `SELECT`（不含 `name`、`account_label`、`account_fingerprint`） |
+| `quota_groups`（12-02） | New API 启动迁移 | New API（号商与管理员接口） | 列级 `SELECT`（含 `account_fingerprint`；不含 `name`、`account_label`） |
 | `quota_group_limits`（12-02） | New API 启动迁移 | New API | `SELECT` |
 | `group_stats`（12-02） | 部署时由 `newapi_app` 执行 `sql/02b_group_stats.sql`（New API 代码不建、不迁移） | 网关（New API 只在删组时删该组的行） | `SELECT, INSERT, UPDATE` |
 
@@ -363,7 +364,7 @@ CREATE TABLE quota_groups (
     cloud_type          VARCHAR(16)   NOT NULL,                -- aws / azure / gcp / anthropic
     region              VARCHAR(64)   NOT NULL DEFAULT '*',    -- '*' = 不限区域；否则组内 key 都是这个区域
     aws_api_type        VARCHAR(16)   NOT NULL DEFAULT '',     -- aws 组：invoke_model / mantle（恒有值）；其它云 ''
-    account_fingerprint VARCHAR(64)   NOT NULL DEFAULT '',     -- 预留（账号标识的 HMAC），本期不写；网关读不到
+    account_fingerprint VARCHAR(64)   NOT NULL DEFAULT '',     -- 账号标识的 HMAC（New API 本期不写，空串 = 未知）；网关可读，用来识别同账号
     account_label       VARCHAR(128)  NOT NULL DEFAULT '',     -- 号商填的显示名（网关读不到）
     declared_tpm        BIGINT        NOT NULL DEFAULT 0,      -- 每个模型的默认每分钟 token 上限；0 = 没声明
     declared_tpm_start  BIGINT        NOT NULL DEFAULT 0,      -- 起步额度；0 = 没声明
@@ -444,7 +445,7 @@ CREATE TABLE IF NOT EXISTS group_stats (
 | 角色 | 用途 | 权限 |
 | --- | --- | --- |
 | `newapi_app` | New API 连接用，拥有全部表（含 `key_stats`、`pool_rev_seq`） | owner；不受行级策略影响 |
-| `gateway_pool` | 网关连接用（12-01 前叫 `gateway_ro`） | 读 `channels` 的 16 列（12-02 加 `quota_group_id`、`pool_region`；行级只看非候补的供应商渠道）、`suppliers`、`pool_model_map`、`quota_groups` 的 11 列、`quota_group_limits`；读写 `key_stats`、`group_stats`（`SELECT, INSERT, UPDATE`，不能 `DELETE`）。见下 |
+| `gateway_pool` | 网关连接用（12-01 前叫 `gateway_ro`） | 读 `channels` 的 16 列（12-02 加 `quota_group_id`、`pool_region`；行级只看非候补的供应商渠道）、`suppliers`、`pool_model_map`、`quota_groups` 的 12 列（含 `account_fingerprint`）、`quota_group_limits`；读写 `key_stats`、`group_stats`（`SELECT, INSERT, UPDATE`，不能 `DELETE`）。见下 |
 
 ```sql
 -- 以 newapi_app（表 owner）执行；New API 启动迁移完成、key_stats 和 group_stats 建好之后
@@ -462,10 +463,10 @@ GRANT SELECT ON suppliers, pool_model_map TO gateway_pool;
 -- key_stats：表级读写（含第 5 节全部列，含 12-01 新加的四列），不给 DELETE
 GRANT SELECT, INSERT, UPDATE ON key_stats TO gateway_pool;
 
--- 配额组（12-02）：channels 的组归属和区域；quota_groups 只给限流要用的列（不给 name、account_label、account_fingerprint）
+-- 配额组（12-02）：channels 的组归属和区域；quota_groups 只给限流要用的列和账号指纹（不给 name、account_label）
 GRANT SELECT (quota_group_id, pool_region) ON channels TO gateway_pool;
-GRANT SELECT (id, supplier_id, cloud_type, region, aws_api_type, declared_tpm, declared_tpm_start, declared_rpm,
-              declared_tpd, daily_usd_limit, status) ON quota_groups TO gateway_pool;
+GRANT SELECT (id, supplier_id, cloud_type, region, aws_api_type, account_fingerprint, declared_tpm, declared_tpm_start,
+              declared_rpm, declared_tpd, daily_usd_limit, status) ON quota_groups TO gateway_pool;
 GRANT SELECT ON quota_group_limits TO gateway_pool;
 -- group_stats：表级读写，不给 DELETE（同 key_stats）
 GRANT SELECT, INSERT, UPDATE ON group_stats TO gateway_pool;
@@ -573,4 +574,4 @@ New API 以后加列（GORM AutoMigrate）不会自动授权给 `gateway_pool`�
 - `router/vendor_pool_dedupe_test.go`：第 4.1 节的规则在 SQLite 和 PG 16 上都通过；`TestVendorKeyConcurrentUploads` 在 PG 上让两家各 4 个请求同时上同一把，5 轮都只有一行持有。
 - `router/vendor_pool_align_test.go`（12-01 夜，对齐网关）：改凭证被拒（号商和管理员；`key`、`type`、`aws_key_type`、`vertex_key_type`、`azure_resource`），改名称、备注、标签、额度、`aws_api_type` 照常；`removed` 命名；`effective_tpm`、`rpm_used_last_minute` 与 `capacity_tpm_current` 新算法；旧版 `key_stats`（没有新列）照常列出；`pool_model_map` 的 `region` 默认 `*`、三列唯一、号商校验跨区域；旧库升级（`rpm_limit`、`tpm_start` 改名，`region` 补列、旧唯一索引替换）重复启动幂等。PG 上 `TestGatewayPoolGrants` 从本文读出第 6 节的 GRANT 块原样执行，以 `gateway_pool` 身份：用第 3 节推荐的全量读读到持有行、读不到候补和平台渠道，读得到 `declared_rpm`、`declared_tpm_start`，读不到 `base_url`、`key_fingerprint`、`pool_standby`（在 `WHERE` 里引用也被拒），第 5 节三条写入语句原文（参数代入）执行后累计列按增量相加、此刻的值被覆盖，`DELETE key_stats` 被拒。
 - `deploy/vendor-iso/sql/01`–`03`、`90`、`91`、`92` 在 PG 16 一次性容器上从空库跑通（见该目录文件头与 PR 描述）。
-- 12-02 配额组：`router/quota_group_test.go` 在 SQLite 和 PG 16 上都通过（号商只见本家组；关联校验云类型、`aws_api_type`、区域、别家 key、已下线 key 全拒且不部分写入；删非空组被拒；上 key `quota_group_mismatch`；`PUT` 改组与移出；`output_burndown` 校验；`group_stats` 不存在时组列表照常）。PG 上 `TestGatewayPoolQuotaGroupGrants` 以 `gateway_pool` 身份：读得到 `channels.quota_group_id`、`pool_region` 和 `quota_groups` 的 11 列、`quota_group_limits`，读不到 `name`、`account_label`、`account_fingerprint`（`WHERE` 里引用也被拒），能写 `group_stats`、不能 `DELETE`。`TestGatewayGrantsSQLMatchesContract` 保证 `sql/03`、`sql/02b` 与本文第 6、5.1 节逐条一致。`TestSupplierPoolUpgradeMigration` 从 main@0e3745625 的结构（无配额组）升级并重复启动，幂等。`sql/02`、`02b`、`03` 在 PG 16 上重复执行两遍无报错，`90` 的配额组各项一致。
+- 12-02 配额组：`router/quota_group_test.go` 在 SQLite 和 PG 16 上都通过（号商只见本家组；关联校验云类型、`aws_api_type`、区域、别家 key、已下线 key 全拒且不部分写入；删非空组被拒；上 key `quota_group_mismatch`；`PUT` 改组与移出；`output_burndown` 校验；`group_stats` 不存在时组列表照常）。PG 上 `TestGatewayPoolQuotaGroupGrants` 以 `gateway_pool` 身份：读得到 `channels.quota_group_id`、`pool_region` 和 `quota_groups` 的 12 列（含 `account_fingerprint`）、`quota_group_limits`，读得到 `account_fingerprint`，读不到 `name`、`account_label`（`WHERE` 里引用也被拒），能写 `group_stats`、不能 `DELETE`。`TestGatewayGrantsSQLMatchesContract` 保证 `sql/03`、`sql/02b` 与本文第 6、5.1 节逐条一致。`TestSupplierPoolUpgradeMigration` 从 main@0e3745625 的结构（无配额组）升级并重复启动，幂等。`sql/02`、`02b`、`03` 在 PG 16 上重复执行两遍无报错，`90` 的配额组各项一致。

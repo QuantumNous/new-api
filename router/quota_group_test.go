@@ -457,7 +457,6 @@ func TestGatewayPoolQuotaGroupGrants(t *testing.T) {
 	for _, query := range []string{
 		"SELECT name FROM quota_groups LIMIT 1",
 		"SELECT account_label FROM quota_groups LIMIT 1",
-		"SELECT account_fingerprint FROM quota_groups LIMIT 1",
 		"SELECT id FROM quota_groups WHERE name = 'gw'",
 		"UPDATE quota_groups SET status = 2",
 		"DELETE FROM quota_group_limits",
