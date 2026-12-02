@@ -1,5 +1,5 @@
-# 供应商平台隔离区：New API + 号商隔离补丁（fork Lightspeed-Intelligence/new-api 分支 feat/vendor-isolation，PR #2；
-# 物料按 PR #2 提交 3330f3a 和它的 docs/vendor-pool-pg-contract.md 写）。
+# 供应商平台隔离区：New API + 号商隔离补丁（fork Lightspeed-Intelligence/new-api main，PR #1–#4；
+# 物料按 main 的 docs/vendor-pool-pg-contract.md 写）。
 #
 # 集群：隔离区 ACK Serverless（us-east-1，VPC vpc-0xijftdgk8g1m6sw7tcan 10.88.0.0/16）。不要 apply 到其他集群。
 #
@@ -98,8 +98,7 @@ spec:
                   name: vendor-newapi
                   key: POOL_KEY_FINGERPRINT_KEY
             # 供应商渠道允许的类型（PR #2 controller/supplier_channel.go）：33 = AWS，3 = Azure，41 = GCP Vertex，14 = Anthropic 原厂。
-            # 代码默认值是 "33,3"（12-01 用户定放开 41、14）。PR #2 3330f3a 里 41、14 还没有 cloud_type 和模型映射，
-            # 号商上这两类 key 会被拒；构建前按 MANUAL-useast C4 的检查确认 PR #2 已支持。
+            # 代码默认值是 "33,3"（12-01 用户定放开 41、14）。main 已支持 41、14 的 cloud_type 和模型映射（MANUAL-useast C4 检查 2）。
             - name: VENDOR_ALLOWED_CHANNEL_TYPES
               value: "33,3,41,14"
             # 单副本即 master（NODE_TYPE 不设 = master）。升多副本时新增的副本才设 slave。

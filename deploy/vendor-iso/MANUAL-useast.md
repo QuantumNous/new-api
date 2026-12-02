@@ -2,7 +2,9 @@
 
 > 2026-12-01 晚定稿。执行人：你本人，用你自己的阿里云控制台身份和 Cloudflare 账号。
 > 本文自成一体，照着从上往下做即可；`RUNBOOK.md` 是设计依据和附录（多副本、备用安全组、号商权限表、本地实测记录），两份冲突时以本文为准。
-> 物料目录：本 PR（`Lightspeed-Intelligence/new-api` 分支 `deploy/vendor-iso`）的 `deploy/vendor-iso/`。
+> 物料目录：`Lightspeed-Intelligence/new-api` **main** 分支的 `deploy/vendor-iso/`（PR #1–#4 已全部合入；镜像也从 main 构建，见 C4）。
+>
+> **12-02 定**：号商域名先用测试域名 **`vendor-test.fantacy.live`**（现有 zone `fantacy.live` 下的子域名，Cloudflare Pro 套餐）；以后换正式域名只重做 CF1–CF7。下文 `<VENDOR_DOMAIN>` 一律替换成它。
 
 **上线终点**
 
@@ -29,7 +31,11 @@
 **每个终端先执行一次**（后文命令都依赖这几个变量）：
 
 ```bash
-M=~/github/new-api_worktrees/vendor-iso-deploy/deploy/vendor-iso   # 物料目录（先 git -C "$M" pull 拉最新）
+git -C ~/github/new-api fetch origin main
+[ -d ~/github/new-api_worktrees/vendor-iso-main ] || git -C ~/github/new-api worktree add --detach ~/github/new-api_worktrees/vendor-iso-main origin/main
+git -C ~/github/new-api_worktrees/vendor-iso-main checkout -q --detach origin/main
+M=~/github/new-api_worktrees/vendor-iso-main/deploy/vendor-iso      # 物料目录 = main 最新
+VENDOR_DOMAIN=vendor-test.fantacy.live                              # 号商测试域名（12-02 定）
 S=~/vendor-iso-secrets                                             # K1 生成的密钥目录（700，文件 600）
 H=pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com     # 隔离区 PG 集群地址（不是密钥）
 wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi; }   # 安全删除：Linux 用 shred，Mac 用 rm -P
@@ -89,7 +95,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 | | A10 **[P10]** | 交接给网关同学 | 15 分钟 | 你 + 网关同学 | A4 | 网关发布时 |
 | | 第 11 节 | 上线验收 | 20 分钟 | 你 | 全部 | |
 
-**没拿到域名时**：阶段 1、2 全部照做（A2 先用占位域名 `vendor-pending.invalid`），停在 A9；拿到域名后从 CF1 接着做。阶段 3 之前公网进不来，不影响已做的部分。
+**域名**：12-02 定先用测试域名 `vendor-test.fantacy.live`（现有 zone `fantacy.live`，不用改 NS），阶段 3 可以和阶段 1、2 一起做；换正式域名时按 CF1 第 3 步重部署、重做 CF2–CF7。
 
 **关键路径**：C1 等待 → C6 → A1 → A2 → A3 → CF4 → CF5 → A8。其余都能塞进 C1 和 C4 的等待时间里。
 
@@ -118,7 +124,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 
 | 东西 | 用途 | 谁给 | 用在 | 没有时 |
 |---|---|---|---|---|
-| 号商域名 `<VENDOR_DOMAIN>`（不带 `https://`） | 号商入口 | 你（之后给） | A2、A3、CF 全章 | A2 先用 `vendor-pending.invalid`，CF 章节最后做 |
+| 号商域名 `<VENDOR_DOMAIN>` = `vendor-test.fantacy.live`（12-02 定） | 号商入口 | 已定 | A2、A3、CF 全章 | — |
 | 该域名在 Cloudflare 上的 zone，且你有 DNS、SSL/TLS、WAF、Origin CA 证书的编辑权限 | CF1–CF6 | 你 | CF 全章 | 新域名要先把 NS 切到 Cloudflare（CF1），生效可能几分钟到几小时 |
 | 这个 zone 是新 zone 还是现有生产 zone | 决定 SSL 设置怎么改（P9） | 你 | CF5 | 按「现有 zone」的做法做，最安全 |
 | Cloudflare 套餐（Free / Pro / Business / Enterprise） | 决定限速规则能建几条、周期多长 | 你：zone 概览页右侧能看到 | CF6 | 按 Free 的写法做 |
@@ -470,22 +476,24 @@ wipe "$S/pw_pg_probe"
 ### C4 构建并推送 New API 镜像（必做 **[P5]**，视情况 **[P7]**，构建机）
 
 1. **ACR 公网白名单（P7，视情况）**：实例 → 仓库管理 → 访问控制 → 公网。访问入口已开、白名单没有你的出口 IP 时：添加公网白名单 → `<OPS_EGRESS_IP>/32`，描述 `vendor-iso 构建，推完删`。访问入口原本关着：开它是更大的变更，推完关回去。
-2. **取源码并做两项检查**（12-01 22:00 PR #2 头提交 `dd8a29fac` 两项都已通过；以后 PR #2 再变，照样先跑一遍）：
+2. **取源码并做三项检查**（从 **main** 构建：PR #1–#4 都已合入；12-02 main 头 `6eceb5ec3` 三项都已通过。**不要用 `feat/vendor-isolation`**：它停在 `dd8a29fac`，缺 PR #4 的列名改名、`removed`、禁改凭证）：
 
 ```bash
 SRC=~/build/new-api-vendor-iso
-git -C ~/github/new-api fetch origin feat/vendor-isolation
-git -C ~/github/new-api worktree add --detach "$SRC" origin/feat/vendor-isolation
+git -C ~/github/new-api fetch origin main
+git -C ~/github/new-api worktree add --detach "$SRC" origin/main
 REV=$(git -C "$SRC" rev-parse --short=12 HEAD); echo "构建提交 $REV"          # 记进上线记录
 git -C "$SRC" grep -l POOL_KEY_FINGERPRINT_KEY -- '*.go' | head -3             # 检查 1：期望有输出
 git -C "$SRC" grep -n -e ChannelTypeVertexAi -e ChannelTypeAnthropic -- controller/supplier_channel.go controller/pool_admin.go   # 检查 2：期望有输出
-git -C "$SRC" diff --stat dd8a29fac -- docs/vendor-pool-pg-contract.md        # 相对本手册核对时的提交；有改动就读一遍第 4.1、5–7 节
+git -C "$SRC" grep -c -e declared_rpm -e credential_immutable -- controller/supplier_channel.go model/channel.go   # 检查 3：两个文件都有计数（PR #4）
+git -C "$SRC" diff --stat 6eceb5ec3 -- docs/vendor-pool-pg-contract.md        # 相对本手册核对时的提交；有改动就读一遍第 4.1、5–7 节
 ```
 
 | 检查 | 没通过意味着 | 怎么办 |
 |---|---|---|
 | 1 `POOL_KEY_FINGERPRINT_KEY` | 这个提交还没有凭证去重（`dd8a29fac` 起已有，而且没配这个键就建不了号池 key） | 不该出现；出现说明取错了提交，停下核对 |
 | 2 41 / 14 的 cloud_type | 号商上 Vertex、Anthropic 的 key 会被拒（`dd8a29fac` 起已支持 gcp / anthropic） | 不该出现；出现说明取错了提交，停下核对 |
+| 3 PR #4 对齐网关 | 列名还是 `rpm_limit` / `tpm_start`，`sql/03` 的授权和 `sql/90` 会报错，网关读不到 `declared_rpm` | 取的不是 main，停下核对 |
 | 契约有改动 | `sql/02`、`sql/03`、`sql/90` 和 A5–A8 的接口可能要跟着改（Q4） | 对比契约第 5–7 节，一致再上 |
 
 3. **构建推送**：
@@ -604,7 +612,7 @@ wipe "$S/SQL_DSN"
 
 ```bash
 IMAGE='lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEWAPI_DIGEST>'   # 换成 C4 的 digest
-VENDOR_DOMAIN='<VENDOR_DOMAIN>'        # 还没有域名就填 vendor-pending.invalid，CF1 再换
+VENDOR_DOMAIN=vendor-test.fantacy.live   # 12-02 定的测试域名；以后换正式域名按 CF1 第 3 步重部署
 mkdir -p ~/vendor-iso-render; RD=~/vendor-iso-render/10-deployment.yaml
 sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/10-deployment.yaml" > "$RD"
 ok=1
@@ -776,7 +784,7 @@ curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
   --data-binary '{"model":"<我们的模型名>","cloud_type":"aws","upstream_model":"<云上的模型或部署名>"}' $B/api/pool/model_map; echo
 ```
 
-- **云类型取值**：`aws`（type 33）、`azure`（type 3）、`gcp`（type 41，Vertex）、`anthropic`（type 14，原厂），以 PR #2 `dd8a29fac` 契约第 5 节为准。
+- **云类型取值**：`aws`（type 33）、`azure`（type 3）、`gcp`（type 41，Vertex）、`anthropic`（type 14，原厂），以 main 的契约第 5 节为准。
 - **怎么确认**（号商令牌只存在本机文件里）：
   ```bash
   python3 -c 'import json,os;print(json.dumps({"username":"vendor01","password":os.environ["VENDOR_PW"]}))' \
@@ -908,7 +916,7 @@ kubectl apply -f ~/vendor-iso-render/31-ingress.yaml
 
 | 事实 | 依据 |
 |---|---|
-| New API 用 gin 的 `c.ClientIP()`，只认 `X-Forwarded-For` / `X-Real-IP`，**不读 `CF-Connecting-IP`** | PR #2 `3330f3a`：`middleware/trusted_proxies.go`、`common/trusted_proxies.go`，代码里没有 `CF-Connecting-IP`；gin v1.9.1 |
+| New API 用 gin 的 `c.ClientIP()`，只认 `X-Forwarded-For` / `X-Real-IP`，**不读 `CF-Connecting-IP`** | main（PR #2 起）：`middleware/trusted_proxies.go`、`common/trusted_proxies.go`，代码里没有 `CF-Connecting-IP`；gin v1.9.1 |
 | 可信代理由环境变量 `TRUSTED_PROXIES` 设置 | 同上 |
 | 到 Pod 时 `X-Forwarded-For` = `<号商 IP>, <Cloudflare 回源 IP>`（Cloudflare 写入号商 IP，ALB 追加 Cloudflare 回源 IP），连接来源是 ALB 的 10.88.x.x | ALB 追加行为见下面的控制台核对 |
 | 所以 `TRUSTED_PROXIES` = `10.88.0.0/16` + Cloudflare 15 段，gin 从右往左跳过受信地址，取到号商 IP | 12-01 本机用 gin v1.9.1 跑过：只信 `10.88.0.0/16` 时取到的是 Cloudflare IP；加上 Cloudflare 段后取到号商 IP；客户端伪造的 XFF 前缀被忽略 |
@@ -937,6 +945,10 @@ New API 自带的按 IP 限流（Deployment 没改，生效值 = 代码默认值
 - **回滚**：`kubectl delete -f ~/vendor-iso-render/31-ingress.yaml -f ~/vendor-iso-render/30-albconfig.yaml`（ALB 实例随 AlbConfig 删除）。
 
 ### CF5 Cloudflare DNS 与 SSL/TLS（必做 **[P9]**，Cloudflare 控制台）
+
+> **`vendor-test.fantacy.live` 的现状（12-02 用 Cloudflare API 只读核对）**：zone `fantacy.live` 是 Pro 套餐，NS 已在 Cloudflare；zone 级 SSL 模式**已经是 Full (strict)**、Always Use HTTPS 已开、TLS 1.3 已开，所以下面第 2 步不用建 Configuration Rule；最低 TLS 版本是 zone 级 1.1，**不要改 zone 级设置**（会影响 fantacy.live 下所有站点）。边缘证书已有 `*.fantacy.live` 的 advanced 证书包，覆盖 `vendor-test.fantacy.live`。`vendor-test.fantacy.live` 目前没有任何记录，也不会被现有通配记录（`*.dev`、`*.boe` 等）匹配。
+>
+> **第 1 步 DNS 记录可以交给 Claude**：CF4 拿到 `<ALB_DNS>` 后把它发给 Claude，Claude 从 jp-dev 用已有的 Cloudflare 令牌加这条 CNAME（橙云），加完回读给你核对。令牌没有 WAF / Rulesets 权限，CF6 仍要你在控制台建。
 
 1. **DNS 记录**：zone → DNS → Records → Add record：
 
@@ -1043,7 +1055,7 @@ Cloudflare 的回源 IP 段偶尔变化。变了不更新：新段回源会被 A
 curl -s https://api.cloudflare.com/client/v4/ips | python3 -c '
 import sys, json, re, os
 r = json.load(sys.stdin)["result"]; cf = set(r["ipv4_cidrs"])
-m = os.path.expanduser("~/github/new-api_worktrees/vendor-iso-deploy/deploy/vendor-iso/k8s")
+m = os.path.expanduser("~/github/new-api_worktrees/vendor-iso-main/deploy/vendor-iso/k8s")
 acl = set(re.findall(r"^\s*-\s*([0-9./]+)\s*$", open(m + "/30-albconfig.yaml").read(), re.M))
 tp = re.search(r"name: TRUSTED_PROXIES\s+value: \"([^\"]+)\"", open(m + "/10-deployment.yaml").read()).group(1)
 tp = set(tp.split(",")) - {"10.88.0.0/16"}
@@ -1187,17 +1199,17 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 
 | 编号 | 事项 | 怎么确认 | 不确认时怎么做 | 影响步骤 |
 |---|---|---|---|---|
-| Q1 | 号商域名；是新 zone 还是现有生产 zone 的子域名 | 你定 | A2 用 `vendor-pending.invalid`；CF 章节最后做；SSL 按「现有 zone」做法 | A2、A3、CF |
+| Q1 | 已定（12-02）：先用测试域名 `vendor-test.fantacy.live`，挂在现有 zone `fantacy.live` 下；CF 章节按「现有 zone」做法 | — | — | A2、A3、CF |
 | Q2 | 运维出口 IP | `curl -s https://ifconfig.me` | 连不上隔离区集群 | C1 |
 | Q3 | 首批号商出口 IP（现在只用于可选的 CF6 R2） | 问号商 | 不做 R2 | CF6 |
-| Q4 | 已关闭（12-01 22:00）：PR #2 `dd8a29fac` 已含 `POOL_KEY_FINGERPRINT_KEY`、gcp / anthropic；构建时仍跑 C4 三条检查防取错提交 | C4 的三条检查 | — | C4、A2、A6、V7 |
+| Q4 | 已关闭（12-02）：从 main 构建（PR #1–#4 已合入）；构建时仍跑 C4 三项检查防取错提交 | C4 的三项检查 | — | C4、A2、A6、V7 |
 | Q6 | 模型映射表内容 | 你 / 产品 | 号商上不了 key | A6 |
 | Q7 | PolarDB 是否开 SSL | N1 | `sslmode=disable` | A1 |
 | Q9 | ECI 免密拉 ACR 是否生效 | C6 psql Pod 能不能 Ready | C6 拉取 Secret | C6 |
 | Q10 | 生产集群能否拉 Docker Hub | N7 Pod 状态 | 换成 ACR 里的 psql 镜像 | N7 |
-| Q11 | 云效流水线 | 以后定：tipsy-pipelines 对 `env=prod` 只允许 main/master/dev/next，镜像来自 `feat/vendor-isolation` | 今晚本机构建、本机 kubectl | C4、A2 |
+| Q11 | 云效流水线 | 以后定：代码已在 main，满足 tipsy-pipelines 对 `env=prod` 的分支要求，可以照美西 dev 的 5434293 建一条 | 先本机构建、本机 kubectl | C4、A2 |
 | Q13 | 证书在数字证书管理服务里放哪个地域；AlbConfig 要的证书 ID 格式 | CF3 时看控制台；CF4 后 ALB 监听里能看到证书即对 | 先按「非中国内地」上传，ID 用详情页显示的；ALB 报证书不存在就换成 ALB 下拉里的 ID 重建 | CF3、CF4 |
-| Q14 | Cloudflare 套餐 | zone 概览页 | 按 Free 做（只建登录限速） | CF6 |
+| Q14 | 已核（12-02 Cloudflare API 只读）：`fantacy.live` 是 **Pro**，按 Pro 的阈值建三条限速 | — | — | CF6 |
 | Q15 | ALB 是否默认在 XFF 里追加来源 IP | CF4 的 ALB 控制台核对；CF7 第 5 项 | 手动打开 | CF4、CF7 |
 | Q16 | AlbConfig `aclConfig.aclEntries` 字段名是否适配集群里的 ALB Ingress Controller 版本 | apply 后在 ALB 控制台看访问控制有没有 15 条 | 在 ALB 控制台手动建访问控制策略组，填 15 段，绑到 443 监听；之后 CF8 也手动同步 | CF4、CF8 |
 | Q17 | 网关命名空间、Secret 键名、是否需要 `POOL_KEY_FINGERPRINT_KEY` | 问网关同学；看 PR #2 最新契约 | A10 推迟到网关发布 | A10 |
@@ -1212,7 +1224,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 
 | 项 | 版本 / 来源 |
 |---|---|
-| New API 代码 | PR #2 `feat/vendor-isolation` `3330f3a`（12-01 查）；客户端 IP：`middleware/trusted_proxies.go`、`common/trusted_proxies.go`；渠道类型：`controller/supplier_channel.go`；模型映射云类型：`controller/supplier_credential.go`（`dd8a29fac`）；限流默认值：`common/init.go`；接口：`router/channel-router.go`、`router/api-router.go` |
+| New API 代码 | main `6eceb5ec3`（12-02 查，PR #1–#4）；客户端 IP：`middleware/trusted_proxies.go`、`common/trusted_proxies.go`；渠道类型：`controller/supplier_channel.go`；模型映射云类型：`controller/supplier_credential.go`（`dd8a29fac`）；限流默认值：`common/init.go`；接口：`router/channel-router.go`、`router/api-router.go` |
 | PG 契约 | PR #2 `docs/vendor-pool-pg-contract.md` |
 | Cloudflare 回源 IP | `https://api.cloudflare.com/client/v4/ips`，2026-12-01，etag `38f79d050aa027e3be3865e495dcc9bc`，IPv4 15 段 |
 | 本次本机实测（12-01，Mac，用完已清理） | K1 新脚本：7 个文件权限 600、长度 24 / 64 / 44、两把 base64 密钥解码 32 字节、密码四类字符齐全；`sql/01–03` + 新增 `sql/92` 在 `postgres:16` 上以 `newapi_app` / `gateway_ro` 实跑通过，92 两次重跑都通过、ROLLBACK 后无残留；gin v1.9.1 `ClientIP()` 在新 `TRUSTED_PROXIES` 下取到真实客户端 IP，只信 `10.88.0.0/16` 时取到 Cloudflare IP，`CF-Connecting-IP` 不起作用 |

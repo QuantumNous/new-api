@@ -2,6 +2,8 @@
 
 > **12-01 夜对齐网关**：网关账号 `gateway_ro` 改名 `gateway_pool`，已下线状态 `retired` 改名 `removed`，channels 授权列改为 14 列（含改名后的 `declared_tpm_start`、`declared_rpm`），见 PG 契约「变更记录」。本文正文已随之改名，附录 D 的实测记录保留当时的名字。
 >
+> **12-02**：代码已全部合入 main，镜像从 **main** 构建（不再用 `feat/vendor-isolation`，它缺 PR #4）；号商域名先用 `vendor-test.fantacy.live`。下文提到 `feat/vendor-isolation` / `3330f3a` 的地方都按 main 理解。
+>
 > **手动执行请照 [`MANUAL-useast.md`](MANUAL-useast.md)**（12-01 晚定稿：用户本人执行；号商入口走 Cloudflare；P4 改可选、P8 不需要；Secret 5 项；渠道类型 `33,3,41,14`）。本文保留为设计依据和附录，两份冲突时以 MANUAL 为准。
 
 **今晚的终点**：
@@ -295,8 +297,8 @@ kubectl delete ns vendor-iso-test
 
 ```bash
 SRC=~/build/new-api-vendor-iso
-git -C ~/github/new-api fetch origin feat/vendor-isolation
-git -C ~/github/new-api worktree add --detach "$SRC" origin/feat/vendor-isolation
+git -C ~/github/new-api fetch origin main
+git -C ~/github/new-api worktree add --detach "$SRC" origin/main
 REV=$(git -C "$SRC" rev-parse --short=12 HEAD); echo "构建提交 $REV"     # 记进上线记录
 
 REG=lightspeed-registry.us-east-1.cr.aliyuncs.com
