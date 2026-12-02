@@ -20,3 +20,22 @@ export const SUPPLIER_KEYS_QUERY_KEY = ['supplier-keys'] as const
 export const POOL_SUPPLIERS_QUERY_KEY = ['pool-suppliers'] as const
 
 export const SUPPLIER_KEYS_PAGE_SIZE = 50
+export const QUOTA_GROUPS_QUERY_KEY = ['supplier-quota-groups'] as const
+export const SUPPLIER_ALL_KEYS_QUERY_KEY = ['supplier-all-keys'] as const
+
+/** The backend caps page_size at 100 (common.GetPageQuery). */
+export const MAX_PAGE_SIZE = 100
+
+export const QUOTA_GROUP_STATUS = { ENABLED: 1, DISABLED: 2 } as const
+
+export const QUOTA_GROUP_CLOUD_TYPES = [
+  'aws',
+  'azure',
+  'gcp',
+  'anthropic',
+] as const
+
+export const AWS_API_TYPES = ['invoke_model', 'mantle'] as const
+
+/** Region of a group that admits keys of any region. */
+export const ANY_REGION = '*'

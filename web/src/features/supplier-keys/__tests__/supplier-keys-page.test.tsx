@@ -156,7 +156,7 @@ describe('admin supplier keys page', () => {
     )
   })
 
-  it('is read only: no enable switch, select, edit, remove or add', async () => {
+  it('offers only Edit limits: no enable switch, select, edit, remove or add', async () => {
     mockApi()
     renderPage()
     await screen.findByText('aws-1')
@@ -164,12 +164,20 @@ describe('admin supplier keys page', () => {
     const table = keysTable()
     expect(within(table).queryByRole('switch')).toBeNull()
     expect(within(table).queryByRole('checkbox')).toBeNull()
-    expect(screen.queryByRole('button', { name: /^Edit / })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /^Edit (?!limits of )/ })
+    ).toBeNull()
     expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Add Key' })).toBeNull()
+    // The Actions column holds Edit limits and nothing else.
     expect(
-      within(table).queryByRole('columnheader', { name: 'Actions' })
-    ).toBeNull()
+      within(table).getByRole('columnheader', { name: 'Actions' })
+    ).toBeInTheDocument()
+    expect(
+      within(rowOf('aws-1')).getByRole('button', {
+        name: 'Edit limits of aws-1',
+      })
+    ).toBeInTheDocument()
     expect(within(rowOf('aws-1')).getByText('Enabled')).toBeInTheDocument()
   })
 

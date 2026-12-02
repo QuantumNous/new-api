@@ -333,7 +333,7 @@ describe('admin supplier keys page interactions', () => {
     expect(lastRequest().get('supplier_id')).toBe('3')
   })
 
-  it('has no switch, edit, remove or add control for a key', async () => {
+  it('has no switch, remove or add control for a key, only Edit limits', async () => {
     setup()
     await expectListed(ALL_LISTED)
 
@@ -341,7 +341,15 @@ describe('admin supplier keys page interactions', () => {
     expect(screen.getAllByRole('switch')).toHaveLength(1)
     expect(screen.queryByRole('switch', { name: /^Enable / })).toBeNull()
     expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.queryByRole('button', { name: /^Edit / })).toBeNull()
+    // No full key edit; each listed key has Edit limits instead.
+    expect(
+      screen.queryByRole('button', { name: /^Edit (?!limits of )/ })
+    ).toBeNull()
+    for (const name of ALL_LISTED) {
+      expect(
+        screen.getByRole('button', { name: `Edit limits of ${name}` })
+      ).toBeEnabled()
+    }
     expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull()
     expect(screen.queryByRole('button', { name: /Add Key/ })).toBeNull()
     expect(

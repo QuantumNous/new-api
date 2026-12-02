@@ -16,46 +16,66 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDebounce } from '@/hooks/use-debounce'
 
+import { DeleteQuotaGroupDialog } from './components/delete-quota-group-dialog'
+import { EditKeyLimitsDialog } from './components/edit-key-limits-dialog'
+import {
+  QuotaGroupDialog,
+  type QuotaGroupDialogTarget,
+} from './components/quota-group-dialog'
+import { QuotaGroupKeysDialog } from './components/quota-group-keys-dialog'
+import { QuotaGroupsPanel } from './components/quota-groups-panel'
 import { SupplierKeysFiltersBar } from './components/supplier-keys-filters'
 import { SupplierKeysPagination } from './components/supplier-keys-pagination'
 import { SupplierKeysSummaryPanel } from './components/supplier-keys-summary'
 import { SupplierKeysTable } from './components/supplier-keys-table'
-import { SUPPLIER_KEYS_PAGE_SIZE, SUPPLIER_KEYS_QUERY_KEY } from './constants'
+import { SUPPLIER_KEYS_PAGE_SIZE } from './constants'
+import { useInvalidateSupplierQuota } from './hooks/use-quota-groups'
 import {
   usePoolSuppliersQuery,
   useSupplierKeysQuery,
 } from './hooks/use-supplier-keys'
-import type { SupplierKeysFilters } from './types'
+import type { QuotaGroup, SupplierKey, SupplierKeysFilters } from './types'
 
 type FilterState = Omit<SupplierKeysFilters, 'keyword'>
+
+type PageTab = 'keys' | 'quota-groups'
 
 const INITIAL_FILTERS: FilterState = { includeRemoved: false }
 
 /**
- * Admin view of every supplier's keys: status and spend only. Changes to a
- * key still go through the Channels page.
+ * Admin view of every supplier's keys and quota groups. An admin changes a
+ * key's limits and quota group and manages the groups here; enabling,
+ * removing and adding keys still go through the Channels page.
  */
 export function SupplierKeys() {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
+  const invalidate = useInvalidateSupplierQuota()
+  const [tab, setTab] = useState<PageTab>('keys')
   const [filterState, setFilterState] = useState<FilterState>(INITIAL_FILTERS)
   const [keywordInput, setKeywordInput] = useState('')
   const [page, setPage] = useState(1)
+  const [editingKey, setEditingKey] = useState<SupplierKey | null>(null)
+  const [groupTarget, setGroupTarget] = useState<QuotaGroupDialogTarget | null>(
+    null
+  )
+  const [deletingGroup, setDeletingGroup] = useState<QuotaGroup | null>(null)
+  const [keysGroup, setKeysGroup] = useState<QuotaGroup | null>(null)
   const keyword = useDebounce(keywordInput, 300)
   const filters = useMemo<SupplierKeysFilters>(
     () => ({ ...filterState, keyword }),
     [filterState, keyword]
   )
   const suppliersQuery = usePoolSuppliersQuery()
+  const suppliers = suppliersQuery.data ?? []
   const keysQuery = useSupplierKeysQuery(filters, page)
   const data = keysQuery.data
 
@@ -70,50 +90,120 @@ export function SupplierKeys() {
   }
 
   return (
-    <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('Supplier Keys')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <Button
-          variant='outline'
-          onClick={() =>
-            void queryClient.invalidateQueries({
-              queryKey: SUPPLIER_KEYS_QUERY_KEY,
-            })
-          }
-          disabled={keysQuery.isFetching}
-        >
-          <RefreshCw
-            className={keysQuery.isFetching ? 'size-4 animate-spin' : 'size-4'}
-          />
-          {t('Refresh')}
-        </Button>
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        <div className='flex flex-col gap-4'>
-          <SupplierKeysFiltersBar
-            filters={filters}
-            keywordInput={keywordInput}
-            suppliers={suppliersQuery.data ?? []}
-            onFiltersChange={changeFilters}
-            onKeywordInputChange={changeKeyword}
-          />
-          <SupplierKeysSummaryPanel
-            summary={data?.summary}
-            showSuppliers={!filters.supplierId}
-            onSelectSupplier={(supplierId) => changeFilters({ supplierId })}
-          />
-          <SupplierKeysTable
-            keys={data?.items ?? []}
-            isLoading={keysQuery.isLoading}
-          />
-          <SupplierKeysPagination
-            page={page}
-            pageSize={SUPPLIER_KEYS_PAGE_SIZE}
-            total={data?.total ?? 0}
-            onPageChange={setPage}
-          />
-        </div>
-      </SectionPageLayout.Content>
-    </SectionPageLayout>
+    <>
+      <SectionPageLayout fixedContent>
+        <SectionPageLayout.Title>{t('Supplier Keys')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button
+            variant='outline'
+            onClick={() => void invalidate()}
+            disabled={keysQuery.isFetching}
+          >
+            <RefreshCw
+              className={
+                keysQuery.isFetching ? 'size-4 animate-spin' : 'size-4'
+              }
+            />
+            {t('Refresh')}
+          </Button>
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <Tabs value={tab} onValueChange={(value) => setTab(value as PageTab)}>
+            <TabsList>
+              <TabsTrigger value='keys'>
+                {t('Keys', { context: 'tab' })}
+              </TabsTrigger>
+              <TabsTrigger value='quota-groups'>
+                {t('Quota Groups')}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value='keys'>
+              <div className='flex flex-col gap-4'>
+                <SupplierKeysFiltersBar
+                  filters={filters}
+                  keywordInput={keywordInput}
+                  suppliers={suppliers}
+                  onFiltersChange={changeFilters}
+                  onKeywordInputChange={changeKeyword}
+                />
+                <SupplierKeysSummaryPanel
+                  summary={data?.summary}
+                  showSuppliers={!filters.supplierId}
+                  onSelectSupplier={(supplierId) =>
+                    changeFilters({ supplierId })
+                  }
+                />
+                <SupplierKeysTable
+                  keys={data?.items ?? []}
+                  isLoading={keysQuery.isLoading}
+                  onEditLimits={setEditingKey}
+                />
+                <SupplierKeysPagination
+                  page={page}
+                  pageSize={SUPPLIER_KEYS_PAGE_SIZE}
+                  total={data?.total ?? 0}
+                  onPageChange={setPage}
+                />
+              </div>
+            </TabsContent>
+            <TabsContent value='quota-groups'>
+              {/* Rendered only while open, so its queries run only then. */}
+              {tab === 'quota-groups' && (
+                <QuotaGroupsPanel
+                  supplierId={filters.supplierId}
+                  suppliers={suppliers}
+                  onSupplierChange={(supplierId) =>
+                    changeFilters({ supplierId })
+                  }
+                  onCreate={(supplier) =>
+                    setGroupTarget({ mode: 'create', supplier })
+                  }
+                  onEdit={(group) =>
+                    setGroupTarget({
+                      mode: 'edit',
+                      group,
+                      supplier: suppliers.find(
+                        (item) => item.id === group.supplier_id
+                      ),
+                    })
+                  }
+                  onManageKeys={setKeysGroup}
+                  onDelete={setDeletingGroup}
+                />
+              )}
+            </TabsContent>
+          </Tabs>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
+      {/* Dialogs sit outside SectionPageLayout: it renders only its slots and drops other children. */}
+      <EditKeyLimitsDialog
+        supplierKey={editingKey}
+        onOpenChange={(open) => {
+          if (!open) setEditingKey(null)
+        }}
+        onSaved={() => void invalidate()}
+      />
+      <QuotaGroupDialog
+        target={groupTarget}
+        onOpenChange={(open) => {
+          if (!open) setGroupTarget(null)
+        }}
+        onSaved={() => void invalidate()}
+      />
+      <DeleteQuotaGroupDialog
+        group={deletingGroup}
+        onOpenChange={(open) => {
+          if (!open) setDeletingGroup(null)
+        }}
+        onDeleted={() => void invalidate()}
+      />
+      <QuotaGroupKeysDialog
+        group={keysGroup}
+        onOpenChange={(open) => {
+          if (!open) setKeysGroup(null)
+        }}
+        onSaved={() => void invalidate()}
+      />
+    </>
   )
 }

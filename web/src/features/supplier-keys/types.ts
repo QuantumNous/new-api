@@ -65,3 +65,99 @@ export type Supplier = {
   name: string
   status: number
 }
+
+/** The fields the Edit limits dialog sends with PUT /api/channel/. */
+export type SupplierKeyLimitsUpdate = {
+  id: number
+  tpm_limit: number
+  tpm_start: number
+  rpm_limit: number
+  daily_usd_limit: number
+  quota_group_id: number
+}
+
+export type QuotaGroupCloudType = 'aws' | 'azure' | 'gcp' | 'anthropic'
+
+export type QuotaGroupLimit = {
+  model: string
+  declared_tpm: number
+  declared_rpm: number
+}
+
+/** One group_stats row: model "*" is the whole group; times are unix seconds. */
+export type QuotaGroupStat = {
+  model: string
+  ep: string
+  state: string
+  state_reason: string
+  state_since: number | null
+  cooldown_until: number | null
+  cooldown_count: number
+  ramp_pct: number
+  effective_tpm: number
+  last_min_tokens: number
+  last_min_requests: number
+  last_min_rate_limited: number
+  last_min_errors: number
+  day_tokens: number
+  day_usd: number
+  updated_at: number | null
+}
+
+export type QuotaGroupUsage = {
+  requests_total: number
+  rate_limited_total: number
+  errors_total: number
+  input_tokens_total: number
+  output_tokens_total: number
+  cache_read_tokens_total: number
+  cache_write_tokens_total: number
+  usd_total: number
+}
+
+/** A quota group as /api/pool/quota_groups answers it (quotaGroupView). */
+export type QuotaGroup = {
+  id: number
+  supplier_id: number
+  name: string
+  cloud_type: string
+  region: string
+  aws_api_type: string
+  account_label: string
+  declared_tpm: number
+  declared_tpm_start: number
+  declared_rpm: number
+  declared_tpd: number
+  daily_usd_limit: number
+  status: number
+  created_at: number
+  updated_at: number
+  limits: QuotaGroupLimit[]
+  /** Keys in the group that are not removed. */
+  key_count: number
+  key_declared_tpm_sum: number
+  stats: QuotaGroupStat[]
+  usage: QuotaGroupUsage
+}
+
+/** The body of POST and PUT /api/pool/quota_groups; unset fields stay as they are. */
+export type QuotaGroupInput = {
+  supplier_id?: number
+  name: string
+  cloud_type?: string
+  region?: string
+  aws_api_type?: string
+  account_label: string
+  declared_tpm: number
+  declared_tpm_start: number
+  declared_rpm: number
+  declared_tpd: number
+  daily_usd_limit: number
+  status: number
+  limits: QuotaGroupLimit[]
+}
+
+export type QuotaGroupKeysChange = {
+  add: number[]
+  remove: number[]
+}

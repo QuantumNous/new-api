@@ -20,14 +20,20 @@ import type { ApiEnvelope } from '@/features/vendor-keys/types'
 import { api } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 
+import { MAX_PAGE_SIZE } from './constants'
 import type {
+  QuotaGroup,
+  QuotaGroupInput,
+  QuotaGroupKeysChange,
   Supplier,
+  SupplierKey,
+  SupplierKeyLimitsUpdate,
   SupplierKeysFilters,
   SupplierKeysPage,
   SupplierKeysSummary,
 } from './types'
 
-// Admin routes, read only (controller/pool_keys.go, pool_admin.go).
+// Admin routes (controller/pool_keys.go, pool_admin.go, quota_group.go).
 
 function unwrap<T>(response: ApiEnvelope<T>): T {
   if (!response.success) throw createServerError(response)
@@ -83,4 +89,89 @@ export async function listSupplierKeys(
 export async function listPoolSuppliers(): Promise<Supplier[]> {
   const res = await api.get<ApiEnvelope<Supplier[]>>('/api/pool/suppliers')
   return unwrap(res.data) ?? []
+}
+
+/**
+ * Every key of a supplier that is not removed, all pages of
+ * GET /api/pool/keys (at most 100 a page).
+ */
+export async function listAllSupplierKeys(
+  supplierId: number
+): Promise<SupplierKey[]> {
+  const filters: SupplierKeysFilters = {
+    supplierId,
+    includeRemoved: false,
+    keyword: '',
+  }
+  const keys: SupplierKey[] = []
+  for (let page = 1; ; page++) {
+    const data = await listSupplierKeys(filters, page, MAX_PAGE_SIZE)
+    keys.push(...data.items)
+    if (data.items.length < MAX_PAGE_SIZE || keys.length >= data.total) {
+      return keys
+    }
+  }
+}
+
+/**
+ * Changes the limits and quota group of a supplier key. AdminUpdateChannel
+ * edits a supplier key the way its vendor does; nothing else is sent.
+ */
+export async function updateSupplierKeyLimits(
+  update: SupplierKeyLimitsUpdate
+): Promise<void> {
+  const res = await api.put<ApiEnvelope<unknown>>('/api/channel/', update)
+  unwrap(res.data)
+}
+
+/** Every supplier's groups, or one supplier's. */
+export async function listQuotaGroups(
+  supplierId?: number
+): Promise<QuotaGroup[]> {
+  const query = supplierId ? `?supplier_id=${supplierId}` : ''
+  const res = await api.get<ApiEnvelope<QuotaGroup[]>>(
+    `/api/pool/quota_groups${query}`
+  )
+  return unwrap(res.data) ?? []
+}
+
+export async function createQuotaGroup(
+  input: QuotaGroupInput
+): Promise<QuotaGroup> {
+  const res = await api.post<ApiEnvelope<QuotaGroup>>(
+    '/api/pool/quota_groups',
+    input
+  )
+  return unwrap(res.data)
+}
+
+export async function updateQuotaGroup(
+  id: number,
+  input: QuotaGroupInput
+): Promise<QuotaGroup> {
+  const res = await api.put<ApiEnvelope<QuotaGroup>>(
+    `/api/pool/quota_groups/${id}`,
+    input
+  )
+  return unwrap(res.data)
+}
+
+/** The backend refuses while the group still has keys that are not removed. */
+export async function deleteQuotaGroup(id: number): Promise<void> {
+  const res = await api.delete<ApiEnvelope<unknown>>(
+    `/api/pool/quota_groups/${id}`
+  )
+  unwrap(res.data)
+}
+
+/** All or nothing; a key in another group moves to this one. */
+export async function assignQuotaGroupKeys(
+  id: number,
+  change: QuotaGroupKeysChange
+): Promise<void> {
+  const res = await api.post<ApiEnvelope<unknown>>(
+    `/api/pool/quota_groups/${id}/keys`,
+    change
+  )
+  unwrap(res.data)
 }
