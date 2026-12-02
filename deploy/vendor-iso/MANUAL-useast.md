@@ -327,6 +327,10 @@ for f in "$S"/*; do printf '%-26s len=%s sha8=%s\n' "${f##*/}" "$(wc -c < "$f" |
 | 其他（Collate、Ctype 等） | 默认 | 默认 |
 
 - **怎么确认**：账号列表里有这几个普通账号；数据库列表 `newapi` 的 owner 是 `newapi_app`。库内权限收紧在 A4 做。
+- **两个容易点错的地方（12-02 美东实测）**：
+  - 账号类型**不要**选高权限账号：`newapi_app` 是 New API 日常连库用的，Pod 被攻破时高权限账号能读写整个集群的所有库、改别的账号。
+  - 库 Owner **不要**填高权限账号（如 `newapi_admin`）：New API 启动迁移建的表归 owner，A4 的 01–03 要以 owner 身份收紧权限、建行级策略；owner 是别的账号时，`newapi_app` 建的表和 01–03 的授权对不上。填错了就删库按上表重建（库还空的时候代价最小）。
+  - 你手上有高权限账号的密码不能替代这条：高权限账号只留给你在控制台救急，不进任何 Pod 的 `SQL_DSN`。
 - **常见报错**：`InvalidAccountPassword.Malformed` → 密码不满足复杂度（见第 13 节）；集群刚建好时报 NotFound → 等 1–2 分钟再试。
 - **回滚**：删库 `probe`、`newapi`，再删账号（删 `newapi` 前先把 New API 缩到 0）。
 
@@ -524,6 +528,10 @@ python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/vendor-is
 
 隔离区出不了网，psql Pod 的镜像也要放进 ACR。
 
+**推荐：云效流水线 5434937「【发布】美东 new-api 供应商平台 构建镜像」的 `psql` 任务**（tipsy-pipelines PR #127 起；和构建 New API 镜像的任务并行跑）。它 `FROM` 下面同一个 digest，推 `vendor-iso/postgres:16-alpine-${BUILD_NUMBER}`；digest 在任务日志最后的 push 输出里，即 `<PSQL_DIGEST>`。12-02 美东实跑：约 100 秒完成，得到 `sha256:6646cc134537955ea5dcd0ac6bd4847b6829d088da1e2421ae914214517a9e2b`。
+
+本机能连 ACR 公网时也可以手工转存：
+
 ```bash
 SRC_IMG=postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d   # postgres:16-alpine，12-01 本机实拉
 docker pull --platform linux/amd64 "$SRC_IMG"
@@ -532,6 +540,7 @@ docker push "$REG/vendor-iso/postgres:16-alpine"     # 最后一行 digest: sha2
 ```
 
 - 推上去的是单架构镜像，digest 和上游索引不同，属正常。
+- ACR 仓库开了「标签不可变」：同一个 tag 不能推第二次，重推要换 tag（流水线按构建号自动换）。
 - **回滚**：删该 tag。
 
 ### C6 集群就绪（必做，T2）
@@ -591,7 +600,11 @@ kubectl -n vendor-platform get pod vendor-psql -o wide       # IP 应在 10.88.1
 ```bash
 umask 077
 SSLMODE=disable     # N1 / Q7：PolarDB 开了 SSL 就改成 require
-printf 'postgres://newapi_app:%s@%s:5432/newapi?sslmode=%s' "$(cat "$S/pw_newapi_app")" "$H" "$SSLMODE" > "$S/SQL_DSN"
+# 去掉文件末尾换行，并对密码做 URL 编码（密码文件是手工粘贴替换过的、或含 - _ 以外的特殊字符时必须这样做）
+PW_FILE="$S/pw_newapi_app" H="$H" SSLMODE="$SSLMODE" python3 -c '
+import os, urllib.parse
+pw = open(os.environ["PW_FILE"]).read().strip()
+print("postgres://newapi_app:%s@%s:5432/newapi?sslmode=%s" % (urllib.parse.quote(pw, safe=""), os.environ["H"], os.environ["SSLMODE"]), end="")' > "$S/SQL_DSN"
 kubectl -n vendor-platform create secret generic vendor-newapi \
   --from-file=SESSION_SECRET="$S/SESSION_SECRET" \
   --from-file=CRYPTO_SECRET="$S/CRYPTO_SECRET" \
@@ -601,7 +614,7 @@ kubectl -n vendor-platform create secret generic vendor-newapi \
 wipe "$S/SQL_DSN"
 ```
 
-`printf` 是 shell 内建，密码不出现在进程列表；`cat` 的参数只有文件名。密码只含字母数字和 `-_`，放进 URL 不用转义。
+密码只从文件读进 Python 进程，不出现在进程列表。**12-02 美东实测踩过的坑**：手工替换过的密码文件末尾带换行（`pbpaste > 文件` 或编辑器保存都会带），原样拼进 DSN 会让 New API 报 `password authentication failed`；密码里有 `@ : / ? # %` 等字符时不编码会把 URL 拆错。上面的写法两种都处理了。改了密码要重建 `SQL_DSN` 后 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi`。
 
 - **怎么确认**：`kubectl -n vendor-platform describe secret vendor-newapi` 只显示键名和字节数：`SESSION_SECRET` 64、`CRYPTO_SECRET` 64、`POOL_KEY_ENCRYPTION_KEY` 44、`POOL_KEY_FINGERPRINT_KEY` 44、`SQL_DSN` 非 0。**不要**用 `get secret -o yaml` 看值。
 - **回滚**：`kubectl -n vendor-platform delete secret vendor-newapi`（重建前要重新生成 `$S/SQL_DSN`）。
@@ -1178,7 +1191,9 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | `CreateContainerConfigError`，`couldn't find key POOL_KEY_FINGERPRINT_KEY` | A2 | Secret 是按旧版 4 项建的 | 删 Secret，按 A1 重建 5 项，再 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi` |
 | 日志 `invalid SESSION_COOKIE_TRUSTED_URL` | A2 | 域名占位没替换 | 按 A2 重新渲染 |
 | 日志 `POOL_KEY_ENCRYPTION_KEY must be the base64 encoding of 32 bytes` | A2、A5 | 文件被改过（多了换行、长度不对） | 长度应为 44；从密码库恢复原值（已加密过数据就**不能**换新的） |
-| 连库失败 / `password authentication failed` | A2 | `SQL_DSN` 里的密码或 sslmode 不对 | 重做 A1（Q7 的 sslmode） |
+| 连库失败 / `password authentication failed` | A2 | `SQL_DSN` 里的密码或 sslmode 不对；最常见是密码文件末尾带换行、或含特殊字符没做 URL 编码（12-02 美东实测） | 按 A1 的 Python 写法重建 `SQL_DSN`（去换行 + URL 编码），再 `rollout restart`；Q7 的 sslmode |
+| 日志里连库报 `lookup …rds-aliyun-america.rds.aliyuncs.com … i/o timeout`，时好时坏 | A2、C6 | 托管 CoreDNS 不是 Pod，后端是 VPC 里的两个地址（12-02 实测 10.88.1.125、10.88.2.139）；网络策略只放了 Pod 选择器的 53 会全挂。另一个坑：ECI 的网络策略实现里，同一网段命中两条出方向规则时只认其中一条的端口，所以 `10.88.2.0/24` 那条规则也要带 53 | 用 main 的 `40-networkpolicy.yaml`（PR #6、#7 已修）重新 apply；验证：`kubectl -n vendor-platform exec vendor-psql -- sh -c 'for i in $(seq 20); do getent hosts "$H" >/dev/null && echo ok || echo fail; done' \| sort \| uniq -c` 全是 ok |
+| psql Pod `ImagePullBackOff`，镜像是 `docker.io/…` | C6 | 隔离区出不了公网，拉不到 Docker Hub | C5 用流水线转存，Pod 的 `image` 写 ACR VPC 地址 + digest |
 | `must be owner of schema public` | A4 | 库 owner 不是 `newapi_app` 或版本差异 | 高权限账号执行 01 的 schema 两行 |
 | `channel type is not allowed for vendor channels` | A8、V7 | 类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES` | 核对 Deployment 渲染值；41、14 要 PR #2 支持（C4 检查 2） |
 | `no model is mapped for this cloud type` / `models not in the pool model map for …` | A8 | 模型映射没配或 cloud_type 不对 | A6 第 4 步补映射（Q6） |
