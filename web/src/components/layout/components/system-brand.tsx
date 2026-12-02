@@ -52,7 +52,7 @@ export function SystemBrand(props: SystemBrandProps) {
   const { logo } = useSystemConfig()
 
   const variant = props.variant ?? 'sidebar'
-  const name = status?.system_name || props.defaultName || 'New API'
+  const name = status?.system_name || props.defaultName || 'HMaas'
   const version =
     status?.version?.trim() || props.defaultVersion || DEFAULT_SYSTEM_VERSION
 

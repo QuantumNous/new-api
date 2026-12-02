@@ -24,9 +24,12 @@ export function Hero(props: HeroProps) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const docsUrl =
-    (status?.docs_link as string | undefined) || 'https://docs.newapi.pro'
+    (status?.docs_link as string | undefined) || ''
 
   const renderDocsButton = () => {
+    if (!docsUrl) {
+      return null
+    }
     const isExternal = docsUrl.startsWith('http')
     const content = (
       <>
