@@ -126,7 +126,10 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
     [t, props.quotaGroups]
   )
   const supplierItems = useMemo(
-    () => [{ value: ANY, label: t('All suppliers') }, ...props.suppliers],
+    () => [
+      { value: ANY, label: t('All suppliers', { context: 'poolLogs' }) },
+      ...props.suppliers,
+    ],
     [t, props.suppliers]
   )
 
@@ -158,7 +161,7 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
   const supplierFilter =
     props.scope === 'admin' ? (
       <FilterSelect
-        label={t('Supplier')}
+        label={t('Supplier', { context: 'poolLogs' })}
         value={draft.supplierId || ANY}
         items={supplierItems}
         onValueChange={(value) =>

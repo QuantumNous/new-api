@@ -8015,6 +8015,8 @@
     "Price breakdown": "Price breakdown",
     "No pool requests match these filters.": "No pool requests match these filters.",
     "The time range can span at most 31 days and must start before it ends.": "The time range can span at most 31 days and must start before it ends.",
-    "A filter value is not valid.": "A filter value is not valid."
+    "A filter value is not valid.": "A filter value is not valid.",
+    "Supplier_poolLogs": "Supplier",
+    "All suppliers_poolLogs": "All suppliers"
   }
 }

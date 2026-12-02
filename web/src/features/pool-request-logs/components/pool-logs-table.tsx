@@ -57,6 +57,15 @@ import { POOL_LOG_STAT_QUERY_KEY, PoolLogsStats } from './pool-logs-stats'
 
 export const POOL_LOG_QUERY_KEY = 'pool-request-logs'
 
+/** Token and cost columns, right aligned like numbers in a ledger. */
+const NUMERIC_COLUMNS = new Set([
+  'input_tokens',
+  'output_tokens',
+  'cache_read_tokens',
+  'cache_write_tokens',
+  'list_cost_usd',
+])
+
 // Same tint as failed rows on the classic usage log page.
 const failedRowTint = 'bg-rose-50/40 dark:bg-rose-950/20'
 
@@ -180,8 +189,13 @@ export function PoolLogsTable(props: { scope: PoolLogScope }) {
     getRowId: (row) => String(row.id),
   })
 
+  // Compact rows are one line tall; number columns are right aligned.
   const getColumnClassName = useCallback(
-    () => (compact ? 'py-1' : 'py-2'),
+    (columnId: string, kind: 'header' | 'cell') =>
+      cn(
+        kind === 'cell' && (compact ? 'py-1 whitespace-nowrap' : 'py-2'),
+        NUMERIC_COLUMNS.has(columnId) && 'text-right'
+      ),
     [compact]
   )
 
@@ -202,6 +216,7 @@ export function PoolLogsTable(props: { scope: PoolLogScope }) {
       emptyDescription={emptyDescription}
       skeletonKeyPrefix='pool-request-log-skeleton'
       applyHeaderSize
+      getColumnClassName={getColumnClassName}
       compactPagination={isMobile}
       tableClassName={cn(
         '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
@@ -235,7 +250,10 @@ export function PoolLogsTable(props: { scope: PoolLogScope }) {
             />
             {isExpanded(log.id) && (
               <TableRow className='bg-muted/20 hover:bg-muted/20'>
-                <TableCell colSpan={row.getVisibleCells().length}>
+                <TableCell
+                  colSpan={row.getVisibleCells().length}
+                  className='p-0'
+                >
                   <PoolLogDetails log={log} />
                 </TableCell>
               </TableRow>

@@ -20,7 +20,6 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ModelBadge } from '@/features/usage-logs/components/model-badge'
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { PoolLogScope, PoolRequestLog } from '../types'
@@ -28,6 +27,7 @@ import {
   ChannelCell,
   CostCell,
   DetailsToggleCell,
+  ModelCell,
   OutcomeBadge,
   StreamCell,
   TimingCell,
@@ -53,6 +53,7 @@ export function usePoolLogsColumns(
           </span>
         ),
         enableHiding: false,
+        size: 150,
         meta: { label: t('Time') },
       },
     ]
@@ -61,7 +62,7 @@ export function usePoolLogsColumns(
       columns.push({
         id: 'supplier',
         accessorFn: (row) => row.supplier_name,
-        header: t('Supplier'),
+        header: t('Supplier', { context: 'poolLogs' }),
         cell: ({ row }) => {
           const log = row.original
           return (
@@ -70,7 +71,8 @@ export function usePoolLogsColumns(
             </span>
           )
         },
-        meta: { label: t('Supplier') },
+        size: 110,
+        meta: { label: t('Supplier', { context: 'poolLogs' }) },
       })
     }
 
@@ -80,6 +82,7 @@ export function usePoolLogsColumns(
         accessorFn: (row) => row.channel_id,
         header: t('Channel'),
         cell: ({ row }) => <ChannelCell log={row.original} />,
+        size: 110,
         meta: { label: t('Channel') },
       },
       {
@@ -91,6 +94,7 @@ export function usePoolLogsColumns(
           ) : (
             muted
           ),
+        size: 100,
         meta: { label: t('Proxy pool') },
       },
       {
@@ -106,50 +110,50 @@ export function usePoolLogsColumns(
             </span>
           )
         },
+        size: 110,
         meta: { label: t('Quota Group') },
       },
       {
         accessorKey: 'outcome',
         header: t('Type'),
         cell: ({ row }) => <OutcomeBadge outcome={row.original.outcome} />,
+        size: 90,
         meta: { label: t('Type') },
       },
       {
         accessorKey: 'model',
         header: t('Model'),
-        cell: ({ row }) => {
-          const log = row.original
-          if (!log.model) return muted
-          const upstream =
-            log.upstream_model && log.upstream_model !== log.model
-              ? log.upstream_model
-              : undefined
-          return <ModelBadge modelName={log.model} actualModel={upstream} />
-        },
+        cell: ({ row }) =>
+          row.original.model ? <ModelCell log={row.original} /> : muted,
+        size: 200,
         meta: { label: t('Model'), mobileTitle: true },
       },
       {
         accessorKey: 'latency_ms',
         header: t('Timing'),
         cell: ({ row }) => <TimingCell log={row.original} />,
+        size: 140,
         meta: { label: t('Timing') },
       },
       {
         accessorKey: 'stream',
         header: t('Stream'),
         cell: ({ row }) => <StreamCell log={row.original} />,
+        size: 70,
         meta: { label: t('Stream') },
       },
       {
         accessorKey: 'input_tokens',
         header: t('Input'),
         cell: ({ row }) => <TokensCell value={row.original.input_tokens} />,
+        size: 70,
         meta: { label: t('Input') },
       },
       {
         accessorKey: 'output_tokens',
         header: t('Output'),
         cell: ({ row }) => <TokensCell value={row.original.output_tokens} />,
+        size: 70,
         meta: { label: t('Output') },
       },
       {
@@ -158,6 +162,7 @@ export function usePoolLogsColumns(
         cell: ({ row }) => (
           <TokensCell value={row.original.cache_read_tokens} />
         ),
+        size: 80,
         meta: { label: t('Cache Read') },
       },
       {
@@ -166,12 +171,14 @@ export function usePoolLogsColumns(
         cell: ({ row }) => (
           <TokensCell value={row.original.cache_write_tokens} />
         ),
+        size: 80,
         meta: { label: t('Cache Write') },
       },
       {
         accessorKey: 'list_cost_usd',
         header: t('Cost'),
         cell: ({ row }) => <CostCell value={row.original.list_cost_usd} />,
+        size: 90,
         meta: { label: t('Cost') },
       },
       {
@@ -179,7 +186,7 @@ export function usePoolLogsColumns(
         header: t('Details'),
         cell: ({ row }) => <DetailsToggleCell log={row.original} />,
         enableHiding: false,
-        size: 180,
+        size: 150,
         maxSize: 200,
       }
     )

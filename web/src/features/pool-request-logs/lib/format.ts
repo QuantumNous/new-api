@@ -28,6 +28,8 @@ export function formatListCostUSD(
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency: 'USD',
+    // "$", not "US$" in Chinese and other locales.
+    currencyDisplay: 'narrowSymbol',
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
   }).format(value || 0)

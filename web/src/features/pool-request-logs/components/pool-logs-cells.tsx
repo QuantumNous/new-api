@@ -19,17 +19,23 @@ For commercial licensing, please contact support@quantumnous.com
 import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
+import { StatusBadge, textColorMap } from '@/components/status-badge'
+import { ModelBadge } from '@/features/usage-logs/components/model-badge'
 import {
   StreamTpsCell,
   TimingMetricsCell,
 } from '@/features/usage-logs/components/timing-metrics-cell'
+import {
+  getFirstResponseTimeColor,
+  getResponseTimeColor,
+} from '@/features/usage-logs/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { getOutcomeConfig, POOL_LOG_OUTCOME_OK } from '../constants'
 import { formatListCostUSD } from '../lib/format'
+import { findHorizontalScroller } from '../lib/scroller'
 import { usePoolLogsView } from '../lib/view-state'
 import type { PoolRequestLog } from '../types'
 
@@ -72,16 +78,83 @@ export function OutcomeBadge(props: { outcome: string }) {
   )
 }
 
+/**
+ * Compact rows show timing on one line, "First token x / Duration y", in the
+ * colors TimingMetricsCell uses; full rows use TimingMetricsCell itself.
+ */
+function CompactTiming(props: { log: PoolRequestLog }) {
+  const { t } = useTranslation()
+  const log = props.log
+  const seconds = log.latency_ms / 1000
+  const duration = (
+    <>
+      <span className='text-muted-foreground'>{t('Duration')}</span>{' '}
+      <span
+        className={
+          textColorMap[getResponseTimeColor(seconds, log.output_tokens)]
+        }
+      >
+        {formatUseTime(seconds)}
+      </span>
+    </>
+  )
+  if (!log.stream) {
+    return (
+      <span
+        className='text-xs whitespace-nowrap tabular-nums'
+        data-compact-timing
+      >
+        {duration}
+      </span>
+    )
+  }
+  const firstToken = log.ttft_ms > 0 ? log.ttft_ms / 1000 : null
+  return (
+    <span
+      className='text-xs whitespace-nowrap tabular-nums'
+      data-compact-timing
+    >
+      <span className='text-muted-foreground'>{t('First token')}</span>{' '}
+      <span
+        className={
+          firstToken == null
+            ? textColorMap.neutral
+            : textColorMap[getFirstResponseTimeColor(firstToken)]
+        }
+      >
+        {firstToken == null ? t('N/A') : formatUseTime(firstToken)}
+      </span>
+      <span className='text-muted-foreground/60'> / </span>
+      {duration}
+    </span>
+  )
+}
+
 export function TimingCell(props: { log: PoolRequestLog }) {
   const { compact } = usePoolLogsView()
+  if (compact) return <CompactTiming log={props.log} />
   return (
     <TimingMetricsCell
       useTimeSec={props.log.latency_ms / 1000}
       completionTokens={props.log.output_tokens}
       frtMs={props.log.ttft_ms}
       isStream={props.log.stream}
-      compact={compact}
     />
+  )
+}
+
+export function ModelCell(props: { log: PoolRequestLog }) {
+  const { compact } = usePoolLogsView()
+  const log = props.log
+  const upstream =
+    log.upstream_model && log.upstream_model !== log.model
+      ? log.upstream_model
+      : undefined
+  return (
+    // Compact rows keep the badge and the mapped-model mark on one line.
+    <div className={cn(compact && 'whitespace-nowrap [&_button]:flex-nowrap')}>
+      <ModelBadge modelName={log.model} actualModel={upstream} />
+    </div>
   )
 }
 
@@ -93,6 +166,7 @@ export function StreamCell(props: { log: PoolRequestLog }) {
     <StreamTpsCell
       isStream={log.stream}
       compact={compact}
+      className={cn(compact && 'whitespace-nowrap')}
       tokensPerSecond={
         seconds > 0 && log.output_tokens > 0
           ? log.output_tokens / seconds
@@ -143,7 +217,17 @@ export function DetailsToggleCell(props: { log: PoolRequestLog }) {
       className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
       aria-expanded={expanded}
       aria-label={expanded ? t('Collapse details') : t('Expand details')}
-      onClick={() => toggleExpanded(log.id)}
+      onClick={(event) => {
+        // Opening a row must not move the table sideways: keep scrollLeft.
+        const scroller = findHorizontalScroller(event.currentTarget)
+        const left = scroller?.scrollLeft ?? 0
+        toggleExpanded(log.id)
+        if (scroller) {
+          requestAnimationFrame(() => {
+            scroller.scrollLeft = left
+          })
+        }
+      }}
     >
       <ChevronDown
         aria-hidden

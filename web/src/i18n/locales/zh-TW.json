@@ -8015,6 +8015,8 @@
     "Price breakdown": "標價分解",
     "No pool requests match these filters.": "沒有符合篩選條件的請求記錄。",
     "The time range can span at most 31 days and must start before it ends.": "時間範圍最長 31 天，且開始時間要早於結束時間。",
-    "A filter value is not valid.": "篩選條件的值無效。"
+    "A filter value is not valid.": "篩選條件的值無效。",
+    "Supplier_poolLogs": "供應商",
+    "All suppliers_poolLogs": "全部供應商"
   }
 }

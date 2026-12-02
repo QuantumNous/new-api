@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -24,11 +25,19 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import { formatListCostUSD } from '../lib/format'
+import { useScrollerWidth } from '../lib/scroller'
 import type { PoolRequestLog } from '../types'
 
-/** The expanded part of a row: identifiers and fields too wide for columns. */
+/**
+ * The expanded part of a row: identifiers and fields too wide for columns.
+ * The row spans the whole table, which can be wider than the view; the panel
+ * sticks to the left edge of the scroll area and takes its visible width, so
+ * it stays in view however far the table is scrolled.
+ */
 export function PoolLogDetails(props: { log: PoolRequestLog }) {
   const { t, i18n } = useTranslation()
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null)
+  const viewWidth = useScrollerWidth(panel)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const log = props.log
   const dash = <span className='text-muted-foreground/60'>-</span>
@@ -42,7 +51,9 @@ export function PoolLogDetails(props: { log: PoolRequestLog }) {
 
   return (
     <div
-      className='grid gap-x-8 gap-y-1.5 py-1 sm:grid-cols-2'
+      ref={setPanel}
+      className='sticky left-0 box-border grid gap-x-8 gap-y-1.5 px-4 py-3 whitespace-normal sm:grid-cols-2'
+      style={viewWidth ? { width: viewWidth } : undefined}
       data-testid={`pool-log-details-${log.id}`}
     >
       <DetailRow
