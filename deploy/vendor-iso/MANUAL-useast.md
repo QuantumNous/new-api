@@ -1,7 +1,7 @@
 # 供应商平台 · 美东生产上线手册（手动执行版）
 
 > 2026-12-01 晚定稿。执行人：你本人，用你自己的阿里云控制台身份和 Cloudflare 账号。
-> 本文自成一体，照着从上往下做即可；`RUNBOOK.md` 是设计依据和附录（多副本、备用安全组、号商权限表、本地实测记录），两份冲突时以本文为准。
+> 本文自成一体，照着从上往下做即可；`RUNBOOK.md` 是设计依据和附录（多实例、备用安全组、号商权限表、本地实测记录），两份冲突时以本文为准。
 > 物料目录：`Lightspeed-Intelligence/new-api` **main** 分支的 `deploy/vendor-iso/`（PR #1–#4 已全部合入；镜像也从 main 构建，见 C4）。
 >
 > **12-02 定**：号商域名先用测试域名 **`vendor-test.fantacy.live`**（现有 zone `fantacy.live` 下的子域名，Cloudflare Pro 套餐）；以后换正式域名只重做 CF1–CF7。下文 `<VENDOR_DOMAIN>` 一律替换成它。
@@ -162,7 +162,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 
 | 类别 | 名字 |
 |---|---|
-| 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
+| 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment `vendor-newapi`（主实例）、`vendor-newapi-slave`（从实例），Service `vendor-newapi`；一次性 Pod `vendor-psql` |
 | PG 库 | `newapi`（owner `newapi_app`）；`probe`（owner `pg_probe`，只在做 N7 时建，验完删） |
 | PG 账号 | `newapi_app`（New API 用，拥有全部表）；`gateway_pool`（网关用；12-02 晚起对全部表可读写，channels 有行级策略，契约第 6 节）；`pg_probe`（只在做 N7 时建） |
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`，5 个键：`SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`；生产 `vendor-iso-test/pg-probe`（N7）；生产网关命名空间 `vendor-pool-gateway`（P10） |
@@ -614,7 +614,7 @@ kubectl -n vendor-platform create secret generic vendor-newapi \
 wipe "$S/SQL_DSN"
 ```
 
-密码只从文件读进 Python 进程，不出现在进程列表。**12-02 美东实测踩过的坑**：手工替换过的密码文件末尾带换行（`pbpaste > 文件` 或编辑器保存都会带），原样拼进 DSN 会让 New API 报 `password authentication failed`；密码里有 `@ : / ? # %` 等字符时不编码会把 URL 拆错。上面的写法两种都处理了。改了密码要重建 `SQL_DSN` 后 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi`。
+密码只从文件读进 Python 进程，不出现在进程列表。**12-02 美东实测踩过的坑**：手工替换过的密码文件末尾带换行（`pbpaste > 文件` 或编辑器保存都会带），原样拼进 DSN 会让 New API 报 `password authentication failed`；密码里有 `@ : / ? # %` 等字符时不编码会把 URL 拆错。上面的写法两种都处理了。改了密码要重建 `SQL_DSN` 后 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi`，`rollout status` 成功后再 `rollout restart deploy/vendor-newapi-slave`。
 
 - **怎么确认**：`kubectl -n vendor-platform describe secret vendor-newapi` 只显示键名和字节数：`SESSION_SECRET` 64、`CRYPTO_SECRET` 64、`POOL_KEY_ENCRYPTION_KEY` 44、`POOL_KEY_FINGERPRINT_KEY` 44、`SQL_DSN` 非 0。**不要**用 `get secret -o yaml` 看值。
 - **回滚**：`kubectl -n vendor-platform delete secret vendor-newapi`（重建前要重新生成 `$S/SQL_DSN`）。
@@ -636,6 +636,24 @@ grep -v '^[[:space:]]*#' "$RD" | grep -nE '[$][{]|<' && { echo '还有没替换�
   && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
 ```
 
+主实例 `rollout status` 成功（迁移已跑完）之后，同一个终端接着部署从实例。镜像和域名必须和主实例相同，检查照抄：
+
+```bash
+RS=~/vendor-iso-render/11-deployment-slave.yaml
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/11-deployment-slave.yaml" > "$RS"
+ok=1
+[ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
+case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esac
+grep -v '^[[:space:]]*#' "$RS" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
+[ "$ok" = 1 ] && kubectl apply -f "$RS" \
+  && kubectl -n vendor-platform rollout status deploy/vendor-newapi-slave --timeout=600s
+```
+
+以后每次发版都是这个顺序：先主实例（上面第一段），`rollout status` 成功后再从实例（第二段）。
+
+- **从单实例切到双实例（只做一次）**：线上已经跑着单实例时，第一次反过来，**先从后主**：先用线上主实例正在跑的同一个 digest 渲染并 apply `11-deployment-slave.yaml`，等 `rollout status` 成功、从实例进了 ALB 后端，再 apply 新的 `10-deployment.yaml`。新版主实例的 Pod 模板多了 `node-role: master` 标签，apply 会触发一次 Recreate；先有从实例，这一次也不断。之后的发版再按「先主后从」。
+- **流水线账号**：流水线用的 ServiceAccount `yunxiao-deployer` 的 Role 按名字授权（`resourceNames`）。双实例后要包含 `vendor-newapi-slave`，否则流水线能发主实例、发不了从实例。
+
 Deployment 里和今晚决定有关的环境变量（其余见文件注释）：
 
 | 变量 | 生效值 | 代码默认值 | 作用 |
@@ -646,15 +664,18 @@ Deployment 里和今晚决定有关的环境变量（其余见文件注释）：
 | `CHANNEL_TEST_ENABLED` / `CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED` / `UPDATE_TASK` | `false` | `false` / `true` / `true` | 关掉会主动访问上游的后台任务 |
 | `SQL_MAX_OPEN_CONNS` | `20` | `1000` | 连接池上限 |
 
-- **为什么 1 副本、Recreate**：只有 master 跑数据库迁移和定时任务（RUNBOOK 附录 A）。
+- **为什么 1 主 1 从、主实例 Recreate**：只有 master 跑数据库迁移和定时任务，同一时刻只能有一个 master，主实例不能滚动发布；从实例（`NODE_TYPE=slave`）可以滚动，主实例重建的几十秒由它接流量，入口不断。主实例重建期间接流量的是旧版本的从实例，所以数据库迁移必须向后兼容（只加表、加列，不删、不改名）。详见 RUNBOOK 附录 A。
+- **两个 Deployment 的 Pod 都带 `app=vendor-newapi`**：Service、网络策略、ALB 后端按这个标签选 Pod，两个实例自动都在里面。`kubectl logs/exec/port-forward deploy/vendor-newapi` 按主实例的 selector（只有 `app`）挑 Pod，可能挑到从实例；要看主实例用 `-l app=vendor-newapi,node-role=master`。
 
 | 怎么确认 | 期望 |
 |---|---|
-| `kubectl -n vendor-platform get pod -l app=vendor-newapi -o wide` | `1/1 Running`，IP 在 `10.88.1.0/24` |
-| `kubectl -n vendor-platform logs deploy/vendor-newapi \| head -30` | 有 `using PostgreSQL as database`、`system is not initialized and no root user exists`；没有 `FATAL` |
+| `kubectl -n vendor-platform get pod -l app=vendor-newapi -L node-role -o wide` | 两个 Pod 都 `1/1 Running`，`NODE-ROLE` 一个 `master` 一个 `slave`，IP 都在 `10.88.1.0/24` |
+| `kubectl -n vendor-platform get endpoints vendor-newapi` | 两个 Pod 的 IP 都在 |
+| `kubectl -n vendor-platform logs -l app=vendor-newapi,node-role=master --tail=-1 \| head -30` | 有 `using PostgreSQL as database`、`database migration started`；首次部署还有 `system is not initialized and no root user exists`；没有 `FATAL` |
+| `kubectl -n vendor-platform logs -l app=vendor-newapi,node-role=slave --tail=-1 \| head -30` | 有 `using PostgreSQL as database`，**没有** `database migration started`；没有 `FATAL` |
 
 - **起不来**：`describe pod` 看事件，对照第 13 节。
-- **回滚**：`kubectl -n vendor-platform rollout undo deploy/vendor-newapi`；首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi svc/vendor-newapi`。
+- **回滚**：两个都退，先从后主：`kubectl -n vendor-platform rollout undo deploy/vendor-newapi-slave`，成功后 `kubectl -n vendor-platform rollout undo deploy/vendor-newapi`。新版本做过的数据库迁移不回退（向后兼容，旧版本能跑）。首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi-slave deploy/vendor-newapi svc/vendor-newapi`。
 
 ### A3 首次初始化：建 root、关注册（必做，T3 + T2；**CF4 之前必须做完**）
 
@@ -841,19 +862,21 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 
 1. **域名所在 zone 已在 Cloudflare**（子域名挂在现有 zone 下）：跳过这一项，注意第 2 节 P9 的限制。
 2. **新域名、新 zone**：Cloudflare 控制台 → Add a domain（添加站点）→ 输入主域 → 选套餐 → Cloudflare 给出两个 nameserver → 到域名注册商把 NS 改成这两个 → 等 zone 状态变 **Active**（几分钟到几小时）。
-3. **A2 用的是占位域名时**，换成正式域名重新部署（Recreate，Pod 重启约 1–2 分钟，还没有号商在用）：
+3. **A2 用的是占位域名时**，换成正式域名重新部署（先主后从，同 A2；主实例 Recreate 期间从实例接流量）：
    ```bash
-   # T2（接着 A2 的终端，要有 $IMAGE、$RD；新终端就按 A2 重新设这两个变量）
+   # T2（接着 A2 的终端，要有 $IMAGE、$RD、$RS；新终端就按 A2 重新设这三个变量）
    VENDOR_DOMAIN='<VENDOR_DOMAIN>'
    sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/10-deployment.yaml" > "$RD"
-   grep -v '^[[:space:]]*#' "$RD" | grep -nE '[$][{]|<|vendor-pending' && echo '还有占位，不要 apply'
-   kubectl apply -f "$RD" && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
+   sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/11-deployment-slave.yaml" > "$RS"
+   grep -v '^[[:space:]]*#' "$RD" "$RS" | grep -nE '[$][{]|<|vendor-pending' && echo '还有占位，不要 apply'
+   kubectl apply -f "$RD" && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s \
+     && kubectl apply -f "$RS" && kubectl -n vendor-platform rollout status deploy/vendor-newapi-slave --timeout=600s
    # T3 的 port-forward 会断，重开；然后改站点地址（$d/root.hdr 失效的话重跑 A3 第 2 步登录）
    printf '{"key":"ServerAddress","value":"https://%s"}' "$VENDOR_DOMAIN" \
      | curl -s -X PUT -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/option/; echo
    ```
-- **怎么确认**：zone 为 Active；`kubectl -n vendor-platform get deploy vendor-newapi -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SESSION_COOKIE_TRUSTED_URL")].value}'` 是 `https://<VENDOR_DOMAIN>`。
-- **回滚**：注册商把 NS 改回去；Deployment 用 `rollout undo`。
+- **怎么确认**：zone 为 Active；`kubectl -n vendor-platform get deploy vendor-newapi vendor-newapi-slave -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].env[?(@.name=="SESSION_COOKIE_TRUSTED_URL")].value}{"\n"}{end}'` 两行都是 `https://<VENDOR_DOMAIN>`。
+- **回滚**：注册商把 NS 改回去；两个 Deployment 用 `rollout undo`（先从后主，同 A2）。
 
 ### CF2 源站证书（必做，二选一）
 
@@ -1078,7 +1101,7 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
 ```
 
 - **期望**：两行都是「缺 [] 多 []」。
-- **有差异**：同时改 `30-albconfig.yaml` 的 `aclEntries` 和 `10-deployment.yaml` 的 `TRUSTED_PROXIES`，提 PR；合入后重新渲染并 `kubectl apply` 两个文件（AlbConfig 的白名单可以原地更新；Deployment 会重启 Pod）。
+- **有差异**：同时改 `30-albconfig.yaml` 的 `aclEntries` 和 `10-deployment.yaml`、`11-deployment-slave.yaml` 两处的 `TRUSTED_PROXIES`，提 PR；合入后重新渲染并 `kubectl apply`（AlbConfig 的白名单可以原地更新；两个 Deployment 按 A2 先主后从发布）。
 
 ---
 
@@ -1103,7 +1126,7 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
   1. 号商用上号器传 1 个 key。
   2. 号商 `GET /api/channel/` 只看到这一条，`pool_status` 是 `pending`（网关还没写 key_stats），响应里没有 `key` 字段；`/api/supplier/summary` 的 `keys.pending` 是 1。
   3. 你在 T2 跑 `psql_as gateway_pool 92_gateway_rw_check`（V2）：`encrypted_keys` 增加 1、`plaintext_keys_expect_0` 是 0。
-  4. 没有发生测活：`kubectl -n vendor-platform logs deploy/vendor-newapi --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出。
+  4. 没有发生测活：`kubectl -n vendor-platform logs -l app=vendor-newapi --prefix --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出（两个实例一起看）。
 - **回滚**：号商或 root 撤销令牌；root 删除该渠道。
 
 ### A10 交接给网关同学（必做；**[P10]** 网关发布时做）
@@ -1169,7 +1192,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | 1 | Cloudflare 删 `<VENDOR_DOMAIN>` 的 DNS 记录（先切断号商入口） | 可（重加） |
 | 2 | Cloudflare 删 `vendor-iso-` 开头的规则；吊销 Origin CA 证书 | 可（重建） |
 | 3 | `kubectl delete -f ~/vendor-iso-render/31-ingress.yaml -f ~/vendor-iso-render/30-albconfig.yaml`；数字证书管理服务删 `vendor-iso-origin` | 可 |
-| 4 | `kubectl -n vendor-platform scale deploy/vendor-newapi --replicas=0` | 可 |
+| 4 | `kubectl -n vendor-platform scale deploy/vendor-newapi-slave deploy/vendor-newapi --replicas=0` | 可 |
 | 5 | 要保留号商已上的 key：到此为止，库不动 | — |
 | 6 | 生产侧：删 P10 Secret（网关已引用就先回滚网关）→ 删 N3 路由（P2）→ 删 N4 路由 → 删对等连接（P1）→ 删 PG 白名单 `gateway_prod_b`（P3）；N7 没收尾就做 N9 | 可（重建） |
 | 7 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_pool` | **不可逆** |
@@ -1190,10 +1213,10 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | `go mod download` 报 `proxy.golang.org … EOF` | C4 | 本机到 Go 官方代理不稳 | C4 里的 `sed` 加 GOPROXY |
 | Pod `ImagePullBackOff`，事件里超时或解析失败 | C6、A2 | C3 没生效或 PrivateZone 没关联 | 看 ACR 访问控制状态 |
 | Pod `ImagePullBackOff`，401 / 403 | C6、A2 | ECI 免密没生效（Q9） | C6 的拉取 Secret 做法 |
-| `CreateContainerConfigError`，`couldn't find key POOL_KEY_FINGERPRINT_KEY` | A2 | Secret 是按旧版 4 项建的 | 删 Secret，按 A1 重建 5 项，再 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi` |
+| `CreateContainerConfigError`，`couldn't find key POOL_KEY_FINGERPRINT_KEY` | A2 | Secret 是按旧版 4 项建的 | 删 Secret，按 A1 重建 5 项，再 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi`，`rollout status` 成功后再 `rollout restart deploy/vendor-newapi-slave` |
 | 日志 `invalid SESSION_COOKIE_TRUSTED_URL` | A2 | 域名占位没替换 | 按 A2 重新渲染 |
 | 日志 `POOL_KEY_ENCRYPTION_KEY must be the base64 encoding of 32 bytes` | A2、A5 | 文件被改过（多了换行、长度不对） | 长度应为 44；从密码库恢复原值（已加密过数据就**不能**换新的） |
-| 连库失败 / `password authentication failed` | A2 | `SQL_DSN` 里的密码或 sslmode 不对；最常见是密码文件末尾带换行、或含特殊字符没做 URL 编码（12-02 美东实测） | 按 A1 的 Python 写法重建 `SQL_DSN`（去换行 + URL 编码），再 `rollout restart`；Q7 的 sslmode |
+| 连库失败 / `password authentication failed` | A2 | `SQL_DSN` 里的密码或 sslmode 不对；最常见是密码文件末尾带换行、或含特殊字符没做 URL 编码（12-02 美东实测） | 按 A1 的 Python 写法重建 `SQL_DSN`（去换行 + URL 编码），再按上面先主后从 `rollout restart` 两个 Deployment；Q7 的 sslmode |
 | 日志里连库报 `lookup …rds-aliyun-america.rds.aliyuncs.com … i/o timeout`，时好时坏 | A2、C6 | 托管 CoreDNS 不是 Pod，后端是 VPC 里的两个地址（12-02 实测 10.88.1.125、10.88.2.139）；网络策略只放了 Pod 选择器的 53 会全挂。另一个坑：ECI 的网络策略实现里，同一网段命中两条出方向规则时只认其中一条的端口，所以 `10.88.2.0/24` 那条规则也要带 53 | 用 main 的 `40-networkpolicy.yaml`（PR #6、#7 已修）重新 apply；验证：`kubectl -n vendor-platform exec vendor-psql -- sh -c 'for i in $(seq 20); do getent hosts "$H" >/dev/null && echo ok || echo fail; done' \| sort \| uniq -c` 全是 ok |
 | psql Pod `ImagePullBackOff`，镜像是 `docker.io/…` | C6 | 隔离区出不了公网，拉不到 Docker Hub | C5 用流水线转存，Pod 的 `image` 写 ACR VPC 地址 + digest |
 | `must be owner of schema public` | A4 | 库 owner 不是 `newapi_app` 或版本差异 | 高权限账号执行 01 的 schema 两行 |

@@ -417,14 +417,20 @@ case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esa
 grep -v '^[[:space:]]*#' "$R" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
 [ "$ok" = 1 ] && kubectl apply -f "$R" -f deploy/vendor-iso/k8s/20-service.yaml \
   && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
+# 主实例成功后再部署从实例，同一个镜像和域名
+RS=~/vendor-iso-render/11-deployment-slave.yaml
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" deploy/vendor-iso/k8s/11-deployment-slave.yaml > "$RS"
+grep -v '^[[:space:]]*#' "$RS" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
+[ "$ok" = 1 ] && kubectl apply -f "$RS" \
+  && kubectl -n vendor-platform rollout status deploy/vendor-newapi-slave --timeout=600s
 ```
 
-- **为什么 1 副本、Recreate**：只有 master 跑数据库迁移和定时任务；滚动发布会短暂出现两个 master。详见附录 A。
+- **为什么 1 主 1 从**：只有 master 跑数据库迁移和定时任务，主实例只能 Recreate；从实例滚动发布，主实例重建期间由它接流量。发布顺序固定先主后从，迁移必须向后兼容。详见附录 A；逐步操作以 MANUAL-useast A2 为准（含从单实例切到双实例的一次性顺序）。
 - **怎么验**：
-  - Pod `1/1 Running`，`kubectl -n vendor-platform get pod -l app=vendor-newapi -o wide` 的 IP 在 `10.88.1.0/24`。
-  - `kubectl -n vendor-platform logs deploy/vendor-newapi | head -30` 有 `using PostgreSQL as database` 和 `system is not initialized and no root user exists`，没有 `FATAL`。
+  - `kubectl -n vendor-platform get pod -l app=vendor-newapi -L node-role -o wide`：两个 Pod `1/1 Running`，一个 `master` 一个 `slave`，IP 都在 `10.88.1.0/24`。
+  - `kubectl -n vendor-platform logs -l app=vendor-newapi,node-role=master --tail=-1 | head -30` 有 `using PostgreSQL as database` 和 `system is not initialized and no root user exists`，没有 `FATAL`。`deploy/vendor-newapi` 的 selector 只有 `app`，`logs deploy/vendor-newapi` 可能挑到从实例，所以按标签选。
   - 起不来：`describe pod` 看事件。拉镜像失败回 C6；`invalid SESSION_COOKIE_TRUSTED_URL` 是域名没替换；连库失败看 `SQL_DSN` 和 N6。
-- **回滚**：`kubectl -n vendor-platform rollout undo deploy/vendor-newapi`；首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi svc/vendor-newapi`。
+- **回滚**：先 `kubectl -n vendor-platform rollout undo deploy/vendor-newapi-slave`，再 `rollout undo deploy/vendor-newapi`；首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi-slave deploy/vendor-newapi svc/vendor-newapi`。
 
 ### A3 首次初始化：建 root、关注册（你，port-forward；入口建之前必须做完）
 
@@ -619,7 +625,7 @@ curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
   1. 号商用上号器传 1 个 key。
   2. 号商 `GET /api/channel/` 只看到这一条，`pool_status` 是 `pending`（网关还没写 key_stats），响应里没有 `key` 字段；`GET /api/supplier/summary` 的 `keys.pending` 是 1。
   3. `newapi_app` 查 `SELECT id, supplier_id, left(key, 7) FROM channels;`：这一条的 `supplier_id` 是 A6 的 `SUPPLIER_ID`，key 前缀 `enc:v1:`；A5 的我方 key 号商看不到。
-  4. 没有发生测活：`kubectl -n vendor-platform logs deploy/vendor-newapi --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出。
+  4. 没有发生测活：`kubectl -n vendor-platform logs -l app=vendor-newapi --prefix --since=30m | grep -iE 'test channel|auto.?disable'` 没有输出（两个实例一起看）。
 - **回滚**：号商或 root 撤销令牌；root 删除该渠道。
 
 ### A9 出网全禁验证（你）
@@ -656,7 +662,7 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 |---|---|---|
 | 1 | 删 DNS 记录（先切断号商入口） | 否 |
 | 2 | `kubectl delete -f ~/vendor-iso-render/31-ingress.yaml -f ~/vendor-iso-render/30-albconfig.yaml` | 否 |
-| 3 | `kubectl -n vendor-platform scale deploy/vendor-newapi --replicas=0` | 否 |
+| 3 | `kubectl -n vendor-platform scale deploy/vendor-newapi-slave deploy/vendor-newapi --replicas=0` | 否 |
 | 4 | 要保留号商已上的 key：到此为止，库不动 | — |
 | 5 | 生产侧：删 N3 路由（P2）→ 删 N4 路由 → 删对等连接（P1）→ 删 PG 白名单分组 `gateway_prod_b`（P3）；探针没删就 N9 | 否 |
 | 6 | 彻底放弃：PolarDB 控制台删库 `newapi`、删账号 `newapi_app`、`gateway_pool` | **是** |
@@ -666,21 +672,42 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
 
 ---
 
-## 附录 A 多副本：为什么先 1 个，升到 2 个要满足什么
+## 附录 A 多实例：1 主 1 从
 
-结论：今晚 1 副本，发布策略 Recreate。多副本**不要求 Redis**，但要求 `SESSION_SECRET`、`CRYPTO_SECRET` 各副本一致，并且只能有一个 master。
+结论（12-03 定）：1 个主实例 + 1 个从实例。原来 1 副本 + Recreate，每次发版入口断约 50 秒（返回 503），改成双实例后发版不断。不要求 Redis；两个实例共用 Secret `vendor-newapi`（`SESSION_SECRET`、`CRYPTO_SECRET` 一致），同一时刻只能有一个 master。
 
-| 问题 | 源码依据（v1.0.0-rc.52 核过，PR #2 未改这几处） | 对我们的影响 |
+| 实例 | 清单 | 副本 | 发布策略 | `NODE_TYPE` | Pod 标签 |
+|---|---|---|---|---|---|
+| 主 | `k8s/10-deployment.yaml`，Deployment `vendor-newapi` | 1 | Recreate | `master` | `app: vendor-newapi`、`node-role: master` |
+| 从 | `k8s/11-deployment-slave.yaml`，Deployment `vendor-newapi-slave` | 1 | RollingUpdate（`maxSurge: 1`、`maxUnavailable: 0`、`minReadySeconds: 10`） | `slave` | `app: vendor-newapi`、`node-role: slave` |
+
+- **入口怎么覆盖两个实例**：Service `vendor-newapi`（`20-service.yaml`）的 selector 和网络策略（`40-networkpolicy.yaml`）都按 `app` 选 Pod，从实例的 Pod 带同样的 `app: vendor-newapi`，不用改就被选中。
+- **主实例的 selector 为什么不改**：它只有 `app: vendor-newapi`，和从实例 Pod 的标签重叠。Deployment 的 selector 不可变，要改只能删了重建，删的那一下服务就断。重叠不影响各自管理 Pod：每个 ReplicaSet 的 selector 带 `pod-template-hash`，Pod 的 `ownerReferences` 指向各自的 ReplicaSet，主实例 Recreate 只删自己的 Pod（12-03 在真实集群上用两个临时 Deployment 实测）。副作用是 `kubectl logs/exec/port-forward deploy/vendor-newapi` 可能挑到从实例，要指定主实例就用 `-l app=vendor-newapi,node-role=master`。
+- **发布顺序固定先主后从**：主实例启动时迁移数据库，从实例不迁移，新版本的从实例要等表结构就位。从单实例第一次切到双实例时反过来先从后主（MANUAL-useast A2）。
+- **迁移必须向后兼容**：主实例重建的几十秒里，接流量的是旧版本的从实例，读写的是新版本迁移后的库。所以迁移只加表、加列，不删、不改名；要删列或改名，拆成两次发版（先发不再用旧列的代码，下一版再删）。回滚时迁移不回退，依据同一条。
+- **从实例的发布**：先起新 Pod，就绪后再等 10 秒（`minReadySeconds`）才停旧 Pod。新 Pod 就绪到 ALB 把它加进后端实测约 5 秒，等它进了后端再停旧的；旧 Pod 停前 `preStop` 睡 10 秒让 ALB 摘掉它。
+- **不加 PodDisruptionBudget**：集群是 ACK Serverless（ECI 虚拟节点），没有节点排空，PDB 防不住什么。
+
+| 问题 | 源码依据（12-03 按 main `97f1c063e` 核过） | 对我们的影响 |
 |---|---|---|
-| `NODE_TYPE` | `common/init.go`：`NODE_TYPE != "slave"` 就是 master。只有 master 跑数据库迁移（`model/main.go`）、重置内置角色权限（`service/authz/enforcer.go`）、系统定时任务（`service/system_task.go`）等 | 1 副本时它就是 master。升多副本用 1 个 master + N 个 slave（另建一个 `NODE_TYPE=slave` 的 Deployment） |
-| `SESSION_SECRET` | `common/constants.go`：不设就是进程启动时随机生成；登录令牌靠它签名 | 已从 Secret 注入 |
+| 只有 master 做的事 | `common/init.go`：`NODE_TYPE != "slave"` 就是 master。只有 master：数据库迁移（`model/main.go` 的 `migrateDB`、审计日志表迁移 `MigrateAuditLogs`）；重置并重写内置角色权限（`service/authz/enforcer.go`、`seed.go`）；启动时迁移废弃的前端配置项和敏感词（`main.go`）；后台任务：系统定时任务（`service/system_task.go`，库表 `system_task_locks` 加锁）、订阅额度重置（`service/subscription_reset_task.go`）、Codex 凭证自动刷新（`service/codex_credential_refresh_task.go`）、插件凭证刷新（`service/provider_plugin*.go`）、过期登录会话和一次性认证流程的清理（`service/auth_cleanup.go`） | 主实例 1 副本、Recreate，保证同一时刻只有一个 master。主实例重建的几十秒里这些后台任务暂停，起来后继续 |
+| 登录会话 | 库表 `user_sessions`；登录令牌用 `SESSION_SECRET` 签名 | 两个实例互认，号商不会因为请求落到另一个实例被登出 |
+| 二次验证凭证 `proof_token` | `POST /api/verify` 签发（`service/auth_token.go` 的 `IssueSecurityProof`）：先在库表 `auth_flows` 写一行，再用 `SESSION_SECRET` 派生的密钥签 JWT；使用时（`middleware/secure_verification.go` → `service.ConsumeOperationProof`）验签后在库里事务内核销。Passkey 验证的中间状态、二次验证失败计数也在库里 | 在一个实例验证、到另一个实例用，可以通过。号商建访问令牌不受双实例影响 |
+| 配置、渠道、权限 | 写入时给库里的版本号加一，每个实例每 3 秒查一次版本号、变了就重载（`service/node_sync.go`，`main.go` 的 `RegisterSyncTopic`）；另有每 `SYNC_FREQUENCY`（默认 60）秒的全量重载 | 一个实例上改了配置，另一个实例几秒内生效 |
+| 只在进程内存里的状态 | 邮箱验证码、密码重置码（`common/verification.go`）；限流计数（`middleware/rate-limit.go`，没配 Redis 时用进程内计数） | 邮箱验证码在一个实例生成、到另一个实例校验会失败。号商平台关了注册、不用邮箱验证，目前不受影响；以后开邮箱验证要先上 Redis 或改代码。限流各实例各算，实际上限翻倍 |
+| `SESSION_SECRET` | `common/constants.go`：不设就是进程启动时随机生成；登录令牌和 `proof_token` 都靠它签名 | 已从 Secret 注入，两个实例同一个值 |
 | `CRYPTO_SECRET` | `common/init.go`：不设就等于 `SESSION_SECRET` | 已单独从 Secret 注入，不能换 |
-| Redis | `common/redis.go`：不设 `REDIS_CONN_STRING` 就不启用；配置、渠道、权限的变更靠数据库版本号轮询同步（每 3 秒）和每 60 秒全量重载 | 不是必需。没有 Redis 时限流各副本各算 |
-| 数据库连接 | 代码默认 `SQL_MAX_OPEN_CONNS=1000` | 已压到 20 |
+| Redis | `common/redis.go`：不设 `REDIS_CONN_STRING` 就不启用 | 不是必需。需要全局一致的限流或邮箱验证时再在隔离区里建 |
+| 数据库连接 | 代码默认 `SQL_MAX_OPEN_CONNS=1000` | 每个实例压到 20，两个实例最多 40；从实例滚动时短暂有 3 个 Pod，最多 60 |
 
-**为什么 1 个就够**：使用者是号商在后台和上号器里上 key，流量是人工操作量级；网关直接读 PG，不经过 New API，New API 重启几十秒不影响网关。
+**相对单实例变差的地方**：
 
-**升到 2 副本的条件（同时满足）**：有了可用性要求；新增一个 `NODE_TYPE=slave` 的 Deployment，两个 Deployment 共用同一个 Secret；slave 的 `eci-vswitch` 同样只放 1a，或者先把生产路由表的 `10.88.2.0/24` 收窄到 PG 的 IP 再放开 1b；加 PodDisruptionBudget；需要全局一致的限流时再在隔离区里建 Redis。
+- 两个版本会并存：主实例发完到从实例滚完，几十秒到几分钟里新旧版本同时接流量。前端页面、接口返回格式有不兼容改动时，号商可能在两次请求间看到不一致。
+- 主实例重建期间只有从实例一个 Pod 在接流量，这段时间没有冗余；从实例滚动期间主实例在，不受影响。
+- 后台任务只在主实例上跑，主实例重建期间暂停（同单实例）。
+- 限流上限翻倍，邮箱验证码不能跨实例（见上表）。
+
+**为什么不更多**：使用者是号商在后台和上号器里上 key，流量是人工操作量级；网关直接读 PG，不经过 New API。双实例是为了发版不断，不是为了容量。从实例的 `eci-vswitch` 和主实例一样只放 1a；要放开 1b 先把生产路由表的 `10.88.2.0/24` 收窄到 PG 的 IP。
 
 ## 附录 B 不支持 NetworkPolicy 时：ECI 专用安全组
 

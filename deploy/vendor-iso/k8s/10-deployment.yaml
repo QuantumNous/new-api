@@ -11,8 +11,24 @@
 #
 # 操作步骤见 MANUAL-useast.md（手动执行版，12-01 晚定稿）。
 #
-# 副本数固定 1，发布策略 Recreate：只有 master 跑数据库迁移和定时任务，滚动发布会短暂出现两个 master。
-# 理由和升到 2 副本的条件见 RUNBOOK 附录 A。
+# 双实例（12-03 定）：本文件是主实例，11-deployment-slave.yaml 是从实例，两个 Deployment 共用 Secret vendor-newapi。
+#   主实例 vendor-newapi：1 副本、Recreate、NODE_TYPE=master。只有 master 跑数据库迁移、重置内置角色权限和后台定时任务，
+#     同一时刻只能有一个 master，所以不能滚动发布（滚动会短暂出现两个 master）。
+#   从实例 vendor-newapi-slave：1 副本、RollingUpdate、NODE_TYPE=slave，不迁移、不跑定时任务。
+#   主实例重建的几十秒里由从实例接流量，入口不再断。
+#
+# 发布顺序固定先主后从：主实例启动时迁移数据库，从实例的新版本要等表结构就位。
+# 主实例重建期间接流量的是旧版本的从实例，所以数据库迁移必须向后兼容：只加表、加列，不删、不改名。
+#
+# selector 只有 app: vendor-newapi，和从实例 Pod 的标签重叠。不改它：Deployment 的 selector 不可变，改就得删了重建，
+# 删的那一下服务就断了。重叠不影响各自管理 Pod：每个 ReplicaSet 的 selector 带 pod-template-hash，
+# Pod 的 ownerReferences 指向各自的 ReplicaSet，主实例重建只删自己 ReplicaSet 的 Pod，不动从实例的 Pod
+# （12-03 在真实集群上用两个临时 Deployment 实测过）。Pod 模板加 node-role: master，方便按标签区分两个实例。
+# 副作用：kubectl logs/exec/port-forward deploy/vendor-newapi 按这个 selector 挑 Pod，可能挑到从实例；
+# 要看主实例就用 -l app=vendor-newapi,node-role=master。
+#
+# 不加 PodDisruptionBudget：集群是 ACK Serverless（ECI 虚拟节点），没有节点排空。
+# 理由和代价见 RUNBOOK 附录 A。
 #
 # Secret vendor-newapi（RUNBOOK A1 建；这里只引用名字和键名）：
 #   SESSION_SECRET           登录会话签名
@@ -43,6 +59,7 @@ spec:
     metadata:
       labels:
         app: vendor-newapi
+        node-role: master
         app.kubernetes.io/part-of: vendor-iso
       annotations:
         # 不给 ECI 绑公网 EIP：隔离区出网全禁。
@@ -101,7 +118,7 @@ spec:
             # 代码默认值是 "33,3"（12-01 用户定放开 41、14）。main 已支持 41、14 的 cloud_type 和模型映射（MANUAL-useast C4 检查 2）。
             - name: VENDOR_ALLOWED_CHANNEL_TYPES
               value: "33,3,41,14"
-            # 单副本即 master（NODE_TYPE 不设 = master）。升多副本时新增的副本才设 slave。
+            # 主实例（NODE_TYPE 不设也是 master）。从实例在 11-deployment-slave.yaml，设 slave。
             - name: NODE_TYPE
               value: master
             - name: NODE_NAME

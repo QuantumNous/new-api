@@ -1,0 +1,184 @@
+# 供应商平台隔离区：New API 从实例（12-03 定双实例）。主实例和两者的关系见 10-deployment.yaml 文件头。
+#
+# 集群：隔离区 ACK Serverless（us-east-1，VPC vpc-0xijftdgk8g1m6sw7tcan 10.88.0.0/16）。不要 apply 到其他集群。
+#
+# 内容照 10-deployment.yaml 逐项抄，只有这几处不同：名字 vendor-newapi-slave；标签和 selector 带 node-role: slave；
+# NODE_TYPE=slave；滚动发布（maxSurge 1、maxUnavailable 0、minReadySeconds 10）。
+# 改 10-deployment.yaml 的镜像、环境变量、资源、探针、注解时，这里要同步改（TRUSTED_PROXIES 见 MANUAL-useast CF8）。
+#
+# ${image}、${vendor_domain} 的取值和渲染方式同主实例（MANUAL-useast A2），image 必须和主实例同一个 digest。
+#
+# 发布顺序固定先主后从：主实例启动时迁移数据库，从实例不迁移，新版本的从实例要等主实例把表结构迁好。
+# 主实例重建期间由旧版本的从实例接流量，所以迁移必须向后兼容（只加表、加列，不删、不改名）。
+#
+# 从实例不做的事（common/init.go：NODE_TYPE=slave）：数据库迁移、重置内置角色权限、启动时迁移旧配置项，
+# 以及系统定时任务、订阅额度重置、Codex 凭证和插件凭证刷新、过期会话和认证流程清理。
+# 登录会话、二次验证凭证（proof_token）都在库里，两个实例互认；配置、渠道、权限的变更几秒内同步到每个实例。
+# 只在进程内存里的：邮箱验证码、密码重置码、限流计数（没有 Redis）。影响见 RUNBOOK 附录 A。
+#
+# 滚动发布：先起新 Pod，就绪后再等 minReadySeconds 10 秒才停旧 Pod。新 Pod 就绪到 ALB 把它加进后端实测约 5 秒，
+# 等它进了后端再停旧的。旧 Pod 停之前 preStop 先睡 10 秒，让 ALB 摘掉它。
+#
+# Secret vendor-newapi 与主实例共用，键名见 10-deployment.yaml 文件头。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vendor-newapi-slave
+  namespace: vendor-platform
+  labels:
+    app: vendor-newapi
+    node-role: slave
+    app.kubernetes.io/part-of: vendor-iso
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: vendor-newapi
+      node-role: slave
+  template:
+    metadata:
+      labels:
+        app: vendor-newapi
+        node-role: slave
+        app.kubernetes.io/part-of: vendor-iso
+      annotations:
+        # 不给 ECI 绑公网 EIP：隔离区出网全禁。
+        k8s.aliyun.com/eci-with-eip: "false"
+        # 免密拉同账号美东 ACR 企业版 lightspeed（cri-osnpqvv6y9x9qrqw），走它的 VPC 地址。
+        # 不生效时（Pod 事件里拉镜像 401/403）改用 imagePullSecrets，见 RUNBOOK C6「拉不到镜像时」。
+        k8s.aliyun.com/acr-instance-ids: "cri-osnpqvv6y9x9qrqw"
+        # 只放在交换机 1a（10.88.1.0/24）。1b（10.88.2.0/24）是 PolarDB 所在段，生产路由表把它指向了对等连接，
+        # Pod 不放进这一段，生产侧就没有到 Pod 的路由。
+        k8s.aliyun.com/eci-vswitch: "vsw-0xi2pijvf6nh70kzi2quj"
+        # 若集群不支持 NetworkPolicy（RUNBOOK C1 / 附录 B），改用专用安全组：去掉下一行注释并填安全组 ID。
+        # k8s.aliyun.com/eci-security-group: "<SG_VENDOR_NEWAPI_POD>"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: new-api
+          image: ${image}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "3000"
+            - name: TZ
+              value: UTC
+            - name: SQL_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: SQL_DSN
+            - name: SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: SESSION_SECRET
+            - name: CRYPTO_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: CRYPTO_SECRET
+            - name: POOL_KEY_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: POOL_KEY_ENCRYPTION_KEY
+            - name: POOL_KEY_FINGERPRINT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: POOL_KEY_FINGERPRINT_KEY
+            # 供应商渠道允许的类型（PR #2 controller/supplier_channel.go）：33 = AWS，3 = Azure，41 = GCP Vertex，14 = Anthropic 原厂。
+            # 代码默认值是 "33,3"（12-01 用户定放开 41、14）。main 已支持 41、14 的 cloud_type 和模型映射（MANUAL-useast C4 检查 2）。
+            - name: VENDOR_ALLOWED_CHANNEL_TYPES
+              value: "33,3,41,14"
+            # 从实例：不迁移数据库、不跑定时任务。
+            - name: NODE_TYPE
+              value: slave
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # 连接池：代码默认 MaxOpen=1000，压到 20。
+            - name: SQL_MAX_OPEN_CONNS
+              value: "20"
+            - name: SQL_MAX_IDLE_CONNS
+              value: "5"
+            # 取客户端真实 IP：New API 用 gin 的 c.ClientIP()，只认 X-Forwarded-For / X-Real-IP，不读 CF-Connecting-IP。
+            # 链路是 号商 → Cloudflare → ALB → Pod：ALB 在 X-Forwarded-For 末尾追加 Cloudflare 回源 IP，
+            # gin 从右往左跳过受信地址，所以要同时信任 ALB 所在段（10.88.0.0/16）和 Cloudflare 回源 IPv4 段。
+            # Cloudflare 段取自 https://api.cloudflare.com/client/v4/ips（2026-12-01，etag 38f79d050aa027e3be3865e495dcc9bc，15 段），
+            # 和 30-albconfig.yaml 的 aclEntries 必须一致；定期核对见 MANUAL-useast CF8。
+            - name: TRUSTED_PROXIES
+              value: "10.88.0.0/16,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22"
+            # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这个域名。
+            - name: SESSION_COOKIE_SECURE
+              value: "true"
+            - name: SESSION_COOKIE_TRUSTED_URL
+              value: https://${vendor_domain}
+            # 隔离区 New API 只存凭证不中转，关掉会主动访问上游的后台任务（出网本来就禁，这里避免无谓的失败重试）。
+            # CHANNEL_TEST_ENABLED=false 会强制覆盖界面上的「定时测试渠道」开关。
+            - name: CHANNEL_TEST_ENABLED
+              value: "false"
+            - name: CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED
+              value: "false"
+            - name: UPDATE_TASK
+              value: "false"
+            - name: SHUTDOWN_TIMEOUT_SECONDS
+              value: "45"
+          resources:
+            # ECI 按 limits 取整到规格；1C2G 是 ECI 通用规格。本地实测空载内存约 90MiB。
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          # /api/status 只读内存里的配置，不打数据库，适合作探针。
+          startupProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
