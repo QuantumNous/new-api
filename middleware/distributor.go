@@ -122,6 +122,11 @@ func Distribute() func(c *gin.Context) {
 				}
 				message := selectErr.Message
 				if selectErr.NoAvailableChannel {
+					if detail, pluginKey, found := rejectedPluginMessage(c); found {
+						logger.LogWarn(c, common.LogText("task_plugin subsystem=distribution event=rejected_plugin_binding group=%q model=%q plugin=%q reason=decode_rejected detail=%q", usingGroup, modelRequest.Model, pluginKey, detail))
+						abortWithOpenAiMessage(c, http.StatusBadRequest, detail)
+						return
+					}
 					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model)
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
@@ -137,6 +142,37 @@ func Distribute() func(c *gin.Context) {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}
+}
+
+// rejectedPluginMessage recovers the validation error of a rejected shared
+// endpoint candidate when the channel the request would have used binds that
+// plugin. Distribution found no channel because every accepted candidate lacks
+// a serving channel; the channel that did serve the model refused the request,
+// and its error explains the failure far better than "no available channel".
+func rejectedPluginMessage(c *gin.Context) (detail, pluginKey string, found bool) {
+	value, exists := c.Get(contextKeyTaskPluginEndpointRejections)
+	if !exists {
+		return "", "", false
+	}
+	rejections, ok := value.([]taskPluginRejection)
+	if !ok || len(rejections) == 0 {
+		return "", "", false
+	}
+	value, exists = c.Get(contextKeyTaskPluginEndpointSelection)
+	if !exists {
+		return "", "", false
+	}
+	selected, ok := value.(taskPluginEndpointSelection)
+	if !ok || selected.Channel == nil || selected.Channel.Status != common.ChannelStatusEnabled {
+		return "", "", false
+	}
+	setting := selected.Channel.GetSetting()
+	for _, rejection := range rejections {
+		if setting.BindsTaskPlugin(rejection.PluginKey) {
+			return rejection.Detail, rejection.PluginKey, true
+		}
+	}
+	return "", "", false
 }
 
 // noAvailableChannelMessage explains a 503 for a task-plugin-claimed model.

@@ -288,6 +288,79 @@ func TestNoAvailableChannelMessageWithoutPlugin(t *testing.T) {
 	assert.Contains(t, generic, "gpt-4o")
 }
 
+func distributorRejectingPluginSource() string {
+	return fmt.Sprintf(`
+export const meta = {
+  apiVersion: 1,
+  key: %q,
+  name: %q,
+  version: "1.0.0",
+  author: {name: "Test"},
+  models: ["task-model"],
+  fetchMode: "per_task",
+  protocols: [{name: "openai_responses", supports: ["stream", "sync", "background"]}],
+};
+export function buildSubmitRequest() { return {}; }
+export function parseSubmitResponse() { return {taskId: "task"}; }
+export function buildQueryRequest() { return {}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+export const protocols = {openai_responses: {
+  decodeRequest: function(ctx) { if (!ctx.body.value || !ctx.body.value.prompt) throw new Error("prompt is required"); return {kind: "submit", model: "task-model", requestBody: ctx.body.value}; },
+  renderEvents: function() { return {events: [], state: null, done: false}; },
+  renderFinal: function() { return {output: []}; },
+}};
+`, "strict-provider", "Strict Provider")
+}
+
+// A shared endpoint with an accepting and a rejecting candidate: when the
+// channel serving the model binds the rejected candidate and no channel binds
+// an accepted one, the client gets the rejected plugin's validation error
+// instead of the generic no-channel 503.
+func TestDistributeSurfacesRejectedPluginErrorForBoundChannel(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousCacheEnabled := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousCacheEnabled })
+
+	const group = "private-plugin-rejection-test-group"
+	registry := jsplugin.NewRegistry()
+	_, err := registry.Register(distributorEndpointPluginSource("lenient-provider", constant.ChannelTypeKling), jsplugin.Options{})
+	require.NoError(t, err)
+	_, err = registry.Register(distributorRejectingPluginSource(), jsplugin.Options{})
+	require.NoError(t, err)
+	generation := registry.Generation()
+	candidates := generation.LookupEndpointCandidates("POST", "/v1/responses", "task-model")
+	require.Len(t, candidates, 2)
+
+	router := gin.New()
+	router.POST("/v1/responses", func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
+		c.Set("resolved_task_model", "task-model")
+		c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: candidates[0].Plugin})
+		c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{
+			Generation: generation, Plugin: candidates[0].Plugin,
+			Protocol: candidates[0].Protocol, Operation: candidates[0].Operation,
+			Model: "task-model", Candidates: candidates,
+		})
+		// The endpoint pre-selection chose the only channel serving the model,
+		// a type-61 channel bound to the plugin that rejects the request.
+		channel := &model.Channel{Id: 999, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled}
+		channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "strict-provider"})
+		c.Set(contextKeyTaskPluginEndpointSelection, taskPluginEndpointSelection{Generation: generation, Channel: channel, Model: "task-model"})
+	}, PrepareTaskPluginEndpoint(), Distribute(), func(c *gin.Context) {
+		t.Error("rejected requests must stop before the relay handler")
+		c.Status(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"task-model"}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "prompt is required")
+	assert.NotContains(t, recorder.Body.String(), "no available channel")
+}
+
 func TestSharedEndpointRebindsToSelectedType61Plugin(t *testing.T) {
 	registry := jsplugin.NewRegistry()
 	for _, key := range []string{"alpha", "beta"} {

@@ -42,6 +42,17 @@ type taskPluginEndpointSelection struct {
 	Model      string
 }
 
+const contextKeyTaskPluginEndpointRejections = "task_plugin_endpoint_rejections"
+
+// taskPluginRejection is one candidate's decode failure on a shared endpoint
+// that another candidate accepted. The distributor reads it when the channel
+// the request would have used binds the rejected plugin, so the client sees
+// the plugin's own validation error instead of "no available channel".
+type taskPluginRejection struct {
+	PluginKey string
+	Detail    string
+}
+
 var errTaskPluginUnsupportedMediaType = errors.New("unsupported task plugin media type")
 
 const taskPluginInvalidRouteResult = "plugin returned an invalid route result"
@@ -866,6 +877,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 		var resolvedBodyText json.RawMessage
 		var failures []string
 		rejectedPlugins := make(map[string][]string)
+		rejections := make([]taskPluginRejection, 0, len(candidates))
 		for _, candidate := range candidates {
 			candidateContext := protocolContext
 			candidateContext.Protocol = candidate.Protocol
@@ -906,6 +918,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 					failures = append(failures, detail)
 				}
 				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
+				rejections = append(rejections, taskPluginRejection{PluginKey: candidate.Plugin.Meta.Key, Detail: detail})
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -923,6 +936,12 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			}
 			abortWithOpenAiMessage(c, http.StatusBadRequest, strings.Join(failures, "; "))
 			return
+		}
+		if len(rejections) > 0 {
+			// A later distribution failure then knows which bound plugin
+			// refused the request and can surface its error instead of the
+			// generic no-channel message.
+			c.Set(contextKeyTaskPluginEndpointRejections, rejections)
 		}
 		pinned.Candidates = accepted
 		pinned.Plugin = accepted[0].Plugin
