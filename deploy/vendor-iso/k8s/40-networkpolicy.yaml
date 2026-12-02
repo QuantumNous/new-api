@@ -93,3 +93,12 @@ spec:
       ports:
         - protocol: TCP
           port: 3000
+    # 1b 交换机网段单独再写一条（2026-12-02 美东实测）：只靠上面的 10.88.0.0/16，ECI 的网络策略实现（Poseidon）
+    # 放不进 1b 区（10.88.2.0/24）来的连接，1b 的 ALB 节点回源超时，Cloudflare 部分机房稳定 504；加上这条后两区都通。
+    # 和出方向 DNS 那处同一类问题（PR #6、#7）。1a 是 Pod 所在网段，实测不需要单独写；以后 Pod 落到 1b 时再验 1a。
+    - from:
+        - ipBlock:
+            cidr: 10.88.2.0/24
+      ports:
+        - protocol: TCP
+          port: 3000

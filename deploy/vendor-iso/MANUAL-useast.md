@@ -1198,7 +1198,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | `channel type is not allowed for vendor channels` | A8、V7 | 类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES` | 核对 Deployment 渲染值；41、14 要 PR #2 支持（C4 检查 2） |
 | `no model is mapped for this cloud type` / `models not in the pool model map for …` | A8 | 模型映射没配或 cloud_type 不对 | A6 第 4 步补映射（Q6） |
 | `VENDOR_SUPPLIER_NOT_BOUND` | A6、A8 | 号商账号没绑供应商 | A6 第 3 步 |
-| ALB 后端健康检查一直不健康 | CF4 | 集群安全组入方向没放 3000，或网络策略 | 安全组入方向加 `10.88.0.0/16` TCP 3000；看 `40-networkpolicy.yaml` 第 3 条 |
+| ALB 后端健康检查一直不健康；或 Cloudflare 部分机房稳定 504（另一些机房 200） | CF4、CF7 | 集群安全组入方向没放 3000；或网络策略只写了 `10.88.0.0/16`，ECI 放不进另一个可用区的 ALB 节点（12-02 美东实测：1b 区 ALB 回源超时） | 安全组入方向加 `10.88.0.0/16` TCP 3000（必做，CF4 之前）；用 main 的 `40-networkpolicy.yaml` 重新 apply（第 3 条已含 1b 网段）。验证：Pod 日志里 `10.88.1.x` 和 `10.88.2.x` 两个网段的 ALB 地址都有请求 |
 | AlbConfig 改 `addressType` / `zoneMappings` 不生效 | CF4 | 只在创建时生效 | 删 AlbConfig 重建（ALB 会重建，DNS 名变，CF5 的 CNAME 要跟着改） |
 | Cloudflare 522（连接超时） | CF7、A8 | ALB 白名单没放 Cloudflare 段、Cloudflare 段变了，或 ALB 没有 443 监听 | CF4 核对；CF8 |
 | Cloudflare 521（源站拒绝） | CF7 | ALB 监听或后端不可用 | 看 ALB 监听和健康检查 |
