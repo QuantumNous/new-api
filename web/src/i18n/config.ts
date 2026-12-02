@@ -28,15 +28,33 @@ import ru from './locales/ru.json'
 import vi from './locales/vi.json'
 import zhTW from './locales/zh-TW.json'
 import zhCN from './locales/zh.json'
+import enOverlay from './overlays/en.json'
+import frOverlay from './overlays/fr.json'
+import jaOverlay from './overlays/ja.json'
+import ruOverlay from './overlays/ru.json'
+import viOverlay from './overlays/vi.json'
+import zhTWOverlay from './overlays/zh-TW.json'
+import zhCNOverlay from './overlays/zh.json'
+
+type LocaleResource = { translation: Record<string, string> }
+
+function mergeLocale(base: LocaleResource, overlay: LocaleResource): LocaleResource {
+  return {
+    translation: {
+      ...base.translation,
+      ...overlay.translation,
+    },
+  }
+}
 
 export const resources = {
-  en,
-  zhCN,
-  fr,
-  ru,
-  ja,
-  vi,
-  zhTW,
+  en: mergeLocale(en, enOverlay),
+  zhCN: mergeLocale(zhCN, zhCNOverlay),
+  fr: mergeLocale(fr, frOverlay),
+  ru: mergeLocale(ru, ruOverlay),
+  ja: mergeLocale(ja, jaOverlay),
+  vi: mergeLocale(vi, viOverlay),
+  zhTW: mergeLocale(zhTW, zhTWOverlay),
 } as const
 
 i18n

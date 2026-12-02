@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { resources } from './config'
 import { convertDetectedLanguage } from './languages'
 
 describe('convertDetectedLanguage', () => {
@@ -45,5 +46,15 @@ describe('convertDetectedLanguage', () => {
     expect(convertDetectedLanguage('en')).toBe('en')
     expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
     expect(convertDetectedLanguage('ja')).toBe('ja')
+  })
+})
+
+describe('i18n locale overlays', () => {
+  test('merges refact_main overlay additions and overrides on top of upstream locales', () => {
+    expect(resources.en.translation['Adaptive EWMA']).toBe('Adaptive EWMA')
+    expect(resources.en.translation['e.g. New API Console']).toBe(
+      'e.g. HMaas Console',
+    )
+    expect(resources.zhCN.translation['Adaptive EWMA']).toBeTruthy()
   })
 })
