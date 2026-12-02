@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "vertex-ai", "vidu", "xai", "yisu"}
+var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "ucloud", "vertex-ai", "vidu", "xai", "yisu"}
 
 func TestBuiltInVendorPluginsDeclareNativeRoutesAndLegacyChannelTypes(t *testing.T) {
 	generation := jsplugin.DefaultRegistry.Generation()
@@ -595,5 +595,354 @@ func TestBuiltInYiSuPluginFollowsVideoAPIContract(t *testing.T) {
 		assert.Equal(t, "https://cdn.example/v.mp4", rendered["video_url"])
 		assert.Equal(t, "https://cdn.example/v.mp4", rendered["url"])
 		assert.Equal(t, "https://cdn.example/v.mp4", rendered["output_url"])
+	})
+}
+
+// TestBuiltInUCloudPluginFollowsModelVerseContract pins the parts of the
+// ModelVerse /v1/tasks protocol the plugin owns: status mapping, request
+// validation, default omission, usage facts and the video link projection.
+func TestBuiltInUCloudPluginFollowsModelVerseContract(t *testing.T) {
+	generation := jsplugin.DefaultRegistry.Generation()
+	require.NotNil(t, generation)
+	plugin, found := generation.Get("ucloud")
+	require.True(t, found)
+
+	call := func(hook string, args ...any) map[string]any {
+		value, err := plugin.Engine.Call(t.Context(), hook, args...)
+		require.NoError(t, err, hook)
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		var result map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &result))
+		return result
+	}
+	decode := func(model string, body map[string]any) (map[string]any, error) {
+		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+			"model": model,
+			"body":  map[string]any{"kind": "json", "value": body},
+		})
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &decoded))
+		return decoded, nil
+	}
+
+	t.Run("poll statuses", func(t *testing.T) {
+		statuses := []struct {
+			upstream map[string]any
+			want     string
+		}{
+			{map[string]any{"output": map[string]any{"task_status": "Pending"}}, "QUEUED"},
+			{map[string]any{"output": map[string]any{"task_status": "Running"}}, "IN_PROGRESS"},
+			{map[string]any{"output": map[string]any{"task_status": "Expired"}}, "FAILURE"},
+			{map[string]any{"output": map[string]any{"task_status": "mystery"}}, "UNKNOWN"},
+		}
+		for _, status := range statuses {
+			parsed := call("parseTaskResult", map[string]any{}, status.upstream)
+			assert.Equal(t, status.want, parsed["status"], "upstream status %v", status.upstream)
+		}
+		success := call("parseTaskResult", map[string]any{}, map[string]any{
+			"output": map[string]any{"task_status": "Success", "urls": []any{"https://cdn.example/v.mp4", ""}},
+			"usage":  map[string]any{"completion_tokens": 108900, "total_tokens": 108900, "duration": 5},
+		})
+		assert.Equal(t, "SUCCESS", success["status"])
+		assert.Equal(t, "https://cdn.example/v.mp4", success["url"])
+		assert.Equal(t, float64(108900), success["completionTokens"])
+		assert.Equal(t, float64(108900), success["totalTokens"])
+
+		failed := call("parseTaskResult", map[string]any{}, map[string]any{
+			"output": map[string]any{"task_status": "Failure", "error_message": "InvalidParameter.TaskTypeConstraint"},
+		})
+		assert.Equal(t, "FAILURE", failed["status"])
+		assert.Equal(t, "InvalidParameter.TaskTypeConstraint", failed["reason"])
+	})
+
+	t.Run("request validation", func(t *testing.T) {
+		decoded, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "duration": 10, "size": "1280x720",
+			"metadata": map[string]any{"resolution": "1080p", "generate_audio": true, "seed": 42, "watermark": false},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "text_to_video", decoded["action"])
+		body, _ := decoded["requestBody"].(map[string]any)
+		parameters, _ := body["parameters"].(map[string]any)
+		assert.Equal(t, float64(10), parameters["duration"])
+		assert.Equal(t, "16:9", parameters["ratio"])
+		assert.Equal(t, "1080p", parameters["resolution"])
+		assert.Equal(t, true, parameters["generate_audio"])
+		assert.Equal(t, float64(42), parameters["seed"])
+		assert.Equal(t, false, parameters["watermark"])
+
+		defaults, err := decode("doubao-seedance-2-5-260628", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat"})
+		require.NoError(t, err)
+		assert.Equal(t, "text_to_video", defaults["action"])
+		defaultBody, _ := defaults["requestBody"].(map[string]any)
+		assert.NotContains(t, defaultBody, "parameters")
+
+		// Two images carry first_frame and last_frame roles; references make
+		// the task image_to_video.
+		referenced, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628", "prompt": "a cat",
+			"images": []any{"https://example.com/a.png", "https://example.com/b.png"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "image_to_video", referenced["action"])
+		referencedBody, _ := referenced["requestBody"].(map[string]any)
+		input, _ := referencedBody["input"].(map[string]any)
+		content, _ := input["content"].([]any)
+		require.Len(t, content, 3)
+		first, _ := content[1].(map[string]any)
+		last, _ := content[2].(map[string]any)
+		assert.Equal(t, "first_frame", first["role"])
+		assert.Equal(t, "last_frame", last["role"])
+
+		// A Responses-style input array maps onto the video request fields.
+		responsesStyle, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628",
+			"input": []any{
+				map[string]any{"type": "input_text", "text": "make it move"},
+				map[string]any{"type": "input_image", "image_url": map[string]any{"url": "https://example.com/frame.png"}},
+			},
+			"duration": 8,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "image_to_video", responsesStyle["action"])
+		responsesBody, _ := responsesStyle["requestBody"].(map[string]any)
+		responsesInput, _ := responsesBody["input"].(map[string]any)
+		responsesContent, _ := responsesInput["content"].([]any)
+		require.Len(t, responsesContent, 2)
+		assert.Equal(t, "make it move", responsesContent[0].(map[string]any)["text"])
+		assert.Equal(t, "first_frame", responsesContent[1].(map[string]any)["role"])
+		responsesParameters, _ := responsesBody["parameters"].(map[string]any)
+		assert.Equal(t, float64(8), responsesParameters["duration"])
+
+		// A ModelVerse-shaped body passes through with validated content and
+		// parameters; unknown parameter keys never reach the vendor. Video
+		// references must carry the vendor's reference_video role.
+		vendorStyle, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628",
+			"input": map[string]any{"content": []any{
+				map[string]any{"type": "text", "text": "a cat"},
+				map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/clip.mp4"}, "role": "reference_video"},
+			}},
+			"parameters": map[string]any{"resolution": "1080p", "generate_audio": true, "unknown_key": "dropped"},
+		})
+		require.NoError(t, err)
+		vendorBody, _ := vendorStyle["requestBody"].(map[string]any)
+		vendorInput, _ := vendorBody["input"].(map[string]any)
+		vendorContent, _ := vendorInput["content"].([]any)
+		require.Len(t, vendorContent, 2)
+		assert.Equal(t, "video_url", vendorContent[1].(map[string]any)["type"])
+		assert.Equal(t, "reference_video", vendorContent[1].(map[string]any)["role"])
+		vendorParameters, _ := vendorBody["parameters"].(map[string]any)
+		assert.Equal(t, "1080p", vendorParameters["resolution"])
+		assert.Equal(t, true, vendorParameters["generate_audio"])
+		assert.NotContains(t, vendorParameters, "unknown_key")
+
+		// A canvas-style body: ModelVerse-shaped input.content with roles and
+		// a parameters object pass through normalized; draft previews force
+		// the vendor's 480p rule and a first-frame image owns the ratio.
+		canvasStyle, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628",
+			"input": map[string]any{"content": []any{
+				map[string]any{"type": "text", "text": "make it move"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.com/frame.png"}, "role": "first_frame"},
+				map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/clip.mp4"}, "role": "reference_video"},
+				map[string]any{"type": "audio_url", "audio_url": map[string]any{"url": "https://example.com/voice.mp3"}, "role": "reference_audio"},
+			}},
+			"parameters": map[string]any{"duration": 6, "ratio": "1:1", "resolution": "720p", "draft": true},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "image_to_video", canvasStyle["action"])
+		canvasBody, _ := canvasStyle["requestBody"].(map[string]any)
+		canvasInput, _ := canvasBody["input"].(map[string]any)
+		canvasContent, _ := canvasInput["content"].([]any)
+		require.Len(t, canvasContent, 4)
+		assert.Equal(t, "make it move", canvasContent[0].(map[string]any)["text"])
+		canvasImage, _ := canvasContent[1].(map[string]any)
+		assert.Equal(t, "first_frame", canvasImage["role"])
+		canvasImageURL, _ := canvasImage["image_url"].(map[string]any)
+		assert.Equal(t, "https://example.com/frame.png", canvasImageURL["url"])
+		canvasVideo, _ := canvasContent[2].(map[string]any)
+		assert.Equal(t, "reference_video", canvasVideo["role"])
+		canvasAudio, _ := canvasContent[3].(map[string]any)
+		assert.Equal(t, "reference_audio", canvasAudio["role"])
+		canvasParameters, _ := canvasBody["parameters"].(map[string]any)
+		assert.Equal(t, float64(6), canvasParameters["duration"])
+		// The first-frame image owns the output ratio; the vendor rejects an
+		// explicit ratio on first-frame generation.
+		assert.NotContains(t, canvasParameters, "ratio")
+		assert.Equal(t, "480p", canvasParameters["resolution"])
+		assert.Equal(t, true, canvasParameters["draft"])
+
+		// A reference video makes the vendor follow the input video's ratio:
+		// a fixed ratio becomes adaptive.
+		videoReference, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628",
+			"input": map[string]any{"content": []any{
+				map[string]any{"type": "text", "text": "continue the story"},
+				map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/clip.mp4"}, "role": "reference_video"},
+			}},
+			"parameters": map[string]any{"duration": 6, "ratio": "1:1", "resolution": "720p"},
+		})
+		require.NoError(t, err)
+		videoBody, _ := videoReference["requestBody"].(map[string]any)
+		videoParameters, _ := videoBody["parameters"].(map[string]any)
+		assert.Equal(t, "adaptive", videoParameters["ratio"])
+
+		// A reference-image request keeps an explicit ratio.
+		referenceOnly, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "ratio": "16:9",
+			"input": map[string]any{"content": []any{
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.com/ref.png"}, "role": "reference_image"},
+			}},
+		})
+		require.NoError(t, err)
+		referenceBody, _ := referenceOnly["requestBody"].(map[string]any)
+		referenceParameters, _ := referenceBody["parameters"].(map[string]any)
+		assert.Equal(t, "16:9", referenceParameters["ratio"])
+
+		// draft: false keeps the client's resolution and omits the parameter
+		// (the vendor default is false).
+		normal, err := decode("doubao-seedance-2-5-260628", map[string]any{
+			"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "draft": false, "resolution": "720p",
+		})
+		require.NoError(t, err)
+		normalBody, _ := normal["requestBody"].(map[string]any)
+		normalParameters, _ := normalBody["parameters"].(map[string]any)
+		assert.Equal(t, "720p", normalParameters["resolution"])
+		assert.NotContains(t, normalParameters, "draft")
+
+		invalid := []struct {
+			name string
+			body map[string]any
+		}{
+			{"duration below range", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "duration": 3}},
+			{"duration above range", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "duration": 31}},
+			{"fractional duration", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "duration": 5.5}},
+			{"bad size", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "size": "640x480"}},
+			{"bad metadata ratio", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "size": "1280x720", "metadata": map[string]any{"ratio": "5:4"}}},
+			{"bad resolution", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "metadata": map[string]any{"resolution": "2k"}}},
+			{"negative seed", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "metadata": map[string]any{"seed": -1}}},
+			{"non-boolean generate_audio", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "metadata": map[string]any{"generate_audio": "yes"}}},
+			{"draft must be boolean", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "draft": "yes"}},
+			{"bad string duration", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "duration": "abc"}},
+			{"callback_url rejected", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "metadata": map[string]any{"callback_url": "https://example.com/hook"}}},
+			{"draft task content rejected", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "metadata": map[string]any{"input": map[string]any{"content": []any{map[string]any{"type": "draft_task", "draft_task": map[string]any{"id": "t1"}}}}}}},
+			{"video reference without role", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "input": map[string]any{"content": []any{map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/clip.mp4"}}}}}},
+			{"video reference with wrong role", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "input": map[string]any{"content": []any{map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/clip.mp4"}, "role": "first_frame"}}}}},
+			{"audio reference without role", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "input": map[string]any{"content": []any{map[string]any{"type": "audio_url", "audio_url": map[string]any{"url": "https://example.com/voice.mp3"}}}}}},
+			{"three images", map[string]any{"model": "doubao-seedance-2-5-260628", "prompt": "a cat", "images": []any{"https://example.com/a.png", "https://example.com/b.png", "https://example.com/c.png"}}},
+			{"no content", map[string]any{"model": "doubao-seedance-2-5-260628"}},
+		}
+		for _, tc := range invalid {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := decode("doubao-seedance-2-5-260628", tc.body)
+				require.Error(t, err)
+			})
+		}
+	})
+
+	t.Run("declared models", func(t *testing.T) {
+		for _, model := range plugin.Meta.Models {
+			t.Run(model, func(t *testing.T) {
+				decoded, err := decode(model, map[string]any{"model": model, "prompt": "a cat"})
+				require.NoError(t, err)
+				assert.Equal(t, model, decoded["model"])
+				requestBody, _ := decoded["requestBody"].(map[string]any)
+				assert.Equal(t, model, requestBody["model"], "upstream body must carry the requested model")
+			})
+		}
+	})
+
+	t.Run("multipart decode", func(t *testing.T) {
+		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+			"model": "doubao-seedance-2-5-260628",
+			"body": map[string]any{
+				"kind": "multipart",
+				"fields": map[string]any{
+					"prompt":   []any{"a cat"},
+					"duration": []any{"10"},
+					"metadata": []any{`{"resolution":"1080p"}`},
+				},
+				"files": []any{map[string]any{"field": "input_reference", "ref": "request_file:input_reference", "filename": "a.png", "mimeType": "image/png", "size": 10}},
+			},
+		})
+		require.NoError(t, err)
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &decoded))
+		assert.Equal(t, "image_to_video", decoded["action"])
+		requestBody, _ := decoded["requestBody"].(map[string]any)
+		input, _ := requestBody["input"].(map[string]any)
+		content, _ := input["content"].([]any)
+		require.Len(t, content, 2)
+		image, _ := content[1].(map[string]any)
+		imageURL, _ := image["image_url"].(map[string]any)
+		assert.Equal(t, map[string]any{"__fileRef": "request_file:input_reference", "encoding": "dataUrl"}, imageURL["url"])
+		parameters, _ := requestBody["parameters"].(map[string]any)
+		assert.Equal(t, float64(10), parameters["duration"])
+		assert.Equal(t, "1080p", parameters["resolution"])
+	})
+
+	t.Run("usage facts", func(t *testing.T) {
+		facts := call("extractUsage", map[string]any{
+			"usagePurpose": "facts",
+			"requestBody":  map[string]any{"model": "doubao-seedance-2-5-260628", "parameters": map[string]any{"duration": 10, "resolution": "720p", "generate_audio": true}},
+		})
+		assert.Equal(t, float64(10), facts["seconds"])
+		assert.Equal(t, float64(216000), facts["tokens"])
+		assert.Equal(t, "720p", facts["resolution"])
+		assert.Equal(t, true, facts["generate_audio"])
+
+		// Missing duration reserves the vendor default of 5 seconds.
+		defaults := call("extractUsage", map[string]any{
+			"usagePurpose": "facts",
+			"requestBody":  map[string]any{"model": "doubao-seedance-2-5-260628"},
+		})
+		assert.Equal(t, float64(5), defaults["seconds"])
+		assert.Equal(t, "720p", defaults["resolution"])
+
+		// Legacy per-call pricing takes seconds alone; the token estimate
+		// must not multiply on top of it.
+		ratios := call("extractUsage", map[string]any{
+			"usagePurpose": "billing_ratios",
+			"requestBody":  map[string]any{"model": "doubao-seedance-2-5-260628", "parameters": map[string]any{"duration": 10, "resolution": "720p"}},
+		})
+		assert.Equal(t, map[string]any{"seconds": float64(10)}, ratios)
+
+		settled := call("extractUsageOnComplete", map[string]any{}, map[string]any{}, map[string]any{
+			"output": map[string]any{"task_status": "Success"},
+			"usage":  map[string]any{"duration": 10, "completion_tokens": 216000, "total_tokens": 216000},
+		})
+		assert.Equal(t, float64(10), settled["seconds"])
+		assert.Equal(t, float64(216000), settled["tokens"])
+
+		assert.Empty(t, call("extractUsageOnComplete", map[string]any{}, map[string]any{}, map[string]any{
+			"output": map[string]any{"task_status": "Failure", "error_message": "boom"},
+		}))
+	})
+
+	t.Run("render exposes the video link", func(t *testing.T) {
+		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "render"},
+			map[string]any{"protocol": "openai_video", "operation": "retrieve"},
+			map[string]any{"task_id": "task_test", "status": "SUCCESS", "data": map[string]any{
+				"output": map[string]any{"task_id": "task_up_public", "task_status": "Success", "urls": []any{"https://cdn.example/v.mp4"}},
+				"usage":  map[string]any{"duration": 5},
+			}})
+		require.NoError(t, err)
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		var rendered map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &rendered))
+		assert.Equal(t, "https://cdn.example/v.mp4", rendered["video_url"])
+		assert.Equal(t, "https://cdn.example/v.mp4", rendered["url"])
+		output, _ := rendered["output"].(map[string]any)
+		assert.Equal(t, "https://cdn.example/v.mp4", output["urls"].([]any)[0])
 	})
 }
