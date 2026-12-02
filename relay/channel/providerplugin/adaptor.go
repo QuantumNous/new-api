@@ -207,7 +207,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	}
 
 	ctx := c.Request.Context()
-	input := jsplugin.ConvertInput{Path: c.Request.URL.Path, Model: info.UpstreamModelName, Stream: info.IsStream}
+	input := jsplugin.ConvertInput{Path: common.NormalizeRelayPath(c.Request.URL.Path), Model: info.UpstreamModelName, Stream: info.IsStream}
 	// files are the client's uploaded files by reference, nil for a JSON
 	// request.
 	var files map[string]*multipart.FileHeader
@@ -526,7 +526,9 @@ func (a *Adaptor) bind(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if c.Request != nil && c.Request.URL != nil {
 		path = c.Request.URL.Path
 	}
-	route, ok := a.plugin.Meta.ChannelRelayRoute(info.ChannelOtherSettings.PluginRoutes, strings.Split(path, "?")[0], info.OriginModelName)
+	path, _, _ = strings.Cut(path, "?")
+	path = common.NormalizeRelayPath(path)
+	route, ok := a.plugin.Meta.ChannelRelayRoute(info.ChannelOtherSettings.PluginRoutes, path, info.OriginModelName)
 	if !ok {
 		return fmt.Errorf("plugin %s has no relay route for %s and model %s", a.plugin.Meta.Key, path, info.OriginModelName)
 	}
@@ -594,7 +596,7 @@ func (a *Adaptor) credentialContext(info *relaycommon.RelayInfo) jsplugin.Creden
 func (a *Adaptor) hookContext(c *gin.Context, info *relaycommon.RelayInfo) jsplugin.HookContext {
 	hookCtx := jsplugin.HookContext{BaseURL: info.ChannelBaseUrl, Config: a.config, Token: a.token}
 	if c != nil && c.Request != nil && c.Request.URL != nil {
-		hookCtx.Path = c.Request.URL.Path
+		hookCtx.Path = common.NormalizeRelayPath(c.Request.URL.Path)
 	}
 	return hookCtx
 }
@@ -706,7 +708,7 @@ func (a *Adaptor) prepare(c *gin.Context, info *relaycommon.RelayInfo, body []by
 		}
 	}
 	prepared, err := a.plugin.CallPrepareRequest(c.Request.Context(), a.hookContext(c, info), jsplugin.PrepareInput{
-		Path:         c.Request.URL.Path,
+		Path:         common.NormalizeRelayPath(c.Request.URL.Path),
 		UpstreamPath: upstreamPath,
 		Model:        info.UpstreamModelName,
 		Stream:       info.IsStream,
