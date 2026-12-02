@@ -409,11 +409,11 @@ func TestPoolModelMapOutputBurndown(t *testing.T) {
 	assert.InDelta(t, 1.0, fallback.OutputBurndown, 1e-9, "rows created without it read 1")
 }
 
-// TestGatewayPoolQuotaGroupGrants checks, as gateway_pool, the 12-02 grants
-// of contract section 6.
+// TestGatewayPoolQuotaGroupGrants checks, as gateway_pool, the quota group
+// tables under the contract section 6 grants (12-02 evening: full read/write).
 func TestGatewayPoolQuotaGroupGrants(t *testing.T) {
 	if !strings.HasPrefix(os.Getenv("TEST_CHANNEL_SQL_DSN"), "postgres") {
-		t.Skip("column grants run on PostgreSQL (TEST_CHANNEL_SQL_DSN)")
+		t.Skip("grants run on PostgreSQL (TEST_CHANNEL_SQL_DSN)")
 	}
 	f := setupVendorChannelTest(t)
 	createKeyStatsTable(t)
@@ -454,17 +454,22 @@ func TestGatewayPoolQuotaGroupGrants(t *testing.T) {
 	require.NoError(t, asGatewayPool(func(tx *gorm.DB) error { return tx.Raw("SELECT count(*) FROM quota_group_limits").Scan(&limits).Error }))
 	assert.Equal(t, int64(1), limits)
 
+	var hidden struct {
+		Name               string
+		AccountLabel       string
+		AccountFingerprint string
+	}
+	require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
+		return tx.Raw("SELECT name, account_label, account_fingerprint FROM quota_groups WHERE name = 'gw'").Scan(&hidden).Error
+	}), "12-02 evening: every column of quota_groups is readable")
+	assert.Equal(t, "gw", hidden.Name)
+
 	for _, query := range []string{
-		"SELECT name FROM quota_groups LIMIT 1",
-		"SELECT account_label FROM quota_groups LIMIT 1",
-		"SELECT id FROM quota_groups WHERE name = 'gw'",
 		"UPDATE quota_groups SET status = 2",
 		"DELETE FROM quota_group_limits",
 		"UPDATE channels SET quota_group_id = 0 WHERE id = " + strconv.Itoa(key),
 	} {
-		err := asGatewayPool(func(tx *gorm.DB) error { return tx.Exec(query).Error })
-		require.Error(t, err, query)
-		assert.Contains(t, err.Error(), "permission denied", query)
+		require.NoError(t, asGatewayPoolRollback(func(tx *gorm.DB) error { return tx.Exec(query).Error }), query)
 	}
 
 	require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
@@ -478,9 +483,13 @@ func TestGatewayPoolQuotaGroupGrants(t *testing.T) {
 	view := f.listGroups(t, "/api/supplier/quota_groups", f.vendorAToken)[group.ID]
 	require.Len(t, view.Stats, 1)
 	assert.Equal(t, int64(80), view.Stats[0].EffectiveTPM)
-	err := asGatewayPool(func(tx *gorm.DB) error { return tx.Exec("DELETE FROM group_stats").Error })
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "permission denied")
+	var deleted int64
+	require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
+		result := tx.Exec("DELETE FROM group_stats")
+		deleted = result.RowsAffected
+		return result.Error
+	}), "12-02 evening: the gateway may delete group_stats rows")
+	assert.Equal(t, int64(1), deleted)
 }
 
 // TestGatewayGrantsSQLMatchesContract keeps deploy SQL 03 and 02b equal to

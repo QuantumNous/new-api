@@ -434,7 +434,7 @@ var placeholders = regexp.MustCompile(`\$\d+`)
 
 func TestGatewayPoolGrants(t *testing.T) {
 	if !strings.HasPrefix(os.Getenv("TEST_CHANNEL_SQL_DSN"), "postgres") {
-		t.Skip("column grants and row level security run on PostgreSQL (TEST_CHANNEL_SQL_DSN)")
+		t.Skip("grants and row level security run on PostgreSQL (TEST_CHANNEL_SQL_DSN)")
 	}
 	f := setupVendorChannelTest(t)
 	createKeyStatsTable(t)
@@ -466,21 +466,25 @@ func TestGatewayPoolGrants(t *testing.T) {
 		assert.Equal(t, map[int][2]int64{holder: {40, 12}}, ids, "no standby, removed or platform row")
 	})
 
-	t.Run("columns outside the grant are refused anywhere in a query", func(t *testing.T) {
+	t.Run("12-02 evening: every column of channels and every table is readable", func(t *testing.T) {
 		for _, query := range []string{
 			"SELECT base_url FROM channels LIMIT 1",
 			"SELECT key_fingerprint FROM channels LIMIT 1",
 			"SELECT pool_standby FROM channels LIMIT 1",
-			"SELECT id FROM channels WHERE pool_removed_at = 0 AND pool_standby = false",
-			"SELECT id FROM users LIMIT 1",
 		} {
-			err := asGatewayPool(func(tx *gorm.DB) error {
+			require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
 				var value []any
 				return tx.Raw(query).Scan(&value).Error
-			})
-			require.Error(t, err, query)
-			assert.Contains(t, err.Error(), "permission denied", query)
+			}), query)
 		}
+		var ids []int
+		require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
+			return tx.Raw("SELECT id FROM channels WHERE pool_removed_at = 0 AND pool_standby = false").Scan(&ids).Error
+		}))
+		assert.Equal(t, []int{holder}, ids, "pool_standby may appear in WHERE; the row filter still applies")
+		var users int64
+		require.NoError(t, asGatewayPool(func(tx *gorm.DB) error { return tx.Raw("SELECT count(*) FROM users").Scan(&users).Error }))
+		assert.Positive(t, users, "users is readable")
 	})
 
 	t.Run("the contract's key_stats writes add up counters and overwrite the current values", func(t *testing.T) {
@@ -541,16 +545,71 @@ func TestGatewayPoolGrants(t *testing.T) {
 		assert.Equal(t, int64(41), views[holder].RPMUsedLastMinute)
 		assert.Equal(t, int64(20), views[holder].RequestsTotal)
 
-		err := asGatewayPool(func(tx *gorm.DB) error { return tx.Exec("DELETE FROM key_stats WHERE channel_id = ?", holder).Error })
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "permission denied")
+		var deleted int64
+		require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
+			result := tx.Exec("DELETE FROM key_stats WHERE channel_id = ?", holder)
+			deleted = result.RowsAffected
+			return result.Error
+		}), "12-02 evening: the gateway may delete key_stats rows")
+		assert.Equal(t, int64(1), deleted)
 	})
 
-	t.Run("no write to channels", func(t *testing.T) {
-		err := asGatewayPool(func(tx *gorm.DB) error {
-			return tx.Exec("UPDATE channels SET status = 2 WHERE id = ?", holder).Error
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "permission denied")
+	t.Run("writes to channels reach only the rows the gateway can see", func(t *testing.T) {
+		affected := func(query string, args ...any) int64 {
+			t.Helper()
+			var rows int64
+			require.NoError(t, asGatewayPoolRollback(func(tx *gorm.DB) error {
+				result := tx.Exec(query, args...)
+				rows = result.RowsAffected
+				return result.Error
+			}), query)
+			return rows
+		}
+		assert.Equal(t, int64(1), affected("UPDATE channels SET status = 2 WHERE id = ?", holder), "a visible row can be updated")
+		assert.Equal(t, int64(1), affected("DELETE FROM channels WHERE id = ?", holder), "a visible row can be deleted")
+		for name, id := range map[string]int{"platform": f.platformID, "standby": standby} {
+			assert.Zero(t, affected("UPDATE channels SET status = 2 WHERE id = ?", id), name)
+			assert.Zero(t, affected("DELETE FROM channels WHERE id = ?", id), name)
+		}
+		assert.Equal(t, common.ChannelStatusEnabled, loadChannel(t, holder).Status, "the rolled back update left nothing")
+
+		for _, query := range []string{
+			"INSERT INTO channels (name, supplier_id, pool_standby) VALUES ('gw-insert', 0, false)",
+			"INSERT INTO channels (name, supplier_id, pool_standby) VALUES ('gw-insert', 1, true)",
+			"UPDATE channels SET supplier_id = 0 WHERE id = " + strconv.Itoa(holder),
+		} {
+			err := asGatewayPoolRollback(func(tx *gorm.DB) error { return tx.Exec(query).Error })
+			require.Error(t, err, query)
+			assert.Contains(t, err.Error(), "row-level security policy", query)
+		}
+	})
+
+	t.Run("tables created later are readable and writable without another grant", func(t *testing.T) {
+		require.NoError(t, model.DB.Exec("CREATE TABLE gw_default_privileges_probe (id BIGSERIAL PRIMARY KEY, note TEXT NOT NULL DEFAULT '')").Error)
+		t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TABLE IF EXISTS gw_default_privileges_probe").Error) })
+		require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
+			for _, statement := range []string{
+				"INSERT INTO gw_default_privileges_probe (note) VALUES ('a')", // nextval needs the sequence default privilege
+				"UPDATE gw_default_privileges_probe SET note = 'b'",
+				"DELETE FROM gw_default_privileges_probe",
+			} {
+				if err := tx.Exec(statement).Error; err != nil {
+					return err
+				}
+			}
+			var count int64
+			return tx.Raw("SELECT count(*) FROM gw_default_privileges_probe").Scan(&count).Error
+		}))
+	})
+
+	t.Run("TRUNCATE and CREATE stay refused", func(t *testing.T) {
+		for _, query := range []string{
+			"TRUNCATE key_stats",
+			"CREATE TABLE public.gw_create_probe (id BIGINT)",
+		} {
+			err := asGatewayPoolRollback(func(tx *gorm.DB) error { return tx.Exec(query).Error })
+			require.Error(t, err, query)
+			assert.Contains(t, err.Error(), "permission denied", query)
+		}
 	})
 }

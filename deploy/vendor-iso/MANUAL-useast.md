@@ -164,7 +164,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 |---|---|
 | 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
 | PG 库 | `newapi`（owner `newapi_app`）；`probe`（owner `pg_probe`，只在做 N7 时建，验完删） |
-| PG 账号 | `newapi_app`（New API 用，拥有全部表）；`gateway_pool`（网关用）；`pg_probe`（只在做 N7 时建） |
+| PG 账号 | `newapi_app`（New API 用，拥有全部表）；`gateway_pool`（网关用；12-02 晚起对全部表可读写，channels 有行级策略，契约第 6 节）；`pg_probe`（只在做 N7 时建） |
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`，5 个键：`SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`；生产 `vendor-iso-test/pg-probe`（N7）；生产网关命名空间 `vendor-pool-gateway`（P10） |
 | ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
 | ALB | `vendor-iso-alb`（由 AlbConfig 建） |
@@ -738,12 +738,12 @@ pbcopy < /dev/null
 | `01_db_hardening` | `newapi_app` | 收回 PUBLIC 默认权限，给 `gateway_pool` 连接和 schema 用法 | `REVOKE` / `GRANT` |
 | `02_key_stats` | `newapi_app` | 建 key_stats（契约第 5 节原文）；表已存在时补 12-01 新加的四列 | `CREATE TABLE`、四条 `ALTER TABLE`（首次建表时这四条有「already exists, skipping」NOTICE，正常） |
 | `02b_group_stats` | `newapi_app` | 建 group_stats（契约第 5.1 节原文，12-02 配额组）；必须在 03 之前，03 授权这张表 | `CREATE TABLE`（已存在时「already exists, skipping」NOTICE，正常） |
-| `03_gateway_grants` | `newapi_app` | channels 14 列列级 SELECT + 行级策略（只看非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）；suppliers / pool_model_map SELECT；key_stats SELECT / INSERT / UPDATE；12-02 配额组：channels 的 quota_group_id、pool_region，quota_groups 11 列，quota_group_limits SELECT，group_stats SELECT / INSERT / UPDATE | `GRANT` / `ALTER TABLE` / `DROP POLICY`（首次有 NOTICE 正常）/ `CREATE POLICY` |
-| `90_verify` | `newapi_app` | 27 项核对（含旧列 `rpm_limit` / `tpm_start` 已改名、key_stats 四个新列、`pool_model_map` 三列唯一、12-02 配额组的表 owner 与网关授权） | 每行 `expected` = `actual` |
+| `03_gateway_grants` | `newapi_app` | 12-02 晚起：public 下全部表 SELECT / INSERT / UPDATE / DELETE、全部序列 USAGE / SELECT / UPDATE，`ALTER DEFAULT PRIVILEGES` 让以后建的表和序列自动带同样授权（所以必须以建表的 `newapi_app` 跑）；行级策略 `FOR ALL`，只看、只改非候补的供应商渠道（`supplier_id > 0 AND pool_standby = false`）。不给 TRUNCATE 和 schema CREATE。跑过旧版 03 的库直接重跑，旧的列级授权留着无害 | `GRANT` / `ALTER DEFAULT PRIVILEGES` / `ALTER TABLE` / `DROP POLICY`（首次有 NOTICE 正常）/ `CREATE POLICY` |
+| `90_verify` | `newapi_app` | 16 项核对（含旧列 `rpm_limit` / `tpm_start` 已改名、key_stats 四个新列、`pool_model_map` 三列唯一、配额组的表 owner；12-02 晚起网关授权按「全部表读写、无 TRUNCATE、无 schema CREATE、默认权限已设、策略 `FOR ALL`」核对） | 每行 `expected` = `actual` |
 | `91_verify_as_gateway` | `gateway_pool` | 网关视角看不到平台渠道；读得到 quota_groups、quota_group_limits、group_stats | `platform_rows_visible_expect_0` = 0；后四条计数语句不报错（空表为 0） |
 
 - 01 报 `must be owner of schema public`：用 PolarDB 高权限账号执行 01 里 schema 那两行。
-- **回滚**（以 `newapi_app`）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats, quota_groups, quota_group_limits, group_stats FROM gateway_pool;`；不要 key_stats 了再 `DROP TABLE key_stats;`（group_stats 同理）。
+- **回滚**：重新收紧到 12-02 晚之前：以 `newapi_app` 执行 `REVOKE ALL ON ALL TABLES IN SCHEMA public FROM gateway_pool; REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM gateway_pool; ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM gateway_pool; ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM gateway_pool;`，再按 git 历史里的旧版 03 重授（`git show ee8b35699:deploy/vendor-iso/sql/03_gateway_grants.sql`，它会把策略换回 `FOR SELECT`）。整个撤销网关授权：上面四句之后再 `DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY;`；不要 key_stats 了再 `DROP TABLE key_stats;`（group_stats 同理）。
 
 ### A5 我方自己的 key，归 `internal`（可选，T2）
 

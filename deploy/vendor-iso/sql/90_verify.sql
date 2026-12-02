@@ -1,6 +1,7 @@
 -- 90：只读核对授权。01–03 跑完后执行，每一行 expected 应等于 actual。
 -- 在哪跑：隔离区 PolarDB PG 16，库 newapi；以 newapi_app 登录（只读）。
--- 期望值来自 docs/vendor-pool-pg-contract.md 第 1、5、6 节（12-01 晚对齐网关版；12-02 加配额组）。
+-- 期望值来自 docs/vendor-pool-pg-contract.md 第 1、5、6 节（12-01 晚对齐网关版；12-02 加配额组；
+--   12-02 晚放宽网关账号授权：全部表读写 + 默认权限，见契约「变更记录」第 11 条）。
 
 SELECT 'db owner' AS item, 'newapi_app' AS expected, pg_get_userbyid(datdba)::text AS actual
   FROM pg_database WHERE datname = 'newapi'
@@ -21,64 +22,45 @@ SELECT 'gw bypass RLS', 'false', rolbypassrls::text FROM pg_roles WHERE rolname 
 UNION ALL
 SELECT 'gw schema CREATE', 'false', has_schema_privilege('gateway_pool', 'public', 'CREATE')::text
 UNION ALL
-SELECT 'gw channels table-level SELECT', 'false', has_table_privilege('gateway_pool', 'public.channels', 'SELECT')::text
+SELECT 'gw schema USAGE', 'true', has_schema_privilege('gateway_pool', 'public', 'USAGE')::text
 UNION ALL
-SELECT 'gw channels readable columns',
-       'created_time,daily_usd_limit,declared_rpm,declared_tpm,declared_tpm_start,id,key,models,pool_region,pool_removed_at,pool_rev,quota_group_id,settings,status,supplier_id,type',
-       coalesce(string_agg(column_name::text, ',' ORDER BY column_name), '')
-  FROM information_schema.column_privileges
- WHERE grantee = 'gateway_pool' AND table_schema = 'public' AND table_name = 'channels' AND privilege_type = 'SELECT'
+SELECT 'tables in public where gw lacks SELECT/INSERT/UPDATE/DELETE', '0', count(*)::text
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+   AND CASE WHEN c.relkind IN ('r', 'p')
+            THEN NOT (has_table_privilege('gateway_pool', c.oid, 'SELECT') AND has_table_privilege('gateway_pool', c.oid, 'INSERT')
+                      AND has_table_privilege('gateway_pool', c.oid, 'UPDATE') AND has_table_privilege('gateway_pool', c.oid, 'DELETE'))
+            ELSE false END
 UNION ALL
-SELECT 'gw channels INSERT/UPDATE/DELETE', 'false',
-       (has_table_privilege('gateway_pool', 'public.channels', 'INSERT,UPDATE,DELETE')
-        OR has_any_column_privilege('gateway_pool', 'public.channels', 'INSERT,UPDATE'))::text
+SELECT 'tables in public where gw has TRUNCATE/REFERENCES/TRIGGER', '0', count(*)::text
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+   AND CASE WHEN c.relkind IN ('r', 'p') THEN has_table_privilege('gateway_pool', c.oid, 'TRUNCATE,REFERENCES,TRIGGER') ELSE false END
+UNION ALL
+SELECT 'sequences in public where gw lacks USAGE', '0', count(*)::text
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relkind = 'S'
+   AND CASE WHEN c.relkind = 'S' THEN NOT has_sequence_privilege('gateway_pool', c.oid, 'USAGE') ELSE false END
+UNION ALL
+-- 上面三项的权限函数都包在 CASE 里：规划器可能先对别的 relkind 的行求值，has_sequence_privilege 碰到非序列会报
+--   「"pg_toast_xxxxx" is not a sequence」（真实库上复现过），按 relkind 过滤后再调权限函数的地方一律这样写。
+-- 默认权限：只对设置它的角色（应为建表的 newapi_app，即当前登录用户）以后建的对象生效
+SELECT 'default privileges for gw set by current user (S = sequences, r = tables)',
+       'S:SELECT/UPDATE/USAGE,r:DELETE/INSERT/SELECT/UPDATE',
+       coalesce(string_agg(d.defaclobjtype::text || ':' || a.privs, ',' ORDER BY d.defaclobjtype::text COLLATE "C"), 'missing')
+  FROM pg_default_acl d
+  JOIN pg_namespace n ON n.oid = d.defaclnamespace AND n.nspname = 'public'
+  CROSS JOIN LATERAL (
+       SELECT string_agg(x.privilege_type, '/' ORDER BY x.privilege_type) AS privs
+         FROM aclexplode(d.defaclacl) x
+        WHERE x.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'gateway_pool')) a
+ WHERE pg_get_userbyid(d.defaclrole) = current_user AND d.defaclobjtype IN ('r', 'S') AND a.privs IS NOT NULL
 UNION ALL
 SELECT 'channels RLS enabled', 'true', relrowsecurity::text FROM pg_class WHERE oid = 'public.channels'::regclass
 UNION ALL
-SELECT 'policy gateway_supplier_rows', 'SELECT {gateway_pool} ((supplier_id > 0) AND (pool_standby = false))',
+SELECT 'policy gateway_supplier_rows', 'ALL {gateway_pool} ((supplier_id > 0) AND (pool_standby = false))',
        coalesce(max(cmd || ' ' || roles::text || ' ' || qual), 'missing')
   FROM pg_policies WHERE schemaname = 'public' AND tablename = 'channels' AND policyname = 'gateway_supplier_rows'
-UNION ALL
-SELECT 'gw suppliers / pool_model_map SELECT', 'true',
-       (has_table_privilege('gateway_pool', 'public.suppliers', 'SELECT')
-        AND has_table_privilege('gateway_pool', 'public.pool_model_map', 'SELECT'))::text
-UNION ALL
-SELECT 'gw suppliers / pool_model_map write', 'false',
-       (has_table_privilege('gateway_pool', 'public.suppliers', 'INSERT,UPDATE,DELETE')
-        OR has_table_privilege('gateway_pool', 'public.pool_model_map', 'INSERT,UPDATE,DELETE'))::text
-UNION ALL
-SELECT 'gw key_stats SELECT,INSERT,UPDATE', 'true',
-       (has_table_privilege('gateway_pool', 'public.key_stats', 'SELECT')
-        AND has_table_privilege('gateway_pool', 'public.key_stats', 'INSERT')
-        AND has_table_privilege('gateway_pool', 'public.key_stats', 'UPDATE'))::text
-UNION ALL
-SELECT 'gw key_stats DELETE', 'false', has_table_privilege('gateway_pool', 'public.key_stats', 'DELETE')::text
-UNION ALL
-SELECT 'gw quota_groups table-level SELECT', 'false', has_table_privilege('gateway_pool', 'public.quota_groups', 'SELECT')::text
-UNION ALL
-SELECT 'gw quota_groups readable columns',
-       'account_fingerprint,aws_api_type,cloud_type,daily_usd_limit,declared_rpm,declared_tpd,declared_tpm,declared_tpm_start,id,region,status,supplier_id',
-       coalesce(string_agg(column_name::text, ',' ORDER BY column_name), '')
-  FROM information_schema.column_privileges
- WHERE grantee = 'gateway_pool' AND table_schema = 'public' AND table_name = 'quota_groups' AND privilege_type = 'SELECT'
-UNION ALL
-SELECT 'gw quota_groups / quota_group_limits write', 'false',
-       (has_table_privilege('gateway_pool', 'public.quota_groups', 'INSERT,UPDATE,DELETE')
-        OR has_any_column_privilege('gateway_pool', 'public.quota_groups', 'INSERT,UPDATE')
-        OR has_table_privilege('gateway_pool', 'public.quota_group_limits', 'INSERT,UPDATE,DELETE'))::text
-UNION ALL
-SELECT 'gw quota_group_limits SELECT', 'true', has_table_privilege('gateway_pool', 'public.quota_group_limits', 'SELECT')::text
-UNION ALL
-SELECT 'gw group_stats SELECT,INSERT,UPDATE', 'true',
-       (has_table_privilege('gateway_pool', 'public.group_stats', 'SELECT')
-        AND has_table_privilege('gateway_pool', 'public.group_stats', 'INSERT')
-        AND has_table_privilege('gateway_pool', 'public.group_stats', 'UPDATE'))::text
-UNION ALL
-SELECT 'gw group_stats DELETE', 'false', has_table_privilege('gateway_pool', 'public.group_stats', 'DELETE')::text
-UNION ALL
-SELECT 'gw users / tokens SELECT', 'false',
-       (has_any_column_privilege('gateway_pool', 'public.users', 'SELECT')
-        OR has_any_column_privilege('gateway_pool', 'public.tokens', 'SELECT'))::text
 UNION ALL
 SELECT 'channels old limit columns (rpm_limit,tpm_start) gone', '0', count(*)::text
   FROM information_schema.columns
@@ -94,12 +76,4 @@ SELECT 'pool_model_map unique (model,cloud_type,region)', 'idx_pool_model_map_mo
        coalesce(string_agg(indexname::text, ',' ORDER BY indexname), '')
   FROM pg_indexes
  WHERE schemaname = 'public' AND tablename = 'pool_model_map' AND indexdef LIKE 'CREATE UNIQUE INDEX%'
-   AND indexname <> 'pool_model_map_pkey'
-UNION ALL
-SELECT 'gw other tables with any privilege', '0', count(*)::text
-  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = 'public'
-   AND c.relkind IN ('r', 'p', 'v', 'm')
-   AND c.relname NOT IN ('channels', 'key_stats', 'suppliers', 'pool_model_map', 'quota_groups', 'quota_group_limits', 'group_stats')
-   AND (has_table_privilege('gateway_pool', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
-        OR has_any_column_privilege('gateway_pool', c.oid, 'SELECT,INSERT,UPDATE'));
+   AND indexname <> 'pool_model_map_pkey';

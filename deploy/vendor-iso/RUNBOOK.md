@@ -80,7 +80,7 @@
 |---|---|
 | 隔离区集群 | ACK Serverless Pro `vendor-iso`；命名空间 `vendor-platform`；Deployment / Service `vendor-newapi`；一次性 Pod `vendor-psql` |
 | PG 库 | `newapi`（owner `newapi_app`）、`probe`（owner `pg_probe`，探针用，验完删） |
-| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_pool`（网关用：channels 列级 SELECT + 行级只看 `supplier_id > 0`、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE；契约第 6 节）、`pg_probe`（探针用，验完删） |
+| PG 账号 | `newapi_app`（New API 用，拥有 New API 的全部表）、`gateway_pool`（网关用：12-02 晚起 public 下全部表 SELECT / INSERT / UPDATE / DELETE、全部序列 USAGE / SELECT / UPDATE，加默认权限；channels 行级只看、只改非候补的供应商渠道；契约第 6 节）、`pg_probe`（探针用，验完删） |
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`（5 个键 `SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`）；生产 `vendor-iso-test/pg-probe`（键 `PGHOST`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`） |
 | ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
 
@@ -504,14 +504,14 @@ pbcopy < /dev/null
 |---|---|---|---|
 | `01_db_hardening` | `newapi_app` | 收回 PUBLIC 对库和 public schema 的默认权限，给 `gateway_pool` 连接和 schema 用法 | 本仓库 |
 | `02_key_stats` | `newapi_app` | 建 key_stats（New API 代码不建这张表） | 契约第 5 节原文 |
-| `03_gateway_grants` | `newapi_app` | channels 14 列的列级 SELECT、开行级安全并建策略 `gateway_supplier_rows`（只看非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）、suppliers / pool_model_map SELECT、key_stats SELECT / INSERT / UPDATE | 契约第 6 节原文，多一行 `DROP POLICY IF EXISTS` 以便重跑 |
+| `03_gateway_grants` | `newapi_app` | 12-02 晚起：public 下全部表 SELECT / INSERT / UPDATE / DELETE、全部序列 USAGE / SELECT / UPDATE，`ALTER DEFAULT PRIVILEGES` 让以后建的表和序列自动带同样授权；开行级安全并建策略 `gateway_supplier_rows`（`FOR ALL`，只看、只改非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）。不给 TRUNCATE 和 schema CREATE。跑过旧版 03 的库直接重跑 | 契约第 6 节原文 |
 | `90_verify` | `newapi_app` | 17 项核对 | 期望值取自契约 |
 | `91_verify_as_gateway` | `gateway_pool` | 从网关视角看：平台渠道一行都看不到 | — |
 
-- **怎么验**：01–03 每条都返回 `REVOKE / GRANT / CREATE TABLE / ALTER TABLE / DROP POLICY / CREATE POLICY`；90 的 17 行 `expected` 都等于 `actual`；91 的 `platform_rows_visible_expect_0` 是 0。A5 加完我方 key 后再跑一次 91，`supplier_rows` 应大于 0。
+- **怎么验**：01–03 每条都返回 `REVOKE / GRANT / CREATE TABLE / ALTER TABLE / ALTER DEFAULT PRIVILEGES / DROP POLICY / CREATE POLICY`；90 的 16 行 `expected` 都等于 `actual`；91 的 `platform_rows_visible_expect_0` 是 0。A5 加完我方 key 后再跑一次 91，`supplier_rows` 应大于 0。
 - 01 报 `must be owner of schema public`：改用 PolarDB 高权限账号执行 01 的 schema 那两行。
 - psql Pod 留到 A5 之后再删：`kubectl -n vendor-platform delete pod vendor-psql`。
-- **回滚**（以 `newapi_app` 执行）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_pool;`；key_stats 不要了再 `DROP TABLE key_stats;`。
+- **回滚**：重新收紧到 12-02 晚之前：以 `newapi_app` 执行 `REVOKE ALL ON ALL TABLES IN SCHEMA public FROM gateway_pool; REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM gateway_pool; ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM gateway_pool; ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM gateway_pool;`，再按 git 历史里的旧版 03 重授（`git show ee8b35699:deploy/vendor-iso/sql/03_gateway_grants.sql`，它会把策略换回 `FOR SELECT`）。整个撤销网关授权：上面四句之后再 `DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY;`；key_stats 不要了再 `DROP TABLE key_stats;`。
 
 ### A5 我方自己的 key，归内置供应商 `internal`（你，root 经 port-forward）
 

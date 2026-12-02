@@ -8,7 +8,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 
--- 读：契约第 3 节推荐的全量读，14 列都能选（LIMIT 0 只出表头，不出数据）
+-- 读：契约第 3 节推荐的全量读（LIMIT 0 只出表头，不出数据）
 SELECT id, supplier_id, type, key, status, models, settings, declared_tpm, declared_tpm_start, declared_rpm,
        daily_usd_limit, pool_rev, pool_removed_at, created_time
   FROM channels WHERE pool_removed_at = 0 LIMIT 0;
