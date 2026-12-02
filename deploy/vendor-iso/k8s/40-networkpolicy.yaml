@@ -53,6 +53,17 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # 托管 CoreDNS（ACK Serverless 的 managed-coredns）的后端是 VPC 里的 IP，不是集群内带 k8s-app=kube-dns 标签的 Pod，
+    # 上面那条按 Pod 选择器的规则匹配不到，Pod 解析不了 PG 域名（2026-12-02 美东实测：lookup ... on 192.168.0.10:53 超时）。
+    # 只放 53 端口到隔离区 VPC 网段。
+    - to:
+        - ipBlock:
+            cidr: 10.88.0.0/16
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
 ---
 # 3) New API 只接受 3000 端口，来源限 ALB 回源与健康检查：ALB 回源用它在交换机里的地址（10.88.0.0/16）；
 #    100.64.0.0/10 是阿里云负载均衡健康检查常用地址段，ALB 是否用它未实测，先放行（只放入方向，不影响出网）。
