@@ -934,4 +934,18 @@ export const STATIC_I18N_KEYS = [
   'Channel priorities changed. Refresh and try again.',
   'Invalid channel priority move',
   'Channel priority is outside the sortable range',
+  // Pool request log outcomes and page titles (features/pool-request-logs).
+  'Consumption',
+  'Rate limited',
+  'Auth failed',
+  'Unpaid',
+  'Upstream error',
+  'Request error',
+  'Banned',
+  'Model unavailable',
+  'Daily limit used up',
+  'Model retired',
+  'Supplier Usage Logs',
+  'The time range can span at most 31 days and must start before it ends.',
+  'A filter value is not valid.',
 ] as const

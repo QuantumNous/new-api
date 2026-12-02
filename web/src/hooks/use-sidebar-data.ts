@@ -30,6 +30,7 @@ import {
   MessageSquare,
   PlugZap,
   Radio,
+  ScrollText,
   ServerCog,
   Settings,
   ShieldCheck,
@@ -66,7 +67,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         {
           id: 'vendor',
           title: t('Supplier'),
-          items: [{ title: t('My Keys'), url: '/my-keys', icon: KeyRound }],
+          items: [
+            { title: t('My Keys'), url: '/my-keys', icon: KeyRound },
+            // Every attempt the gateway made with the vendor's keys; the
+            // /my-usage-logs route guard enforces the same vendor rule.
+            { title: t('Usage Logs'), url: '/my-usage-logs', icon: FileText },
+          ],
         },
       ]
     : []
@@ -164,6 +170,14 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Supplier Keys'),
             url: '/supplier-keys',
             icon: KeyRound,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
+            // Every supplier's pool request logs; the /supplier-logs route
+            // guard requires the same admin role.
+            title: t('Supplier Usage Logs'),
+            url: '/supplier-logs',
+            icon: ScrollText,
             requiredRole: ROLE.ADMIN,
           },
           {

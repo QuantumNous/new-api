@@ -43,6 +43,7 @@ import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authentica
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsSectionRouteImport } from './routes/_authenticated/models/$section'
 import { Route as AuthenticatedMyKeysIndexRouteImport } from './routes/_authenticated/my-keys/index'
+import { Route as AuthenticatedMyUsageLogsIndexRouteImport } from './routes/_authenticated/my-usage-logs/index'
 import { Route as AuthenticatedPlaygroundIndexRouteImport } from './routes/_authenticated/playground/index'
 import { Route as AuthenticatedProfileIndexRouteImport } from './routes/_authenticated/profile/index'
 import { Route as AuthenticatedRedemptionCodesIndexRouteImport } from './routes/_authenticated/redemption-codes/index'
@@ -50,6 +51,7 @@ import { Route as AuthenticatedRequestProcessingIndexRouteImport } from './route
 import { Route as AuthenticatedSecurityIndexRouteImport } from './routes/_authenticated/security/index'
 import { Route as AuthenticatedSubscriptionsIndexRouteImport } from './routes/_authenticated/subscriptions/index'
 import { Route as AuthenticatedSupplierKeysIndexRouteImport } from './routes/_authenticated/supplier-keys/index'
+import { Route as AuthenticatedSupplierLogsIndexRouteImport } from './routes/_authenticated/supplier-logs/index'
 import { Route as AuthenticatedSystemInfoIndexRouteImport } from './routes/_authenticated/system-info/index'
 import { Route as AuthenticatedSystemSettingsIndexRouteImport } from './routes/_authenticated/system-settings/index'
 import { Route as AuthenticatedTaskPluginsIndexRouteImport } from './routes/_authenticated/task-plugins/index'
@@ -253,6 +255,12 @@ const AuthenticatedMyKeysIndexRoute =
     path: '/my-keys/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedMyUsageLogsIndexRoute =
+  AuthenticatedMyUsageLogsIndexRouteImport.update({
+    id: '/my-usage-logs/',
+    path: '/my-usage-logs/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedPlaygroundIndexRoute =
   AuthenticatedPlaygroundIndexRouteImport.update({
     id: '/playground/',
@@ -293,6 +301,12 @@ const AuthenticatedSupplierKeysIndexRoute =
   AuthenticatedSupplierKeysIndexRouteImport.update({
     id: '/supplier-keys/',
     path: '/supplier-keys/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedSupplierLogsIndexRoute =
+  AuthenticatedSupplierLogsIndexRouteImport.update({
+    id: '/supplier-logs/',
+    path: '/supplier-logs/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedSystemInfoIndexRoute =
@@ -485,6 +499,7 @@ export interface FileRoutesByFullPath {
   '/keys/': typeof AuthenticatedKeysIndexRoute
   '/models/': typeof AuthenticatedModelsIndexRoute
   '/my-keys/': typeof AuthenticatedMyKeysIndexRoute
+  '/my-usage-logs/': typeof AuthenticatedMyUsageLogsIndexRoute
   '/playground/': typeof AuthenticatedPlaygroundIndexRoute
   '/profile/': typeof AuthenticatedProfileIndexRoute
   '/redemption-codes/': typeof AuthenticatedRedemptionCodesIndexRoute
@@ -492,6 +507,7 @@ export interface FileRoutesByFullPath {
   '/security/': typeof AuthenticatedSecurityIndexRoute
   '/subscriptions/': typeof AuthenticatedSubscriptionsIndexRoute
   '/supplier-keys/': typeof AuthenticatedSupplierKeysIndexRoute
+  '/supplier-logs/': typeof AuthenticatedSupplierLogsIndexRoute
   '/system-info/': typeof AuthenticatedSystemInfoIndexRoute
   '/system-settings/': typeof AuthenticatedSystemSettingsIndexRoute
   '/task-plugins/': typeof AuthenticatedTaskPluginsIndexRoute
@@ -551,6 +567,7 @@ export interface FileRoutesByTo {
   '/keys': typeof AuthenticatedKeysIndexRoute
   '/models': typeof AuthenticatedModelsIndexRoute
   '/my-keys': typeof AuthenticatedMyKeysIndexRoute
+  '/my-usage-logs': typeof AuthenticatedMyUsageLogsIndexRoute
   '/playground': typeof AuthenticatedPlaygroundIndexRoute
   '/profile': typeof AuthenticatedProfileIndexRoute
   '/redemption-codes': typeof AuthenticatedRedemptionCodesIndexRoute
@@ -558,6 +575,7 @@ export interface FileRoutesByTo {
   '/security': typeof AuthenticatedSecurityIndexRoute
   '/subscriptions': typeof AuthenticatedSubscriptionsIndexRoute
   '/supplier-keys': typeof AuthenticatedSupplierKeysIndexRoute
+  '/supplier-logs': typeof AuthenticatedSupplierLogsIndexRoute
   '/system-info': typeof AuthenticatedSystemInfoIndexRoute
   '/system-settings': typeof AuthenticatedSystemSettingsIndexRoute
   '/task-plugins': typeof AuthenticatedTaskPluginsIndexRoute
@@ -621,6 +639,7 @@ export interface FileRoutesById {
   '/_authenticated/keys/': typeof AuthenticatedKeysIndexRoute
   '/_authenticated/models/': typeof AuthenticatedModelsIndexRoute
   '/_authenticated/my-keys/': typeof AuthenticatedMyKeysIndexRoute
+  '/_authenticated/my-usage-logs/': typeof AuthenticatedMyUsageLogsIndexRoute
   '/_authenticated/playground/': typeof AuthenticatedPlaygroundIndexRoute
   '/_authenticated/profile/': typeof AuthenticatedProfileIndexRoute
   '/_authenticated/redemption-codes/': typeof AuthenticatedRedemptionCodesIndexRoute
@@ -628,6 +647,7 @@ export interface FileRoutesById {
   '/_authenticated/security/': typeof AuthenticatedSecurityIndexRoute
   '/_authenticated/subscriptions/': typeof AuthenticatedSubscriptionsIndexRoute
   '/_authenticated/supplier-keys/': typeof AuthenticatedSupplierKeysIndexRoute
+  '/_authenticated/supplier-logs/': typeof AuthenticatedSupplierLogsIndexRoute
   '/_authenticated/system-info/': typeof AuthenticatedSystemInfoIndexRoute
   '/_authenticated/system-settings/': typeof AuthenticatedSystemSettingsIndexRoute
   '/_authenticated/task-plugins/': typeof AuthenticatedTaskPluginsIndexRoute
@@ -690,6 +710,7 @@ export interface FileRouteTypes {
     | '/keys/'
     | '/models/'
     | '/my-keys/'
+    | '/my-usage-logs/'
     | '/playground/'
     | '/profile/'
     | '/redemption-codes/'
@@ -697,6 +718,7 @@ export interface FileRouteTypes {
     | '/security/'
     | '/subscriptions/'
     | '/supplier-keys/'
+    | '/supplier-logs/'
     | '/system-info/'
     | '/system-settings/'
     | '/task-plugins/'
@@ -756,6 +778,7 @@ export interface FileRouteTypes {
     | '/keys'
     | '/models'
     | '/my-keys'
+    | '/my-usage-logs'
     | '/playground'
     | '/profile'
     | '/redemption-codes'
@@ -763,6 +786,7 @@ export interface FileRouteTypes {
     | '/security'
     | '/subscriptions'
     | '/supplier-keys'
+    | '/supplier-logs'
     | '/system-info'
     | '/system-settings'
     | '/task-plugins'
@@ -825,6 +849,7 @@ export interface FileRouteTypes {
     | '/_authenticated/keys/'
     | '/_authenticated/models/'
     | '/_authenticated/my-keys/'
+    | '/_authenticated/my-usage-logs/'
     | '/_authenticated/playground/'
     | '/_authenticated/profile/'
     | '/_authenticated/redemption-codes/'
@@ -832,6 +857,7 @@ export interface FileRouteTypes {
     | '/_authenticated/security/'
     | '/_authenticated/subscriptions/'
     | '/_authenticated/supplier-keys/'
+    | '/_authenticated/supplier-logs/'
     | '/_authenticated/system-info/'
     | '/_authenticated/system-settings/'
     | '/_authenticated/task-plugins/'
@@ -1117,6 +1143,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMyKeysIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/my-usage-logs/': {
+      id: '/_authenticated/my-usage-logs/'
+      path: '/my-usage-logs'
+      fullPath: '/my-usage-logs/'
+      preLoaderRoute: typeof AuthenticatedMyUsageLogsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/playground/': {
       id: '/_authenticated/playground/'
       path: '/playground'
@@ -1164,6 +1197,13 @@ declare module '@tanstack/react-router' {
       path: '/supplier-keys'
       fullPath: '/supplier-keys/'
       preLoaderRoute: typeof AuthenticatedSupplierKeysIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/supplier-logs/': {
+      id: '/_authenticated/supplier-logs/'
+      path: '/supplier-logs'
+      fullPath: '/supplier-logs/'
+      preLoaderRoute: typeof AuthenticatedSupplierLogsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/system-info/': {
@@ -1454,6 +1494,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedKeysIndexRoute: typeof AuthenticatedKeysIndexRoute
   AuthenticatedModelsIndexRoute: typeof AuthenticatedModelsIndexRoute
   AuthenticatedMyKeysIndexRoute: typeof AuthenticatedMyKeysIndexRoute
+  AuthenticatedMyUsageLogsIndexRoute: typeof AuthenticatedMyUsageLogsIndexRoute
   AuthenticatedPlaygroundIndexRoute: typeof AuthenticatedPlaygroundIndexRoute
   AuthenticatedProfileIndexRoute: typeof AuthenticatedProfileIndexRoute
   AuthenticatedRedemptionCodesIndexRoute: typeof AuthenticatedRedemptionCodesIndexRoute
@@ -1461,6 +1502,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSecurityIndexRoute: typeof AuthenticatedSecurityIndexRoute
   AuthenticatedSubscriptionsIndexRoute: typeof AuthenticatedSubscriptionsIndexRoute
   AuthenticatedSupplierKeysIndexRoute: typeof AuthenticatedSupplierKeysIndexRoute
+  AuthenticatedSupplierLogsIndexRoute: typeof AuthenticatedSupplierLogsIndexRoute
   AuthenticatedSystemInfoIndexRoute: typeof AuthenticatedSystemInfoIndexRoute
   AuthenticatedTaskPluginsIndexRoute: typeof AuthenticatedTaskPluginsIndexRoute
   AuthenticatedUsageLogsIndexRoute: typeof AuthenticatedUsageLogsIndexRoute
@@ -1484,6 +1526,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedKeysIndexRoute: AuthenticatedKeysIndexRoute,
   AuthenticatedModelsIndexRoute: AuthenticatedModelsIndexRoute,
   AuthenticatedMyKeysIndexRoute: AuthenticatedMyKeysIndexRoute,
+  AuthenticatedMyUsageLogsIndexRoute: AuthenticatedMyUsageLogsIndexRoute,
   AuthenticatedPlaygroundIndexRoute: AuthenticatedPlaygroundIndexRoute,
   AuthenticatedProfileIndexRoute: AuthenticatedProfileIndexRoute,
   AuthenticatedRedemptionCodesIndexRoute:
@@ -1493,6 +1536,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSecurityIndexRoute: AuthenticatedSecurityIndexRoute,
   AuthenticatedSubscriptionsIndexRoute: AuthenticatedSubscriptionsIndexRoute,
   AuthenticatedSupplierKeysIndexRoute: AuthenticatedSupplierKeysIndexRoute,
+  AuthenticatedSupplierLogsIndexRoute: AuthenticatedSupplierLogsIndexRoute,
   AuthenticatedSystemInfoIndexRoute: AuthenticatedSystemInfoIndexRoute,
   AuthenticatedTaskPluginsIndexRoute: AuthenticatedTaskPluginsIndexRoute,
   AuthenticatedUsageLogsIndexRoute: AuthenticatedUsageLogsIndexRoute,

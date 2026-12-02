@@ -114,6 +114,7 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
   '/channels': { section: 'admin', module: 'channel' },
   // Shown and hidden together with Channels; no module of its own.
   '/supplier-keys': { section: 'admin', module: 'channel' },
+  '/supplier-logs': { section: 'admin', module: 'channel' },
   '/models': { section: 'admin', module: 'models' },
   '/models/metadata': { section: 'admin', module: 'models' },
   '/models/deployments': { section: 'admin', module: 'models' },
