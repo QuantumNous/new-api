@@ -92,12 +92,26 @@ var vendorChannelHandlers = map[string]gin.HandlerFunc{
 	"PUT /tag":           controller.VendorEditTagChannels,
 }
 
-// registerSupplierRoutes serves a vendor its supplier summary, and admins
-// the supplier pool: suppliers, their vendor accounts and pool_model_map.
+// registerSupplierRoutes serves a vendor its supplier summary and quota
+// groups, and admins the supplier pool: suppliers, their vendor accounts,
+// pool_model_map and every supplier's quota groups.
 func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	supplierRoute := apiRouter.Group("/supplier")
 	supplierRoute.Use(middleware.UserAuth(), middleware.DisableCache())
 	handlePermissionRoute(supplierRoute, http.MethodGet, "/summary", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.GetSupplierSummary)
+	for _, route := range []struct {
+		method, path string
+		handler      gin.HandlerFunc
+	}{
+		{http.MethodGet, "/quota_groups", controller.VendorListQuotaGroups},
+		{http.MethodPost, "/quota_groups", controller.VendorCreateQuotaGroup},
+		{http.MethodGet, "/quota_groups/:id", controller.VendorGetQuotaGroup},
+		{http.MethodPut, "/quota_groups/:id", controller.VendorUpdateQuotaGroup},
+		{http.MethodDelete, "/quota_groups/:id", controller.VendorDeleteQuotaGroup},
+		{http.MethodPost, "/quota_groups/:id/keys", controller.VendorAssignQuotaGroupKeys},
+	} {
+		handlePermissionRoute(supplierRoute, route.method, route.path, authz.VendorChannelManage, middleware.RequireVendorSupplier(), route.handler)
+	}
 
 	poolRoute := apiRouter.Group("/pool")
 	poolRoute.Use(middleware.AdminAuth(), middleware.DisableCache())
@@ -109,6 +123,12 @@ func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	handlePermissionRoute(poolRoute, http.MethodPost, "/model_map", authz.ChannelSensitiveWrite, controller.CreatePoolModelMap)
 	handlePermissionRoute(poolRoute, http.MethodPut, "/model_map/:id", authz.ChannelSensitiveWrite, controller.UpdatePoolModelMap)
 	handlePermissionRoute(poolRoute, http.MethodDelete, "/model_map/:id", authz.ChannelSensitiveWrite, controller.DeletePoolModelMap)
+	handlePermissionRoute(poolRoute, http.MethodGet, "/quota_groups", authz.ChannelRead, controller.AdminListQuotaGroups)
+	handlePermissionRoute(poolRoute, http.MethodPost, "/quota_groups", authz.ChannelSensitiveWrite, controller.AdminCreateQuotaGroup)
+	handlePermissionRoute(poolRoute, http.MethodGet, "/quota_groups/:id", authz.ChannelRead, controller.AdminGetQuotaGroup)
+	handlePermissionRoute(poolRoute, http.MethodPut, "/quota_groups/:id", authz.ChannelSensitiveWrite, controller.AdminUpdateQuotaGroup)
+	handlePermissionRoute(poolRoute, http.MethodDelete, "/quota_groups/:id", authz.ChannelSensitiveWrite, controller.AdminDeleteQuotaGroup)
+	handlePermissionRoute(poolRoute, http.MethodPost, "/quota_groups/:id/keys", authz.ChannelSensitiveWrite, controller.AdminAssignQuotaGroupKeys)
 }
 
 var channelPermissionRoutes = []permissionRoute{

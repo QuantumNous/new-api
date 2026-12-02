@@ -3,9 +3,9 @@
 > 2026-12-01，随 PR #2（`feat/vendor-isolation`）落地；同日晚加入重复凭证的先到先得与候补（第 4.1 节）、GCP 与 Anthropic 两种云、三个额度字段；**同日夜按网关侧对齐文档（谷佳骏，12-01 晚）统一成网关的方案**，见下面「变更记录」。
 > 本文是 New API（号池平台）和 tipsy-llm-gateway（网关）之间唯一的接口约定。两边**没有任何 HTTP 接口**，全部经同一个 PostgreSQL 库交换数据：
 >
-> - 网关只读 `channels`（列级授权 + 行级策略，只看得到非候补的供应商渠道的指定列）、`suppliers`、`pool_model_map`；
-> - 网关只写 `key_stats`；
-> - New API 读 `key_stats` 给号商看，从不写它。
+> - 网关只读 `channels`（列级授权 + 行级策略，只看得到非候补的供应商渠道的指定列）、`suppliers`、`pool_model_map`、`quota_groups`（指定列）、`quota_group_limits`；
+> - 网关只写 `key_stats`、`group_stats`；
+> - New API 读 `key_stats`、`group_stats` 给号商看，从不写它们（删配额组时删该组的 `group_stats` 行）。
 >
 > 平台部署在独立 VPC 的独立集群，PG 也在隔离区。本文所有 DDL、GRANT 和写入语句都在 PostgreSQL 16 一次性容器里实跑过（见第 8 节）。
 
@@ -27,6 +27,12 @@
 | — | 第三部分 4「多把 key 塞一条记录」 | 无改动：PR #2 合入时已经是拆成一把一条（第 7 节「上 key」），不会建原版的多 key 渠道 | 第 7 节 |
 | — | 第三部分 6「新列的授权」 | 并入第 7 条：第 6 节的 GRANT 块已含全部新列 | 第 6 节 |
 
+## 变更记录（12-02，配额组）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 9 | 配额组方案（飞书 FX8edrFHeocU0yx8BUxcfr5incd；Corewise 文档第 6 节修订），用户 12-02 定上线 | 新增配额组：同一云账号的多把 key 共享配额。新表 `quota_groups`、`quota_group_limits`（New API 启动迁移建），`group_stats`（部署跑 `sql/02b_group_stats.sql` 建，网关写）；`channels` 加 `quota_group_id`（0 = 不在组，存量全是 0，行为不变）、`pool_region`（上 key 时从明文取的区域，不是密钥）；`pool_model_map` 加 `output_burndown`（默认 1）。网关账号补授权；上 key 多一种拒绝原因 `quota_group_mismatch`；号商汇总按组去重；网关怎么消费见第 5 节末「网关侧建议（未实现）」 | 第 1、2、5、6、7 节 |
+
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
 | 对象 | 谁做 | 怎么做 | 幂等 |
@@ -34,6 +40,8 @@
 | `channels.rpm_limit`、`tpm_start` | New API 启动迁移，在 AutoMigrate **之前** | 旧列在、新列不在：`ALTER TABLE channels RENAME COLUMN rpm_limit TO declared_rpm`（`tpm_start` 同理），值和列级授权跟着列走。新旧都在（中间跑过不带这一步的版本）：把旧列非 0 的值补进仍为 0 的新列，旧列留着并打日志 | 是：旧列不在就什么都不做 |
 | `pool_model_map.region` | New API 启动迁移（AutoMigrate） | 加列 `region varchar(64) NOT NULL DEFAULT '*'`，已有行都成为 `*` 兜底行；建唯一索引 `idx_pool_model_map_model_cloud_region` (`model`, `cloud_type`, `region`)；再删旧唯一索引 `idx_pool_model_map_model_cloud` | 是：索引按名字判断存在与否 |
 | `key_stats` 四列 | 部署，以 `newapi_app` 跑 `deploy/vendor-iso/sql/02_key_stats.sql` | `CREATE TABLE IF NOT EXISTS` 之后接 `ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS ...`。New API 读 `key_stats` 前看这两列在不在，不在就当 0，所以先发 New API、后跑 02 也不会报错 | 是 |
+| `channels.quota_group_id`、`pool_region`，`pool_model_map.output_burndown`，`quota_groups`、`quota_group_limits`（12-02） | New API 启动迁移（AutoMigrate） | 加列带默认值（`0`、`''`、`1`），不回填；建两张表 | 是 |
+| `group_stats`（12-02） | 部署，以 `newapi_app` 跑 `sql/02b_group_stats.sql`，在 03 之前 | `CREATE TABLE IF NOT EXISTS`。New API 读之前看表在不在，不在时组的 `stats` 为空数组 | 是 |
 | 网关账号 | 部署 | 已经建过 `gateway_ro` 的库：用高权限账号 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（授权跟着角色走；PG 14 起默认的 SCRAM 密码改名后仍有效，MD5 密码会被清空、要重设），或者新建 `gateway_pool` 再对 `gateway_ro` 执行第 6 节 GRANT 的反向 REVOKE。然后以 `newapi_app` 重跑 `sql/03_gateway_grants.sql` 补新列授权 | 03 可重复执行 |
 
 ## 1. 表的归属
@@ -46,6 +54,9 @@
 | `pool_rev_seq`（序列）、`channels_pool_rev`（触发器） | New API 启动迁移 | 数据库自己 | 无需权限 |
 | `uidx_channels_key_fingerprint_holder`、`uidx_channels_key_fingerprint_supplier`（部分唯一索引，第 4.1 节） | New API 启动迁移 | 数据库自己 | 无需权限 |
 | `key_stats` | 部署时由 `newapi_app` 执行第 5 节 DDL（New API 代码不建、不迁移） | 网关 | `SELECT, INSERT, UPDATE` |
+| `quota_groups`（12-02） | New API 启动迁移 | New API（号商与管理员接口） | 列级 `SELECT`（不含 `name`、`account_label`、`account_fingerprint`） |
+| `quota_group_limits`（12-02） | New API 启动迁移 | New API | `SELECT` |
+| `group_stats`（12-02） | 部署时由 `newapi_app` 执行 `sql/02b_group_stats.sql`（New API 代码不建、不迁移） | 网关（New API 只在删组时删该组的行） | `SELECT, INSERT, UPDATE` |
 
 New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 没有行时，号商看到的状态是 `pending`、数值是 0、时间是 `null`，渠道照常列出。
 
@@ -69,6 +80,8 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 | `pool_rev` | bigint | 增量游标，见第 3 节（备选） |
 | `pool_removed_at` | bigint | 下线时间（unix 秒）；`0` 表示未下线 |
 | `created_time` | bigint | 上 key 的时间（unix 秒） |
+| `quota_group_id` | bigint | 12-02。所属配额组 `quota_groups.id`；`0` = 不在组（存量全是 0），按单把 key 限流，行为不变。New API 保证：只会是同一家供应商的组，且云类型、AWS 调用方式、区域与组相符（第 7 节）。可变（号商改组、移出组）；下线的 key 保留原值 |
+| `pool_region` | varchar(64) | 12-02。key 的区域，New API 上 key 时写：AWS 取明文末段，GCP 取 `settings.vertex_region`，Azure、Anthropic 为 `''`。12-02 之前上的 key 为 `''`（不回填）。不是密钥；AWS 网关仍以明文末段为准 |
 
 网关读不到 `base_url`、`setting`（代理）、`header_override`、`param_override`、`model_mapping` 等列；供应商渠道这些列本来也恒为空（New API 每次写入都清空）。`key_fingerprint`、`pool_standby` 两列也不授权给网关：网关不需要它们，行级策略已按 `pool_standby` 过滤。没有授权的列不能出现在网关查询的任何位置（包括 `WHERE`），否则整条语句报 `permission denied`。
 
@@ -234,7 +247,8 @@ CREATE TABLE pool_model_map (
     cloud_type     VARCHAR(16)  NOT NULL,             -- aws / azure / gcp / anthropic
     region         VARCHAR(64)  NOT NULL DEFAULT '*', -- 区域或区域组（us-east-1、europe-west4、eastus、eu…）；'*' = 兜底
     upstream_model VARCHAR(255) NOT NULL,             -- 该云、该区域上的模型或部署名
-    enabled        BOOLEAN      NOT NULL DEFAULT true
+    enabled        BOOLEAN      NOT NULL DEFAULT true,
+    output_burndown NUMERIC(6,2) NOT NULL DEFAULT 1   -- 12-02：1 个输出 token 折几个配额 token（管理员录入，0.01–100，最多两位小数）
 );
 CREATE UNIQUE INDEX idx_pool_model_map_model_cloud_region ON pool_model_map (model, cloud_type, region);
 ```
@@ -337,15 +351,103 @@ ON CONFLICT (channel_id) DO UPDATE SET
 
 `key_stats` 里不放凭证、业务模型编号、场景、用户、上游错误原文。
 
+### 5.1 配额组（12-02）
+
+`quota_groups` 和 `quota_group_limits` 由 New API 启动迁移建（下列 DDL 是 PG 上的实际结构，供网关对照，不需要手工执行）。一个组 = 一家供应商的一个云账号（在一个区域，或 `*` 不限区域）；组内 key 共享组的额度，key 自己的 `declared_*` 照常生效，两者取更严。
+
+```sql
+CREATE TABLE quota_groups (
+    id                  BIGSERIAL     PRIMARY KEY,
+    supplier_id         BIGINT        NOT NULL,                -- = suppliers.id；号商只看得到、只改得了本家的组
+    name                VARCHAR(64)   NOT NULL,                -- 同一家内唯一（网关读不到）
+    cloud_type          VARCHAR(16)   NOT NULL,                -- aws / azure / gcp / anthropic
+    region              VARCHAR(64)   NOT NULL DEFAULT '*',    -- '*' = 不限区域；否则组内 key 都是这个区域
+    aws_api_type        VARCHAR(16)   NOT NULL DEFAULT '',     -- aws 组：invoke_model / mantle（恒有值）；其它云 ''
+    account_fingerprint VARCHAR(64)   NOT NULL DEFAULT '',     -- 预留（账号标识的 HMAC），本期不写；网关读不到
+    account_label       VARCHAR(128)  NOT NULL DEFAULT '',     -- 号商填的显示名（网关读不到）
+    declared_tpm        BIGINT        NOT NULL DEFAULT 0,      -- 每个模型的默认每分钟 token 上限；0 = 没声明
+    declared_tpm_start  BIGINT        NOT NULL DEFAULT 0,      -- 起步额度；0 = 没声明
+    declared_rpm        BIGINT        NOT NULL DEFAULT 0,      -- 每个模型的默认每分钟请求数上限；0 = 没声明
+    declared_tpd        BIGINT        NOT NULL DEFAULT 0,      -- 每日 token（跨模型，输出按 output_burndown 加权）；0 = 没声明
+    daily_usd_limit     NUMERIC(18,6) NOT NULL DEFAULT 0,      -- 每日美元上限；0 = 没声明
+    status              BIGINT        NOT NULL DEFAULT 1,      -- 1 启用，2 停用（组内 key 全停）
+    created_at          BIGINT,                                -- unix 秒
+    updated_at          BIGINT                                 -- unix 秒
+);
+CREATE UNIQUE INDEX uq_quota_groups_supplier_name ON quota_groups (supplier_id, name);
+CREATE INDEX idx_quota_groups_supplier_id ON quota_groups (supplier_id);
+CREATE INDEX idx_quota_groups_account_fingerprint ON quota_groups (account_fingerprint);
+
+CREATE TABLE quota_group_limits (
+    group_id     BIGINT       NOT NULL,                        -- = quota_groups.id
+    model        VARCHAR(255) NOT NULL,                        -- 我们的模型名
+    declared_tpm BIGINT       NOT NULL DEFAULT 0,              -- 这个模型的每分钟 token 上限，覆盖组的 declared_tpm；0 = 没声明
+    declared_rpm BIGINT       NOT NULL DEFAULT 0,              -- 同上，每分钟请求数
+    PRIMARY KEY (group_id, model)
+);
+```
+
+| 情况 | 网关应视为 |
+| --- | --- |
+| `channels.quota_group_id = 0` | 不在组，行为与 12-02 之前完全相同 |
+| `quota_group_id > 0` 且读到了该组 | 进组：组桶与 key 桶同时限流，取更严；key 的 `declared_tpm = 0` 表示只受组限制 |
+| `quota_group_id > 0` 但组读不到，或组与 key 不匹配（`supplier_id`、云类型、`aws_api_type`、区域不符） | 不调度这把 key（New API 不会写出这种行，出现即异常） |
+| 组 `status = 2` | 组内 key 全部暂停接流量 |
+| 某模型在 `quota_group_limits` 有行 | 该模型用这一行的 `declared_tpm` / `declared_rpm`（`0` 回落到组的值）；没有行用组的值 |
+
+`group_stats` 由部署以 `newapi_app` 身份执行（`deploy/vendor-iso/sql/02b_group_stats.sql` 与下面一致）：
+
+```sql
+CREATE TABLE IF NOT EXISTS group_stats (
+    group_id              BIGINT        NOT NULL,                  -- = quota_groups.id
+    model                 VARCHAR(255)  NOT NULL DEFAULT '*',      -- 我们的模型名；'*' = 全组（跨模型的日额度、组状态）
+    ep                    VARCHAR(16)   NOT NULL DEFAULT 'rt',     -- rt = InvokeModel / 原厂等，mantle = Bedrock Mantle
+    state                 VARCHAR(16)   NOT NULL DEFAULT 'active', -- active / cooling / disabled
+    state_reason          VARCHAR(64)   NOT NULL DEFAULT '',       -- 只放分类（见下表），不放上游原文
+    state_since           TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    cooldown_until        TIMESTAMPTZ,                             -- 此刻的值：冷却截止
+    cooldown_count        BIGINT        NOT NULL DEFAULT 0,        -- 累计：进冷却的次数
+    ramp_pct              INT           NOT NULL DEFAULT 0,        -- 此刻的值：当前台阶比例 0–100
+    effective_tpm         BIGINT        NOT NULL DEFAULT 0,        -- 此刻的值：此刻实际可用的每分钟 token 上限
+    last_min_tokens       BIGINT        NOT NULL DEFAULT 0,        -- 此刻的值：上一分钟加权 token
+    last_min_requests     BIGINT        NOT NULL DEFAULT 0,        -- 此刻的值：上一分钟请求数
+    last_min_rate_limited BIGINT        NOT NULL DEFAULT 0,        -- 此刻的值：上一分钟被限流（429）的次数
+    last_min_errors       BIGINT        NOT NULL DEFAULT 0,        -- 此刻的值：上一分钟其它错误的次数
+    day_tokens            BIGINT        NOT NULL DEFAULT 0,        -- 此刻的值：当日（UTC）加权 token
+    day_usd               NUMERIC(18,6) NOT NULL DEFAULT 0,        -- 此刻的值：当日美元（官方标价）
+    at_ms                 BIGINT        NOT NULL DEFAULT 0,        -- 最后一次写入的时间（毫秒）
+    updated_at            TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    PRIMARY KEY (group_id, model, ep)
+);
+```
+
+- 一行 = 一个组 × 一个模型（`*` = 全组）× 一个端点。累计用量不在这里：New API 对 `key_stats` 按 `channels.quota_group_id` 求和给号商看。
+- 写法同 `key_stats`：`state`、`state_reason`、`state_since` 状态变化时即时写；`cooldown_count` 按增量累加；其余「此刻的值」由单副本每 30 秒覆盖写；每次写入带 `at_ms`、`updated_at = now()`。New API 只读，`state`、`state_reason` 原样显示。
+- 汇总的 `capacity_tpm_current` 用组的 `model = '*'`、`ep` = 组的端点（`aws_api_type = mantle` 为 `mantle`，其余 `rt`）那一行的 `effective_tpm`。
+
+| `state` | 含义 | `state_reason` |
+| --- | --- | --- |
+| `active` | 生效 | 空 |
+| `cooling` | 冷却，到 `cooldown_until` 自动恢复 | `rate_limited`（组 × 模型的普通 429）、`daily_limit`（组每日额度 / TPD 429，整组） |
+| `disabled` | 停用 | `group_disabled`（`quota_groups.status = 2`）、`banned_alert`（组内 key 被封后对组告警）等；表外的原因原样透传 |
+
+**网关侧建议（未实现，网关仓库实现时以网关为准）**
+
+- 组桶与 key 桶在同一个 Lua 脚本里原子同扣，两个上限取更严，不分两步扣。
+- 普通 429：冷却到「组 × 模型」，key 不再累计连续冷却次数（不因组被限流把 key 判死）；TPD（每日 token）429：整组冷却到次日。
+- 封号、凭证无效仍按单把 key 判死，只对组告警。
+- 组读不到、组停用、组与 key 不匹配（见上表）时不调度该 key。
+- 记账口径：组桶按「输入 + 缓存写 + 输出 × `output_burndown`」计 token（`output_burndown` 取 `pool_model_map` 该模型该云该区域那一行，缺省 1）。
+
 ## 6. 角色与授权
 
 | 角色 | 用途 | 权限 |
 | --- | --- | --- |
 | `newapi_app` | New API 连接用，拥有全部表（含 `key_stats`、`pool_rev_seq`） | owner；不受行级策略影响 |
-| `gateway_pool` | 网关连接用（12-01 前叫 `gateway_ro`） | 读 `channels` 的 14 列（行级只看非候补的供应商渠道）、`suppliers`、`pool_model_map`；读写 `key_stats`（`SELECT, INSERT, UPDATE`，不能 `DELETE`）。见下 |
+| `gateway_pool` | 网关连接用（12-01 前叫 `gateway_ro`） | 读 `channels` 的 16 列（12-02 加 `quota_group_id`、`pool_region`；行级只看非候补的供应商渠道）、`suppliers`、`pool_model_map`、`quota_groups` 的 11 列、`quota_group_limits`；读写 `key_stats`、`group_stats`（`SELECT, INSERT, UPDATE`，不能 `DELETE`）。见下 |
 
 ```sql
--- 以 newapi_app（表 owner）执行；New API 首次启动迁移完成、key_stats 建好之后
+-- 以 newapi_app（表 owner）执行；New API 启动迁移完成、key_stats 和 group_stats 建好之后
 GRANT USAGE ON SCHEMA public TO gateway_pool;
 
 -- channels：只给列，不给 base_url / setting / header_override / key_fingerprint / pool_standby 等
@@ -359,6 +461,14 @@ CREATE POLICY gateway_supplier_rows ON channels FOR SELECT TO gateway_pool USING
 GRANT SELECT ON suppliers, pool_model_map TO gateway_pool;
 -- key_stats：表级读写（含第 5 节全部列，含 12-01 新加的四列），不给 DELETE
 GRANT SELECT, INSERT, UPDATE ON key_stats TO gateway_pool;
+
+-- 配额组（12-02）：channels 的组归属和区域；quota_groups 只给限流要用的列（不给 name、account_label、account_fingerprint）
+GRANT SELECT (quota_group_id, pool_region) ON channels TO gateway_pool;
+GRANT SELECT (id, supplier_id, cloud_type, region, aws_api_type, declared_tpm, declared_tpm_start, declared_rpm,
+              declared_tpd, daily_usd_limit, status) ON quota_groups TO gateway_pool;
+GRANT SELECT ON quota_group_limits TO gateway_pool;
+-- group_stats：表级读写，不给 DELETE（同 key_stats）
+GRANT SELECT, INSERT, UPDATE ON group_stats TO gateway_pool;
 ```
 
 行级策略的前提是 New API 用表 owner（`newapi_app`）连接：owner 不受策略约束。如果 New API 改用非 owner 角色连接，开启 RLS 后它会读不到任何渠道，必须先给该角色补策略（或 `BYPASSRLS`）。
@@ -373,24 +483,29 @@ New API 以后加列（GORM AutoMigrate）不会自动授权给 `gateway_pool`�
 | --- | --- | --- |
 | `GET /api/channel/`、`GET /api/channel/search`、`GET /api/channel/:id` | 号商 | 只看本家 key。参数 `pool_status=pending\|active\|cooling\|dead\|removed\|standby`、`include_removed=false`（默认 `true`，已下线的照常列出）、`status`、`type`、`tag`。列表响应除 `type_counts` 外带 `pool_status_counts`（同一筛选条件下各 `pool_status` 的数量，六个键都有） |
 | `POST /api/channel/`（`mode`=`single`/`batch`/`multi_to_single`） | 号商 | 上 key，见下面「上 key」；`models` 为空时取映射表里该云在任一区域有启用行的全部模型 |
-| `PUT /api/channel/` | 号商 | 改 name/remark/models/tag/tpm_limit（或 declared_tpm）/tpm_start/rpm_limit/daily_usd_limit/settings；已下线的 key 不能改。**不能改凭证**：带非空 `key`、`type` 与原值不同、`settings` 改了 `aws_key_type` / `vertex_key_type` / `azure_resource`，整个请求拒绝，`message` 为 `credential_immutable: …（要换凭证请下线后重新上传）`。`key` 为空串视为没改（前端原样回存表单）。`settings` 里 `aws_api_type`、`api_version`、`vertex_region` 可以改 |
+| `PUT /api/channel/` | 号商 | 改 name/remark/models/tag/tpm_limit（或 declared_tpm）/tpm_start/rpm_limit/daily_usd_limit/settings/quota_group_id（12-02；`0` = 移出组，校验同上 key，用 `pool_region`、不解密；不符时整个请求拒绝，`message` 以 `quota_group_mismatch` 或 `quota_group_not_found` 开头；key 已在组里时改 `settings` 也要仍与组相符；GCP 改 `vertex_region` 同时改 `pool_region`）；已下线的 key 不能改。**不能改凭证**：带非空 `key`、`type` 与原值不同、`settings` 改了 `aws_key_type` / `vertex_key_type` / `azure_resource`，整个请求拒绝，`message` 为 `credential_immutable: …（要换凭证请下线后重新上传）`。`key` 为空串视为没改（前端原样回存表单）。`settings` 里 `aws_api_type`、`api_version`、`vertex_region` 可以改 |
 | `DELETE /api/channel/:id`、`POST /api/channel/batch` | 号商 | 下 key（软删除） |
 | `POST /api/channel/status/batch`、`POST /api/channel/tag/enabled\|disabled`、`PUT /api/channel/tag` | 号商 | 启停、按标签操作；已下线的 key 不会被重新启用 |
 | `POST /api/channel/:id/status`（`{"status":1\|2}`） | 号商 | 单个 key 启停，与 `POST /api/channel/status/batch` 同语义：只认本家 key（别家、平台渠道、不存在的都回 `record not found`），已下线的 key 不会被重新启用；响应同原版管理员接口，`data` 为状态是否有变化（`true`/`false`） |
 | `GET /api/supplier/summary` | 号商 | 本家汇总（需求 3.3） |
 | `POST /api/channel/`（管理员） | 管理员 | `channel.supplier_id` 不填 = `internal`；填供应商 id = 该家；显式 `0` = 原版平台渠道（New API 自己转发） |
-| `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings` 还要渠道敏感写权限 |
+| `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings`、实际改变 `quota_group_id`（进组、换组、移出）还要渠道敏感写权限 |
 | `GET/POST /api/pool/suppliers`、`PUT /api/pool/suppliers/:id` | 管理员 | 供应商列表、新建、改 name/target_tpm/status |
 | `POST /api/pool/supplier_users` | root | `{"user_id","supplier_id"}` 绑定号商账号（`0` 解绑；不能绑 `internal`） |
-| `GET/POST /api/pool/model_map`、`PUT/DELETE /api/pool/model_map/:id` | 管理员 | 模型映射 CRUD。新建 `{"model","cloud_type","region","upstream_model","enabled"}`，`region` 不填或空 = `*`；(`model`, `cloud_type`, `region`) 重复时拒绝。改只允许 `upstream_model`、`enabled`；要改 `model`、`cloud_type`、`region` 就删了重建 |
+| `GET/POST /api/pool/model_map`、`PUT/DELETE /api/pool/model_map/:id` | 管理员 | 模型映射 CRUD。新建 `{"model","cloud_type","region","upstream_model","enabled","output_burndown"}`，`region` 不填或空 = `*`；`output_burndown` 不填 = 1，须在 0.01–100 之间且最多两位小数（numeric(6,2)，不四舍五入，不符就拒绝）；(`model`, `cloud_type`, `region`) 重复时拒绝。改只允许 `upstream_model`、`enabled`、`output_burndown`；要改 `model`、`cloud_type`、`region` 就删了重建 |
+| `GET /api/supplier/quota_groups`、`GET /api/supplier/quota_groups/:id` | 号商 | 12-02。列本家的配额组（见下面「配额组」）。别家的组一律回 `quota_group_not_found` |
+| `POST /api/supplier/quota_groups`、`PUT/DELETE /api/supplier/quota_groups/:id` | 号商 | 建组（`supplier_id` 取登录身份，请求体里的不读）、改组、删组 |
+| `POST /api/supplier/quota_groups/:id/keys` | 号商 | `{"add":[key id…],"remove":[key id…]}` 关联 / 解除，全部通过才写 |
+| `GET /api/pool/quota_groups?supplier_id=`、`GET/PUT/DELETE /api/pool/quota_groups/:id`、`POST /api/pool/quota_groups`、`POST /api/pool/quota_groups/:id/keys` | 管理员 | 同号商接口，可跨家看、改（读要渠道读权限，写要渠道敏感写权限）；`POST` 必须带 `supplier_id`（可以是 `internal`）；key 仍只能关联同一家的组 |
 
 **上 key**（`POST /api/channel/`）
 
 - `single` 取一把；`batch` 和 `multi_to_single` 都拆成一把一条：GCP 服务账号按 JSON 数组拆（每个元素一把，元素可以是对象或 JSON 字符串），其余按换行拆；空行、空元素跳过。不会建原版的多 key 渠道。
 - 一次最多 `VENDOR_MAX_KEYS_PER_REQUEST` 把（默认 500，按跳过空项后的数量算），超过时整个请求拒绝。
 - 整个请求拒绝的情况：类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES`（默认 `33,3,41,14`；报错里列出允许的类型）、settings 不合格（例如 `aws_api_type` 不是 `invoke_model` / `mantle`，报错以 `invalid_format:` 开头）、模型不在映射表、额度为负、GCP 批量不是 JSON 数组、加密或指纹密钥没配置、超过上限。
-- 其余逐把处理：合格的建成，不合格的进 `rejected`。`reason` 只有三种：`invalid_format`（格式不对）、`unsupported_type`（凭证合法但不是我们收的种类：GCP 的 `type` 不是 `service_account`、Anthropic 管理 key）、`credential_unavailable`（第 4.1 节的重复）。任何报错和原因里都不出现凭证的片段。
-- 额度字段 `tpm_limit`（或 `declared_tpm`）、`tpm_start`、`rpm_limit`、`daily_usd_limit` 可选，非负；`daily_usd_limit` 不超过 `1e12`。分别存进 `declared_tpm`、`declared_tpm_start`、`declared_rpm`、`daily_usd_limit` 列。
+- 其余逐把处理：合格的建成，不合格的进 `rejected`。`reason` 只有四种：`invalid_format`（格式不对）、`unsupported_type`（凭证合法但不是我们收的种类：GCP 的 `type` 不是 `service_account`、Anthropic 管理 key）、`credential_unavailable`（第 4.1 节的重复）、`quota_group_mismatch`（12-02：这把 key 与请求指定的配额组不符，见下）。任何报错和原因里都不出现凭证的片段。
+- 12-02：`channel.quota_group_id` 可选，`> 0` 时把建成的 key 放进这个组。组不是这家的（或不存在）时整个请求拒绝，`message` 以 `quota_group_not_found` 开头。每把 key 要与组相符，否则进 `rejected`（`quota_group_mismatch`）：云类型相同；AWS 的 `aws_api_type` 相同；组 `region = '*'`，或等于 key 的区域（AWS 明文末段、GCP `vertex_region`；Azure、Anthropic 没有区域，只能进 `*` 组）。建成的 key 同时写 `pool_region`。
+- 额度字段 `tpm_limit`（或 `declared_tpm`）、`tpm_start`、`rpm_limit`、`daily_usd_limit` 可选，非负；`daily_usd_limit` 小于 `1e12`（numeric(18,6) 能存的范围；配额组同此规则）。分别存进 `declared_tpm`、`declared_tpm_start`、`declared_rpm`、`daily_usd_limit` 列。
 
 ```json
 {"success": true, "message": "", "data": {
@@ -423,17 +538,27 @@ New API 以后加列（GORM AutoMigrate）不会自动授权给 `gateway_pool`�
 | `requests_total`、`rate_limited_total`、`errors_total` | `requests`、`rate_limited`、`errors_total` |
 | `input/output/cache_read/cache_write_tokens_total` | 四段 token 列 |
 | `usd_total` | `list_cost_usd` |
+| `quota_group_id`、`quota_group_name`、`pool_region` | 12-02：`channels.quota_group_id`（0 = 不在组）、组的 `name`（不在组为空）、`channels.pool_region` |
 
 时间字段都是 unix 秒，未知为 `null`。任何响应都不含 `key`（明文或密文）。`key_stats` 是 12-01 之前建的、还没有 `effective_tpm`、`last_min_requests` 两列时，这两个字段为 0。
+
+**配额组**（12-02，`/api/supplier/quota_groups`、`/api/pool/quota_groups`）
+
+- 组的字段：`id`、`supplier_id`、`name`（必填，同一家内唯一，≤ 64 字节）、`cloud_type`（必填）、`region`（不填 = `*`）、`aws_api_type`（只有 aws 组有，不填 = `invoke_model`）、`account_label`、`declared_tpm`、`declared_tpm_start`、`declared_rpm`、`declared_tpd`、`daily_usd_limit`（均非负）、`status`（1 / 2，不填 = 1）、`limits`（`[{"model","declared_tpm","declared_rpm"}]`，`PUT` 带上就整体替换）。`account_fingerprint` 不出现在任何响应里。
+- 响应里每个组另带：`key_count`（组内未下线的 key 数，候补也算）、`key_declared_tpm_sum`（这些 key 的 `tpm_limit` 之和）、`stats`（该组全部 `group_stats` 行，字段同第 5.1 节列名，时间为 unix 秒；表不存在时为 `[]`）、`usage`（组内全部 key、含已下线的 `key_stats` 累计值之和：`requests_total`、`rate_limited_total`、`errors_total`、四段 `*_tokens_total`、`usd_total`）。
+- `PUT`：`cloud_type`、`region`、`aws_api_type` 只能在组内没有未下线 key 时改，否则 `quota_group_not_empty`；其余字段随时可改。
+- `DELETE`：组内还有未下线 key 时拒绝，`message` 以 `quota_group_not_empty` 开头；否则删组、它的 `limits` 和 `group_stats` 行。已下线的 key 保留原 `quota_group_id`。
+- 关联（`POST …/:id/keys`）：`add` 里每把要是组所属供应商的未下线 key（别家的、不存在的、已下线的回 `quota_group_mismatch: key <id> is not a listed key of the group's supplier`），且与组相符（同上 key 的规则，区域用 `pool_region`，不解密；`pool_region = ''` 的存量 key 只能进 `*` 组）；已在别的组的 key 移过来。`remove` 里每把要是这个组的未下线 key。任何一把不符整个请求不写。成功返回 `{"added": n, "removed": n}`（实际改了的行数）。
+- 错误 `message` 前缀：`quota_group_not_found`（组不存在或不是这家的）、`quota_group_mismatch`（key 与组不符）、`quota_group_not_empty`（组里还有 key）。
 
 汇总 `GET /api/supplier/summary` 的口径：
 
 | 字段 | 口径 |
 | --- | --- |
 | `keys` | 本家全部 key 按 `pool_status` 计数；键为 `pending`、`active`、`cooling`、`dead`、`removed`、`standby` |
-| `capacity_tpm_declared` | `pool_status = active` 且 `status = 1` 的 key 的 `tpm_limit` 之和 |
-| `keys_without_limit` | 同一批 key 里 `tpm_limit = 0` 的数量。这些 key 按 0 计入声明容量，会让 `gap_tpm` 偏大 |
-| `capacity_tpm_current` | 同一批 key 每把的此刻容量之和：`effective_tpm > 0` 取 `effective_tpm`，否则取 `tpm_limit × ramp_percent / 100`（整数除） |
+| `capacity_tpm_declared` | `pool_status = active` 且 `status = 1` 的 key（下称「计入的 key」）：不在组的逐把加 `tpm_limit`；同一个启用组的计入的 key 只算一次，加 `min(组 declared_tpm, Σ tpm_limit)`（组内 `tpm_limit = 0` 的 key 只受组限，视为无穷大；组 `declared_tpm = 0` 时加 Σ）；停用组的 key 不计入（12-02） |
+| `keys_without_limit` | 计入的 key 里 `tpm_limit = 0` 的数量，但所在组有 `declared_tpm` 的不算。这些 key 按 0 计入声明容量，会让 `gap_tpm` 偏大 |
+| `capacity_tpm_current` | 不在组的逐把加此刻容量：`effective_tpm > 0` 取 `effective_tpm`，否则取 `tpm_limit × ramp_percent / 100`（整数除）。每个启用组加一次：网关写了组的 `effective_tpm`（`group_stats` 中 `model = '*'`、本组端点那一行）时取 `min(组 effective_tpm, Σ 组内 key 此刻容量)`，否则取 `min(组 declared_tpm, Σ)`（组 `declared_tpm = 0` 时取 Σ） |
 | `tpm_used_last_minute` | 本家全部 key 的 `tpm_used_last_minute` 之和 |
 | `utilization` | `tpm_used_last_minute / capacity_tpm_current`；分母为 0 时为 0 |
 | `target_tpm` | `suppliers.target_tpm` |
@@ -448,3 +573,4 @@ New API 以后加列（GORM AutoMigrate）不会自动授权给 `gateway_pool`�
 - `router/vendor_pool_dedupe_test.go`：第 4.1 节的规则在 SQLite 和 PG 16 上都通过；`TestVendorKeyConcurrentUploads` 在 PG 上让两家各 4 个请求同时上同一把，5 轮都只有一行持有。
 - `router/vendor_pool_align_test.go`（12-01 夜，对齐网关）：改凭证被拒（号商和管理员；`key`、`type`、`aws_key_type`、`vertex_key_type`、`azure_resource`），改名称、备注、标签、额度、`aws_api_type` 照常；`removed` 命名；`effective_tpm`、`rpm_used_last_minute` 与 `capacity_tpm_current` 新算法；旧版 `key_stats`（没有新列）照常列出；`pool_model_map` 的 `region` 默认 `*`、三列唯一、号商校验跨区域；旧库升级（`rpm_limit`、`tpm_start` 改名，`region` 补列、旧唯一索引替换）重复启动幂等。PG 上 `TestGatewayPoolGrants` 从本文读出第 6 节的 GRANT 块原样执行，以 `gateway_pool` 身份：用第 3 节推荐的全量读读到持有行、读不到候补和平台渠道，读得到 `declared_rpm`、`declared_tpm_start`，读不到 `base_url`、`key_fingerprint`、`pool_standby`（在 `WHERE` 里引用也被拒），第 5 节三条写入语句原文（参数代入）执行后累计列按增量相加、此刻的值被覆盖，`DELETE key_stats` 被拒。
 - `deploy/vendor-iso/sql/01`–`03`、`90`、`91`、`92` 在 PG 16 一次性容器上从空库跑通（见该目录文件头与 PR 描述）。
+- 12-02 配额组：`router/quota_group_test.go` 在 SQLite 和 PG 16 上都通过（号商只见本家组；关联校验云类型、`aws_api_type`、区域、别家 key、已下线 key 全拒且不部分写入；删非空组被拒；上 key `quota_group_mismatch`；`PUT` 改组与移出；`output_burndown` 校验；`group_stats` 不存在时组列表照常）。PG 上 `TestGatewayPoolQuotaGroupGrants` 以 `gateway_pool` 身份：读得到 `channels.quota_group_id`、`pool_region` 和 `quota_groups` 的 11 列、`quota_group_limits`，读不到 `name`、`account_label`、`account_fingerprint`（`WHERE` 里引用也被拒），能写 `group_stats`、不能 `DELETE`。`TestGatewayGrantsSQLMatchesContract` 保证 `sql/03`、`sql/02b` 与本文第 6、5.1 节逐条一致。`TestSupplierPoolUpgradeMigration` 从 main@0e3745625 的结构（无配额组）升级并重复启动，幂等。`sql/02`、`02b`、`03` 在 PG 16 上重复执行两遍无报错，`90` 的配额组各项一致。

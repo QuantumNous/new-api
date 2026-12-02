@@ -7,3 +7,9 @@
 SELECT count(*) FILTER (WHERE supplier_id = 0) AS platform_rows_visible_expect_0,
        count(*) FILTER (WHERE supplier_id > 0) AS supplier_rows
   FROM channels;
+
+-- 12-02 配额组：网关能读 quota_groups 的授权列、quota_group_limits、group_stats（表还空时都是 0，也算通过）。
+SELECT count(id) AS quota_groups_visible FROM quota_groups;
+SELECT count(*) AS quota_group_limits_visible FROM quota_group_limits;
+SELECT count(*) AS group_stats_visible FROM group_stats;
+SELECT count(*) FILTER (WHERE quota_group_id > 0) AS keys_in_groups FROM channels;

@@ -383,6 +383,8 @@ func migrateDB() error {
 		&UserAccessToken{},
 		&Supplier{},
 		&PoolModelMap{},
+		&QuotaGroup{},
+		&QuotaGroupLimit{},
 	)
 	if err != nil {
 		return err

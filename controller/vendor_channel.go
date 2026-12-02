@@ -393,5 +393,10 @@ func GetSupplierSummary(c *gin.Context) {
 		supplierDatabaseError(c, "key stats", err)
 		return
 	}
-	common.ApiSuccess(c, buildSupplierSummary(views, supplier.TargetTPM, common.GetTimestamp()))
+	groups, err := summaryGroups(views, supplier.Id)
+	if err != nil {
+		supplierDatabaseError(c, "quota groups", err)
+		return
+	}
+	common.ApiSuccess(c, buildSupplierSummary(views, groups, supplier.TargetTPM, common.GetTimestamp()))
 }

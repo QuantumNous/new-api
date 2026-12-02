@@ -93,6 +93,8 @@ var channelReadOnlyFields = map[string]struct{}{
 	"pool_rev":             {},
 	"pool_removed_at":      {},
 	"pool_standby":         {},
+	"quota_group_id":       {},
+	"pool_region":          {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -130,6 +132,14 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	}
 	if _, ok := requestData["pool_standby"]; ok {
 		channel.PoolStandby = false
+	}
+	// Quota groups are for supplier channels, which are edited through
+	// updateSupplierChannel; a platform channel is never in one.
+	if _, ok := requestData["quota_group_id"]; ok {
+		channel.QuotaGroupId = 0
+	}
+	if _, ok := requestData["pool_region"]; ok {
+		channel.PoolRegion = ""
 	}
 }
 

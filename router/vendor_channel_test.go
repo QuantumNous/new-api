@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -167,10 +168,16 @@ func (f *vendorFixture) addVendorChannels(t *testing.T, token, mode, key, tag st
 	return data.IDs
 }
 
+// regionFields matches the region fields of a body (pool_region of a key,
+// region of a quota group): a region is not a secret, so it is left out of
+// the key fragment check below.
+var regionFields = regexp.MustCompile(`"(pool_)?region":"[^"]*"`)
+
 // assertNoVendorKey checks a vendor-visible body for any key, key fragment or
 // encrypted key.
 func assertNoVendorKey(t *testing.T, body string) {
 	t.Helper()
+	body = regionFields.ReplaceAllString(body, "")
 	assert.NotContains(t, body, `"key"`)
 	for _, fragment := range []string{"test-key", "test-platform-key", "us-east-1", "us-west-2", common.PoolKeyPrefix} {
 		assert.NotContains(t, body, fragment)
@@ -297,6 +304,18 @@ const legacyKeyStatsDDL = `CREATE TABLE key_stats (
 func createKeyStatsTable(t *testing.T) {
 	t.Helper()
 	createKeyStatsTableFrom(t, contractSQLBlock(t, "CREATE TABLE IF NOT EXISTS key_stats"))
+}
+
+// createGroupStatsTable creates group_stats with the DDL of contract
+// section 5.1 (deploy SQL 02b).
+func createGroupStatsTable(t *testing.T) {
+	t.Helper()
+	ddl := contractSQLBlock(t, "CREATE TABLE IF NOT EXISTS group_stats")
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		ddl = strings.NewReplacer("TIMESTAMPTZ", "TIMESTAMP", "now()", "CURRENT_TIMESTAMP").Replace(ddl)
+	}
+	require.NoError(t, model.DB.Exec(ddl).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TABLE IF EXISTS group_stats").Error) })
 }
 
 func createKeyStatsTableFrom(t *testing.T, ddl string) {

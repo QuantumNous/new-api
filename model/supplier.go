@@ -47,6 +47,10 @@ type PoolModelMap struct {
 	Region        string `json:"region" gorm:"type:varchar(64);not null;default:'*';uniqueIndex:idx_pool_model_map_model_cloud_region,priority:3"`
 	UpstreamModel string `json:"upstream_model" gorm:"type:varchar(255);not null"`
 	Enabled       bool   `json:"enabled" gorm:"not null;default:true"`
+	// OutputBurndown is how many tokens of a quota one output token uses up
+	// (Bedrock counts output tokens of some models several times); the
+	// gateway weighs output tokens by it. Default 1.
+	OutputBurndown float64 `json:"output_burndown" gorm:"type:numeric(6,2);not null;default:1"`
 }
 
 // PoolModelMapAnyRegion is the region of a fallback mapping.

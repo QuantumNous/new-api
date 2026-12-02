@@ -60,10 +60,20 @@ type supplierChannelInput struct {
 	RPMLimit      *int64   `json:"rpm_limit"`
 	DailyUSDLimit *float64 `json:"daily_usd_limit"`
 	Settings      string   `json:"settings"`
+	// QuotaGroupId puts the key in a quota group of its supplier; 0 takes
+	// it out (PUT). It is not part of the credential.
+	QuotaGroupId *int `json:"quota_group_id"`
 }
 
-// maxDailyUSDLimit bounds daily_usd_limit to what its numeric(18,6) column holds.
+// maxDailyUSDLimit bounds daily_usd_limit to what its numeric(18,6) column
+// holds: twelve integer digits, so strictly below 1e12.
 const maxDailyUSDLimit = 1e12
+
+func validDailyUSDLimit(value float64) bool {
+	return value >= 0 && value < maxDailyUSDLimit
+}
+
+var errInvalidDailyUSDLimit = errors.New("daily_usd_limit must be at least 0 and below 1e12")
 
 // limitUpdates returns the declared limits the input sends, by column, all
 // checked not negative; tpm_limit wins over declared_tpm. The JSON names are
@@ -85,8 +95,8 @@ func (input *supplierChannelInput) limitUpdates() (map[string]any, error) {
 		updates[column] = *value
 	}
 	if input.DailyUSDLimit != nil {
-		if *input.DailyUSDLimit < 0 || *input.DailyUSDLimit > maxDailyUSDLimit {
-			return nil, errors.New("daily_usd_limit must be between 0 and 1e12")
+		if !validDailyUSDLimit(*input.DailyUSDLimit) {
+			return nil, errInvalidDailyUSDLimit
 		}
 		updates["daily_usd_limit"] = *input.DailyUSDLimit
 	}
@@ -355,6 +365,12 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
+	group, err := supplierInputQuotaGroup(input.QuotaGroupId, supplierID)
+	if err != nil {
+		quotaGroupError(c, "load", err)
+		return
+	}
+	awsApiType := settingsAwsApiType(input.Type, settings)
 
 	now := common.GetTimestamp()
 	ids := make([]int, 0, len(keys))
@@ -364,6 +380,11 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		form, reason := checkSupplierKey(input.Type, settings, key)
 		if reason != "" {
 			rejected = append(rejected, supplierKeyRejection{InputIndex: inputIndices[i], Reason: reason})
+			continue
+		}
+		region := supplierKeyRegion(input.Type, settings, form.stored)
+		if group != nil && quotaGroupKeyMismatch(group, input.Type, awsApiType, region) != "" {
+			rejected = append(rejected, supplierKeyRejection{InputIndex: inputIndices[i], Reason: keyRejectQuotaGroupMismatch})
 			continue
 		}
 		encrypted, fingerprint, err := encryptSupplierKeyForm(form)
@@ -384,6 +405,10 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 			CreatedTime:    now,
 			OtherSettings:  storedSettings,
 			SupplierId:     supplierID,
+			PoolRegion:     region,
+		}
+		if group != nil {
+			channel.QuotaGroupId = group.Id
 		}
 		applySupplierLimits(&channel, limits)
 		if err := model.InsertSupplierChannel(&channel); err != nil {
@@ -410,6 +435,23 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		data["id"] = ids[0]
 	}
 	common.ApiSuccess(c, data)
+}
+
+// supplierInputQuotaGroup loads the quota group an input names for a key of
+// the supplier: nil for none (absent or 0), errQuotaGroupNotFound for a
+// group that is not the supplier's.
+func supplierInputQuotaGroup(id *int, supplierID int) (*model.QuotaGroup, error) {
+	if id == nil || *id == 0 {
+		return nil, nil
+	}
+	if *id < 0 {
+		return nil, errQuotaGroupNotFound
+	}
+	group, err := model.GetQuotaGroup(*id, supplierID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errQuotaGroupNotFound
+	}
+	return group, err
 }
 
 // applySupplierLimits sets the declared limits of limitUpdates on a new channel.
@@ -508,7 +550,10 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 	}
 	maps.Copy(updates, limits)
 
-	if _, ok := requestData["settings"]; ok {
+	// The key's AWS API type and region after the edit, to check its quota group.
+	awsApiType, region := storedAwsApiType(&origin), origin.PoolRegion
+	_, settingsSent := requestData["settings"]
+	if settingsSent {
 		settings, err := parseSupplierSettings(channelType, input.Settings)
 		if err != nil {
 			common.ApiError(c, err)
@@ -517,6 +562,11 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 		originSettings, err := parseSupplierSettings(origin.Type, origin.OtherSettings)
 		if err != nil {
 			originSettings = supplierSettings{}
+		}
+		awsApiType = settingsAwsApiType(channelType, settings)
+		if channelType == constant.ChannelTypeVertexAi {
+			region = settings.VertexRegion
+			updates["pool_region"] = region
 		}
 		if supplierCredentialKind(channelType, settings) != supplierCredentialKind(origin.Type, originSettings) {
 			common.ApiError(c, errSupplierCredentialImmutable)
@@ -528,6 +578,32 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 			return nil, false
 		}
 		updates["settings"] = encoded
+	}
+
+	// The quota group the key is in after the edit must be one of its
+	// supplier's and fit it; a group the key is already in is checked again
+	// only when the settings change.
+	_, groupSent := requestData["quota_group_id"]
+	groupID := origin.QuotaGroupId
+	if groupSent {
+		groupID = 0
+		if input.QuotaGroupId != nil {
+			groupID = *input.QuotaGroupId
+		}
+		updates["quota_group_id"] = groupID
+	}
+	if groupID != 0 && (groupSent || settingsSent) {
+		group, err := supplierInputQuotaGroup(&groupID, origin.SupplierId)
+		if err != nil && (groupSent || !errors.Is(err, errQuotaGroupNotFound)) {
+			quotaGroupError(c, "load", err)
+			return nil, false
+		}
+		if group != nil {
+			if reason := quotaGroupKeyMismatch(group, channelType, awsApiType, region); reason != "" {
+				common.ApiError(c, quotaGroupMismatchError(0, reason))
+				return nil, false
+			}
+		}
 	}
 
 	if err := model.UpdateSupplierChannel(origin.Id, origin.SupplierId, updates); err != nil {
@@ -586,6 +662,9 @@ type supplierKeyView struct {
 	CacheWriteTokensTotal int64   `json:"cache_write_tokens_total"`
 	UsdTotal              float64 `json:"usd_total"`
 	LastUsedAt            *int64  `json:"last_used_at"`
+	QuotaGroupId          int     `json:"quota_group_id"`
+	QuotaGroupName        string  `json:"quota_group_name"`
+	PoolRegion            string  `json:"pool_region"`
 }
 
 func unixOrNil(t *time.Time) *int64 {
@@ -634,7 +713,9 @@ func newSupplierKeyView(channel *model.Channel, stat *model.KeyStat, now int64) 
 		PoolStatus: model.PoolStatusOf(channel, stat),
 		CreatedAt:  channel.CreatedTime,
 		TPMLimit:   channel.DeclaredTPM,
+		PoolRegion: channel.PoolRegion,
 	}
+	view.QuotaGroupId = channel.QuotaGroupId
 	view.TPMStart, view.RPMLimit, view.DailyUSDLimit = channel.DeclaredTPMStart, channel.DeclaredRPM, channel.DailyUSDLimit
 	if channel.Remark != nil {
 		view.Remark = *channel.Remark
@@ -694,6 +775,16 @@ func supplierKeyViews(channels []*model.Channel) ([]supplierKeyView, error) {
 	if err != nil {
 		return nil, err
 	}
+	groupIDs := make([]int, 0)
+	for _, channel := range channels {
+		if channel.QuotaGroupId > 0 && !slices.Contains(groupIDs, channel.QuotaGroupId) {
+			groupIDs = append(groupIDs, channel.QuotaGroupId)
+		}
+	}
+	groups, err := model.GetQuotaGroupsByIDs(groupIDs)
+	if err != nil {
+		return nil, err
+	}
 	now := common.GetTimestamp()
 	views := make([]supplierKeyView, 0, len(channels))
 	for _, channel := range channels {
@@ -701,7 +792,11 @@ func supplierKeyViews(channels []*model.Channel) ([]supplierKeyView, error) {
 		if row, ok := stats[channel.Id]; ok {
 			stat = &row
 		}
-		views = append(views, newSupplierKeyView(channel, stat, now))
+		view := newSupplierKeyView(channel, stat, now)
+		if group, ok := groups[channel.QuotaGroupId]; ok && group.SupplierId == channel.SupplierId {
+			view.QuotaGroupName = group.Name
+		}
+		views = append(views, view)
 	}
 	return views, nil
 }
@@ -747,26 +842,80 @@ var summaryKeyBuckets = map[string]string{
 	model.PoolStatusStandby: "standby",
 }
 
+// summaryGroup is what the summary needs of a quota group.
+type summaryGroup struct {
+	DeclaredTPM  int64
+	EffectiveTPM int64
+	Enabled      bool
+}
+
+// groupKeySum adds up the counted keys of one quota group. A key without
+// tpm_limit is bounded by the group alone (unbounded here).
+type groupKeySum struct {
+	declared, current                   int64
+	unboundedDeclared, unboundedCurrent bool
+}
+
+// groupCapacity is what a group adds: Σ of its keys, capped by the group's
+// own limit when it has one (a key bounded by the group alone takes the
+// whole group limit).
+func groupCapacity(groupLimit, keySum int64, unbounded bool) int64 {
+	if groupLimit <= 0 {
+		return keySum
+	}
+	if unbounded {
+		return groupLimit
+	}
+	return min(groupLimit, keySum)
+}
+
 // buildSupplierSummary aggregates the views of every key of one supplier.
-// Capacity counts enabled active keys only: declared is Σ tpm_limit, current is
-// Σ of each key's capacityTPMCurrent, and keys_without_limit counts those of
-// them with no tpm_limit, which add nothing to declared capacity. Last 24h counts keys created in the
-// window, and keys that died (pool_status dead) with ended_at in the window,
-// whose alive_seconds it averages.
-func buildSupplierSummary(views []supplierKeyView, targetTPM int64, now int64) supplierSummary {
+// Capacity counts enabled active keys only. A key in no quota group (or in a
+// group not in groups) adds its own: declared tpm_limit, current
+// capacityTPMCurrent, and keys_without_limit counts those with no
+// tpm_limit. The keys of one enabled group add up once, per group:
+// declared min(group declared_tpm, Σ tpm_limit), current min(group
+// effective_tpm, Σ current) — or, before the gateway reports the group,
+// min(group declared_tpm, Σ current); a group without declared_tpm adds Σ.
+// A key of a group with declared_tpm is not without limit; a disabled
+// group adds nothing. Last 24h counts keys created in the window, and keys
+// that died (pool_status dead) with ended_at in the window, whose
+// alive_seconds it averages.
+func buildSupplierSummary(views []supplierKeyView, groups map[int]summaryGroup, targetTPM int64, now int64) supplierSummary {
 	summary := supplierSummary{Keys: map[string]int64{}, TargetTPM: targetTPM}
 	for _, bucket := range summaryKeyBuckets {
 		summary.Keys[bucket] = 0
 	}
 	since := now - 24*60*60
 	var aliveSum int64
+	sums := map[int]*groupKeySum{}
 	for _, view := range views {
 		summary.Keys[summaryKeyBuckets[view.PoolStatus]]++
 		if view.PoolStatus == model.PoolStatusActive && view.Status == common.ChannelStatusEnabled {
-			summary.CapacityTPMDeclared += view.TPMLimit
-			summary.CapacityTPMCurrent += view.capacityTPMCurrent()
-			if view.TPMLimit == 0 {
-				summary.KeysWithoutLimit++
+			group, grouped := groups[view.QuotaGroupId]
+			switch {
+			case view.QuotaGroupId == 0 || !grouped:
+				summary.CapacityTPMDeclared += view.TPMLimit
+				summary.CapacityTPMCurrent += view.capacityTPMCurrent()
+				if view.TPMLimit == 0 {
+					summary.KeysWithoutLimit++
+				}
+			case group.Enabled:
+				sum := sums[view.QuotaGroupId]
+				if sum == nil {
+					sum = &groupKeySum{}
+					sums[view.QuotaGroupId] = sum
+				}
+				sum.declared += view.TPMLimit
+				sum.unboundedDeclared = sum.unboundedDeclared || view.TPMLimit == 0
+				if view.EffectiveTPM > 0 || view.TPMLimit > 0 {
+					sum.current += view.capacityTPMCurrent()
+				} else {
+					sum.unboundedCurrent = true
+				}
+				if view.TPMLimit == 0 && group.DeclaredTPM == 0 {
+					summary.KeysWithoutLimit++
+				}
 			}
 		}
 		summary.TPMUsedLastMinute += view.TPMUsedLastMinute
@@ -776,6 +925,15 @@ func buildSupplierSummary(views []supplierKeyView, targetTPM int64, now int64) s
 		if view.PoolStatus == model.PoolStatusDead && view.EndedAt != nil && *view.EndedAt >= since {
 			summary.Last24h.Died++
 			aliveSum += view.AliveSeconds
+		}
+	}
+	for id, sum := range sums {
+		group := groups[id]
+		summary.CapacityTPMDeclared += groupCapacity(group.DeclaredTPM, sum.declared, sum.unboundedDeclared)
+		if group.EffectiveTPM > 0 {
+			summary.CapacityTPMCurrent += groupCapacity(group.EffectiveTPM, sum.current, sum.unboundedCurrent)
+		} else {
+			summary.CapacityTPMCurrent += groupCapacity(group.DeclaredTPM, sum.current, false)
 		}
 	}
 	if summary.CapacityTPMCurrent > 0 {

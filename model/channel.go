@@ -87,6 +87,15 @@ type Channel struct {
 	// PoolStandby marks a supplier key another supplier already holds. The
 	// gateway never sees it until it is promoted.
 	PoolStandby bool `json:"pool_standby" gorm:"not null;default:false"`
+	// QuotaGroupId is the quota group (quota_groups.id) of a supplier key:
+	// keys of one cloud account share the group's quota. 0 means no group,
+	// and the key is limited on its own as before.
+	QuotaGroupId int `json:"quota_group_id" gorm:"type:bigint;not null;default:0;index"`
+	// PoolRegion is the region of a supplier key, taken when it is uploaded
+	// (AWS: the last part of the key; GCP: settings.vertex_region; '' for the
+	// others and for keys uploaded before quota groups). It is not a secret;
+	// assigning a key to a group checks it without decrypting the key.
+	PoolRegion string `json:"pool_region" gorm:"type:varchar(64);not null;default:''"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`

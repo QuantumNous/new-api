@@ -1,9 +1,11 @@
 -- 03：给网关账号 gateway_pool 授权（列级 SELECT + 行级策略 + 两张只读表 + key_stats 读写）。
 -- 在哪跑：隔离区 PolarDB PG 16，库 newapi。
 -- 谁跑：以 newapi_app 登录（全部表的 owner；owner 不受行级策略影响）。从 psql Pod 执行（RUNBOOK A4）。
--- 时机：New API 首次启动迁移完成（channels、suppliers、pool_model_map 已建）且 02 之后。
+-- 时机：New API 启动迁移完成（channels、suppliers、pool_model_map、quota_groups、quota_group_limits 已建）且 02、02b 之后
+--   （group_stats 由 02b 建，不在时本文件报错）。
 -- 来源：docs/vendor-pool-pg-contract.md 第 6 节原文（12-01 晚对齐网关版：账号改名 gateway_pool，
---   channels 列级授权 14 列，含改名后的 declared_tpm_start、declared_rpm；行级只看非候补的供应商渠道）。
+--   channels 列级授权 14 列，含改名后的 declared_tpm_start、declared_rpm；行级只看非候补的供应商渠道；
+--   12-02 配额组：channels 加 quota_group_id、pool_region 两列，quota_groups 指定列、quota_group_limits、group_stats 读写）。
 --   可重复执行：GRANT 重复执行无副作用，策略先 DROP IF EXISTS 再建。
 -- 账号名：12-01 前叫 gateway_ro。已经建过 gateway_ro 的库先由高权限账号执行
 --   ALTER ROLE gateway_ro RENAME TO gateway_pool;
@@ -23,3 +25,11 @@ CREATE POLICY gateway_supplier_rows ON channels FOR SELECT TO gateway_pool USING
 GRANT SELECT ON suppliers, pool_model_map TO gateway_pool;
 -- key_stats：表级读写（含第 5 节全部列，含 12-01 新加的四列），不给 DELETE
 GRANT SELECT, INSERT, UPDATE ON key_stats TO gateway_pool;
+
+-- 配额组（12-02）：channels 的组归属和区域；quota_groups 只给限流要用的列（不给 name、account_label、account_fingerprint）
+GRANT SELECT (quota_group_id, pool_region) ON channels TO gateway_pool;
+GRANT SELECT (id, supplier_id, cloud_type, region, aws_api_type, declared_tpm, declared_tpm_start, declared_rpm,
+              declared_tpd, daily_usd_limit, status) ON quota_groups TO gateway_pool;
+GRANT SELECT ON quota_group_limits TO gateway_pool;
+-- group_stats：表级读写，不给 DELETE（同 key_stats）
+GRANT SELECT, INSERT, UPDATE ON group_stats TO gateway_pool;

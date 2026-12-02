@@ -340,7 +340,7 @@ func TestPoolModelMapRegion(t *testing.T) {
 
 // TestSupplierPoolUpgradeMigration turns a fresh database back into the
 // schema PR #2 deployed (rpm_limit, tpm_start, pool_model_map without
-// region) and runs startup migration on it again, twice.
+// region, no quota groups) and runs startup migration on it again, twice.
 func TestSupplierPoolUpgradeMigration(t *testing.T) {
 	f := setupVendorChannelTest(t)
 	limited := func() map[string]any {
@@ -357,6 +357,13 @@ func TestSupplierPoolUpgradeMigration(t *testing.T) {
 		"DROP INDEX idx_pool_model_map_model_cloud_region",
 		"ALTER TABLE pool_model_map DROP COLUMN region",
 		"CREATE UNIQUE INDEX idx_pool_model_map_model_cloud ON pool_model_map (model, cloud_type)",
+		// main@0e3745625, before quota groups (12-02).
+		"DROP INDEX idx_channels_quota_group_id",
+		"ALTER TABLE channels DROP COLUMN quota_group_id",
+		"ALTER TABLE channels DROP COLUMN pool_region",
+		"ALTER TABLE pool_model_map DROP COLUMN output_burndown",
+		"DROP TABLE quota_group_limits",
+		"DROP TABLE quota_groups",
 	} {
 		require.NoError(t, model.DB.Exec(statement).Error, statement)
 	}
@@ -391,6 +398,16 @@ func TestSupplierPoolUpgradeMigration(t *testing.T) {
 	assert.Equal(t, []string{"*"}, regions, "existing mappings become the fallback")
 	require.NoError(t, model.DB.Create(&model.PoolModelMap{Model: "claude-x", CloudType: "aws", Region: "eu-west-1", UpstreamModel: "eu.claude-x", Enabled: true}).Error,
 		"the old (model, cloud_type) index is gone")
+	for _, column := range []string{"quota_group_id", "pool_region"} {
+		assert.True(t, migrator.HasColumn(&model.Channel{}, column), column)
+	}
+	assert.True(t, migrator.HasTable(&model.QuotaGroup{}))
+	assert.True(t, migrator.HasTable(&model.QuotaGroupLimit{}))
+	assert.Zero(t, loadChannel(t, id).QuotaGroupId, "existing keys are in no group")
+	assert.Empty(t, loadChannel(t, id).PoolRegion, "pool_region is not backfilled")
+	var burndowns []float64
+	require.NoError(t, model.DB.Model(&model.PoolModelMap{}).Distinct("output_burndown").Pluck("output_burndown", &burndowns).Error)
+	assert.Equal(t, []float64{1}, burndowns, "existing mappings read output_burndown 1")
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		require.NoError(t, asGatewayPool(func(tx *gorm.DB) error {
 			var values []int64

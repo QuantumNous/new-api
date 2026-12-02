@@ -860,8 +860,11 @@ func AddChannel(c *gin.Context) {
 	}
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
-	// Only the vendor endpoints create vendor channels.
+	// Only the vendor endpoints create vendor channels; a platform channel
+	// is never in a quota group.
 	addChannelRequest.Channel.SupplierId = 0
+	addChannelRequest.Channel.QuotaGroupId = 0
+	addChannelRequest.Channel.PoolRegion = ""
 	keys := make([]string, 0)
 	inputIndices := make([]int, 0)
 	switch addChannelRequest.Mode {

@@ -716,7 +716,7 @@ done
 **账号改名**（只在 12-01 夜之前已经在 PolarDB 建过 `gateway_ro` 账号时做；新建的直接建 `gateway_pool`）：网关账号改名 `gateway_pool`（PG 契约变更记录第 7 条）。PolarDB 控制台账号管理里没有改名：用高权限账号执行 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（已有授权跟着走；SCRAM 密码改名后仍有效，MD5 密码会被清空、要在控制台重设），或者删掉 `gateway_ro`、按 N6 新建 `gateway_pool`。之后照常跑下面的 01–03（可重复执行），03 会补新列授权。
 
 ```bash
-for f in 01_db_hardening 02_key_stats 03_gateway_grants 90_verify 91_verify_as_gateway 92_gateway_rw_check; do
+for f in 01_db_hardening 02_key_stats 02b_group_stats 03_gateway_grants 90_verify 91_verify_as_gateway 92_gateway_rw_check; do
   kubectl -n vendor-platform cp "$M/sql/$f.sql" vendor-psql:/tmp/$f.sql
 done
 psql_as() {  # 用法：psql_as <账号> <sql 文件名>；密码在 psql 提示时粘贴（先 pbcopy < "$S/pw_<账号>"）
@@ -725,6 +725,7 @@ psql_as() {  # 用法：psql_as <账号> <sql 文件名>；密码在 psql 提示
 pbcopy < "$S/pw_newapi_app"
 psql_as newapi_app 01_db_hardening
 psql_as newapi_app 02_key_stats
+psql_as newapi_app 02b_group_stats
 psql_as newapi_app 03_gateway_grants
 psql_as newapi_app 90_verify
 pbcopy < "$S/pw_gateway_pool"
@@ -736,12 +737,13 @@ pbcopy < /dev/null
 |---|---|---|---|
 | `01_db_hardening` | `newapi_app` | 收回 PUBLIC 默认权限，给 `gateway_pool` 连接和 schema 用法 | `REVOKE` / `GRANT` |
 | `02_key_stats` | `newapi_app` | 建 key_stats（契约第 5 节原文）；表已存在时补 12-01 新加的四列 | `CREATE TABLE`、四条 `ALTER TABLE`（首次建表时这四条有「already exists, skipping」NOTICE，正常） |
-| `03_gateway_grants` | `newapi_app` | channels 14 列列级 SELECT + 行级策略（只看非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）；suppliers / pool_model_map SELECT；key_stats SELECT / INSERT / UPDATE | `GRANT` / `ALTER TABLE` / `DROP POLICY`（首次有 NOTICE 正常）/ `CREATE POLICY` |
-| `90_verify` | `newapi_app` | 20 项核对（含旧列 `rpm_limit` / `tpm_start` 已改名、key_stats 四个新列、`pool_model_map` 三列唯一） | 每行 `expected` = `actual` |
-| `91_verify_as_gateway` | `gateway_pool` | 网关视角看不到平台渠道 | `platform_rows_visible_expect_0` = 0 |
+| `02b_group_stats` | `newapi_app` | 建 group_stats（契约第 5.1 节原文，12-02 配额组）；必须在 03 之前，03 授权这张表 | `CREATE TABLE`（已存在时「already exists, skipping」NOTICE，正常） |
+| `03_gateway_grants` | `newapi_app` | channels 14 列列级 SELECT + 行级策略（只看非候补的供应商渠道：`supplier_id > 0 AND pool_standby = false`）；suppliers / pool_model_map SELECT；key_stats SELECT / INSERT / UPDATE；12-02 配额组：channels 的 quota_group_id、pool_region，quota_groups 11 列，quota_group_limits SELECT，group_stats SELECT / INSERT / UPDATE | `GRANT` / `ALTER TABLE` / `DROP POLICY`（首次有 NOTICE 正常）/ `CREATE POLICY` |
+| `90_verify` | `newapi_app` | 27 项核对（含旧列 `rpm_limit` / `tpm_start` 已改名、key_stats 四个新列、`pool_model_map` 三列唯一、12-02 配额组的表 owner 与网关授权） | 每行 `expected` = `actual` |
+| `91_verify_as_gateway` | `gateway_pool` | 网关视角看不到平台渠道；读得到 quota_groups、quota_group_limits、group_stats | `platform_rows_visible_expect_0` = 0；后四条计数语句不报错（空表为 0） |
 
 - 01 报 `must be owner of schema public`：用 PolarDB 高权限账号执行 01 里 schema 那两行。
-- **回滚**（以 `newapi_app`）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats FROM gateway_pool;`；不要 key_stats 了再 `DROP TABLE key_stats;`。
+- **回滚**（以 `newapi_app`）：`DROP POLICY gateway_supplier_rows ON channels; ALTER TABLE channels DISABLE ROW LEVEL SECURITY; REVOKE ALL ON channels, suppliers, pool_model_map, key_stats, quota_groups, quota_group_limits, group_stats FROM gateway_pool;`；不要 key_stats 了再 `DROP TABLE key_stats;`（group_stats 同理）。
 
 ### A5 我方自己的 key，归 `internal`（可选，T2）
 

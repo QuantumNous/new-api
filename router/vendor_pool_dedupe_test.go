@@ -570,9 +570,12 @@ func sqlStatements(block string) []string {
 }
 
 // createGatewayPoolRole creates the gateway role and runs the contract's
-// grant block.
+// grant block, after creating group_stats (deploy SQL 02b) if it is missing.
 func createGatewayPoolRole(t *testing.T) {
 	t.Helper()
+	if !model.GroupStatsTableExists() {
+		createGroupStatsTable(t)
+	}
 	require.NoError(t, model.DB.Exec(`DO $$ BEGIN
 		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gateway_pool') THEN CREATE ROLE gateway_pool NOLOGIN; END IF;
 	END $$`).Error)
