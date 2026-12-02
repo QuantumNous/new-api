@@ -41,6 +41,12 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+        # 托管 CoreDNS 的一个后端落在 1b（10.88.2.0/24）。同一目标网段被两条规则选中时，Poseidon 实测只按这一条的端口放行，
+        # 下面那条 10.88.0.0/16:53 对 1b 不生效（12-02 美东：10.88.2.139 上的 DNS 一半请求超时）。所以这里也放 53。
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
     - to:
         - namespaceSelector:
             matchLabels:
