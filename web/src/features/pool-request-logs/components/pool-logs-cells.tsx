@@ -166,7 +166,8 @@ export function StreamCell(props: { log: PoolRequestLog }) {
     <StreamTpsCell
       isStream={log.stream}
       compact={compact}
-      className={cn(compact && 'whitespace-nowrap')}
+      // Compact rows: "Stream 111 t/s" on one line (the cell wraps by default).
+      className={cn(compact && 'flex-nowrap whitespace-nowrap')}
       tokensPerSecond={
         seconds > 0 && log.output_tokens > 0
           ? log.output_tokens / seconds

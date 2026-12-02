@@ -57,6 +57,9 @@ import { POOL_LOG_STAT_QUERY_KEY, PoolLogsStats } from './pool-logs-stats'
 
 export const POOL_LOG_QUERY_KEY = 'pool-request-logs'
 
+/** Outranks the shared `[&>tr]:h-15` of TableBody (one more attribute). */
+const COMPACT_ROW_HEIGHT = '[&_[data-slot=table-body]>tr]:h-auto'
+
 /** Token and cost columns, right aligned like numbers in a ledger. */
 const NUMERIC_COLUMNS = new Set([
   'input_tokens',
@@ -219,7 +222,11 @@ export function PoolLogsTable(props: { scope: PoolLogScope }) {
       getColumnClassName={getColumnClassName}
       compactPagination={isMobile}
       tableClassName={cn(
-        '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
+        '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]',
+        // The shared TableBody fixes every row at h-15 (60px); compact rows
+        // take the height of their one-line content instead. Scoped to this
+        // table so other pages keep the shared height.
+        compact && COMPACT_ROW_HEIGHT
       )}
       toolbar={
         <PoolLogsFilterBar

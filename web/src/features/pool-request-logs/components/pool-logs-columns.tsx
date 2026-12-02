@@ -82,7 +82,7 @@ export function usePoolLogsColumns(
         accessorFn: (row) => row.channel_id,
         header: t('Channel'),
         cell: ({ row }) => <ChannelCell log={row.original} />,
-        size: 110,
+        size: 100,
         meta: { label: t('Channel') },
       },
       {
@@ -94,7 +94,7 @@ export function usePoolLogsColumns(
           ) : (
             muted
           ),
-        size: 100,
+        size: 90,
         meta: { label: t('Proxy pool') },
       },
       {
@@ -139,7 +139,7 @@ export function usePoolLogsColumns(
         accessorKey: 'stream',
         header: t('Stream'),
         cell: ({ row }) => <StreamCell log={row.original} />,
-        size: 70,
+        size: 105,
         meta: { label: t('Stream') },
       },
       {
@@ -186,7 +186,7 @@ export function usePoolLogsColumns(
         header: t('Details'),
         cell: ({ row }) => <DetailsToggleCell log={row.original} />,
         enableHiding: false,
-        size: 150,
+        size: 135,
         maxSize: 200,
       }
     )

@@ -40,6 +40,15 @@ function cell(tr: HTMLElement, columnId: string): HTMLElement {
   return tr.querySelector(`td[data-column-id="${columnId}"]`) as HTMLElement
 }
 
+/** Class that lets compact rows shrink below the shared 60px row height. */
+const COMPACT_ROW_HEIGHT = '[&_[data-slot=table-body]>tr]:h-auto'
+
+/** The bordered box DataTablePage puts around the table. */
+function tableBox(): HTMLElement {
+  const body = document.querySelector('[data-slot=table-body]') as HTMLElement
+  return body.closest('.rounded-lg.border') as HTMLElement
+}
+
 function scroller(): HTMLElement {
   const table = screen.getAllByRole('table').at(-1) as HTMLElement
   return table.closest('.overflow-auto, .overflow-x-auto') as HTMLElement
@@ -100,6 +109,60 @@ describe.each<PoolLogScope>(['vendor', 'admin'])(
       expect(cell(first, 'model').firstElementChild).toHaveClass(
         'whitespace-nowrap'
       )
+    })
+
+    it('compact mode overrides the fixed 60px row height for this table only', async () => {
+      setupPage(scope)
+      await screen.findByText('aws-a1')
+      const body = document.querySelector(
+        '[data-slot=table-body]'
+      ) as HTMLElement
+      // The shared TableBody keeps its fixed row height (other pages).
+      expect(body).toHaveClass('[&>tr]:h-15')
+      expect(tableBox()).not.toHaveClass(COMPACT_ROW_HEIGHT)
+
+      await userEvent
+        .setup()
+        .click(screen.getByRole('switch', { name: 'Compact list' }))
+      await waitFor(() => expect(tableBox()).toHaveClass(COMPACT_ROW_HEIGHT))
+      // The override sits on an ancestor of the shared body, so its selector
+      // is one attribute more specific than `[&>tr]:h-15` and wins.
+      expect(tableBox()).toContainElement(body)
+      for (const tr of body.querySelectorAll(':scope > tr')) {
+        expect(tr.className).not.toMatch(/(^|\s)h-15(\s|$)/)
+      }
+
+      await userEvent
+        .setup()
+        .click(screen.getByRole('switch', { name: 'Compact list' }))
+      await waitFor(() =>
+        expect(tableBox()).not.toHaveClass(COMPACT_ROW_HEIGHT)
+      )
+    })
+
+    it('compact stream cells keep "Stream n t/s" on one line in a wide enough column', async () => {
+      setupPage(scope, [
+        poolLog(1, { channel_name: 'streamed', latency_ms: 3200 }),
+      ])
+      await screen.findByText('streamed')
+      await userEvent
+        .setup()
+        .click(screen.getByRole('switch', { name: 'Compact list' }))
+      await waitFor(() => expect(screen.queryByText('streamed')).toBeNull())
+
+      const tr = screen
+        .getAllByRole('row')
+        .find((item) => item.querySelector('td[data-column-id="stream"]'))
+      const stream = cell(tr as HTMLElement, 'stream')
+        .firstElementChild as HTMLElement
+      expect(stream).toHaveClass('flex-row', 'flex-nowrap', 'whitespace-nowrap')
+      expect(stream).not.toHaveClass('flex-wrap')
+      expect(stream).toHaveTextContent('Stream108 t/s')
+      // 105px leaves room for "流 111 t/s" / "Stream 111 t/s" plus padding.
+      const header = document.querySelector(
+        'th[data-column-id="stream"]'
+      ) as HTMLElement
+      expect(Number.parseFloat(header.style.width)).toBeGreaterThanOrEqual(100)
     })
 
     it('default columns fit the table view of a 1920px screen', async () => {
