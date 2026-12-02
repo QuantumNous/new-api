@@ -376,6 +376,7 @@ New API 以后加列（GORM AutoMigrate）不会自动授权给 `gateway_pool`�
 | `PUT /api/channel/` | 号商 | 改 name/remark/models/tag/tpm_limit（或 declared_tpm）/tpm_start/rpm_limit/daily_usd_limit/settings；已下线的 key 不能改。**不能改凭证**：带非空 `key`、`type` 与原值不同、`settings` 改了 `aws_key_type` / `vertex_key_type` / `azure_resource`，整个请求拒绝，`message` 为 `credential_immutable: …（要换凭证请下线后重新上传）`。`key` 为空串视为没改（前端原样回存表单）。`settings` 里 `aws_api_type`、`api_version`、`vertex_region` 可以改 |
 | `DELETE /api/channel/:id`、`POST /api/channel/batch` | 号商 | 下 key（软删除） |
 | `POST /api/channel/status/batch`、`POST /api/channel/tag/enabled\|disabled`、`PUT /api/channel/tag` | 号商 | 启停、按标签操作；已下线的 key 不会被重新启用 |
+| `POST /api/channel/:id/status`（`{"status":1\|2}`） | 号商 | 单个 key 启停，与 `POST /api/channel/status/batch` 同语义：只认本家 key（别家、平台渠道、不存在的都回 `record not found`），已下线的 key 不会被重新启用；响应同原版管理员接口，`data` 为状态是否有变化（`true`/`false`） |
 | `GET /api/supplier/summary` | 号商 | 本家汇总（需求 3.3） |
 | `POST /api/channel/`（管理员） | 管理员 | `channel.supplier_id` 不填 = `internal`；填供应商 id = 该家；显式 `0` = 原版平台渠道（New API 自己转发） |
 | `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings` 还要渠道敏感写权限 |

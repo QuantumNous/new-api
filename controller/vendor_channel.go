@@ -269,6 +269,39 @@ func VendorBatchUpdateChannelStatus(c *gin.Context) {
 	common.ApiSuccess(c, changed)
 }
 
+// VendorUpdateChannelStatus enables or disables one of the caller's keys: the
+// single-channel form of VendorBatchUpdateChannelStatus (a removed key is not
+// re-enabled), answered in the shape of UpdateChannelStatus, whose data says
+// whether the status changed. A channel of anyone else reads as missing.
+func VendorUpdateChannelStatus(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	request := ChannelStatusRequest{}
+	if err := c.ShouldBindJSON(&request); err != nil || !isManageableChannelStatus(request.Status) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	ids := []int{id}
+	owned, err := vendorOwnsAll(c, ids)
+	if err != nil {
+		supplierDatabaseError(c, "check ownership", err)
+		return
+	}
+	if !owned {
+		common.ApiError(c, gorm.ErrRecordNotFound)
+		return
+	}
+	changed, err := model.SetSupplierChannelsStatus(vendorSupplierID(c), ids, request.Status)
+	if err != nil {
+		supplierDatabaseError(c, "update status", err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": changed > 0})
+}
+
 func setVendorTagStatus(c *gin.Context, status int) {
 	request := ChannelTag{}
 	if err := c.ShouldBindJSON(&request); err != nil || request.Tag == "" {

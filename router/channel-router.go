@@ -86,6 +86,7 @@ var vendorChannelHandlers = map[string]gin.HandlerFunc{
 	"DELETE /:id":        controller.VendorDeleteChannel,
 	"POST /batch":        controller.VendorDeleteChannelBatch,
 	"POST /status/batch": controller.VendorBatchUpdateChannelStatus,
+	"POST /:id/status":   controller.VendorUpdateChannelStatus,
 	"POST /tag/disabled": controller.VendorDisableTagChannels,
 	"POST /tag/enabled":  controller.VendorEnableTagChannels,
 	"PUT /tag":           controller.VendorEditTagChannels,
