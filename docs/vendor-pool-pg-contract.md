@@ -45,6 +45,7 @@
 | # | 依据 | 改了什么 | 本文位置 |
 | --- | --- | --- | --- |
 | 12 | 契约草案《号池请求日志 `pool_request_logs`：网关写、New API 读》（12-03） | 新表 `pool_request_logs`：网关每次在号池候选上真正向上游发了请求就写一行（一次尝试一行），保留 30 天；部署以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql` 建（在 03 之前；03 的默认权限已覆盖 `newapi_app` 新建的表和序列，03 不改）。New API 不建、不迁移、不写，只读：号商 `GET /api/supplier/logs`、`/api/supplier/logs/stat`（自动按本家 `supplier_id` 过滤），管理员 `GET /api/pool/logs`、`/api/pool/logs/stat`（渠道读权限，可选 `supplier_id`）；表不存在时列表空、统计全 0。不进 New API 的 `logs` 表（那张表跟计费、用户额度绑定）。`sql/90` 加三项核对 | 第 1、5.2、7、8 节；`sql/02c`、`sql/90` |
+| 13 | PR #45 的 CI 审查（12-03 晚）：网关批量写失败后整批重试，若 PG 已提交而确认丢失会写两遍 | `pool_request_logs` 加列 `log_id uuid`（可空）与唯一索引 `uidx_prl_log_id`；网关入队时每行生成固定的 `log_id`，重试沿用，`INSERT … ON CONFLICT (log_id) DO NOTHING`。已建好的表重跑 `sql/02c` 即补上（`ADD COLUMN IF NOT EXISTS`）。New API 读不受影响。`sql/90` 加一项核对 | 第 5.2 节；`sql/02c`、`sql/90` |
 
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
@@ -464,6 +465,7 @@ CREATE TABLE IF NOT EXISTS group_stats (
 ```sql
 CREATE TABLE IF NOT EXISTS pool_request_logs (
     id                 bigserial PRIMARY KEY,
+    log_id             uuid,                               -- 网关入队时为每行生成，重试沿用同一个；唯一索引 + ON CONFLICT DO NOTHING 防重试重复写
     created_at         timestamptz  NOT NULL,              -- 这次尝试开始的时间
     request_id         varchar(64)  NOT NULL DEFAULT '',   -- 网关请求 ID（同一请求的多次尝试相同）
     attempt            integer      NOT NULL DEFAULT 1,    -- 本请求里第几次尝试（从 1 起）
@@ -490,6 +492,9 @@ CREATE INDEX IF NOT EXISTS idx_prl_supplier_time ON pool_request_logs (supplier_
 CREATE INDEX IF NOT EXISTS idx_prl_channel_time  ON pool_request_logs (channel_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prl_time          ON pool_request_logs (created_at);
 CREATE INDEX IF NOT EXISTS idx_prl_request       ON pool_request_logs (request_id);
+
+ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS log_id uuid;
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_prl_log_id ON pool_request_logs (log_id);
 ```
 
 授权：`sql/03_gateway_grants.sql` 的默认权限（第 6 节两句 `ALTER DEFAULT PRIVILEGES`）已覆盖 `newapi_app` 新建的表和序列，所以 `gateway_pool` 自动有这张表的 `SELECT, INSERT, UPDATE, DELETE` 和 `pool_request_logs_id_seq` 的 `USAGE, SELECT, UPDATE`，03 不改；`sql/90_verify.sql` 核对表存在且 owner 为 `newapi_app`、`gateway_pool` 对它有 `INSERT, SELECT, DELETE`、对序列有 `USAGE`。

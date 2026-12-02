@@ -94,4 +94,9 @@ UNION ALL
 SELECT 'gw on pool_request_logs_id_seq USAGE', 'true',
        coalesce(max(CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('gateway_pool', c.oid, 'USAGE')::text END), 'missing')
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = 'public' AND c.relname = 'pool_request_logs_id_seq' AND c.relkind = 'S';
+ WHERE n.nspname = 'public' AND c.relname = 'pool_request_logs_id_seq' AND c.relkind = 'S'
+UNION ALL
+SELECT 'pool_request_logs unique index on log_id', 'uidx_prl_log_id',
+       coalesce(max(indexname::text), 'missing')
+  FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'pool_request_logs'
+   AND indexname = 'uidx_prl_log_id' AND indexdef LIKE 'CREATE UNIQUE INDEX%(log_id)%';

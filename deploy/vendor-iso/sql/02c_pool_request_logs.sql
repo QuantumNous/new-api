@@ -6,13 +6,14 @@
 --   所以已经跑过 12-02 晚版 03 的库，跑完本文件 gateway_pool 自动有这张表的 SELECT/INSERT/UPDATE/DELETE 和
 --   pool_request_logs_id_seq 的 USAGE/SELECT/UPDATE，03 不改、不用重跑（重跑也无害）。跑完用 90 核对。
 -- 先发 New API 再跑本文件也安全：New API 读之前看表在不在，不在时日志列表空、统计全 0。
--- 可重复执行：表和索引都是 IF NOT EXISTS。
+-- 可重复执行：表和索引都是 IF NOT EXISTS；已建好的表由下面的 ADD COLUMN IF NOT EXISTS 补上 log_id（12-03 晚，审查发现重试会重复写）。
 -- 来源：docs/vendor-pool-pg-contract.md 第 5.2 节 pool_request_logs 的 DDL 原文（12-03，见契约「变更记录」第 12 条）。
 --   契约改了以契约为准，这里同步更新。
 -- 不写的东西（硬约束）：key 值或任何凭据片段、上游错误原文、prompt / 回复、调用方身份。保留 30 天由网关删。
 
 CREATE TABLE IF NOT EXISTS pool_request_logs (
     id                 bigserial PRIMARY KEY,
+    log_id             uuid,                               -- 网关入队时为每行生成，重试沿用同一个；唯一索引 + ON CONFLICT DO NOTHING 防重试重复写
     created_at         timestamptz  NOT NULL,              -- 这次尝试开始的时间
     request_id         varchar(64)  NOT NULL DEFAULT '',   -- 网关请求 ID（同一请求的多次尝试相同）
     attempt            integer      NOT NULL DEFAULT 1,    -- 本请求里第几次尝试（从 1 起）
@@ -39,3 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_prl_supplier_time ON pool_request_logs (supplier_
 CREATE INDEX IF NOT EXISTS idx_prl_channel_time  ON pool_request_logs (channel_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prl_time          ON pool_request_logs (created_at);
 CREATE INDEX IF NOT EXISTS idx_prl_request       ON pool_request_logs (request_id);
+
+-- 12-03 晚补：log_id 去重。已建好、还没有 log_id 的表在这里补列（可空，旧行为 NULL，唯一索引不挡 NULL）。
+ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS log_id uuid;
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_prl_log_id ON pool_request_logs (log_id);

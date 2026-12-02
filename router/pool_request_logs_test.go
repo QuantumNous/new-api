@@ -83,6 +83,8 @@ func createPoolRequestLogsTable(t *testing.T) {
 	ddl := contractSQLBlock(t, "CREATE TABLE IF NOT EXISTS pool_request_logs")
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		ddl = strings.NewReplacer("bigserial PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT", "timestamptz", "TIMESTAMP").Replace(ddl)
+		// SQLite has no ADD COLUMN IF NOT EXISTS; CREATE TABLE above already has log_id.
+		ddl = strings.Replace(ddl, "ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS log_id uuid;", "", 1)
 	}
 	require.NoError(t, model.DB.Exec(ddl).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TABLE IF EXISTS pool_request_logs").Error) })
