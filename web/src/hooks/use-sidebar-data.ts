@@ -24,6 +24,7 @@ import {
   FileText,
   FlaskConical,
   Key,
+  KeyRound,
   LayoutDashboard,
   ListTodo,
   MessageSquare,
@@ -40,8 +41,14 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import type {
+  NavGroup,
+  SidebarBadges,
+  SidebarData,
+} from '@/components/layout/types'
+import { isVendorUser } from '@/features/vendor-keys/lib/vendor-access'
 import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * Root navigation groups for the application sidebar.
@@ -51,6 +58,18 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const isVendor = useAuthStore((s) => isVendorUser(s.auth.user))
+  // Only vendor accounts (supplier_id > 0) manage supplier keys here; the
+  // /my-keys route guard enforces the same rule.
+  const vendorGroups: NavGroup[] = isVendor
+    ? [
+        {
+          id: 'vendor',
+          title: t('Supplier'),
+          items: [{ title: t('My Keys'), url: '/my-keys', icon: KeyRound }],
+        },
+      ]
+    : []
 
   return {
     navGroups: [
@@ -108,6 +127,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           },
         ],
       },
+      ...vendorGroups,
       {
         id: 'personal',
         title: t('Personal'),

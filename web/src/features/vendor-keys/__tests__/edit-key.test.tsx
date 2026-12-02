@@ -1,0 +1,104 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import { EditKeyDialog } from '../components/edit-key-dialog'
+import { vendorKey } from './fixtures'
+
+function renderEdit() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const onSaved = vi.fn()
+  render(
+    <QueryClientProvider client={client}>
+      <EditKeyDialog
+        vendorKey={vendorKey({ id: 9, name: 'edit-me', tpm_limit: 1000 })}
+        onOpenChange={vi.fn()}
+        onSaved={onSaved}
+      />
+    </QueryClientProvider>
+  )
+  return { onSaved }
+}
+
+describe('edit key dialog', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+  })
+
+  it('has no key or type input and says how to replace a key', () => {
+    renderEdit()
+    expect(screen.queryByLabelText(/^Key$/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/^Type$/)).not.toBeInTheDocument()
+    expect(document.querySelector('textarea')).toBeNull()
+    expect(
+      screen.getByText(/remove it and upload the new one/)
+    ).toBeInTheDocument()
+  })
+
+  it('sends only the fields a vendor may change', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: {} } })
+    const { onSaved } = renderEdit()
+    const user = userEvent.setup()
+
+    const tpm = screen.getByLabelText('TPM limit')
+    await user.clear(tpm)
+    await user.type(tpm, '2000')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(put).toHaveBeenCalledTimes(1)
+    const body = put.mock.calls[0][1] as Record<string, unknown>
+    expect(body).toMatchObject({ id: 9, name: 'edit-me', tpm_limit: 2000 })
+    expect(Object.keys(body).sort()).toEqual(
+      [
+        'daily_usd_limit',
+        'id',
+        'models',
+        'name',
+        'quota_group_id',
+        'remark',
+        'rpm_limit',
+        'tag',
+        'tpm_limit',
+        'tpm_start',
+      ].sort()
+    )
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks saving a negative limit', async () => {
+    renderEdit()
+    const user = userEvent.setup()
+    const rpm = screen.getByLabelText('RPM limit')
+    await user.clear(rpm)
+    await user.type(rpm, '-1')
+    expect(rpm).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+})

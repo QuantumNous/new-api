@@ -1,0 +1,141 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+export type PoolStatus =
+  | 'pending'
+  | 'active'
+  | 'cooling'
+  | 'dead'
+  | 'removed'
+  | 'standby'
+
+/** One key of the vendor, as `supplierKeyView` returns it. Never the key. */
+export type VendorKey = {
+  id: number
+  name: string
+  remark: string
+  cloud_type: string
+  type: number
+  status: number
+  models: string
+  tag: string | null
+  settings: string
+  aws_api_type?: string
+  pool_status: PoolStatus | ''
+  pool_reason: string
+  cooling_until: number | null
+  created_at: number
+  activated_at: number | null
+  tpm_limit: number
+  tpm_start: number
+  rpm_limit: number
+  daily_usd_limit: number
+  effective_tpm: number
+  tpm_used_last_minute: number
+  rpm_used_last_minute: number
+  requests_total: number
+  rate_limited_total: number
+  errors_total: number
+  input_tokens_total: number
+  output_tokens_total: number
+  cache_read_tokens_total: number
+  cache_write_tokens_total: number
+  usd_total: number
+  last_used_at: number | null
+  quota_group_id: number
+  quota_group_name: string
+  pool_region: string
+}
+
+export type VendorKeyPage = {
+  items: VendorKey[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export type VendorSummary = {
+  keys: Partial<Record<PoolStatus, number>>
+  capacity_tpm_declared: number
+  keys_without_limit: number
+  capacity_tpm_current: number
+  tpm_used_last_minute: number
+  utilization: number
+  target_tpm: number
+  gap_tpm: number
+  need_more_keys: boolean
+  last_24h: {
+    added: number
+    died: number
+    avg_alive_seconds: number
+  }
+}
+
+export type VendorQuotaGroup = {
+  id: number
+  name: string
+  cloud_type: string
+  region: string
+  aws_api_type: string
+  status?: number
+}
+
+export type ApiEnvelope<T> = {
+  success: boolean
+  message?: string
+  data?: T
+}
+
+export type KeyRejection = {
+  input_index: number
+  reason: string
+}
+
+export type AddKeysResult = {
+  ids?: number[]
+  results?: { input_index: number; channel_id: number }[]
+  rejected?: KeyRejection[]
+  id?: number
+}
+
+export type AddKeysMode = 'single' | 'batch'
+
+export type AddKeysChannel = {
+  type: number
+  key: string
+  name: string
+  models: string
+  remark?: string
+  tag?: string
+  quota_group_id?: number
+  settings?: string
+}
+
+/** Every field a vendor may change on a listed key; never key or type. */
+export type VendorKeyUpdate = {
+  id: number
+  name: string
+  remark: string
+  models: string
+  tag: string
+  tpm_limit: number
+  tpm_start: number
+  rpm_limit: number
+  daily_usd_limit: number
+  quota_group_id: number
+}

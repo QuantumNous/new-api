@@ -1,0 +1,85 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useTranslation } from 'react-i18next'
+
+import { StatusBadge } from '@/components/status-badge'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+
+import { POOL_STATUS_CONFIG, poolStatusOf } from '../constants'
+import { formatUnixTime } from '../lib/format'
+
+type PoolStatusBadgeProps = {
+  poolStatus: string
+  poolReason: string
+  coolingUntil: number | null
+}
+
+/** Pool status as the gateway reports it, with its reason on hover. */
+export function PoolStatusBadge(props: PoolStatusBadgeProps) {
+  const { t } = useTranslation()
+  const status = poolStatusOf(props.poolStatus)
+  const config = POOL_STATUS_CONFIG[status]
+  const coolingUntil =
+    status === 'cooling' && props.coolingUntil
+      ? formatUnixTime(props.coolingUntil)
+      : ''
+  const badge = (
+    <StatusBadge
+      label={t(config.labelKey)}
+      variant={config.variant}
+      copyable={false}
+      data-pool-status={status}
+    />
+  )
+  const details = [
+    props.poolReason,
+    coolingUntil ? t('Cooling until {{time}}', { time: coolingUntil }) : '',
+  ].filter(Boolean)
+
+  return (
+    <div className='flex flex-col gap-0.5'>
+      {details.length > 0 ? (
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit cursor-help' />}>
+            {badge}
+          </TooltipTrigger>
+          <TooltipContent>
+            {details.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        badge
+      )}
+      {details.length > 0 && (
+        <span className='sr-only'>{details.join('; ')}</span>
+      )}
+      {coolingUntil && (
+        <span className='text-muted-foreground text-xs'>
+          {t('Until {{time}}', { time: coolingUntil })}
+        </span>
+      )}
+    </div>
+  )
+}

@@ -55,6 +55,8 @@ export interface AuthUser {
   stripe_customer?: string
   sidebar_modules?: string
   permissions?: UserPermissions
+  /** Supplier a vendor account acts for; 0 or missing means not a vendor. */
+  supplier_id?: number
 }
 
 export interface LoginSession {

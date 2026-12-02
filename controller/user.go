@@ -521,7 +521,9 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"setting":           user.Setting,
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
-		"permissions":       permissions,
+		// supplier_id lets the dashboard show vendor-only pages; 0 means not a vendor.
+		"supplier_id": user.SupplierId,
+		"permissions": permissions,
 	}
 }
 

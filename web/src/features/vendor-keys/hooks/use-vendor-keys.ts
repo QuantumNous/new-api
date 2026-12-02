@@ -1,0 +1,96 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { handleServerError } from '@/lib/handle-server-error'
+
+import {
+  getVendorSummary,
+  listVendorKeys,
+  listVendorQuotaGroups,
+  setVendorKeyStatus,
+  setVendorKeysStatus,
+} from '../api'
+import {
+  ERROR_MESSAGES,
+  SUCCESS_MESSAGES,
+  VENDOR_KEYS_QUERY_KEY,
+  VENDOR_QUOTA_GROUPS_QUERY_KEY,
+  VENDOR_SUMMARY_QUERY_KEY,
+} from '../constants'
+
+/** The backend caps page_size at 100. */
+export const VENDOR_KEYS_PAGE_SIZE = 100
+
+export function useVendorKeysQuery(page: number) {
+  return useQuery({
+    queryKey: [...VENDOR_KEYS_QUERY_KEY, page],
+    queryFn: () => listVendorKeys(page, VENDOR_KEYS_PAGE_SIZE),
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useVendorSummaryQuery() {
+  return useQuery({
+    queryKey: VENDOR_SUMMARY_QUERY_KEY,
+    queryFn: getVendorSummary,
+  })
+}
+
+export function useVendorQuotaGroupsQuery(enabled = true) {
+  return useQuery({
+    queryKey: VENDOR_QUOTA_GROUPS_QUERY_KEY,
+    queryFn: listVendorQuotaGroups,
+    enabled,
+  })
+}
+
+/** Refreshes the key list and the summary after any change. */
+export function useInvalidateVendorKeys() {
+  const queryClient = useQueryClient()
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: VENDOR_KEYS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: VENDOR_SUMMARY_QUERY_KEY }),
+    ])
+}
+
+export function useSetVendorKeysStatus() {
+  const { t } = useTranslation()
+  const invalidate = useInvalidateVendorKeys()
+  return useMutation({
+    mutationFn: (args: { ids: number[]; status: number }) =>
+      args.ids.length === 1
+        ? setVendorKeyStatus(args.ids[0], args.status)
+        : setVendorKeysStatus(args.ids, args.status),
+    onSuccess: () => {
+      toast.success(t(SUCCESS_MESSAGES.STATUS_UPDATED))
+      return invalidate()
+    },
+    onError: (error) =>
+      handleServerError(error, t(ERROR_MESSAGES.UPDATE_STATUS)),
+  })
+}

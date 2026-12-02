@@ -1,0 +1,116 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import {
+  KEY_REJECTION_LABEL_KEYS,
+  MAX_KEYS_PER_UPLOAD,
+  VENDOR_CHANNEL_TYPE,
+} from '../constants'
+import type { AddKeysChannel, AddKeysMode } from '../types'
+
+export type AddKeysFormValues = {
+  type: number
+  batch: boolean
+  name: string
+  key: string
+  models: string
+  remark: string
+  quotaGroupId: number
+  awsApiType: string
+  azureResource: string
+  apiVersion: string
+  vertexKeyType: 'json' | 'api_key'
+  vertexRegion: string
+}
+
+/** Vertex service-account keys come as one JSON value, a JSON array in batch. */
+function isJsonKeyUpload(values: AddKeysFormValues): boolean {
+  return (
+    values.type === VENDOR_CHANNEL_TYPE.VERTEX &&
+    values.vertexKeyType === 'json'
+  )
+}
+
+/**
+ * How many keys the upload holds, as the backend splits them: one per
+ * non-empty line, or one per array entry for Vertex JSON keys. null when the
+ * JSON array cannot be read here; the backend then answers for it.
+ */
+export function countUploadKeys(values: AddKeysFormValues): number | null {
+  const raw = values.key
+  if (!raw.trim()) return 0
+  if (!values.batch) return 1
+  if (isJsonKeyUpload(values)) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return Array.isArray(parsed) ? parsed.length : null
+    } catch {
+      return null
+    }
+  }
+  return raw.split('\n').filter((line) => line.trim() !== '').length
+}
+
+export function exceedsUploadLimit(values: AddKeysFormValues): boolean {
+  return (countUploadKeys(values) ?? 0) > MAX_KEYS_PER_UPLOAD
+}
+
+/** The settings JSON of the channel type, only the fields that apply. */
+function buildSettings(values: AddKeysFormValues): string | undefined {
+  const settings: Record<string, string> = {}
+  switch (values.type) {
+    case VENDOR_CHANNEL_TYPE.AWS:
+      if (values.awsApiType) settings.aws_api_type = values.awsApiType
+      break
+    case VENDOR_CHANNEL_TYPE.AZURE:
+      settings.azure_resource = values.azureResource.trim()
+      if (values.apiVersion.trim()) {
+        settings.api_version = values.apiVersion.trim()
+      }
+      break
+    case VENDOR_CHANNEL_TYPE.VERTEX:
+      settings.vertex_key_type = values.vertexKeyType
+      if (values.vertexRegion.trim()) {
+        settings.vertex_region = values.vertexRegion.trim()
+      }
+      break
+  }
+  return Object.keys(settings).length ? JSON.stringify(settings) : undefined
+}
+
+export function buildAddKeysRequest(values: AddKeysFormValues): {
+  mode: AddKeysMode
+  channel: AddKeysChannel
+} {
+  const channel: AddKeysChannel = {
+    type: values.type,
+    key: values.key,
+    name: values.name.trim(),
+    models: values.models.trim(),
+  }
+  if (values.remark.trim()) channel.remark = values.remark.trim()
+  if (values.quotaGroupId > 0) channel.quota_group_id = values.quotaGroupId
+  const settings = buildSettings(values)
+  if (settings) channel.settings = settings
+  return { mode: values.batch ? 'batch' : 'single', channel }
+}
+
+/** The i18n key explaining a rejection reason; unknown reasons stay as is. */
+export function rejectionLabelKey(reason: string): string {
+  return KEY_REJECTION_LABEL_KEYS[reason] ?? reason
+}
