@@ -1124,9 +1124,19 @@ func performPluginRequest(handler http.Handler, method, path string) *httptest.R
 func TestWebFallbackDoesNotCacheMissingAPIOrAssets(t *testing.T) {
 	outer := gin.New()
 	SetWebRouter(outer, WebAssets{IndexPage: []byte("dashboard")}, func(c *gin.Context) { c.Next() })
-	for _, path := range []string{"/api/user/token/status", "/api/audit/self?p=1", "/v1/missing", "/assets/missing.js"} {
-		t.Run(path, func(t *testing.T) {
-			response := performPluginRequest(outer, http.MethodGet, path)
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/user/token/status"},
+		{http.MethodGet, "/api/audit/self?p=1"},
+		{http.MethodGet, "/v1/missing"},
+		{http.MethodGet, "/assets/missing.js"},
+		{http.MethodPost, "/chat/completions"},
+		{http.MethodDelete, "/security"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			response := performPluginRequest(outer, tc.method, tc.path)
 			assert.Equal(t, http.StatusNotFound, response.Code)
 			assert.Contains(t, response.Body.String(), "Invalid URL")
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")

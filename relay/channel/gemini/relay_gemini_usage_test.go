@@ -1029,3 +1029,101 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiChatStreamUsageOptIn(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const stream = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":36}}\n\n" +
+		"data: {\"usageMetadata\":{\"promptTokenCount\":36,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":63,\"totalTokenCount\":104}}\n\n" +
+		"data: [DONE]\n\n"
+	for _, tc := range []struct {
+		name    string
+		options *dto.StreamOptions
+		want    int
+	}{
+		{"default", nil, 0}, {"disabled", &dto.StreamOptions{}, 0}, {"enabled", &dto.StreamOptions{IncludeUsage: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ShouldIncludeUsage: true,
+				Request: &dto.GeneralOpenAIRequest{StreamOptions: tc.options}, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-carbon"}}
+			usage, err := GeminiChatStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(stream))})
+			require.Nil(t, err)
+			require.Equal(t, 104, usage.TotalTokens)
+			var usageEvents int
+			var answer strings.Builder
+			for line := range strings.SplitSeq(strings.TrimSpace(rec.Body.String()), "\n") {
+				payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data: ")
+				if !ok || payload == "[DONE]" {
+					continue
+				}
+				require.Zero(t, usageEvents, "usage must follow every content/stop chunk")
+				var event dto.ChatCompletionsStreamResponse
+				require.NoError(t, common.UnmarshalJsonStr(payload, &event))
+				if event.Usage != nil {
+					usageEvents++
+					require.Empty(t, event.Choices)
+					require.Equal(t, 36, event.Usage.InputTokens)
+					require.Equal(t, 68, event.Usage.OutputTokens)
+					require.Equal(t, 63, event.Usage.CompletionTokenDetails.ReasoningTokens)
+					require.Equal(t, 5, event.Usage.CompletionTokenDetails.TextTokens)
+				} else {
+					require.NotEmpty(t, event.Choices)
+					for _, ch := range event.Choices {
+						answer.WriteString(ch.Delta.GetContentString())
+					}
+				}
+			}
+			require.Equal(t, tc.want, usageEvents)
+			require.Equal(t, "OK", answer.String())
+			require.True(t, strings.HasSuffix(strings.TrimSpace(rec.Body.String()), "data: [DONE]"))
+		})
+	}
+}
+
+func TestGeminiChatUsageDoesNotInventTextCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		parts   []dto.GeminiPart
+		details []dto.GeminiPromptTokensDetails
+		want    int
+	}{
+		{"visible text", []dto.GeminiPart{{Text: "OK"}}, nil, 5},
+		{"thought only", []dto.GeminiPart{{Text: "thinking", Thought: true}}, nil, -1},
+		{"mixed", []dto.GeminiPart{{Text: "OK"}, {FunctionCall: &dto.FunctionCall{}}}, nil, -1},
+		{"reported zero", nil, []dto.GeminiPromptTokensDetails{{Modality: "TEXT"}}, 0},
+		{"reported split", nil, []dto.GeminiPromptTokensDetails{{Modality: "TEXT", TokenCount: 2}, {Modality: "IMAGE", TokenCount: 3}}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := dto.GeminiUsageMetadata{PromptTokenCount: 36, CandidatesTokenCount: 5, ThoughtsTokenCount: 63, TotalTokenCount: 104, CandidatesTokensDetails: tc.details}
+			usage := buildUsageFromGeminiMetadata(&meta, 0)
+			var m geminiOutputModalities
+			m.observe(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Parts: tc.parts}}}})
+			resp := dto.OpenAITextResponse{Usage: m.chatUsage(usage)}
+			wire, err := marshalGeminiChatCompletion(resp, resp.Usage)
+			require.NoError(t, err)
+			var out struct {
+				Usage struct {
+					Input   int            `json:"input_tokens"`
+					Output  int            `json:"output_tokens"`
+					Details map[string]int `json:"completion_tokens_details"`
+				} `json:"usage"`
+			}
+			require.NoError(t, common.Unmarshal(wire, &out))
+			require.Equal(t, 36, out.Usage.Input)
+			require.Equal(t, 68, out.Usage.Output)
+			require.Equal(t, 63, out.Usage.Details["reasoning_tokens"])
+			if tc.want < 0 {
+				require.NotContains(t, out.Usage.Details, "text_tokens")
+			} else {
+				require.Contains(t, out.Usage.Details, "text_tokens")
+				require.Equal(t, tc.want, out.Usage.Details["text_tokens"])
+			}
+			require.Zero(t, usage.InputTokens)
+			require.Zero(t, usage.OutputTokens)
+		})
+	}
+}

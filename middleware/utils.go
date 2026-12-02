@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"io"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,10 +12,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const maxAbortBodyDrainBytes = 64 << 10
+
 func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
 	codeStr := ""
 	if len(code) > 0 {
 		codeStr = string(code[0])
+	}
+	if c.Request != nil && c.Request.Body != nil && c.Request.ContentLength > 0 && c.Request.ContentLength <= maxAbortBodyDrainBytes {
+		_, _ = io.Copy(io.Discard, io.LimitReader(c.Request.Body, maxAbortBodyDrainBytes))
+	}
+	if statusCode == http.StatusUnauthorized && c.Writer.Header().Get("WWW-Authenticate") == "" {
+		c.Header("WWW-Authenticate", "Bearer")
 	}
 	userId := c.GetInt("id")
 	_, preparedPluginRoute := c.Get(pluginruntime.ContextKeyRouteRequest)
