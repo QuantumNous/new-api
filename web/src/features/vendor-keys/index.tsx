@@ -72,76 +72,81 @@ export function VendorKeys() {
   }
 
   return (
-    <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('My Keys')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <Button
-          variant='outline'
-          onClick={() => void invalidate()}
-          disabled={keysQuery.isFetching}
-        >
-          <RefreshCw
-            className={keysQuery.isFetching ? 'size-4 animate-spin' : 'size-4'}
-          />
-          {t('Refresh')}
-        </Button>
-        <Button onClick={() => setAddOpen(true)}>
-          <Plus className='size-4' />
-          {t('Add Key')}
-        </Button>
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        <div className='flex flex-col gap-4'>
-          <VendorSummaryCards
-            summary={summaryQuery.data}
-            isLoading={summaryQuery.isLoading}
-          />
-          <BulkStatusBar
-            count={selectedIds.size}
-            pending={statusMutation.isPending}
-            onEnable={() => setSelectedStatus(CHANNEL_STATUS.ENABLED)}
-            onDisable={() => setSelectedStatus(CHANNEL_STATUS.DISABLED)}
-            onClear={() => setSelectedIds(new Set())}
-          />
-          <VendorKeysTable
-            keys={keys}
-            isLoading={keysQuery.isLoading}
-            selectedIds={selectedIds}
-            onSelectedIdsChange={setSelectedIds}
-            statusPendingIds={pendingIds}
-            onToggleStatus={toggleStatus}
-            onEdit={setEditing}
-            onRemove={setRemoving}
-          />
-          {pageCount > 1 && (
-            <div className='flex items-center justify-end gap-2 text-sm'>
-              <span className='text-muted-foreground'>
-                {t('Page {{page}} of {{count}} · {{total}} keys', {
-                  page,
-                  count: pageCount,
-                  total,
-                })}
-              </span>
-              <Button
-                size='sm'
-                variant='outline'
-                disabled={page <= 1}
-                onClick={() => setPage(page - 1)}
-              >
-                {t('Previous')}
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                disabled={page >= pageCount}
-                onClick={() => setPage(page + 1)}
-              >
-                {t('Next')}
-              </Button>
-            </div>
-          )}
-        </div>
-      </SectionPageLayout.Content>
+    <>
+      <SectionPageLayout fixedContent>
+        <SectionPageLayout.Title>{t('My Keys')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button
+            variant='outline'
+            onClick={() => void invalidate()}
+            disabled={keysQuery.isFetching}
+          >
+            <RefreshCw
+              className={
+                keysQuery.isFetching ? 'size-4 animate-spin' : 'size-4'
+              }
+            />
+            {t('Refresh')}
+          </Button>
+          <Button onClick={() => setAddOpen(true)}>
+            <Plus className='size-4' />
+            {t('Add Key')}
+          </Button>
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <div className='flex flex-col gap-4'>
+            <VendorSummaryCards
+              summary={summaryQuery.data}
+              isLoading={summaryQuery.isLoading}
+            />
+            <BulkStatusBar
+              count={selectedIds.size}
+              pending={statusMutation.isPending}
+              onEnable={() => setSelectedStatus(CHANNEL_STATUS.ENABLED)}
+              onDisable={() => setSelectedStatus(CHANNEL_STATUS.DISABLED)}
+              onClear={() => setSelectedIds(new Set())}
+            />
+            <VendorKeysTable
+              keys={keys}
+              isLoading={keysQuery.isLoading}
+              selectedIds={selectedIds}
+              onSelectedIdsChange={setSelectedIds}
+              statusPendingIds={pendingIds}
+              onToggleStatus={toggleStatus}
+              onEdit={setEditing}
+              onRemove={setRemoving}
+            />
+            {pageCount > 1 && (
+              <div className='flex items-center justify-end gap-2 text-sm'>
+                <span className='text-muted-foreground'>
+                  {t('Page {{page}} of {{count}} · {{total}} keys', {
+                    page,
+                    count: pageCount,
+                    total,
+                  })}
+                </span>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={page <= 1}
+                  onClick={() => setPage(page - 1)}
+                >
+                  {t('Previous')}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={page >= pageCount}
+                  onClick={() => setPage(page + 1)}
+                >
+                  {t('Next')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
+      {/* Dialogs sit outside SectionPageLayout: it renders only its slots and drops other children. */}
       <AddKeysDialog
         open={addOpen}
         onOpenChange={setAddOpen}
@@ -161,6 +166,6 @@ export function VendorKeys() {
         }}
         onRemoved={() => void invalidate()}
       />
-    </SectionPageLayout>
+    </>
   )
 }
