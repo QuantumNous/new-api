@@ -45,6 +45,24 @@ export function editFormValuesOf(key: VendorKey): EditKeyFormValues {
   }
 }
 
+/** The per-key limits as form text, shared by the add and edit dialogs. */
+export type KeyLimitFormValues = Pick<
+  EditKeyFormValues,
+  'tpmLimit' | 'tpmStart' | 'rpmLimit' | 'dailyUsdLimit'
+>
+
+export type KeyLimitField = keyof KeyLimitFormValues
+
+export const KEY_LIMIT_FIELDS: KeyLimitField[] = [
+  'tpmLimit',
+  'tpmStart',
+  'rpmLimit',
+  'dailyUsdLimit',
+]
+
+/** daily_usd_limit fits numeric(18,6): strictly below 1e12 (backend). */
+export const MAX_DAILY_USD_LIMIT = 1e12
+
 function nonNegative(value: string): number | null {
   const trimmed = value.trim()
   if (trimmed === '') return 0
@@ -52,21 +70,43 @@ function nonNegative(value: string): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
 }
 
-/** The fields whose text is not a number of at least 0, by form field. */
+/**
+ * The fields whose text is not a whole number of at least 0 (the daily USD
+ * limit may have decimals and stays below 1e12), by form field. Empty text
+ * is valid and means 0.
+ */
 export function invalidLimitFields(
-  values: EditKeyFormValues
-): (keyof EditKeyFormValues)[] {
-  const fields: (keyof EditKeyFormValues)[] = [
-    'tpmLimit',
-    'tpmStart',
-    'rpmLimit',
-    'dailyUsdLimit',
-  ]
-  return fields.filter((field) => {
-    const parsed = nonNegative(String(values[field]))
+  values: Partial<KeyLimitFormValues>
+): KeyLimitField[] {
+  return KEY_LIMIT_FIELDS.filter((field) => {
+    const parsed = nonNegative(values[field] ?? '')
     if (parsed === null) return true
-    return field !== 'dailyUsdLimit' && !Number.isInteger(parsed)
+    if (field === 'dailyUsdLimit') return parsed >= MAX_DAILY_USD_LIMIT
+    return !Number.isInteger(parsed)
   })
+}
+
+/** The limits typed in, by request field; empty text is left out. */
+export function typedLimits(values: Partial<KeyLimitFormValues>): {
+  tpm_limit?: number
+  tpm_start?: number
+  rpm_limit?: number
+  daily_usd_limit?: number
+} {
+  const result: ReturnType<typeof typedLimits> = {}
+  const columns = {
+    tpmLimit: 'tpm_limit',
+    tpmStart: 'tpm_start',
+    rpmLimit: 'rpm_limit',
+    dailyUsdLimit: 'daily_usd_limit',
+  } as const
+  for (const field of KEY_LIMIT_FIELDS) {
+    const text = values[field] ?? ''
+    if (text.trim() === '') continue
+    const parsed = nonNegative(text)
+    if (parsed !== null) result[columns[field]] = parsed
+  }
+  return result
 }
 
 /** The PUT body: only fields a vendor may change (see limitUpdates). */

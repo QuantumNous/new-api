@@ -105,10 +105,35 @@ export const ERROR_MESSAGES = {
   UPDATE_KEY: 'Failed to update key',
   UPDATE_STATUS: 'Failed to update status',
   REMOVE_KEY: 'Failed to remove key',
+  SAVE_QUOTA_GROUP: 'Failed to save quota group',
+  DELETE_QUOTA_GROUP: 'Failed to delete quota group',
+  ASSIGN_QUOTA_GROUP_KEYS: 'Failed to update the keys of the quota group',
 } as const
 
 export const SUCCESS_MESSAGES = {
   KEY_UPDATED: 'Key updated',
   STATUS_UPDATED: 'Status updated',
   KEY_REMOVED: 'Key removed',
+  QUOTA_GROUP_CREATED: 'Quota group created',
+  QUOTA_GROUP_UPDATED: 'Quota group updated',
+  QUOTA_GROUP_DELETED: 'Quota group deleted',
+  QUOTA_GROUP_KEYS_UPDATED: 'Keys of the quota group updated',
 } as const
+
+/** group_stats states (active / cooling / disabled); others show as is. */
+export const GROUP_STATE_CONFIG: Record<
+  string,
+  { labelKey: string; variant: StatusVariant }
+> = {
+  active: { labelKey: 'Active', variant: 'success' },
+  cooling: { labelKey: 'Cooling', variant: 'warning' },
+  disabled: { labelKey: 'Disabled', variant: 'danger' },
+}
+
+/** The cloud types of a quota group, with the label of their channel type. */
+export const QUOTA_GROUP_CLOUD_LABEL_KEYS: Record<string, string> = {
+  aws: 'AWS Bedrock',
+  azure: 'Azure',
+  gcp: 'Google Vertex AI',
+  anthropic: 'Anthropic',
+}

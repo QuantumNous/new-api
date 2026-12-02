@@ -43,9 +43,11 @@ import {
   countUploadKeys,
   exceedsUploadLimit,
 } from '../lib/add-keys'
+import { invalidLimitFields } from '../lib/edit-key'
 import { cloudTypeOf } from '../lib/quota-groups'
 import type { AddKeysResult } from '../types'
 import { AddKeysResultPanel } from './add-keys-result'
+import { KeyLimitFields } from './key-limit-fields'
 
 const INITIAL_VALUES: AddKeysFormValues = {
   type: VENDOR_CHANNEL_TYPE.AWS,
@@ -60,6 +62,10 @@ const INITIAL_VALUES: AddKeysFormValues = {
   apiVersion: '',
   vertexKeyType: 'json',
   vertexRegion: '',
+  tpmLimit: '',
+  tpmStart: '',
+  rpmLimit: '',
+  dailyUsdLimit: '',
 }
 
 type AddKeysDialogProps = {
@@ -85,8 +91,10 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
   const tooMany = exceedsUploadLimit(values)
   const missingAzureResource =
     values.type === VENDOR_CHANNEL_TYPE.AZURE && !values.azureResource.trim()
+  const invalidLimits = invalidLimitFields(values)
   const canSubmit =
     !submitting &&
+    invalidLimits.length === 0 &&
     values.key.trim() !== '' &&
     values.models.trim() !== '' &&
     !tooMany &&
@@ -106,6 +114,7 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
   }
 
   const submit = async () => {
+    if (!canSubmit) return
     const request = buildAddKeysRequest(values)
     setSubmitting(true)
     try {
@@ -219,6 +228,12 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
             {t('Comma separated. No model redirect is needed.')}
           </p>
         </div>
+        <KeyLimitFields
+          idPrefix='vendor-key'
+          values={values}
+          invalid={invalidLimits}
+          onChange={set}
+        />
         <div className='grid gap-2'>
           <Label htmlFor='vendor-key-group'>{t('Quota Group')}</Label>
           <NativeSelect

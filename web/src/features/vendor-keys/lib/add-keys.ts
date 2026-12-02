@@ -22,8 +22,10 @@ import {
   VENDOR_CHANNEL_TYPE,
 } from '../constants'
 import type { AddKeysChannel, AddKeysMode } from '../types'
+import { type KeyLimitFormValues, typedLimits } from './edit-key'
 
-export type AddKeysFormValues = {
+/** The per-key limits are optional: empty or missing text is not sent. */
+export type AddKeysFormValues = Partial<KeyLimitFormValues> & {
   type: number
   batch: boolean
   name: string
@@ -107,6 +109,7 @@ export function buildAddKeysRequest(values: AddKeysFormValues): {
   if (values.quotaGroupId > 0) channel.quota_group_id = values.quotaGroupId
   const settings = buildSettings(values)
   if (settings) channel.settings = settings
+  Object.assign(channel, typedLimits(values))
   return { mode: values.batch ? 'batch' : 'single', channel }
 }
 

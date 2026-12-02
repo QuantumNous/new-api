@@ -68,6 +68,38 @@ export function useVendorQuotaGroupsQuery(enabled = true) {
   })
 }
 
+/** Every key of the vendor, page after page; for picking group members. */
+export function useAllVendorKeysQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: [...VENDOR_KEYS_QUERY_KEY, 'all'],
+    queryFn: async () => {
+      const first = await listVendorKeys(1, VENDOR_KEYS_PAGE_SIZE)
+      const items = [...first.items]
+      const pages = Math.ceil(first.total / VENDOR_KEYS_PAGE_SIZE)
+      for (let page = 2; page <= pages; page++) {
+        const next = await listVendorKeys(page, VENDOR_KEYS_PAGE_SIZE)
+        if (next.items.length === 0) break
+        items.push(...next.items)
+      }
+      return items
+    },
+    enabled,
+  })
+}
+
+/** Refreshes the groups, the key list and the summary after a group change. */
+export function useInvalidateVendorQuotaGroups() {
+  const queryClient = useQueryClient()
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: VENDOR_QUOTA_GROUPS_QUERY_KEY,
+      }),
+      queryClient.invalidateQueries({ queryKey: VENDOR_KEYS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: VENDOR_SUMMARY_QUERY_KEY }),
+    ])
+}
+
 /** Refreshes the key list and the summary after any change. */
 export function useInvalidateVendorKeys() {
   const queryClient = useQueryClient()

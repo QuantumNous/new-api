@@ -42,6 +42,7 @@ import {
   invalidLimitFields,
 } from '../lib/edit-key'
 import type { VendorKey } from '../types'
+import { KeyLimitFields } from './key-limit-fields'
 
 type EditKeyDialogProps = {
   vendorKey: VendorKey | null
@@ -83,16 +84,6 @@ type EditKeyFormProps = {
   onCancel: () => void
   onSaved: () => void
 }
-
-const LIMIT_FIELDS: {
-  field: 'tpmLimit' | 'tpmStart' | 'rpmLimit' | 'dailyUsdLimit'
-  labelKey: string
-}[] = [
-  { field: 'tpmLimit', labelKey: 'TPM limit' },
-  { field: 'tpmStart', labelKey: 'Starting TPM' },
-  { field: 'rpmLimit', labelKey: 'RPM limit' },
-  { field: 'dailyUsdLimit', labelKey: 'Daily USD limit' },
-]
 
 /** Only what a vendor may change; the key and its type are never editable. */
 function EditKeyForm(props: EditKeyFormProps) {
@@ -156,23 +147,12 @@ function EditKeyForm(props: EditKeyFormProps) {
           onChange={(event) => set('models', event.target.value)}
         />
       </div>
-      <div className='grid gap-4 sm:grid-cols-2'>
-        {LIMIT_FIELDS.map((item) => (
-          <div className='grid gap-2' key={item.field}>
-            <Label htmlFor={`edit-key-${item.field}`}>{t(item.labelKey)}</Label>
-            <Input
-              id={`edit-key-${item.field}`}
-              inputMode='decimal'
-              aria-invalid={invalid.includes(item.field)}
-              value={values[item.field]}
-              onChange={(event) => set(item.field, event.target.value)}
-            />
-          </div>
-        ))}
-      </div>
-      <p className='text-muted-foreground text-xs'>
-        {t('0 means no limit of its own.')}
-      </p>
+      <KeyLimitFields
+        idPrefix='edit-key'
+        values={values}
+        invalid={invalid}
+        onChange={set}
+      />
       <div className='grid gap-2'>
         <Label htmlFor='edit-key-group'>{t('Quota Group')}</Label>
         <NativeSelect

@@ -27,6 +27,7 @@ import type {
   VendorKeyPage,
   VendorKeyUpdate,
   VendorQuotaGroup,
+  VendorQuotaGroupInput,
   VendorSummary,
 } from './types'
 
@@ -59,6 +60,47 @@ export async function listVendorQuotaGroups(): Promise<VendorQuotaGroup[]> {
     '/api/supplier/quota_groups'
   )
   return unwrap(res.data) ?? []
+}
+
+export async function createVendorQuotaGroup(
+  input: VendorQuotaGroupInput
+): Promise<VendorQuotaGroup> {
+  const res = await api.post<ApiEnvelope<VendorQuotaGroup>>(
+    '/api/supplier/quota_groups',
+    input
+  )
+  return unwrap(res.data)
+}
+
+export async function updateVendorQuotaGroup(
+  id: number,
+  input: VendorQuotaGroupInput
+): Promise<VendorQuotaGroup> {
+  const res = await api.put<ApiEnvelope<VendorQuotaGroup>>(
+    `/api/supplier/quota_groups/${id}`,
+    input
+  )
+  return unwrap(res.data)
+}
+
+/** The backend refuses a group that still holds keys not removed. */
+export async function deleteVendorQuotaGroup(id: number): Promise<void> {
+  const res = await api.delete<ApiEnvelope<unknown>>(
+    `/api/supplier/quota_groups/${id}`
+  )
+  unwrap(res.data)
+}
+
+/** Adds and removes keys of a group, all or nothing. */
+export async function assignVendorQuotaGroupKeys(
+  id: number,
+  change: { add: number[]; remove: number[] }
+): Promise<void> {
+  const res = await api.post<ApiEnvelope<unknown>>(
+    `/api/supplier/quota_groups/${id}/keys`,
+    change
+  )
+  unwrap(res.data)
 }
 
 /**

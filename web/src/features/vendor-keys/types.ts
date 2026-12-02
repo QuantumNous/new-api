@@ -86,6 +86,46 @@ export type VendorSummary = {
   }
 }
 
+/** One per-model limit of a quota group; 0 falls back to the group's value. */
+export type QuotaGroupLimit = {
+  model: string
+  declared_tpm: number
+  declared_rpm: number
+}
+
+/** One group_stats row (controller groupStatView); times are unix seconds. */
+export type QuotaGroupStat = {
+  model: string
+  ep: string
+  state: string
+  state_reason: string
+  state_since: number | null
+  cooldown_until: number | null
+  cooldown_count: number
+  ramp_pct: number
+  effective_tpm: number
+  last_min_tokens: number
+  last_min_requests: number
+  last_min_rate_limited: number
+  last_min_errors: number
+  day_tokens: number
+  day_usd: number
+  updated_at: number | null
+}
+
+/** The key_stats of every key of a group, removed keys included. */
+export type QuotaGroupUsage = {
+  requests_total: number
+  rate_limited_total: number
+  errors_total: number
+  input_tokens_total: number
+  output_tokens_total: number
+  cache_read_tokens_total: number
+  cache_write_tokens_total: number
+  usd_total: number
+}
+
+/** A quota group as controller quotaGroupView returns it. */
 export type VendorQuotaGroup = {
   id: number
   name: string
@@ -93,6 +133,33 @@ export type VendorQuotaGroup = {
   region: string
   aws_api_type: string
   status?: number
+  account_label?: string
+  declared_tpm?: number
+  declared_tpm_start?: number
+  declared_rpm?: number
+  declared_tpd?: number
+  daily_usd_limit?: number
+  limits?: QuotaGroupLimit[]
+  key_count?: number
+  key_declared_tpm_sum?: number
+  stats?: QuotaGroupStat[]
+  usage?: QuotaGroupUsage
+}
+
+/** What a request may write to a group (controller quotaGroupInput). */
+export type VendorQuotaGroupInput = {
+  name?: string
+  cloud_type?: string
+  region?: string
+  aws_api_type?: string
+  account_label?: string
+  declared_tpm?: number
+  declared_tpm_start?: number
+  declared_rpm?: number
+  declared_tpd?: number
+  daily_usd_limit?: number
+  status?: number
+  limits?: QuotaGroupLimit[]
 }
 
 export type ApiEnvelope<T> = {
@@ -124,6 +191,10 @@ export type AddKeysChannel = {
   tag?: string
   quota_group_id?: number
   settings?: string
+  tpm_limit?: number
+  tpm_start?: number
+  rpm_limit?: number
+  daily_usd_limit?: number
 }
 
 /** Every field a vendor may change on a listed key; never key or type. */
