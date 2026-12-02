@@ -4,8 +4,8 @@
 > 本文是 New API（号池平台）和 tipsy-llm-gateway（网关）之间唯一的接口约定。两边**没有任何 HTTP 接口**，全部经同一个 PostgreSQL 库交换数据：
 >
 > - 网关账号 `gateway_pool` 对库里全部表有读写权限（12-02 晚放宽，第 6 节）；`channels` 仍有行级策略，网关只看得到、只改得了非候补的供应商渠道；
-> - 约定上（不是权限）网关只读 `channels`、`suppliers`、`pool_model_map`、`quota_groups`、`quota_group_limits`，只写 `key_stats`、`group_stats`；
-> - New API 读 `key_stats`、`group_stats` 给号商看，从不写它们（删配额组时删该组的 `group_stats` 行）。
+> - 约定上（不是权限）网关只读 `channels`、`suppliers`、`pool_model_map`、`quota_groups`、`quota_group_limits`，只写 `key_stats`、`group_stats`、`pool_request_logs`（12-03）；
+> - New API 读 `key_stats`、`group_stats`、`pool_request_logs` 给号商看，从不写它们（删配额组时删该组的 `group_stats` 行）。
 >
 > 平台部署在独立 VPC 的独立集群，PG 也在隔离区。本文所有 DDL、GRANT 和写入语句都在 PostgreSQL 16 一次性容器里实跑过（见第 8 节）。
 
@@ -40,6 +40,12 @@
 | --- | --- | --- | --- |
 | 11 | 用户 12-02 晚定：网关账号给所有读写授权，不控得太严格 | `gateway_pool` 由「`channels`、`quota_groups` 列级只读，`suppliers`、`pool_model_map`、`quota_group_limits` 只读，`key_stats`、`group_stats` 读写不能 `DELETE`，其它表无权限」改为 `public` 下全部表 `SELECT, INSERT, UPDATE, DELETE`、全部序列 `USAGE, SELECT, UPDATE`，并设默认权限：`newapi_app` 以后建的表和序列自动带同样授权，加列加表不用再补授权。`channels` 的行级策略保留，由 `FOR SELECT` 改为 `FOR ALL`：读、改、删都只作用于非候补的供应商渠道，插入的行也必须满足。仍不给 `TRUNCATE`、`REFERENCES`、`TRIGGER`、schema 的 `CREATE`、`BYPASSRLS`；`sql/01` 不变。约定上网关读写哪些表不变（第 1 节）。已部署的库：以 `newapi_app` 重跑 `sql/03_gateway_grants.sql` 即可，旧的列级授权留着无害、不用 `REVOKE`；再跑 `sql/90_verify.sql` 核对。相对之前唯一变差的一点：`gateway_pool` 现在能读写 `users`、`tokens`、`options` 等含凭据的表，网关账号的密码泄露等于整库泄露 | 第 1、2、3、6 节；`sql/03`、`sql/90` |
 
+## 变更记录（12-03，号池请求日志 pool_request_logs）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 12 | 契约草案《号池请求日志 `pool_request_logs`：网关写、New API 读》（12-03） | 新表 `pool_request_logs`：网关每次在号池候选上真正向上游发了请求就写一行（一次尝试一行），保留 30 天；部署以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql` 建（在 03 之前；03 的默认权限已覆盖 `newapi_app` 新建的表和序列，03 不改）。New API 不建、不迁移、不写，只读：号商 `GET /api/supplier/logs`、`/api/supplier/logs/stat`（自动按本家 `supplier_id` 过滤），管理员 `GET /api/pool/logs`、`/api/pool/logs/stat`（渠道读权限，可选 `supplier_id`）；表不存在时列表空、统计全 0。不进 New API 的 `logs` 表（那张表跟计费、用户额度绑定）。`sql/90` 加三项核对 | 第 1、5.2、7、8 节；`sql/02c`、`sql/90` |
+
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
 | 对象 | 谁做 | 怎么做 | 幂等 |
@@ -49,6 +55,7 @@
 | `key_stats` 四列 | 部署，以 `newapi_app` 跑 `deploy/vendor-iso/sql/02_key_stats.sql` | `CREATE TABLE IF NOT EXISTS` 之后接 `ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS ...`。New API 读 `key_stats` 前看这两列在不在，不在就当 0，所以先发 New API、后跑 02 也不会报错 | 是 |
 | `channels.quota_group_id`、`pool_region`，`pool_model_map.output_burndown`，`quota_groups`、`quota_group_limits`（12-02） | New API 启动迁移（AutoMigrate） | 加列带默认值（`0`、`''`、`1`），不回填；建两张表 | 是 |
 | `group_stats`（12-02） | 部署，以 `newapi_app` 跑 `sql/02b_group_stats.sql`，在 03 之前 | `CREATE TABLE IF NOT EXISTS`。New API 读之前看表在不在，不在时组的 `stats` 为空数组 | 是 |
+| `pool_request_logs`（12-03） | 部署，以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql`，在 03 之前（已跑过 12-02 晚版 03 的库，默认权限会给新表和序列自动授权，不用重跑 03；重跑也无害） | `CREATE TABLE IF NOT EXISTS` 加四个 `CREATE INDEX IF NOT EXISTS`。New API 读之前看表在不在，不在时日志列表空、统计全 0，所以先发 New API、后跑 02c 也不会报错 | 是 |
 | 网关账号 | 部署 | 已经建过 `gateway_ro` 的库：用高权限账号 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（授权跟着角色走；PG 14 起默认的 SCRAM 密码改名后仍有效，MD5 密码会被清空、要重设），或者新建 `gateway_pool` 再对 `gateway_ro` 执行第 6 节 GRANT 的反向 REVOKE。然后以 `newapi_app` 重跑 `sql/03_gateway_grants.sql`（12-02 晚起是全表读写加默认权限，以后加列加表不用再补授权；变更记录第 11 条） | 03 可重复执行，跑过旧版 03 的库直接重跑 |
 
 ## 1. 表的归属
@@ -64,6 +71,7 @@
 | `quota_groups`（12-02） | New API 启动迁移 | New API（号商与管理员接口） | 读写（约定只读） |
 | `quota_group_limits`（12-02） | New API 启动迁移 | New API | 读写（约定只读） |
 | `group_stats`（12-02） | 部署时由 `newapi_app` 执行 `sql/02b_group_stats.sql`（New API 代码不建、不迁移） | 网关（New API 只在删组时删该组的行） | 读写 |
+| `pool_request_logs`、序列 `pool_request_logs_id_seq`（12-03） | 部署时由 `newapi_app` 执行 `sql/02c_pool_request_logs.sql`（New API 代码不建、不迁移） | 网关（写入和 30 天清理；New API 只读） | 读写（约定只 `INSERT`、`SELECT`、`DELETE`）；序列 `USAGE, SELECT, UPDATE`（默认权限给的） |
 | 其它表（`users`、`tokens`、`options` 等 New API 自己的表） | New API 启动迁移 | New API | 读写（12-02 晚放宽后有权限；约定上网关不读不写） |
 
 New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 没有行时，号商看到的状态是 `pending`、数值是 0、时间是 `null`，渠道照常列出。
@@ -447,6 +455,57 @@ CREATE TABLE IF NOT EXISTS group_stats (
 - 组读不到、组停用、组与 key 不匹配（见上表）时不调度该 key。
 - 记账口径：组桶按「输入 + 缓存写 + 输出 × `output_burndown`」计 token（`output_burndown` 取 `pool_model_map` 该模型该云该区域那一行，缺省 1）。
 
+### 5.2 号池请求日志 `pool_request_logs`（12-03）
+
+目的：号商（主要是 Corewise）在「使用日志」页看到自己每把 key 被网关用的每一次请求，页面与 New API 经典版使用日志一致。不进 New API 的 `logs` 表（那张表跟计费、用户额度绑定，混进去会污染账单和统计）。
+
+由部署以 `newapi_app` 身份执行（`deploy/vendor-iso/sql/02c_pool_request_logs.sql` 与下面一致；在 03 之前；New API 代码不建、不迁移）：
+
+```sql
+CREATE TABLE IF NOT EXISTS pool_request_logs (
+    id                 bigserial PRIMARY KEY,
+    created_at         timestamptz  NOT NULL,              -- 这次尝试开始的时间
+    request_id         varchar(64)  NOT NULL DEFAULT '',   -- 网关请求 ID（同一请求的多次尝试相同）
+    attempt            integer      NOT NULL DEFAULT 1,    -- 本请求里第几次尝试（从 1 起）
+    channel_id         bigint       NOT NULL,              -- = channels.id（key 编号，不是 key 值）
+    supplier_id        bigint       NOT NULL,              -- 写入时这把 key 的 channels.supplier_id（网关快照里的）
+    quota_group_id     bigint       NOT NULL DEFAULT 0,    -- 写入时的 channels.quota_group_id，0 = 不在组
+    pool               varchar(64)  NOT NULL DEFAULT '',   -- 号池名
+    model              varchar(128) NOT NULL DEFAULT '',   -- 我们的模型名（号池候选上的 model）
+    upstream_model     varchar(160) NOT NULL DEFAULT '',   -- 发给上游的模型标识（pool_model_map 查出来的）
+    stream             boolean      NOT NULL DEFAULT false,
+    outcome            varchar(32)  NOT NULL,              -- pool.Outcome：ok / rate_limited / auth_failed / billing / upstream / client_error / banned / model_unavailable / daily_limit / model_legacy ...
+    error_type         varchar(48)  NOT NULL DEFAULT '',   -- 网关错误分类（provider.CallError.Type/Reason），只放分类，不放上游原文
+    upstream_status    integer      NOT NULL DEFAULT 0,    -- 上游 HTTP 状态码，拿不到为 0
+    latency_ms         integer      NOT NULL DEFAULT 0,    -- 这次尝试总耗时
+    ttft_ms            integer      NOT NULL DEFAULT 0,    -- 流式首字耗时；非流式 0
+    input_tokens       bigint       NOT NULL DEFAULT 0,    -- 未命中缓存的输入
+    output_tokens      bigint       NOT NULL DEFAULT 0,
+    cache_read_tokens  bigint       NOT NULL DEFAULT 0,
+    cache_write_tokens bigint       NOT NULL DEFAULT 0,
+    list_cost_usd      double precision NOT NULL DEFAULT 0, -- 与 key_stats.list_cost_usd 同一价表算的官方标价，不是账单
+    finish_reason      varchar(32)  NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_prl_supplier_time ON pool_request_logs (supplier_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prl_channel_time  ON pool_request_logs (channel_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prl_time          ON pool_request_logs (created_at);
+CREATE INDEX IF NOT EXISTS idx_prl_request       ON pool_request_logs (request_id);
+```
+
+授权：`sql/03_gateway_grants.sql` 的默认权限（第 6 节两句 `ALTER DEFAULT PRIVILEGES`）已覆盖 `newapi_app` 新建的表和序列，所以 `gateway_pool` 自动有这张表的 `SELECT, INSERT, UPDATE, DELETE` 和 `pool_request_logs_id_seq` 的 `USAGE, SELECT, UPDATE`，03 不改；`sql/90_verify.sql` 核对表存在且 owner 为 `newapi_app`、`gateway_pool` 对它有 `INSERT, SELECT, DELETE`、对序列有 `USAGE`。
+
+**不写的东西（硬约束）**：key 值或任何凭据片段、上游错误原文、prompt / 回复、调用方身份（caller、sticky key、用户 ID、token 名）。
+
+**网关怎么写**（网关仓库实现，以网关为准）
+
+- 每次号池候选上的尝试，只要真的向上游发了请求（`outcome != unused`）就写一行；占了名额但没发请求的（`unused`）、池耗尽没挑出 key 的不写。
+- 异步：请求路径上只入内存队列（满了丢最新的，计数进指标 `llmgw_pool_request_log_dropped_total`），后台每 2 秒或攒满 500 行用一条 `INSERT ... SELECT FROM unnest(...)` 写入；写失败的批次重试 1 次后丢弃并计数，不挡请求；正常退出前先刷完。
+- 表不存在（SQLSTATE 42P01）时只告警一次、之后静默丢弃，表建好后自动恢复（每分钟重试一次）。
+- 保留 30 天：抢到 `key_stats` 覆盖写那把锁的副本每 10 分钟删一批 `created_at < now() - interval '30 days'`（每批 `LIMIT 5000` 用 `ctid IN (SELECT ...)`，循环到删不满为止）。
+- 开关：pool_store 配置 `request_logs.enabled`，默认 true；`retention_days` 默认 30。
+
+New API 怎么读见第 7 节「号池请求日志」。
+
 ## 6. 角色与授权
 
 | 角色 | 用途 | 权限 |
@@ -499,6 +558,8 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `POST /api/supplier/quota_groups/:id/keys` | 号商 | `{"add":[key id…],"remove":[key id…]}` 关联 / 解除，全部通过才写 |
 | `GET /api/pool/quota_groups?supplier_id=`、`GET/PUT/DELETE /api/pool/quota_groups/:id`、`POST /api/pool/quota_groups`、`POST /api/pool/quota_groups/:id/keys` | 管理员 | 同号商接口，可跨家看、改（读要渠道读权限，写要渠道敏感写权限）；`POST` 必须带 `supplier_id`（可以是 `internal`）；key 仍只能关联同一家的组 |
 | `GET /api/pool/keys` | 管理员 | 12-03。只读，跨家看号商 key 的状态和消耗（渠道读权限），见下面「管理员看号商 key」 |
+| `GET /api/supplier/logs`、`GET /api/supplier/logs/stat` | 号商 | 12-03。只读，本家 key 的号池请求日志和统计（自动按本家 `supplier_id` 过滤），见下面「号池请求日志」 |
+| `GET /api/pool/logs`、`GET /api/pool/logs/stat` | 管理员 | 12-03。只读，跨家看号池请求日志和统计（渠道读权限，可选 `supplier_id`），见下面「号池请求日志」 |
 
 **上 key**（`POST /api/channel/`）
 
@@ -591,6 +652,43 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 }}
 ```
 
+**号池请求日志**（12-03，`/api/supplier/logs[/stat]`、`/api/pool/logs[/stat]`，读第 5.2 节的 `pool_request_logs`）
+
+- 权限：号商接口要 `vendor_channel:manage`（`authz.VendorChannelManage`）且账号绑定了非 `internal` 的供应商，自动按当前用户的 `supplier_id` 过滤，传了别家的 `channel_id` 只会查不到，`supplier_id` 参数忽略；管理员接口要渠道读（`authz.ChannelRead`，与 `GET /api/pool/keys` 一致）。未登录 401，没权限 403。
+- 查询参数（四个接口相同）：
+
+| 参数 | 含义 | 缺省与校验 |
+| --- | --- | --- |
+| `p` | 页码，从 1 起 | 1；小于 1 按 1 |
+| `page_size` | 每页条数 | 20；最大 100，超过按 100；`0` 或负数按 20 |
+| `start_timestamp`、`end_timestamp` | unix 秒，两端都含 | 都不填（或填 `0`）= 最近 24 小时；只填 `start` = 到现在；只填 `end` = `end` 前 24 小时。跨度最大 31 天，超过或 `start > end` 时请求拒绝，`message` 以 `invalid_time_range` 开头 |
+| `channel_id` | 精确匹配 | 正整数 |
+| `model_name` | 精确匹配 `model` 或 `upstream_model` | |
+| `quota_group_id` | 精确匹配 | 非负整数；`0` 只查不在组的尝试 |
+| `type` | `all` / `success`（`outcome = 'ok'`）/ `error`（其它 outcome） | `all` |
+| `outcome` | 精确匹配 | |
+| `request_id` | 精确匹配 | |
+| `supplier_id` | 只管理员 | 正整数 |
+
+  数字参数格式不对时请求拒绝，`message` 以 `invalid_parameter` 开头。
+- 列表返回按 `created_at DESC, id DESC`：
+
+```json
+{"success": true, "message": "", "data": {
+  "items": [{"id": 101, "created_at": 1764720000, "request_id": "req-1", "attempt": 1,
+    "channel_id": 8812, "channel_name": "corewise-1", "supplier_id": 3, "supplier_name": "Corewise",
+    "quota_group_id": 7, "quota_group_name": "acct-east", "pool": "claude", "model": "claude-x",
+    "upstream_model": "us.anthropic.claude-x", "stream": true, "outcome": "ok", "error_type": "",
+    "upstream_status": 200, "latency_ms": 2300, "ttft_ms": 400, "input_tokens": 1200, "output_tokens": 300,
+    "cache_read_tokens": 800, "cache_write_tokens": 0, "list_cost_usd": 0.0123, "finish_reason": "end_turn"}],
+  "total": 1, "page": 1, "page_size": 20
+}}
+```
+
+  `created_at` 是 unix 秒。`channel_name`、`quota_group_name`、`supplier_name` 由 New API 关联 `channels`、`quota_groups`、`suppliers` 得到，查不到为空串；号商的关联只在本家的 key 和组里找。`supplier_name` 只有管理员接口返回，号商接口的项里没有这个字段。
+- 统计返回 `{"success": true, "message": "", "data": {"list_cost_usd": x, "requests": n, "rpm": r, "tpm": t}}`：`list_cost_usd`（求和）、`requests`（行数）按同样的筛选条件（含时间范围）；`rpm`、`tpm` 是同样筛选条件、忽略时间范围下，`created_at` 在最近 60 秒内的行数和 token 数（`input_tokens + output_tokens + cache_read_tokens + cache_write_tokens`）。
+- 表不存在（02c 还没跑）时：列表 `items` 为 `[]`、`total` 为 0，统计全 0，不报错。
+
 ## 8. 验证记录
 
 - `router/vendor_channel_test.go` 的 `TestVendorChannelIsolation` 在 SQLite 和 PostgreSQL 16（一次性容器）上都通过；`key_stats` 用的是从本文第 5 节读出的 DDL 原文。
@@ -599,3 +697,4 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - `deploy/vendor-iso/sql/01`–`03`、`90`、`91`、`92` 在 PG 16 一次性容器上从空库跑通（见该目录文件头与 PR 描述）。
 - 12-02 配额组：`router/quota_group_test.go` 在 SQLite 和 PG 16 上都通过（号商只见本家组；关联校验云类型、`aws_api_type`、区域、别家 key、已下线 key 全拒且不部分写入；删非空组被拒；上 key `quota_group_mismatch`；`PUT` 改组与移出；`output_burndown` 校验；`group_stats` 不存在时组列表照常）。PG 上 `TestGatewayPoolQuotaGroupGrants` 以 `gateway_pool` 身份：读得到 `channels.quota_group_id`、`pool_region` 和 `quota_groups` 的 12 列（含 `account_fingerprint`）、`quota_group_limits`，读得到 `account_fingerprint`，读不到 `name`、`account_label`（`WHERE` 里引用也被拒），能写 `group_stats`、不能 `DELETE`（12-02 晚起改了，见本节末条）。`TestGatewayGrantsSQLMatchesContract` 保证 `sql/03`、`sql/02b` 与本文第 6、5.1 节逐条一致。`TestSupplierPoolUpgradeMigration` 从 main@0e3745625 的结构（无配额组）升级并重复启动，幂等。`sql/02`、`02b`、`03` 在 PG 16 上重复执行两遍无报错，`90` 的配额组各项一致。
 - 12-02 晚放宽网关账号授权（变更记录第 11 条）：`go test ./router/ -run 'Vendor|Pool|Quota|Gateway'` 在 SQLite 和 PG 16 一次性容器上都通过。PG 上以 `gateway_pool` 身份：`TestGatewayPoolGrants` 读得到 `channels` 的 `base_url`、`key_fingerprint`、`pool_standby`（`WHERE` 里写 `pool_standby` 也照常，结果仍只有持有行），读得到 `users`；`DELETE key_stats` 成功；能 `UPDATE`、`DELETE` 可见的供应商渠道，对平台渠道和候补渠道 `UPDATE`、`DELETE` 影响 0 行，`INSERT` 平台渠道或候补渠道、把可见行改成平台渠道都被行级策略拒绝（这几条写在事务里，跑完回滚）；owner 之后新建的表（带 `BIGSERIAL`）不补授权就能增删改查；`TRUNCATE`、在 `public` 下 `CREATE TABLE` 仍被拒。`TestGatewayPoolQuotaGroupGrants` 读得到 `quota_groups` 全列，能改 `quota_groups`、删 `quota_group_limits`、`DELETE group_stats`。`TestGatewayRoleSeesNoStandbyKey` 读得到 `channels` 全列、仍看不到候补和平台渠道。负向对照：从第 6 节代码块和 `sql/03` 去掉 `GRANT ... ON ALL TABLES` 后上面三个测试变红，装回后恢复。旧库升级：同一容器建库 `newapi`（owner `newapi_app`）、New API 启动迁移后按 01、02、02b、旧版 03（ee8b35699）执行，新版 90 报 4 项不一致（缺表授权、缺序列授权、默认权限未设、策略仍是 `SELECT`）；再跑新版 03，新版 90 的 16 行全部一致，重跑 03 后仍一致；91、92 以 `gateway_pool` 跑通；按 RUNBOOK 的回滚语句收紧并重跑旧版 03，旧版 90 的 26 行全部一致。
+- 12-03 号池请求日志（变更记录第 12 条）：`router/pool_request_logs_test.go` 在 SQLite 和 PG 16 一次性容器上都通过，表用的是从本文第 5.2 节读出的 DDL 原文（SQLite 上把 `bigserial PRIMARY KEY` 换成 `INTEGER PRIMARY KEY AUTOINCREMENT`、`timestamptz` 换成 `TIMESTAMP`）。覆盖：表不存在时列表空、统计全 0；号商只看到本家（别家的 `channel_id` 查不到，`supplier_id` 参数忽略，关联名字只在本家找）；管理员看全部、`supplier_id` 过滤、`supplier_name` 只在管理员接口出现；`channel_id`、`model_name`（`model` 或 `upstream_model`）、`quota_group_id`（含 `0`）、`type`、`outcome`、`request_id` 逐个与组合；时间范围默认 24 小时、两端都含、31 天上限；`created_at DESC, id DESC`；`page_size` 默认 20、上限 100；统计的求和、计数与最近 60 秒的 `rpm`、`tpm`（忽略时间范围、其它筛选照常）；未登录 401、没权限 403。`TestPoolRequestLogsSQLMatchesContract` 保证 `sql/02c` 与第 5.2 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`，只建最小的 `channels`、`suppliers`）：跑 03 后 90 的三项新核对为 `missing`；跑 02c（重复两遍，第二遍只有 already exists NOTICE）后三项一致，没有重跑 03；`SET ROLE gateway_pool` 后用 `INSERT ... SELECT FROM unnest(...)` 写两行、`SELECT`、按第 5.2 节的 `ctid IN (SELECT ... LIMIT 5000)` 删掉 30 天前的那行都成功。

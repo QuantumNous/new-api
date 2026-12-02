@@ -1,7 +1,8 @@
--- 90：只读核对授权。01–03 跑完后执行，每一行 expected 应等于 actual。
+-- 90：只读核对授权。01–03（含 02、02b、02c）跑完后执行，每一行 expected 应等于 actual。
 -- 在哪跑：隔离区 PolarDB PG 16，库 newapi；以 newapi_app 登录（只读）。
 -- 期望值来自 docs/vendor-pool-pg-contract.md 第 1、5、6 节（12-01 晚对齐网关版；12-02 加配额组；
---   12-02 晚放宽网关账号授权：全部表读写 + 默认权限，见契约「变更记录」第 11 条）。
+--   12-02 晚放宽网关账号授权：全部表读写 + 默认权限，见契约「变更记录」第 11 条；
+--   12-03 加 pool_request_logs 三项，见契约「变更记录」第 12 条、第 5.2 节；要求 02c 已跑）。
 
 SELECT 'db owner' AS item, 'newapi_app' AS expected, pg_get_userbyid(datdba)::text AS actual
   FROM pg_database WHERE datname = 'newapi'
@@ -76,4 +77,21 @@ SELECT 'pool_model_map unique (model,cloud_type,region)', 'idx_pool_model_map_mo
        coalesce(string_agg(indexname::text, ',' ORDER BY indexname), '')
   FROM pg_indexes
  WHERE schemaname = 'public' AND tablename = 'pool_model_map' AND indexdef LIKE 'CREATE UNIQUE INDEX%'
-   AND indexname <> 'pool_model_map_pkey';
+   AND indexname <> 'pool_model_map_pkey'
+UNION ALL
+-- 12-03 号池请求日志（契约第 5.2 节）：表由 02c 以 newapi_app 建，授权靠 03 的默认权限，03 不为它改。
+--   权限函数按 oid 调（表或序列不在时这几行是 missing，不会报错）。
+SELECT 'pool_request_logs exists, owner', 'newapi_app',
+       coalesce(max(tableowner::text), 'missing')
+  FROM pg_tables WHERE schemaname = 'public' AND tablename = 'pool_request_logs'
+UNION ALL
+SELECT 'gw on pool_request_logs INSERT/SELECT/DELETE', 'true',
+       coalesce(max((has_table_privilege('gateway_pool', c.oid, 'INSERT') AND has_table_privilege('gateway_pool', c.oid, 'SELECT')
+                     AND has_table_privilege('gateway_pool', c.oid, 'DELETE'))::text), 'missing')
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relname = 'pool_request_logs' AND c.relkind IN ('r', 'p')
+UNION ALL
+SELECT 'gw on pool_request_logs_id_seq USAGE', 'true',
+       coalesce(max(CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('gateway_pool', c.oid, 'USAGE')::text END), 'missing')
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relname = 'pool_request_logs_id_seq' AND c.relkind = 'S';

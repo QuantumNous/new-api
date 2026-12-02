@@ -92,13 +92,16 @@ var vendorChannelHandlers = map[string]gin.HandlerFunc{
 	"PUT /tag":           controller.VendorEditTagChannels,
 }
 
-// registerSupplierRoutes serves a vendor its supplier summary and quota
-// groups, and admins the supplier pool: suppliers, their vendor accounts,
-// pool_model_map and every supplier's quota groups.
+// registerSupplierRoutes serves a vendor its supplier summary, quota groups
+// and pool request logs, and admins the supplier pool: suppliers, their vendor
+// accounts, pool_model_map, every supplier's quota groups, keys and pool
+// request logs.
 func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	supplierRoute := apiRouter.Group("/supplier")
 	supplierRoute.Use(middleware.UserAuth(), middleware.DisableCache())
 	handlePermissionRoute(supplierRoute, http.MethodGet, "/summary", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.GetSupplierSummary)
+	handlePermissionRoute(supplierRoute, http.MethodGet, "/logs", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.VendorListPoolRequestLogs)
+	handlePermissionRoute(supplierRoute, http.MethodGet, "/logs/stat", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.VendorStatPoolRequestLogs)
 	for _, route := range []struct {
 		method, path string
 		handler      gin.HandlerFunc
@@ -117,6 +120,8 @@ func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	poolRoute.Use(middleware.AdminAuth(), middleware.DisableCache())
 	handlePermissionRoute(poolRoute, http.MethodGet, "/suppliers", authz.ChannelRead, controller.ListPoolSuppliers)
 	handlePermissionRoute(poolRoute, http.MethodGet, "/keys", authz.ChannelRead, controller.AdminListPoolKeys)
+	handlePermissionRoute(poolRoute, http.MethodGet, "/logs", authz.ChannelRead, controller.AdminListPoolRequestLogs)
+	handlePermissionRoute(poolRoute, http.MethodGet, "/logs/stat", authz.ChannelRead, controller.AdminStatPoolRequestLogs)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/suppliers", authz.ChannelSensitiveWrite, controller.CreatePoolSupplier)
 	handlePermissionRoute(poolRoute, http.MethodPut, "/suppliers/:id", authz.ChannelSensitiveWrite, controller.UpdatePoolSupplier)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/supplier_users", authz.ChannelSensitiveWrite, middleware.RootAuth(), controller.BindPoolSupplierUser)
