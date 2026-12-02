@@ -13,8 +13,23 @@ import (
 	"gorm.io/gorm"
 )
 
-var RDB *redis.Client
+var RDB redis.UniversalClient
 var RedisEnabled = true
+
+// Optional extension seams (ext/scale) for Redis Cluster initialization and
+// reflection-free hash codecs on hot paths.
+var RedisInitHook func() (redis.UniversalClient, bool, error)
+var FastRedisHSetObj func(key string, obj any, expiration time.Duration) (bool, error)
+var FastRedisHGetObj func(key string, obj any) (bool, error)
+
+// RedisDBIndex returns the logical Redis DB index for standalone clients, or 0
+// for Redis Cluster where logical DBs are unsupported.
+func RedisDBIndex() int {
+	if c, ok := RDB.(*redis.Client); ok && c != nil {
+		return c.Options().DB
+	}
+	return 0
+}
 
 func RedisKeyCacheSeconds() int {
 	return SyncFrequency
@@ -22,6 +37,17 @@ func RedisKeyCacheSeconds() int {
 
 // InitRedisClient This function is called after init()
 func InitRedisClient() (err error) {
+	if RedisInitHook != nil {
+		client, handled, hookErr := RedisInitHook()
+		if hookErr != nil {
+			FatalLog(LogText("failed to initialize scale Redis client: %s", hookErr.Error()))
+		}
+		if handled {
+			RDB = client
+			RedisEnabled = client != nil
+			return nil
+		}
+	}
 	if os.Getenv("REDIS_CONN_STRING") == "" {
 		RedisEnabled = false
 		SysLog(LogText("REDIS_CONN_STRING not set, Redis is not enabled"))
@@ -105,6 +131,11 @@ func RedisDelKey(key string) error {
 }
 
 func RedisHSetObj(key string, obj any, expiration time.Duration) error {
+	if FastRedisHSetObj != nil {
+		if handled, err := FastRedisHSetObj(key, obj, expiration); handled {
+			return err
+		}
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis HSET: key=%s, obj=%+v, expiration=%v", key, obj, expiration))
 	}
@@ -159,6 +190,11 @@ func RedisHSetObj(key string, obj any, expiration time.Duration) error {
 }
 
 func RedisHGetObj(key string, obj any) error {
+	if FastRedisHGetObj != nil {
+		if handled, err := FastRedisHGetObj(key, obj); handled {
+			return err
+		}
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis HGETALL: key=%s", key))
 	}

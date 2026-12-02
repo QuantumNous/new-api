@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 )
 
 const redisRateLimitNamespace = "rateLimit:v2"
@@ -35,6 +36,8 @@ if count > tonumber(ARGV[1]) then
 end
 return {1, count, ttl}
 `
+
+var redisFixedWindowLua = redis.NewScript(redisFixedWindowScript)
 
 var inMemoryRateLimiter common.InMemoryRateLimiter
 
@@ -77,9 +80,9 @@ func redisFixedWindowTake(ctx context.Context, key string, maxRequestNum int, du
 		return false, 0, 0, errors.New("rate limit duration must be positive")
 	}
 
-	values, err := common.RDB.Eval(
+	values, err := redisFixedWindowLua.Run(
 		ctx,
-		redisFixedWindowScript,
+		common.RDB,
 		[]string{key},
 		maxRequestNum,
 		duration,

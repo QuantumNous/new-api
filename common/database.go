@@ -9,6 +9,7 @@ const (
 	DatabaseTypeSQLite     DatabaseType = "sqlite"
 	DatabaseTypePostgreSQL DatabaseType = "postgres"
 	DatabaseTypeClickHouse DatabaseType = "clickhouse"
+	DatabaseTypeDoris      DatabaseType = "doris"
 )
 
 var mainDatabaseType = DatabaseTypeSQLite

@@ -1,0 +1,81 @@
+name: Upstream Merge Check (main -> refact_main)
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-merge-check
+  cancel-in-progress: true
+
+jobs:
+  dry-run-merge:
+    name: Dry-run merge main into refact_main
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+
+    steps:
+      - name: Checkout refact_main with full history
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: refact_main
+          fetch-depth: 0
+
+      - name: Fetch origin/main
+        run: git fetch origin main:refs/remotes/origin/main
+
+      - name: Dry-run merge-tree check
+        id: merge_check
+        run: |
+          set +e
+          OUT=$(git merge-tree --write-tree --name-only origin/refact_main origin/main 2>&1)
+          STATUS=$?
+          echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
+          if [ "$STATUS" -ne 0 ]; then
+            echo "CONFLICTS DETECTED between origin/main and origin/refact_main:"
+            echo "$OUT"
+            {
+              echo "conflicts<<EOF"
+              echo "$OUT"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Clean merge tree: $OUT"
+
+      - name: Perform local merge for build & vet verification
+        if: steps.merge_check.outputs.exit_code == '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-ff --no-edit origin/main
+
+      - name: Set up Go
+        if: steps.merge_check.outputs.exit_code == '0'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Verify merged build (Vanilla + Scale packages)
+        if: steps.merge_check.outputs.exit_code == '0'
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+          go vet ./...
+          go build ./...
+          go test ./ext/scale/...
+          (cd relaykit && go build ./...)
+          (cd tokenkit && go build ./...)
+
+      - name: Fail job when conflicts exist
+        if: steps.merge_check.outputs.exit_code != '0'
+        run: |
+          echo "::error::Upstream main has merge conflicts with refact_main. Resolve on a sync/main-YYYYMMDD branch using git merge --no-ff origin/main."
+          exit 1

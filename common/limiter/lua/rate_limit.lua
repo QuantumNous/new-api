@@ -39,6 +39,10 @@ end
 
 ---- 更新桶状态并设置过期时间
 redis.call('HMSET', key, 'tokens', tokens, 'last_time', last_time)
---redis.call('EXPIRE', key, math.ceil(capacity / rate) + 60) -- 适当延长过期时间
+local ttl = 3600
+if rate > 0 then
+    ttl = math.ceil(capacity / rate) + 60
+end
+redis.call('EXPIRE', key, ttl)
 
 return allowed and 1 or 0

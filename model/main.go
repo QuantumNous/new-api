@@ -65,7 +65,21 @@ func initCol() {
 
 var DB *gorm.DB
 
+// ReadDB optionally points to a read-replica pool (configured by ext/scale/replica).
+// When nil, GetReadDB() falls back to primary DB.
+var ReadDB *gorm.DB
+
 var LOG_DB *gorm.DB
+
+// DBInitHooks are invoked after primary DB pool initialization (ext/scale seam).
+var DBInitHooks []func(*gorm.DB) error
+
+func GetReadDB() *gorm.DB {
+	if ReadDB != nil {
+		return ReadDB
+	}
+	return DB
+}
 
 func createRootAccountIfNeed() error {
 	var user User
@@ -211,6 +225,12 @@ func InitDB() (err error) {
 		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
 		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
 		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+
+		for _, hook := range DBInitHooks {
+			if hookErr := hook(DB); hookErr != nil {
+				return hookErr
+			}
+		}
 
 		if !common.IsMasterNode {
 			// Only the master node migrates. A node that cannot read the deadline

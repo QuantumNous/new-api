@@ -120,7 +120,7 @@ func StartSubscriber(ctx context.Context) {
 	}
 	subscriberOnce.Do(func() {
 		go func() {
-			pubsub := rdb.Subscribe(ctx, channelCloseTopic(rdb.Options().DB))
+			pubsub := rdb.Subscribe(ctx, channelCloseTopic(common.RedisDBIndex()))
 			defer pubsub.Close()
 			receiveChannelCloseEvents(ctx, pubsub.Channel(), getOriginID())
 		}()
@@ -144,7 +144,7 @@ func PublishCloseChannels(ctx context.Context, channelIDs []int, reason string) 
 	if err != nil {
 		return err
 	}
-	return rdb.Publish(ctx, channelCloseTopic(rdb.Options().DB), payload).Err()
+	return rdb.Publish(ctx, channelCloseTopic(common.RedisDBIndex()), payload).Err()
 }
 
 func channelCloseTopic(database int) string {

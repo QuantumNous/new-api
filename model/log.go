@@ -97,8 +97,15 @@ func ensureLogRequestId(log *Log) {
 	}
 }
 
+// LogSink is an optional extension seam (ext/scale) to route log persistence
+// asynchronously (e.g., Kafka -> Apache Doris) without blocking relay traffic.
+var LogSink func(*Log) error
+
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
+	if LogSink != nil {
+		return LogSink(log)
+	}
 	return LOG_DB.Create(log).Error
 }
 

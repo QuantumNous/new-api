@@ -24,6 +24,15 @@ const (
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
 
+// Optional extension seams (ext/scale) for sharded batch SQL / durable ledger.
+var BatchRecordHook func(type_ int, id int, value int) bool
+var BatchFlushHook func(stores []map[int]int) bool
+
+// FlushBatchUpdate synchronously drains all pending in-memory quota deltas.
+func FlushBatchUpdate() {
+	batchUpdate()
+}
+
 func init() {
 	for range BatchUpdateTypeCount {
 		batchUpdateStores = append(batchUpdateStores, make(map[int]int))
@@ -41,6 +50,9 @@ func InitBatchUpdater() {
 }
 
 func addNewRecord(type_ int, id int, value int) {
+	if BatchRecordHook != nil && BatchRecordHook(type_, id, value) {
+		return
+	}
 	batchUpdateLocks[type_].Lock()
 	defer batchUpdateLocks[type_].Unlock()
 	old, ok := batchUpdateStores[type_][id]
@@ -85,6 +97,11 @@ func batchUpdate() {
 		stores[i] = batchUpdateStores[i]
 		batchUpdateStores[i] = make(map[int]int)
 		batchUpdateLocks[i].Unlock()
+	}
+
+	if BatchFlushHook != nil && BatchFlushHook(stores) {
+		common.SysLog(common.LogText("batch update finished"))
+		return
 	}
 
 	for i, store := range stores {
