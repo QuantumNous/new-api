@@ -704,8 +704,8 @@ func TestAlibabaHappyHorseInputs(t *testing.T) {
 			map[string]any{"seconds": float64(5), "resolution": "1080P"},
 		},
 		{
-			"native input overrides a top-level image alias", "happyhorse-1.1-i2v",
-			map[string]any{"img_url": first, "metadata": map[string]any{"input": map[string]any{"img_url": second}}},
+			"native input overrides every top-level image alias", "happyhorse-1.1-i2v",
+			map[string]any{"image": first, "img_url": first, "metadata": map[string]any{"input": map[string]any{"img_url": second}}},
 			map[string]any{"media": []any{map[string]any{"type": "first_frame", "url": second}}},
 			map[string]any{"resolution": "1080P", "duration": float64(5)},
 			map[string]any{"seconds": float64(5), "resolution": "1080P"},
@@ -731,6 +731,25 @@ func TestAlibabaHappyHorseInputs(t *testing.T) {
 			assert.Equal(t, tc.facts, facts)
 		})
 	}
+
+	t.Run("Responses input keeps repeated r2v references in order", func(t *testing.T) {
+		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+			"model": "happyhorse-1.1-r2v", "body": map[string]any{"kind": "json", "value": map[string]any{
+				"model": "happyhorse-1.1-r2v",
+				"input": []any{map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_text", "text": "[Image 1] and [Image 2] meet [Image 3]"},
+					map[string]any{"type": "input_image", "image_url": first},
+					map[string]any{"type": "input_image", "image_url": first},
+					map[string]any{"type": "input_image", "image_url": second},
+				}}},
+			}},
+		})
+		require.NoError(t, err)
+		body, _, _ := submitAlibabaRequest(t, plugin, "happyhorse-1.1-r2v", alibabaObject(t, value)["requestBody"].(map[string]any))
+		assert.Equal(t, []any{
+			map[string]any{"type": "reference_image", "url": first}, map[string]any{"type": "reference_image", "url": first}, map[string]any{"type": "reference_image", "url": second},
+		}, body["input"].(map[string]any)["media"])
+	})
 
 	references := make([]any, 10)
 	for index := range references {

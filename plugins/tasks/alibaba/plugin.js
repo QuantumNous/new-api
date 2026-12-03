@@ -1014,11 +1014,12 @@ function convert(ctx) {
 function convertHappyHorse(req, upstreamModel, profile) {
   const metadata = objectValue(req.metadata, "metadata");
   if (metadata.model !== undefined && metadata.model !== upstreamModel) throw new Error("can't change model with metadata");
+  const nativeInput = objectValue(metadata.input, "metadata.input");
   const input = {};
   for (const key of ["prompt", "media", "img_url", "image_url", "first_frame_url"]) {
     if (req[key] !== undefined) input[key] = req[key];
   }
-  Object.assign(input, objectValue(metadata.input, "metadata.input"));
+  Object.assign(input, nativeInput);
   const nativeParameters = objectValue(metadata.parameters, "metadata.parameters");
   const parameters = {};
   for (const key of ["resolution", "ratio", "watermark", "seed"]) {
@@ -1051,10 +1052,13 @@ function convertHappyHorse(req, upstreamModel, profile) {
 
   if (input.media !== undefined && !Array.isArray(input.media)) throw new Error("input.media must be an array");
   // One image may arrive under several aliases (the native decoder copies
-  // img_url to image), so those collapse into one. An images list keeps its
-  // order and repeats: [Image N] in an r2v prompt counts its entries.
+  // img_url to image), so those collapse into one, and a native image field
+  // shadows every top-level alias. An images list keeps its order and
+  // repeats: [Image N] in an r2v prompt counts its entries.
+  const nativeImages = [nativeInput.img_url, nativeInput.image_url, nativeInput.first_frame_url];
+  const aliases = nativeImages.some(trimmed) ? nativeImages : [req.image, req.input_reference, input.img_url, input.image_url, input.first_frame_url];
   const images = [];
-  for (const image of [req.image, req.input_reference, input.img_url, input.image_url, input.first_frame_url]) {
+  for (const image of aliases) {
     if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
   }
   for (const image of Array.isArray(req.images) ? req.images : []) {
@@ -1524,9 +1528,10 @@ export const protocols = {
       let requestBody = { model: model, prompt: prompt };
       if (trimmed(req.image)) requestBody.image = trimmed(req.image);
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
+      // Images go upstream as listed, repeats included, as on the other entry
+      // points: [Image N] in an r2v prompt and Wan's first and last frames count positions.
       const images = [];
-      for (const image of req.images || []) if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
-      for (const image of input.images) if (!images.includes(image)) images.push(image);
+      for (const image of (req.images || []).concat(input.images)) if (trimmed(image)) images.push(trimmed(image));
       if (images.length) requestBody.images = images;
       if (trimmed(req.input_reference)) requestBody.input_reference = trimmed(req.input_reference);
       for (const key of [
