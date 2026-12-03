@@ -2,7 +2,14 @@
 #
 # 一次性资源，执行人在 MANUAL-useast CF4、New API 首次初始化（A3）完成之后才 apply
 # （先 apply 会让公网的人抢先访问 /api/setup 建 root）。
-# 占位：<VENDOR_DOMAIN> 替换成号商访问的独立域名。
+# 占位：<VENDOR_DOMAIN> 替换成号商访问的主域名；<LEGACY_VENDOR_DOMAIN> 替换成并存期仍在服务的旧域名。
+#
+# 两个域名并存（12-03 起：主域名 vendor.newapi2.com，旧域名 vendor-test.fantacy.live 等号商都换完再下）：
+#   - 两条 rule 指向同一个 Service，只有 host 不同。
+#   - 这里的每一个 host 都必须出现在两个 Deployment 的 SESSION_COOKIE_TRUSTED_URL（${session_trusted_urls}）里，
+#     少一个，从那个域名登录的号商续期和退出会被拒（403 AUTH_ORIGIN_FORBIDDEN）。
+#   - 下线旧域名：删掉下面标了「旧域名」的整条 rule，同时从 session_trusted_urls 里去掉它，顺序见 MANUAL-useast CF9（换域名 / 两个域名并存）。
+#   - 不要只渲染主域名就 apply：apply 会把线上的旧域名 host 一起删掉。
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -22,7 +29,19 @@ metadata:
 spec:
   ingressClassName: vendor-iso-alb
   rules:
+    # 主域名
     - host: <VENDOR_DOMAIN>
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vendor-newapi
+                port:
+                  number: 80
+    # 旧域名（并存期保留；下线时删掉这一整条 rule）
+    - host: <LEGACY_VENDOR_DOMAIN>
       http:
         paths:
           - path: /

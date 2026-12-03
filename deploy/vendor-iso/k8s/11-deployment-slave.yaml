@@ -6,7 +6,8 @@
 # NODE_TYPE=slave；滚动发布（maxSurge 1、maxUnavailable 0、minReadySeconds 10）。
 # 改 10-deployment.yaml 的镜像、环境变量、资源、探针、注解时，这里要同步改（TRUSTED_PROXIES 见 MANUAL-useast CF8）。
 #
-# ${image}、${vendor_domain} 的取值和渲染方式同主实例（MANUAL-useast A2），image 必须和主实例同一个 digest。
+# ${image}、${session_trusted_urls} 的取值和渲染方式同主实例（见 10-deployment.yaml 文件头、MANUAL-useast A2），
+# 两个都必须和主实例相同：image 同一个 digest，session_trusted_urls 同一个列表。
 #
 # 发布顺序固定先主后从：主实例启动时迁移数据库，从实例不迁移，新版本的从实例要等主实例把表结构迁好。
 # 主实例重建期间由旧版本的从实例接流量，所以迁移必须向后兼容（只加表、加列，不删、不改名）。
@@ -125,11 +126,13 @@ spec:
             # 和 30-albconfig.yaml 的 aclEntries 必须一致；定期核对见 MANUAL-useast CF8。
             - name: TRUSTED_PROXIES
               value: "10.88.0.0/16,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22"
-            # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这个域名。
+            # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这里列出的地址。
+            # 必须包含 Ingress（31-ingress.yaml）上每一个对外域名，否则从该域名登录的用户续期和退出会被拒（403 AUTH_ORIGIN_FORBIDDEN）。
+            # 取值和原因见 10-deployment.yaml 文件头。
             - name: SESSION_COOKIE_SECURE
               value: "true"
             - name: SESSION_COOKIE_TRUSTED_URL
-              value: https://${vendor_domain}
+              value: "${session_trusted_urls}"
             # 隔离区 New API 只存凭证不中转，关掉会主动访问上游的后台任务（出网本来就禁，这里避免无谓的失败重试）。
             # CHANNEL_TEST_ENABLED=false 会强制覆盖界面上的「定时测试渠道」开关。
             - name: CHANNEL_TEST_ENABLED

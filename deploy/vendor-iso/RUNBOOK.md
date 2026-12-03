@@ -4,6 +4,8 @@
 >
 > **12-02**：代码已全部合入 main，镜像从 **main** 构建（不再用 `feat/vendor-isolation`，它缺 PR #4）；号商域名先用 `vendor-test.fantacy.live`。下文提到 `feat/vendor-isolation` / `3330f3a` 的地方都按 main 理解。
 >
+> **12-03**：号商域名改用正式域名 `vendor.newapi2.com`，旧域名 `vendor-test.fantacy.live` 先并存、通知完号商再下。Deployment 的占位 `${vendor_domain}` 换成 `${session_trusted_urls}`（逗号分隔的完整 https 地址，Ingress 上每个域名一个），Ingress 多一条 `<LEGACY_VENDOR_DOMAIN>` 规则；并存和下线清单见 MANUAL-useast CF9。
+>
 > **手动执行请照 [`MANUAL-useast.md`](MANUAL-useast.md)**（12-01 晚定稿：用户本人执行；号商入口走 Cloudflare；P4 改可选、P8 不需要；Secret 5 项；渠道类型 `33,3,41,14`）。本文保留为设计依据和附录，两份冲突时以 MANUAL 为准。
 
 **今晚的终点**：
@@ -408,18 +410,20 @@ kubectl -n vendor-platform create secret generic vendor-newapi \
 
 ```bash
 IMAGE='lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEWAPI_DIGEST>'   # 换成 C4 的 digest
-VENDOR_DOMAIN='<VENDOR_DOMAIN>'                                                                 # 换成域名
+VENDOR_DOMAIN='<VENDOR_DOMAIN>'                                                                 # 换成主域名
+SESSION_TRUSTED_URLS="https://$VENDOR_DOMAIN"   # Ingress 上还有别的域名（如并存期旧域名）就逗号接上它的 https 地址，见 MANUAL-useast CF9
 mkdir -p ~/vendor-iso-render; R=~/vendor-iso-render/10-deployment.yaml
-sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" deploy/vendor-iso/k8s/10-deployment.yaml > "$R"
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${session_trusted_urls}#$SESSION_TRUSTED_URLS#g" deploy/vendor-iso/k8s/10-deployment.yaml > "$R"
 ok=1
+case ",$SESSION_TRUSTED_URLS," in *",https://$VENDOR_DOMAIN,"*) ;; *) echo '可信来源里没有主域名'; ok=0;; esac
 [ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
 case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esac
 grep -v '^[[:space:]]*#' "$R" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
 [ "$ok" = 1 ] && kubectl apply -f "$R" -f deploy/vendor-iso/k8s/20-service.yaml \
   && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
-# 主实例成功后再部署从实例，同一个镜像和域名
+# 主实例成功后再部署从实例，同一个镜像和可信来源
 RS=~/vendor-iso-render/11-deployment-slave.yaml
-sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" deploy/vendor-iso/k8s/11-deployment-slave.yaml > "$RS"
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${session_trusted_urls}#$SESSION_TRUSTED_URLS#g" deploy/vendor-iso/k8s/11-deployment-slave.yaml > "$RS"
 grep -v '^[[:space:]]*#' "$RS" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
 [ "$ok" = 1 ] && kubectl apply -f "$RS" \
   && kubectl -n vendor-platform rollout status deploy/vendor-newapi-slave --timeout=600s
@@ -429,7 +433,7 @@ grep -v '^[[:space:]]*#' "$RS" | grep -nE '[$][{]|<' && { echo '还有没替换�
 - **怎么验**：
   - `kubectl -n vendor-platform get pod -l app=vendor-newapi -L node-role -o wide`：两个 Pod `1/1 Running`，一个 `master` 一个 `slave`，IP 都在 `10.88.1.0/24`。
   - `kubectl -n vendor-platform logs -l app=vendor-newapi,node-role=master --tail=-1 | head -30` 有 `using PostgreSQL as database` 和 `system is not initialized and no root user exists`，没有 `FATAL`。`deploy/vendor-newapi` 的 selector 只有 `app`，`logs deploy/vendor-newapi` 可能挑到从实例，所以按标签选。
-  - 起不来：`describe pod` 看事件。拉镜像失败回 C6；`invalid SESSION_COOKIE_TRUSTED_URL` 是域名没替换；连库失败看 `SQL_DSN` 和 N6。
+  - 起不来：`describe pod` 看事件。拉镜像失败回 C6；`invalid SESSION_COOKIE_TRUSTED_URL` 是 `${session_trusted_urls}` 没替换；连库失败看 `SQL_DSN` 和 N6。
 - **回滚**：先 `kubectl -n vendor-platform rollout undo deploy/vendor-newapi-slave`，再 `rollout undo deploy/vendor-newapi`；首次部署失败就 `kubectl -n vendor-platform delete deploy/vendor-newapi-slave deploy/vendor-newapi svc/vendor-newapi`。
 
 ### A3 首次初始化：建 root、关注册（你，port-forward；入口建之前必须做完）

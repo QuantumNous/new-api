@@ -3,10 +3,15 @@
 #
 # 集群：隔离区 ACK Serverless（us-east-1，VPC vpc-0xijftdgk8g1m6sw7tcan 10.88.0.0/16）。不要 apply 到其他集群。
 #
-# ${image}、${vendor_domain} 由执行人在 apply 前替换（RUNBOOK A2），取值形如
-#   image         = lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@sha256:<C4 记下的 digest>
-#                   必须按 digest 引用，不用 tag（RUNBOOK A2 的渲染命令会检查）
-#   vendor_domain = 号商访问的独立域名（占位 <VENDOR_DOMAIN>），不带 https://
+# ${image}、${session_trusted_urls} 由执行人在 apply 前用 sed 替换（MANUAL-useast A2），取值形如
+#   image                = lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@sha256:<C4 记下的 digest>
+#                          必须按 digest 引用，不用 tag（A2 的渲染命令会检查）
+#   session_trusted_urls = 逗号分隔的完整 https 地址列表，例如 https://vendor.newapi2.com,https://vendor-test.fantacy.live
+#                          必须包含 Ingress 上每一个对外域名（主域名 + 仍在服务的旧域名），否则从该域名登录的用户
+#                          访问令牌到期后续期会被拒、退出也会被拒（403 AUTH_ORIGIN_FORBIDDEN）。原因：TLS 在 ALB 终止，
+#                          Pod 看到的是 http，middleware/auth_origin.go 只能靠这个列表认 https 的来源。
+#                          换域名、两个域名并存见 MANUAL-useast CF9（换域名 / 两个域名并存）。
+#   （12-03 前这里是 ${vendor_domain}，只能放一个域名，已换成本占位。）
 #   未替换就 apply 会让 Pod 启动即退出（SESSION_COOKIE_TRUSTED_URL 校验失败），不会带病上线。
 #
 # 操作步骤见 MANUAL-useast.md（手动执行版，12-01 晚定稿）。
@@ -137,11 +142,13 @@ spec:
             # 和 30-albconfig.yaml 的 aclEntries 必须一致；定期核对见 MANUAL-useast CF8。
             - name: TRUSTED_PROXIES
               value: "10.88.0.0/16,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22"
-            # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这个域名。
+            # 只走 HTTPS，会话 Cookie 带 Secure；刷新/登出的 Origin 只认这里列出的地址。
+            # 必须包含 Ingress（31-ingress.yaml）上每一个对外域名，否则从该域名登录的用户续期和退出会被拒（403 AUTH_ORIGIN_FORBIDDEN）。
+            # 取值和原因见 10-deployment.yaml 文件头。
             - name: SESSION_COOKIE_SECURE
               value: "true"
             - name: SESSION_COOKIE_TRUSTED_URL
-              value: https://${vendor_domain}
+              value: "${session_trusted_urls}"
             # 隔离区 New API 只存凭证不中转，关掉会主动访问上游的后台任务（出网本来就禁，这里避免无谓的失败重试）。
             # CHANNEL_TEST_ENABLED=false 会强制覆盖界面上的「定时测试渠道」开关。
             - name: CHANNEL_TEST_ENABLED

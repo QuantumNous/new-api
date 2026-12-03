@@ -5,6 +5,8 @@
 > 物料目录：`Lightspeed-Intelligence/new-api` **main** 分支的 `deploy/vendor-iso/`（PR #1–#4 已全部合入；镜像也从 main 构建，见 C4）。
 >
 > **12-02 定**：号商域名先用测试域名 **`vendor-test.fantacy.live`**（现有 zone `fantacy.live` 下的子域名，Cloudflare Pro 套餐）；以后换正式域名只重做 CF1–CF7。下文 `<VENDOR_DOMAIN>` 一律替换成它。
+>
+> **12-03 定**：以后都用正式域名 **`vendor.newapi2.com`**（zone `newapi2.com`，Cloudflare Free 套餐）。下文 `<VENDOR_DOMAIN>` 改为替换成它。旧域名 `vendor-test.fantacy.live` 先并存（Ingress 两个 host、可信来源两个地址），等通知完号商再下掉；并存和下线的检查清单见 CF9。
 
 **上线终点**
 
@@ -35,7 +37,9 @@ git -C ~/github/new-api fetch origin main
 [ -d ~/github/new-api_worktrees/vendor-iso-main ] || git -C ~/github/new-api worktree add --detach ~/github/new-api_worktrees/vendor-iso-main origin/main
 git -C ~/github/new-api_worktrees/vendor-iso-main checkout -q --detach origin/main
 M=~/github/new-api_worktrees/vendor-iso-main/deploy/vendor-iso      # 物料目录 = main 最新
-VENDOR_DOMAIN=vendor-test.fantacy.live                              # 号商测试域名（12-02 定）
+VENDOR_DOMAIN=vendor.newapi2.com                                    # 号商主域名（12-03 定；12-02 曾定测试域名 vendor-test.fantacy.live）
+LEGACY_VENDOR_DOMAIN=vendor-test.fantacy.live                       # 并存期仍在服务的旧域名，下线后删掉这行（CF9）
+SESSION_TRUSTED_URLS="https://$VENDOR_DOMAIN,https://$LEGACY_VENDOR_DOMAIN"   # 会话可信来源：Ingress 上每个域名都要在里面（CF9）
 S=~/vendor-iso-secrets                                             # K1 生成的密钥目录（700，文件 600）
 H=pc-0xir7cuuq82lulka1.rwlb.rds-aliyun-america.rds.aliyuncs.com     # 隔离区 PG 集群地址（不是密钥）
 wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi; }   # 安全删除：Linux 用 shred，Mac 用 rm -P
@@ -91,11 +95,12 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 | | CF6 **[P9]** 建议 | WAF 规则和限速 | 15 分钟 | 你 | CF5 | |
 | | CF7 | 入口验证 | 10 分钟 | 你 | CF5 | |
 | | CF8 | Cloudflare IP 段定期核对 | 每月 5 分钟 | 你 | CF4 | |
+| | CF9 视情况 | 换域名 / 两个域名并存 / 下线旧域名 | 30 分钟 | 你 | CF7 | |
 | 4 交付 | A8 | 号商建令牌、冒烟 | 15 分钟 | 号商 + 你 | CF7、A6 | |
 | | A10 **[P10]** | 交接给网关同学 | 15 分钟 | 你 + 网关同学 | A4 | 网关发布时 |
 | | 第 11 节 | 上线验收 | 20 分钟 | 你 | 全部 | |
 
-**域名**：12-02 定先用测试域名 `vendor-test.fantacy.live`（现有 zone `fantacy.live`，不用改 NS），阶段 3 可以和阶段 1、2 一起做；换正式域名时按 CF1 第 3 步重部署、重做 CF2–CF7。
+**域名**：12-02 定先用测试域名 `vendor-test.fantacy.live`（现有 zone `fantacy.live`，不用改 NS），阶段 3 可以和阶段 1、2 一起做；换正式域名时按 CF1 第 3 步重部署、重做 CF2–CF7。12-03 定换正式域名 `vendor.newapi2.com`，旧域名先并存，按 CF9 做。
 
 **关键路径**：C1 等待 → C6 → A1 → A2 → A3 → CF4 → CF5 → A8。其余都能塞进 C1 和 C4 的等待时间里。
 
@@ -124,7 +129,7 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 
 | 东西 | 用途 | 谁给 | 用在 | 没有时 |
 |---|---|---|---|---|
-| 号商域名 `<VENDOR_DOMAIN>` = `vendor-test.fantacy.live`（12-02 定） | 号商入口 | 已定 | A2、A3、CF 全章 | — |
+| 号商域名 `<VENDOR_DOMAIN>` = `vendor.newapi2.com`（12-03 定；12-02 曾定 `vendor-test.fantacy.live`，现为并存期旧域名 `<LEGACY_VENDOR_DOMAIN>`） | 号商入口 | 已定 | A2、A3、CF 全章 | — |
 | 该域名在 Cloudflare 上的 zone，且你有 DNS、SSL/TLS、WAF、Origin CA 证书的编辑权限 | CF1–CF6 | 你 | CF 全章 | 新域名要先把 NS 切到 Cloudflare（CF1），生效可能几分钟到几小时 |
 | 这个 zone 是新 zone 还是现有生产 zone | 决定 SSL 设置怎么改（P9） | 你 | CF5 | 按「现有 zone」的做法做，最安全 |
 | Cloudflare 套餐（Free / Pro / Business / Enterprise） | 决定限速规则能建几条、周期多长 | 你：zone 概览页右侧能看到 | CF6 | 按 Free 的写法做 |
@@ -168,13 +173,15 @@ wipe() { if command -v shred >/dev/null; then shred -u "$@"; else rm -P "$@"; fi
 | k8s Secret | 隔离区 `vendor-platform/vendor-newapi`，5 个键：`SESSION_SECRET`、`CRYPTO_SECRET`、`SQL_DSN`、`POOL_KEY_ENCRYPTION_KEY`、`POOL_KEY_FINGERPRINT_KEY`；生产 `vendor-iso-test/pg-probe`（N7）；生产网关命名空间 `vendor-pool-gateway`（P10） |
 | ACR | 命名空间 `vendor-iso`，仓库 `new-api`、`postgres` |
 | ALB | `vendor-iso-alb`（由 AlbConfig 建） |
-| Cloudflare | DNS 记录 `<VENDOR_DOMAIN>`；规则名都以 `vendor-iso-` 开头 |
+| Cloudflare | DNS 记录 `<VENDOR_DOMAIN>`（并存期还有旧 zone 里的 `<LEGACY_VENDOR_DOMAIN>`）；规则名都以 `vendor-iso-` 开头 |
 
 **占位**
 
 | 占位 | 含义 | 从哪来 | 在哪用 |
 |---|---|---|---|
-| `<VENDOR_DOMAIN>` | 号商域名 | 你 | A2、A3、CF |
+| `<VENDOR_DOMAIN>` | 号商主域名，不带 `https://` | 你 | A2、A3、CF |
+| `<LEGACY_VENDOR_DOMAIN>` | 并存期仍在服务的旧域名（现为 `vendor-test.fantacy.live`），不带 `https://` | 你 | CF4、CF9 |
+| `${session_trusted_urls}` | 会话可信来源：逗号分隔的完整 https 地址，Ingress 上每个域名一个（shell 变量 `$SESSION_TRUSTED_URLS`） | 你 | A2、CF1、CF9 |
 | `<OPS_EGRESS_IP>` | 运维出口 IP | 第 3 节 | C1、C4、CF6 |
 | `<VENDOR1_EGRESS_IP>` | 号商出口 IP（可选） | 号商 | CF6 |
 | `<PROD_CONTEXT>` | 生产集群 kubeconfig context | 你 | T1 |
@@ -625,10 +632,13 @@ wipe "$S/SQL_DSN"
 
 ```bash
 IMAGE='lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/new-api@<NEWAPI_DIGEST>'   # 换成 C4 的 digest
-VENDOR_DOMAIN=vendor-test.fantacy.live   # 12-02 定的测试域名；以后换正式域名按 CF1 第 3 步重部署
+VENDOR_DOMAIN=vendor.newapi2.com          # 12-03 定的正式域名（12-02 曾定测试域名 vendor-test.fantacy.live）
+LEGACY_VENDOR_DOMAIN=vendor-test.fantacy.live   # 并存期旧域名；下线后删掉这行，下一行只留主域名（CF9）
+SESSION_TRUSTED_URLS="https://$VENDOR_DOMAIN,https://$LEGACY_VENDOR_DOMAIN"   # Ingress 上每个域名都要在里面（CF9）
 mkdir -p ~/vendor-iso-render; RD=~/vendor-iso-render/10-deployment.yaml
-sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/10-deployment.yaml" > "$RD"
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${session_trusted_urls}#$SESSION_TRUSTED_URLS#g" "$M/k8s/10-deployment.yaml" > "$RD"
 ok=1
+case ",$SESSION_TRUSTED_URLS," in *",https://$VENDOR_DOMAIN,"*) ;; *) echo '可信来源里没有主域名'; ok=0;; esac
 [ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
 case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esac
 grep -v '^[[:space:]]*#' "$RD" | grep -nE '[$][{]|<' && { echo '还有没替换的占位'; ok=0; }
@@ -636,11 +646,11 @@ grep -v '^[[:space:]]*#' "$RD" | grep -nE '[$][{]|<' && { echo '还有没替换�
   && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s
 ```
 
-主实例 `rollout status` 成功（迁移已跑完）之后，同一个终端接着部署从实例。镜像和域名必须和主实例相同，检查照抄：
+主实例 `rollout status` 成功（迁移已跑完）之后，同一个终端接着部署从实例。镜像和可信来源必须和主实例相同，检查照抄：
 
 ```bash
 RS=~/vendor-iso-render/11-deployment-slave.yaml
-sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/11-deployment-slave.yaml" > "$RS"
+sed -e "s#\${image}#$IMAGE#g" -e "s#\${session_trusted_urls}#$SESSION_TRUSTED_URLS#g" "$M/k8s/11-deployment-slave.yaml" > "$RS"
 ok=1
 [ "$(kubectl get cm vendor-iso-cluster-marker -n kube-public -o jsonpath='{.data.cluster}')" = vendor-iso ] || { echo '不是隔离区集群'; ok=0; }
 case "$IMAGE" in *@sha256:*) ;; *) echo '镜像要按 digest 引用'; ok=0;; esac
@@ -659,6 +669,7 @@ Deployment 里和今晚决定有关的环境变量（其余见文件注释）：
 | 变量 | 生效值 | 代码默认值 | 作用 |
 |---|---|---|---|
 | `VENDOR_ALLOWED_CHANNEL_TYPES` | `33,3,41,14`（AWS、Azure、GCP Vertex、Anthropic 原厂） | `33,3` | 号商能上的渠道类型；`TaskPlugin`、`Codex` 两类代码里永远禁止 |
+| `SESSION_COOKIE_TRUSTED_URL` | `$SESSION_TRUSTED_URLS`（12-03 起应为 `https://vendor.newapi2.com,https://vendor-test.fantacy.live`） | 空（`SESSION_COOKIE_SECURE=true` 时必填） | 刷新令牌、退出时认的来源；少一个域名，从那个域名登录的号商续期和退出被拒，见 CF9 |
 | `TRUSTED_PROXIES` | `10.88.0.0/16` + Cloudflare 15 个 IPv4 段 | 不设时信任回环和全部内网段 | 决定 New API 取到的客户端 IP，见 CF4 |
 | `POOL_KEY_ENCRYPTION_KEY` / `POOL_KEY_FINGERPRINT_KEY` | 来自 Secret | 无 | 前者没配时拒绝写供应商 key |
 | `CHANNEL_TEST_ENABLED` / `CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED` / `UPDATE_TASK` | `false` | `false` / `true` / `true` | 关掉会主动访问上游的后台任务 |
@@ -866,8 +877,9 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
    ```bash
    # T2（接着 A2 的终端，要有 $IMAGE、$RD、$RS；新终端就按 A2 重新设这三个变量）
    VENDOR_DOMAIN='<VENDOR_DOMAIN>'
-   sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/10-deployment.yaml" > "$RD"
-   sed -e "s#\${image}#$IMAGE#g" -e "s#\${vendor_domain}#$VENDOR_DOMAIN#g" "$M/k8s/11-deployment-slave.yaml" > "$RS"
+   SESSION_TRUSTED_URLS="https://$VENDOR_DOMAIN"   # 旧域名还要服务就接上 ,https://<旧域名>（CF9）
+   sed -e "s#\${image}#$IMAGE#g" -e "s#\${session_trusted_urls}#$SESSION_TRUSTED_URLS#g" "$M/k8s/10-deployment.yaml" > "$RD"
+   sed -e "s#\${image}#$IMAGE#g" -e "s#\${session_trusted_urls}#$SESSION_TRUSTED_URLS#g" "$M/k8s/11-deployment-slave.yaml" > "$RS"
    grep -v '^[[:space:]]*#' "$RD" "$RS" | grep -nE '[$][{]|<|vendor-pending' && echo '还有占位，不要 apply'
    kubectl apply -f "$RD" && kubectl -n vendor-platform rollout status deploy/vendor-newapi --timeout=600s \
      && kubectl apply -f "$RS" && kubectl -n vendor-platform rollout status deploy/vendor-newapi-slave --timeout=600s
@@ -875,7 +887,7 @@ kubectl -n $N exec $P -- sh -c 'wget -q -T 5 -O /dev/null http://172.19.144.1/; 
    printf '{"key":"ServerAddress","value":"https://%s"}' "$VENDOR_DOMAIN" \
      | curl -s -X PUT -H @"$d/root.hdr" -H 'Content-Type: application/json' --data-binary @- $B/api/option/; echo
    ```
-- **怎么确认**：zone 为 Active；`kubectl -n vendor-platform get deploy vendor-newapi vendor-newapi-slave -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].env[?(@.name=="SESSION_COOKIE_TRUSTED_URL")].value}{"\n"}{end}'` 两行都是 `https://<VENDOR_DOMAIN>`。
+- **怎么确认**：zone 为 Active；`kubectl -n vendor-platform get deploy vendor-newapi vendor-newapi-slave -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].env[?(@.name=="SESSION_COOKIE_TRUSTED_URL")].value}{"\n"}{end}'` 两行都等于 `$SESSION_TRUSTED_URLS`（至少含 `https://<VENDOR_DOMAIN>`）。
 - **回滚**：注册商把 NS 改回去；两个 Deployment 用 `rollout undo`（先从后主，同 A2）。
 
 ### CF2 源站证书（必做，二选一）
@@ -941,7 +953,8 @@ AlbConfig 的访问白名单已经写好 Cloudflare 回源的 15 个 IPv4 段（
 CF_CHECK=$(curl -s https://api.cloudflare.com/client/v4/ips | python3 -c 'import sys,json;print(json.load(sys.stdin)["result"]["etag"])')
 [ "$CF_CHECK" = 38f79d050aa027e3be3865e495dcc9bc ] && echo 'Cloudflare IP 段没变' || echo 'Cloudflare IP 段变了：先按 CF8 更新两个文件再继续'
 sed -e "s#<ALB_CERT_ID>#<证书 ID>#" "$M/k8s/30-albconfig.yaml" > ~/vendor-iso-render/30-albconfig.yaml
-sed -e "s#<VENDOR_DOMAIN>#$VENDOR_DOMAIN#" "$M/k8s/31-ingress.yaml" > ~/vendor-iso-render/31-ingress.yaml
+sed -e "s#<VENDOR_DOMAIN>#$VENDOR_DOMAIN#" -e "s#<LEGACY_VENDOR_DOMAIN>#$LEGACY_VENDOR_DOMAIN#" "$M/k8s/31-ingress.yaml" > ~/vendor-iso-render/31-ingress.yaml
+# 没有旧域名（全新部署或旧域名已下线）：先在 31-ingress.yaml 删掉「旧域名」那条 rule 再渲染，见 CF9
 for f in ~/vendor-iso-render/3*.yaml; do grep -v '^[[:space:]]*#' "$f" | grep -n '<' && echo "$f 还有占位，不要 apply"; done
 kubectl apply -f ~/vendor-iso-render/30-albconfig.yaml
 kubectl get albconfig vendor-iso-alb -o yaml | grep -i dnsname    # 记下 → <ALB_DNS>；没有输出就等 1–2 分钟再看，或去 ALB 控制台看「DNS 名称」
@@ -984,7 +997,9 @@ New API 自带的按 IP 限流（Deployment 没改，生效值 = 代码默认值
 
 ### CF5 Cloudflare DNS 与 SSL/TLS（必做 **[P9]**，Cloudflare 控制台）
 
-> **`vendor-test.fantacy.live` 的现状（12-02 用 Cloudflare API 只读核对）**：zone `fantacy.live` 是 Pro 套餐，NS 已在 Cloudflare；zone 级 SSL 模式**已经是 Full (strict)**、Always Use HTTPS 已开、TLS 1.3 已开，所以下面第 2 步不用建 Configuration Rule；最低 TLS 版本是 zone 级 1.1，**不要改 zone 级设置**（会影响 fantacy.live 下所有站点）。边缘证书已有 `*.fantacy.live` 的 advanced 证书包，覆盖 `vendor-test.fantacy.live`。`vendor-test.fantacy.live` 目前没有任何记录，也不会被现有通配记录（`*.dev`、`*.boe` 等）匹配。
+> **新域名 `vendor.newapi2.com`（12-03 起的主域名）**：zone `newapi2.com` 是 **Free** 套餐，和下面 `fantacy.live` 不是同一个 zone。下面这段现状只描述旧 zone，**不适用于新 zone**；新 zone 的 SSL 模式、Always Use HTTPS、最低 TLS 版本、边缘证书还没核实，需按本章（CF5、CF6、CF7）逐项核对和重做。
+>
+> **`vendor-test.fantacy.live` 的现状（12-02 用 Cloudflare API 只读核对；旧 zone，并存期仍在用）**：zone `fantacy.live` 是 Pro 套餐，NS 已在 Cloudflare；zone 级 SSL 模式**已经是 Full (strict)**、Always Use HTTPS 已开、TLS 1.3 已开，所以下面第 2 步不用建 Configuration Rule；最低 TLS 版本是 zone 级 1.1，**不要改 zone 级设置**（会影响 fantacy.live 下所有站点）。边缘证书已有 `*.fantacy.live` 的 advanced 证书包，覆盖 `vendor-test.fantacy.live`。`vendor-test.fantacy.live` 目前没有任何记录，也不会被现有通配记录（`*.dev`、`*.boe` 等）匹配。
 >
 > **第 1 步 DNS 记录可以交给 Claude**：CF4 拿到 `<ALB_DNS>` 后把它发给 Claude，Claude 从 jp-dev 用已有的 Cloudflare 令牌加这条 CNAME（橙云），加完回读给你核对。令牌没有 WAF / Rulesets 权限，CF6 仍要你在控制台建。
 
@@ -1020,7 +1035,7 @@ New API 自带的按 IP 限流（Deployment 没改，生效值 = 代码默认值
 ### CF6 WAF 规则与限速（建议做 **[P9]**，Cloudflare 控制台）
 
 - **不做的后果**：只靠账号密码、两步验证和 New API 自带限流；登录接口没有边缘限速。
-- **在哪**：zone → Security → WAF → Custom rules / Rate limiting rules（新版控制台叫 Security rules，以控制台为准）。规则数量和限速周期受套餐限制（Q14）：Free 只能建 1 条限速规则，周期和封禁时长只能 10 秒。
+- **在哪**：zone → Security → WAF → Custom rules / Rate limiting rules（新版控制台叫 Security rules，以控制台为准）。规则数量和限速周期受套餐限制（Q14）：Free 只能建 1 条限速规则，周期和封禁时长只能 10 秒。新域名的 zone `newapi2.com` 是 Free，按下表「Free 套餐」列建；旧 zone `fantacy.live` 是 Pro。
 
 **自定义规则**（表达式用 Edit expression 粘贴）：
 
@@ -1102,6 +1117,42 @@ print("etag", r["etag"]); print("ALB 白名单缺", sorted(cf - acl), "多", sor
 
 - **期望**：两行都是「缺 [] 多 []」。
 - **有差异**：同时改 `30-albconfig.yaml` 的 `aclEntries` 和 `10-deployment.yaml`、`11-deployment-slave.yaml` 两处的 `TRUSTED_PROXIES`，提 PR；合入后重新渲染并 `kubectl apply`（AlbConfig 的白名单可以原地更新；两个 Deployment 按 A2 先主后从发布）。
+
+
+### CF9 换域名 / 两个域名并存（视情况；12-03 起正在并存）
+
+12-03 定：主域名 `vendor.newapi2.com`，旧域名 `vendor-test.fantacy.live` 先并存，等通知完号商再下掉。域名在下面几处各有一份，换域名或加域名时**每一处都要改**，漏一处的现象见各行。
+
+**12-03 线上现状（只读核对）**：Ingress `vendor-platform/vendor-newapi` 已有两个 host，两个域名打到同一套服务；但两个 Deployment 的 `SESSION_COOKIE_TRUSTED_URL` 仍只有 `https://vendor-test.fantacy.live`，`/api/status` 的 `server_address` 仍是旧域名。物料（本目录）改了不等于线上生效，线上要按下表第 2、3 项另外做。
+
+| # | 项 | 怎么做 | 怎么确认 | 漏了会怎样 |
+|---|---|---|---|---|
+| 1 | Ingress 加 host | `31-ingress.yaml` 有两条 rule：`<VENDOR_DOMAIN>`、`<LEGACY_VENDOR_DOMAIN>`，按 CF4 的命令渲染后 `kubectl apply` | `kubectl -n vendor-platform get ingress vendor-newapi -o jsonpath='{.spec.rules[*].host}'` 列出两个域名 | 只渲染一个域名就 apply，会把线上另一个 host 删掉，那个域名直接 404 |
+| 2 | `SESSION_COOKIE_TRUSTED_URL` 列全 | `$SESSION_TRUSTED_URLS` 写上 Ingress 上每个域名的完整 https 地址，逗号分隔；按下面的命令先主后从重新渲染发布 | CF1 的 jsonpath 命令两行都等于 `$SESSION_TRUSTED_URLS`；再跑下面的来源校验，每个域名都是 401 | 从漏掉的域名登录的号商：能登录，访问令牌 15 分钟到期后续期被拒（被踢回登录页），退出也被拒。12-03 实测：不带 cookie `POST /api/user/auth/refresh`，Host 和 Origin 都是新域名时返回 `403 AUTH_ORIGIN_FORBIDDEN`，Origin 换成旧域名返回 `401`（过了来源校验）。原因：TLS 在 ALB 终止，Pod 看到的 scheme 是 http，`middleware/auth_origin.go` 的 `isAllowedSessionOrigin` 先比 `http://<Host>`，永远对不上浏览器发的 `https://…`，只能靠可信来源列表（`common/session_cookie.go` 支持逗号分隔多个 https 地址） |
+| 3 | 平台设置 `ServerAddress` | 改成 `https://<VENDOR_DOMAIN>`：A3 第 2 步登录拿管理令牌，再跑 CF1 第 3 步最后那条 `printf … ServerAddress …` | `curl -s https://<VENDOR_DOMAIN>/api/status \| python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["server_address"])'` 是新域名 | 站点地址还是旧域名；旧域名下线后，用到站点地址的地方指向一个不存在的域名 |
+| 4 | Passkey 的 RP ID | Passkey 凭据和注册时的域名（RP ID）绑定，换域名后已注册的 Passkey 在新域名上用不了。12-03 未启用、0 条凭据 | 启用前确认 RP ID 设的是主域名 | 建议：并存期不启用 Passkey，旧域名下线、主域名定死后再启用 |
+| 5 | Cloudflare 新 zone | 新域名在 zone `newapi2.com`（**Free** 套餐），和旧 zone `fantacy.live`（Pro）是两个 zone，旧 zone 上的 DNS 记录、SSL 设置、`vendor-iso-` 规则都不会带过去。新 zone 按 CF5、CF6 逐项核对和重做；Free 只能建 1 条限速规则（优先 `vendor-iso-rl-login`，Free 阈值），号商接口和建令牌的限速建不了 | 对新域名跑 CF7 全部检查。新 zone 用 Full (strict) 时，ALB 上的证书必须对新主机名有效（CF2 签证书时 Hostnames 只填了当时的域名） | WAF / 限速在新域名上不生效；证书不含新主机名时 Cloudflare 回源报 526 |
+| 6 | 发版流水线的核对地址 | 流水线在 tipsy-pipelines 仓库（`pipelines/prod-useast-new-api-vendor-build/`），部署后用域名查 `/api/status` 核对版本；改到新域名另有 PR | 流水线部署后的核对步骤打的是新域名 | 旧域名下线后流水线核对失败 |
+| 7 | 旧域名下线 | 顺序固定：①确认号商都已换到新域名（通知并得到每家确认）→ ②提 PR 删掉 `31-ingress.yaml` 里「旧域名」那条 rule，渲染命令里去掉 `LEGACY_VENDOR_DOMAIN`，`SESSION_TRUSTED_URLS` 只留主域名；合入后按 CF4 渲染 apply Ingress、按 A2 先主后从发布两个 Deployment → ③旧 zone `fantacy.live` 删 `vendor-test` 的 DNS 记录和按该主机名限定的 `vendor-iso-` 规则（**不动 zone 级设置**，P9） | 第 1、2 项的确认命令只剩主域名；`curl -s -o /dev/null -w '%{http_code}\n' https://vendor-test.fantacy.live/api/status` 不再是 200 | 先删可信来源、后通知号商：还在用旧域名的号商 15 分钟后被踢出 |
+
+第 2 项的发布命令（T2；镜像用线上正在跑的 digest，只改环境变量，不顺带发新版本）：
+
+```bash
+IMAGE=$(kubectl -n vendor-platform get deploy vendor-newapi -o jsonpath='{.spec.template.spec.containers[0].image}'); echo "$IMAGE"
+[ "$(kubectl -n vendor-platform get deploy vendor-newapi-slave -o jsonpath='{.spec.template.spec.containers[0].image}')" = "$IMAGE" ] || echo '主从镜像不一致，先查清再继续'
+# VENDOR_DOMAIN、LEGACY_VENDOR_DOMAIN、SESSION_TRUSTED_URLS 用第 0 节的取值；然后照 A2 的两段命令跑（先主后从）
+```
+
+来源校验（本机；不带任何 cookie，不需要登录）：
+
+```bash
+for d in vendor.newapi2.com vendor-test.fantacy.live; do
+  printf '%s ' "$d"; curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Origin: https://$d" "https://$d/api/user/auth/refresh"
+done
+# 期望每行 401（没 cookie，但来源校验已过）；403 = 该域名不在 SESSION_COOKIE_TRUSTED_URL 里
+```
+
+- **回滚**：第 1、2 项退回上一版渲染文件重新 apply（Deployment 也可以 `rollout undo`，先从后主）；第 3 项把 `ServerAddress` 改回旧值。
 
 ---
 
@@ -1189,7 +1240,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 
 | 顺序 | 动作 | 可逆 |
 |---|---|---|
-| 1 | Cloudflare 删 `<VENDOR_DOMAIN>` 的 DNS 记录（先切断号商入口） | 可（重加） |
+| 1 | Cloudflare 删 `<VENDOR_DOMAIN>` 的 DNS 记录（先切断号商入口；并存期旧 zone 里的 `<LEGACY_VENDOR_DOMAIN>` 也删） | 可（重加） |
 | 2 | Cloudflare 删 `vendor-iso-` 开头的规则；吊销 Origin CA 证书 | 可（重建） |
 | 3 | `kubectl delete -f ~/vendor-iso-render/31-ingress.yaml -f ~/vendor-iso-render/30-albconfig.yaml`；数字证书管理服务删 `vendor-iso-origin` | 可 |
 | 4 | `kubectl -n vendor-platform scale deploy/vendor-newapi-slave deploy/vendor-newapi --replicas=0` | 可 |
@@ -1214,7 +1265,8 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | Pod `ImagePullBackOff`，事件里超时或解析失败 | C6、A2 | C3 没生效或 PrivateZone 没关联 | 看 ACR 访问控制状态 |
 | Pod `ImagePullBackOff`，401 / 403 | C6、A2 | ECI 免密没生效（Q9） | C6 的拉取 Secret 做法 |
 | `CreateContainerConfigError`，`couldn't find key POOL_KEY_FINGERPRINT_KEY` | A2 | Secret 是按旧版 4 项建的 | 删 Secret，按 A1 重建 5 项，再 `kubectl -n vendor-platform rollout restart deploy/vendor-newapi`，`rollout status` 成功后再 `rollout restart deploy/vendor-newapi-slave` |
-| 日志 `invalid SESSION_COOKIE_TRUSTED_URL` | A2 | 域名占位没替换 | 按 A2 重新渲染 |
+| 日志 `invalid SESSION_COOKIE_TRUSTED_URL` | A2 | 可信来源占位 `${session_trusted_urls}` 没替换（用了 12-03 前替换 `${vendor_domain}` 的旧命令） | 按 A2 重新渲染 |
+| 号商能登录，约 15 分钟后被踢回登录页；退出没反应；`POST /api/user/auth/refresh` 返回 `403 AUTH_ORIGIN_FORBIDDEN` | A2、CF9 | 号商用的域名不在 `SESSION_COOKIE_TRUSTED_URL` 里。TLS 在 ALB 终止，Pod 看到的 scheme 是 http，`middleware/auth_origin.go` 拿 `http://<Host>` 比不上 `https://…` 的 Origin，只能靠可信来源列表 | 把 Ingress 上每个域名都列进 `$SESSION_TRUSTED_URLS`，按 A2 先主后从重新渲染发布；见 CF9 |
 | 日志 `POOL_KEY_ENCRYPTION_KEY must be the base64 encoding of 32 bytes` | A2、A5 | 文件被改过（多了换行、长度不对） | 长度应为 44；从密码库恢复原值（已加密过数据就**不能**换新的） |
 | 连库失败 / `password authentication failed` | A2 | `SQL_DSN` 里的密码或 sslmode 不对；最常见是密码文件末尾带换行、或含特殊字符没做 URL 编码（12-02 美东实测） | 按 A1 的 Python 写法重建 `SQL_DSN`（去换行 + URL 编码），再按上面先主后从 `rollout restart` 两个 Deployment；Q7 的 sslmode |
 | 日志里连库报 `lookup …rds-aliyun-america.rds.aliyuncs.com … i/o timeout`，时好时坏 | A2、C6 | 托管 CoreDNS 不是 Pod，后端是 VPC 里的两个地址（12-02 实测 10.88.1.125、10.88.2.139）；网络策略只放了 Pod 选择器的 53 会全挂。另一个坑：ECI 的网络策略实现里，同一网段命中两条出方向规则时只认其中一条的端口，所以 `10.88.2.0/24` 那条规则也要带 53 | 用 main 的 `40-networkpolicy.yaml`（PR #6、#7 已修）重新 apply；验证：`kubectl -n vendor-platform exec vendor-psql -- sh -c 'for i in $(seq 20); do getent hosts "$H" >/dev/null && echo ok || echo fail; done' \| sort \| uniq -c` 全是 ok |
@@ -1239,7 +1291,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 
 | 编号 | 事项 | 怎么确认 | 不确认时怎么做 | 影响步骤 |
 |---|---|---|---|---|
-| Q1 | 已定（12-02）：先用测试域名 `vendor-test.fantacy.live`，挂在现有 zone `fantacy.live` 下；CF 章节按「现有 zone」做法 | — | — | A2、A3、CF |
+| Q1 | 已定（12-02）：先用测试域名 `vendor-test.fantacy.live`，挂在现有 zone `fantacy.live` 下；CF 章节按「现有 zone」做法。**12-03 定**：以后用正式域名 `vendor.newapi2.com`（zone `newapi2.com`），旧域名先并存、通知完号商再下，见 CF9 | — | — | A2、A3、CF |
 | Q2 | 运维出口 IP | `curl -s https://ifconfig.me` | 连不上隔离区集群 | C1 |
 | Q3 | 首批号商出口 IP（现在只用于可选的 CF6 R2） | 问号商 | 不做 R2 | CF6 |
 | Q4 | 已关闭（12-02）：从 main 构建（PR #1–#4 已合入）；构建时仍跑 C4 三项检查防取错提交 | C4 的三项检查 | — | C4、A2、A6、V7 |
@@ -1249,7 +1301,7 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 | Q10 | 生产集群能否拉 Docker Hub | N7 Pod 状态 | 换成 ACR 里的 psql 镜像 | N7 |
 | Q11 | 云效流水线 | 以后定：代码已在 main，满足 tipsy-pipelines 对 `env=prod` 的分支要求，可以照美西 dev 的 5434293 建一条 | 先本机构建、本机 kubectl | C4、A2 |
 | Q13 | 证书在数字证书管理服务里放哪个地域；AlbConfig 要的证书 ID 格式 | CF3 时看控制台；CF4 后 ALB 监听里能看到证书即对 | 先按「非中国内地」上传，ID 用详情页显示的；ALB 报证书不存在就换成 ALB 下拉里的 ID 重建 | CF3、CF4 |
-| Q14 | 已核（12-02 Cloudflare API 只读）：`fantacy.live` 是 **Pro**，按 Pro 的阈值建三条限速 | — | — | CF6 |
+| Q14 | 已核（12-02 Cloudflare API 只读）：`fantacy.live` 是 **Pro**，按 Pro 的阈值建三条限速。12-03：新域名的 zone `newapi2.com` 是 **Free**，只能建 1 条限速（登录），按 Free 列建 | — | — | CF6 |
 | Q15 | ALB 是否默认在 XFF 里追加来源 IP | CF4 的 ALB 控制台核对；CF7 第 5 项 | 手动打开 | CF4、CF7 |
 | Q16 | AlbConfig `aclConfig.aclEntries` 字段名是否适配集群里的 ALB Ingress Controller 版本 | apply 后在 ALB 控制台看访问控制有没有 15 条 | 在 ALB 控制台手动建访问控制策略组，填 15 段，绑到 443 监听；之后 CF8 也手动同步 | CF4、CF8 |
 | Q17 | 网关命名空间、Secret 键名、是否需要 `POOL_KEY_FINGERPRINT_KEY` | 问网关同学；看 PR #2 最新契约 | A10 推迟到网关发布 | A10 |
