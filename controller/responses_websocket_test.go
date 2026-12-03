@@ -897,14 +897,18 @@ func TestResponsesWebSocketInterruptLifecycle(t *testing.T) {
 
 func TestResponsesWebSocketInterruptAcknowledgementMatchesControl(t *testing.T) {
 	for _, tc := range []struct {
-		name, controlType, acknowledgement string
-		resolved                           bool
+		name, controlType, firstControl, acknowledgement string
+		resolved                                         bool
 	}{
 		{name: "response ID", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","response_id":"active"}`, resolved: true},
+		{name: "failed acknowledgement", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.failed","response_id":"active","error":{"code":"interrupt_not_supported"}}`, resolved: true},
+		{name: "codex frame with server event ID", firstControl: `{"type":"response.interrupt","response_id":"active","mode":"discard_partial_items"}`, acknowledgement: `{"type":"response.interrupt.accepted","event_id":"evt_srv_1","response_id":"active"}`, resolved: true},
+		{name: "codex frame with failed server event ID", firstControl: `{"type":"response.interrupt","response_id":"active","mode":"discard_partial_items"}`, acknowledgement: `{"type":"response.interrupt.failed","event_id":"evt_srv_2","response_id":"active"}`, resolved: true},
 		{name: "control event ID", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1"}`, resolved: true},
 		{name: "matching IDs", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"active","stream_id":"stream"}`, resolved: true},
+		{name: "server event ID with matching response", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"evt_srv_3","response_id":"active"}`, resolved: true},
 		{name: "different response", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"other"}`},
-		{name: "different control event", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"other","response_id":"active"}`},
+		{name: "different control event without response", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"other"}`},
 		{name: "different stream", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"active","stream_id":"other"}`},
 		{name: "uncorrelated", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted"}`},
 		{name: "pending cancel", controlType: "response.cancel", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"active"}`},
@@ -912,7 +916,10 @@ func TestResponsesWebSocketInterruptAcknowledgementMatchesControl(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			finish := make(chan struct{}, 1)
 			defer close(finish)
-			first := fmt.Sprintf(`{"type":%q,"event_id":"control_1","response_id":"active","stream_id":"stream"}`, tc.controlType)
+			first := tc.firstControl
+			if first == "" {
+				first = fmt.Sprintf(`{"type":%q,"event_id":"control_1","response_id":"active","stream_id":"stream"}`, tc.controlType)
+			}
 			second := `{"type":"response.interrupt","event_id":"control_2","response_id":"active","stream_id":"stream"}`
 			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
 				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
@@ -963,6 +970,33 @@ func TestResponsesWebSocketInterruptAcknowledgementMatchesControl(t *testing.T) 
 	}
 }
 
+func TestResponsesWebSocketPreAcceptanceInterruptDoesNotBillPromptOnDisconnect(t *testing.T) {
+	for _, event := range []string{
+		`{"type":"response.interrupt.accepted","response_id":"previous"}`,
+		`{"type":"response.interrupt.failed","response_id":"previous","error":{"code":"interrupt_not_supported"}}`,
+	} {
+		t.Run(event, func(t *testing.T) {
+			fixture := newResponsesWSBillingTest(t, `tier("base", p * 2000)`, func(ws *websocket.Conn, _ *http.Request) {
+				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(event))) {
+					return
+				}
+				_, _, _ = ws.ReadMessage()
+			})
+			constant.CountToken = true
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello world"}`)))
+			require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(3*time.Second)))
+			_, got, err := fixture.client.ReadMessage()
+			require.NoError(t, err)
+			assert.Equal(t, event, string(got))
+			fixture.closeAndWait(t)
+			assertResponsesWSAccounting(t, fixture, []int{0})
+		})
+	}
+}
+
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream, wantType, wantMessage string
@@ -974,6 +1008,7 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantType: "invalid_request_error", wantMessage: "upstream rejected"},
 		{name: "interrupt before rejection", beforeRejection: `{"type":"response.interrupt","response_id":"previous"}`, upstream: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
 		{name: "interrupt acknowledgement before rejection", beforeRejection: `{"type":"response.interrupt.accepted","response_id":"previous"}`, upstream: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
+		{name: "interrupt failure before rejection", beforeRejection: `{"type":"response.interrupt.failed","response_id":"previous","error":{"code":"interrupt_not_supported"}}`, upstream: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			preConsumed := make(chan int, 1)

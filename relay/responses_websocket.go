@@ -78,8 +78,8 @@ type responsesWSMessage struct {
 // responsesWSControl is a client control event (response.cancel or response.interrupt) whose
 // envelope the read loop already parsed.
 type responsesWSControl struct {
-	body              []byte
-	eventID, streamID string
+	body                                     []byte
+	eventType, eventID, streamID, responseID string
 }
 
 // Only the request worker reads or changes billing state. Socket readers pass
@@ -163,7 +163,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 		if eventType != responsesWSEventTypeResponseCreate {
 			// Controls are owned by the active request too. In particular a control
 			// arriving during authentication must not precede its upstream create.
-			state := s.getCurrent()
+			var responseID string
 			if eventType == responsesWSEventTypeResponseInterrupt {
 				var interrupt struct {
 					ResponseID string `json:"response_id"`
@@ -176,26 +176,29 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 					s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("response_id is required for response.interrupt")))
 					continue
 				}
-				s.stateMu.Lock()
-				alreadyTerminal := interrupt.ResponseID == s.lastResponseID
-				s.stateMu.Unlock()
-				if alreadyTerminal {
-					// The client can still be consuming the previous response when
-					// it interrupts. Its terminal event already acknowledges completion;
-					// an extra error here would poison the next create on this socket.
-					continue
-				}
+				responseID = interrupt.ResponseID
+			}
+			s.stateMu.Lock()
+			state := s.current
+			alreadyTerminal := eventType == responsesWSEventTypeResponseInterrupt && responseID == s.lastResponseID
+			s.stateMu.Unlock()
+			if alreadyTerminal {
+				// The client can still be consuming the previous response when
+				// it interrupts. Its terminal event already acknowledges completion;
+				// an extra error here would poison the next create on this socket.
+				continue
+			}
+			if eventType == responsesWSEventTypeResponseInterrupt {
 				if state == nil {
 					s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("no active response to interrupt")))
 					continue
 				}
-			}
-			if (eventType != "response.cancel" && eventType != responsesWSEventTypeResponseInterrupt) || state == nil {
+			} else if eventType != "response.cancel" || state == nil {
 				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
 				continue
 			}
 			select {
-			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID}:
+			case state.controls <- responsesWSControl{body: message, eventType: eventType, eventID: envelope.EventID, streamID: streamID, responseID: responseID}:
 			case <-state.done:
 			case <-s.ctx.Done():
 				return nil
@@ -476,8 +479,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	idle := time.NewTimer(timeout)
 	defer idle.Stop()
 	accepted := false
-	var pendingControl []byte
-	var sentControl []byte
+	var pendingControl *responsesWSControl
+	var sentControl *responsesWSControl
 	// cancelled is set once the response.cancel of a stop went upstream.
 	cancelled := false
 	for {
@@ -491,14 +494,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
-			info.SetFirstResponseTime()
 			var event struct {
 				dto.ResponsesStreamResponse
 				EventID    string `json:"event_id"`
 				StreamID   string `json:"stream_id"`
 				ResponseID string `json:"response_id"`
 			}
+			isInterruptEvent := false
 			if err := common.Unmarshal(incoming.body, &event); err != nil {
+				info.SetFirstResponseTime()
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
 				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
@@ -518,7 +522,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					if rejection.ResponseID != "" && rejection.ResponseID == s.lastResponseID {
 						continue
 					}
-					terminal, ambiguous, controlError := responsesWSErrorEndsRequest(rejection, create.StreamID, responseID, sentControl)
+					info.SetFirstResponseTime()
+					var sentControlBody []byte
+					if sentControl != nil {
+						sentControlBody = sentControl.body
+					}
+					terminal, ambiguous, controlError := responsesWSErrorEndsRequest(rejection, create.StreamID, responseID, sentControlBody)
 					if !terminal {
 						// A stopped response sends nothing more before its error.
 						if stopErr != nil {
@@ -567,51 +576,52 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					return rejected
 				}
-				if event.Type == responsesWSEventTypeResponseInterrupt+".accepted" && sentControl != nil {
-					var control struct {
-						Type       string `json:"type"`
-						EventID    string `json:"event_id"`
-						StreamID   string `json:"stream_id"`
-						ResponseID string `json:"response_id"`
-					}
-					if common.Unmarshal(sentControl, &control) == nil && control.Type == responsesWSEventTypeResponseInterrupt {
-						matches := event.ResponseID != "" && event.ResponseID == control.ResponseID
-						// An explicit control ID must agree; a response ID alone is a fallback.
-						if event.EventID != "" {
-							matches = event.EventID == control.EventID && (event.ResponseID == "" || event.ResponseID == control.ResponseID)
-						}
-						if matches && (event.StreamID == "" || control.StreamID == "" || event.StreamID == control.StreamID) {
+				isInterruptEvent = event.Type == responsesWSEventTypeResponseInterrupt ||
+					strings.HasPrefix(event.Type, responsesWSEventTypeResponseInterrupt+".")
+				if isInterruptEvent {
+					// Interrupt control/acknowledgement events do not start or accept a generation,
+					// so they must not enter usage accounting or first-response timing.
+					isInterruptAck := event.Type == responsesWSEventTypeResponseInterrupt+".accepted" ||
+						event.Type == responsesWSEventTypeResponseInterrupt+".failed"
+					if isInterruptAck && sentControl != nil && sentControl.eventType == responsesWSEventTypeResponseInterrupt {
+						streamMatches := event.StreamID == "" || sentControl.streamID == "" || event.StreamID == sentControl.streamID
+						idMatches := (event.ResponseID != "" && event.ResponseID == sentControl.responseID) ||
+							(event.ResponseID == "" && event.EventID != "" && event.EventID == sentControl.eventID)
+						if streamMatches && idMatches {
 							sentControl = nil
 						}
 					}
-				}
-				// Interrupt acknowledgements do not mean this generation was accepted.
-				if strings.HasPrefix(event.Type, "response.") && !strings.HasPrefix(event.Type, responsesWSEventTypeResponseInterrupt) {
-					if !accepted {
-						// Like HTTP, bind the session only once upstream accepted the request.
-						service.RecordChannelAffinity(c, s.lockedChannelID)
+				} else {
+					info.SetFirstResponseTime()
+					if strings.HasPrefix(event.Type, "response.") {
+						if !accepted {
+							// Like HTTP, bind the session only once upstream accepted the request.
+							service.RecordChannelAffinity(c, s.lockedChannelID)
+						}
+						accepted = true
+						if event.Response != nil && event.Response.ID != "" {
+							responseID = event.Response.ID
+						}
 					}
-					accepted = true
-					if event.Response != nil && event.Response.ID != "" {
-						responseID = event.Response.ID
-					}
+					accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 				}
-				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}
 			switch event.Type {
 			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+				terminalID := responseID
 				if event.Response != nil {
-					s.stateMu.Lock()
-					s.lastResponseID = event.Response.ID
-					s.stateMu.Unlock()
+					terminalID = cmp.Or(event.Response.ID, responseID)
 				}
+				s.stateMu.Lock()
+				s.lastResponseID = terminalID
+				s.stateMu.Unlock()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 				state.terminal = terminalOf(incoming)
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
 			if stopErr == nil {
-				if socket != nil && incoming.kind == websocket.TextMessage {
+				if !isInterruptEvent && socket != nil && incoming.kind == websocket.TextMessage {
 					socket.Event(incoming.body)
 					stopErr = socket.Stopped()
 				} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
@@ -619,7 +629,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 			}
 			if accepted && pendingControl != nil {
-				if err := s.writeTarget(websocket.TextMessage, pendingControl); err != nil {
+				if err := s.writeTarget(websocket.TextMessage, pendingControl.body); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
 				}
 				sentControl = pendingControl
@@ -629,7 +639,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				// A stop ends the response as a client cancel does; the
 				// upstream terminal settles it and the client gets the error.
 				cancelled = true
-				cancel := map[string]string{"type": "response.cancel", "event_id": "evt_" + common.GetUUID()}
+				cancelEventID := "evt_" + common.GetUUID()
+				cancel := map[string]string{"type": "response.cancel", "event_id": cancelEventID}
 				if responseID != "" {
 					cancel["response_id"] = responseID
 				}
@@ -640,7 +651,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				if err := s.writeTarget(websocket.TextMessage, body); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
 				}
-				sentControl = body
+				sentControl = &responsesWSControl{body: body, eventType: "response.cancel", eventID: cancelEventID, streamID: create.StreamID, responseID: responseID}
 			}
 		case control := <-state.controls:
 			if stopErr != nil {
@@ -652,13 +663,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				continue
 			}
 			if !accepted {
-				pendingControl = control.body
+				pendingControl = &control
 				continue
 			}
 			if err := s.writeTarget(websocket.TextMessage, control.body); err != nil {
 				s.shutdown(websocket.CloseInternalServerErr, "")
 			}
-			sentControl = control.body
+			sentControl = &control
 		case <-idle.C:
 			finishSocket()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
