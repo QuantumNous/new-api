@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	scalebootstrap "github.com/QuantumNous/new-api/ext/scale/bootstrap"
+	scaleconfig "github.com/QuantumNous/new-api/ext/scale/config"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
@@ -232,6 +234,10 @@ func main() {
 	InjectUmamiAnalytics()
 	InjectGoogleAnalytics()
 
+	// Lightweight liveness and dependency-aware readiness probes (registered before SPA/plugin NoRoute).
+	var shuttingDown atomic.Bool
+	registerHealthRoutes(server, &shuttingDown)
+
 	// 设置路由
 	router.SetRouter(server, router.WebAssets{
 		BuildFS:   buildFS,
@@ -261,18 +267,25 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-quit
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
+	shuttingDown.Store(true)
 
 	// SSE streams may run for minutes; give them time to finish before forced exit
-	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
+	httpShutdownTimeout := shutdownDuration("SHUTDOWN_TIMEOUT_SECONDS", 120)
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+	defer httpCancel()
+	if err := srv.Shutdown(httpCtx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
+
+	// Use an independent timeout context for post-HTTP drain so an exhausted HTTP
+	// shutdown deadline does not starve batch/scale/buffer flushing.
+	drainTimeout := shutdownDuration("SHUTDOWN_DRAIN_TIMEOUT_SECONDS", 30)
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer drainCancel()
 	if common.BatchUpdateEnabled {
 		model.FlushBatchUpdate()
 	}
-	if err := scalebootstrap.Shutdown(ctx); err != nil {
+	if err := scalebootstrap.Shutdown(drainCtx); err != nil {
 		common.SysError(common.LogText("failed to shutdown scale extensions: %v", err))
 	}
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
@@ -280,6 +293,69 @@ func main() {
 		model.SaveQuotaDataCache()
 	}
 	common.SysLog(common.LogText("server exited"))
+}
+
+func shutdownDuration(envKey string, defaultSeconds int) time.Duration {
+	seconds := common.GetEnvOrDefault(envKey, defaultSeconds)
+	if seconds <= 0 {
+		seconds = defaultSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func shouldInitStandaloneRedis() bool {
+	scaleCfg := scaleconfig.Load()
+	return !scaleCfg.Enabled || len(scaleCfg.RedisClusterAddrs) == 0
+}
+
+func registerHealthRoutes(engine *gin.Engine, shuttingDown *atomic.Bool) {
+	engine.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	engine.GET("/readyz", func(c *gin.Context) {
+		if shuttingDown != nil && shuttingDown.Load() {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "shutting_down"})
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+
+		checks := make(map[string]string, 2)
+		ready := true
+
+		if model.DB == nil {
+			checks["db"] = "not_initialized"
+			ready = false
+		} else if sqlDB, err := model.DB.DB(); err != nil {
+			checks["db"] = "unhealthy"
+			ready = false
+		} else if err := sqlDB.PingContext(probeCtx); err != nil {
+			checks["db"] = "unhealthy"
+			ready = false
+		} else {
+			checks["db"] = "ok"
+		}
+
+		if common.RedisEnabled {
+			if common.RDB == nil {
+				checks["redis"] = "not_initialized"
+				ready = false
+			} else if err := common.RDB.Ping(probeCtx).Err(); err != nil {
+				checks["redis"] = "unhealthy"
+				ready = false
+			} else {
+				checks["redis"] = "ok"
+			}
+		} else {
+			checks["redis"] = "disabled"
+		}
+
+		if !ready {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not_ready", "checks": checks})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ready", "checks": checks})
+	})
 }
 
 func InjectUmamiAnalytics() {
@@ -390,10 +466,13 @@ func InitResources() error {
 		return err
 	}
 
-	// Initialize Redis
-	err = common.InitRedisClient()
-	if err != nil {
-		return err
+	// Initialize Redis (skip standalone client when scale mode configures Redis Cluster;
+	// scalebootstrap.Init constructs the single UniversalClient immediately after InitResources).
+	if shouldInitStandaloneRedis() {
+		err = common.InitRedisClient()
+		if err != nil {
+			return err
+		}
 	}
 
 	perfmetrics.Init()
