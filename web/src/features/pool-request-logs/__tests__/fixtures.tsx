@@ -17,6 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { render } from '@testing-library/react'
 import { vi } from 'vitest'
 
@@ -213,14 +220,7 @@ export function setupPage(
     throw new Error(`unexpected GET ${url}`)
   })
 
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  render(
-    <QueryClientProvider client={client}>
-      {scope === 'vendor' ? <VendorUsageLogs /> : <SupplierUsageLogs />}
-    </QueryClientProvider>
-  )
+  renderPoolLogsPage(scope)
 
   const callsTo = (path: string) =>
     requests.filter((request) => request.path === path)
@@ -234,4 +234,41 @@ export function setupPage(
     lastStat: () =>
       callsTo(`${prefix}/stat`).at(-1)?.params ?? new URLSearchParams(),
   }
+}
+
+/** Path of each scope's page (routes/_authenticated/*-logs). */
+export const PAGE_PATH: Record<PoolLogScope, string> = {
+  vendor: '/my-usage-logs',
+  admin: '/supplier-logs',
+}
+
+/**
+ * Renders the page of a scope at its path (the tab lives in the URL), with
+ * a fresh query client. `search` is the query string to open with.
+ */
+export function renderPoolLogsPage(scope: PoolLogScope, search = '') {
+  // The router restores scroll on navigation; jsdom has no scrolling.
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const root = createRootRoute()
+  const page = createRoute({
+    getParentRoute: () => root,
+    path: PAGE_PATH[scope],
+    component: scope === 'vendor' ? VendorUsageLogs : SupplierUsageLogs,
+    validateSearch: (value: Record<string, unknown>) => value,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([page]),
+    history: createMemoryHistory({
+      initialEntries: [`${PAGE_PATH[scope]}${search}`],
+    }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  return router
 }

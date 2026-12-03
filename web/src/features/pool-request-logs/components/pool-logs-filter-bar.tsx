@@ -62,15 +62,17 @@ type PoolLogsFilterBarProps<TData> = {
   onReset: () => void
 }
 
-function FilterSelect(props: {
+/** A labelled single-choice select of the log filter card. */
+export function FilterSelect(props: {
   label: string
   value: string
   items: PoolLogOption[]
   onValueChange: (value: string) => void
+  className?: string
 }) {
   const selected = props.items.find((item) => item.value === props.value)
   return (
-    <LogsFilterField>
+    <LogsFilterField className={props.className}>
       <Select
         items={props.items}
         value={props.value}

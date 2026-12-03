@@ -27,11 +27,7 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { TableCell, TableRow } from '@/components/ui/table'
-import {
-  listPoolSuppliers,
-  listQuotaGroups,
-} from '@/features/supplier-keys/api'
-import { supplierLabel } from '@/features/supplier-keys/lib/supplier-label'
+import { listQuotaGroups } from '@/features/supplier-keys/api'
 import { getDefaultTimeRange } from '@/features/usage-logs/lib/utils'
 import { listVendorQuotaGroups } from '@/features/vendor-keys/api'
 import { useMediaQuery } from '@/hooks'
@@ -43,6 +39,7 @@ import {
   POOL_LOG_MAX_PAGE_SIZE,
   POOL_LOG_OUTCOME_OK,
 } from '../constants'
+import { useSupplierOptions } from '../lib/use-supplier-options'
 import { usePoolLogsView } from '../lib/view-state'
 import type {
   PoolLogFilters,
@@ -101,30 +98,23 @@ function useQuotaGroupOptions(
   return data ?? []
 }
 
-function useSupplierOptions(scope: PoolLogScope): PoolLogOption[] {
-  const { data } = useQuery({
-    queryKey: ['pool-request-logs-suppliers'],
-    queryFn: async () => {
-      const suppliers = await listPoolSuppliers()
-      return suppliers.map((supplier) => ({
-        value: String(supplier.id),
-        label: supplierLabel(supplier.code, supplier.name),
-      }))
-    },
-    enabled: scope === 'admin',
-    meta: { errorToast: false },
-  })
-  return data ?? []
-}
-
-export function PoolLogsTable(props: { scope: PoolLogScope }) {
+export function PoolLogsTable(props: {
+  scope: PoolLogScope
+  /** Filters to open with (a row of the usage stats tab), over the defaults. */
+  initialFilters?: Partial<PoolLogFilters>
+  /** Called after Reset, which drops the initial filters too. */
+  onReset?: () => void
+}) {
   const { t } = useTranslation()
   const scope = props.scope
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const { compact, isExpanded } = usePoolLogsView()
 
-  const [applied, setApplied] = useState<PoolLogFilters>(defaultFilters)
+  const [applied, setApplied] = useState<PoolLogFilters>(() => ({
+    ...defaultFilters(),
+    ...props.initialFilters,
+  }))
   const [draft, setDraft] = useState<PoolLogFilters>(applied)
   const [pagination, setPagination] = useState<PaginationState>(() => ({
     pageIndex: 0,
@@ -166,11 +156,13 @@ export function PoolLogsTable(props: { scope: PoolLogScope }) {
     [refetchAll]
   )
 
+  const onReset = props.onReset
   const handleReset = useCallback(() => {
     const next = defaultFilters()
     setDraft(next)
     apply(next)
-  }, [apply])
+    onReset?.()
+  }, [apply, onReset])
 
   const columns = usePoolLogsColumns(scope)
   // A failed request shows its error in place of the rows; rows of an

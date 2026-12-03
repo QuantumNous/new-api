@@ -17,13 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
+import z from 'zod'
 
 import { SupplierUsageLogs } from '@/features/pool-request-logs'
+import { POOL_LOGS_TABS } from '@/features/pool-request-logs/lib/tabs'
 import { requireAdminUser } from '@/features/supplier-keys/lib/admin-access'
 
 export const Route = createFileRoute('/_authenticated/supplier-logs/')({
   beforeLoad: () => {
     requireAdminUser()
   },
+  // tab=stats opens the Usage stats tab; absent is the Details tab.
+  validateSearch: z.object({
+    tab: z.enum(POOL_LOGS_TABS).optional().catch(undefined),
+  }),
   component: SupplierUsageLogs,
 })
