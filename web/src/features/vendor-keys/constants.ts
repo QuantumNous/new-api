@@ -27,7 +27,11 @@ export const VENDOR_QUOTA_GROUPS_QUERY_KEY = ['vendor-quota-groups'] as const
 /** Keys the backend accepts in one upload (VENDOR_MAX_KEYS_PER_REQUEST default). */
 export const MAX_KEYS_PER_UPLOAD = 500
 
-export const DEFAULT_VENDOR_MODELS = 'claude-opus-5,claude-opus-5-5'
+/**
+ * Prefilled in the add-keys dialog. The gateway picks a key only when its
+ * model list contains the model of a pool candidate, by exact match.
+ */
+export const DEFAULT_VENDOR_MODELS = 'claude-opus-5-5,claude-sonnet-5-5'
 
 export const CHANNEL_STATUS = { ENABLED: 1, DISABLED: 2 } as const
 

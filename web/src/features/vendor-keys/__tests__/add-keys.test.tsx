@@ -115,6 +115,14 @@ describe('add keys dialog', () => {
     vi.restoreAllMocks()
   })
 
+  it('prefills the models that the gateway pool candidates request', () => {
+    renderDialog()
+
+    expect(screen.getByLabelText('Models')).toHaveValue(
+      'claude-opus-5-5,claude-sonnet-5-5'
+    )
+  })
+
   it('shows the created count and every rejected key with its reason', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({
       data: {
