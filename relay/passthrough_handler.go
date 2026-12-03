@@ -106,7 +106,7 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 		}
 	}
 
-	targetURL, err := buildPassthroughURL(info.ChannelBaseUrl, spec.UpstreamPath)
+	targetURL, err := buildPassthroughURL(info.ChannelBaseUrl, spec.UpstreamPath, c.Request.URL.RawQuery)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -184,7 +184,12 @@ func rawPassthrough(c *gin.Context, info *relaycommon.RelayInfo, spec passthroug
 // buildPassthroughURL 拼装上游地址。约定与 MinerU 渠道一致：
 //   - base_url = https://host            → https://host/v1/systemone
 //   - base_url = https://host/v1         → https://host/v1/systemone（不重复 /v1）
-func buildPassthroughURL(baseURL string, upstreamPath string) (string, error) {
+//
+// rawQuery 是调用方的查询串，需原样附到上游地址后面。这类端点的控制参数
+// 几乎全在 query 里（例如 MinerU 的 wait_timeout / page_range / output_formats），
+// 丢掉它们不会报错，只会让上游按默认值执行——表现为"请求成功但结果不对"，
+// 极难排查。rawQuery 为空时不追加任何字符。
+func buildPassthroughURL(baseURL string, upstreamPath string, rawQuery string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return "", errors.New("channel base URL is required")
@@ -192,10 +197,19 @@ func buildPassthroughURL(baseURL string, upstreamPath string) (string, error) {
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		return "", fmt.Errorf("channel base URL must start with http:// or https://, got %q", base)
 	}
+	target := base + upstreamPath
 	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(upstreamPath, "/v1/") {
-		return base + strings.TrimPrefix(upstreamPath, "/v1"), nil
+		target = base + strings.TrimPrefix(upstreamPath, "/v1")
 	}
-	return base + upstreamPath, nil
+	if query := strings.TrimSpace(rawQuery); query != "" {
+		// upstreamPath 目前都是无 query 的固定路径，但保留判断以便后续扩展。
+		separator := "?"
+		if strings.Contains(target, "?") {
+			separator = "&"
+		}
+		target += separator + query
+	}
+	return target, nil
 }
 
 func passthroughContentType(c *gin.Context) string {

@@ -24,10 +24,11 @@ func ginTestContext(contentType string) (*gin.Context, *httptest.ResponseRecorde
 
 func TestBuildPassthroughURL(t *testing.T) {
 	cases := []struct {
-		name string
-		base string
-		path string
-		want string
+		name  string
+		base  string
+		path  string
+		query string
+		want  string
 	}{
 		{
 			name: "host without version suffix",
@@ -65,11 +66,39 @@ func TestBuildPassthroughURL(t *testing.T) {
 			path: "/file_parse",
 			want: "http://10.252.191.6:8805/file_parse",
 		},
+		{
+			name:  "query appended",
+			base:  "http://10.252.191.6:8805",
+			path:  "/v1/file_parse",
+			query: "wait_timeout=300&output_formats=markdown",
+			want:  "http://10.252.191.6:8805/v1/file_parse?wait_timeout=300&output_formats=markdown",
+		},
+		{
+			name:  "query appended after /v1 dedup",
+			base:  "http://mineru-api:8000/v1",
+			path:  "/v1/file_parse",
+			query: "page_range=2-3",
+			want:  "http://mineru-api:8000/v1/file_parse?page_range=2-3",
+		},
+		{
+			name:  "blank query adds nothing",
+			base:  "http://mineru-api:8000",
+			path:  "/v1/file_parse",
+			query: "   ",
+			want:  "http://mineru-api:8000/v1/file_parse",
+		},
+		{
+			name:  "query with multiple params preserves order",
+			base:  "https://host",
+			path:  "/v1/systemone",
+			query: "b=2&a=1",
+			want:  "https://host/v1/systemone?b=2&a=1",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := buildPassthroughURL(tc.base, tc.path)
+			got, err := buildPassthroughURL(tc.base, tc.path, tc.query)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -81,10 +110,10 @@ func TestBuildPassthroughURL(t *testing.T) {
 }
 
 func TestBuildPassthroughURLRejectsBadBase(t *testing.T) {
-	if _, err := buildPassthroughURL("", "/v1/systemone"); err == nil {
+	if _, err := buildPassthroughURL("", "/v1/systemone", ""); err == nil {
 		t.Fatal("expected error for empty base URL")
 	}
-	if _, err := buildPassthroughURL("api.example.com", "/v1/systemone"); err == nil {
+	if _, err := buildPassthroughURL("api.example.com", "/v1/systemone", ""); err == nil {
 		t.Fatal("expected error for scheme-less base URL")
 	}
 }
