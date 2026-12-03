@@ -329,7 +329,7 @@ CREATE TABLE IF NOT EXISTS key_stats (
 | --- | --- | --- |
 | `pending` | 待验证（还没进过准入，或这把 key 还没有 `key_stats` 行） | 空 |
 | `active` | 生效 | 空 |
-| `cooling` | 冷却，到 `cooldown_until` 自动恢复 | `rate_limited`（限流）、`daily_limit`（每日额度，长冷却）、`upstream_errors`（连续上游错误）、`repeated_400`（连续被上游用认不出原因的 4xx 拒绝，默认 20 次冷却 10 分钟） |
+| `cooling` | 冷却，到 `cooldown_until` 自动恢复 | `rate_limited`（限流）、`daily_limit`（每日额度，长冷却）、`upstream_errors`（连续上游错误） |
 | `dead` | 已死亡 | `banned`（被封）、`unauthorized`（凭证无效）、`billing`（欠费）、`model_unavailable`（没开通模型）、`admission_failed`（准入没过）、`cooling_exhausted`（多次冷却后仍不可用）、`unsupported_type`（不支持的形态） |
 | `removed` | 已下线 | `removed` |
 
