@@ -290,3 +290,43 @@ func TestGlobalWebRateLimitCountsFrontendFilesInStaticBucket(t *testing.T) {
 		assert.Equal(t, "1", webCount)
 	})
 }
+
+func TestAuthRefreshRateLimitDoesNotUseTheLoginBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	useRateLimitMiniRedis(t)
+
+	previous := []any{common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration,
+		common.AuthRefreshRateLimitEnable, common.AuthRefreshRateLimitNum, common.AuthRefreshRateLimitDuration}
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable = previous[0].(bool)
+		common.CriticalRateLimitNum = previous[1].(int)
+		common.CriticalRateLimitDuration = previous[2].(int64)
+		common.AuthRefreshRateLimitEnable = previous[3].(bool)
+		common.AuthRefreshRateLimitNum = previous[4].(int)
+		common.AuthRefreshRateLimitDuration = previous[5].(int64)
+	})
+	common.CriticalRateLimitEnable = true
+	common.CriticalRateLimitNum = 2
+	common.CriticalRateLimitDuration = 1200
+	common.AuthRefreshRateLimitEnable = true
+	common.AuthRefreshRateLimitNum = 5
+	common.AuthRefreshRateLimitDuration = 300
+
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.GET("/refresh", AuthRefreshRateLimit(), ok)
+	router.GET("/login", CriticalRateLimit(), ok)
+
+	remoteAddr := "192.0.2.30:12345"
+	for i := 0; i < 5; i++ {
+		require.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/refresh", remoteAddr).Code, "refresh %d", i+1)
+	}
+	limited := performRateLimitRequest(router, "/refresh", remoteAddr)
+	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+	assert.Equal(t, "300", limited.Header().Get("Retry-After"))
+
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/login", remoteAddr).Code)
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/login", remoteAddr).Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/login", remoteAddr).Code)
+}

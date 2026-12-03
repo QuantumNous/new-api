@@ -42,6 +42,6 @@ ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS last_min_errors       BIGINT NOT 
 -- 状态与原因（契约第 5 节，网关写，New API 照此显示；表外的原因原样透传给号商）：
 --   pending  待验证                     原因为空
 --   active   生效                       原因为空
---   cooling  冷却                       rate_limited / daily_limit / upstream_errors
+--   cooling  冷却                       rate_limited / daily_limit / upstream_errors / repeated_400
 --   dead     已死亡                     banned / unauthorized / billing / model_unavailable / admission_failed / cooling_exhausted / unsupported_type
 --   removed  已下线                     removed

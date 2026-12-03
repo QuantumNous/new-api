@@ -93,7 +93,7 @@ export function VendorKeys() {
 
   return (
     <>
-      <SectionPageLayout fixedContent>
+      <SectionPageLayout>
         <SectionPageLayout.Title>{t('My Keys')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           {tab === 'keys' ? (

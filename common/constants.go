@@ -235,6 +235,12 @@ var (
 	CriticalRateLimitNum            = 20
 	CriticalRateLimitDuration int64 = 20 * 60
 
+	// Per-IP limit of POST /api/user/auth/refresh. Every page load calls it once,
+	// so it must not share the login / register budget above.
+	AuthRefreshRateLimitEnable         = true
+	AuthRefreshRateLimitNum            = 300
+	AuthRefreshRateLimitDuration int64 = 5 * 60
+
 	UploadRateLimitNum            = 10
 	UploadRateLimitDuration int64 = 60
 

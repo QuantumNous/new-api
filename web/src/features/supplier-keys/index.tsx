@@ -91,7 +91,7 @@ export function SupplierKeys() {
 
   return (
     <>
-      <SectionPageLayout fixedContent>
+      <SectionPageLayout>
         <SectionPageLayout.Title>{t('Supplier Keys')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <Button

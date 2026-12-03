@@ -979,7 +979,8 @@ New API 自带的按 IP 限流（Deployment 没改，生效值 = 代码默认值
 |---|---|---|
 | `GLOBAL_API_RATE_LIMIT` / `_DURATION` | 360 次 / 180 秒 | 所有 `/api` |
 | `GLOBAL_WEB_RATE_LIMIT` / `_DURATION` | 120 次 / 180 秒 | 网页 |
-| `CRITICAL_RATE_LIMIT` / `_DURATION` | 20 次 / 1200 秒 | 改密、创建访问令牌等敏感接口 |
+| `CRITICAL_RATE_LIMIT` / `_DURATION` | 20 次 / 1200 秒 | 登录、注册、改密、创建访问令牌等敏感接口 |
+| `AUTH_REFRESH_RATE_LIMIT` / `_DURATION` | 300 次 / 300 秒 | 刷新登录（`POST /api/user/auth/refresh`）。每次打开页面调一次，单独计数，不占登录的额度 |
 
 上号器批量上 key 的速率如果会超过 360 次 / 3 分钟，先和号商确认（Q19），必要时在 Deployment 里调大 `GLOBAL_API_RATE_LIMIT`。
 

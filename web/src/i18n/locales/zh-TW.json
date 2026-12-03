@@ -7915,6 +7915,7 @@
     "Failed to remove key": "下線 Key 失敗",
     "Failed to update key": "更新 Key 失敗",
     "Failed to update status": "更新狀態失敗",
+    "Gateway status: {{status}}": "閘道記錄的狀態：{{status}}",
     "Google Vertex AI": "Google Vertex AI",
     "Invalid key format for this type": "Key 格式與所選類型不符",
     "Key does not match the quota group (cloud or region)": "Key 與配額組不匹配（雲或區域不同）",

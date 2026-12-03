@@ -25,6 +25,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PoolStatusBadge } from '@/features/vendor-keys/components/pool-status-badge'
+import { CHANNEL_STATUS } from '@/features/vendor-keys/constants'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { assignQuotaGroupKeys } from '../api'
@@ -166,6 +167,7 @@ function QuotaGroupKeysForm(props: QuotaGroupKeysFormProps) {
                   poolStatus={key.pool_status}
                   poolReason={key.pool_reason}
                   coolingUntil={key.cooling_until}
+                  disabled={key.status !== CHANNEL_STATUS.ENABLED}
                 />
               </li>
             )
