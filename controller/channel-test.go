@@ -155,28 +155,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	} else {
 		// 如果没有指定端点类型，使用原有的自动检测逻辑
 
-		if strings.Contains(strings.ToLower(testModel), "rerank") {
-			requestPath = "/v1/rerank"
-		}
-
-		// 先判断是否为 Embedding 模型
-		if strings.Contains(strings.ToLower(testModel), "embedding") ||
-			strings.HasPrefix(testModel, "m3e") || // m3e 系列模型
-			strings.Contains(testModel, "bge-") || // bge 系列模型
-			strings.Contains(testModel, "embed") ||
-			channel.Type == constant.ChannelTypeMokaAI { // 其他 embedding 模型
-			requestPath = "/v1/embeddings" // 修改请求路径
-		}
-
-		// VolcEngine 图像生成模型
-		if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
-			requestPath = "/v1/images/generations"
-		}
-
-		// responses-only models
-		if strings.Contains(strings.ToLower(testModel), "codex") {
-			requestPath = "/v1/responses"
-		}
+		requestPath = autoDetectTestRequestPath(channel, testModel)
 
 	}
 	// A task plugin channel tests on an endpoint its relay routes serve for the
@@ -743,6 +722,49 @@ func detectErrorMessageFromJSONBytes(jsonBytes []byte) string {
 	return message
 }
 
+// isRerankModelName reports whether a model name denotes a rerank model.
+func isRerankModelName(model string) bool {
+	return strings.Contains(strings.ToLower(model), "rerank")
+}
+
+// isEmbeddingModelName reports whether a model name denotes an embedding model.
+//
+// Rerank models are excluded on purpose: names such as "bge-reranker-v2-m3"
+// contain both "rerank" and the "bge-" embedding prefix. When the request path
+// and the request body were detected by two separate copies of these
+// heuristics, such a model got "/v1/embeddings" as path and a RerankRequest as
+// body, so the channel test failed with "invalid embedding request type"
+// without ever calling the upstream.
+func isEmbeddingModelName(model string) bool {
+	if isRerankModelName(model) {
+		return false
+	}
+	lower := strings.ToLower(model)
+	return strings.Contains(lower, "embed") ||
+		strings.HasPrefix(lower, "m3e") ||
+		strings.Contains(lower, "bge-")
+}
+
+// autoDetectTestRequestPath picks the endpoint a channel test should call for a
+// model name. It shares isRerankModelName/isEmbeddingModelName with
+// buildTestRequest so the path and the request body cannot disagree.
+func autoDetectTestRequestPath(channel *model.Channel, testModel string) string {
+	requestPath := "/v1/chat/completions"
+	if isRerankModelName(testModel) {
+		requestPath = "/v1/rerank"
+	}
+	if isEmbeddingModelName(testModel) || channel.Type == constant.ChannelTypeMokaAI {
+		requestPath = "/v1/embeddings"
+	}
+	if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
+		requestPath = "/v1/images/generations"
+	}
+	if strings.Contains(strings.ToLower(testModel), "codex") {
+		requestPath = "/v1/responses"
+	}
+	return requestPath
+}
+
 func buildTestRequest(model string, endpointType string, channel *model.Channel, isStream bool) dto.Request {
 	testResponsesInput := json.RawMessage(`[{"role":"user","content":"hi"}]`)
 
@@ -827,8 +849,8 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 		}
 	}
 
-	// 自动检测逻辑（保持原有行为）
-	if strings.Contains(strings.ToLower(model), "rerank") {
+	// 自动检测逻辑（与 autoDetectTestRequestPath 共用同一组判定）
+	if isRerankModelName(model) {
 		return &dto.RerankRequest{
 			Model:     model,
 			Query:     "What is Deep Learning?",
@@ -837,14 +859,19 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 		}
 	}
 
-	// 先判断是否为 Embedding 模型
-	if strings.Contains(strings.ToLower(model), "embedding") ||
-		strings.HasPrefix(model, "m3e") ||
-		strings.Contains(model, "bge-") {
-		// 返回 EmbeddingRequest
+	if isEmbeddingModelName(model) {
 		return &dto.EmbeddingRequest{
 			Model: model,
 			Input: []any{"hello world"},
+		}
+	}
+
+	if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(model, "seedream") {
+		return &dto.ImageRequest{
+			Model:  model,
+			Prompt: "a cute cat",
+			N:      lo.ToPtr(uint(1)),
+			Size:   "1024x1024",
 		}
 	}
 
