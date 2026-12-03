@@ -9,7 +9,7 @@ export const meta = {
   version: "1.0.0",
   channelTypes: [64],
   author: { name: "Yisu" },
-  models: ["YiSu-1-1-Flash", "YiSu-1-1-Pro", "Jojo", "Momo"],
+  models: ["YiSu-1-1-Flash", "YiSu-1-1-Pro", "YiSu-1-2-Flash", "Jojo", "Momo"],
   fetchMode: "per_task",
   // Prefills the Base URL of Task Plugin (61) channels bound to this plugin.
   // Ignored on legacy type-64 channels, which keep the built-in per-type default.
