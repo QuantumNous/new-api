@@ -44,3 +44,8 @@ relaykit/relayconvert/chat_responses_live_local_test.go
 service/openaicompat/chat_responses_live_local_test.go
 go.work
 go.work.sum
+
+# Local-only infrastructure and credential notes (never commit).
+docs/基础配置.md
+docs/基础服务组件配置.md
+docs/ecs_release_plan.md
