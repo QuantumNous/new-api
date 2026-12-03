@@ -155,7 +155,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	} else {
 		// 如果没有指定端点类型，使用原有的自动检测逻辑
 
-		requestPath = autoDetectTestRequestPath(channel, testModel)
+		// 只解析路径，endpointType 保持为空：下面的 task plugin 协商分支依赖这一点，
+		// buildTestRequest 会用同一个解析函数得到同一端点。
+		if endpointInfo, ok := common.GetDefaultEndpointInfo(autoDetectTestEndpoint(channel, testModel)); ok {
+			requestPath = endpointInfo.Path
+		}
 
 	}
 	// A task plugin channel tests on an endpoint its relay routes serve for the
@@ -745,28 +749,37 @@ func isEmbeddingModelName(model string) bool {
 		strings.Contains(lower, "bge-")
 }
 
-// autoDetectTestRequestPath picks the endpoint a channel test should call for a
-// model name. It shares isRerankModelName/isEmbeddingModelName with
-// buildTestRequest so the path and the request body cannot disagree.
-func autoDetectTestRequestPath(channel *model.Channel, testModel string) string {
-	requestPath := "/v1/chat/completions"
+// autoDetectTestEndpoint resolves the single endpoint a channel test uses when
+// no endpoint type was supplied. Both the request path and the request body are
+// derived from its result, so they cannot disagree: previously each had its own
+// copy of the model-name heuristics with a different precedence, and models
+// matching several rules (bge-reranker-v2-m3, codex-embed, seedream-codex) got a
+// path and a body that belonged to different endpoints.
+func autoDetectTestEndpoint(channel *model.Channel, testModel string) constant.EndpointType {
+	endpoint := constant.EndpointTypeOpenAI
 	if isRerankModelName(testModel) {
-		requestPath = "/v1/rerank"
+		endpoint = constant.EndpointTypeJinaRerank
 	}
 	if isEmbeddingModelName(testModel) || channel.Type == constant.ChannelTypeMokaAI {
-		requestPath = "/v1/embeddings"
+		endpoint = constant.EndpointTypeEmbeddings
 	}
 	if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
-		requestPath = "/v1/images/generations"
+		endpoint = constant.EndpointTypeImageGeneration
 	}
 	if strings.Contains(strings.ToLower(testModel), "codex") {
-		requestPath = "/v1/responses"
+		endpoint = constant.EndpointTypeOpenAIResponse
 	}
-	return requestPath
+	return endpoint
 }
 
 func buildTestRequest(model string, endpointType string, channel *model.Channel, isStream bool) dto.Request {
 	testResponsesInput := json.RawMessage(`[{"role":"user","content":"hi"}]`)
+
+	// 没有指定端点类型时先解析端点，再按同一条路径构造请求体，
+	// 保证与 testChannel 计算出的 requestPath 一致。
+	if endpointType == "" {
+		endpointType = string(autoDetectTestEndpoint(channel, model))
+	}
 
 	// 根据端点类型构建不同的测试请求
 	if endpointType != "" {
@@ -846,41 +859,6 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 				req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 			}
 			return req
-		}
-	}
-
-	// 自动检测逻辑（与 autoDetectTestRequestPath 共用同一组判定）
-	if isRerankModelName(model) {
-		return &dto.RerankRequest{
-			Model:     model,
-			Query:     "What is Deep Learning?",
-			Documents: []any{"Deep Learning is a subset of machine learning.", "Machine learning is a field of artificial intelligence."},
-			TopN:      lo.ToPtr(2),
-		}
-	}
-
-	if isEmbeddingModelName(model) {
-		return &dto.EmbeddingRequest{
-			Model: model,
-			Input: []any{"hello world"},
-		}
-	}
-
-	if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(model, "seedream") {
-		return &dto.ImageRequest{
-			Model:  model,
-			Prompt: "a cute cat",
-			N:      lo.ToPtr(uint(1)),
-			Size:   "1024x1024",
-		}
-	}
-
-	// Responses-only models (e.g. codex series)
-	if strings.Contains(strings.ToLower(model), "codex") {
-		return &dto.OpenAIResponsesRequest{
-			Model:  model,
-			Input:  json.RawMessage(`[{"role":"user","content":"hi"}]`),
-			Stream: lo.ToPtr(isStream),
 		}
 	}
 

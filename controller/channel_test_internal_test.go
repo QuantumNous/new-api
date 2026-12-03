@@ -519,6 +519,17 @@ func TestChannelTestRequestShapeMatchesDetectedPath(t *testing.T) {
 		{name: "plain chat model", model: "gpt-4o-mini", wantPath: "/v1/chat/completions"},
 		{name: "responses only model", model: "codex-mini-latest", wantPath: "/v1/responses"},
 		{
+			name:     "codx name colliding with embedding rule",
+			model:    "codex-embed",
+			wantPath: "/v1/responses",
+		},
+		{
+			name:        "seedream codex on volcengine",
+			model:       "seedream-codex",
+			channelType: constant.ChannelTypeVolcEngine,
+			wantPath:    "/v1/responses",
+		},
+		{
 			name:        "volcengine image model",
 			model:       "seedream-3",
 			channelType: constant.ChannelTypeVolcEngine,
@@ -530,12 +541,14 @@ func TestChannelTestRequestShapeMatchesDetectedPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			channel := &model.Channel{Type: tt.channelType}
 
-			path := autoDetectTestRequestPath(channel, tt.model)
-			require.Equal(t, tt.wantPath, path, "autoDetectTestRequestPath")
+			endpoint := autoDetectTestEndpoint(channel, tt.model)
+			info, ok := common.GetDefaultEndpointInfo(endpoint)
+			require.True(t, ok, "autoDetectTestEndpoint returned an endpoint without default info: %v", endpoint)
+			require.Equal(t, tt.wantPath, info.Path, "autoDetectTestEndpoint")
 
 			request := buildTestRequest(tt.model, "", channel, false)
-			assert.Equal(t, tt.wantPath, requestPathOfTestRequest(t, request),
-				"buildTestRequest must agree with autoDetectTestRequestPath for %q", tt.model)
+			assert.Equal(t, info.Path, requestPathOfTestRequest(t, request),
+				"buildTestRequest must agree with autoDetectTestEndpoint for %q", tt.model)
 		})
 	}
 }
