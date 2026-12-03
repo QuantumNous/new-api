@@ -71,6 +71,30 @@ describe.each<UsageScope>(['vendor', 'admin'])(
       await waitFor(() => expect(page.router.state.location.search).toEqual({}))
     })
 
+    it('the Details pager in the page footer shows only on the Details tab', async () => {
+      const user = userEvent.setup()
+      const page = setupUsagePage(scope, { search: '' })
+      await waitFor(() => expect(page.logRequests().length).toBeGreaterThan(0))
+      await waitFor(() =>
+        expect(screen.getByText('Rows per page')).toBeInTheDocument()
+      )
+
+      await user.click(tab('Usage stats'))
+      await waitForTable()
+      expect(screen.queryByText('Rows per page')).not.toBeInTheDocument()
+
+      await user.click(tab('Details'))
+      await waitFor(() =>
+        expect(screen.getByText('Rows per page')).toBeInTheDocument()
+      )
+    })
+
+    it('a page opened with ?tab=stats has no Details pager', async () => {
+      setupUsagePage(scope, { search: '?tab=stats' })
+      await waitForTable()
+      expect(screen.queryByText('Rows per page')).not.toBeInTheDocument()
+    })
+
     it('a page opened with ?tab=stats shows the stats tab', async () => {
       const page = setupUsagePage(scope, { search: '?tab=stats' })
       await waitForTable()

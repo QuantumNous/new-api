@@ -104,6 +104,12 @@ export function PoolLogsTable(props: {
   initialFilters?: Partial<PoolLogFilters>
   /** Called after Reset, which drops the initial filters too. */
   onReset?: () => void
+  /**
+   * False while another tab of the page is open. The pager lives in the
+   * page footer, outside the hidden tab, so it is left out until the table
+   * shows again; the page stays in the table state.
+   */
+  active?: boolean
 }) {
   const { t } = useTranslation()
   const scope = props.scope
@@ -213,6 +219,7 @@ export function PoolLogsTable(props: {
       applyHeaderSize
       getColumnClassName={getColumnClassName}
       compactPagination={isMobile}
+      showPagination={props.active !== false}
       tableClassName={cn(
         '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]',
         // The shared TableBody fixes every row at h-15 (60px); compact rows

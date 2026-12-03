@@ -127,6 +127,7 @@ function PoolRequestLogsPage(props: { scope: PoolLogScope }) {
                   <PoolLogsTable
                     key={jump.version}
                     scope={props.scope}
+                    active={tab === 'detail'}
                     initialFilters={detailFilters(jump.filter)}
                     onReset={() => {
                       if (jump.filter) changeJump(null)
