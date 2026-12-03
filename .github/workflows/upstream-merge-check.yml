@@ -1,4 +1,4 @@
-name: Upstream Merge Check (main -> refact_main)
+name: Upstream Merge Check (QuantumNous/new-api:main -> refact_main)
 
 on:
   schedule:
@@ -15,11 +15,12 @@ concurrency:
 
 jobs:
   dry-run-merge:
-    name: Dry-run merge main into refact_main
+    name: Dry-run merge upstream main into refact_main
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       GOWORK: 'off'
+      UPSTREAM_REPO_URL: https://github.com/QuantumNous/new-api.git
 
     steps:
       - name: Checkout refact_main with full history
@@ -28,19 +29,46 @@ jobs:
           ref: refact_main
           fetch-depth: 0
 
-      - name: Fetch origin/main
-        run: git fetch origin main:refs/remotes/origin/main
+      - name: Fetch upstream QuantumNous/new-api main directly
+        id: fetch_upstream
+        run: |
+          git fetch --no-tags "${UPSTREAM_REPO_URL}" main:refs/remotes/upstream/main
+          UPSTREAM_SHA=$(git rev-parse refs/remotes/upstream/main)
+          BASE_SHA=$(git rev-parse HEAD)
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Upstream QuantumNous/new-api:main SHA: ${UPSTREAM_SHA}"
+          echo "Local refact_main SHA: ${BASE_SHA}"
 
       - name: Dry-run merge-tree check
         id: merge_check
+        env:
+          UPSTREAM_SHA: ${{ steps.fetch_upstream.outputs.upstream_sha }}
+          BASE_SHA: ${{ steps.fetch_upstream.outputs.base_sha }}
         run: |
           set +e
-          OUT=$(git merge-tree --write-tree --name-only origin/refact_main origin/main 2>&1)
+          OUT=$(git merge-tree --write-tree --name-only HEAD refs/remotes/upstream/main 2>&1)
           STATUS=$?
           echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream Merge Check Summary"
+            echo ""
+            echo "- **Base (\`refact_main\`)**: \`${BASE_SHA}\`"
+            echo "- **Upstream (\`QuantumNous/new-api:main\`)**: \`${UPSTREAM_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if [ "$STATUS" -ne 0 ]; then
-            echo "CONFLICTS DETECTED between origin/main and origin/refact_main:"
+            echo "CONFLICTS DETECTED between upstream main (${UPSTREAM_SHA}) and refact_main (${BASE_SHA}):"
             echo "$OUT"
+            {
+              echo "- **Result**: CONFLICT"
+              echo ""
+              echo "### Conflict Summary"
+              echo '```text'
+              echo "$OUT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
             {
               echo "conflicts<<EOF"
               echo "$OUT"
@@ -48,14 +76,19 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           echo "Clean merge tree: $OUT"
+          {
+            echo "- **Result**: CLEAN"
+            echo "- **Merge Tree**: \`${OUT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Perform local merge for build & vet verification
         if: steps.merge_check.outputs.exit_code == '0'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git merge --no-ff --no-edit origin/main
+          git merge --no-ff --no-edit refs/remotes/upstream/main
 
       - name: Set up Go
         if: steps.merge_check.outputs.exit_code == '0'
@@ -76,6 +109,9 @@ jobs:
 
       - name: Fail job when conflicts exist
         if: steps.merge_check.outputs.exit_code != '0'
+        env:
+          UPSTREAM_SHA: ${{ steps.fetch_upstream.outputs.upstream_sha }}
+          BASE_SHA: ${{ steps.fetch_upstream.outputs.base_sha }}
         run: |
-          echo "::error::Upstream main has merge conflicts with refact_main. Resolve on a sync/main-YYYYMMDD branch using git merge --no-ff origin/main."
+          echo "::error::Upstream QuantumNous/new-api:main (${UPSTREAM_SHA}) has merge conflicts with refact_main (${BASE_SHA}). Resolve on a sync/main-YYYYMMDD branch using git fetch ${UPSTREAM_REPO_URL} main && git merge --no-ff FETCH_HEAD."
           exit 1
