@@ -238,9 +238,16 @@ func hasValidTrustedEvidence(
 	verifications []CapabilityVerification,
 	now int64,
 ) bool {
-	if revisionSchemaHash == "" || binding.ConfigFingerprint == "" {
+	if binding.ID <= 0 {
 		return false
 	}
+	if !isValidSHA256Hex(revisionSchemaHash) || !isValidSHA256Hex(binding.ConfigFingerprint) {
+		return false
+	}
+	var (
+		latest   CapabilityVerification
+		hasMatch bool
+	)
 	for _, v := range verifications {
 		if v.BindingID != binding.ID {
 			continue
@@ -249,9 +256,6 @@ func hasValidTrustedEvidence(
 			continue
 		}
 		if v.EvidenceKind != EvidenceKindContractTest {
-			continue
-		}
-		if v.Result != VerificationResultPassed {
 			continue
 		}
 		if v.ContractHash != revisionSchemaHash {
@@ -263,12 +267,32 @@ func hasValidTrustedEvidence(
 		if v.VerifiedAt <= 0 || v.VerifiedAt > now {
 			continue
 		}
-		if v.ExpiresAt <= now {
-			continue
+		isNewer := !hasMatch ||
+			v.VerifiedAt > latest.VerifiedAt ||
+			(v.VerifiedAt == latest.VerifiedAt && v.ID > latest.ID) ||
+			(v.VerifiedAt == latest.VerifiedAt && v.ID == latest.ID && latest.Result == VerificationResultPassed && v.Result != VerificationResultPassed)
+		if isNewer {
+			latest = v
+			hasMatch = true
 		}
-		return true
 	}
-	return false
+	if !hasMatch {
+		return false
+	}
+	return latest.Result == VerificationResultPassed && latest.ExpiresAt > now
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func toScenarioSet(items []OperationScenario) map[OperationScenario]struct{} {

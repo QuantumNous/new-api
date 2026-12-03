@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: upstream-merge-check
@@ -69,11 +68,6 @@ jobs:
               echo "$OUT"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            {
-              echo "conflicts<<EOF"
-              echo "$OUT"
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -96,14 +90,15 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Verify merged build (Vanilla + Scale packages)
+      - name: Verify merged build (Vanilla + Scale + MaaS packages)
         if: steps.merge_check.outputs.exit_code == '0'
         run: |
           mkdir -p web/dist
           touch web/dist/index.html
           go vet ./...
           go build ./...
-          go test ./ext/scale/...
+          go test ./ext/scale/... -count=1
+          go test ./ext/maas/... -count=1
           (cd relaykit && go build ./...)
           (cd tokenkit && go build ./...)
 

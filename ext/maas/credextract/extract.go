@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -47,6 +48,20 @@ const (
 	KindLegacy     CredentialKind = "legacy"
 	KindProjectKey CredentialKind = "project_key"
 )
+
+// ExtractOptions provides host-side route and middleware context that cannot be
+// inferred from the raw *http.Request alone.
+type ExtractOptions struct {
+	// ArtifactAccessPresent indicates that the request carried a non-empty
+	// task artifact ?access= capability before a host middleware (such as
+	// redactTaskArtifactAccessQuery) stripped it from RawQuery.
+	ArtifactAccessPresent bool
+
+	// PluginKeys lists the built-in plugin keys registered on a native route
+	// (matching middleware.NativeRouteCredential). When empty on EntryNativeRoute,
+	// both "vidu" and "google" native carriers are enabled by default.
+	PluginKeys []string
+}
 
 // Result holds the unified credential extraction outcome for a request.
 type Result struct {
@@ -104,6 +119,13 @@ type credentialCandidate struct {
 // exempted and never treated as conflicting credentials. Multiple carriers
 // carrying the exact same sk-maas_ key are accepted as one project key.
 func Extract(req *http.Request, entry EntryPoint) (Result, error) {
+	return ExtractWithOptions(req, entry, ExtractOptions{})
+}
+
+// ExtractWithOptions behaves like Extract while incorporating host middleware
+// metadata such as pre-redacted task artifact access capabilities and native
+// route plugin scopes.
+func ExtractWithOptions(req *http.Request, entry EntryPoint, opts ExtractOptions) (Result, error) {
 	switch entry {
 	case EntryTokenAuth, EntryTokenAuthReadOnly, EntryNativeRoute, EntryTaskArtifactAccess:
 	default:
@@ -113,7 +135,7 @@ func Extract(req *http.Request, entry EntryPoint) (Result, error) {
 		return Result{Kind: KindNone}, nil
 	}
 
-	candidates := collectCandidates(req, entry)
+	candidates := collectCandidates(req, entry, opts)
 
 	var (
 		projectKey string
@@ -153,39 +175,89 @@ func Extract(req *http.Request, entry EntryPoint) (Result, error) {
 	}, nil
 }
 
-func collectCandidates(req *http.Request, entry EntryPoint) []credentialCandidate {
+func isAnthropicTokenAuthPath(path string) bool {
+	return strings.Contains(path, "/v1/messages") || strings.Contains(path, "/v1/models")
+}
+
+func isGeminiTokenAuthPath(path string) bool {
+	return path == "/v1/models" ||
+		strings.HasPrefix(path, "/v1/models/") ||
+		path == "/v1beta/models" ||
+		strings.HasPrefix(path, "/v1beta/models/") ||
+		path == "/v1beta/openai/models" ||
+		strings.HasPrefix(path, "/v1beta/openai/models/")
+}
+
+func collectCandidates(req *http.Request, entry EntryPoint, opts ExtractOptions) []credentialCandidate {
 	var candidates []credentialCandidate
 
+	var path string
+	if req.URL != nil {
+		path = req.URL.Path
+	}
+
+	// Collect mj-api-secret upfront for all TokenAuth-backed entry points so that
+	// the Midjourney placeholder Authorization ("midjourney-proxy") is exempted
+	// only when mj-api-secret is actually present, matching middleware/auth.go:565.
+	var mjCandidates []credentialCandidate
+	if entry != EntryTokenAuthReadOnly {
+		for _, raw := range req.Header.Values("mj-api-secret") {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			val := strings.TrimLeft(raw, " \t")
+			if idx := strings.IndexAny(val, " \t"); idx >= 0 && strings.EqualFold(val[:idx], "Bearer") {
+				val = strings.TrimSpace(val[idx+1:])
+			} else {
+				val = strings.TrimSpace(val)
+			}
+			if val != "" {
+				mjCandidates = append(mjCandidates, credentialCandidate{
+					carrier: "mj-api-secret",
+					value:   val,
+				})
+			}
+		}
+	}
+	hasMJSecret := len(mjCandidates) > 0
+
 	// Authorization header applies to all four entry points.
-	// EntryNativeRoute also accepts Vidu's "Authorization: Token <key>" form.
-	allowTokenScheme := entry == EntryNativeRoute
+	// EntryNativeRoute also accepts Vidu's "Authorization: Token <key>" form when
+	// "vidu" is in PluginKeys (or when PluginKeys is omitted).
+	allowTokenScheme := entry == EntryNativeRoute && (len(opts.PluginKeys) == 0 || slices.Contains(opts.PluginKeys, "vidu"))
 	for _, raw := range req.Header.Values("Authorization") {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
+		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		scheme, rest, found := strings.Cut(trimmed, " ")
-		if !found {
-			candidates = append(candidates, credentialCandidate{
-				carrier: "authorization",
-				value:   trimmed,
-			})
-			continue
-		}
-		token := strings.TrimSpace(rest)
-		if strings.EqualFold(scheme, "Bearer") || (allowTokenScheme && strings.EqualFold(scheme, "Token")) {
-			if token != "" {
+		trimmedLeft := strings.TrimLeft(raw, " \t")
+		if idx := strings.IndexAny(trimmedLeft, " \t"); idx >= 0 {
+			scheme := trimmedLeft[:idx]
+			token := strings.TrimSpace(trimmedLeft[idx+1:])
+			if strings.EqualFold(scheme, "Bearer") || (allowTokenScheme && strings.EqualFold(scheme, "Token")) {
+				if token == "" || (hasMJSecret && token == "midjourney-proxy") {
+					continue
+				}
 				candidates = append(candidates, credentialCandidate{
 					carrier: "authorization",
 					value:   token,
 				})
+				continue
 			}
+			candidates = append(candidates, credentialCandidate{
+				carrier:     "authorization",
+				value:       strings.TrimSpace(trimmedLeft),
+				forceLegacy: true,
+			})
+			continue
+		}
+
+		trimmed := strings.TrimSpace(trimmedLeft)
+		if hasMJSecret && trimmed == "midjourney-proxy" {
 			continue
 		}
 		candidates = append(candidates, credentialCandidate{
-			carrier:     "authorization",
-			value:       trimmed,
-			forceLegacy: true,
+			carrier: "authorization",
+			value:   trimmed,
 		})
 	}
 
@@ -195,22 +267,29 @@ func collectCandidates(req *http.Request, entry EntryPoint) []credentialCandidat
 
 	// TokenAuth, NativeRouteCredential (paired with TokenAuth), and
 	// TokenOrTaskArtifactAccessAuth (falling through to TokenAuth) accept
-	// multi-protocol API key carriers.
-	for _, raw := range req.Header.Values("x-api-key") {
-		if val := strings.TrimSpace(raw); val != "" {
-			candidates = append(candidates, credentialCandidate{
-				carrier: "x-api-key",
-				value:   val,
-			})
+	// multi-protocol API key carriers scoped to the host route rules.
+	if isAnthropicTokenAuthPath(path) {
+		for _, raw := range req.Header.Values("x-api-key") {
+			if val := strings.TrimSpace(raw); val != "" {
+				candidates = append(candidates, credentialCandidate{
+					carrier: "x-api-key",
+					value:   val,
+				})
+			}
 		}
 	}
 
-	for _, raw := range req.Header.Values("x-goog-api-key") {
-		if val := strings.TrimSpace(raw); val != "" {
-			candidates = append(candidates, credentialCandidate{
-				carrier: "x-goog-api-key",
-				value:   val,
-			})
+	allowGoogleCarrier := isGeminiTokenAuthPath(path) ||
+		(entry == EntryNativeRoute && (len(opts.PluginKeys) == 0 || slices.Contains(opts.PluginKeys, "google")))
+
+	if allowGoogleCarrier {
+		for _, raw := range req.Header.Values("x-goog-api-key") {
+			if val := strings.TrimSpace(raw); val != "" {
+				candidates = append(candidates, credentialCandidate{
+					carrier: "x-goog-api-key",
+					value:   val,
+				})
+			}
 		}
 	}
 
@@ -228,24 +307,9 @@ func collectCandidates(req *http.Request, entry EntryPoint) []credentialCandidat
 		}
 	}
 
-	if entry == EntryTokenAuth || entry == EntryTaskArtifactAccess {
-		for _, raw := range req.Header.Values("mj-api-secret") {
-			val := strings.TrimSpace(raw)
-			if val == "" {
-				continue
-			}
-			if scheme, rest, found := strings.Cut(val, " "); found && strings.EqualFold(scheme, "Bearer") {
-				val = strings.TrimSpace(rest)
-			}
-			if val != "" {
-				candidates = append(candidates, credentialCandidate{
-					carrier: "mj-api-secret",
-					value:   val,
-				})
-			}
-		}
-	}
+	candidates = append(candidates, mjCandidates...)
 
+	hasAccessQuery := false
 	if req.URL != nil && req.URL.RawQuery != "" {
 		for part := range strings.SplitSeq(req.URL.RawQuery, "&") {
 			rawName, rawValue, _ := strings.Cut(part, "=")
@@ -254,7 +318,7 @@ func collectCandidates(req *http.Request, entry EntryPoint) []credentialCandidat
 				continue
 			}
 			switch {
-			case name == "key":
+			case allowGoogleCarrier && name == "key":
 				val, unescapeErr := url.QueryUnescape(rawValue)
 				if unescapeErr != nil {
 					if rawValue != "" {
@@ -273,13 +337,36 @@ func collectCandidates(req *http.Request, entry EntryPoint) []credentialCandidat
 					})
 				}
 			case entry == EntryTaskArtifactAccess && name == TaskArtifactAccessQueryParam:
-				candidates = append(candidates, credentialCandidate{
-					carrier:     "query:access",
-					value:       rawValue,
-					forceLegacy: true,
-				})
+				val, unescapeErr := url.QueryUnescape(rawValue)
+				if unescapeErr != nil {
+					if rawValue != "" {
+						hasAccessQuery = true
+						candidates = append(candidates, credentialCandidate{
+							carrier:     "query:access",
+							value:       rawValue,
+							forceLegacy: true,
+						})
+					}
+					continue
+				}
+				if val = strings.TrimSpace(val); val != "" {
+					hasAccessQuery = true
+					candidates = append(candidates, credentialCandidate{
+						carrier:     "query:access",
+						value:       val,
+						forceLegacy: true,
+					})
+				}
 			}
 		}
+	}
+
+	if entry == EntryTaskArtifactAccess && opts.ArtifactAccessPresent && !hasAccessQuery {
+		candidates = append(candidates, credentialCandidate{
+			carrier:     "query:access",
+			value:       "redacted",
+			forceLegacy: true,
+		})
 	}
 
 	return candidates

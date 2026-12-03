@@ -51,7 +51,7 @@ type ProjectKey struct {
 	OrganizationID int64  `json:"organization_id" gorm:"not null;index:idx_maas_key_org_proj_status,priority:1"`
 	ProjectID      int64  `json:"project_id" gorm:"not null;index:idx_maas_key_org_proj_status,priority:2"`
 	Name           string `json:"name" gorm:"type:varchar(128);not null"`
-	KeyHash        string `json:"-" gorm:"type:char(64);not null;uniqueIndex:idx_maas_key_hash"`
+	KeyHash        string `json:"-" gorm:"type:varchar(64);not null;uniqueIndex:idx_maas_key_hash"`
 	KeyPrefix      string `json:"key_prefix" gorm:"type:varchar(24);not null"`
 	Scopes         string `json:"scopes" gorm:"type:text"`
 	Status         string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_key_org_proj_status,priority:3"`
@@ -128,12 +128,29 @@ func (k *ProjectKey) ParseScopes() ([]KeyModelScope, error) {
 	return scopes, nil
 }
 
-// SetScopes encodes scopes into the JSON text column using common.Marshal.
+// SetScopes validates, normalizes, and encodes scopes into the JSON text column using common.Marshal.
 func (k *ProjectKey) SetScopes(scopes []KeyModelScope) error {
-	if scopes == nil {
-		scopes = []KeyModelScope{}
+	seenModels := make(map[string]struct{}, len(scopes))
+	normalized := make([]KeyModelScope, 0, len(scopes))
+	for _, scope := range scopes {
+		modelID := strings.TrimSpace(scope.ModelID)
+		if modelID == "" {
+			return fmt.Errorf("project key scope model_id must not be empty")
+		}
+		if _, dup := seenModels[modelID]; dup {
+			return fmt.Errorf("duplicate project key scope for model_id %q", modelID)
+		}
+		scenarios, err := NormalizeOperationScenarios(scope.OperationScenarios)
+		if err != nil {
+			return fmt.Errorf("invalid operation_scenarios for model_id %q: %w", modelID, err)
+		}
+		seenModels[modelID] = struct{}{}
+		normalized = append(normalized, KeyModelScope{
+			ModelID:            modelID,
+			OperationScenarios: scenarios,
+		})
 	}
-	encoded, err := common.Marshal(scopes)
+	encoded, err := common.Marshal(normalized)
 	if err != nil {
 		return fmt.Errorf("encode project key scopes: %w", err)
 	}

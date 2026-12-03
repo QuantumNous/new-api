@@ -63,23 +63,43 @@ jobs:
           go test ./ext/scale/... -count=1
           go test ./router -run '^TestAccessToken' -count=1
 
-  maas-db-compat:
-    name: MaaS DB Compat (${{ matrix.engine }})
+  maas-db-sqlite:
+    name: MaaS DB Compat (sqlite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+      MAAS_TEST_DATABASE_ENGINE: sqlite
+      SQL_DSN: ''
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up Go 1.26
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Run MaaS SQLite compatibility tests (no skips allowed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -v ./ext/maas/... -count=1 | tee maas-db-compat.log
+          if grep -qE '^--- SKIP:|^[[:space:]]+--- SKIP:' maas-db-compat.log; then
+            echo "::error::MaaS DB compatibility tests skipped for engine=${MAAS_TEST_DATABASE_ENGINE}"
+            exit 1
+          fi
+          if ! grep -qE '^--- PASS:' maas-db-compat.log; then
+            echo "::error::Expected at least one passing MaaS test for engine=${MAAS_TEST_DATABASE_ENGINE}"
+            exit 1
+          fi
+
+  maas-db-mysql:
+    name: MaaS DB Compat (mysql)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - engine: sqlite
-            sql_dsn: ''
-            sqlite_path: /tmp/maas-gate-sqlite.db
-          - engine: mysql
-            sql_dsn: maas:maas@tcp(127.0.0.1:3306)/maas_test?charset=utf8mb4&parseTime=True&loc=Local
-            sqlite_path: ''
-          - engine: postgres
-            sql_dsn: postgres://maas:maas@127.0.0.1:5432/maas_test?sslmode=disable
-            sqlite_path: ''
     services:
       mysql:
         image: mysql:8.0
@@ -95,6 +115,40 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
+    env:
+      GOWORK: 'off'
+      MAAS_TEST_DATABASE_ENGINE: mysql
+      SQL_DSN: maas:maas@tcp(127.0.0.1:3306)/maas_test?charset=utf8mb4&parseTime=True&loc=Local
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up Go 1.26
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Run MaaS MySQL compatibility tests (no skips allowed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -v ./ext/maas/... -count=1 | tee maas-db-compat.log
+          if grep -qE '^--- SKIP:|^[[:space:]]+--- SKIP:' maas-db-compat.log; then
+            echo "::error::MaaS DB compatibility tests skipped for engine=${MAAS_TEST_DATABASE_ENGINE}"
+            exit 1
+          fi
+          if ! grep -qE '^--- PASS:' maas-db-compat.log; then
+            echo "::error::Expected at least one passing MaaS test for engine=${MAAS_TEST_DATABASE_ENGINE}"
+            exit 1
+          fi
+
+  maas-db-postgres:
+    name: MaaS DB Compat (postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
       postgres:
         image: postgres:16
         env:
@@ -110,9 +164,8 @@ jobs:
           --health-retries=20
     env:
       GOWORK: 'off'
-      MAAS_TEST_DATABASE_ENGINE: ${{ matrix.engine }}
-      SQL_DSN: ${{ matrix.sql_dsn }}
-      SQLITE_PATH: ${{ matrix.sqlite_path }}
+      MAAS_TEST_DATABASE_ENGINE: postgres
+      SQL_DSN: postgres://maas:maas@127.0.0.1:5432/maas_test?sslmode=disable
 
     steps:
       - name: Checkout
@@ -124,17 +177,17 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Prepare SQLite test path
-        if: matrix.engine == 'sqlite'
-        run: rm -f "${SQLITE_PATH}"
-
-      - name: Run MaaS three-database compatibility tests (no skips allowed)
+      - name: Run MaaS PostgreSQL compatibility tests (no skips allowed)
         shell: bash
         run: |
           set -euo pipefail
           go test -v ./ext/maas/... -count=1 | tee maas-db-compat.log
-          if grep -qE '^--- SKIP:|^[[:space:]]+--- SKIP:|\[no test files\]' maas-db-compat.log; then
-            echo "::error::MaaS DB compatibility tests skipped or had no test files for engine=${MAAS_TEST_DATABASE_ENGINE}"
+          if grep -qE '^--- SKIP:|^[[:space:]]+--- SKIP:' maas-db-compat.log; then
+            echo "::error::MaaS DB compatibility tests skipped for engine=${MAAS_TEST_DATABASE_ENGINE}"
+            exit 1
+          fi
+          if ! grep -qE '^--- PASS:' maas-db-compat.log; then
+            echo "::error::Expected at least one passing MaaS test for engine=${MAAS_TEST_DATABASE_ENGINE}"
             exit 1
           fi
 
@@ -186,12 +239,17 @@ jobs:
       - name: Build embedded host binary and packages
         run: go build ./...
 
+      - name: Run root host tests against real embedded frontend
+        run: go test . -count=1
+
   maas-gate-summary:
     name: MaaS Gate Summary
     if: always()
     needs:
       - go-modules-build
-      - maas-db-compat
+      - maas-db-sqlite
+      - maas-db-mysql
+      - maas-db-postgres
       - web-and-embedded-host
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -200,17 +258,23 @@ jobs:
       - name: Verify all required MaaS gate sub-jobs succeeded
         env:
           GO_MODULES_RESULT: ${{ needs.go-modules-build.result }}
-          MAAS_DB_COMPAT_RESULT: ${{ needs.maas-db-compat.result }}
+          MAAS_DB_SQLITE_RESULT: ${{ needs.maas-db-sqlite.result }}
+          MAAS_DB_MYSQL_RESULT: ${{ needs.maas-db-mysql.result }}
+          MAAS_DB_POSTGRES_RESULT: ${{ needs.maas-db-postgres.result }}
           WEB_AND_HOST_RESULT: ${{ needs.web-and-embedded-host.result }}
         run: |
           echo "go-modules-build: ${GO_MODULES_RESULT}"
-          echo "maas-db-compat: ${MAAS_DB_COMPAT_RESULT}"
+          echo "maas-db-sqlite: ${MAAS_DB_SQLITE_RESULT}"
+          echo "maas-db-mysql: ${MAAS_DB_MYSQL_RESULT}"
+          echo "maas-db-postgres: ${MAAS_DB_POSTGRES_RESULT}"
           echo "web-and-embedded-host: ${WEB_AND_HOST_RESULT}"
 
           failed=0
           for entry in \
             "go-modules-build:${GO_MODULES_RESULT}" \
-            "maas-db-compat:${MAAS_DB_COMPAT_RESULT}" \
+            "maas-db-sqlite:${MAAS_DB_SQLITE_RESULT}" \
+            "maas-db-mysql:${MAAS_DB_MYSQL_RESULT}" \
+            "maas-db-postgres:${MAAS_DB_POSTGRES_RESULT}" \
             "web-and-embedded-host:${WEB_AND_HOST_RESULT}"; do
             job_name="${entry%%:*}"
             job_result="${entry#*:}"

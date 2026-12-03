@@ -397,6 +397,302 @@ func TestExtract(t *testing.T) {
 	}
 }
 
+func TestExtractWithOptions(t *testing.T) {
+	tests := []struct {
+		name         string
+		entry        EntryPoint
+		opts         ExtractOptions
+		buildReq     func() *http.Request
+		wantKind     CredentialKind
+		wantKey      string
+		wantCarriers []string
+		wantErr      error
+	}{
+		// --- P0: Pre-redacted task artifact ?access= capability ---
+		{
+			name:  "task_artifact_access redacted capability flag alone returns legacy",
+			entry: EntryTaskArtifactAccess,
+			opts:  ExtractOptions{ArtifactAccessPresent: true},
+			buildReq: func() *http.Request {
+				return httptest.NewRequest(http.MethodGet, "/v1/tasks/task-1/artifacts/video/content", nil)
+			},
+			wantKind:     KindLegacy,
+			wantCarriers: []string{"query:access"},
+		},
+		{
+			name:  "task_artifact_access redacted capability flag conflicts with project key",
+			entry: EntryTaskArtifactAccess,
+			opts:  ExtractOptions{ArtifactAccessPresent: true},
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/v1/tasks/task-1/artifacts/video/content", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				return req
+			},
+			wantErr: ErrConflictingCredentials,
+		},
+		{
+			name:  "task_artifact_access redacted flag with raw query does not duplicate carrier",
+			entry: EntryTaskArtifactAccess,
+			opts:  ExtractOptions{ArtifactAccessPresent: true},
+			buildReq: func() *http.Request {
+				return httptest.NewRequest(http.MethodGet, "/v1/tasks/task-1/artifacts/video/content?access=signed-cap", nil)
+			},
+			wantKind:     KindLegacy,
+			wantCarriers: []string{"query:access"},
+		},
+		{
+			name:  "task_artifact_access empty access query param ignored",
+			entry: EntryTaskArtifactAccess,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/v1/tasks/task-1/artifacts/video/content?access=", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+
+		// --- P1: Host path scoping for TokenAuth & TaskArtifactAccess ---
+		{
+			name:  "token_auth non-gemini path ignores business query key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions?key=business-param", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+		{
+			name:  "token_auth non-gemini path ignores x-goog-api-key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				req.Header.Set("x-goog-api-key", "unrelated-header")
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+		{
+			name:  "token_auth non-anthropic path ignores x-api-key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				req.Header.Set("x-api-key", "unrelated-header")
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+		{
+			name:  "token_auth anthropic messages path reads x-api-key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				req.Header.Set("x-api-key", testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"x-api-key"},
+		},
+		{
+			name:  "token_auth gemini v1beta models path reads x-goog-api-key and query key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent?key=sk-legacy-query", nil)
+				req.Header.Set("x-goog-api-key", testValidProjectKeyA)
+				return req
+			},
+			wantErr: ErrConflictingCredentials,
+		},
+		{
+			name:  "token_auth gemini v1beta openai models path reads query key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				return httptest.NewRequest(http.MethodGet, "/v1beta/openai/models/?key="+testValidProjectKeyA, nil)
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"query:key"},
+		},
+		{
+			name:  "task_artifact_access fallback ignores non-gemini query key",
+			entry: EntryTaskArtifactAccess,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/v1/tasks/task-1/artifacts/video/content?key=business-param", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+
+		// --- P1: NativeRoute plugin scoping & mj-api-secret conflict ---
+		{
+			name:  "native_route vidu plugin allows Token scheme and ignores non-gemini query key",
+			entry: EntryNativeRoute,
+			opts:  ExtractOptions{PluginKeys: []string{"vidu"}},
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/ent/v2/text2video?key=business-param", nil)
+				req.Header.Set("Authorization", "Token "+testValidProjectKeyA)
+				req.Header.Set("x-goog-api-key", "unrelated-header")
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+		{
+			name:  "native_route google plugin treats Token scheme as legacy and conflicts",
+			entry: EntryNativeRoute,
+			opts:  ExtractOptions{PluginKeys: []string{"google"}},
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/google/v1/operations", nil)
+				req.Header.Set("Authorization", "Token "+testValidProjectKeyA)
+				req.Header.Set("x-goog-api-key", testValidProjectKeyA)
+				return req
+			},
+			wantErr: ErrConflictingCredentials,
+		},
+		{
+			name:  "native_route non-vidu non-google plugin ignores google carriers and rejects Token scheme as legacy",
+			entry: EntryNativeRoute,
+			opts:  ExtractOptions{PluginKeys: []string{"kling"}},
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/kling/v1/videos/text2video?key=business-param", nil)
+				req.Header.Set("Authorization", "Bearer "+testValidProjectKeyA)
+				req.Header.Set("x-goog-api-key", "unrelated-header")
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+		{
+			name:  "native_route detects mj-api-secret conflict with project key",
+			entry: EntryNativeRoute,
+			opts:  ExtractOptions{PluginKeys: []string{"vidu"}},
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/ent/v2/text2video", nil)
+				req.Header.Set("Authorization", "Token "+testValidProjectKeyA)
+				req.Header.Set("mj-api-secret", "sk-legacy-mj")
+				return req
+			},
+			wantErr: ErrConflictingCredentials,
+		},
+
+		// --- P2: Trailing whitespace/tab in Bearer/Token & Midjourney placeholder ---
+		{
+			name:  "token_auth empty bearer with trailing space ignored",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				req.Header.Set("Authorization", "Bearer ")
+				return req
+			},
+			wantKind: KindNone,
+		},
+		{
+			name:  "token_auth empty bearer with trailing space does not conflict with x-api-key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				req.Header.Set("Authorization", "Bearer   ")
+				req.Header.Set("x-api-key", testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"x-api-key"},
+		},
+		{
+			name:  "token_auth bearer with tab separator extracts project key",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				req.Header.Set("Authorization", "Bearer\t"+testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"authorization"},
+		},
+		{
+			name:  "native_route empty Token scheme with trailing space ignored",
+			entry: EntryNativeRoute,
+			opts:  ExtractOptions{PluginKeys: []string{"vidu"}},
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/ent/v2/text2video", nil)
+				req.Header.Set("Authorization", "Token \t")
+				return req
+			},
+			wantKind: KindNone,
+		},
+		{
+			name:  "token_auth midjourney-proxy placeholder exempted when mj-api-secret present",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", nil)
+				req.Header.Set("Authorization", "midjourney-proxy")
+				req.Header.Set("mj-api-secret", testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"mj-api-secret"},
+		},
+		{
+			name:  "token_auth bearer midjourney-proxy placeholder exempted when mj-api-secret present",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", nil)
+				req.Header.Set("Authorization", "Bearer midjourney-proxy")
+				req.Header.Set("mj-api-secret", "Bearer "+testValidProjectKeyA)
+				return req
+			},
+			wantKind:     KindProjectKey,
+			wantKey:      testValidProjectKeyA,
+			wantCarriers: []string{"mj-api-secret"},
+		},
+		{
+			name:  "token_auth midjourney-proxy without mj-api-secret treated as legacy",
+			entry: EntryTokenAuth,
+			buildReq: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", nil)
+				req.Header.Set("Authorization", "midjourney-proxy")
+				return req
+			},
+			wantKind:     KindLegacy,
+			wantCarriers: []string{"authorization"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := ExtractWithOptions(tc.buildReq(), tc.entry, tc.opts)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Empty(t, res.ProjectKey)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantKind, res.Kind)
+			assert.Equal(t, tc.wantKey, res.ProjectKey)
+			assert.Equal(t, tc.wantCarriers, res.Carriers)
+		})
+	}
+}
+
 func TestDetectModelsListProtocolAndEmptyResponse(t *testing.T) {
 	const (
 		wantAnthropicJSON = `{"data":[],"first_id":"","last_id":"","has_more":false}`

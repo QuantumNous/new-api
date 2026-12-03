@@ -102,6 +102,7 @@ func (ModelProduct) TableName() string {
 }
 
 func (p *ModelProduct) BeforeCreate(_ *gorm.DB) error {
+	p.ProductKey = NormalizeASCIIKey(p.ProductKey)
 	if p.Version == 0 {
 		p.Version = 1
 	}
@@ -118,7 +119,7 @@ type CatalogModel struct {
 	ID                int64  `json:"id" gorm:"primaryKey"`
 	PublicID          string `json:"public_id" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_catalog_model_public_id"`
 	PublicModelID     string `json:"public_model_id" gorm:"type:varchar(128);not null"`
-	ModelKeyHash      string `json:"model_key_hash" gorm:"type:char(64);not null;uniqueIndex:idx_maas_catalog_model_key_hash"`
+	ModelKeyHash      string `json:"model_key_hash" gorm:"type:varchar(64);not null;uniqueIndex:idx_maas_catalog_model_key_hash"`
 	ProductID         int64  `json:"product_id" gorm:"not null;index:idx_maas_catalog_model_prod_status,priority:1"`
 	PreviewRevisionID int64  `json:"preview_revision_id" gorm:"not null"`
 	ActiveRevisionID  int64  `json:"active_revision_id" gorm:"not null"`
@@ -158,7 +159,7 @@ type ModelRevision struct {
 	Revision         string `json:"revision" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_model_rev,priority:2"`
 	CapabilitySchema string `json:"capability_schema" gorm:"type:text"`
 	SchemaVersion    int    `json:"schema_version" gorm:"not null"`
-	SchemaHash       string `json:"schema_hash" gorm:"type:char(64);not null"`
+	SchemaHash       string `json:"schema_hash" gorm:"type:varchar(64);not null"`
 	Lifecycle        string `json:"lifecycle" gorm:"type:varchar(24);not null;index:idx_maas_revision_lifecycle"`
 	Version          int64  `json:"version" gorm:"not null"`
 	CreatedAt        int64  `json:"created_at" gorm:"type:bigint;not null"`
@@ -170,6 +171,7 @@ func (ModelRevision) TableName() string {
 }
 
 func (r *ModelRevision) BeforeCreate(_ *gorm.DB) error {
+	r.Revision = NormalizeASCIIKey(r.Revision)
 	if r.Version == 0 {
 		r.Version = 1
 	}
@@ -190,8 +192,8 @@ type EndpointBinding struct {
 	UpstreamModel         string `json:"upstream_model" gorm:"type:varchar(191);not null"`
 	Protocol              string `json:"protocol" gorm:"type:varchar(48);not null"`
 	PluginVersionID       int64  `json:"plugin_version_id" gorm:"not null"`
-	ProviderNamespaceHash string `json:"provider_namespace_hash" gorm:"type:char(64);not null"`
-	ConfigFingerprint     string `json:"config_fingerprint" gorm:"type:char(64);not null"`
+	ProviderNamespaceHash string `json:"provider_namespace_hash" gorm:"type:varchar(64);not null"`
+	ConfigFingerprint     string `json:"config_fingerprint" gorm:"type:varchar(64);not null"`
 	Status                string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_binding_rev_status,priority:2"`
 	Version               int64  `json:"version" gorm:"not null"`
 	CreatedAt             int64  `json:"created_at" gorm:"type:bigint;not null"`
@@ -219,8 +221,8 @@ type CapabilityVerification struct {
 	BindingID         int64  `json:"binding_id" gorm:"not null;index:idx_maas_verif_binding_op_sc_time,priority:1"`
 	Operation         string `json:"operation" gorm:"type:varchar(48);not null;index:idx_maas_verif_binding_op_sc_time,priority:2"`
 	Scenario          string `json:"scenario" gorm:"type:varchar(48);not null;index:idx_maas_verif_binding_op_sc_time,priority:3"`
-	ContractHash      string `json:"contract_hash" gorm:"type:char(64);not null"`
-	ConfigFingerprint string `json:"config_fingerprint" gorm:"type:char(64);not null"`
+	ContractHash      string `json:"contract_hash" gorm:"type:varchar(64);not null"`
+	ConfigFingerprint string `json:"config_fingerprint" gorm:"type:varchar(64);not null"`
 	EvidenceKind      string `json:"evidence_kind" gorm:"type:varchar(32);not null"`
 	EvidenceRef       string `json:"evidence_ref" gorm:"type:text"`
 	Result            string `json:"result" gorm:"type:varchar(24);not null"`

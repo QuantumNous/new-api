@@ -120,17 +120,62 @@ func TestMaaSMigrationFresh(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&proj).Error)
 
-	// Verify exact UTF-8 case-sensitive model_key_hash uniqueness (avoids MySQL collation ambiguity).
+	var loadedOrg Organization
+	require.NoError(t, db.First(&loadedOrg, org.ID).Error)
+	assert.Equal(t, org.PublicID, loadedOrg.PublicID)
+	var loadedOrgMember OrganizationMember
+	require.NoError(t, db.First(&loadedOrgMember, orgMember.ID).Error)
+	assert.Equal(t, OrgRoleOwner, loadedOrgMember.Role)
+	var loadedProj Project
+	require.NoError(t, db.First(&loadedProj, proj.ID).Error)
+	assert.Equal(t, proj.PublicID, loadedProj.PublicID)
+
+	// ProjectMember create, uniqueness, and read-back.
+	projMember := ProjectMember{
+		OrganizationID: org.ID,
+		ProjectID:      proj.ID,
+		UserID:         1001,
+		Role:           ProjectRoleAdmin,
+	}
+	require.NoError(t, db.Create(&projMember).Error)
+	assert.Equal(t, int64(1), projMember.Version)
+	assert.Equal(t, StatusActive, projMember.Status)
+	dupProjMember := ProjectMember{
+		OrganizationID: org.ID,
+		ProjectID:      proj.ID,
+		UserID:         1001,
+		Role:           ProjectRoleViewer,
+	}
+	assert.Error(t, db.Create(&dupProjMember).Error, "duplicate (project_id, user_id) must fail")
+	var loadedProjMember ProjectMember
+	require.NoError(t, db.First(&loadedProjMember, projMember.ID).Error)
+	assert.Equal(t, ProjectRoleAdmin, loadedProjMember.Role)
+
+	// Verify ProductKey normalization via BeforeCreate and case-insensitive uniqueness across engines.
 	prodPubID, err := NewPublicID(PrefixModelProduct)
 	require.NoError(t, err)
 	prod := ModelProduct{
 		PublicID:     prodPubID,
-		ProductKey:   "acme-video",
+		ProductKey:   "  Acme-Video  ",
 		Name:         "Acme Video",
 		DeveloperKey: "acme",
 	}
 	require.NoError(t, db.Create(&prod).Error)
+	assert.Equal(t, "acme-video", prod.ProductKey)
+	var loadedProd ModelProduct
+	require.NoError(t, db.First(&loadedProd, prod.ID).Error)
+	assert.Equal(t, "acme-video", loadedProd.ProductKey)
 
+	dupProdPubID, err := NewPublicID(PrefixModelProduct)
+	require.NoError(t, err)
+	assert.Error(t, db.Create(&ModelProduct{
+		PublicID:     dupProdPubID,
+		ProductKey:   "ACME-VIDEO",
+		Name:         "Acme Video Dup",
+		DeveloperKey: "acme",
+	}).Error, "case-variant product_key must normalize and violate unique index")
+
+	// Verify exact UTF-8 case-sensitive model_key_hash uniqueness (avoids MySQL collation ambiguity).
 	mdlPubID1, err := NewPublicID(PrefixCatalogModel)
 	require.NoError(t, err)
 	modelLower := CatalogModel{
@@ -153,8 +198,113 @@ func TestMaaSMigrationFresh(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&modelUpper).Error, "different case public_model_id must have distinct SHA-256 hash")
 	assert.NotEqual(t, modelLower.ModelKeyHash, modelUpper.ModelKeyHash)
+	var loadedModel CatalogModel
+	require.NoError(t, db.First(&loadedModel, modelLower.ID).Error)
+	assert.Equal(t, modelLower.ModelKeyHash, loadedModel.ModelKeyHash)
 
-	// Verify ProjectKey generation, format, hash uniqueness, and expiry semantics.
+	// ModelRevision create, Revision normalization via BeforeCreate, uniqueness, and read-back.
+	revPubID, err := NewPublicID(PrefixModelRevision)
+	require.NoError(t, err)
+	schemaHash := SHA256Hex(`{"op":"video.generate"}`)
+	rev := ModelRevision{
+		PublicID:         revPubID,
+		CatalogModelID:   modelLower.ID,
+		Revision:         "  V1-Alpha  ",
+		CapabilitySchema: `{"op":"video.generate"}`,
+		SchemaVersion:    1,
+		SchemaHash:       schemaHash,
+	}
+	require.NoError(t, db.Create(&rev).Error)
+	assert.Equal(t, "v1-alpha", rev.Revision)
+	assert.Equal(t, RevisionLifecycleDraft, rev.Lifecycle)
+	var loadedRev ModelRevision
+	require.NoError(t, db.First(&loadedRev, rev.ID).Error)
+	assert.Equal(t, "v1-alpha", loadedRev.Revision)
+	assert.Equal(t, schemaHash, loadedRev.SchemaHash)
+
+	dupRevPubID, err := NewPublicID(PrefixModelRevision)
+	require.NoError(t, err)
+	assert.Error(t, db.Create(&ModelRevision{
+		PublicID:       dupRevPubID,
+		CatalogModelID: modelLower.ID,
+		Revision:       "v1-alpha",
+		SchemaVersion:  1,
+		SchemaHash:     schemaHash,
+	}).Error, "duplicate (catalog_model_id, revision) must fail")
+
+	// EndpointBinding create and read-back.
+	bndPubID, err := NewPublicID(PrefixEndpointBinding)
+	require.NoError(t, err)
+	scenariosJSON, err := MarshalOperationScenarios([]OperationScenario{
+		{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+	})
+	require.NoError(t, err)
+	providerNSHash := SHA256Hex("provider-acme")
+	cfgFingerprint := SHA256Hex("binding-cfg-v1")
+	binding := EndpointBinding{
+		PublicID:              bndPubID,
+		RevisionID:            rev.ID,
+		OperationScenarios:    scenariosJSON,
+		ChannelID:             42,
+		UpstreamModel:         "acme-video-upstream",
+		Protocol:              "openai",
+		PluginVersionID:       0,
+		ProviderNamespaceHash: providerNSHash,
+		ConfigFingerprint:     cfgFingerprint,
+	}
+	require.NoError(t, db.Create(&binding).Error)
+	assert.Equal(t, BindingStatusActive, binding.Status)
+	var loadedBinding EndpointBinding
+	require.NoError(t, db.First(&loadedBinding, binding.ID).Error)
+	assert.Equal(t, providerNSHash, loadedBinding.ProviderNamespaceHash)
+	assert.Equal(t, cfgFingerprint, loadedBinding.ConfigFingerprint)
+
+	// CapabilityVerification create and read-back.
+	verif := CapabilityVerification{
+		BindingID:         binding.ID,
+		Operation:         OperationVideoGenerate,
+		Scenario:          "text_to_video",
+		ContractHash:      schemaHash,
+		ConfigFingerprint: cfgFingerprint,
+		EvidenceKind:      EvidenceKindContractTest,
+		EvidenceRef:       "run-1",
+		Result:            VerificationResultPassed,
+		VerifiedAt:        1_750_000_000,
+		ExpiresAt:         1_750_003_600,
+		ActorUserID:       1001,
+		CreatedAt:         1_750_000_000,
+	}
+	require.NoError(t, db.Create(&verif).Error)
+	var loadedVerif CapabilityVerification
+	require.NoError(t, db.First(&loadedVerif, verif.ID).Error)
+	assert.Equal(t, schemaHash, loadedVerif.ContractHash)
+	assert.Equal(t, cfgFingerprint, loadedVerif.ConfigFingerprint)
+	assert.Equal(t, VerificationResultPassed, loadedVerif.Result)
+
+	// ProjectModelPolicy create, uniqueness, and read-back.
+	policy := ProjectModelPolicy{
+		OrganizationID: org.ID,
+		ProjectID:      proj.ID,
+		CatalogModelID: modelLower.ID,
+		Limits:         `{"rpm":60}`,
+	}
+	require.NoError(t, policy.SetOperationScenarios([]OperationScenario{
+		{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+	}))
+	require.NoError(t, db.Create(&policy).Error)
+	assert.Equal(t, PolicyStatusActive, policy.Status)
+	assert.Error(t, db.Create(&ProjectModelPolicy{
+		OrganizationID: org.ID,
+		ProjectID:      proj.ID,
+		CatalogModelID: modelLower.ID,
+	}).Error, "duplicate (project_id, catalog_model_id) must fail")
+	var loadedPolicy ProjectModelPolicy
+	require.NoError(t, db.First(&loadedPolicy, policy.ID).Error)
+	parsedPolicyScenarios, err := loadedPolicy.ParseOperationScenarios()
+	require.NoError(t, err)
+	assert.Equal(t, []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "text_to_video"}}, parsedPolicyScenarios)
+
+	// Verify ProjectKey generation, format, hash uniqueness, scope validation, and expiry semantics.
 	rawKey, keyHash, keyPrefix, err := GenerateProjectKey()
 	require.NoError(t, err)
 	assert.True(t, IsWellFormedProjectKey(rawKey))
@@ -173,6 +323,18 @@ func TestMaaSMigrationFresh(t *testing.T) {
 		ExpiresAt:      0, // never expires
 		CreatedBy:      1001,
 	}
+	// Duplicate ModelID and invalid OperationScenarios must be rejected by SetScopes.
+	assert.Error(t, pk.SetScopes([]KeyModelScope{
+		{ModelID: modelLower.PublicID, OperationScenarios: []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "text_to_video"}}},
+		{ModelID: modelLower.PublicID, OperationScenarios: []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "image_to_video"}}},
+	}))
+	assert.Error(t, pk.SetScopes([]KeyModelScope{
+		{ModelID: modelLower.PublicID, OperationScenarios: []OperationScenario{{Operation: "bad.op", Scenario: "default"}}},
+	}))
+	assert.Error(t, pk.SetScopes([]KeyModelScope{
+		{ModelID: modelLower.PublicID, OperationScenarios: []OperationScenario{}},
+	}))
+
 	require.NoError(t, pk.SetScopes([]KeyModelScope{
 		{
 			ModelID: modelLower.PublicID,
@@ -183,6 +345,13 @@ func TestMaaSMigrationFresh(t *testing.T) {
 	}))
 	require.NoError(t, db.Create(&pk).Error)
 	assert.False(t, pk.IsExpired(1_900_000_000))
+	var loadedPK ProjectKey
+	require.NoError(t, db.First(&loadedPK, pk.ID).Error)
+	assert.Equal(t, keyHash, loadedPK.KeyHash)
+	parsedScopes, err := loadedPK.ParseScopes()
+	require.NoError(t, err)
+	require.Len(t, parsedScopes, 1)
+	assert.Equal(t, modelLower.PublicID, parsedScopes[0].ModelID)
 
 	pkWithDefaultTTL := ProjectKey{ExpiresAt: DefaultProjectKeyExpiresAt(1_700_000_000)}
 	assert.False(t, pkWithDefaultTTL.IsExpired(1_700_000_000+DefaultProjectKeyTTLSeconds-1))
@@ -233,6 +402,13 @@ func TestMaaSLogDBSameTargetGuard(t *testing.T) {
 	tempDir := t.TempDir()
 	absSQLite := filepath.Join(tempDir, "one-api.db")
 	otherSQLite := filepath.Join(tempDir, "logs.db")
+
+	realDir := filepath.Join(tempDir, "real")
+	require.NoError(t, os.MkdirAll(realDir, 0o755))
+	linkDir := filepath.Join(tempDir, "link")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+	nonExistentRealSQLite := filepath.Join(realDir, "future.db")
+	nonExistentLinkSQLite := filepath.Join(linkDir, "future.db")
 
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
@@ -325,6 +501,76 @@ func TestMaaSLogDBSameTargetGuard(t *testing.T) {
 			logDSN:     "clickhouse://default:pass@localhost:9000/logs",
 			sqlitePath: absSQLite,
 			wantErr:    false,
+		},
+		{
+			name:       "mysql username file not misclassified as sqlite (same db rejected)",
+			mainDSN:    "file:pass@tcp(127.0.0.1:3306)/newapi?charset=utf8mb4",
+			logDSN:     "root:other@tcp(localhost:3306)/newapi",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "mysql username file vs sqlite main allowed",
+			mainDSN:    "",
+			logDSN:     "file:pass@tcp(127.0.0.1:3306)/newapi_logs",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "mysql password containing host= and dbname= not misclassified as postgres",
+			mainDSN:    "root:host=pg1&dbname=pgdb@tcp(127.0.0.1:3306)/newapi",
+			logDSN:     "logger:secret@tcp(localhost:3306)/newapi",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "postgres URL different unix sockets via query host allowed",
+			mainDSN:    "postgres://u1:p1@/newapi?host=/var/run/pg1",
+			logDSN:     "postgres://u1:p1@/newapi?host=/var/run/pg2",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "postgres URL query host unix socket vs keyword DSN same socket rejected",
+			mainDSN:    "postgres://u1:p1@/newapi?host=/var/run/postgresql/&port=5433",
+			logDSN:     "host=/var/run/postgresql port=5433 user=postgres dbname=newapi",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "postgres options -csearch_path=PUBLIC normalized to public rejected",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi",
+			logDSN:     "postgres://u2:p2@127.0.0.1:5432/newapi?options=-csearch_path=PUBLIC",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "postgres search_path skips $user and matches public rejected",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi",
+			logDSN:     `postgres://u2:p2@localhost:5432/newapi?search_path="$user",public`,
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "postgres search_path with only $user falls back to public rejected",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi",
+			logDSN:     `postgres://u2:p2@localhost:5432/newapi?search_path="$user"`,
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "sqlite file://localhost URI same file rejected",
+			mainDSN:    "",
+			logDSN:     "file://localhost" + absSQLite + "?cache=shared",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "sqlite nonexistent file under symlinked parent dir same target rejected",
+			mainDSN:    nonExistentRealSQLite,
+			logDSN:     nonExistentLinkSQLite,
+			sqlitePath: absSQLite,
+			wantErr:    true,
 		},
 	}
 
@@ -523,4 +769,137 @@ func TestMaaSDynamicScenarioIntersection(t *testing.T) {
 		Now:             now,
 	})
 	assert.Equal(t, []OperationScenario{i2v}, effectiveKeyScoped)
+
+	// Negative 4: Historical passed + newer failed immediately revokes capability.
+	verifsPassedThenFailed := []CapabilityVerification{
+		{
+			ID:                1,
+			BindingID:         bindingA.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 120,
+			ExpiresAt:         now + 3600,
+		},
+		{
+			ID:                2,
+			BindingID:         bindingA.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultFailed,
+			VerifiedAt:        now - 10,
+			ExpiresAt:         now + 3600,
+		},
+	}
+	assert.Empty(t, ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v}, Verifications: verifsPassedThenFailed},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	}))
+
+	// Same VerifiedAt tie-breaker by ID: higher ID failed revokes older passed.
+	verifsSameTimestampFailed := []CapabilityVerification{
+		{
+			ID:                10,
+			BindingID:         bindingA.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 30,
+			ExpiresAt:         now + 3600,
+		},
+		{
+			ID:                11,
+			BindingID:         bindingA.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultFailed,
+			VerifiedAt:        now - 30,
+			ExpiresAt:         now + 3600,
+		},
+	}
+	assert.Empty(t, ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v}, Verifications: verifsSameTimestampFailed},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	}))
+
+	// Negative 5: binding.ID == 0 must be rejected even if verification also has BindingID == 0.
+	zeroIDBinding := bindingA
+	zeroIDBinding.ID = 0
+	verifsZeroID := []CapabilityVerification{
+		{
+			ID:                1,
+			BindingID:         0,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: zeroIDBinding.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 30,
+			ExpiresAt:         now + 3600,
+		},
+	}
+	assert.Empty(t, ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: zeroIDBinding, DeclaredScenarios: []OperationScenario{t2v}, Verifications: verifsZeroID},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	}))
+
+	// Negative 6: 64-space hashes must be rejected (not treated as valid SHA-256 hex).
+	spaces64 := strings.Repeat(" ", 64)
+	spaceBinding := bindingA
+	spaceBinding.ConfigFingerprint = spaces64
+	verifsSpaces := []CapabilityVerification{
+		{
+			ID:                1,
+			BindingID:         spaceBinding.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      spaces64,
+			ConfigFingerprint: spaces64,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 30,
+			ExpiresAt:         now + 3600,
+		},
+	}
+	assert.Empty(t, ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v},
+		RevisionSchemaHash: spaces64,
+		Bindings: []EffectiveBindingInput{
+			{Binding: spaceBinding, DeclaredScenarios: []OperationScenario{t2v}, Verifications: verifsSpaces},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	}))
 }

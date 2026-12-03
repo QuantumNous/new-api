@@ -257,28 +257,21 @@ func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp
 	if model.DB == nil {
 		return errors.New("database not initialized")
 	}
-	var topUp model.TopUp
-	if err := model.DB.Where("trade_no = ?", referenceId).First(&topUp).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			logger.LogWarn(ctx, common.LogText("Stripe async payment failed but local order not found trade_no=%s client_ip=%s", referenceId, callerIp))
-			return nil
-		}
-		logger.LogError(ctx, common.LogText("Stripe async payment failed query error trade_no=%s client_ip=%s error=%q", referenceId, callerIp, err.Error()))
-		return err
-	}
 
-	if topUp.PaymentProvider != model.PaymentProviderStripe {
-		logger.LogWarn(ctx, common.LogText("Stripe async payment failed but order payment gateway mismatch trade_no=%s payment_provider=%s client_ip=%s", referenceId, topUp.PaymentProvider, callerIp))
+	err := model.UpdatePendingTopUpStatus(referenceId, model.PaymentProviderStripe, common.TopUpStatusFailed)
+	if errors.Is(err, model.ErrTopUpNotFound) {
+		logger.LogWarn(ctx, common.LogText("Stripe async payment failed but local order not found trade_no=%s client_ip=%s", referenceId, callerIp))
 		return nil
 	}
-
-	if topUp.Status != common.TopUpStatusPending {
-		logger.LogInfo(ctx, common.LogText("Stripe async payment failed but order not pending, ignored trade_no=%s status=%s client_ip=%s", referenceId, topUp.Status, callerIp))
+	if errors.Is(err, model.ErrPaymentMethodMismatch) {
+		logger.LogWarn(ctx, common.LogText("Stripe async payment failed but order payment gateway mismatch trade_no=%s client_ip=%s", referenceId, callerIp))
 		return nil
 	}
-
-	topUp.Status = common.TopUpStatusFailed
-	if err := topUp.Update(); err != nil {
+	if errors.Is(err, model.ErrTopUpStatusInvalid) {
+		logger.LogInfo(ctx, common.LogText("Stripe async payment failed but order not pending, ignored trade_no=%s client_ip=%s", referenceId, callerIp))
+		return nil
+	}
+	if err != nil {
 		logger.LogError(ctx, common.LogText("Stripe failed to mark top-up order as failed trade_no=%s client_ip=%s error=%q", referenceId, callerIp, err.Error()))
 		return err
 	}
@@ -379,14 +372,6 @@ func sessionExpired(ctx context.Context, event stripe.Event) error {
 
 	err := model.UpdatePendingTopUpStatus(referenceId, model.PaymentProviderStripe, common.TopUpStatusExpired)
 	if errors.Is(err, model.ErrTopUpNotFound) {
-		if model.DB == nil {
-			return err
-		}
-		var existing model.TopUp
-		if lookupErr := model.DB.Where("trade_no = ?", referenceId).First(&existing).Error; lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-			logger.LogError(ctx, common.LogText("Stripe top-up order expiry query failed trade_no=%s error=%q", referenceId, lookupErr.Error()))
-			return lookupErr
-		}
 		logger.LogWarn(ctx, common.LogText("Stripe top-up order not found, cannot mark as expired trade_no=%s", referenceId))
 		return nil
 	}

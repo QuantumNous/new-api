@@ -131,6 +131,56 @@ func TestStripeWebhookRetryableErrorsAndIdempotency(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	})
 
+	t.Run("transient DB error on subscription order lookup returns 500", func(t *testing.T) {
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register("stripe-test:fail-sub-query", func(tx *gorm.DB) {
+			if tx.Statement == nil {
+				return
+			}
+			if _, ok := tx.Statement.Dest.(*model.SubscriptionOrder); ok {
+				tx.AddError(errors.New("lock wait timeout exceeded"))
+			}
+		}))
+		defer func() {
+			require.NoError(t, db.Callback().Query().Remove("stripe-test:fail-sub-query"))
+		}()
+
+		completePayload := `{"id":"evt_sub_transient","type":"checkout.session.completed","data":{"object":{"client_reference_id":"sub_transient_only","customer":"cus_1","status":"complete","payment_status":"paid","amount_total":1000,"currency":"usd"}}}`
+		rec := sendWebhook(completePayload, signStripeWebhookPayload(completePayload, webhookSecret, now))
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		expirePayload := `{"id":"evt_sub_expire_transient","type":"checkout.session.expired","data":{"object":{"client_reference_id":"sub_transient_only","status":"expired"}}}`
+		rec = sendWebhook(expirePayload, signStripeWebhookPayload(expirePayload, webhookSecret, now))
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	})
+
+	t.Run("async payment failed does not overwrite succeeded order", func(t *testing.T) {
+		payload := `{"id":"evt_async_fail_done","type":"checkout.session.async_payment_failed","data":{"object":{"client_reference_id":"ref_already_done"}}}`
+		rec := sendWebhook(payload, signStripeWebhookPayload(payload, webhookSecret, now))
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var topUp model.TopUp
+		require.NoError(t, db.Where("trade_no = ?", "ref_already_done").First(&topUp).Error)
+		assert.Equal(t, common.TopUpStatusSuccess, topUp.Status)
+	})
+
+	t.Run("transient DB error on async payment failed lookup returns 500", func(t *testing.T) {
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register("stripe-test:fail-async-query", func(tx *gorm.DB) {
+			if tx.Statement == nil {
+				return
+			}
+			if _, ok := tx.Statement.Dest.(*model.TopUp); ok {
+				tx.AddError(errors.New("lock wait timeout exceeded"))
+			}
+		}))
+		defer func() {
+			require.NoError(t, db.Callback().Query().Remove("stripe-test:fail-async-query"))
+		}()
+
+		payload := `{"id":"evt_async_fail_query","type":"checkout.session.async_payment_failed","data":{"object":{"client_reference_id":"ref_pending_transient"}}}`
+		rec := sendWebhook(payload, signStripeWebhookPayload(payload, webhookSecret, now))
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	})
+
 	t.Run("transient DB error during async payment failed returns 500", func(t *testing.T) {
 		require.NoError(t, db.Callback().Update().Before("gorm:update").Register("stripe-test:fail-async-update", func(tx *gorm.DB) {
 			tx.AddError(errors.New("transient database write error"))

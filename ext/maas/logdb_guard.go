@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -76,6 +77,20 @@ func parseDBTarget(dsn, sqlitePath string, isMain bool) (normalizedDBTarget, err
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		return parsePostgresURLTarget(dsn)
 	}
+
+	if strings.HasPrefix(dsn, "mysql://") {
+		return parseMySQLURLTarget(dsn)
+	}
+
+	if strings.HasPrefix(dsn, "sqlite://") || strings.HasPrefix(dsn, "file://") {
+		path := extractSQLitePath(dsn, sqlitePath)
+		return normalizeSQLiteTarget(path)
+	}
+
+	if isExplicitMySQLDSN(dsn) {
+		return parseMySQLDriverTarget(dsn)
+	}
+
 	if isPostgresKeywordDSN(dsn) {
 		return parsePostgresKeywordTarget(dsn)
 	}
@@ -85,11 +100,24 @@ func parseDBTarget(dsn, sqlitePath string, isMain bool) (normalizedDBTarget, err
 		return normalizeSQLiteTarget(path)
 	}
 
-	if strings.HasPrefix(dsn, "mysql://") {
-		return parseMySQLURLTarget(dsn)
-	}
-
 	return parseMySQLDriverTarget(dsn)
+}
+
+func isExplicitMySQLDSN(dsn string) bool {
+	if strings.Contains(dsn, "://") {
+		return false
+	}
+	if strings.Contains(dsn, "@tcp(") || strings.Contains(dsn, "@unix(") {
+		return true
+	}
+	if !strings.Contains(dsn, "@") {
+		return false
+	}
+	if isPostgresKeywordDSN(dsn) {
+		return false
+	}
+	_, err := mysqldriver.ParseDSN(dsn)
+	return err == nil
 }
 
 func isClickHouseTargetDSN(dsn string) bool {
@@ -123,6 +151,17 @@ func extractSQLitePath(dsn, defaultSQLitePath string) string {
 	if strings.HasPrefix(dsn, "local") {
 		return defaultSQLitePath
 	}
+	if strings.HasPrefix(dsn, "file://") || strings.HasPrefix(dsn, "sqlite://") {
+		if parsed, err := url.Parse(dsn); err == nil {
+			if parsed.Host == "" || strings.EqualFold(parsed.Host, "localhost") {
+				if parsed.Path != "" {
+					return parsed.Path
+				}
+			} else if parsed.Path != "" {
+				return parsed.Host + parsed.Path
+			}
+		}
+	}
 	if rest, ok := strings.CutPrefix(dsn, "sqlite://"); ok {
 		path, _, _ := strings.Cut(rest, "?")
 		return path
@@ -147,14 +186,32 @@ func normalizeSQLiteTarget(path string) (normalizedDBTarget, error) {
 	if err != nil {
 		return normalizedDBTarget{}, fmt.Errorf("resolve sqlite path %q: %w", trimmed, err)
 	}
-	cleaned := filepath.Clean(abs)
-	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
-		cleaned = resolved
-	}
+	cleaned := resolveSymlinksWithFallback(filepath.Clean(abs))
 	return normalizedDBTarget{
 		Engine:   "sqlite",
 		Database: cleaned,
 	}, nil
+}
+
+func resolveSymlinksWithFallback(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := path
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path
+		}
+		tail = append(tail, filepath.Base(cur))
+		if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
+			slices.Reverse(tail)
+			parts := append([]string{resolvedParent}, tail...)
+			return filepath.Join(parts...)
+		}
+		cur = parent
+	}
 }
 
 func parsePostgresURLTarget(dsn string) (normalizedDBTarget, error) {
@@ -162,13 +219,20 @@ func parsePostgresURLTarget(dsn string) (normalizedDBTarget, error) {
 	if err != nil {
 		return normalizedDBTarget{}, err
 	}
-	host := normalizeHost(parsed.Hostname())
+	query := parsed.Query()
+	rawHost := parsed.Hostname()
+	if qHost := strings.TrimSpace(query.Get("host")); qHost != "" {
+		rawHost = qHost
+	}
+	host := normalizePostgresHost(rawHost)
 	port := parsed.Port()
+	if qPort := strings.TrimSpace(query.Get("port")); qPort != "" {
+		port = qPort
+	}
 	if port == "" {
 		port = "5432"
 	}
 	dbName := strings.TrimPrefix(parsed.Path, "/")
-	query := parsed.Query()
 	schema := extractPostgresSchema(query.Get("search_path"), query.Get("options"))
 	return normalizedDBTarget{
 		Engine:   "postgres",
@@ -183,12 +247,16 @@ func isPostgresKeywordDSN(dsn string) bool {
 	if strings.Contains(dsn, "://") {
 		return false
 	}
-	return strings.Contains(dsn, "dbname=") || strings.Contains(dsn, "host=")
+	kv := parseLibpqKeyValues(dsn)
+	_, hasHost := kv["host"]
+	_, hasDBName := kv["dbname"]
+	_, hasDatabase := kv["database"]
+	return hasHost || hasDBName || hasDatabase
 }
 
 func parsePostgresKeywordTarget(dsn string) (normalizedDBTarget, error) {
 	kv := parseLibpqKeyValues(dsn)
-	host := normalizeHost(kv["host"])
+	host := normalizePostgresHost(kv["host"])
 	port := kv["port"]
 	if port == "" {
 		port = "5432"
@@ -205,6 +273,14 @@ func parsePostgresKeywordTarget(dsn string) (normalizedDBTarget, error) {
 		Database: dbName,
 		Schema:   schema,
 	}, nil
+}
+
+func normalizePostgresHost(host string) string {
+	trimmed := strings.TrimSpace(host)
+	if strings.HasPrefix(trimmed, "/") {
+		return filepath.Clean(trimmed)
+	}
+	return normalizeHost(trimmed)
 }
 
 func parseLibpqKeyValues(dsn string) map[string]string {
@@ -269,14 +345,16 @@ func parseLibpqKeyValues(dsn string) map[string]string {
 func extractPostgresSchema(searchPath, options string) string {
 	raw := strings.TrimSpace(searchPath)
 	if raw == "" && options != "" {
-		// Handle options like "-c search_path=logs" or "--search_path=logs".
+		// Handle options like "-c search_path=logs", "-csearch_path=logs", or "--search_path=logs".
 		for field := range strings.FieldsSeq(options) {
-			if after, ok := strings.CutPrefix(field, "search_path="); ok {
-				raw = after
-				break
+			lower := strings.ToLower(field)
+			for _, prefix := range []string{"-csearch_path=", "--search_path=", "search_path="} {
+				if strings.HasPrefix(lower, prefix) {
+					raw = field[len(prefix):]
+					break
+				}
 			}
-			if after, ok := strings.CutPrefix(field, "--search_path="); ok {
-				raw = after
+			if raw != "" {
 				break
 			}
 		}
@@ -284,13 +362,23 @@ func extractPostgresSchema(searchPath, options string) string {
 	if raw == "" {
 		return "public"
 	}
-	first, _, _ := strings.Cut(raw, ",")
-	first = strings.TrimSpace(first)
-	first = strings.Trim(first, `"'`)
-	if first == "" {
-		return "public"
+	for item := range strings.SplitSeq(raw, ",") {
+		part := strings.TrimSpace(item)
+		if part == "" {
+			continue
+		}
+		if len(part) >= 2 && part[0] == '"' && part[len(part)-1] == '"' {
+			part = part[1 : len(part)-1]
+		} else {
+			part = strings.ToLower(strings.Trim(part, `'`))
+		}
+		part = strings.TrimSpace(part)
+		if part == "" || strings.EqualFold(part, "$user") {
+			continue
+		}
+		return part
 	}
-	return first
+	return "public"
 }
 
 func parseMySQLURLTarget(dsn string) (normalizedDBTarget, error) {
