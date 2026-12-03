@@ -1,0 +1,526 @@
+package maas
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func openTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+
+	engine := strings.ToLower(strings.TrimSpace(os.Getenv("MAAS_TEST_DATABASE_ENGINE")))
+	dsn := strings.TrimSpace(os.Getenv("SQL_DSN"))
+
+	var (
+		db  *gorm.DB
+		err error
+	)
+	switch engine {
+	case "postgres", "postgresql":
+		require.NotEmpty(t, dsn, "SQL_DSN is required when MAAS_TEST_DATABASE_ENGINE=%s", engine)
+		db, err = gorm.Open(postgres.New(postgres.Config{
+			DSN:                  dsn,
+			PreferSimpleProtocol: true,
+		}), &gorm.Config{})
+	case "mysql":
+		require.NotEmpty(t, dsn, "SQL_DSN is required when MAAS_TEST_DATABASE_ENGINE=mysql")
+		if !strings.Contains(dsn, "parseTime") {
+			if strings.Contains(dsn, "?") {
+				dsn += "&parseTime=true"
+			} else {
+				dsn += "?parseTime=true"
+			}
+		}
+		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	case "", "sqlite":
+		sqliteFile := filepath.Join(t.TempDir(), "maas_test.db")
+		db, err = gorm.Open(sqlite.Open(sqliteFile), &gorm.Config{})
+	default:
+		t.Fatalf("unsupported MAAS_TEST_DATABASE_ENGINE %q", engine)
+	}
+	require.NoError(t, err)
+
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if engine == "postgres" || engine == "postgresql" || engine == "mysql" {
+			_ = db.Migrator().DropTable(AllModels()...)
+		}
+		_ = sqlDB.Close()
+	})
+
+	if engine == "postgres" || engine == "postgresql" || engine == "mysql" {
+		require.NoError(t, db.Migrator().DropTable(AllModels()...))
+	}
+
+	return db
+}
+
+func TestMaaSMigrationFresh(t *testing.T) {
+	db := openTestDB(t)
+
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+
+	require.Len(t, AllModels(), 11)
+	require.Len(t, AllTableNames(), 11)
+	for _, table := range AllTableNames() {
+		assert.True(t, strings.HasPrefix(table, "maas_"), "table %s must use maas_ prefix", table)
+		assert.True(t, db.Migrator().HasTable(table), "table %s must exist", table)
+	}
+
+	// Verify v5.0 schema decoupling invariants.
+	assert.False(t, db.Migrator().HasColumn(&CatalogModel{}, "preview_generation"), "preview_generation must not exist in v5.0")
+	assert.True(t, db.Migrator().HasColumn(&CatalogModel{}, "preview_revision_id"))
+	assert.True(t, db.Migrator().HasColumn(&CatalogModel{}, "active_revision_id"))
+	assert.False(t, db.Migrator().HasColumn(&ProjectModelPolicy{}, "revision_id"), "policy must be decoupled from revision_id")
+	assert.False(t, db.Migrator().HasColumn(&ProjectModelPolicy{}, "preview_generation"), "policy must be decoupled from preview_generation")
+
+	// Verify tenant creation, defaults, and uniqueness constraints.
+	orgPubID, err := NewPublicID(PrefixOrganization)
+	require.NoError(t, err)
+	org := Organization{
+		PublicID:    orgPubID,
+		Name:        "Acme AI",
+		OwnerUserID: 1001,
+	}
+	require.NoError(t, db.Create(&org).Error)
+	assert.Equal(t, int64(1), org.Version)
+	assert.Equal(t, StatusActive, org.Status)
+
+	orgMember := OrganizationMember{
+		OrganizationID: org.ID,
+		UserID:         1001,
+		Role:           OrgRoleOwner,
+	}
+	require.NoError(t, db.Create(&orgMember).Error)
+	dupOrgMember := OrganizationMember{
+		OrganizationID: org.ID,
+		UserID:         1001,
+		Role:           OrgRoleAdmin,
+	}
+	assert.Error(t, db.Create(&dupOrgMember).Error, "duplicate (organization_id, user_id) must fail")
+
+	projPubID, err := NewPublicID(PrefixProject)
+	require.NoError(t, err)
+	proj := Project{
+		PublicID:       projPubID,
+		OrganizationID: org.ID,
+		Name:           "Core Inference",
+	}
+	require.NoError(t, db.Create(&proj).Error)
+
+	// Verify exact UTF-8 case-sensitive model_key_hash uniqueness (avoids MySQL collation ambiguity).
+	prodPubID, err := NewPublicID(PrefixModelProduct)
+	require.NoError(t, err)
+	prod := ModelProduct{
+		PublicID:     prodPubID,
+		ProductKey:   "acme-video",
+		Name:         "Acme Video",
+		DeveloperKey: "acme",
+	}
+	require.NoError(t, db.Create(&prod).Error)
+
+	mdlPubID1, err := NewPublicID(PrefixCatalogModel)
+	require.NoError(t, err)
+	modelLower := CatalogModel{
+		PublicID:      mdlPubID1,
+		PublicModelID: "acme-video-v1",
+		ModelKeyHash:  SHA256Hex("acme-video-v1"),
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+	}
+	require.NoError(t, db.Create(&modelLower).Error)
+
+	mdlPubID2, err := NewPublicID(PrefixCatalogModel)
+	require.NoError(t, err)
+	modelUpper := CatalogModel{
+		PublicID:      mdlPubID2,
+		PublicModelID: "Acme-Video-V1",
+		ModelKeyHash:  SHA256Hex("Acme-Video-V1"),
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+	}
+	require.NoError(t, db.Create(&modelUpper).Error, "different case public_model_id must have distinct SHA-256 hash")
+	assert.NotEqual(t, modelLower.ModelKeyHash, modelUpper.ModelKeyHash)
+
+	// Verify ProjectKey generation, format, hash uniqueness, and expiry semantics.
+	rawKey, keyHash, keyPrefix, err := GenerateProjectKey()
+	require.NoError(t, err)
+	assert.True(t, IsWellFormedProjectKey(rawKey))
+	assert.Equal(t, SHA256Hex(rawKey), keyHash)
+	assert.True(t, strings.HasPrefix(keyPrefix, ProjectKeyPrefix))
+
+	pkPubID, err := NewPublicID(PrefixProjectKey)
+	require.NoError(t, err)
+	pk := ProjectKey{
+		PublicID:       pkPubID,
+		OrganizationID: org.ID,
+		ProjectID:      proj.ID,
+		Name:           "prod-service",
+		KeyHash:        keyHash,
+		KeyPrefix:      keyPrefix,
+		ExpiresAt:      0, // never expires
+		CreatedBy:      1001,
+	}
+	require.NoError(t, pk.SetScopes([]KeyModelScope{
+		{
+			ModelID: modelLower.PublicID,
+			OperationScenarios: []OperationScenario{
+				{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+			},
+		},
+	}))
+	require.NoError(t, db.Create(&pk).Error)
+	assert.False(t, pk.IsExpired(1_900_000_000))
+
+	pkWithDefaultTTL := ProjectKey{ExpiresAt: DefaultProjectKeyExpiresAt(1_700_000_000)}
+	assert.False(t, pkWithDefaultTTL.IsExpired(1_700_000_000+DefaultProjectKeyTTLSeconds-1))
+	assert.True(t, pkWithDefaultTTL.IsExpired(1_700_000_000+DefaultProjectKeyTTLSeconds))
+}
+
+func TestMaaSMigrationRepeat(t *testing.T) {
+	db := openTestDB(t)
+
+	require.NoError(t, MigrateMaaS(db))
+
+	orgPubID, err := NewPublicID(PrefixOrganization)
+	require.NoError(t, err)
+	org := Organization{
+		PublicID:    orgPubID,
+		Name:        "Repeat Org",
+		OwnerUserID: 2001,
+	}
+	require.NoError(t, db.Create(&org).Error)
+
+	// Second migration must be idempotent and preserve existing rows.
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+
+	var loaded Organization
+	require.NoError(t, db.First(&loaded, org.ID).Error)
+	assert.Equal(t, org.PublicID, loaded.PublicID)
+	assert.Equal(t, org.Name, loaded.Name)
+}
+
+func TestMaaSVerifySchemaBeforeAndAfter(t *testing.T) {
+	db := openTestDB(t)
+
+	// Before migration: VerifyMaaSSchema must fail and must not create any table (read-only).
+	err := VerifyMaaSSchema(db)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maas_organizations")
+	for _, table := range AllTableNames() {
+		assert.False(t, db.Migrator().HasTable(table), "VerifyMaaSSchema must not create table %s", table)
+	}
+
+	// After migration: VerifyMaaSSchema must succeed.
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+}
+
+func TestMaaSLogDBSameTargetGuard(t *testing.T) {
+	tempDir := t.TempDir()
+	absSQLite := filepath.Join(tempDir, "one-api.db")
+	otherSQLite := filepath.Join(tempDir, "logs.db")
+
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	relSQLite, err := filepath.Rel(cwd, absSQLite)
+	require.NoError(t, err)
+	if !strings.HasPrefix(relSQLite, ".") && !strings.HasPrefix(relSQLite, string(filepath.Separator)) {
+		relSQLite = "./" + relSQLite
+	}
+
+	cases := []struct {
+		name       string
+		mainDSN    string
+		logDSN     string
+		sqlitePath string
+		wantErr    bool
+	}{
+		{
+			name:       "empty LOG_SQL_DSN allowed (shared host path)",
+			mainDSN:    "postgres://user:pass@localhost:5432/newapi?sslmode=disable",
+			logDSN:     "",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "sqlite relative vs absolute same file rejected",
+			mainDSN:    "",
+			logDSN:     absSQLite,
+			sqlitePath: relSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "sqlite file URI with query params same file rejected",
+			mainDSN:    "local",
+			logDSN:     "file:" + relSQLite + "?cache=shared&_busy_timeout=5000",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "sqlite different files allowed",
+			mainDSN:    "",
+			logDSN:     "file:" + otherSQLite + "?cache=shared",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "postgres different params same db and default schema rejected",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi?sslmode=disable",
+			logDSN:     "postgresql://u2:p2@127.0.0.1/newapi?sslmode=require&search_path=public",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "postgres keyword DSN vs URL DSN same db and schema rejected",
+			mainDSN:    "host=127.0.0.1 port=5432 user=postgres dbname=newapi sslmode=disable",
+			logDSN:     "postgres://postgres:secret@localhost:5432/newapi?options=-c%20search_path=public",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "postgres same db different schema allowed",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi?search_path=public",
+			logDSN:     "postgres://u1:p1@localhost:5432/newapi?search_path=maas_logs",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "postgres different database allowed",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi",
+			logDSN:     "postgres://u1:p1@localhost:5432/newapi_logs",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "mysql different params and loopback alias same db rejected",
+			mainDSN:    "root:pass@tcp(127.0.0.1:3306)/newapi?charset=utf8mb4",
+			logDSN:     "logger:other@tcp(localhost:3306)/newapi?charset=utf8mb4&parseTime=True&loc=Local",
+			sqlitePath: absSQLite,
+			wantErr:    true,
+		},
+		{
+			name:       "mysql different database allowed",
+			mainDSN:    "root:pass@tcp(127.0.0.1:3306)/newapi?charset=utf8mb4",
+			logDSN:     "root:pass@tcp(127.0.0.1:3306)/newapi_logs?charset=utf8mb4",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+		{
+			name:       "postgres main with clickhouse log allowed",
+			mainDSN:    "postgres://u1:p1@localhost:5432/newapi",
+			logDSN:     "clickhouse://default:pass@localhost:9000/logs",
+			sqlitePath: absSQLite,
+			wantErr:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateLogDBTarget(tc.mainDSN, tc.logDSN, tc.sqlitePath)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrLogDBSameTarget))
+				assert.Contains(t, err.Error(), "LOG_SQL_DSN")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestMaaSDynamicScenarioIntersection(t *testing.T) {
+	// Validate normalization rejects empty, unknown, wildcard, and duplicate tuples.
+	_, err := NormalizeOperationScenarios(nil)
+	assert.Error(t, err)
+	_, err = NormalizeOperationScenarios([]OperationScenario{{Operation: "unknown.op", Scenario: DefaultScenario}})
+	assert.Error(t, err)
+	_, err = NormalizeOperationScenarios([]OperationScenario{{Operation: OperationVideoGenerate, Scenario: "*"}})
+	assert.Error(t, err)
+	_, err = NormalizeOperationScenarios([]OperationScenario{
+		{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+		{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+	})
+	assert.Error(t, err)
+
+	const now int64 = 1_750_000_000
+	t2v := OperationScenario{Operation: OperationVideoGenerate, Scenario: "text_to_video"}
+	i2v := OperationScenario{Operation: OperationVideoGenerate, Scenario: "image_to_video"}
+
+	// Project policy is decoupled from revision_id and declares both video scenarios.
+	policyScenarios := []OperationScenario{t2v, i2v}
+
+	// Revision A supports both t2v and i2v with active binding and valid contract_test evidence.
+	revAHash := SHA256Hex("rev-a-contract")
+	bindingA := EndpointBinding{
+		ID:                101,
+		Status:            BindingStatusActive,
+		ConfigFingerprint: SHA256Hex("binding-a-config"),
+	}
+	verifsA := []CapabilityVerification{
+		{
+			BindingID:         bindingA.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 60,
+			ExpiresAt:         now + 3600,
+		},
+		{
+			BindingID:         bindingA.ID,
+			Operation:         i2v.Operation,
+			Scenario:          i2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 60,
+			ExpiresAt:         now + 3600,
+		},
+	}
+
+	// Revision B supports only t2v with its own active binding and valid contract_test evidence.
+	revBHash := SHA256Hex("rev-b-contract")
+	bindingB := EndpointBinding{
+		ID:                202,
+		Status:            BindingStatusActive,
+		ConfigFingerprint: SHA256Hex("binding-b-config"),
+	}
+	verifsB := []CapabilityVerification{
+		{
+			BindingID:         bindingB.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revBHash,
+			ConfigFingerprint: bindingB.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindContractTest,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 30,
+			ExpiresAt:         now + 3600,
+		},
+	}
+
+	// Step 1: Preview points to Revision A -> both scenarios effective.
+	effectiveA1 := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v, i2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v, i2v}, Verifications: verifsA},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	})
+	assert.Equal(t, []OperationScenario{i2v, t2v}, effectiveA1)
+
+	// Step 2: Preview switches A -> B -> dynamically narrows to {t2v} without mutating policy.
+	effectiveB := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v},
+		RevisionSchemaHash: revBHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingB, DeclaredScenarios: []OperationScenario{t2v}, Verifications: verifsB},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	})
+	assert.Equal(t, []OperationScenario{t2v}, effectiveB)
+
+	// Step 3: Preview switches B -> A -> original policy automatically restores both scenarios.
+	effectiveA2 := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v, i2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v, i2v}, Verifications: verifsA},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	})
+	assert.Equal(t, []OperationScenario{i2v, t2v}, effectiveA2)
+
+	// Negative 1: manual_attestation alone must NOT produce effective scenarios.
+	manualOnly := []CapabilityVerification{
+		{
+			BindingID:         bindingA.ID,
+			Operation:         t2v.Operation,
+			Scenario:          t2v.Scenario,
+			ContractHash:      revAHash,
+			ConfigFingerprint: bindingA.ConfigFingerprint,
+			EvidenceKind:      EvidenceKindManualAttestation,
+			Result:            VerificationResultPassed,
+			VerifiedAt:        now - 10,
+			ExpiresAt:         now + 3600,
+		},
+	}
+	effectiveManual := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v}, Verifications: manualOnly},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	})
+	assert.Empty(t, effectiveManual)
+
+	// Negative 2: ConfigFingerprint mismatch invalidates evidence.
+	driftedBinding := bindingA
+	driftedBinding.ConfigFingerprint = SHA256Hex("binding-a-config-drifted")
+	effectiveDrifted := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v, i2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: driftedBinding, DeclaredScenarios: []OperationScenario{t2v, i2v}, Verifications: verifsA},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now,
+	})
+	assert.Empty(t, effectiveDrifted)
+
+	// Negative 3: Expired contract_test evidence (ExpiresAt <= Now) is not effective.
+	effectiveExpired := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v, i2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v, i2v}, Verifications: verifsA},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		Now:             now + 3600, // equals ExpiresAt
+	})
+	assert.Empty(t, effectiveExpired)
+
+	// Key scope intersection narrows effective scenarios to key's declared subset.
+	effectiveKeyScoped := ComputeEffectiveScenarios(EffectiveScenariosInput{
+		RevisionScenarios:  []OperationScenario{t2v, i2v},
+		RevisionSchemaHash: revAHash,
+		Bindings: []EffectiveBindingInput{
+			{Binding: bindingA, DeclaredScenarios: []OperationScenario{t2v, i2v}, Verifications: verifsA},
+		},
+		PolicyScenarios: policyScenarios,
+		PolicyActive:    true,
+		KeyScenarios:    []OperationScenario{i2v},
+		ApplyKeyScope:   true,
+		Now:             now,
+	})
+	assert.Equal(t, []OperationScenario{i2v}, effectiveKeyScoped)
+}

@@ -1,0 +1,74 @@
+package maas
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"gorm.io/gorm"
+)
+
+// AllModels returns pointers to all 11 MaaS P1 GORM models in dependency order.
+func AllModels() []any {
+	return []any{
+		&Organization{},
+		&OrganizationMember{},
+		&Project{},
+		&ProjectMember{},
+		&ModelProduct{},
+		&CatalogModel{},
+		&ModelRevision{},
+		&EndpointBinding{},
+		&CapabilityVerification{},
+		&ProjectModelPolicy{},
+		&ProjectKey{},
+	}
+}
+
+// AllTableNames returns the explicit maas_* table names for all 11 P1 models.
+func AllTableNames() []string {
+	return []string{
+		Organization{}.TableName(),
+		OrganizationMember{}.TableName(),
+		Project{}.TableName(),
+		ProjectMember{}.TableName(),
+		ModelProduct{}.TableName(),
+		CatalogModel{}.TableName(),
+		ModelRevision{}.TableName(),
+		EndpointBinding{}.TableName(),
+		CapabilityVerification{}.TableName(),
+		ProjectModelPolicy{}.TableName(),
+		ProjectKey{}.TableName(),
+	}
+}
+
+// MigrateMaaS idempotently creates or updates all 11 MaaS tables and verifies they exist.
+// Intended to be executed serially by `new-api maas-migrate`, not on resident slave nodes.
+func MigrateMaaS(db *gorm.DB) error {
+	if db == nil {
+		return errors.New("maas migration requires a non-nil *gorm.DB")
+	}
+	if err := db.AutoMigrate(AllModels()...); err != nil {
+		return fmt.Errorf("auto-migrate maas tables: %w", err)
+	}
+	return VerifyMaaSSchema(db)
+}
+
+// VerifyMaaSSchema performs a strictly read-only check that all 11 MaaS tables exist.
+// It never issues any DDL and is safe to invoke on resident nodes when MAAS_AUTO_MIGRATE=false.
+func VerifyMaaSSchema(db *gorm.DB) error {
+	if db == nil {
+		return errors.New("maas schema verification requires a non-nil *gorm.DB")
+	}
+	migrator := db.Migrator()
+	var missing []string
+	for _, tableName := range AllTableNames() {
+		if !migrator.HasTable(tableName) {
+			missing = append(missing, tableName)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("maas schema not ready: missing tables: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
