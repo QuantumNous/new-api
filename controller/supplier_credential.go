@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -22,25 +23,14 @@ import (
 
 // Cloud types of supplier channels, as the gateway and pool_model_map name them.
 const (
-	poolCloudAWS       = "aws"
-	poolCloudAzure     = "azure"
-	poolCloudGCP       = "gcp"
-	poolCloudAnthropic = "anthropic"
+	poolCloudAWS       = model.PoolCloudAWS
+	poolCloudAzure     = model.PoolCloudAzure
+	poolCloudGCP       = model.PoolCloudGCP
+	poolCloudAnthropic = model.PoolCloudAnthropic
 )
 
 func poolCloudType(channelType int) string {
-	switch channelType {
-	case constant.ChannelTypeAws:
-		return poolCloudAWS
-	case constant.ChannelTypeAzure:
-		return poolCloudAzure
-	case constant.ChannelTypeVertexAi:
-		return poolCloudGCP
-	case constant.ChannelTypeAnthropic:
-		return poolCloudAnthropic
-	default:
-		return ""
-	}
+	return model.PoolCloudType(channelType)
 }
 
 func validPoolCloudType(cloudType string) bool {

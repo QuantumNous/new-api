@@ -167,6 +167,9 @@ func main() {
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
 
+	// Pool usage hourly summary (pool_request_logs -> pool_usage_hourly), on the master node every 5 minutes
+	service.StartPoolUsageHourlyTask()
+
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()

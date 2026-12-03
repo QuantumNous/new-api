@@ -1,8 +1,9 @@
--- 90：只读核对授权。01–03（含 02、02b、02c）跑完后执行，每一行 expected 应等于 actual。
+-- 90：只读核对授权。01–03（含 02、02b、02c、02d）跑完后执行，每一行 expected 应等于 actual。
 -- 在哪跑：隔离区 PolarDB PG 16，库 newapi；以 newapi_app 登录（只读）。
 -- 期望值来自 docs/vendor-pool-pg-contract.md 第 1、5、6 节（12-01 晚对齐网关版；12-02 加配额组；
 --   12-02 晚放宽网关账号授权：全部表读写 + 默认权限，见契约「变更记录」第 11 条；
---   12-03 加 pool_request_logs 三项，见契约「变更记录」第 12 条、第 5.2 节；要求 02c 已跑）。
+--   12-03 加 pool_request_logs 三项，见契约「变更记录」第 12 条、第 5.2 节；要求 02c 已跑；
+--   12-03 加 pool_usage_hourly 一项，见契约「变更记录」第 14 条、第 5.3 节；要求 02d 已跑）。
 
 SELECT 'db owner' AS item, 'newapi_app' AS expected, pg_get_userbyid(datdba)::text AS actual
   FROM pg_database WHERE datname = 'newapi'
@@ -99,4 +100,9 @@ UNION ALL
 SELECT 'pool_request_logs unique index on log_id', 'uidx_prl_log_id',
        coalesce(max(indexname::text), 'missing')
   FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'pool_request_logs'
-   AND indexname = 'uidx_prl_log_id' AND indexdef LIKE 'CREATE UNIQUE INDEX%(log_id)%';
+   AND indexname = 'uidx_prl_log_id' AND indexdef LIKE 'CREATE UNIQUE INDEX%(log_id)%'
+UNION ALL
+-- 12-03 号池消耗统计（契约第 5.3 节）：表由 02d 以 newapi_app 建；表不在时这一行是 missing。
+SELECT 'pool_usage_hourly exists, owner', 'newapi_app',
+       coalesce(max(tableowner::text), 'missing')
+  FROM pg_tables WHERE schemaname = 'public' AND tablename = 'pool_usage_hourly';

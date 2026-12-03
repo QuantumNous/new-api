@@ -47,6 +47,12 @@
 | 12 | 契约草案《号池请求日志 `pool_request_logs`：网关写、New API 读》（12-03） | 新表 `pool_request_logs`：网关每次在号池候选上真正向上游发了请求就写一行（一次尝试一行），保留 30 天；部署以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql` 建（在 03 之前；03 的默认权限已覆盖 `newapi_app` 新建的表和序列，03 不改）。New API 不建、不迁移、不写，只读：号商 `GET /api/supplier/logs`、`/api/supplier/logs/stat`（自动按本家 `supplier_id` 过滤），管理员 `GET /api/pool/logs`、`/api/pool/logs/stat`（渠道读权限，可选 `supplier_id`）；表不存在时列表空、统计全 0。不进 New API 的 `logs` 表（那张表跟计费、用户额度绑定）。`sql/90` 加三项核对 | 第 1、5.2、7、8 节；`sql/02c`、`sql/90` |
 | 13 | PR #45 的 CI 审查（12-03 晚）：网关批量写失败后整批重试，若 PG 已提交而确认丢失会写两遍 | `pool_request_logs` 加列 `log_id uuid`（可空）与唯一索引 `uidx_prl_log_id`；网关入队时每行生成固定的 `log_id`，重试沿用，`INSERT … ON CONFLICT (log_id) DO NOTHING`。已建好的表重跑 `sql/02c` 即补上（`ADD COLUMN IF NOT EXISTS`）。New API 读不受影响。`sql/90` 加一项核对 | 第 5.2 节；`sql/02c`、`sql/90` |
 
+## 变更记录（12-03，号池消耗统计 pool_usage_hourly）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 14 | 《号池消耗统计（小时汇总表 + 导出）契约》（12-03，用户已批准开工；方案页 d7791e10036e0911、交互原型 v3 1e80d104f119cb9b） | 新表 `pool_usage_hourly`：按 整点 × key × 模型 × 来源 一行，部署以 `newapi_app` 跑 `sql/02d_pool_usage_hourly.sql` 建（02c 之后；03 的默认权限已覆盖，03 不改），不分区、保留 5 年、系统不做任何自动清理。New API 不建、不迁移；主节点每 5 分钟从 `pool_request_logs` 重算 `source = 0` 的行（水位与「数据更新到」存 `options` 表 `PoolUsageHourlyWatermark`、`PoolUsageHourlyLastRunAt`），`source = 1`（补录）永不覆盖。新接口只读：号商 `GET /api/supplier/usage`、`/api/supplier/usage/export`（本家），管理员 `GET /api/pool/usage`、`/api/pool/usage/export`（渠道读权限，可选 `supplier_id`）。表不存在时任务跳过、列表空、合计 0、导出只有表头。`sql/90` 加一项核对 | 第 1、5.3、7、8 节；`sql/02d`、`sql/90` |
+
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
 | 对象 | 谁做 | 怎么做 | 幂等 |
@@ -57,6 +63,7 @@
 | `channels.quota_group_id`、`pool_region`，`pool_model_map.output_burndown`，`quota_groups`、`quota_group_limits`（12-02） | New API 启动迁移（AutoMigrate） | 加列带默认值（`0`、`''`、`1`），不回填；建两张表 | 是 |
 | `group_stats`（12-02） | 部署，以 `newapi_app` 跑 `sql/02b_group_stats.sql`，在 03 之前 | `CREATE TABLE IF NOT EXISTS`。New API 读之前看表在不在，不在时组的 `stats` 为空数组 | 是 |
 | `pool_request_logs`（12-03） | 部署，以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql`，在 03 之前（已跑过 12-02 晚版 03 的库，默认权限会给新表和序列自动授权，不用重跑 03；重跑也无害） | `CREATE TABLE IF NOT EXISTS` 加四个 `CREATE INDEX IF NOT EXISTS`。New API 读之前看表在不在，不在时日志列表空、统计全 0，所以先发 New API、后跑 02c 也不会报错 | 是 |
+| `pool_usage_hourly`（12-03 消耗统计） | 部署，以 `newapi_app` 跑 `sql/02d_pool_usage_hourly.sql`，在 02c 之后（默认权限给新表自动授权，03 不用重跑） | `CREATE TABLE IF NOT EXISTS` 加一个 `CREATE INDEX IF NOT EXISTS`。New API 的汇总任务和接口先看表在不在，不在时任务跳过、接口返回空，所以先发 New API、后跑 02d 也不会报错；表建好后下一轮任务（≤ 5 分钟）首次回补 30 天 | 是 |
 | 网关账号 | 部署 | 已经建过 `gateway_ro` 的库：用高权限账号 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（授权跟着角色走；PG 14 起默认的 SCRAM 密码改名后仍有效，MD5 密码会被清空、要重设），或者新建 `gateway_pool` 再对 `gateway_ro` 执行第 6 节 GRANT 的反向 REVOKE。然后以 `newapi_app` 重跑 `sql/03_gateway_grants.sql`（12-02 晚起是全表读写加默认权限，以后加列加表不用再补授权；变更记录第 11 条） | 03 可重复执行，跑过旧版 03 的库直接重跑 |
 
 ## 1. 表的归属
@@ -73,6 +80,7 @@
 | `quota_group_limits`（12-02） | New API 启动迁移 | New API | 读写（约定只读） |
 | `group_stats`（12-02） | 部署时由 `newapi_app` 执行 `sql/02b_group_stats.sql`（New API 代码不建、不迁移） | 网关（New API 只在删组时删该组的行） | 读写 |
 | `pool_request_logs`、序列 `pool_request_logs_id_seq`（12-03） | 部署时由 `newapi_app` 执行 `sql/02c_pool_request_logs.sql`（New API 代码不建、不迁移） | 网关（写入和 30 天清理；New API 只读） | 读写（约定只 `INSERT`、`SELECT`、`DELETE`）；序列 `USAGE, SELECT, UPDATE`（默认权限给的） |
+| `pool_usage_hourly`（12-03） | 部署时由 `newapi_app` 执行 `sql/02d_pool_usage_hourly.sql`（New API 代码不建、不迁移） | New API 主节点的汇总任务（`source = 0`）；一次性补录脚本（`source = 1`）。系统不删任何行 | 读写（约定上网关不读不写） |
 | 其它表（`users`、`tokens`、`options` 等 New API 自己的表） | New API 启动迁移 | New API | 读写（12-02 晚放宽后有权限；约定上网关不读不写） |
 
 New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 没有行时，号商看到的状态是 `pending`、数值是 0、时间是 `null`，渠道照常列出。
@@ -511,6 +519,50 @@ CREATE UNIQUE INDEX IF NOT EXISTS uidx_prl_log_id ON pool_request_logs (log_id);
 
 New API 怎么读见第 7 节「号池请求日志」。
 
+### 5.3 号池消耗统计 `pool_usage_hourly`（12-03）
+
+目的：号商和管理员按小时或按天（北京时间）看、导出每把 key 的请求数、token 和官方标价金额。明细 `pool_request_logs` 只留 30 天，这张表留 5 年；补录（明细之前的历史，来自监控指标按小时拆分）也进这张表。
+
+由部署以 `newapi_app` 身份执行（`deploy/vendor-iso/sql/02d_pool_usage_hourly.sql` 与下面一致；在 02c 之后；New API 代码不建、不迁移）：
+
+```sql
+CREATE TABLE IF NOT EXISTS pool_usage_hourly (
+    hour_start         timestamptz  NOT NULL,              -- 整点（UTC 存储；按北京时间合天在查询时做）
+    channel_id         bigint       NOT NULL,              -- key = channels.id
+    model              varchar(128) NOT NULL DEFAULT '',   -- pool_request_logs.model（我们的模型名）
+    source             smallint     NOT NULL DEFAULT 0,    -- 0 = 日志汇总（定时任务写，会被重算覆盖）；1 = 补录（一次性脚本写，任务永不覆盖）
+    supplier_id        bigint       NOT NULL,
+    quota_group_id     bigint       NOT NULL DEFAULT 0,
+    cloud_type         varchar(32)  NOT NULL DEFAULT '',   -- 汇总时从 channels 取（New API 判云类型的现有函数）
+    region             varchar(64)  NOT NULL DEFAULT '',   -- 汇总时从 channels.pool_region 取
+    requests           bigint       NOT NULL DEFAULT 0,
+    success            bigint       NOT NULL DEFAULT 0,    -- outcome = 'ok'
+    rate_limited       bigint       NOT NULL DEFAULT 0,    -- outcome = 'rate_limited'
+    errors             bigint       NOT NULL DEFAULT 0,    -- 其余 outcome
+    input_tokens       bigint       NOT NULL DEFAULT 0,
+    output_tokens      bigint       NOT NULL DEFAULT 0,
+    cache_read_tokens  bigint       NOT NULL DEFAULT 0,
+    cache_write_tokens bigint       NOT NULL DEFAULT 0,
+    list_cost_usd      double precision NOT NULL DEFAULT 0, -- = sum(pool_request_logs.list_cost_usd)，官方标价，不在 New API 里重算
+    updated_at         timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (hour_start, channel_id, model, source)
+);
+CREATE INDEX IF NOT EXISTS idx_puh_supplier_hour ON pool_usage_hourly (supplier_id, hour_start);
+```
+
+不分区；保留 5 年；**系统不做任何自动清理**（要清由人工删）。授权：03 的默认权限已覆盖 `newapi_app` 新建的表，03 不改；`sql/90_verify.sql` 核对表存在且 owner 为 `newapi_app`。
+
+**汇总任务**（New API，`model/pool_usage_hourly.go` 的 `RefreshPoolUsageHourly`，`service/pool_usage_hourly_task.go` 起）
+
+- 只在主节点跑（`common.IsMasterNode`，即 `NODE_TYPE` 不是 `slave`），启动时跑一次，之后每 5 分钟一次；同一进程上一轮没跑完时跳过这一轮。PG 上每个事务开头 `pg_try_advisory_xact_lock(8101816765911495521)`（常量 `0x706f6f6c5f757361`），拿不到就结束这一轮、不写水位（多个主节点不会同时汇总）；SQLite 不加锁。MySQL 不支持，任务跳过、接口返回空。
+- 范围 `[from, to)`：`to` = 当前整点 + 1 小时（含进行中的小时）；`from` = min(当前整点 − 3 小时, 水位)，且不早于 now − 30 天（向上取整到整点：明细保留期内还完整的最早一小时，避免用被网关删掉一半的明细覆盖已经汇总好的整小时）。没有水位（首次）时 `from` = now − 30 天（同样取整）。范围超过 1 天时按天分批，每批一个事务。
+- 每批一个事务：`DELETE FROM pool_usage_hourly WHERE source = 0 AND hour_start >= from AND hour_start < to`，再 `INSERT … SELECT` 从 `pool_request_logs`（`created_at` 在 `[from, to)`）按 (`date_trunc('hour', created_at, 'UTC')`, `channel_id`, `model`) 汇总：`requests` = 行数，`success` = `outcome = 'ok'`，`rate_limited` = `outcome = 'rate_limited'`，`errors` = 其余，token 与 `list_cost_usd` 求和；`supplier_id`、`quota_group_id` 取该组最新一行（`created_at DESC, id DESC`）的值；`cloud_type` 由 `channels.type` 按 New API 判云类型的函数（`model.PoolCloudType`：33 → `aws`、3 → `azure`、41 → `gcp`、14 → `anthropic`）换算，`region` = `channels.pool_region`，渠道不在了都是 `''`。`source = 1` 的行永不动。
+- 全部批次成功后写 `options`：`PoolUsageHourlyWatermark` = `to − 3h`、`PoolUsageHourlyLastRunAt` = 本轮开始时间（都是 unix 秒）。直接写 `options` 表，不走 `UpdateOption`（不触发全节点重载配置）；接口直接从表里读，任何节点看到的都一样。
+- 失败（任一批）只打日志，水位不动，下轮从同一水位重来；不影响其它功能。`pool_usage_hourly` 或 `pool_request_logs` 不存在时什么都不做。
+- 补录脚本（不在 New API 里）写 `source = 1` 的行，同一 (整点, key, 模型) 可以与 `source = 0` 的行并存；接口把两者相加，来源标 `mixed`。
+
+New API 怎么读见第 7 节「号池消耗统计」。
+
 ## 6. 角色与授权
 
 | 角色 | 用途 | 权限 |
@@ -565,6 +617,8 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `GET /api/pool/keys` | 管理员 | 12-03。只读，跨家看号商 key 的状态和消耗（渠道读权限），见下面「管理员看号商 key」 |
 | `GET /api/supplier/logs`、`GET /api/supplier/logs/stat` | 号商 | 12-03。只读，本家 key 的号池请求日志和统计（自动按本家 `supplier_id` 过滤），见下面「号池请求日志」 |
 | `GET /api/pool/logs`、`GET /api/pool/logs/stat` | 管理员 | 12-03。只读，跨家看号池请求日志和统计（渠道读权限，可选 `supplier_id`），见下面「号池请求日志」 |
+| `GET /api/supplier/usage`、`GET /api/supplier/usage/export` | 号商 | 12-03。只读，本家 key 的消耗统计与 CSV 导出（自动按本家 `supplier_id` 过滤），见下面「号池消耗统计」 |
+| `GET /api/pool/usage`、`GET /api/pool/usage/export` | 管理员 | 12-03。只读，跨家看消耗统计与导出（渠道读权限，可选 `supplier_id`），见下面「号池消耗统计」 |
 
 **上 key**（`POST /api/channel/`）
 
@@ -694,6 +748,58 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 统计返回 `{"success": true, "message": "", "data": {"list_cost_usd": x, "requests": n, "rpm": r, "tpm": t}}`：`list_cost_usd`（求和）、`requests`（行数）按同样的筛选条件（含时间范围）；`rpm`、`tpm` 是同样筛选条件、忽略时间范围下，`created_at` 在最近 60 秒内的行数和 token 数（`input_tokens + output_tokens + cache_read_tokens + cache_write_tokens`）。
 - 表不存在（02c 还没跑）时：列表 `items` 为 `[]`、`total` 为 0，统计全 0，不报错。
 
+**号池消耗统计**（12-03，`/api/supplier/usage[/export]`、`/api/pool/usage[/export]`，读第 5.3 节的 `pool_usage_hourly`）
+
+- 权限同「号池请求日志」：号商要 `vendor_channel:manage` 且绑定了非 `internal` 的供应商，强制本家（按 `pool_usage_hourly.supplier_id` 过滤，别家的 `channel_id` 查不到，`supplier_id` 参数忽略，key 名、组名只在本家找）；管理员要渠道读（`authz.ChannelRead`）。未登录 401，没权限 403。
+- 查询参数（四个接口相同，管理员多 `supplier_id`）：
+
+| 参数 | 取值 | 缺省与校验 |
+| --- | --- | --- |
+| `start_timestamp`、`end_timestamp` | unix 秒，左闭右开 | 必填，必须整点；`granularity=day` 时还必须是北京时间 0 点。`end <= start` 时 `invalid_time_range` |
+| `granularity` | `hour` / `day` | `day`。`hour` 最多 31 天，`day` 最多 366 天，超了 `invalid_time_range` |
+| `tz` | `+08:00` | 只接受这个值（不填同它；没编码的 `+` 读成空格，也接受） |
+| `channel_ids` | 逗号分隔的正整数 | 空 = 全部；最多 1000 个 |
+| `dim` | `key` / `group` / `all` | `key` |
+| `split_model` | `true` / `false` | `false` |
+| `include_zero` | `true` / `false` | `false`；只对 `dim=key` 生效 |
+| `quota_group_id` | 非负整数 | `0` 只查不在组的行 |
+| `model`、`cloud_type`、`region` | 精确匹配 | |
+| `p`、`page_size` | 页码、每页行数 | `1`、`50`；`page_size` 最大 200，`0` 或负数按 50；只影响列表，不影响导出 |
+| `supplier_id` | 只管理员 | 正整数 |
+
+  其它参数不合法时 `message` 以 `invalid_parameter` 开头。
+- 时段：`hour` 为每个整点；`day` 为北京时间的自然日（PG：`date_trunc('day', hour_start AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'`；SQLite 用 +8 小时的固定偏移，两者一致：中国不用夏令时）。UTC 15:00–16:00 的数据归入北京时间次日。
+- 每行是 (时段, `dim` 的主键[, 模型]) 的合计；同一 (整点, key, 模型) 的 `source = 0` 与 `source = 1` 行相加。`dim=key` 行的 `quota_group_id`、`cloud_type`、`region` 取该 key 在这个时段最后一个小时的值；`dim=group` 按 `pool_usage_hourly.quota_group_id`（汇总时的组）分组，`key_count` 是该组该时段有消耗的不同 key 数；`dim=all` 只按时段。
+- 列表返回：
+
+```json
+{"success": true, "message": "", "data": {
+  "items": [{"period_start": 1764604800, "period_end": 1764691200,
+    "channel_id": 8812, "channel_name": "corewise-1", "quota_group_id": 7, "quota_group_name": "acct-east",
+    "cloud_type": "aws", "region": "us-east-1",
+    "requests": 120, "success": 110, "rate_limited": 6, "errors": 4,
+    "input_tokens": 120000, "output_tokens": 30000, "cache_read_tokens": 80000, "cache_write_tokens": 0,
+    "list_cost_usd": 1.2345, "source": "log", "in_progress": false}],
+  "total": 1, "page": 1, "page_size": 50,
+  "group_totals": [{"channel_id": 8812, "requests": 120, "success": 110, "rate_limited": 6, "errors": 4,
+    "input_tokens": 120000, "output_tokens": 30000, "cache_read_tokens": 80000, "cache_write_tokens": 0, "list_cost_usd": 1.2345}],
+  "totals": {"requests": 120, "success": 110, "rate_limited": 6, "errors": 4, "input_tokens": 120000, "output_tokens": 30000,
+    "cache_read_tokens": 80000, "cache_write_tokens": 0, "list_cost_usd": 1.2345, "success_rate": 0.9166666666666666},
+  "updated_at": 1764720300,
+  "supplier_name": "Corewise",
+  "health": {"lag_seconds": 120, "zero_cost_hours": 0}
+}}
+```
+
+  - `items` 排序：`dim` 主键（`channel_id` / `quota_group_id`）↑、`period_start` ↑、`model` ↑。`channel_id`、`channel_name`、`quota_group_id`、`quota_group_name`、`cloud_type`、`region` 只在 `dim=key` 出现；`dim=group` 有 `quota_group_id`、`quota_group_name`、`key_count`；`model` 只在 `split_model=true` 时出现。名字查不到为空串。
+  - `source`：`log`（只有 `source = 0`）、`backfill`（只有 `source = 1`）、`mixed`（两者都有）、`none`（`include_zero` 补的零行）。`in_progress` = `period_end` > 现在。
+  - `include_zero=true`（仅 `dim=key`）：整段没有任何行的 key 各给一行全 0，`period_start`/`period_end` 是整段的起止，`source` 为 `none`，排在它的 `channel_id` 位置；哪些 key 按当前 `channels`：本家（管理员不填 `supplier_id` 时为全部供应商渠道 `supplier_id > 0`）、`channel_ids`、`quota_group_id`、`cloud_type`（换算成渠道类型）、`region`（`pool_region`）筛选，`model` 不参与；`split_model` 时零行的 `model` 为 `''`。零行计入 `total` 和 `group_totals`。
+  - `total` 是整段的总行数（含零行）；`group_totals`：`dim=key` 每把 key 的整段小计（数值字段 + `channel_id`，按 `channel_id` ↑，含零行的 key），`dim=group` 每组的小计（数值字段 + `quota_group_id`），`dim=all` 为 `[]`；`totals` 整段合计，`success_rate` = `success / requests`（0–1），没有请求时为 `null`。
+  - `updated_at` = `PoolUsageHourlyLastRunAt`（任务还没成功跑过时为 `null`）。
+  - 只有管理员接口有 `supplier_name`（填了 `supplier_id` 时为该家名称，否则 `null`）与 `health`：`lag_seconds` = 现在 − `PoolUsageHourlyLastRunAt`（没有时 `null`），`zero_cost_hours` = 同一筛选下 token 之和 > 0 且 `list_cost_usd` 之和 = 0 的 (整点, key) 数（提示漏配价格）。
+- 导出 `…/usage/export`：同参数（`p`、`page_size` 不起作用），整段全部行、不分页、不含小计与合计行，顺序与列表相同（Key ID ↑、时间 ↑）。`Content-Type: text/csv; charset=utf-8`，正文以 UTF-8 BOM 开头，CRLF 换行。`Content-Disposition: attachment; filename="<ASCII 名>"; filename*=UTF-8''<RFC 5987 编码>`，文件名 `<supplier_code>_<按天|按小时>_<时段>_UTC+8.csv`（ASCII 名把粒度写成 `day` / `hour`）：两端都是北京时间 0 点时 `<时段>` = `YYYYMMDD-YYYYMMDD`（结束日含当天），否则 `YYYYMMDDTHHMM-YYYYMMDDTHHMM`（结束在 0 点时写前一天的 `T2400`，与原型 v3 一致）；`supplier_code` 为号商本家或管理员 `supplier_id` 那家的 code，管理员不填为 `all`。列（`dim=key`）：时段开始(北京时间)、时段结束、Key ID、Key 名称、配额组、云类型、区域、[模型]、请求数、成功、限流、失败、输入token、输出token、缓存读token、缓存写token、金额USD(官方标价)、数据来源；`dim=group` 把 Key 那五列换成 配额组、Key 数，`dim=all` 没有这几列。时间写 `YYYY-MM-DD HH:MM`（北京时间），时段结束用次日 `00:00` 而不是 `24:00`；配额组写组名，不在组写 `无`，组名查不到写 `#<id>`；金额保留 6 位小数；数据来源 `实时` / `补录` / `实时+补录` / `无消耗`。Key 名称、配额组名、模型、区域以 `=`、`+`、`-`、`@`、制表符或回车开头时前面加一个 `'`，防止表格软件把号商起的名字当公式执行（列表接口里的名字不变）；ASCII 文件名里字母、数字和 `._+-` 以外的字符换成 `_`。
+- 表不存在（02d 还没跑）时：列表 `items`、`group_totals` 为 `[]`，`total` 为 0，`totals` 全 0（`success_rate` 为 `null`）；导出只有表头。
+
 ## 8. 验证记录
 
 - `router/vendor_channel_test.go` 的 `TestVendorChannelIsolation` 在 SQLite 和 PostgreSQL 16（一次性容器）上都通过；`key_stats` 用的是从本文第 5 节读出的 DDL 原文。
@@ -703,3 +809,4 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 12-02 配额组：`router/quota_group_test.go` 在 SQLite 和 PG 16 上都通过（号商只见本家组；关联校验云类型、`aws_api_type`、区域、别家 key、已下线 key 全拒且不部分写入；删非空组被拒；上 key `quota_group_mismatch`；`PUT` 改组与移出；`output_burndown` 校验；`group_stats` 不存在时组列表照常）。PG 上 `TestGatewayPoolQuotaGroupGrants` 以 `gateway_pool` 身份：读得到 `channels.quota_group_id`、`pool_region` 和 `quota_groups` 的 12 列（含 `account_fingerprint`）、`quota_group_limits`，读得到 `account_fingerprint`，读不到 `name`、`account_label`（`WHERE` 里引用也被拒），能写 `group_stats`、不能 `DELETE`（12-02 晚起改了，见本节末条）。`TestGatewayGrantsSQLMatchesContract` 保证 `sql/03`、`sql/02b` 与本文第 6、5.1 节逐条一致。`TestSupplierPoolUpgradeMigration` 从 main@0e3745625 的结构（无配额组）升级并重复启动，幂等。`sql/02`、`02b`、`03` 在 PG 16 上重复执行两遍无报错，`90` 的配额组各项一致。
 - 12-02 晚放宽网关账号授权（变更记录第 11 条）：`go test ./router/ -run 'Vendor|Pool|Quota|Gateway'` 在 SQLite 和 PG 16 一次性容器上都通过。PG 上以 `gateway_pool` 身份：`TestGatewayPoolGrants` 读得到 `channels` 的 `base_url`、`key_fingerprint`、`pool_standby`（`WHERE` 里写 `pool_standby` 也照常，结果仍只有持有行），读得到 `users`；`DELETE key_stats` 成功；能 `UPDATE`、`DELETE` 可见的供应商渠道，对平台渠道和候补渠道 `UPDATE`、`DELETE` 影响 0 行，`INSERT` 平台渠道或候补渠道、把可见行改成平台渠道都被行级策略拒绝（这几条写在事务里，跑完回滚）；owner 之后新建的表（带 `BIGSERIAL`）不补授权就能增删改查；`TRUNCATE`、在 `public` 下 `CREATE TABLE` 仍被拒。`TestGatewayPoolQuotaGroupGrants` 读得到 `quota_groups` 全列，能改 `quota_groups`、删 `quota_group_limits`、`DELETE group_stats`。`TestGatewayRoleSeesNoStandbyKey` 读得到 `channels` 全列、仍看不到候补和平台渠道。负向对照：从第 6 节代码块和 `sql/03` 去掉 `GRANT ... ON ALL TABLES` 后上面三个测试变红，装回后恢复。旧库升级：同一容器建库 `newapi`（owner `newapi_app`）、New API 启动迁移后按 01、02、02b、旧版 03（ee8b35699）执行，新版 90 报 4 项不一致（缺表授权、缺序列授权、默认权限未设、策略仍是 `SELECT`）；再跑新版 03，新版 90 的 16 行全部一致，重跑 03 后仍一致；91、92 以 `gateway_pool` 跑通；按 RUNBOOK 的回滚语句收紧并重跑旧版 03，旧版 90 的 26 行全部一致。
 - 12-03 号池请求日志（变更记录第 12 条）：`router/pool_request_logs_test.go` 在 SQLite 和 PG 16 一次性容器上都通过，表用的是从本文第 5.2 节读出的 DDL 原文（SQLite 上把 `bigserial PRIMARY KEY` 换成 `INTEGER PRIMARY KEY AUTOINCREMENT`、`timestamptz` 换成 `TIMESTAMP`）。覆盖：表不存在时列表空、统计全 0；号商只看到本家（别家的 `channel_id` 查不到，`supplier_id` 参数忽略，关联名字只在本家找）；管理员看全部、`supplier_id` 过滤、`supplier_name` 只在管理员接口出现；`channel_id`、`model_name`（`model` 或 `upstream_model`）、`quota_group_id`（含 `0`）、`type`、`outcome`、`request_id` 逐个与组合；时间范围默认 24 小时、两端都含、31 天上限；`created_at DESC, id DESC`；`page_size` 默认 20、上限 100；统计的求和、计数与最近 60 秒的 `rpm`、`tpm`（忽略时间范围、其它筛选照常）；未登录 401、没权限 403。`TestPoolRequestLogsSQLMatchesContract` 保证 `sql/02c` 与第 5.2 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`，只建最小的 `channels`、`suppliers`）：跑 03 后 90 的三项新核对为 `missing`；跑 02c（重复两遍，第二遍只有 already exists NOTICE）后三项一致，没有重跑 03；`SET ROLE gateway_pool` 后用 `INSERT ... SELECT FROM unnest(...)` 写两行、`SELECT`、按第 5.2 节的 `ctid IN (SELECT ... LIMIT 5000)` 删掉 30 天前的那行都成功。
+- 12-03 号池消耗统计（变更记录第 14 条）：`router/pool_usage_hourly_test.go` 在 SQLite 和 PG 16 一次性容器上都通过（PG 上另以会话时区 `Asia/Kolkata`（+05:30）重跑一遍，结果相同），表用的是从本文第 5.3 节读出的 DDL 原文（SQLite 上把 `timestamptz` 换成 `TIMESTAMP`、`now()` 换成 `CURRENT_TIMESTAMP`）。汇总任务：两张表任一不存在时跳过、不写 `options`；首次从 now − 30 天（取整到整点）跑到当前小时 + 1，按天分批，汇总表逐行与 Go 里按同一规则算的期望值一致（`supplier_id`、`quota_group_id` 取最新一行，`cloud_type`、`region` 来自 `channels`，渠道不在了为空）；水位 = `to − 3h`、`LastRunAt` = 本轮时间；重跑结果不变；回看 3 小时内的晚到数据被收进、更早的不收，把水位拨回 10 小时（模拟停机）后收进；水位早于 30 天时从 30 天起；30 天前的明细永不进表；`source = 1` 的行不被覆盖；某批失败时整批回滚（删掉的行还在）、水位与 `LastRunAt` 不动，下一轮从同一水位补上；PG 上另一个连接持有 advisory 锁时本轮跳过、不写 `options`。接口：号商只见本家（别家的 `channel_ids` 查不到、`supplier_id` 参数忽略）；管理员看全部、`supplier_id` 过滤，`supplier_name`、`health`（`lag_seconds`、`zero_cost_hours`）只在管理员接口出现；`hour` / `day` 两种粒度、`dim=key|group|all`、`split_model` 的每一行与按汇总表算的期望值逐行一致，`totals` 与直接对 `pool_request_logs`（加 `source = 1` 的行）求和一致；UTC 15:30 归入北京时间前一天、UTC 16:30 归入当天；`group_totals`、`totals` 与行求和一致，`success_rate`；`source` 四种取值；`in_progress`；`include_zero` 的零行位置、计数与分页（`page_size` 取 1–4 逐页拼起来与一页全取相同），平台渠道不出现；`model`、`quota_group_id`（含 0）、`cloud_type`、`region`、`channel_ids` 筛选；`page_size` 默认 50、上限 200；整点、北京时间 0 点、31 / 366 天上限、`tz`、`dim`、布尔值、`channel_ids` 个数等校验；导出的表头（三种 `dim`、`split_model`）、BOM、行数、顺序、逐格内容、结束时间写次日 `00:00`、文件名（按天；按小时含 `T2400`；RFC 5987 编码；管理员不填 `supplier_id` 为 `all`）、公式前缀；未登录 401、没权限 403。`TestPoolUsageHourlySQLMatchesContract` 保证 `sql/02d` 与第 5.3 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`）：以 `newapi_app` 跑 02d 两遍（第二遍只有 already exists NOTICE），90 的新核对项 `pool_usage_hourly exists, owner` 为 `newapi_app`。
