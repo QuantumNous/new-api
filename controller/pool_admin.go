@@ -110,7 +110,7 @@ func AdminUpdateChannel(c *gin.Context) {
 }
 
 // supplierSensitiveChange reports the first sensitive field the edit would
-// change: other settings, or another quota group. A new key or another type is refused for every
+// change: other settings, another APIM base URL, or another quota group. A new key or another type is refused for every
 // caller (errSupplierCredentialImmutable), and the other sensitive channel
 // fields are never stored on a supplier channel.
 func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
@@ -124,8 +124,17 @@ func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
 		return "", false
 	}
 	if _, ok := requestData["settings"]; ok {
-		if settings, err := sanitizeSupplierSettings(origin.Type, input.Settings); err != nil || settings != origin.OtherSettings {
+		if settings, err := sanitizeSupplierSettings(origin.Type, input.Settings, storedSupplierBaseURL(&origin)); err != nil || settings != origin.OtherSettings {
 			return "settings", true
+		}
+	}
+	// Moving an Azure APIM key to another address changes where its requests
+	// go, like settings. A value that would be refused anyway (invalid,
+	// empty, or a base URL for a key named by azure_resource) is left to
+	// updateSupplierChannel, so everyone gets the same refusal.
+	if sent, ok := sentSupplierBaseURL(requestData, input.BaseURL); ok {
+		if stored := storedSupplierBaseURL(&origin); stored != "" && sent != stored && azureAPIMBaseURLPattern.MatchString(sent) {
+			return "base_url", true
 		}
 	}
 	// Moving a key into, between or out of quota groups needs what

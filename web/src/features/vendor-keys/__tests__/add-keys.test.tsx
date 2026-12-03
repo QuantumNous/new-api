@@ -30,6 +30,8 @@ import {
   buildAddKeysRequest,
   countUploadKeys,
   exceedsUploadLimit,
+  invalidAzureBaseUrl,
+  missingAzureTarget,
 } from '../lib/add-keys'
 
 const baseValues: AddKeysFormValues = {
@@ -42,6 +44,7 @@ const baseValues: AddKeysFormValues = {
   quotaGroupId: 0,
   awsApiType: '',
   azureResource: '',
+  azureBaseUrl: '',
   apiVersion: '',
   vertexKeyType: 'json',
   vertexRegion: '',
@@ -101,6 +104,72 @@ describe('add keys request', () => {
     expect(JSON.parse(request.channel.settings ?? '{}')).toEqual({
       azure_resource: 'my-res',
     })
+    expect(request.channel).not.toHaveProperty('base_url')
+  })
+
+  const APIM_URL = 'https://my-apim.azure-api.net/cloud/v1/messages'
+
+  it('sends the trimmed Base URL of an Azure key and no resource name', () => {
+    const request = buildAddKeysRequest({
+      ...baseValues,
+      type: VENDOR_CHANNEL_TYPE.AZURE,
+      azureBaseUrl: `  ${APIM_URL}/  `,
+      azureResource: 'ignored',
+      apiVersion: '2024-10-21',
+    })
+    expect(request.channel.base_url).toBe(APIM_URL)
+    expect(JSON.parse(request.channel.settings ?? '{}')).toEqual({
+      api_version: '2024-10-21',
+    })
+  })
+
+  it('checks the Base URL against the one supported format', () => {
+    const azure = { ...baseValues, type: VENDOR_CHANNEL_TYPE.AZURE }
+    for (const ok of [
+      APIM_URL,
+      `${APIM_URL}/`,
+      ' https://a1.azure-api.net/cloud/v1/messages ',
+    ]) {
+      expect(invalidAzureBaseUrl({ ...azure, azureBaseUrl: ok })).toBe(false)
+    }
+    for (const bad of [
+      'http://my-apim.azure-api.net/cloud/v1/messages',
+      'https://My-Apim.azure-api.net/cloud/v1/messages',
+      'https://a.azure-api.net/cloud/v1/messages',
+      'https://-ab.azure-api.net/cloud/v1/messages',
+      'https://my-apim.azure-api.net/openai/v1/messages',
+      `${APIM_URL}//`,
+      `${APIM_URL}?x=1`,
+      'https://evil.com/my-apim.azure-api.net/cloud/v1/messages',
+    ]) {
+      expect(invalidAzureBaseUrl({ ...azure, azureBaseUrl: bad })).toBe(true)
+    }
+  })
+
+  it('needs a Base URL or a resource name only for Azure', () => {
+    const azure = { ...baseValues, type: VENDOR_CHANNEL_TYPE.AZURE }
+    expect(missingAzureTarget(azure)).toBe(true)
+    expect(missingAzureTarget({ ...azure, azureResource: 'r' })).toBe(false)
+    expect(missingAzureTarget({ ...azure, azureBaseUrl: APIM_URL })).toBe(false)
+    expect(missingAzureTarget(baseValues)).toBe(false)
+  })
+
+  it('never sends base_url for a type other than Azure', () => {
+    for (const type of [
+      VENDOR_CHANNEL_TYPE.AWS,
+      VENDOR_CHANNEL_TYPE.ANTHROPIC,
+      VENDOR_CHANNEL_TYPE.VERTEX,
+    ]) {
+      const request = buildAddKeysRequest({
+        ...baseValues,
+        type,
+        azureBaseUrl: APIM_URL,
+      })
+      expect(request.channel).not.toHaveProperty('base_url')
+      expect(
+        invalidAzureBaseUrl({ ...baseValues, type, azureBaseUrl: 'x' })
+      ).toBe(false)
+    }
   })
 })
 
@@ -188,5 +257,137 @@ describe('add keys dialog', () => {
 
     await screen.findByTestId('add-keys-result')
     expect(screen.getByLabelText('Key')).toHaveValue('')
+  })
+})
+
+describe('add keys dialog, Azure', () => {
+  const APIM_URL = 'https://my-apim.azure-api.net/cloud/v1/messages'
+
+  beforeEach(() => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  async function chooseAzureWithKey() {
+    const user = userEvent.setup()
+    await user.selectOptions(
+      screen.getByLabelText('Type'),
+      String(VENDOR_CHANNEL_TYPE.AZURE)
+    )
+    await user.click(screen.getByLabelText('Key'))
+    await user.paste('azure-key-1')
+    return user
+  }
+
+  function mockPost() {
+    return vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { id: 5, ids: [5] } },
+    })
+  }
+
+  function sentChannel(post: ReturnType<typeof mockPost>) {
+    expect(post).toHaveBeenCalledTimes(1)
+    const body = post.mock.calls[0][1] as { channel: Record<string, unknown> }
+    return body.channel
+  }
+
+  it('sends a valid Base URL and no resource name', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    await user.type(screen.getByLabelText('Base URL'), `${APIM_URL}/`)
+    expect(screen.getByLabelText('Azure resource name')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    const channel = sentChannel(post)
+    expect(channel.base_url).toBe(APIM_URL)
+    expect(channel.type).toBe(VENDOR_CHANNEL_TYPE.AZURE)
+    expect(channel).not.toHaveProperty('settings')
+  })
+
+  it('shows an error and blocks submit for an invalid Base URL', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    const input = screen.getByLabelText('Base URL')
+    await user.type(input, 'https://my-apim.openai.azure.com/cloud/v1/messages')
+
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The Base URL must have this format: https://<name>.azure-api.net/cloud/v1/messages'
+    )
+    const submit = screen.getByRole('button', { name: 'Submit' })
+    expect(submit).toBeDisabled()
+    await user.click(submit)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('blocks submit when neither a Base URL nor a resource name is given', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    const submit = screen.getByRole('button', { name: 'Submit' })
+    expect(submit).toBeDisabled()
+    await user.click(submit)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('treats a Base URL of only blanks and a slash as no address', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    const baseUrl = screen.getByLabelText('Base URL')
+    await user.type(baseUrl, ' / ')
+    expect(baseUrl).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.queryByText(/must have this format/)).not.toBeInTheDocument()
+    const resource = screen.getByLabelText('Azure resource name')
+    expect(resource).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
+
+    await user.type(resource, 'my-res')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    const channel = sentChannel(post)
+    expect(channel).not.toHaveProperty('base_url')
+    expect(JSON.parse(channel.settings as string)).toEqual({
+      azure_resource: 'my-res',
+    })
+  })
+
+  it('keeps the resource name flow and sends no base_url', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    await user.type(screen.getByLabelText('Azure resource name'), 'my-res')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    const channel = sentChannel(post)
+    expect(channel).not.toHaveProperty('base_url')
+    expect(JSON.parse(channel.settings as string)).toEqual({
+      azure_resource: 'my-res',
+    })
+  })
+
+  it('sends no base_url for a non-Azure key', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = userEvent.setup()
+
+    expect(screen.queryByLabelText('Base URL')).not.toBeInTheDocument()
+    await user.click(screen.getByLabelText('Key'))
+    await user.paste('AK1|SK1|us-east-1')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    expect(sentChannel(post)).not.toHaveProperty('base_url')
   })
 })

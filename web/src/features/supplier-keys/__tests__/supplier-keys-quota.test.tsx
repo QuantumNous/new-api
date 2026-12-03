@@ -182,9 +182,9 @@ type Recorded = { method: string; url: string; body?: unknown }
 
 type Failure = { method: string; url: RegExp; message: string }
 
-function setup() {
+function setup(keys: SupplierKey[] = defaultKeys()) {
   const server = {
-    keys: defaultKeys(),
+    keys,
     groups: defaultGroups(),
     nextGroupId: 900,
     failures: [] as Failure[],
@@ -469,6 +469,42 @@ describe('Key tab: Edit limits', () => {
     await user.type(usd, '1.25')
     expect(save).toBeEnabled()
     expect(within(dialog).queryByText(/^Enter /)).toBeNull()
+  })
+
+  it('shows the Base URL of an Azure key read only and does not send it', async () => {
+    const baseUrl = 'https://my-apim.azure-api.net/cloud/v1/messages'
+    const { user, writes } = setup([
+      ...defaultKeys(),
+      key(16, 'azure-a', 2, {
+        type: 3,
+        cloud_type: 'azure',
+        aws_api_type: undefined,
+        base_url: baseUrl,
+      }),
+    ])
+    await screen.findByText('azure-a')
+    await user.click(
+      screen.getByRole('button', { name: 'Edit limits of azure-a' })
+    )
+    const dialog = await screen.findByRole('dialog')
+    const input = within(dialog).getByLabelText('Base URL')
+    expect(input).toHaveValue(baseUrl)
+    expect(input).toHaveAttribute('readonly')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0].body).not.toHaveProperty('base_url')
+  })
+
+  it('shows no Base URL row for a key without one', async () => {
+    const { user } = setup()
+    await screen.findByText('aws-a1')
+    await user.click(
+      screen.getByRole('button', { name: 'Edit limits of aws-a1' })
+    )
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByLabelText('Base URL')).toBeNull()
   })
 
   it('Cancel closes without a request and drops the changes', async () => {

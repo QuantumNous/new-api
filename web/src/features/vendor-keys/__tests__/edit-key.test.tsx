@@ -24,9 +24,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import { EditKeyDialog } from '../components/edit-key-dialog'
+import type { VendorKey } from '../types'
 import { vendorKey } from './fixtures'
 
-function renderEdit() {
+function renderEdit(overrides: Partial<VendorKey> = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -34,7 +35,12 @@ function renderEdit() {
   render(
     <QueryClientProvider client={client}>
       <EditKeyDialog
-        vendorKey={vendorKey({ id: 9, name: 'edit-me', tpm_limit: 1000 })}
+        vendorKey={vendorKey({
+          id: 9,
+          name: 'edit-me',
+          tpm_limit: 1000,
+          ...overrides,
+        })}
         onOpenChange={vi.fn()}
         onSaved={onSaved}
       />
@@ -90,6 +96,95 @@ describe('edit key dialog', () => {
       ].sort()
     )
     expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  describe('Base URL', () => {
+    const baseUrl = 'https://my-apim.azure-api.net/cloud/v1/messages'
+    const otherUrl = 'https://other-apim.azure-api.net/cloud/v1/messages'
+    const apimKey = { type: 3, cloud_type: 'azure', base_url: baseUrl }
+
+    function mockPut() {
+      return vi
+        .spyOn(api, 'put')
+        .mockResolvedValue({ data: { success: true, data: {} } })
+    }
+
+    it('sends the new normalized base_url when it changed', async () => {
+      const put = mockPut()
+      renderEdit(apimKey)
+      const user = userEvent.setup()
+
+      const input = screen.getByLabelText('Base URL')
+      expect(input).toHaveValue(baseUrl)
+      expect(input).not.toHaveAttribute('readonly')
+      expect(screen.getByText(/verified again/)).toBeInTheDocument()
+      await user.clear(input)
+      await user.type(input, ` ${otherUrl}/ `)
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      expect(put).toHaveBeenCalledTimes(1)
+      expect(put.mock.calls[0][1]).toMatchObject({ id: 9, base_url: otherUrl })
+    })
+
+    it('sends no base_url when it did not change', async () => {
+      const put = mockPut()
+      renderEdit(apimKey)
+      const user = userEvent.setup()
+
+      // Only a trailing '/' added: the same address once normalized.
+      await user.type(screen.getByLabelText('Base URL'), '/')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      expect(put).toHaveBeenCalledTimes(1)
+      expect(put.mock.calls[0][1]).not.toHaveProperty('base_url')
+    })
+
+    it.each([
+      [
+        'an invalid address',
+        'https://my-apim.openai.azure.com/cloud/v1/messages',
+      ],
+      ['an empty value', ''],
+      ['only a slash', ' / '],
+    ])('blocks saving %s', async (_label, text) => {
+      const put = mockPut()
+      renderEdit(apimKey)
+      const user = userEvent.setup()
+
+      const input = screen.getByLabelText('Base URL')
+      await user.clear(input)
+      if (text) await user.type(input, text)
+
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.getByText(/must have this format/)).toHaveTextContent(
+        'The Base URL must have this format: https://<name>.azure-api.net/cloud/v1/messages'
+      )
+      const save = screen.getByRole('button', { name: 'Save' })
+      expect(save).toBeDisabled()
+      await user.click(save)
+      expect(put).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [
+        'a resource-name Azure key',
+        { type: 3, cloud_type: 'azure', base_url: '' },
+      ],
+      ['a non-Azure key', {}],
+    ])(
+      'has no Base URL input for %s and sends none',
+      async (_label, overrides) => {
+        const put = mockPut()
+        renderEdit(overrides)
+        const user = userEvent.setup()
+
+        expect(screen.queryByLabelText('Base URL')).not.toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: 'Save' }))
+
+        expect(put).toHaveBeenCalledTimes(1)
+        expect(put.mock.calls[0][1]).not.toHaveProperty('base_url')
+      }
+    )
   })
 
   it('blocks saving a negative limit', async () => {

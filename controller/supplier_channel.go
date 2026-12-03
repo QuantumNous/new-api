@@ -25,8 +25,9 @@ import (
 // (docs/vendor-pool-pg-contract.md): no supplier channel is ever relayed,
 // tested or queried upstream by New API. Vendors and admins create and edit
 // them through the same code here, so every one is built from
-// supplierChannelInput alone, carries an encrypted key, and keeps base URL,
-// proxy, overrides and mappings empty.
+// supplierChannelInput alone, carries an encrypted key, and keeps proxy,
+// overrides and mappings empty. Only an Azure key may carry a base URL: the
+// address of its Azure API Management endpoint (supplierBaseURL).
 
 var errVendorDatabase = common.NewMessage("Database error, please contact the administrator")
 
@@ -37,8 +38,10 @@ var errVendorChannelNotUsable = errors.New("vendor channels are only stored for 
 var errSupplierChannelRemoved = errors.New("the key has been removed from the pool; upload it again as a new key")
 
 // errSupplierCredentialImmutable refuses any edit of a listed key's
-// credential: the key itself, the channel type, or a setting that decides
-// which credential it is (supplierCredentialKind). Agreed with the gateway on
+// credential: the key itself, the channel type, a setting that decides
+// which credential it is (supplierCredentialKind), or the form of an Azure
+// key (azure_resource or APIM base URL; the APIM address itself may change,
+// 12-03). Agreed with the gateway on
 // 12-01: a credential is never replaced in place, so the gateway never has to
 // notice a new one behind a known channel id and re-admit it. Name, remark,
 // tag, models, limits and the other settings stay editable.
@@ -63,6 +66,82 @@ type supplierChannelInput struct {
 	// QuotaGroupId puts the key in a quota group of its supplier; 0 takes
 	// it out (PUT). It is not part of the credential.
 	QuotaGroupId *int `json:"quota_group_id"`
+	// BaseURL is the APIM endpoint of an Azure key (supplierBaseURL); other
+	// types ignore it. A PUT may change it, not clear or add it.
+	BaseURL string `json:"base_url"`
+}
+
+// azureAPIMBaseURLPattern is the only base URL an Azure key may carry: an
+// Azure API Management endpoint the gateway calls with the key in the
+// Ocp-Apim-Subscription-Key header. Agreed with the user on 12-03.
+var azureAPIMBaseURLPattern = regexp.MustCompile(`^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`)
+
+var errInvalidBaseURL = errors.New("invalid_base_url: base_url must look like https://<name>.azure-api.net/cloud/v1/messages")
+
+// normalizeSupplierBaseURL trims spaces and one trailing slash; empty means
+// no base URL.
+func normalizeSupplierBaseURL(raw string) string {
+	return strings.TrimSuffix(strings.TrimSpace(raw), "/")
+}
+
+// supplierBaseURL is the base URL a supplier channel of the type stores: for
+// an Azure key the normalized APIM endpoint, which must match
+// azureAPIMBaseURLPattern, or empty; for every other type empty, whatever
+// was sent.
+func supplierBaseURL(channelType int, raw string) (string, error) {
+	if channelType != constant.ChannelTypeAzure {
+		return "", nil
+	}
+	baseURL := normalizeSupplierBaseURL(raw)
+	if baseURL != "" && !azureAPIMBaseURLPattern.MatchString(baseURL) {
+		return "", errInvalidBaseURL
+	}
+	return baseURL, nil
+}
+
+// sentSupplierBaseURL is the normalized base_url of a PUT, and whether it was
+// sent: a field absent or null is not sent.
+func sentSupplierBaseURL(requestData map[string]any, raw string) (string, bool) {
+	if value, ok := requestData["base_url"]; !ok || value == nil {
+		return "", false
+	}
+	return normalizeSupplierBaseURL(raw), true
+}
+
+// supplierBaseURLUpdate decides the base URL of a PUT (12-03) from the one
+// stored (storedSupplierBaseURL) and the one sent (sentSupplierBaseURL):
+// baseURL is the key's base URL after the edit, and write whether the
+// update writes the column. An Azure APIM key may move to another valid
+// APIM address, never be cleared (errInvalidBaseURL); a key without one (an
+// Azure key named by azure_resource) cannot take one
+// (errSupplierCredentialImmutable), so neither form turns into the other.
+// An APIM key whose address does not change leaves the column alone, so an
+// edit of other fields never writes back an address another edit has just
+// changed; every other key has it written empty.
+func supplierBaseURLUpdate(channelType int, stored string, sent string, sentOK bool) (baseURL string, write bool, err error) {
+	if channelType != constant.ChannelTypeAzure || stored == "" {
+		if channelType == constant.ChannelTypeAzure && sentOK && sent != "" {
+			return "", false, errSupplierCredentialImmutable
+		}
+		return "", true, nil
+	}
+	switch {
+	case !sentOK || sent == stored:
+		return stored, false, nil
+	case sent == "" || !azureAPIMBaseURLPattern.MatchString(sent):
+		return "", false, errInvalidBaseURL
+	default:
+		return sent, true, nil
+	}
+}
+
+// storedSupplierBaseURL is the base URL a stored supplier channel keeps:
+// only an Azure key has one.
+func storedSupplierBaseURL(channel *model.Channel) string {
+	if channel.Type != constant.ChannelTypeAzure || channel.BaseURL == nil {
+		return ""
+	}
+	return *channel.BaseURL
 }
 
 // maxDailyUSDLimit bounds daily_usd_limit to what its numeric(18,6) column
@@ -195,8 +274,9 @@ func resolveSupplierModels(models string, channelType int, mapped bool) (string,
 // column, which the gateway reads. An AWS key names how it is called
 // (aws_api_type: Bedrock InvokeModel or Bedrock Mantle, empty meaning
 // invoke_model), an Azure endpoint is given by resource name and API
-// version, a Vertex one by region; the gateway builds the URL, so no address
-// is stored.
+// version, a Vertex one by region; the gateway builds the URL. The one
+// address stored is the base URL of an Azure APIM key, which takes the place
+// of the resource name.
 type supplierSettings struct {
 	AwsKeyType    dto.AwsKeyType    `json:"aws_key_type,omitempty"`
 	AwsApiType    dto.AwsApiType    `json:"aws_api_type,omitempty"`
@@ -212,9 +292,10 @@ var (
 )
 
 // sanitizeSupplierSettings keeps only the settings of supplierSettings that
-// apply to the channel type and validates them.
-func sanitizeSupplierSettings(channelType int, raw string) (string, error) {
-	kept, err := parseSupplierSettings(channelType, raw)
+// apply to the channel type and validates them. baseURL is the key's
+// (supplierBaseURL): an Azure key with one has no azure_resource.
+func sanitizeSupplierSettings(channelType int, raw string, baseURL string) (string, error) {
+	kept, err := parseSupplierSettings(channelType, raw, baseURL)
 	if err != nil {
 		return "", err
 	}
@@ -229,8 +310,10 @@ func sanitizeSupplierSettings(channelType int, raw string) (string, error) {
 }
 
 // parseSupplierSettings is sanitizeSupplierSettings before encoding. A Vertex
-// key type left empty is json, as New API reads it.
-func parseSupplierSettings(channelType int, raw string) (supplierSettings, error) {
+// key type left empty is json, as New API reads it. An Azure key names its
+// endpoint either by azure_resource or by baseURL: with a base URL any
+// azure_resource sent is dropped, without one it is required.
+func parseSupplierSettings(channelType int, raw string, baseURL string) (supplierSettings, error) {
 	var settings supplierSettings
 	if strings.TrimSpace(raw) != "" {
 		if err := common.UnmarshalJsonStr(raw, &settings); err != nil {
@@ -253,13 +336,16 @@ func parseSupplierSettings(channelType int, raw string) (supplierSettings, error
 		}
 		kept.AwsApiType = settings.AwsApiType
 	case constant.ChannelTypeAzure:
-		if !azureResourcePattern.MatchString(settings.AzureResource) {
-			return supplierSettings{}, errors.New("azure_resource must match ^[a-z0-9][a-z0-9-]{1,62}$")
+		if baseURL == "" {
+			if !azureResourcePattern.MatchString(settings.AzureResource) {
+				return supplierSettings{}, errors.New("azure_resource must match ^[a-z0-9][a-z0-9-]{1,62}$")
+			}
+			kept.AzureResource = settings.AzureResource
 		}
 		if settings.ApiVersion != "" && !azureApiVersionPattern.MatchString(settings.ApiVersion) {
 			return supplierSettings{}, errors.New("api_version must look like 2024-10-21 or 2024-10-21-preview")
 		}
-		kept.AzureResource, kept.ApiVersion = settings.AzureResource, settings.ApiVersion
+		kept.ApiVersion = settings.ApiVersion
 	case constant.ChannelTypeVertexAi:
 		switch settings.VertexKeyType {
 		case "", dto.VertexKeyTypeJSON:
@@ -280,7 +366,7 @@ func parseSupplierSettings(channelType int, raw string) (supplierSettings, error
 // storedSupplierSettings re-sanitizes stored settings for display; invalid
 // stored settings read as empty.
 func storedSupplierSettings(channel *model.Channel) string {
-	settings, err := sanitizeSupplierSettings(channel.Type, channel.OtherSettings)
+	settings, err := sanitizeSupplierSettings(channel.Type, channel.OtherSettings, storedSupplierBaseURL(channel))
 	if err != nil {
 		return ""
 	}
@@ -333,12 +419,17 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
-	settings, err := parseSupplierSettings(input.Type, input.Settings)
+	baseURL, err := supplierBaseURL(input.Type, input.BaseURL)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	storedSettings, err := sanitizeSupplierSettings(input.Type, input.Settings)
+	settings, err := parseSupplierSettings(input.Type, input.Settings, baseURL)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	storedSettings, err := sanitizeSupplierSettings(input.Type, input.Settings, baseURL)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -410,6 +501,9 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		if group != nil {
 			channel.QuotaGroupId = group.Id
 		}
+		if baseURL != "" {
+			channel.BaseURL = &baseURL
+		}
 		applySupplierLimits(&channel, limits)
 		if err := model.InsertSupplierChannel(&channel); err != nil {
 			if errors.Is(err, model.ErrSupplierKeyUnavailable) {
@@ -471,8 +565,9 @@ func applySupplierLimits(channel *model.Channel, limits map[string]any) {
 }
 
 // updateSupplierChannel edits the fields of supplierChannelInput the request
-// sends, and on every edit resets base URL, setting (with its proxy),
-// overrides, mappings and group to the supplier defaults. scope confines the
+// sends, and on every edit resets setting (with its proxy), overrides,
+// mappings and group to the supplier defaults, and the base URL to the
+// Azure APIM key's (empty for the others). scope confines the
 // lookup (a vendor's own channels); a removed key cannot be edited, and the
 // credential of a listed one cannot change (errSupplierCredentialImmutable).
 func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mapped bool) (*model.Channel, bool) {
@@ -512,15 +607,23 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 		return nil, false
 	}
 	channelType := origin.Type
+	sent, sentOK := sentSupplierBaseURL(requestData, input.BaseURL)
+	baseURL, writeBaseURL, err := supplierBaseURLUpdate(channelType, storedSupplierBaseURL(&origin), sent, sentOK)
+	if err != nil {
+		common.ApiError(c, err)
+		return nil, false
+	}
 
 	updates := map[string]any{
 		"group":               model.VendorChannelGroup,
-		"base_url":            "",
 		"setting":             "",
 		"header_override":     "",
 		"param_override":      "",
 		"model_mapping":       "",
 		"status_code_mapping": "",
+	}
+	if writeBaseURL {
+		updates["base_url"] = baseURL
 	}
 	if _, ok := requestData["name"]; ok {
 		updates["name"] = input.Name
@@ -554,12 +657,12 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 	awsApiType, region := storedAwsApiType(&origin), origin.PoolRegion
 	_, settingsSent := requestData["settings"]
 	if settingsSent {
-		settings, err := parseSupplierSettings(channelType, input.Settings)
+		settings, err := parseSupplierSettings(channelType, input.Settings, baseURL)
 		if err != nil {
 			common.ApiError(c, err)
 			return nil, false
 		}
-		originSettings, err := parseSupplierSettings(origin.Type, origin.OtherSettings)
+		originSettings, err := parseSupplierSettings(origin.Type, origin.OtherSettings, baseURL)
 		if err != nil {
 			originSettings = supplierSettings{}
 		}
@@ -572,7 +675,7 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 			common.ApiError(c, errSupplierCredentialImmutable)
 			return nil, false
 		}
-		encoded, err := sanitizeSupplierSettings(channelType, input.Settings)
+		encoded, err := sanitizeSupplierSettings(channelType, input.Settings, baseURL)
 		if err != nil {
 			common.ApiError(c, err)
 			return nil, false
@@ -636,6 +739,7 @@ type supplierKeyView struct {
 	Models                string  `json:"models"`
 	Tag                   *string `json:"tag"`
 	Settings              string  `json:"settings"`
+	BaseURL               string  `json:"base_url"`
 	AwsApiType            string  `json:"aws_api_type,omitempty"`
 	PoolStatus            string  `json:"pool_status"`
 	PoolReason            string  `json:"pool_reason"`
@@ -692,7 +796,7 @@ func storedAwsApiType(channel *model.Channel) string {
 	if channel.Type != constant.ChannelTypeAws {
 		return ""
 	}
-	settings, err := parseSupplierSettings(channel.Type, channel.OtherSettings)
+	settings, err := parseSupplierSettings(channel.Type, channel.OtherSettings, "")
 	if err != nil || settings.AwsApiType == "" {
 		return string(dto.AwsApiTypeInvokeModel)
 	}
@@ -709,6 +813,7 @@ func newSupplierKeyView(channel *model.Channel, stat *model.KeyStat, now int64) 
 		Models:     channel.Models,
 		Tag:        channel.Tag,
 		Settings:   storedSupplierSettings(channel),
+		BaseURL:    storedSupplierBaseURL(channel),
 		AwsApiType: storedAwsApiType(channel),
 		PoolStatus: model.PoolStatusOf(channel, stat),
 		CreatedAt:  channel.CreatedTime,

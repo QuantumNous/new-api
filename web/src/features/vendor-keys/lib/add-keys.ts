@@ -22,6 +22,7 @@ import {
   VENDOR_CHANNEL_TYPE,
 } from '../constants'
 import type { AddKeysChannel, AddKeysMode } from '../types'
+import { isValidAzureBaseUrl, normalizeAzureBaseUrl } from './azure-base-url'
 import { type KeyLimitFormValues, typedLimits } from './edit-key'
 
 /** The per-key limits are optional: empty or missing text is not sent. */
@@ -35,6 +36,8 @@ export type AddKeysFormValues = Partial<KeyLimitFormValues> & {
   quotaGroupId: number
   awsApiType: string
   azureResource: string
+  /** Azure APIM address; when set, no resource name is needed. */
+  azureBaseUrl: string
   apiVersion: string
   vertexKeyType: 'json' | 'api_key'
   vertexRegion: string
@@ -72,6 +75,27 @@ export function exceedsUploadLimit(values: AddKeysFormValues): boolean {
   return (countUploadKeys(values) ?? 0) > MAX_KEYS_PER_UPLOAD
 }
 
+/** The normalized Base URL of an Azure upload, '' when none is entered. */
+function azureBaseUrlOf(values: AddKeysFormValues): string {
+  if (values.type !== VENDOR_CHANNEL_TYPE.AZURE) return ''
+  return normalizeAzureBaseUrl(values.azureBaseUrl)
+}
+
+/** A Base URL was entered but does not match the one supported format. */
+export function invalidAzureBaseUrl(values: AddKeysFormValues): boolean {
+  const baseUrl = azureBaseUrlOf(values)
+  return baseUrl !== '' && !isValidAzureBaseUrl(values.azureBaseUrl)
+}
+
+/** An Azure key needs a Base URL or a resource name. */
+export function missingAzureTarget(values: AddKeysFormValues): boolean {
+  return (
+    values.type === VENDOR_CHANNEL_TYPE.AZURE &&
+    azureBaseUrlOf(values) === '' &&
+    !values.azureResource.trim()
+  )
+}
+
 /** The settings JSON of the channel type, only the fields that apply. */
 function buildSettings(values: AddKeysFormValues): string | undefined {
   const settings: Record<string, string> = {}
@@ -80,7 +104,10 @@ function buildSettings(values: AddKeysFormValues): string | undefined {
       if (values.awsApiType) settings.aws_api_type = values.awsApiType
       break
     case VENDOR_CHANNEL_TYPE.AZURE:
-      settings.azure_resource = values.azureResource.trim()
+      // With a Base URL the resource name is not used, so it is not sent.
+      if (!azureBaseUrlOf(values)) {
+        settings.azure_resource = values.azureResource.trim()
+      }
       if (values.apiVersion.trim()) {
         settings.api_version = values.apiVersion.trim()
       }
@@ -109,6 +136,8 @@ export function buildAddKeysRequest(values: AddKeysFormValues): {
   if (values.quotaGroupId > 0) channel.quota_group_id = values.quotaGroupId
   const settings = buildSettings(values)
   if (settings) channel.settings = settings
+  const baseUrl = azureBaseUrlOf(values)
+  if (baseUrl) channel.base_url = baseUrl
   Object.assign(channel, typedLimits(values))
   return { mode: values.batch ? 'batch' : 'single', channel }
 }

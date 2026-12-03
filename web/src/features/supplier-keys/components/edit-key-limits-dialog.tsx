@@ -134,6 +134,17 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
         void save()
       }}
     >
+      {key.base_url && (
+        <div className='grid gap-2'>
+          <Label htmlFor='key-limits-base-url'>{t('Base URL')}</Label>
+          <Input
+            id='key-limits-base-url'
+            readOnly
+            className='font-mono text-xs'
+            value={key.base_url}
+          />
+        </div>
+      )}
       <div className='grid gap-4 sm:grid-cols-2'>
         {LIMIT_FIELDS.map((item) => {
           const isInvalid = invalid.includes(item.field)

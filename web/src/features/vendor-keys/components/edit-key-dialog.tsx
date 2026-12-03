@@ -30,6 +30,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { updateVendorKey } from '../api'
 import {
+  AZURE_BASE_URL_PLACEHOLDER,
   channelTypeLabelKey,
   ERROR_MESSAGES,
   SUCCESS_MESSAGES,
@@ -39,6 +40,7 @@ import {
   buildKeyUpdate,
   type EditKeyFormValues,
   editFormValuesOf,
+  invalidEditBaseUrl,
   invalidLimitFields,
 } from '../lib/edit-key'
 import type { VendorKey } from '../types'
@@ -97,6 +99,9 @@ function EditKeyForm(props: EditKeyFormProps) {
     (group) => group.cloud_type === props.vendorKey.cloud_type
   )
   const invalid = invalidLimitFields(values)
+  // The value the key was uploaded with; '' means it has no Base URL field.
+  const originalBaseUrl = props.vendorKey.base_url ?? ''
+  const badBaseUrl = invalidEditBaseUrl(values, originalBaseUrl)
 
   const set = <K extends keyof EditKeyFormValues>(
     field: K,
@@ -104,9 +109,12 @@ function EditKeyForm(props: EditKeyFormProps) {
   ) => setValues((current) => ({ ...current, [field]: value }))
 
   const save = async () => {
+    if (badBaseUrl) return
     setSaving(true)
     try {
-      await updateVendorKey(buildKeyUpdate(props.vendorKey.id, values))
+      await updateVendorKey(
+        buildKeyUpdate(props.vendorKey.id, values, originalBaseUrl)
+      )
       toast.success(t(SUCCESS_MESSAGES.KEY_UPDATED))
       props.onSaved()
     } catch (error) {
@@ -131,6 +139,42 @@ function EditKeyForm(props: EditKeyFormProps) {
           )}
         </AlertDescription>
       </Alert>
+      {originalBaseUrl && (
+        <div className='grid gap-2'>
+          <Label htmlFor='edit-key-base-url'>{t('Base URL')}</Label>
+          <Input
+            id='edit-key-base-url'
+            className='font-mono text-xs'
+            placeholder={AZURE_BASE_URL_PLACEHOLDER}
+            autoComplete='off'
+            spellCheck={false}
+            aria-invalid={badBaseUrl}
+            aria-describedby={
+              badBaseUrl ? 'edit-key-base-url-error' : 'edit-key-base-url-hint'
+            }
+            value={values.baseUrl}
+            onChange={(event) => set('baseUrl', event.target.value)}
+          />
+          <p
+            id='edit-key-base-url-hint'
+            className='text-muted-foreground text-xs'
+          >
+            {t(
+              'After the address changes, the key is verified again and takes no traffic until it passes.'
+            )}
+          </p>
+          {badBaseUrl && (
+            <p
+              id='edit-key-base-url-error'
+              className='text-destructive text-xs'
+              role='alert'
+            >
+              {t('The Base URL must have this format:')}{' '}
+              {AZURE_BASE_URL_PLACEHOLDER}
+            </p>
+          )}
+        </div>
+      )}
       <div className='grid gap-2'>
         <Label htmlFor='edit-key-name'>{t('Name')}</Label>
         <Input
@@ -193,7 +237,9 @@ function EditKeyForm(props: EditKeyFormProps) {
         </Button>
         <Button
           type='submit'
-          disabled={saving || invalid.length > 0 || !values.models.trim()}
+          disabled={
+            saving || invalid.length > 0 || badBaseUrl || !values.models.trim()
+          }
         >
           {saving ? t('Saving...') : t('Save')}
         </Button>

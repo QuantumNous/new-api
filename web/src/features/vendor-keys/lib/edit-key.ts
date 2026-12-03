@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { VendorKey, VendorKeyUpdate } from '../types'
+import { isValidAzureBaseUrl, normalizeAzureBaseUrl } from './azure-base-url'
 
 /** The editable fields of a key as form text; never its key or type. */
 export type EditKeyFormValues = {
@@ -29,6 +30,8 @@ export type EditKeyFormValues = {
   rpmLimit: string
   dailyUsdLimit: string
   quotaGroupId: number
+  /** Only used when the key was uploaded with a Base URL (Azure APIM). */
+  baseUrl: string
 }
 
 export function editFormValuesOf(key: VendorKey): EditKeyFormValues {
@@ -42,7 +45,20 @@ export function editFormValuesOf(key: VendorKey): EditKeyFormValues {
     rpmLimit: String(key.rpm_limit || 0),
     dailyUsdLimit: String(key.daily_usd_limit || 0),
     quotaGroupId: key.quota_group_id || 0,
+    baseUrl: key.base_url ?? '',
   }
+}
+
+/**
+ * A key uploaded with a Base URL keeps one: the new value may not be empty
+ * and must match the supported format. Keys without one have nothing to check.
+ */
+export function invalidEditBaseUrl(
+  values: EditKeyFormValues,
+  originalBaseUrl: string
+): boolean {
+  if (!originalBaseUrl) return false
+  return !isValidAzureBaseUrl(values.baseUrl)
 }
 
 /** The per-key limits as form text, shared by the add and edit dialogs. */
@@ -109,12 +125,17 @@ export function typedLimits(values: Partial<KeyLimitFormValues>): {
   return result
 }
 
-/** The PUT body: only fields a vendor may change (see limitUpdates). */
+/**
+ * The PUT body: only fields a vendor may change (see limitUpdates). base_url
+ * is sent only for a key that has one and only when it changed; a key
+ * without one never gets it (the backend refuses switching the form).
+ */
 export function buildKeyUpdate(
   id: number,
-  values: EditKeyFormValues
+  values: EditKeyFormValues,
+  originalBaseUrl = ''
 ): VendorKeyUpdate {
-  return {
+  const update: VendorKeyUpdate = {
     id,
     name: values.name.trim(),
     remark: values.remark.trim(),
@@ -126,4 +147,9 @@ export function buildKeyUpdate(
     daily_usd_limit: nonNegative(values.dailyUsdLimit) ?? 0,
     quota_group_id: values.quotaGroupId,
   }
+  if (originalBaseUrl) {
+    const baseUrl = normalizeAzureBaseUrl(values.baseUrl)
+    if (baseUrl !== originalBaseUrl) update.base_url = baseUrl
+  }
+  return update
 }

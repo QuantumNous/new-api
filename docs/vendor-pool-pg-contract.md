@@ -18,7 +18,7 @@
 | 1 | 第二部分 1；第三部分 1 | `channels` 的两列声明额度改成网关的列名：`rpm_limit` → `declared_rpm`，`tpm_start` → `declared_tpm_start`（bigint，默认 0）。不是新增一套：旧列改名，不并存。`declared_tpm`、`daily_usd_limit` 不变。号商接口的 JSON 字段名不变（仍是 `tpm_limit`、`tpm_start`、`rpm_limit`、`daily_usd_limit`），只有库里的列名变 | 第 2 节 |
 | 2 | 第二部分 4；第三部分 2 | `key_stats` 加四列 `last_min_requests`、`last_min_rate_limited`、`last_min_errors`、`effective_tpm`（bigint，默认 0）。号商列表多出 `rpm_used_last_minute`（= `last_min_requests`）和 `effective_tpm`；汇总的 `capacity_tpm_current` 改为生效 key 的 `effective_tpm` 之和（某把 key 的 `effective_tpm` 为 0 时按 `tpm_limit × ramp_pct / 100` 算） | 第 5、7 节 |
 | 3 | 第二部分 3；第三部分 3 | `pool_model_map` 加 `region`（varchar(64)，默认 `*` = 兜底），唯一约束改为 (`model`, `cloud_type`, `region`)。网关按 key 的区域查，查不到用 `*`。号商上 key 时的模型校验：该模型在该云类型下**任一区域**有启用行即通过 | 第 5、7 节 |
-| 4 | 第二部分 1「号商在同一个编号上改凭证」；第三部分 5 | **禁止改凭证**。号商和管理员对供应商渠道 `PUT` 时，带非空 `key`、换 `type`、改 `aws_key_type` / `vertex_key_type` / `azure_resource` 一律拒绝，`message` 以 `credential_immutable` 开头，提示「要换凭证请下线后重新上传」。改名称、备注、标签、模型、额度、其余设置照常。网关可以认定：同一个 `channels.id` 的凭证永远不变 | 第 2、4.1、7 节 |
+| 4 | 第二部分 1「号商在同一个编号上改凭证」；第三部分 5 | **禁止改凭证**。号商和管理员对供应商渠道 `PUT` 时，带非空 `key`、换 `type`、改 `aws_key_type` / `vertex_key_type` / `azure_resource`一律拒绝，`message` 以 `credential_immutable` 开头，提示「要换凭证请下线后重新上传」。改名称、备注、标签、模型、额度、其余设置照常。例外（12-03，变更记录第 15 条）：Azure 行的 `base_url` 可以改，只能改成另一个合法的 APIM 地址，不能清空（`invalid_base_url`）、不能与 `azure_resource` 形态互转（给资源名形态的行加 `base_url` 回 `credential_immutable`）。网关可以认定：同一个 `channels.id` 的 key 本身永远不变；Azure 行的地址（`base_url`）可能变，网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量 | 第 2、4.1、7 节 |
 | 5 | 第二部分 4「状态原因的取值」 | 已下线的状态名统一为 `removed`（原 `retired`）。号商列表、筛选参数、计数、汇总、`key_stats.state` 的取值都用 `removed`。状态原因的取值表列在第 5 节；New API 对表外的原因照原样透传给号商 | 第 2、5、7 节 |
 | 6 | 第二部分 4「写法上的分歧」；第三部分 8 | `key_stats` 写法改为网关的：累计列各副本按增量累加（`SET x = key_stats.x + EXCLUDED.x`），「此刻的值」（`ramp_pct`、`effective_tpm`、`last_min_*`、`cooldown_until`）由单副本覆盖写；`at_ms` 改为「最后一次写入时间」，不再用来挡旧快照。New API 只读这张表，不受影响 | 第 5 节 |
 | 7 | 第二部分 5 | 网关账号 `gateway_ro` 改名 `gateway_pool`（它对 `key_stats` 有写权限，`ro` 会误导）。授权内容不变，只多了新列 | 第 6 节 |
@@ -52,6 +52,12 @@
 | # | 依据 | 改了什么 | 本文位置 |
 | --- | --- | --- | --- |
 | 14 | 《号池消耗统计（小时汇总表 + 导出）契约》（12-03，用户已批准开工；方案页 d7791e10036e0911、交互原型 v3 1e80d104f119cb9b） | 新表 `pool_usage_hourly`：按 整点 × key × 模型 × 来源 一行，部署以 `newapi_app` 跑 `sql/02d_pool_usage_hourly.sql` 建（02c 之后；03 的默认权限已覆盖，03 不改），不分区、保留 5 年、系统不做任何自动清理。New API 不建、不迁移；主节点每 5 分钟从 `pool_request_logs` 重算 `source = 0` 的行（水位与「数据更新到」存 `options` 表 `PoolUsageHourlyWatermark`、`PoolUsageHourlyLastRunAt`），`source = 1`（补录）永不覆盖。新接口只读：号商 `GET /api/supplier/usage`、`/api/supplier/usage/export`（本家），管理员 `GET /api/pool/usage`、`/api/pool/usage/export`（渠道读权限，可选 `supplier_id`）。表不存在时任务跳过、列表空、合计 0、导出只有表头。`sql/90` 加一项核对 | 第 1、5.3、7、8 节；`sql/02d`、`sql/90` |
+
+## 变更记录（12-03，Azure APIM base_url）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 15 | 用户 12-03 定：平台支持给 Azure 类账号配 `base_url`，只收 `https://<name>.azure-api.net/cloud/v1/messages` 这种形态 | Azure（`type` 3）的供应商渠道多一种形态：上 key 时带 `base_url`（Azure API Management 地址，去首尾空白和末尾一个 `/` 后须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`，大小写敏感，否则整个请求拒绝，`message` 以 `invalid_base_url` 开头），存进 `channels.base_url`；这时 `settings.azure_resource` 不必填，带了也丢弃。不带 `base_url` 的 Azure 行与之前完全一样（`azure_resource` 必填，`base_url` 为空）。`PUT` 可以把 APIM 行的 `base_url` 改成另一个合法地址（不带或 `null` = 不改；不合格或清空回 `invalid_base_url`；管理员改地址要渠道敏感写权限），但两种形态不能互转：资源名形态的行带非空 `base_url` 回 `credential_immutable`；key 本身和 `type` 仍不能改。网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量。其余类型照旧：传了也忽略，`base_url` 恒为空。号商与管理员的 key 列表、详情多返回 `base_url`。网关要读 Azure 行的 `base_url`：非空时用 `Ocp-Apim-Subscription-Key` 头把请求发到这个地址。不加列、不迁移（`base_url` 是原版就有的列） | 第 2、7 节 |
 
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
@@ -91,13 +97,14 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 
 | 列 | 类型 | 含义 |
 | --- | --- | --- |
-| `id` | bigint | key 的编号，等于 `key_stats.channel_id`。**同一个 `id` 的凭证永远不变**（New API 拒绝改凭证，第 7 节），换凭证 = 旧行下线 + 新行 |
+| `id` | bigint | key 的编号，等于 `key_stats.channel_id`。**同一个 `id` 的 key 本身永远不变**（New API 拒绝改凭证，第 7 节），换凭证 = 旧行下线 + 新行；Azure 行的地址（`base_url`）可能变（12-03，见下） |
 | `supplier_id` | bigint | 所属供应商，`suppliers.id`；`> 0` |
 | `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`）。不会变 |
 | `key` | text | **密文**，格式见第 4 节。明文格式见下面「明文格式」表。不会变 |
 | `status` | bigint | `1` 启用；`2` 禁用（号商或管理员手动停用，或已下线）；供应商渠道不会出现 `3` |
 | `models` | text | 逗号分隔的我们的模型名；号商上的 key 每个名字在 `pool_model_map` 里都有该 `cloud_type` 的启用行（任一 `region`） |
-| `settings` | text | JSON，按类型只可能有这些键。AWS：`aws_key_type`（`ak_sk` / `api_key`，可空）、`aws_api_type`（`invoke_model` / `mantle`，可空，空 = `invoke_model`；12-01 之前上的 key 都没有这个键）。Azure：`azure_resource`（必填，`^[a-z0-9][a-z0-9-]{1,62}$`）、`api_version`（可空，`^\d{4}-\d{2}-\d{2}(-preview)?$`）。GCP：`vertex_key_type`（`json` / `api_key`，恒有值，号商不填时为 `json`）、`vertex_region`（可空，`^(global\|[a-z]+-[a-z]+[0-9]+)$`）。Anthropic：空。不存地址：AWS 由网关按 `aws_api_type` 选 Bedrock InvokeModel 或 Bedrock Mantle 端点，区域取 key 明文的末段；Azure 完整地址由网关用 `azure_resource` 拼（域名后缀由网关决定，例如 `https://<azure_resource>.openai.azure.com`，待网关确认）；GCP 由网关用 Google 官方端点和 `vertex_region` 拼；Anthropic 由网关固定为官方地址。`aws_key_type`、`vertex_key_type`、`azure_resource` 属于凭证，不会变；`aws_api_type`、`api_version`、`vertex_region` 可以改 |
+| `settings` | text | JSON，按类型只可能有这些键。AWS：`aws_key_type`（`ak_sk` / `api_key`，可空）、`aws_api_type`（`invoke_model` / `mantle`，可空，空 = `invoke_model`；12-01 之前上的 key 都没有这个键）。Azure：`azure_resource` 与 `base_url` 列二选一（12-03）——不带 `base_url` 时 `azure_resource` 必填（`^[a-z0-9][a-z0-9-]{1,62}$`），带 `base_url` 时没有 `azure_resource`；`api_version`（可空，`^\d{4}-\d{2}-\d{2}(-preview)?$`）。GCP：`vertex_key_type`（`json` / `api_key`，恒有值，号商不填时为 `json`）、`vertex_region`（可空，`^(global\|[a-z]+-[a-z]+[0-9]+)$`）。Anthropic：空。不存地址：AWS 由网关按 `aws_api_type` 选 Bedrock InvokeModel 或 Bedrock Mantle 端点，区域取 key 明文的末段；Azure 完整地址由网关用 `azure_resource` 拼（域名后缀由网关决定，例如 `https://<azure_resource>.openai.azure.com`，待网关确认），APIM 形态的 Azure 行直接用 `base_url`；GCP 由网关用 Google 官方端点和 `vertex_region` 拼；Anthropic 由网关固定为官方地址。`aws_key_type`、`vertex_key_type`、`azure_resource` 属于凭证，不会变；`aws_api_type`、`api_version`、`vertex_region` 可以改 |
+| `base_url` | text | 12-03。只有 `type` 3（Azure）可能非空：Azure API Management（APIM）形态的完整地址，格式 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`（New API 已去首尾空白和末尾 `/`），这时 `settings` 没有 `azure_resource`。网关用 `Ocp-Apim-Subscription-Key` 头带 key 明文，把请求发到这个地址。空串 = 普通 Azure 形态，按 `azure_resource` 拼地址。其余类型恒为空串（New API 每次写入都清空）。可以变成另一个合法的 APIM 地址，但不会变空，空串的行也不会变成非空（两种形态不互转）。网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量 |
 | `declared_tpm` | bigint | 声明的每分钟 token 上限（号商看到的 `tpm_limit`）；`0` = 没声明 |
 | `declared_tpm_start` | bigint | 声明的起步额度（号商看到的 `tpm_start`）；`0` = 没声明，网关按配置的比例算 |
 | `declared_rpm` | bigint | 声明的每分钟请求数上限（号商看到的 `rpm_limit`）；`0` = 没声明 |
@@ -108,7 +115,7 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 | `quota_group_id` | bigint | 12-02。所属配额组 `quota_groups.id`；`0` = 不在组（存量全是 0），按单把 key 限流，行为不变。New API 保证：只会是同一家供应商的组，且云类型、AWS 调用方式、区域与组相符（第 7 节）。可变（号商改组、移出组）；下线的 key 保留原值 |
 | `pool_region` | varchar(64) | 12-02。key 的区域，New API 上 key 时写：AWS 取明文末段，GCP 取 `settings.vertex_region`，Azure、Anthropic 为 `''`。12-02 之前上的 key 为 `''`（不回填）。不是密钥；AWS 网关仍以明文末段为准 |
 
-网关不需要 `base_url`、`setting`（代理）、`header_override`、`param_override`、`model_mapping` 等列；供应商渠道这些列本来也恒为空（New API 每次写入都清空）。`key_fingerprint`、`pool_standby` 网关也不需要：行级策略已按 `pool_standby` 过滤。12-02 晚起网关账号对 `channels` 是表级授权，这些列读得到，在查询里引用也不会报错（变更记录第 11 条）；上表之外的列不属于本契约，New API 可能改，网关不要依赖。
+Azure 行的 `base_url` 网关要读（12-03，见上表）；其余类型的 `base_url` 恒为空，网关不用读。网关不需要 `setting`（代理）、`header_override`、`param_override`、`model_mapping` 等列；供应商渠道这些列本来也恒为空（New API 每次写入都清空）。`key_fingerprint`、`pool_standby` 网关也不需要：行级策略已按 `pool_standby` 过滤。12-02 晚起网关账号对 `channels` 是表级授权，这些列读得到，在查询里引用也不会报错（变更记录第 11 条）；上表之外的列不属于本契约，New API 可能改，网关不要依赖。
 
 **明文格式**（New API 上 key 时逐把校验，不合格的拒绝，见第 7 节）
 
@@ -139,10 +146,12 @@ New API 存的明文去掉了首尾空白。
 
 ```sql
 SELECT id, supplier_id, type, key, status, models, settings, declared_tpm, declared_tpm_start, declared_rpm,
-       daily_usd_limit, pool_rev, pool_removed_at, created_time
+       daily_usd_limit, pool_rev, pool_removed_at, created_time, COALESCE(base_url, '') AS base_url
 FROM channels
 WHERE pool_removed_at = 0;
 ```
+
+- `base_url`（12-03，变更记录第 15 条）：只对 `type = 3`（Azure）的行使用，其余类型忽略（New API 写的恒为空串）。非空时网关要再按 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$` 校验一遍，不匹配就不用这把 key（当配置异常告警），不要把请求发到别的地址。`COALESCE` 是因为原版的 `base_url` 列可空。
 
 - 候补行（`pool_standby = true`）由行级策略挡掉，等价于「`pool_removed_at = 0` 且 `pool_standby = false`」。网关不用在 `WHERE` 里写 `pool_standby`（12-02 晚起写了也不报错，结果相同）。
 - 读的行数只和在用的 key 数有关，不随下线的 key 增长；不会漏读。
@@ -159,12 +168,14 @@ WHERE pool_removed_at = 0;
 ```sql
 -- 增量：cursor 为上次读到的最大 pool_rev
 SELECT id, supplier_id, type, key, status, models, settings, declared_tpm, declared_tpm_start, declared_rpm,
-       daily_usd_limit, pool_rev, pool_removed_at, created_time
+       daily_usd_limit, pool_rev, pool_removed_at, created_time, COALESCE(base_url, '') AS base_url
 FROM channels
 WHERE pool_rev > $1
 ORDER BY pool_rev
 LIMIT 500;
 ```
+
+`base_url` 的用法同全量读：只对 `type = 3` 的行使用，网关再按正则校验。
 
 增量的代价：序列值在语句执行时分配、事务提交时才可见，一个先拿到较小值的事务可能比后拿到较大值的事务晚提交。所以用增量时网关要每次从 `cursor - 回看量`（例如 1000）重读并按 `id` 去重覆盖，并定期（例如每 10 分钟）做一次全量对账。
 
@@ -598,15 +609,15 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 | 接口 | 谁 | 说明 |
 | --- | --- | --- |
-| `GET /api/channel/`、`GET /api/channel/search`、`GET /api/channel/:id` | 号商 | 只看本家 key。参数 `pool_status=pending\|active\|cooling\|dead\|removed\|standby`、`include_removed=false`（默认 `true`，已下线的照常列出）、`status`、`type`、`tag`。列表响应除 `type_counts` 外带 `pool_status_counts`（同一筛选条件下各 `pool_status` 的数量，六个键都有） |
+| `GET /api/channel/`、`GET /api/channel/search`、`GET /api/channel/:id` | 号商 | 只看本家 key。每项带 `base_url`（12-03；只有 APIM 形态的 Azure key 非空，管理员 `GET /api/pool/keys` 同）。参数 `pool_status=pending\|active\|cooling\|dead\|removed\|standby`、`include_removed=false`（默认 `true`，已下线的照常列出）、`status`、`type`、`tag`。列表响应除 `type_counts` 外带 `pool_status_counts`（同一筛选条件下各 `pool_status` 的数量，六个键都有） |
 | `POST /api/channel/`（`mode`=`single`/`batch`/`multi_to_single`） | 号商 | 上 key，见下面「上 key」；`models` 为空时取映射表里该云在任一区域有启用行的全部模型 |
-| `PUT /api/channel/` | 号商 | 改 name/remark/models/tag/tpm_limit（或 declared_tpm）/tpm_start/rpm_limit/daily_usd_limit/settings/quota_group_id（12-02；`0` = 移出组，校验同上 key，用 `pool_region`、不解密；不符时整个请求拒绝，`message` 以 `quota_group_mismatch` 或 `quota_group_not_found` 开头；key 已在组里时改 `settings` 也要仍与组相符；GCP 改 `vertex_region` 同时改 `pool_region`）；已下线的 key 不能改。**不能改凭证**：带非空 `key`、`type` 与原值不同、`settings` 改了 `aws_key_type` / `vertex_key_type` / `azure_resource`，整个请求拒绝，`message` 为 `credential_immutable: …（要换凭证请下线后重新上传）`。`key` 为空串视为没改（前端原样回存表单）。`settings` 里 `aws_api_type`、`api_version`、`vertex_region` 可以改 |
+| `PUT /api/channel/` | 号商 | 改 name/remark/models/tag/tpm_limit（或 declared_tpm）/tpm_start/rpm_limit/daily_usd_limit/settings/quota_group_id（12-02；`0` = 移出组，校验同上 key，用 `pool_region`、不解密；不符时整个请求拒绝，`message` 以 `quota_group_mismatch` 或 `quota_group_not_found` 开头；key 已在组里时改 `settings` 也要仍与组相符；GCP 改 `vertex_region` 同时改 `pool_region`）；已下线的 key 不能改。**不能改凭证**：带非空 `key`、`type` 与原值不同、`settings` 改了 `aws_key_type` / `vertex_key_type` / `azure_resource`、给没有 `base_url` 的 Azure key（资源名形态）带非空 `base_url`（12-03），整个请求拒绝，`message` 为 `credential_immutable: …（要换凭证请下线后重新上传）`。`key` 为空串视为没改（前端原样回存表单）。**Azure 的 `base_url`**（12-03，先去首尾空白和末尾一个 `/`）：不带、JSON `null` 或与库里相同 = 没改；有 `base_url` 的 key 带了另一个合法地址就改成它；不合格或为空（不允许清空、转回资源名形态）整个请求拒绝，`message` 以 `invalid_base_url` 开头；资源名形态的 key 带空串或 `null` 照常（带非空值不论合不合格都回 `credential_immutable`）、`base_url` 仍为空；非 Azure key 的 `base_url` 忽略。APIM 形态的 Azure key 改 `settings` 时不用带 `azure_resource`，带了也丢弃。`settings` 里 `aws_api_type`、`api_version`、`vertex_region` 可以改 |
 | `DELETE /api/channel/:id`、`POST /api/channel/batch` | 号商 | 下 key（软删除） |
 | `POST /api/channel/status/batch`、`POST /api/channel/tag/enabled\|disabled`、`PUT /api/channel/tag` | 号商 | 启停、按标签操作；已下线的 key 不会被重新启用 |
 | `POST /api/channel/:id/status`（`{"status":1\|2}`） | 号商 | 单个 key 启停，与 `POST /api/channel/status/batch` 同语义：只认本家 key（别家、平台渠道、不存在的都回 `record not found`），已下线的 key 不会被重新启用；响应同原版管理员接口，`data` 为状态是否有变化（`true`/`false`） |
 | `GET /api/supplier/summary` | 号商 | 本家汇总（需求 3.3） |
 | `POST /api/channel/`（管理员） | 管理员 | `channel.supplier_id` 不填 = `internal`；填供应商 id = 该家；显式 `0` = 原版平台渠道（New API 自己转发） |
-| `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings`、实际改变 `quota_group_id`（进组、换组、移出）还要渠道敏感写权限 |
+| `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings`、把 APIM 形态 Azure key 的 `base_url` 实际改成另一个合法地址（12-03）、实际改变 `quota_group_id`（进组、换组、移出）还要渠道敏感写权限；会被拒的 `base_url`（不合格、清空、给资源名形态的 key 加）不看权限，与号商回同样的错误 |
 | `GET/POST /api/pool/suppliers`、`PUT /api/pool/suppliers/:id` | 管理员 | 供应商列表、新建、改 name/target_tpm/status |
 | `POST /api/pool/supplier_users` | root | `{"user_id","supplier_id"}` 绑定号商账号（`0` 解绑；不能绑 `internal`） |
 | `GET/POST /api/pool/model_map`、`PUT/DELETE /api/pool/model_map/:id` | 管理员 | 模型映射 CRUD。新建 `{"model","cloud_type","region","upstream_model","enabled","output_burndown"}`，`region` 不填或空 = `*`；`output_burndown` 不填 = 1，须在 0.01–100 之间且最多两位小数（numeric(6,2)，不四舍五入，不符就拒绝）；(`model`, `cloud_type`, `region`) 重复时拒绝。改只允许 `upstream_model`、`enabled`、`output_burndown`；要改 `model`、`cloud_type`、`region` 就删了重建 |
@@ -624,9 +635,10 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 - `single` 取一把；`batch` 和 `multi_to_single` 都拆成一把一条：GCP 服务账号按 JSON 数组拆（每个元素一把，元素可以是对象或 JSON 字符串），其余按换行拆；空行、空元素跳过。不会建原版的多 key 渠道。
 - 一次最多 `VENDOR_MAX_KEYS_PER_REQUEST` 把（默认 500，按跳过空项后的数量算），超过时整个请求拒绝。
-- 整个请求拒绝的情况：类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES`（默认 `33,3,41,14`；报错里列出允许的类型）、settings 不合格（例如 `aws_api_type` 不是 `invoke_model` / `mantle`，报错以 `invalid_format:` 开头）、模型不在映射表、额度为负、GCP 批量不是 JSON 数组、加密或指纹密钥没配置、超过上限。
+- 整个请求拒绝的情况：类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES`（默认 `33,3,41,14`；报错里列出允许的类型）、Azure 的 `base_url` 不合格（12-03，`message` 以 `invalid_base_url` 开头，见下）、settings 不合格（例如 `aws_api_type` 不是 `invoke_model` / `mantle`，报错以 `invalid_format:` 开头）、模型不在映射表、额度为负、GCP 批量不是 JSON 数组、加密或指纹密钥没配置、超过上限。
 - 其余逐把处理：合格的建成，不合格的进 `rejected`。`reason` 只有四种：`invalid_format`（格式不对）、`unsupported_type`（凭证合法但不是我们收的种类：GCP 的 `type` 不是 `service_account`、Anthropic 管理 key）、`credential_unavailable`（第 4.1 节的重复）、`quota_group_mismatch`（12-02：这把 key 与请求指定的配额组不符，见下）。任何报错和原因里都不出现凭证的片段。
 - 12-02：`channel.quota_group_id` 可选，`> 0` 时把建成的 key 放进这个组。组不是这家的（或不存在）时整个请求拒绝，`message` 以 `quota_group_not_found` 开头。每把 key 要与组相符，否则进 `rejected`（`quota_group_mismatch`）：云类型相同；AWS 的 `aws_api_type` 相同；组 `region = '*'`，或等于 key 的区域（AWS 明文末段、GCP `vertex_region`；Azure、Anthropic 没有区域，只能进 `*` 组）。建成的 key 同时写 `pool_region`。
+- 12-03：`channel.base_url` 可选，只对 Azure（`type` 3）生效，其余类型传了也忽略、存空串。Azure 先去首尾空白和末尾一个 `/`，为空 = 没填（普通形态，`settings.azure_resource` 必填）；非空时须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`（大小写敏感；不收 `http`、其它域名、端口、userinfo、query、其它路径、大写主机名），否则整个请求拒绝，`message` 为 `invalid_base_url: base_url must look like https://<name>.azure-api.net/cloud/v1/messages`；匹配时存进 `channels.base_url`，`settings.azure_resource` 不必填、带了也丢弃，`api_version` 照旧校验。一个请求里的多把 key 共用同一个 `base_url`。
 - 额度字段 `tpm_limit`（或 `declared_tpm`）、`tpm_start`、`rpm_limit`、`daily_usd_limit` 可选，非负；`daily_usd_limit` 小于 `1e12`（numeric(18,6) 能存的范围；配额组同此规则）。分别存进 `declared_tpm`、`declared_tpm_start`、`declared_rpm`、`daily_usd_limit` 列。
 
 ```json
@@ -810,3 +822,4 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 12-02 晚放宽网关账号授权（变更记录第 11 条）：`go test ./router/ -run 'Vendor|Pool|Quota|Gateway'` 在 SQLite 和 PG 16 一次性容器上都通过。PG 上以 `gateway_pool` 身份：`TestGatewayPoolGrants` 读得到 `channels` 的 `base_url`、`key_fingerprint`、`pool_standby`（`WHERE` 里写 `pool_standby` 也照常，结果仍只有持有行），读得到 `users`；`DELETE key_stats` 成功；能 `UPDATE`、`DELETE` 可见的供应商渠道，对平台渠道和候补渠道 `UPDATE`、`DELETE` 影响 0 行，`INSERT` 平台渠道或候补渠道、把可见行改成平台渠道都被行级策略拒绝（这几条写在事务里，跑完回滚）；owner 之后新建的表（带 `BIGSERIAL`）不补授权就能增删改查；`TRUNCATE`、在 `public` 下 `CREATE TABLE` 仍被拒。`TestGatewayPoolQuotaGroupGrants` 读得到 `quota_groups` 全列，能改 `quota_groups`、删 `quota_group_limits`、`DELETE group_stats`。`TestGatewayRoleSeesNoStandbyKey` 读得到 `channels` 全列、仍看不到候补和平台渠道。负向对照：从第 6 节代码块和 `sql/03` 去掉 `GRANT ... ON ALL TABLES` 后上面三个测试变红，装回后恢复。旧库升级：同一容器建库 `newapi`（owner `newapi_app`）、New API 启动迁移后按 01、02、02b、旧版 03（ee8b35699）执行，新版 90 报 4 项不一致（缺表授权、缺序列授权、默认权限未设、策略仍是 `SELECT`）；再跑新版 03，新版 90 的 16 行全部一致，重跑 03 后仍一致；91、92 以 `gateway_pool` 跑通；按 RUNBOOK 的回滚语句收紧并重跑旧版 03，旧版 90 的 26 行全部一致。
 - 12-03 号池请求日志（变更记录第 12 条）：`router/pool_request_logs_test.go` 在 SQLite 和 PG 16 一次性容器上都通过，表用的是从本文第 5.2 节读出的 DDL 原文（SQLite 上把 `bigserial PRIMARY KEY` 换成 `INTEGER PRIMARY KEY AUTOINCREMENT`、`timestamptz` 换成 `TIMESTAMP`）。覆盖：表不存在时列表空、统计全 0；号商只看到本家（别家的 `channel_id` 查不到，`supplier_id` 参数忽略，关联名字只在本家找）；管理员看全部、`supplier_id` 过滤、`supplier_name` 只在管理员接口出现；`channel_id`、`model_name`（`model` 或 `upstream_model`）、`quota_group_id`（含 `0`）、`type`、`outcome`、`request_id` 逐个与组合；时间范围默认 24 小时、两端都含、31 天上限；`created_at DESC, id DESC`；`page_size` 默认 20、上限 100；统计的求和、计数与最近 60 秒的 `rpm`、`tpm`（忽略时间范围、其它筛选照常）；未登录 401、没权限 403。`TestPoolRequestLogsSQLMatchesContract` 保证 `sql/02c` 与第 5.2 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`，只建最小的 `channels`、`suppliers`）：跑 03 后 90 的三项新核对为 `missing`；跑 02c（重复两遍，第二遍只有 already exists NOTICE）后三项一致，没有重跑 03；`SET ROLE gateway_pool` 后用 `INSERT ... SELECT FROM unnest(...)` 写两行、`SELECT`、按第 5.2 节的 `ctid IN (SELECT ... LIMIT 5000)` 删掉 30 天前的那行都成功。
 - 12-03 号池消耗统计（变更记录第 14 条）：`router/pool_usage_hourly_test.go` 在 SQLite 和 PG 16 一次性容器上都通过（PG 上另以会话时区 `Asia/Kolkata`（+05:30）重跑一遍，结果相同），表用的是从本文第 5.3 节读出的 DDL 原文（SQLite 上把 `timestamptz` 换成 `TIMESTAMP`、`now()` 换成 `CURRENT_TIMESTAMP`）。汇总任务：两张表任一不存在时跳过、不写 `options`；首次从 now − 30 天（取整到整点）跑到当前小时 + 1，按天分批，汇总表逐行与 Go 里按同一规则算的期望值一致（`supplier_id`、`quota_group_id` 取最新一行，`cloud_type`、`region` 来自 `channels`，渠道不在了为空）；水位 = `to − 3h`、`LastRunAt` = 本轮时间；重跑结果不变；回看 3 小时内的晚到数据被收进、更早的不收，把水位拨回 10 小时（模拟停机）后收进；水位早于 30 天时从 30 天起；30 天前的明细永不进表；`source = 1` 的行不被覆盖；某批失败时整批回滚（删掉的行还在）、水位与 `LastRunAt` 不动，下一轮从同一水位补上；PG 上另一个连接持有 advisory 锁时本轮跳过、不写 `options`。接口：号商只见本家（别家的 `channel_ids` 查不到、`supplier_id` 参数忽略）；管理员看全部、`supplier_id` 过滤，`supplier_name`、`health`（`lag_seconds`、`zero_cost_hours`）只在管理员接口出现；`hour` / `day` 两种粒度、`dim=key|group|all`、`split_model` 的每一行与按汇总表算的期望值逐行一致，`totals` 与直接对 `pool_request_logs`（加 `source = 1` 的行）求和一致；UTC 15:30 归入北京时间前一天、UTC 16:30 归入当天；`group_totals`、`totals` 与行求和一致，`success_rate`；`source` 四种取值；`in_progress`；`include_zero` 的零行位置、计数与分页（`page_size` 取 1–4 逐页拼起来与一页全取相同），平台渠道不出现；`model`、`quota_group_id`（含 0）、`cloud_type`、`region`、`channel_ids` 筛选；`page_size` 默认 50、上限 200；整点、北京时间 0 点、31 / 366 天上限、`tz`、`dim`、布尔值、`channel_ids` 个数等校验；导出的表头（三种 `dim`、`split_model`）、BOM、行数、顺序、逐格内容、结束时间写次日 `00:00`、文件名（按天；按小时含 `T2400`；RFC 5987 编码；管理员不填 `supplier_id` 为 `all`）、公式前缀；未登录 401、没权限 403。`TestPoolUsageHourlySQLMatchesContract` 保证 `sql/02d` 与第 5.3 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`）：以 `newapi_app` 跑 02d 两遍（第二遍只有 already exists NOTICE），90 的新核对项 `pool_usage_hourly exists, owner` 为 `newapi_app`。
+- 12-03 Azure APIM `base_url`（变更记录第 15 条）：`router/vendor_azure_base_url_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierBaseURL` 在 SQLite 上通过（本条未在 PG 上跑）。覆盖：Azure 带合法 `base_url` 不带 `azure_resource` 建成、带了 `azure_resource`（含不合格的）丢弃；首尾空白与末尾 `/` 规范化；`http`、其它域名、`.azure-api.net.evil.com`、其它路径、query、fragment、端口、userinfo、大写主机名、多级子域、单字符名整个请求拒绝（`invalid_base_url`，批量也一把不建）；Azure 不带 `base_url`（含空串、只有 `/`）仍要 `azure_resource`；AWS、Anthropic 带了也存空串（`PUT` 也不写）；`PUT` 不带 `base_url` 或带 `null` 保留、带相同值（含空白和末尾 `/`）通过、带另一个合法地址改成新值且 `pool_rev` 增加；带空串 / 只有 `/` / 不合格值回 `invalid_base_url`，给资源名形态的 Azure key 加回 `credential_immutable`，号商与管理员都一样，被拒时不写；`key`、`type`、`azure_resource` 仍不能改；管理员建 APIM key 与 `PUT`（没有渠道敏感写权限的管理员改成另一个合法地址被拒、原样回存与会被拒的值不看权限，root 改成功）；`PUT` 响应与之后的 `GET` 返回新地址；号商列表、详情、`PUT` 响应和管理员 `GET /api/pool/keys` 都带 `base_url`。

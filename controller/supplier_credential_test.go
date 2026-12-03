@@ -158,12 +158,12 @@ func TestCheckSupplierKeyFormats(t *testing.T) {
 
 func TestParseSupplierSettingsVertex(t *testing.T) {
 	for raw, want := range map[string]string{
-		``:                                    `{"vertex_key_type":"json"}`,
-		`{"vertex_region":"global"}`:          `{"vertex_key_type":"json","vertex_region":"global"}`,
+		``:                           `{"vertex_key_type":"json"}`,
+		`{"vertex_region":"global"}`: `{"vertex_key_type":"json","vertex_region":"global"}`,
 		`{"vertex_key_type":"api_key","vertex_region":"us-east5","base_url":"https://evil.example","azure_resource":"x","proxy":"http://evil"}`: `{"vertex_key_type":"api_key","vertex_region":"us-east5"}`,
-		`{"vertex_key_type":"json","vertex_region":"europe-west1"}`: `{"vertex_key_type":"json","vertex_region":"europe-west1"}`,
+		`{"vertex_key_type":"json","vertex_region":"europe-west1"}`:                                                                             `{"vertex_key_type":"json","vertex_region":"europe-west1"}`,
 	} {
-		got, err := sanitizeSupplierSettings(constant.ChannelTypeVertexAi, raw)
+		got, err := sanitizeSupplierSettings(constant.ChannelTypeVertexAi, raw, "")
 		require.NoError(t, err, raw)
 		assert.Equal(t, want, got, raw)
 	}
@@ -173,10 +173,10 @@ func TestParseSupplierSettingsVertex(t *testing.T) {
 		`{"vertex_region":"us-central1.evil.example"}`,
 		`{"vertex_region":"US-EAST5"}`,
 	} {
-		_, err := sanitizeSupplierSettings(constant.ChannelTypeVertexAi, raw)
+		_, err := sanitizeSupplierSettings(constant.ChannelTypeVertexAi, raw, "")
 		assert.Error(t, err, raw)
 	}
-	got, err := sanitizeSupplierSettings(constant.ChannelTypeAnthropic, `{"vertex_region":"global","azure_resource":"x","aws_key_type":"api_key"}`)
+	got, err := sanitizeSupplierSettings(constant.ChannelTypeAnthropic, `{"vertex_region":"global","azure_resource":"x","aws_key_type":"api_key"}`, "")
 	require.NoError(t, err)
 	assert.Empty(t, got, "an Anthropic key keeps no settings")
 }
@@ -230,4 +230,91 @@ func TestSupplierLimitUpdates(t *testing.T) {
 	updates, err = (&supplierChannelInput{}).limitUpdates()
 	require.NoError(t, err)
 	assert.Empty(t, updates)
+}
+
+func TestSupplierBaseURL(t *testing.T) {
+	const apim = "https://my-apim-1.azure-api.net/cloud/v1/messages"
+	for raw, want := range map[string]string{
+		"":                 "",
+		"  ":               "",
+		"/":                "",
+		apim:               apim,
+		" " + apim + "/\t": apim,
+		"https://a1.azure-api.net/cloud/v1/messages": "https://a1.azure-api.net/cloud/v1/messages",
+	} {
+		got, err := supplierBaseURL(constant.ChannelTypeAzure, raw)
+		require.NoError(t, err, raw)
+		assert.Equal(t, want, got, raw)
+	}
+	for _, raw := range []string{
+		"http://my-apim-1.azure-api.net/cloud/v1/messages",
+		"https://evil.example/cloud/v1/messages",
+		"https://a.azure-api.net.evil.com/cloud/v1/messages",
+		"https://ab.azure-api.net.evil.com/cloud/v1/messages",
+		"https://ab.azure-api.net/cloud/v1/messages\nx",
+		"https://\u0430b.azure-api.net/cloud/v1/messages",
+		"https://my-apim-1.azure-api.net/cloud/v1/chat/completions",
+		"https://my-apim-1.azure-api.net/cloud/v1/messages?api-version=1",
+		"https://my-apim-1.azure-api.net:443/cloud/v1/messages",
+		"https://u:p@my-apim-1.azure-api.net/cloud/v1/messages",
+		"https://MY-APIM.azure-api.net/cloud/v1/messages",
+		"https://a.azure-api.net/cloud/v1/messages",
+		apim + "//",
+	} {
+		_, err := supplierBaseURL(constant.ChannelTypeAzure, raw)
+		require.Error(t, err, raw)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_base_url"), raw)
+	}
+	for _, channelType := range []int{constant.ChannelTypeAws, constant.ChannelTypeAnthropic, constant.ChannelTypeVertexAi} {
+		got, err := supplierBaseURL(channelType, "https://evil.example")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	}
+
+	settings, err := sanitizeSupplierSettings(constant.ChannelTypeAzure, `{"azure_resource":"res-1","api_version":"2024-10-21"}`, apim)
+	require.NoError(t, err)
+	assert.Equal(t, `{"api_version":"2024-10-21"}`, settings)
+	_, err = sanitizeSupplierSettings(constant.ChannelTypeAzure, `{}`, "")
+	assert.Error(t, err, "azure_resource is required without a base URL")
+}
+
+// TestSupplierBaseURLUpdate pins which PUTs write channels.base_url: an APIM
+// key whose address does not change leaves the column alone (an edit of
+// other fields must not write back an address another edit just changed),
+// a new valid address is written, every other key is written empty.
+func TestSupplierBaseURLUpdate(t *testing.T) {
+	const apim = "https://my-apim-1.azure-api.net/cloud/v1/messages"
+	const moved = "https://other-apim.azure-api.net/cloud/v1/messages"
+	azure, aws := constant.ChannelTypeAzure, constant.ChannelTypeAws
+	for _, c := range []struct {
+		name          string
+		channelType   int
+		stored, sent  string
+		sentOK        bool
+		want          string
+		write         bool
+		wantErrPrefix string
+	}{
+		{"apim, not sent", azure, apim, "", false, apim, false, ""},
+		{"apim, same", azure, apim, apim, true, apim, false, ""},
+		{"apim, moved", azure, apim, moved, true, moved, true, ""},
+		{"apim, cleared", azure, apim, "", true, "", false, "invalid_base_url"},
+		{"apim, invalid", azure, apim, "https://evil.example", true, "", false, "invalid_base_url"},
+		{"resource, not sent", azure, "", "", false, "", true, ""},
+		{"resource, empty", azure, "", "", true, "", true, ""},
+		{"resource, adds valid", azure, "", apim, true, "", false, "credential_immutable"},
+		{"resource, adds invalid", azure, "", "https://evil.example", true, "", false, "credential_immutable"},
+		{"aws, ignored", aws, "", apim, true, "", true, ""},
+		{"aws, not sent", aws, "", "", false, "", true, ""},
+	} {
+		got, write, err := supplierBaseURLUpdate(c.channelType, c.stored, c.sent, c.sentOK)
+		if c.wantErrPrefix != "" {
+			require.Error(t, err, c.name)
+			assert.True(t, strings.HasPrefix(err.Error(), c.wantErrPrefix), "%s: %v", c.name, err)
+			continue
+		}
+		require.NoError(t, err, c.name)
+		assert.Equal(t, c.want, got, c.name)
+		assert.Equal(t, c.write, write, c.name)
+	}
 }

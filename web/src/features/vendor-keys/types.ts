@@ -36,6 +36,8 @@ export type VendorKey = {
   tag: string | null
   settings: string
   aws_api_type?: string
+  /** Azure APIM address; '' for other types and resource-name Azure keys. */
+  base_url?: string
   pool_status: PoolStatus | ''
   pool_reason: string
   cooling_until: number | null
@@ -191,6 +193,8 @@ export type AddKeysChannel = {
   tag?: string
   quota_group_id?: number
   settings?: string
+  /** Azure only; omitted for every other type and on edit. */
+  base_url?: string
   tpm_limit?: number
   tpm_start?: number
   rpm_limit?: number
@@ -209,4 +213,6 @@ export type VendorKeyUpdate = {
   rpm_limit: number
   daily_usd_limit: number
   quota_group_id: number
+  /** Only for a key that has a Base URL, and only when it changed. */
+  base_url?: string
 }

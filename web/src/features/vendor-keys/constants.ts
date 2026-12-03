@@ -33,6 +33,16 @@ export const MAX_KEYS_PER_UPLOAD = 500
  */
 export const DEFAULT_VENDOR_MODELS = 'claude-opus-5-5,claude-sonnet-5-5'
 
+/**
+ * The only Base URL an Azure key may carry (Azure APIM). The backend checks
+ * the same pattern, case sensitive, after trimming one trailing '/'.
+ */
+export const AZURE_BASE_URL_PATTERN =
+  /^https:\/\/[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net\/cloud\/v1\/messages$/
+
+export const AZURE_BASE_URL_PLACEHOLDER =
+  'https://<name>.azure-api.net/cloud/v1/messages'
+
 export const CHANNEL_STATUS = { ENABLED: 1, DISABLED: 2 } as const
 
 export const VENDOR_CHANNEL_TYPE = {

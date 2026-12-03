@@ -50,7 +50,7 @@ export function keyLimitsFormValuesOf(key: SupplierKey): KeyLimitsFormValues {
 }
 
 function asEditValues(values: KeyLimitsFormValues): EditKeyFormValues {
-  return { name: '', remark: '', models: '', tag: '', ...values }
+  return { name: '', remark: '', models: '', tag: '', baseUrl: '', ...values }
 }
 
 /** The limit fields whose text the backend would refuse. */

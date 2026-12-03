@@ -214,6 +214,7 @@ type keyView struct {
 	Status                int     `json:"status"`
 	Models                string  `json:"models"`
 	Settings              string  `json:"settings"`
+	BaseURL               string  `json:"base_url"`
 	AwsApiType            string  `json:"aws_api_type"`
 	PoolStatus            string  `json:"pool_status"`
 	PoolReason            string  `json:"pool_reason"`
@@ -412,14 +413,19 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.Equal(t, before, after, "nothing is stored in plain text")
 	})
 
-	t.Run("azure keys take a resource name and API version, never an address", func(t *testing.T) {
+	t.Run("azure keys take a resource name and API version, or an APIM base URL, never another address", func(t *testing.T) {
 		for _, settings := range []string{`{}`, `{\"azure_resource\":\"https://evil.example\"}`, `{\"azure_resource\":\"ok-res\",\"api_version\":\"latest\"}`} {
 			_, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken,
 				`{"mode":"single","channel":{"type":3,"key":"test-key-az","models":"gpt-z","settings":"`+settings+`"}}`)
 			assert.False(t, response.Success, settings)
 		}
-		recorder, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken,
+		_, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken,
 			`{"mode":"single","channel":{"type":3,"key":"test-key-az","models":"gpt-z","base_url":"https://evil.example",`+
+				`"settings":"{\"azure_resource\":\"my-res-1\"}"}}`)
+		assert.False(t, response.Success)
+		assert.True(t, strings.HasPrefix(response.Message, "invalid_base_url"), response.Message)
+		recorder, response := f.call(t, http.MethodPost, "/api/channel/", f.vendorAToken,
+			`{"mode":"single","channel":{"type":3,"key":"test-key-az","models":"gpt-z","base_url":"  ",`+
 				`"settings":"{\"azure_resource\":\"my-res-1\",\"api_version\":\"2024-10-21-preview\",\"aws_key_type\":\"api_key\"}"}}`)
 		require.True(t, response.Success, recorder.Body.String())
 		var data struct {

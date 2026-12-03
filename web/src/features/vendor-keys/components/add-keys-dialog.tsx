@@ -30,6 +30,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { addVendorKeys } from '../api'
 import {
+  AZURE_BASE_URL_PLACEHOLDER,
   DEFAULT_VENDOR_MODELS,
   ERROR_MESSAGES,
   MAX_KEYS_PER_UPLOAD,
@@ -42,7 +43,10 @@ import {
   buildAddKeysRequest,
   countUploadKeys,
   exceedsUploadLimit,
+  invalidAzureBaseUrl,
+  missingAzureTarget,
 } from '../lib/add-keys'
+import { normalizeAzureBaseUrl } from '../lib/azure-base-url'
 import { invalidLimitFields } from '../lib/edit-key'
 import { cloudTypeOf } from '../lib/quota-groups'
 import type { AddKeysResult } from '../types'
@@ -59,6 +63,7 @@ const INITIAL_VALUES: AddKeysFormValues = {
   quotaGroupId: 0,
   awsApiType: '',
   azureResource: '',
+  azureBaseUrl: '',
   apiVersion: '',
   vertexKeyType: 'json',
   vertexRegion: '',
@@ -89,8 +94,8 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
   )
   const keyCount = countUploadKeys(values)
   const tooMany = exceedsUploadLimit(values)
-  const missingAzureResource =
-    values.type === VENDOR_CHANNEL_TYPE.AZURE && !values.azureResource.trim()
+  const missingAzure = missingAzureTarget(values)
+  const badAzureBaseUrl = invalidAzureBaseUrl(values)
   const invalidLimits = invalidLimitFields(values)
   const canSubmit =
     !submitting &&
@@ -98,7 +103,8 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     values.key.trim() !== '' &&
     values.models.trim() !== '' &&
     !tooMany &&
-    !missingAzureResource
+    !missingAzure &&
+    !badAzureBaseUrl
 
   const set = <K extends keyof AddKeysFormValues>(
     field: K,
@@ -297,15 +303,57 @@ function TypeSettingsFields(props: TypeSettingsFieldsProps) {
     )
   }
   if (props.values.type === VENDOR_CHANNEL_TYPE.AZURE) {
+    // Same normalized value as submit and validation: ' / ' means no address.
+    const hasBaseUrl = normalizeAzureBaseUrl(props.values.azureBaseUrl) !== ''
+    const badBaseUrl = invalidAzureBaseUrl(props.values)
     return (
       <div className='grid gap-4 sm:grid-cols-2'>
+        <div className='grid gap-2 sm:col-span-2'>
+          <Label htmlFor='vendor-key-azure-base-url'>{t('Base URL')}</Label>
+          <Input
+            id='vendor-key-azure-base-url'
+            placeholder={AZURE_BASE_URL_PLACEHOLDER}
+            autoComplete='off'
+            spellCheck={false}
+            aria-invalid={badBaseUrl}
+            aria-describedby={
+              badBaseUrl
+                ? 'vendor-key-azure-base-url-error'
+                : 'vendor-key-azure-base-url-hint'
+            }
+            value={props.values.azureBaseUrl}
+            onChange={(event) =>
+              props.onChange('azureBaseUrl', event.target.value)
+            }
+          />
+          <p
+            id='vendor-key-azure-base-url-hint'
+            className='text-muted-foreground text-xs'
+          >
+            {t(
+              'Optional. With a Base URL the key connects through Azure APIM and needs no resource name. Only this address format is supported.'
+            )}
+          </p>
+          {badBaseUrl && (
+            <p
+              id='vendor-key-azure-base-url-error'
+              className='text-destructive text-xs'
+              role='alert'
+            >
+              {t('The Base URL must have this format:')}{' '}
+              {AZURE_BASE_URL_PLACEHOLDER}
+            </p>
+          )}
+        </div>
         <div className='grid gap-2'>
           <Label htmlFor='vendor-key-azure-resource'>
             {t('Azure resource name')}
           </Label>
           <Input
             id='vendor-key-azure-resource'
-            value={props.values.azureResource}
+            disabled={hasBaseUrl}
+            placeholder={hasBaseUrl ? t('Not needed with a Base URL') : ''}
+            value={hasBaseUrl ? '' : props.values.azureResource}
             onChange={(event) =>
               props.onChange('azureResource', event.target.value)
             }
