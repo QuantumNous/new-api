@@ -791,13 +791,18 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 				Input: []any{"hello world"},
 			}
 		case constant.EndpointTypeImageGeneration:
-			// 返回 ImageRequest
-			return &dto.ImageRequest{
+			imageRequest := &dto.ImageRequest{
 				Model:  model,
 				Prompt: "a cute cat",
 				N:      lo.ToPtr(uint(1)),
-				Size:   "1024x1024",
 			}
+			// VolcEngine Seedream 有模型级最小像素要求（如 4.5 需 3,686,400 像素以上），
+			// 固定 1024x1024 会被上游拒绝；这里不指定 size，让上游用该模型的默认尺寸。
+			// 其他渠道保持原有默认。
+			if channel == nil || channel.Type != constant.ChannelTypeVolcEngine {
+				imageRequest.Size = "1024x1024"
+			}
+			return imageRequest
 		case constant.EndpointTypeJinaRerank:
 			// 返回 RerankRequest
 			return &dto.RerankRequest{

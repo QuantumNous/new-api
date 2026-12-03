@@ -573,3 +573,23 @@ func requestPathOfTestRequest(t *testing.T, request dto.Request) string {
 		return ""
 	}
 }
+
+// TestBuildTestRequestImageSize pins the size of the automatic image test
+// request: VolcEngine Seedream enforces a per-model minimum pixel count (4.5
+// needs at least 3,686,400 pixels), so a fixed 1024x1024 is rejected upstream.
+// The automatic request therefore omits size for VolcEngine and keeps the
+// previous default everywhere else.
+func TestBuildTestRequestImageSize(t *testing.T) {
+	volcengine := &model.Channel{Type: constant.ChannelTypeVolcEngine}
+	openai := &model.Channel{Type: constant.ChannelTypeOpenAI}
+
+	request := buildTestRequest("doubao-seedream-4-0-250828", "", volcengine, false)
+	imageRequest, ok := request.(*dto.ImageRequest)
+	require.True(t, ok, "volcengine seedream must build an ImageRequest, got %T", request)
+	assert.Empty(t, imageRequest.Size, "volcengine seedream must leave size to the upstream default")
+
+	request = buildTestRequest("dall-e-3", string(constant.EndpointTypeImageGeneration), openai, false)
+	imageRequest, ok = request.(*dto.ImageRequest)
+	require.True(t, ok, "explicit image endpoint must build an ImageRequest, got %T", request)
+	assert.Equal(t, "1024x1024", imageRequest.Size, "other providers keep the previous default size")
+}
