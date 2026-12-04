@@ -38,6 +38,8 @@ description: Code quality, concurrency, and financial-integrity review for new-a
 - [ ] 认证/会话变更满足 OWASP 服务端校验要求且审计日志不泄露密钥/密码/可用 Token。
 - [ ] 计费乘数（`n`、`max_tokens`、`seconds`/时长、分辨率等）在所有入口（含 passthrough/multipart/插件）均有上界校验。
 - [ ] 前端未重复造已有共享组件，未把 `zhCN`/`zhTW` 直接传给 `Intl.*`。
+- [ ] 5xx（含 `503`）响应不透出原始 SQL/驱动错误；Step-up 一次性 proof 在资源存在性与权限校验之后再消费；MySQL `type:text` 字段的应用层上限不超过 65,535 字节。
+- [ ] 前端并发冲突判断精确匹配 `code === 'version_conflict'`（不误伤业务 409），且权限受限接口在查询 `enabled` 侧已按角色门控。
 
 ---
 
