@@ -4,7 +4,9 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/ext/maas/httpapi"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 
 	// Import oauth package to register providers via init()
@@ -450,5 +452,7 @@ func SetApiRouter(router *gin.Engine) {
 			deploymentsRoute.POST("/:id/extend", controller.ExtendDeployment)
 			deploymentsRoute.DELETE("/:id", controller.DeleteDeployment)
 		}
+
+		httpapi.RegisterMaaSControlRoutes(apiRouter, model.DB, middleware.IsMaaSSchemaReady)
 	}
 }

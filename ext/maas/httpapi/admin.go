@@ -1,0 +1,447 @@
+package httpapi
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/ext/maas"
+	"github.com/gin-gonic/gin"
+)
+
+type adminHandler struct {
+	svc *maas.CatalogService
+}
+
+func newAdminHandler(svc *maas.CatalogService) *adminHandler {
+	return &adminHandler{svc: svc}
+}
+
+// --- A01: Model Products ---
+
+type createAdminProductRequest struct {
+	ProductKey   string `json:"product_key"`
+	Name         string `json:"name"`
+	DeveloperKey string `json:"developer_key"`
+	Description  string `json:"description"`
+	Status       string `json:"status"`
+}
+
+type updateAdminProductRequest struct {
+	Name                     *string `json:"name,omitempty"`
+	DeveloperKey             *string `json:"developer_key,omitempty"`
+	Description              *string `json:"description,omitempty"`
+	RecommendedModelID       *int64  `json:"recommended_model_id,omitempty"`
+	RecommendedModelPublicID *string `json:"recommended_model_public_id,omitempty"`
+	Status                   *string `json:"status,omitempty"`
+	ExpectedVersion          int64   `json:"expected_version"`
+}
+
+// A01: GET /api/maas/v1/admin/model-products
+func (h *adminHandler) listProducts(c *gin.Context) {
+	pageReq, err := parsePageQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	res, err := h.svc.ListProducts(c.Request.Context(), maas.ListProductsFilter{
+		DeveloperKey: queryDeveloperKey(c),
+		Status:       strings.TrimSpace(c.Query("status")),
+		Page:         pageReq.Page,
+		Size:         pageReq.Size,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, res)
+}
+
+// A01: POST /api/maas/v1/admin/model-products
+func (h *adminHandler) createProduct(c *gin.Context) {
+	var req createAdminProductRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	product, err := h.svc.CreateProduct(c.Request.Context(), maas.CreateProductInput{
+		ProductKey:   req.ProductKey,
+		Name:         req.Name,
+		DeveloperKey: req.DeveloperKey,
+		Description:  req.Description,
+		Status:       req.Status,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusCreated, product)
+}
+
+// A01: PATCH /api/maas/v1/admin/model-products/:id
+func (h *adminHandler) updateProduct(c *gin.Context) {
+	var req updateAdminProductRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	product, err := h.svc.UpdateProduct(c.Request.Context(), c.Param("id"), maas.UpdateProductInput{
+		Name:                     req.Name,
+		DeveloperKey:             req.DeveloperKey,
+		Description:              req.Description,
+		RecommendedModelID:       req.RecommendedModelID,
+		RecommendedModelPublicID: req.RecommendedModelPublicID,
+		Status:                   req.Status,
+		ExpectedVersion:          req.ExpectedVersion,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, product)
+}
+
+// --- A02: Catalog Models ---
+
+type createAdminCatalogModelRequest struct {
+	PublicModelID    string `json:"public_model_id"`
+	ProductID        int64  `json:"product_id"`
+	ProductPublicID  string `json:"product_public_id"`
+	Visibility       string `json:"visibility"`
+	Status           string `json:"status"`
+	LegacyMetadataID int64  `json:"legacy_metadata_id"`
+}
+
+type updateAdminCatalogModelRequest struct {
+	Visibility              *string `json:"visibility,omitempty"`
+	Status                  *string `json:"status,omitempty"`
+	LegacyMetadataID        *int64  `json:"legacy_metadata_id,omitempty"`
+	PreviewRevisionID       *int64  `json:"preview_revision_id,omitempty"`
+	PreviewRevisionPublicID *string `json:"preview_revision_public_id,omitempty"`
+	ExpectedVersion         int64   `json:"expected_version"`
+}
+
+// A02: GET /api/maas/v1/admin/catalog-models
+func (h *adminHandler) listCatalogModels(c *gin.Context) {
+	pageReq, err := parsePageQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	filter := maas.ListCatalogModelsFilter{
+		ProductPublicID: strings.TrimSpace(c.Query("product_public_id")),
+		Visibility:      strings.TrimSpace(c.Query("visibility")),
+		Status:          strings.TrimSpace(c.Query("status")),
+		Page:            pageReq.Page,
+		Size:            pageReq.Size,
+	}
+	if rawProdID := strings.TrimSpace(c.Query("product_id")); rawProdID != "" {
+		if id, err := strconv.ParseInt(rawProdID, 10, 64); err == nil && id > 0 {
+			filter.ProductID = id
+		} else {
+			filter.ProductPublicID = rawProdID
+		}
+	}
+	res, err := h.svc.ListCatalogModels(c.Request.Context(), filter)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, res)
+}
+
+// A02: GET /api/maas/v1/admin/catalog-models/:id
+func (h *adminHandler) getCatalogModel(c *gin.Context) {
+	model, err := h.svc.GetCatalogModel(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, model)
+}
+
+// A02: POST /api/maas/v1/admin/catalog-models
+func (h *adminHandler) createCatalogModel(c *gin.Context) {
+	var req createAdminCatalogModelRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	model, err := h.svc.CreateCatalogModel(c.Request.Context(), maas.CreateCatalogModelInput{
+		PublicModelID:    req.PublicModelID,
+		ProductID:        req.ProductID,
+		ProductPublicID:  req.ProductPublicID,
+		Visibility:       req.Visibility,
+		Status:           req.Status,
+		LegacyMetadataID: req.LegacyMetadataID,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusCreated, model)
+}
+
+// A02: PATCH /api/maas/v1/admin/catalog-models/:id
+func (h *adminHandler) updateCatalogModel(c *gin.Context) {
+	var req updateAdminCatalogModelRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	model, err := h.svc.UpdateCatalogModel(c.Request.Context(), c.Param("id"), maas.UpdateCatalogModelInput{
+		Visibility:              req.Visibility,
+		Status:                  req.Status,
+		LegacyMetadataID:        req.LegacyMetadataID,
+		PreviewRevisionID:       req.PreviewRevisionID,
+		PreviewRevisionPublicID: req.PreviewRevisionPublicID,
+		ExpectedVersion:         req.ExpectedVersion,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, model)
+}
+
+// --- A03: Model Revisions ---
+
+type createAdminRevisionRequest struct {
+	Revision         string `json:"revision"`
+	CapabilitySchema string `json:"capability_schema"`
+	SchemaVersion    int    `json:"schema_version"`
+}
+
+type updateAdminRevisionRequest struct {
+	CapabilitySchema *string `json:"capability_schema,omitempty"`
+	SchemaVersion    *int    `json:"schema_version,omitempty"`
+	Validate         bool    `json:"validate"`
+	ExpectedVersion  int64   `json:"expected_version"`
+}
+
+// A03: GET /api/maas/v1/admin/catalog-models/:id/revisions
+func (h *adminHandler) listRevisions(c *gin.Context) {
+	pageReq, err := parsePageQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	revs, err := h.svc.ListRevisions(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, paginateSlice(revs, pageReq))
+}
+
+// A03: POST /api/maas/v1/admin/catalog-models/:id/revisions
+func (h *adminHandler) createRevision(c *gin.Context) {
+	var req createAdminRevisionRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	rev, err := h.svc.CreateRevision(c.Request.Context(), c.Param("id"), maas.CreateRevisionInput{
+		Revision:         req.Revision,
+		CapabilitySchema: req.CapabilitySchema,
+		SchemaVersion:    req.SchemaVersion,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusCreated, rev)
+}
+
+// A03: GET /api/maas/v1/admin/model-revisions/:revision
+func (h *adminHandler) getRevision(c *gin.Context) {
+	rev, err := h.svc.GetRevision(c.Request.Context(), c.Param("revision"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, rev)
+}
+
+// A03: PATCH /api/maas/v1/admin/model-revisions/:revision
+func (h *adminHandler) updateRevision(c *gin.Context) {
+	var req updateAdminRevisionRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	rev, err := h.svc.UpdateOrValidateRevision(c.Request.Context(), c.Param("revision"), maas.UpdateRevisionInput{
+		CapabilitySchema: req.CapabilitySchema,
+		SchemaVersion:    req.SchemaVersion,
+		Validate:         req.Validate,
+		ExpectedVersion:  req.ExpectedVersion,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, rev)
+}
+
+// --- A04: Endpoint Bindings ---
+
+type createAdminBindingRequest struct {
+	OperationScenarios    []maas.OperationScenario `json:"operation_scenarios"`
+	ChannelID             int                      `json:"channel_id"`
+	UpstreamModel         string                   `json:"upstream_model"`
+	Protocol              string                   `json:"protocol"`
+	PluginVersionID       int64                    `json:"plugin_version_id"`
+	ProviderNamespaceHash string                   `json:"provider_namespace_hash"`
+	ExecutionConfig       map[string]any           `json:"execution_config"`
+	Status                string                   `json:"status"`
+}
+
+type updateAdminBindingRequest struct {
+	OperationScenarios    *[]maas.OperationScenario `json:"operation_scenarios,omitempty"`
+	ChannelID             *int                      `json:"channel_id,omitempty"`
+	UpstreamModel         *string                   `json:"upstream_model,omitempty"`
+	Protocol              *string                   `json:"protocol,omitempty"`
+	PluginVersionID       *int64                    `json:"plugin_version_id,omitempty"`
+	ProviderNamespaceHash *string                   `json:"provider_namespace_hash,omitempty"`
+	ExecutionConfig       map[string]any            `json:"execution_config,omitempty"`
+	Status                *string                   `json:"status,omitempty"`
+	ExpectedVersion       int64                     `json:"expected_version"`
+}
+
+// A04: GET /api/maas/v1/admin/model-revisions/:revision/bindings
+func (h *adminHandler) listBindings(c *gin.Context) {
+	pageReq, err := parsePageQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	bindings, err := h.svc.ListBindings(c.Request.Context(), c.Param("revision"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, paginateSlice(bindings, pageReq))
+}
+
+// A04: POST /api/maas/v1/admin/model-revisions/:revision/bindings
+func (h *adminHandler) createBinding(c *gin.Context) {
+	var req createAdminBindingRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	binding, err := h.svc.CreateBinding(c.Request.Context(), c.Param("revision"), maas.CreateBindingInput{
+		OperationScenarios:    req.OperationScenarios,
+		ChannelID:             req.ChannelID,
+		UpstreamModel:         req.UpstreamModel,
+		Protocol:              req.Protocol,
+		PluginVersionID:       req.PluginVersionID,
+		ProviderNamespaceHash: req.ProviderNamespaceHash,
+		ExecutionConfig:       req.ExecutionConfig,
+		Status:                req.Status,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusCreated, binding)
+}
+
+// A04: PATCH /api/maas/v1/admin/endpoint-bindings/:binding
+func (h *adminHandler) updateBinding(c *gin.Context) {
+	var req updateAdminBindingRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	binding, err := h.svc.UpdateBinding(c.Request.Context(), c.Param("binding"), maas.UpdateBindingInput{
+		OperationScenarios:    req.OperationScenarios,
+		ChannelID:             req.ChannelID,
+		UpstreamModel:         req.UpstreamModel,
+		Protocol:              req.Protocol,
+		PluginVersionID:       req.PluginVersionID,
+		ProviderNamespaceHash: req.ProviderNamespaceHash,
+		ExecutionConfig:       req.ExecutionConfig,
+		Status:                req.Status,
+		ExpectedVersion:       req.ExpectedVersion,
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, binding)
+}
+
+// --- A05: Capability Verifications ---
+
+type createManualAttestationRequest struct {
+	Operation    string `json:"operation"`
+	Scenario     string `json:"scenario"`
+	EvidenceKind string `json:"evidence_kind"`
+	EvidenceRef  string `json:"evidence_ref"`
+	Result       string `json:"result"`
+	ExpiresAt    int64  `json:"expires_at"`
+}
+
+// A05: GET /api/maas/v1/admin/endpoint-bindings/:binding/verifications
+func (h *adminHandler) listVerifications(c *gin.Context) {
+	pageReq, err := parsePageQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	items, err := h.svc.ListVerifications(c.Request.Context(), c.Param("binding"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, paginateSlice(items, pageReq))
+}
+
+// A05: POST /api/maas/v1/admin/endpoint-bindings/:binding/verifications
+func (h *adminHandler) createManualAttestation(c *gin.Context) {
+	var req createManualAttestationRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	verif, err := h.svc.AppendManualAttestation(c.Request.Context(), c.Param("binding"), maas.AppendManualAttestationInput{
+		Operation:    req.Operation,
+		Scenario:     req.Scenario,
+		EvidenceKind: req.EvidenceKind,
+		EvidenceRef:  req.EvidenceRef,
+		Result:       req.Result,
+		ExpiresAt:    req.ExpiresAt,
+		ActorUserID:  actorUserIDFromContext(c),
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusCreated, verif)
+}
+
+// --- A06: Revision Readiness ---
+
+// A06: GET /api/maas/v1/admin/model-revisions/:revision/readiness
+func (h *adminHandler) getRevisionReadiness(c *gin.Context) {
+	res, err := h.svc.GetRevisionReadiness(c.Request.Context(), c.Param("revision"), 0)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, res)
+}
+
+// --- A07: Publish Revision (P1 Hard Gate) ---
+
+// A07: POST /api/maas/v1/admin/model-revisions/:revision/publish
+// After platform publish permission check, P1 directly returns 409 pricing_not_ready (or 404 if missing).
+func (h *adminHandler) publishRevision(c *gin.Context) {
+	err := h.svc.PublishRevision(c.Request.Context(), c.Param("revision"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeError(c, maas.ErrPricingNotReady)
+}

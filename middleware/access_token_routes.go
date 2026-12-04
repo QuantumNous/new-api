@@ -314,11 +314,50 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,
 
-	// MaaS control-plane routes under /api/maas/v1:
-	// - Tenant, project, member, key, and policy routes are browser-session-only
-	//   (declare with accessTokenSessionRule when mounted in router).
-	// - Catalog admin routes guarded by authz.MaaSCatalog* declare themselves
-	//   via DeclareAccessTokenPermissionRoute during router registration.
+	// MaaS control-plane routes under /api/maas/v1 (all session-only; PATs rejected).
+	"GET /api/maas/v1/organizations":                                   accessTokenSessionRule,
+	"POST /api/maas/v1/organizations":                                  accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org":                              accessTokenSessionRule,
+	"PATCH /api/maas/v1/organizations/:org":                            accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org/members":                      accessTokenSessionRule,
+	"POST /api/maas/v1/organizations/:org/members":                     accessTokenSessionRule,
+	"PATCH /api/maas/v1/organizations/:org/members/:user":              accessTokenSessionRule,
+	"DELETE /api/maas/v1/organizations/:org/members/:user":             accessTokenSessionRule,
+	"POST /api/maas/v1/organizations/:org/transfer-ownership":          accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org/projects":                     accessTokenSessionRule,
+	"POST /api/maas/v1/organizations/:org/projects":                    accessTokenSessionRule,
+	"GET /api/maas/v1/projects/:project":                               accessTokenSessionRule,
+	"PATCH /api/maas/v1/projects/:project":                             accessTokenSessionRule,
+	"GET /api/maas/v1/projects/:project/members":                       accessTokenSessionRule,
+	"POST /api/maas/v1/projects/:project/members":                      accessTokenSessionRule,
+	"PATCH /api/maas/v1/projects/:project/members/:user":               accessTokenSessionRule,
+	"DELETE /api/maas/v1/projects/:project/members/:user":              accessTokenSessionRule,
+	"GET /api/maas/v1/projects/:project/keys":                          accessTokenSessionRule,
+	"POST /api/maas/v1/projects/:project/keys":                         accessTokenSessionRule,
+	"GET /api/maas/v1/projects/:project/keys/:key":                     accessTokenSessionRule,
+	"PATCH /api/maas/v1/projects/:project/keys/:key":                   accessTokenSessionRule,
+	"DELETE /api/maas/v1/projects/:project/keys/:key":                  accessTokenSessionRule,
+	"GET /api/maas/v1/projects/:project/model-policies":                accessTokenSessionRule,
+	"PUT /api/maas/v1/projects/:project/model-policies/:model":         accessTokenSessionRule,
+	"GET /api/maas/v1/projects/:project/model-access/:model":           accessTokenSessionRule,
+	"GET /api/maas/v1/admin/model-products":                            accessTokenSessionRule,
+	"POST /api/maas/v1/admin/model-products":                           accessTokenSessionRule,
+	"PATCH /api/maas/v1/admin/model-products/:id":                      accessTokenSessionRule,
+	"GET /api/maas/v1/admin/catalog-models":                            accessTokenSessionRule,
+	"POST /api/maas/v1/admin/catalog-models":                           accessTokenSessionRule,
+	"GET /api/maas/v1/admin/catalog-models/:id":                        accessTokenSessionRule,
+	"PATCH /api/maas/v1/admin/catalog-models/:id":                      accessTokenSessionRule,
+	"GET /api/maas/v1/admin/catalog-models/:id/revisions":              accessTokenSessionRule,
+	"POST /api/maas/v1/admin/catalog-models/:id/revisions":             accessTokenSessionRule,
+	"GET /api/maas/v1/admin/model-revisions/:revision":                 accessTokenSessionRule,
+	"PATCH /api/maas/v1/admin/model-revisions/:revision":               accessTokenSessionRule,
+	"GET /api/maas/v1/admin/model-revisions/:revision/bindings":        accessTokenSessionRule,
+	"POST /api/maas/v1/admin/model-revisions/:revision/bindings":       accessTokenSessionRule,
+	"PATCH /api/maas/v1/admin/endpoint-bindings/:binding":              accessTokenSessionRule,
+	"GET /api/maas/v1/admin/endpoint-bindings/:binding/verifications":  accessTokenSessionRule,
+	"POST /api/maas/v1/admin/endpoint-bindings/:binding/verifications": accessTokenSessionRule,
+	"GET /api/maas/v1/admin/model-revisions/:revision/readiness":       accessTokenSessionRule,
+	"POST /api/maas/v1/admin/model-revisions/:revision/publish":        accessTokenSessionRule,
 }
 
 var (
