@@ -32,18 +32,32 @@ type PoolStatusBadgeProps = {
   poolStatus: string
   poolReason: string
   coolingUntil: number | null
+  /** The key is switched off (channels.status), so the gateway no longer picks it. */
+  disabled?: boolean
 }
 
-/** Pool status as the gateway reports it, with its reason on hover. */
+/**
+ * Pool status as the gateway reports it, with its reason on hover. A switched
+ * off key shows Disabled: the gateway stops picking it within a sync interval,
+ * but key_stats keeps the last state it wrote, which still reads Active.
+ */
 export function PoolStatusBadge(props: PoolStatusBadgeProps) {
   const { t } = useTranslation()
   const status = poolStatusOf(props.poolStatus)
   const config = POOL_STATUS_CONFIG[status]
+  const disabled = props.disabled === true && status !== 'removed'
   const coolingUntil =
-    status === 'cooling' && props.coolingUntil
+    !disabled && status === 'cooling' && props.coolingUntil
       ? formatUnixTime(props.coolingUntil)
       : ''
-  const badge = (
+  const badge = disabled ? (
+    <StatusBadge
+      label={t('Disabled')}
+      variant='grey'
+      copyable={false}
+      data-pool-status='disabled'
+    />
+  ) : (
     <StatusBadge
       label={t(config.labelKey)}
       variant={config.variant}
@@ -52,6 +66,9 @@ export function PoolStatusBadge(props: PoolStatusBadgeProps) {
     />
   )
   const details = [
+    disabled
+      ? t('Gateway status: {{status}}', { status: t(config.labelKey) })
+      : '',
     props.poolReason,
     coolingUntil ? t('Cooling until {{time}}', { time: coolingUntil }) : '',
   ].filter(Boolean)

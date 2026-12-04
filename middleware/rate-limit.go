@@ -194,6 +194,18 @@ func CriticalRateLimit() func(c *gin.Context) {
 	return defNext
 }
 
+// AuthRefreshRateLimit limits POST /api/user/auth/refresh per IP with its own
+// counter. The dashboard keeps the access token in memory only, so every page
+// load refreshes once; on the critical counter a few reloads used up the login
+// budget and locked the user out for the rest of the window.
+// Configurable via AUTH_REFRESH_RATE_LIMIT_ENABLE / AUTH_REFRESH_RATE_LIMIT / AUTH_REFRESH_RATE_LIMIT_DURATION.
+func AuthRefreshRateLimit() func(c *gin.Context) {
+	if !common.AuthRefreshRateLimitEnable {
+		return defNext
+	}
+	return rateLimitFactory(common.AuthRefreshRateLimitNum, common.AuthRefreshRateLimitDuration, "AR")
+}
+
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	if !common.CriticalRateLimitEnable {
 		return defNext

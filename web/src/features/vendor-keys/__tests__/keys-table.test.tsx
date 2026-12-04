@@ -52,6 +52,23 @@ describe('vendor keys table', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows a switched off key as disabled, keeping the gateway status on hover', () => {
+    renderTable([
+      vendorKey({ id: 1, name: 'off', status: 2, pool_status: 'active' }),
+      vendorKey({ id: 2, name: 'gone', status: 2, pool_status: 'removed' }),
+    ])
+    const off = rowOf('off')
+    expect(off.querySelector('[data-pool-status]')).toHaveAttribute(
+      'data-pool-status',
+      'disabled'
+    )
+    expect(within(off).getByText(/Gateway status/)).toBeInTheDocument()
+    expect(rowOf('gone').querySelector('[data-pool-status]')).toHaveAttribute(
+      'data-pool-status',
+      'removed'
+    )
+  })
+
   it('shows each pool status with its own badge', () => {
     renderTable([
       vendorKey({ id: 1, name: 'a', pool_status: 'active' }),

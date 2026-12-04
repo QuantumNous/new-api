@@ -7915,6 +7915,7 @@
     "Failed to remove key": "Failed to remove key",
     "Failed to update key": "Failed to update key",
     "Failed to update status": "Failed to update status",
+    "Gateway status: {{status}}": "Gateway status: {{status}}",
     "Google Vertex AI": "Google Vertex AI",
     "Invalid key format for this type": "Invalid key format for this type",
     "Key does not match the quota group (cloud or region)": "Key does not match the quota group (cloud or region)",

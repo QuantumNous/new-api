@@ -125,6 +125,7 @@ export function SupplierKeysTable(props: SupplierKeysTableProps) {
             poolStatus={key.pool_status}
             poolReason={key.pool_reason}
             coolingUntil={key.cooling_until}
+            disabled={key.status !== CHANNEL_STATUS.ENABLED}
           />
         ),
       },
