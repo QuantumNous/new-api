@@ -41,12 +41,14 @@ function unwrapEnvelope<T>(payload: MaaSApiEnvelope<T>): T {
 }
 
 function buildScopeParams(scope?: CatalogScopeParams): Record<string, string> {
-  const params: Record<string, string> = {}
-  if (scope?.organization_id) {
-    params.organization_id = scope.organization_id
+  if (!scope?.project_id) {
+    return {}
   }
-  if (scope?.project_id) {
-    params.project_id = scope.project_id
+  const params: Record<string, string> = {
+    project_id: scope.project_id,
+  }
+  if (scope.organization_id) {
+    params.organization_id = scope.organization_id
   }
   return params
 }

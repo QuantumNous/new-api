@@ -27,6 +27,8 @@ import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
+import { Route as AuthenticatedMaasRouteRouteImport } from './routes/_authenticated/maas/route'
+import { Route as AuthenticatedMaasAdminRouteRouteImport } from './routes/_authenticated/maas-admin/route'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
@@ -40,6 +42,9 @@ import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authe
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard/$section'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
 import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authenticated/keys/index'
+import { Route as AuthenticatedMaasAdminIndexRouteImport } from './routes/_authenticated/maas-admin/index'
+import { Route as AuthenticatedMaasIndexRouteImport } from './routes/_authenticated/maas/index'
+import { Route as AuthenticatedMaasCatalogRouteImport } from './routes/_authenticated/maas/catalog'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsSectionRouteImport } from './routes/_authenticated/models/$section'
 import { Route as AuthenticatedPlaygroundIndexRouteImport } from './routes/_authenticated/playground/index'
@@ -163,6 +168,17 @@ const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
   path: '/chat2link',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedMaasRouteRoute = AuthenticatedMaasRouteRouteImport.update({
+  id: '/maas',
+  path: '/maas',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedMaasAdminRouteRoute =
+  AuthenticatedMaasAdminRouteRouteImport.update({
+    id: '/maas-admin',
+    path: '/maas-admin',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSystemSettingsRouteRoute =
   AuthenticatedSystemSettingsRouteRouteImport.update({
     id: '/system-settings',
@@ -233,6 +249,23 @@ const AuthenticatedKeysIndexRoute = AuthenticatedKeysIndexRouteImport.update({
   path: '/keys/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedMaasAdminIndexRoute =
+  AuthenticatedMaasAdminIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedMaasAdminRouteRoute,
+  } as any)
+const AuthenticatedMaasIndexRoute = AuthenticatedMaasIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AuthenticatedMaasRouteRoute,
+} as any)
+const AuthenticatedMaasCatalogRoute =
+  AuthenticatedMaasCatalogRouteImport.update({
+    id: '/catalog',
+    path: '/catalog',
+    getParentRoute: () => AuthenticatedMaasRouteRoute,
+  } as any)
 const AuthenticatedModelsIndexRoute =
   AuthenticatedModelsIndexRouteImport.update({
     id: '/models/',
@@ -440,6 +473,8 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/maas': typeof AuthenticatedMaasRouteRouteWithChildren
+  '/maas-admin': typeof AuthenticatedMaasAdminRouteRouteWithChildren
   '/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/oauth': typeof authOauthRoute
@@ -463,12 +498,15 @@ export interface FileRoutesByFullPath {
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/maas/catalog': typeof AuthenticatedMaasCatalogRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/channels/': typeof AuthenticatedChannelsIndexRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/keys/': typeof AuthenticatedKeysIndexRoute
+  '/maas-admin/': typeof AuthenticatedMaasAdminIndexRoute
+  '/maas/': typeof AuthenticatedMaasIndexRoute
   '/models/': typeof AuthenticatedModelsIndexRoute
   '/playground/': typeof AuthenticatedPlaygroundIndexRoute
   '/profile/': typeof AuthenticatedProfileIndexRoute
@@ -527,12 +565,15 @@ export interface FileRoutesByTo {
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/maas/catalog': typeof AuthenticatedMaasCatalogRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/channels': typeof AuthenticatedChannelsIndexRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
   '/keys': typeof AuthenticatedKeysIndexRoute
+  '/maas-admin': typeof AuthenticatedMaasAdminIndexRoute
+  '/maas': typeof AuthenticatedMaasIndexRoute
   '/models': typeof AuthenticatedModelsIndexRoute
   '/playground': typeof AuthenticatedPlaygroundIndexRoute
   '/profile': typeof AuthenticatedProfileIndexRoute
@@ -572,6 +613,8 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/_authenticated/maas': typeof AuthenticatedMaasRouteRouteWithChildren
+  '/_authenticated/maas-admin': typeof AuthenticatedMaasAdminRouteRouteWithChildren
   '/_authenticated/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
   '/(auth)/oauth': typeof authOauthRoute
@@ -595,12 +638,15 @@ export interface FileRoutesById {
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/_authenticated/maas/catalog': typeof AuthenticatedMaasCatalogRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/_authenticated/channels/': typeof AuthenticatedChannelsIndexRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/_authenticated/keys/': typeof AuthenticatedKeysIndexRoute
+  '/_authenticated/maas-admin/': typeof AuthenticatedMaasAdminIndexRoute
+  '/_authenticated/maas/': typeof AuthenticatedMaasIndexRoute
   '/_authenticated/models/': typeof AuthenticatedModelsIndexRoute
   '/_authenticated/playground/': typeof AuthenticatedPlaygroundIndexRoute
   '/_authenticated/profile/': typeof AuthenticatedProfileIndexRoute
@@ -639,6 +685,8 @@ export interface FileRouteTypes {
     | '/'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/maas'
+    | '/maas-admin'
     | '/system-settings'
     | '/forgot-password'
     | '/oauth'
@@ -662,12 +710,15 @@ export interface FileRouteTypes {
     | '/chat/$chatId'
     | '/dashboard/$section'
     | '/errors/$error'
+    | '/maas/catalog'
     | '/models/$section'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
     | '/channels/'
     | '/dashboard/'
     | '/keys/'
+    | '/maas-admin/'
+    | '/maas/'
     | '/models/'
     | '/playground/'
     | '/profile/'
@@ -726,12 +777,15 @@ export interface FileRouteTypes {
     | '/chat/$chatId'
     | '/dashboard/$section'
     | '/errors/$error'
+    | '/maas/catalog'
     | '/models/$section'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
     | '/channels'
     | '/dashboard'
     | '/keys'
+    | '/maas-admin'
+    | '/maas'
     | '/models'
     | '/playground'
     | '/profile'
@@ -770,6 +824,8 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/_authenticated/maas'
+    | '/_authenticated/maas-admin'
     | '/_authenticated/system-settings'
     | '/(auth)/forgot-password'
     | '/(auth)/oauth'
@@ -793,12 +849,15 @@ export interface FileRouteTypes {
     | '/_authenticated/chat/$chatId'
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/errors/$error'
+    | '/_authenticated/maas/catalog'
     | '/_authenticated/models/$section'
     | '/_authenticated/usage-logs/$section'
     | '/_authenticated/usage-logs/audit'
     | '/_authenticated/channels/'
     | '/_authenticated/dashboard/'
     | '/_authenticated/keys/'
+    | '/_authenticated/maas-admin/'
+    | '/_authenticated/maas/'
     | '/_authenticated/models/'
     | '/_authenticated/playground/'
     | '/_authenticated/profile/'
@@ -979,6 +1038,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedChat2linkRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/maas': {
+      id: '/_authenticated/maas'
+      path: '/maas'
+      fullPath: '/maas'
+      preLoaderRoute: typeof AuthenticatedMaasRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/maas-admin': {
+      id: '/_authenticated/maas-admin'
+      path: '/maas-admin'
+      fullPath: '/maas-admin'
+      preLoaderRoute: typeof AuthenticatedMaasAdminRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/system-settings': {
       id: '/_authenticated/system-settings'
       path: '/system-settings'
@@ -1069,6 +1142,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/keys/'
       preLoaderRoute: typeof AuthenticatedKeysIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/maas-admin/': {
+      id: '/_authenticated/maas-admin/'
+      path: '/'
+      fullPath: '/maas-admin/'
+      preLoaderRoute: typeof AuthenticatedMaasAdminIndexRouteImport
+      parentRoute: typeof AuthenticatedMaasAdminRouteRoute
+    }
+    '/_authenticated/maas/': {
+      id: '/_authenticated/maas/'
+      path: '/'
+      fullPath: '/maas/'
+      preLoaderRoute: typeof AuthenticatedMaasIndexRouteImport
+      parentRoute: typeof AuthenticatedMaasRouteRoute
+    }
+    '/_authenticated/maas/catalog': {
+      id: '/_authenticated/maas/catalog'
+      path: '/catalog'
+      fullPath: '/maas/catalog'
+      preLoaderRoute: typeof AuthenticatedMaasCatalogRouteImport
+      parentRoute: typeof AuthenticatedMaasRouteRoute
     }
     '/_authenticated/models/': {
       id: '/_authenticated/models/'
@@ -1337,6 +1431,36 @@ const authRouteRouteWithChildren = authRouteRoute._addFileChildren(
   authRouteRouteChildren,
 )
 
+interface AuthenticatedMaasRouteRouteChildren {
+  AuthenticatedMaasCatalogRoute: typeof AuthenticatedMaasCatalogRoute
+  AuthenticatedMaasIndexRoute: typeof AuthenticatedMaasIndexRoute
+}
+
+const AuthenticatedMaasRouteRouteChildren: AuthenticatedMaasRouteRouteChildren =
+  {
+    AuthenticatedMaasCatalogRoute: AuthenticatedMaasCatalogRoute,
+    AuthenticatedMaasIndexRoute: AuthenticatedMaasIndexRoute,
+  }
+
+const AuthenticatedMaasRouteRouteWithChildren =
+  AuthenticatedMaasRouteRoute._addFileChildren(
+    AuthenticatedMaasRouteRouteChildren,
+  )
+
+interface AuthenticatedMaasAdminRouteRouteChildren {
+  AuthenticatedMaasAdminIndexRoute: typeof AuthenticatedMaasAdminIndexRoute
+}
+
+const AuthenticatedMaasAdminRouteRouteChildren: AuthenticatedMaasAdminRouteRouteChildren =
+  {
+    AuthenticatedMaasAdminIndexRoute: AuthenticatedMaasAdminIndexRoute,
+  }
+
+const AuthenticatedMaasAdminRouteRouteWithChildren =
+  AuthenticatedMaasAdminRouteRoute._addFileChildren(
+    AuthenticatedMaasAdminRouteRouteChildren,
+  )
+
 interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsIndexRoute: typeof AuthenticatedSystemSettingsIndexRoute
   AuthenticatedSystemSettingsAuthSectionRoute: typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -1401,6 +1525,8 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
   )
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedMaasRouteRoute: typeof AuthenticatedMaasRouteRouteWithChildren
+  AuthenticatedMaasAdminRouteRoute: typeof AuthenticatedMaasAdminRouteRouteWithChildren
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
@@ -1428,6 +1554,9 @@ interface AuthenticatedRouteRouteChildren {
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedMaasRouteRoute: AuthenticatedMaasRouteRouteWithChildren,
+  AuthenticatedMaasAdminRouteRoute:
+    AuthenticatedMaasAdminRouteRouteWithChildren,
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,

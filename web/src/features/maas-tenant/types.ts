@@ -115,7 +115,7 @@ export interface MaaSProject {
   version: number
   created_at: number
   updated_at: number
-  role?: ProjectRole
+  role?: ProjectRole | ''
   permissions?: MaaSProjectPermissions
 }
 
@@ -123,7 +123,7 @@ export interface MaaSProjectDetail {
   organization: MaaSOrganization
   project: MaaSProject
   org_role: OrgRole
-  project_role: ProjectRole
+  project_role: ProjectRole | ''
   permissions: MaaSProjectPermissions
 }
 
@@ -149,7 +149,6 @@ export interface KeyModelScope {
  * `expires_at === 0` explicitly denotes a never-expiring key.
  */
 export interface MaaSProjectKey {
-  id: number
   public_id: string
   organization_id: number
   project_id: number
@@ -205,7 +204,7 @@ export interface MaaSProjectModelPolicy {
 
 export interface UpsertProjectModelPolicyPayload {
   operation_scenarios: OperationScenario[]
-  limits?: Record<string, unknown>
+  limits?: Record<string, unknown> | string
   status?: PolicyStatus
   expected_version: number
 }

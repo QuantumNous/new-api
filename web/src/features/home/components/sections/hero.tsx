@@ -7,7 +7,7 @@ published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BookOpen, Layers, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, BookOpen, Layers, Sparkles } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'

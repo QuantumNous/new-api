@@ -136,7 +136,6 @@ const projectViewerDetail: MaaSProjectDetail = {
 }
 
 const keyOne: MaaSProjectKey = {
-  id: 1,
   public_id: 'key_one',
   organization_id: 1,
   project_id: 101,
@@ -152,7 +151,6 @@ const keyOne: MaaSProjectKey = {
 }
 
 const keyTwo: MaaSProjectKey = {
-  id: 2,
   public_id: 'key_two',
   organization_id: 1,
   project_id: 102,
@@ -651,5 +649,463 @@ describe('MaaSTenantWorkspace', () => {
 
     expect(createBtn).toBeDisabled()
     expect(revokeBtn).toBeDisabled()
+  })
+
+  test('creates an organization (T02), refreshes list, and automatically switches to the new organization', async () => {
+    const orgBeta: MaaSOrganization = {
+      ...orgAlpha,
+      id: 2,
+      public_id: 'org_beta',
+      name: 'Beta Platform',
+    }
+    const orgBetaDetail: MaaSOrganizationDetail = {
+      organization: orgBeta,
+      role: 'owner',
+      permissions: {
+        can_view: true,
+        can_manage: true,
+        can_transfer_ownership: true,
+      },
+    }
+    let orgs: MaaSOrganization[] = [orgAlpha]
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: orgs, total: orgs.length, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_beta') {
+        return Promise.resolve({
+          data: { success: true, data: orgBetaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_beta/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url.endsWith('/keys') || url.endsWith('/model-policies')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockImplementationOnce(() => {
+      orgs = [orgAlpha, orgBeta]
+      return Promise.resolve({
+        data: { success: true, data: orgBeta },
+      })
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    const openBtn = await screen.findByRole('button', {
+      name: /Create Organization/i,
+    })
+    fireEvent.click(openBtn)
+
+    const nameInput = await screen.findByLabelText('Organization Name')
+    fireEvent.change(nameInput, { target: { value: 'Beta Platform' } })
+
+    const submitBtn = screen
+      .getAllByRole('button', {
+        name: /Create Organization/i,
+      })
+      .at(-1)
+    expect(submitBtn).toBeDefined()
+    fireEvent.click(submitBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations',
+        { name: 'Beta Platform' },
+        expect.any(Object)
+      )
+    })
+
+    const orgSelect = (await screen.findByLabelText(
+      'Organization'
+    )) as HTMLSelectElement
+    await waitFor(() => {
+      expect(orgSelect.value).toBe('org_beta')
+    })
+  })
+
+  test('creates a project (T11) under the active organization and switches to the new project', async () => {
+    const projectThree: MaaSProject = {
+      ...projectOne,
+      id: 103,
+      public_id: 'proj_three',
+      name: 'Inference Prod',
+      policy_version: 1,
+    }
+    const projectThreeDetail: MaaSProjectDetail = {
+      ...projectOneDetail,
+      project: projectThree,
+    }
+    let projects: MaaSProject[] = [projectOne]
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: projects,
+              total: projects.length,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_three') {
+        return Promise.resolve({
+          data: { success: true, data: projectThreeDetail },
+        })
+      }
+      if (url.endsWith('/keys') || url.endsWith('/model-policies')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockImplementationOnce(() => {
+      projects = [projectOne, projectThree]
+      return Promise.resolve({
+        data: { success: true, data: projectThree },
+      })
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    const openBtn = await screen.findByRole('button', {
+      name: /Create Project$/i,
+    })
+    fireEvent.click(openBtn)
+
+    const nameInput = await screen.findByLabelText('Project Name')
+    fireEvent.change(nameInput, { target: { value: 'Inference Prod' } })
+
+    const submitBtn = screen
+      .getAllByRole('button', {
+        name: /Create Project$/i,
+      })
+      .at(-1)
+    expect(submitBtn).toBeDefined()
+    fireEvent.click(submitBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations/org_alpha/projects',
+        { name: 'Inference Prod' },
+        expect.any(Object)
+      )
+    })
+
+    const projectSelect = (await screen.findByLabelText(
+      'Project'
+    )) as HTMLSelectElement
+    await waitFor(() => {
+      expect(projectSelect.value).toBe('proj_three')
+    })
+  })
+
+  test('upserts a project model policy (M02) with custom operation scenarios and refreshes policies', async () => {
+    let policyFetchCount = 0
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/keys') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/model-policies') {
+        policyFetchCount++
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [policyOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.put.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...policyOne,
+          model_id: 'mdl_claude_sonnet',
+          operation_scenarios: [
+            { operation: 'chat', scenario: 'default' },
+            { operation: 'responses', scenario: 'streaming' },
+          ],
+          status: 'active',
+          version: 1,
+        },
+      },
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    const addPolicyBtn = await screen.findByRole('button', {
+      name: /Add Model Policy/i,
+    })
+    const initialFetches = policyFetchCount
+    fireEvent.click(addPolicyBtn)
+
+    const modelIdInput = await screen.findByLabelText('Model ID')
+    fireEvent.change(modelIdInput, { target: { value: 'mdl_claude_sonnet' } })
+
+    const customOpSelect = screen.getByLabelText('Operation')
+    fireEvent.change(customOpSelect, { target: { value: 'responses' } })
+
+    const customScenarioInput = screen.getByLabelText('Scenario')
+    fireEvent.change(customScenarioInput, { target: { value: 'streaming' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add Scenario' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Policy' }))
+
+    await waitFor(() => {
+      expect(mockedApi.put).toHaveBeenCalledWith(
+        '/api/maas/v1/projects/proj_one/model-policies/mdl_claude_sonnet',
+        {
+          operation_scenarios: [
+            { operation: 'chat', scenario: 'default' },
+            { operation: 'responses', scenario: 'streaming' },
+          ],
+          status: 'active',
+          expected_version: 0,
+        },
+        expect.any(Object)
+      )
+    })
+
+    await waitFor(() => {
+      expect(policyFetchCount).toBeGreaterThan(initialFetches)
+    })
+  })
+
+  test('selects a catalog model by public_model_id in M02 dialog, submits opaque model_id, displays public_model_id in policy table, and resets K02 dialog on cancel', async () => {
+    const policyWithPublicId: MaaSProjectModelPolicy = {
+      ...policyOne,
+      public_model_id: 'gpt-4o-preview',
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/keys') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/model-policies') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [policyWithPublicId], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/maas/v1/catalog/models') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  model_id: 'mdl_opaque_09',
+                  public_model_id: 'claude-3-7-sonnet',
+                  product_id: 'prod_1',
+                  visibility: 'public',
+                  status: 'active',
+                },
+              ],
+              total: 1,
+              page: 1,
+              size: 100,
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.put.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...policyOne,
+          model_id: 'mdl_opaque_09',
+          public_model_id: 'claude-3-7-sonnet',
+          version: 1,
+        },
+      },
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    // Table shows public_model_id instead of raw model_id
+    expect(await screen.findByText('gpt-4o-preview')).toBeInTheDocument()
+
+    // M02 dropdown selection populates opaque model_id
+    fireEvent.click(screen.getByRole('button', { name: /Add Model Policy/i }))
+    const catalogSelect = await screen.findByLabelText('Catalog Model')
+    fireEvent.change(catalogSelect, { target: { value: 'mdl_opaque_09' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Policy' }))
+
+    await waitFor(() => {
+      expect(mockedApi.put).toHaveBeenCalledWith(
+        '/api/maas/v1/projects/proj_one/model-policies/mdl_opaque_09',
+        expect.objectContaining({
+          operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+          status: 'active',
+          expected_version: 0,
+        }),
+        expect.any(Object)
+      )
+    })
+
+    // K02 cancel resets keyName and expirationMode
+    fireEvent.click(screen.getByRole('button', { name: /Create Project Key/i }))
+    fireEvent.change(await screen.findByLabelText('Key Name'), {
+      target: { value: 'Temporary Name' },
+    })
+    fireEvent.change(screen.getByLabelText('Expiration'), {
+      target: { value: 'never' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Project Key/i }))
+    expect(
+      ((await screen.findByLabelText('Key Name')) as HTMLInputElement).value
+    ).toBe('')
+    expect(
+      (screen.getByLabelText('Expiration') as HTMLSelectElement).value
+    ).toBe('default_90d')
   })
 })

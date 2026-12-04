@@ -26,6 +26,7 @@ export type AdminCapabilities = AdminPermissionMatrix
 export const ADMIN_PERMISSION_RESOURCES = {
   AUDIT: 'audit',
   CHANNEL: 'channel',
+  MAAS_CATALOG: 'maas.catalog',
   TASK_PLUGIN: 'task_plugin',
 } as const
 
@@ -33,6 +34,7 @@ export const ADMIN_PERMISSION_ACTIONS = {
   READ: 'read',
   OPERATE: 'operate',
   WRITE: 'write',
+  PUBLISH: 'publish',
   SENSITIVE_WRITE: 'sensitive_write',
   SECRET_VIEW: 'secret_view',
   BIND: 'bind',
@@ -83,6 +85,34 @@ export function hasPermission(
   if (!user) return false
   if (user.role === ROLE.SUPER_ADMIN) return true
   return user.permissions?.admin_permissions?.[resource]?.[action] === true
+}
+
+export function canReadMaaSCatalog(user: AuthUser | null | undefined): boolean {
+  return hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.MAAS_CATALOG,
+    ADMIN_PERMISSION_ACTIONS.READ
+  )
+}
+
+export function canWriteMaaSCatalog(
+  user: AuthUser | null | undefined
+): boolean {
+  return hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.MAAS_CATALOG,
+    ADMIN_PERMISSION_ACTIONS.WRITE
+  )
+}
+
+export function canPublishMaaSCatalog(
+  user: AuthUser | null | undefined
+): boolean {
+  return hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.MAAS_CATALOG,
+    ADMIN_PERMISSION_ACTIONS.PUBLISH
+  )
 }
 
 // roleGrants returns the baseline grant matrix for the given role key.

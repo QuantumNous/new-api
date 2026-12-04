@@ -99,6 +99,32 @@ describe('MaaSCatalogWorkspace & MaaSModelDetail', () => {
     })
   })
 
+  test('omits organization_id and project_id when organization is set without a project (falls back to public catalog)', async () => {
+    mockedApi.get.mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSCatalogWorkspace
+          scope={{ organization_id: 'org_1', project_id: undefined }}
+        />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('gpt-4o-maas')).toBeInTheDocument()
+    const lastCall = mockedApi.get.mock.calls.at(-1)
+    expect(lastCall?.[0]).toBe('/maas/v1/catalog/models')
+    const passedParams = (lastCall?.[1] as { params?: Record<string, unknown> })
+      ?.params
+    expect(passedParams?.organization_id).toBeUndefined()
+    expect(passedParams?.project_id).toBeUndefined()
+  })
+
   test('displays preview_revision_not_ready when preview pointer is missing', async () => {
     const caps: CatalogModelCapabilities = {
       model_id: 'mdl_preview_01',

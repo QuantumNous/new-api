@@ -23,9 +23,13 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
+  EyeOff,
   GitBranch,
   Link2,
+  Plus,
   Rocket,
+  X,
 } from 'lucide-react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -43,24 +47,36 @@ import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   NativeSelect,
   NativeSelectOption,
 } from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
 import { TitledCard } from '@/components/ui/titled-card'
+import type { CatalogVisibility } from '@/features/maas-catalog/types'
 import { maasQueryKeys } from '@/features/maas-tenant/query-keys'
+import type {
+  MaaSOperation,
+  OperationScenario,
+} from '@/features/maas-tenant/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
+  getServerErrorSources,
   getServerErrorStatus,
 } from '@/lib/server-error-message'
 
 import {
+  createAdminCatalogModel,
   createAdminManualAttestation,
+  createAdminModelProduct,
+  createAdminModelRevision,
+  createAdminRevisionBinding,
   getAdminRevisionReadiness,
   listAdminCatalogModels,
   listAdminModelProducts,
@@ -68,6 +84,7 @@ import {
   listAdminRevisionBindings,
   parseOperationScenarios,
   publishAdminModelRevision,
+  updateAdminCatalogModel,
   updateAdminModelRevision,
   type AdminCatalogModel,
   type AdminEndpointBinding,
@@ -134,6 +151,34 @@ function getLifecycleVariant(
   return 'neutral'
 }
 
+const STANDARD_OPERATIONS: MaaSOperation[] = [
+  'chat',
+  'responses',
+  'image.generate',
+  'image.edit',
+  'video.generate',
+  'audio.synthesize',
+  'audio.transcribe',
+]
+
+const DEFAULT_CAPABILITY_SCHEMA_TEMPLATE = JSON.stringify(
+  {
+    modalities: ['text'],
+    operations: [
+      {
+        operation: 'chat',
+        scenario: 'default',
+        parameters: {
+          temperature: { type: 'number', min: 0, max: 2, default: 0 },
+          stream: { type: 'boolean', default: false },
+        },
+      },
+    ],
+  },
+  null,
+  2
+)
+
 export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -141,6 +186,43 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
 
   const canWrite = props.canWrite ?? true
   const canPublish = props.canPublish ?? true
+
+  const [createProductDialogOpen, setCreateProductDialogOpen] =
+    React.useState(false)
+  const [productKey, setProductKey] = React.useState('')
+  const [productName, setProductName] = React.useState('')
+  const [developerKey, setDeveloperKey] = React.useState('')
+  const [productDescription, setProductDescription] = React.useState('')
+
+  const [createModelDialogOpen, setCreateModelDialogOpen] =
+    React.useState(false)
+  const [newPublicModelId, setNewPublicModelId] = React.useState('')
+  const [newModelProductId, setNewModelProductId] = React.useState('')
+  const [newModelVisibility, setNewModelVisibility] =
+    React.useState<CatalogVisibility>('private')
+
+  const [createRevisionDialogOpen, setCreateRevisionDialogOpen] =
+    React.useState(false)
+  const [newRevisionName, setNewRevisionName] = React.useState('')
+  const [newRevisionSchemaVersion, setNewRevisionSchemaVersion] =
+    React.useState('1')
+  const [newRevisionCapabilitySchema, setNewRevisionCapabilitySchema] =
+    React.useState(DEFAULT_CAPABILITY_SCHEMA_TEMPLATE)
+  const [revisionSchemaError, setRevisionSchemaError] = React.useState<
+    string | null
+  >(null)
+
+  const [createBindingDialogOpen, setCreateBindingDialogOpen] =
+    React.useState(false)
+  const [bindingChannelId, setBindingChannelId] = React.useState('')
+  const [bindingUpstreamModel, setBindingUpstreamModel] = React.useState('')
+  const [bindingProtocol, setBindingProtocol] = React.useState('openai')
+  const [bindingScenarios, setBindingScenarios] = React.useState<
+    OperationScenario[]
+  >([{ operation: 'chat', scenario: 'default' }])
+  const [customBindingOp, setCustomBindingOp] =
+    React.useState<MaaSOperation>('chat')
+  const [customBindingScenario, setCustomBindingScenario] = React.useState('')
 
   const [selectedModelId, setSelectedModelId] = React.useState<string | null>(
     null
@@ -193,9 +275,19 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     queryFn: ({ signal }) => listAdminCatalogModels(undefined, signal),
   })
 
+  const products = React.useMemo(
+    () => productsQuery.data?.items ?? [],
+    [productsQuery.data?.items]
+  )
+
   const models = React.useMemo(
     () => modelsQuery.data?.items ?? [],
     [modelsQuery.data?.items]
+  )
+
+  const selectedModel = React.useMemo(
+    () => models.find((m) => m.public_id === selectedModelId) ?? null,
+    [models, selectedModelId]
   )
 
   React.useEffect(() => {
@@ -236,6 +328,240 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     enabled: Boolean(selectedRevisionId),
   })
 
+  const createProductMutation = useMutation({
+    retry: false,
+    mutationFn: (payload: {
+      product_key: string
+      name: string
+      developer_key: string
+      description?: string
+    }) => createAdminModelProduct(payload),
+    onSuccess: () => {
+      setCreateProductDialogOpen(false)
+      setProductKey('')
+      setProductName('')
+      setDeveloperKey('')
+      setProductDescription('')
+      toast.success(t('Model product created'))
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminProducts(),
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to create model product'))
+    },
+  })
+
+  const createModelMutation = useMutation({
+    retry: false,
+    mutationFn: (payload: {
+      product_id: number
+      public_model_id: string
+      visibility: CatalogVisibility
+    }) => createAdminCatalogModel(payload),
+    onSuccess: (created) => {
+      setCreateModelDialogOpen(false)
+      setNewPublicModelId('')
+      setNewModelVisibility('private')
+      setSelectedModelId(created.public_id)
+      setSelectedRevisionId(null)
+      setPublishConflict(null)
+      toast.success(t('Catalog model created'))
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminCatalogModels(),
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to create catalog model'))
+    },
+  })
+
+  const updatePreviewMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      model: AdminCatalogModel
+      previewRevisionId: number
+    }) =>
+      updateAdminCatalogModel(input.model.public_id, {
+        preview_revision_id: input.previewRevisionId,
+        expected_version: input.model.version,
+      }),
+    onSuccess: (_updated, input) => {
+      toast.success(
+        input.previewRevisionId === 0
+          ? t('Preview revision cleared')
+          : t('Preview revision updated')
+      )
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminCatalogModels(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminModelRevisions(input.model.public_id),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['maas', 'catalog'],
+      })
+    },
+    onError: (error, input) => {
+      const isVersionConflict =
+        getServerErrorStatus(error) === 409 &&
+        getServerErrorSources(error).some(
+          (source) => source.code === 'version_conflict'
+        )
+      if (isVersionConflict) {
+        void queryClient.invalidateQueries({
+          queryKey: maasQueryKeys.adminCatalogModels(),
+        })
+        void queryClient.invalidateQueries({
+          queryKey: maasQueryKeys.adminModelRevisions(input.model.public_id),
+        })
+        toast.error(
+          t(
+            'Resource was modified by another request. Data has been refreshed; please retry.'
+          )
+        )
+        return
+      }
+      handleServerError(error, t('Failed to update preview revision'))
+    },
+  })
+
+  const handleOpenCreateModelDialog = () => {
+    setNewPublicModelId('')
+    setNewModelProductId(products[0] ? String(products[0].id) : '')
+    setNewModelVisibility('private')
+    setCreateModelDialogOpen(true)
+  }
+
+  const handleOpenCreateRevisionDialog = () => {
+    setNewRevisionName('')
+    setNewRevisionSchemaVersion('1')
+    setNewRevisionCapabilitySchema(DEFAULT_CAPABILITY_SCHEMA_TEMPLATE)
+    setRevisionSchemaError(null)
+    setCreateRevisionDialogOpen(true)
+  }
+
+  const handleOpenCreateBindingDialog = () => {
+    setBindingChannelId('')
+    setBindingUpstreamModel('')
+    setBindingProtocol('openai')
+    setBindingScenarios([{ operation: 'chat', scenario: 'default' }])
+    setCustomBindingOp('chat')
+    setCustomBindingScenario('')
+    setCreateBindingDialogOpen(true)
+  }
+
+  const handleToggleBindingDefaultOperation = (
+    operation: MaaSOperation,
+    checked: boolean
+  ) => {
+    setBindingScenarios((prev) => {
+      const exists = prev.some(
+        (sc) => sc.operation === operation && sc.scenario === 'default'
+      )
+      if (checked) {
+        return exists ? prev : [...prev, { operation, scenario: 'default' }]
+      }
+      return prev.filter(
+        (sc) => !(sc.operation === operation && sc.scenario === 'default')
+      )
+    })
+  }
+
+  const handleAddCustomBindingScenario = () => {
+    const trimmedScenario = customBindingScenario.trim()
+    if (!trimmedScenario) return
+    setBindingScenarios((prev) => {
+      const exists = prev.some(
+        (sc) =>
+          sc.operation === customBindingOp && sc.scenario === trimmedScenario
+      )
+      if (exists) return prev
+      return [
+        ...prev,
+        { operation: customBindingOp, scenario: trimmedScenario },
+      ]
+    })
+    setCustomBindingScenario('')
+  }
+
+  const handleRemoveBindingScenario = (target: OperationScenario) => {
+    setBindingScenarios((prev) =>
+      prev.filter(
+        (sc) =>
+          !(
+            sc.operation === target.operation && sc.scenario === target.scenario
+          )
+      )
+    )
+  }
+
+  const createRevisionMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      modelId: string
+      revision: string
+      schema_version: number
+      capability_schema: string
+    }) =>
+      createAdminModelRevision(input.modelId, {
+        revision: input.revision,
+        schema_version: input.schema_version,
+        capability_schema: input.capability_schema,
+      }),
+    onSuccess: (created, input) => {
+      setCreateRevisionDialogOpen(false)
+      setNewRevisionName('')
+      setNewRevisionSchemaVersion('1')
+      setNewRevisionCapabilitySchema(DEFAULT_CAPABILITY_SCHEMA_TEMPLATE)
+      setRevisionSchemaError(null)
+      setSelectedRevisionId(created.public_id)
+      setPublishConflict(null)
+      toast.success(t('Model revision created'))
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminModelRevisions(input.modelId),
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to create model revision'))
+    },
+  })
+
+  const createBindingMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      revisionId: string
+      channel_id: number
+      upstream_model: string
+      protocol: string
+      operation_scenarios: OperationScenario[]
+    }) =>
+      createAdminRevisionBinding(input.revisionId, {
+        channel_id: input.channel_id,
+        upstream_model: input.upstream_model,
+        protocol: input.protocol,
+        operation_scenarios: input.operation_scenarios,
+      }),
+    onSuccess: (_created, input) => {
+      setCreateBindingDialogOpen(false)
+      setBindingChannelId('')
+      setBindingUpstreamModel('')
+      setBindingProtocol('openai')
+      setBindingScenarios([{ operation: 'chat', scenario: 'default' }])
+      setCustomBindingScenario('')
+      toast.success(t('Endpoint binding created'))
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminRevisionBindings(input.revisionId),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.adminRevisionReadiness(input.revisionId),
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to create endpoint binding'))
+    },
+  })
+
   const validateMutation = useMutation({
     retry: false,
     mutationFn: (revision: AdminModelRevision) =>
@@ -252,7 +578,12 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       }
     },
     onError: (error, revision) => {
-      if (getServerErrorStatus(error) === 409) {
+      const isVersionConflict =
+        getServerErrorStatus(error) === 409 &&
+        getServerErrorSources(error).some(
+          (source) => source.code === 'version_conflict'
+        )
+      if (isVersionConflict) {
         if (selectedModelId) {
           void queryClient.invalidateQueries({
             queryKey: maasQueryKeys.adminModelRevisions(selectedModelId),
@@ -321,9 +652,14 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     retry: false,
     mutationFn: async () => {
       if (!attestBinding) throw new Error('No binding selected')
+      const trimmedOperation = attestOperation.trim()
+      const trimmedScenario = attestScenario.trim()
+      if (!trimmedOperation || !trimmedScenario) {
+        throw new Error('Operation and scenario are required')
+      }
       return createAdminManualAttestation(attestBinding.public_id, {
-        operation: attestOperation,
-        scenario: attestScenario,
+        operation: trimmedOperation,
+        scenario: trimmedScenario,
         result: attestResult,
         evidence_ref: attestRef.trim() || undefined,
       })
@@ -433,7 +769,14 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         id: 'revision',
         header: t('Revision'),
         cell: (row) => (
-          <span className='font-mono text-sm font-medium'>{row.revision}</span>
+          <div className='flex items-center gap-1.5'>
+            <span className='font-mono text-sm font-medium'>
+              {row.revision}
+            </span>
+            {selectedModel?.preview_revision_id === row.id && (
+              <Badge variant='secondary'>{t('Preview')}</Badge>
+            )}
+          </div>
         ),
       },
       {
@@ -484,6 +827,43 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
                 {t('Validate Draft')}
               </Button>
             )}
+            {selectedModel &&
+              selectedModel.preview_revision_id === row.id && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!canWrite || updatePreviewMutation.isPending}
+                  onClick={() =>
+                    updatePreviewMutation.mutate({
+                      model: selectedModel,
+                      previewRevisionId: 0,
+                    })
+                  }
+                >
+                  <EyeOff className='mr-1 size-3.5' aria-hidden='true' />
+                  {t('Clear Preview')}
+                </Button>
+              )}
+            {selectedModel &&
+              row.lifecycle === 'validated' &&
+              selectedModel.preview_revision_id !== row.id && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='secondary'
+                  disabled={!canWrite || updatePreviewMutation.isPending}
+                  onClick={() =>
+                    updatePreviewMutation.mutate({
+                      model: selectedModel,
+                      previewRevisionId: row.id,
+                    })
+                  }
+                >
+                  <Eye className='mr-1 size-3.5' aria-hidden='true' />
+                  {t('Set as Preview')}
+                </Button>
+              )}
             <Button
               type='button'
               size='sm'
@@ -497,7 +877,16 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         ),
       },
     ],
-    [canPublish, canWrite, locale, publishMutation, t, validateMutation]
+    [
+      canPublish,
+      canWrite,
+      locale,
+      publishMutation,
+      selectedModel,
+      t,
+      updatePreviewMutation,
+      validateMutation,
+    ]
   )
 
   const bindingColumns = React.useMemo<
@@ -659,10 +1048,21 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         title={t('Model Products')}
         description={t('Developer product families managed by platform admins.')}
         icon={<Boxes className='size-5' aria-hidden='true' />}
+        action={
+          <Button
+            type='button'
+            size='sm'
+            disabled={!canWrite}
+            onClick={() => setCreateProductDialogOpen(true)}
+          >
+            <Plus className='mr-1.5 size-4' aria-hidden='true' />
+            {t('Create Product')}
+          </Button>
+        }
       >
         <StaticDataTable
           columns={productColumns}
-          data={productsQuery.data?.items ?? []}
+          data={products}
           getRowKey={(row) => row.public_id}
           emptyContent={
             <EmptyState
@@ -678,6 +1078,17 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         title={t('Catalog Models')}
         description={t('Strict public model identities and preview pointers.')}
         icon={<GitBranch className='size-5' aria-hidden='true' />}
+        action={
+          <Button
+            type='button'
+            size='sm'
+            disabled={!canWrite || products.length === 0}
+            onClick={handleOpenCreateModelDialog}
+          >
+            <Plus className='mr-1.5 size-4' aria-hidden='true' />
+            {t('Create Catalog Model')}
+          </Button>
+        }
       >
         <StaticDataTable
           columns={modelColumns}
@@ -700,6 +1111,17 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             'Draft validation, capability contract hashes, and release governance.'
           )}
           icon={<ClipboardCheck className='size-5' aria-hidden='true' />}
+          action={
+            <Button
+              type='button'
+              size='sm'
+              disabled={!canWrite}
+              onClick={handleOpenCreateRevisionDialog}
+            >
+              <Plus className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Create Revision')}
+            </Button>
+          }
         >
           {publishConflict && (
             <Alert
@@ -750,11 +1172,560 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
               'Upstream channel bindings and manual attestation records.'
             )}
             icon={<Link2 className='size-5' aria-hidden='true' />}
+            action={
+              <Button
+                type='button'
+                size='sm'
+                disabled={!canWrite}
+                onClick={handleOpenCreateBindingDialog}
+              >
+                <Plus className='mr-1.5 size-4' aria-hidden='true' />
+                {t('Add Endpoint Binding')}
+              </Button>
+            }
           >
             {renderBindingsContent()}
           </TitledCard>
         </div>
       )}
+
+      {/* A01 Create Product Dialog */}
+      <Dialog
+        open={createProductDialogOpen}
+        onOpenChange={(open) => {
+          setCreateProductDialogOpen(open)
+          if (!open) {
+            setProductKey('')
+            setProductName('')
+            setDeveloperKey('')
+            setProductDescription('')
+          }
+        }}
+        title={t('Create Product')}
+        description={t(
+          'Register a developer product family to organize catalog models.'
+        )}
+      >
+        <form
+          className='flex flex-col gap-4'
+          onSubmit={(event) => {
+            event.preventDefault()
+            const trimmedKey = productKey.trim()
+            const trimmedName = productName.trim()
+            const trimmedDeveloper = developerKey.trim()
+            if (!trimmedKey || !trimmedName || !trimmedDeveloper) return
+            createProductMutation.mutate({
+              product_key: trimmedKey,
+              name: trimmedName,
+              developer_key: trimmedDeveloper,
+              description: productDescription.trim() || undefined,
+            })
+          }}
+        >
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-product-key'>{t('Product Key')}</Label>
+            <Input
+              id='maas-admin-product-key'
+              value={productKey}
+              onChange={(event) => setProductKey(event.target.value)}
+              placeholder={t('e.g. openai-gpt')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-product-name'>{t('Name')}</Label>
+            <Input
+              id='maas-admin-product-name'
+              value={productName}
+              onChange={(event) => setProductName(event.target.value)}
+              placeholder={t('e.g. OpenAI GPT')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-developer-key'>
+              {t('Developer Key')}
+            </Label>
+            <Input
+              id='maas-admin-developer-key'
+              value={developerKey}
+              onChange={(event) => setDeveloperKey(event.target.value)}
+              placeholder={t('e.g. openai')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-product-description'>
+              {t('Description')}
+            </Label>
+            <Textarea
+              id='maas-admin-product-description'
+              value={productDescription}
+              onChange={(event) => setProductDescription(event.target.value)}
+              placeholder={t('Optional product family summary')}
+            />
+          </div>
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setCreateProductDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                createProductMutation.isPending ||
+                !productKey.trim() ||
+                !productName.trim() ||
+                !developerKey.trim()
+              }
+            >
+              {t('Create Product')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* A02 Create Catalog Model Dialog */}
+      <Dialog
+        open={createModelDialogOpen}
+        onOpenChange={(open) => {
+          setCreateModelDialogOpen(open)
+          if (!open) {
+            setNewPublicModelId('')
+            setNewModelVisibility('private')
+          }
+        }}
+        title={t('Create Catalog Model')}
+        description={t(
+          'Define a strict public model identity under an existing product family.'
+        )}
+      >
+        <form
+          className='flex flex-col gap-4'
+          onSubmit={(event) => {
+            event.preventDefault()
+            const trimmedModelId = newPublicModelId.trim()
+            const parsedProductId = Number(newModelProductId)
+            if (
+              !trimmedModelId ||
+              !Number.isInteger(parsedProductId) ||
+              parsedProductId <= 0
+            ) {
+              return
+            }
+            createModelMutation.mutate({
+              public_model_id: trimmedModelId,
+              product_id: parsedProductId,
+              visibility: newModelVisibility,
+            })
+          }}
+        >
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-public-model-id'>
+              {t('Public Model ID')}
+            </Label>
+            <Input
+              id='maas-admin-public-model-id'
+              value={newPublicModelId}
+              onChange={(event) => setNewPublicModelId(event.target.value)}
+              placeholder={t('e.g. gpt-4o')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-model-product'>{t('Product')}</Label>
+            <NativeSelect
+              id='maas-admin-model-product'
+              aria-label={t('Product')}
+              className='w-full'
+              value={newModelProductId}
+              onChange={(event) => setNewModelProductId(event.target.value)}
+            >
+              {products.map((prod) => (
+                <NativeSelectOption key={prod.public_id} value={String(prod.id)}>
+                  {`${prod.name} (${prod.product_key})`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-model-visibility'>
+              {t('Visibility')}
+            </Label>
+            <NativeSelect
+              id='maas-admin-model-visibility'
+              aria-label={t('Visibility')}
+              className='w-full'
+              value={newModelVisibility}
+              onChange={(event) =>
+                setNewModelVisibility(event.target.value as CatalogVisibility)
+              }
+            >
+              <NativeSelectOption value='private'>
+                {t('Private')}
+              </NativeSelectOption>
+              <NativeSelectOption value='public'>
+                {t('Public')}
+              </NativeSelectOption>
+              <NativeSelectOption value='unlisted'>
+                {t('Unlisted')}
+              </NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setCreateModelDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                createModelMutation.isPending ||
+                !newPublicModelId.trim() ||
+                !newModelProductId
+              }
+            >
+              {t('Create Catalog Model')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* A03 Create Revision (Draft) Dialog */}
+      <Dialog
+        open={createRevisionDialogOpen}
+        onOpenChange={(open) => {
+          setCreateRevisionDialogOpen(open)
+          if (!open) {
+            setNewRevisionName('')
+            setNewRevisionSchemaVersion('1')
+            setNewRevisionCapabilitySchema(DEFAULT_CAPABILITY_SCHEMA_TEMPLATE)
+            setRevisionSchemaError(null)
+          }
+        }}
+        title={t('Create Revision')}
+        description={t(
+          'Create a draft model revision with its capability schema JSON.'
+        )}
+      >
+        <form
+          className='flex flex-col gap-4'
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!selectedModelId) return
+            const trimmedRevision = newRevisionName.trim()
+            const parsedSchemaVersion = Number(newRevisionSchemaVersion)
+            const trimmedSchema = newRevisionCapabilitySchema.trim()
+            if (
+              !trimmedRevision ||
+              !Number.isInteger(parsedSchemaVersion) ||
+              parsedSchemaVersion <= 0 ||
+              !trimmedSchema
+            ) {
+              return
+            }
+            try {
+              const parsed: unknown = JSON.parse(trimmedSchema)
+              if (
+                !parsed ||
+                typeof parsed !== 'object' ||
+                Array.isArray(parsed)
+              ) {
+                setRevisionSchemaError(
+                  t('Capability schema must be a valid JSON object')
+                )
+                return
+              }
+            } catch {
+              setRevisionSchemaError(
+                t('Capability schema must be valid JSON')
+              )
+              return
+            }
+            setRevisionSchemaError(null)
+            createRevisionMutation.mutate({
+              modelId: selectedModelId,
+              revision: trimmedRevision,
+              schema_version: parsedSchemaVersion,
+              capability_schema: trimmedSchema,
+            })
+          }}
+        >
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-revision-name'>{t('Revision')}</Label>
+            <Input
+              id='maas-admin-revision-name'
+              value={newRevisionName}
+              onChange={(event) => setNewRevisionName(event.target.value)}
+              placeholder={t('e.g. v1')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-revision-schema-version'>
+              {t('Schema Version')}
+            </Label>
+            <Input
+              id='maas-admin-revision-schema-version'
+              type='number'
+              min={1}
+              step={1}
+              value={newRevisionSchemaVersion}
+              onChange={(event) =>
+                setNewRevisionSchemaVersion(event.target.value)
+              }
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-revision-capability-schema'>
+              {t('Capability Schema (JSON)')}
+            </Label>
+            <Textarea
+              id='maas-admin-revision-capability-schema'
+              className='min-h-[180px] font-mono text-xs'
+              value={newRevisionCapabilitySchema}
+              onChange={(event) => {
+                setNewRevisionCapabilitySchema(event.target.value)
+                if (revisionSchemaError) setRevisionSchemaError(null)
+              }}
+              required
+            />
+            {revisionSchemaError && (
+              <p className='text-destructive text-xs'>{revisionSchemaError}</p>
+            )}
+          </div>
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setCreateRevisionDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                createRevisionMutation.isPending ||
+                !newRevisionName.trim() ||
+                !newRevisionCapabilitySchema.trim()
+              }
+            >
+              {t('Create Revision')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* A04 Create Endpoint Binding Dialog */}
+      <Dialog
+        open={createBindingDialogOpen}
+        onOpenChange={(open) => {
+          setCreateBindingDialogOpen(open)
+          if (!open) {
+            setBindingChannelId('')
+            setBindingUpstreamModel('')
+            setBindingProtocol('openai')
+            setBindingScenarios([{ operation: 'chat', scenario: 'default' }])
+            setCustomBindingOp('chat')
+            setCustomBindingScenario('')
+          }
+        }}
+        title={t('Add Endpoint Binding')}
+        description={t(
+          'Bind an upstream channel, model name, protocol, and operation scenarios to this revision.'
+        )}
+      >
+        <form
+          className='flex flex-col gap-4'
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!selectedRevisionId) return
+            const parsedChannelId = Number(bindingChannelId)
+            const trimmedUpstream = bindingUpstreamModel.trim()
+            const trimmedProtocol = bindingProtocol.trim()
+            if (
+              !Number.isInteger(parsedChannelId) ||
+              parsedChannelId <= 0 ||
+              !trimmedUpstream ||
+              !trimmedProtocol ||
+              bindingScenarios.length === 0
+            ) {
+              return
+            }
+            createBindingMutation.mutate({
+              revisionId: selectedRevisionId,
+              channel_id: parsedChannelId,
+              upstream_model: trimmedUpstream,
+              protocol: trimmedProtocol,
+              operation_scenarios: bindingScenarios,
+            })
+          }}
+        >
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-binding-channel-id'>
+              {t('Channel ID')}
+            </Label>
+            <Input
+              id='maas-admin-binding-channel-id'
+              type='number'
+              min={1}
+              step={1}
+              value={bindingChannelId}
+              onChange={(event) => setBindingChannelId(event.target.value)}
+              placeholder={t('e.g. 5')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-binding-upstream-model'>
+              {t('Upstream Model')}
+            </Label>
+            <Input
+              id='maas-admin-binding-upstream-model'
+              value={bindingUpstreamModel}
+              onChange={(event) => setBindingUpstreamModel(event.target.value)}
+              placeholder={t('e.g. gpt-4o-2024-11-20')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-binding-protocol'>{t('Protocol')}</Label>
+            <Input
+              id='maas-admin-binding-protocol'
+              value={bindingProtocol}
+              onChange={(event) => setBindingProtocol(event.target.value)}
+              placeholder={t('e.g. openai')}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-2'>
+            <Label>{t('Operation Scenarios')}</Label>
+            <div className='flex flex-wrap gap-3 rounded-md border p-3'>
+              {STANDARD_OPERATIONS.map((op) => {
+                const inputId = `maas-binding-op-${op}`
+                const checked = bindingScenarios.some(
+                  (sc) => sc.operation === op && sc.scenario === 'default'
+                )
+                return (
+                  <label
+                    key={op}
+                    htmlFor={inputId}
+                    className='inline-flex cursor-pointer items-center gap-1.5 text-xs'
+                  >
+                    <Checkbox
+                      id={inputId}
+                      checked={checked}
+                      onCheckedChange={(next) =>
+                        handleToggleBindingDefaultOperation(op, Boolean(next))
+                      }
+                    />
+                    <span>{`${op}:default`}</span>
+                  </label>
+                )
+              })}
+            </div>
+            <div className='flex flex-wrap items-end gap-2'>
+              <div className='flex min-w-[140px] flex-1 flex-col gap-1'>
+                <Label htmlFor='maas-binding-custom-op'>{t('Operation')}</Label>
+                <NativeSelect
+                  id='maas-binding-custom-op'
+                  aria-label={t('Operation')}
+                  className='w-full'
+                  value={customBindingOp}
+                  onChange={(event) =>
+                    setCustomBindingOp(event.target.value as MaaSOperation)
+                  }
+                >
+                  {STANDARD_OPERATIONS.map((op) => (
+                    <NativeSelectOption key={op} value={op}>
+                      {op}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className='flex min-w-[140px] flex-1 flex-col gap-1'>
+                <Label htmlFor='maas-binding-custom-scenario'>
+                  {t('Scenario')}
+                </Label>
+                <Input
+                  id='maas-binding-custom-scenario'
+                  value={customBindingScenario}
+                  onChange={(event) =>
+                    setCustomBindingScenario(event.target.value)
+                  }
+                  placeholder={t('e.g. streaming')}
+                />
+              </div>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!customBindingScenario.trim()}
+                onClick={handleAddCustomBindingScenario}
+              >
+                {t('Add Scenario')}
+              </Button>
+            </div>
+            {bindingScenarios.length > 0 && (
+              <div
+                className='flex flex-wrap gap-1.5'
+                data-testid='maas-binding-selected-scenarios'
+              >
+                {bindingScenarios.map((sc) => {
+                  const label = `${sc.operation}:${sc.scenario}`
+                  return (
+                    <Badge
+                      key={label}
+                      variant='secondary'
+                      className='inline-flex items-center gap-1'
+                    >
+                      <span>{label}</span>
+                      <button
+                        type='button'
+                        className='hover:text-foreground text-muted-foreground rounded-sm p-0.5'
+                        aria-label={t('Remove scenario {{scenario}}', {
+                          scenario: label,
+                        })}
+                        onClick={() => handleRemoveBindingScenario(sc)}
+                      >
+                        <X className='size-3' aria-hidden='true' />
+                      </button>
+                    </Badge>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setCreateBindingDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                createBindingMutation.isPending ||
+                !bindingChannelId.trim() ||
+                !bindingUpstreamModel.trim() ||
+                !bindingProtocol.trim() ||
+                bindingScenarios.length === 0
+              }
+            >
+              {t('Add Endpoint Binding')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* A05 Manual Attestation Dialog */}
       <Dialog
@@ -771,6 +1742,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
           className='flex flex-col gap-4'
           onSubmit={(event) => {
             event.preventDefault()
+            if (!attestOperation.trim() || !attestScenario.trim()) return
             attestMutation.mutate()
           }}
         >
@@ -810,6 +1782,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             <Input
               id='maas-attest-op'
               value={attestOperation}
+              disabled={attestBindingScenarios.length > 0}
               onChange={(event) => setAttestOperation(event.target.value)}
               required
             />
@@ -819,6 +1792,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             <Input
               id='maas-attest-scenario'
               value={attestScenario}
+              disabled={attestBindingScenarios.length > 0}
               onChange={(event) => setAttestScenario(event.target.value)}
               required
             />
@@ -861,7 +1835,14 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             >
               {t('Cancel')}
             </Button>
-            <Button type='submit' disabled={attestMutation.isPending}>
+            <Button
+              type='submit'
+              disabled={
+                attestMutation.isPending ||
+                !attestOperation.trim() ||
+                !attestScenario.trim()
+              }
+            >
               {t('Submit Attestation')}
             </Button>
           </div>

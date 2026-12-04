@@ -277,6 +277,8 @@ describe('MaaSAdminWorkspace', () => {
     fireEvent.change(scenarioSelect, {
       target: { value: 'responses:streaming' },
     })
+    expect(screen.getByLabelText('Operation')).toBeDisabled()
+    expect(screen.getByLabelText('Scenario')).toBeDisabled()
 
     const resultSelect = screen.getByLabelText('Verification Result')
     fireEvent.change(resultSelect, { target: { value: 'failed' } })
@@ -351,5 +353,331 @@ describe('MaaSAdminWorkspace', () => {
     expect(
       await screen.findByText('Failed to load endpoint bindings')
     ).toBeInTheDocument()
+  })
+
+  test('creates a model product (A01) and a catalog model (A02 POST)', async () => {
+    mockedApi.post
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleProduct,
+            id: 2,
+            public_id: 'prod_anthropic',
+            product_key: 'anthropic-claude',
+            name: 'Anthropic Claude',
+            developer_key: 'anthropic',
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleModel,
+            id: 11,
+            public_id: 'mdl_gpt_4_1',
+            public_model_id: 'gpt-4.1',
+            visibility: 'public',
+          },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace />
+      </QueryClientProvider>
+    )
+
+    // Create Product (A01)
+    const createProductBtn = await screen.findByRole('button', {
+      name: /Create Product/i,
+    })
+    fireEvent.click(createProductBtn)
+
+    fireEvent.change(await screen.findByLabelText('Product Key'), {
+      target: { value: 'anthropic-claude' },
+    })
+    fireEvent.change(screen.getByLabelText('Name'), {
+      target: { value: 'Anthropic Claude' },
+    })
+    fireEvent.change(screen.getByLabelText('Developer Key'), {
+      target: { value: 'anthropic' },
+    })
+    fireEvent.change(screen.getByLabelText('Description'), {
+      target: { value: 'Claude model family' },
+    })
+
+    const productSubmitBtn = screen
+      .getAllByRole('button', {
+        name: /Create Product/i,
+      })
+      .at(-1)
+    expect(productSubmitBtn).toBeDefined()
+    fireEvent.click(productSubmitBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-products',
+        {
+          product_key: 'anthropic-claude',
+          name: 'Anthropic Claude',
+          developer_key: 'anthropic',
+          description: 'Claude model family',
+        },
+        expect.any(Object)
+      )
+    })
+
+    // Create Catalog Model (A02 POST)
+    const createModelBtn = screen.getByRole('button', {
+      name: /Create Catalog Model/i,
+    })
+    fireEvent.click(createModelBtn)
+
+    fireEvent.change(await screen.findByLabelText('Public Model ID'), {
+      target: { value: 'gpt-4.1' },
+    })
+    fireEvent.change(screen.getByLabelText('Visibility'), {
+      target: { value: 'public' },
+    })
+
+    const modelSubmitBtn = screen
+      .getAllByRole('button', {
+        name: /Create Catalog Model/i,
+      })
+      .at(-1)
+    expect(modelSubmitBtn).toBeDefined()
+    fireEvent.click(modelSubmitBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/catalog-models',
+        {
+          public_model_id: 'gpt-4.1',
+          product_id: 1,
+          visibility: 'public',
+        },
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('sets and clears preview_revision_id (A02 PATCH) with expected_version and refreshes on 409', async () => {
+    const validatedRevision: AdminModelRevision = {
+      ...sampleRevision,
+      id: 101,
+      public_id: 'rev_v2',
+      revision: 'v2',
+      lifecycle: 'validated',
+    }
+    let modelsFetchCount = 0
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/admin/model-products') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleProduct], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models') {
+        modelsFetchCount++
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [sampleRevision, validatedRevision],
+              total: 2,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url.endsWith('/bindings')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleBinding], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/readiness')) {
+        return Promise.resolve({
+          data: { success: true, data: sampleReadiness },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.patch
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { ...sampleModel, preview_revision_id: 101, version: 3 },
+        },
+      })
+      .mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: { success: false, code: 'version_conflict', message: 'stale' },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace />
+      </QueryClientProvider>
+    )
+
+    // Set validated revision rev_v2 (id=101) as preview
+    const setPreviewBtn = await screen.findByRole('button', {
+      name: /Set as Preview/i,
+    })
+    fireEvent.click(setPreviewBtn)
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/catalog-models/mdl_gpt_4o',
+        {
+          preview_revision_id: 101,
+          expected_version: 2,
+        },
+        expect.any(Object)
+      )
+    })
+
+    // Clear preview on sampleRevision (id=100) and hit 409 conflict -> triggers model list refresh
+    const fetchesBeforeClear = modelsFetchCount
+    const clearPreviewBtn = await screen.findByRole('button', {
+      name: /Clear Preview/i,
+    })
+    fireEvent.click(clearPreviewBtn)
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/catalog-models/mdl_gpt_4o',
+        {
+          preview_revision_id: 0,
+          expected_version: 2,
+        },
+        expect.any(Object)
+      )
+    })
+
+    await waitFor(() => {
+      expect(modelsFetchCount).toBeGreaterThan(fetchesBeforeClear)
+    })
+  })
+
+  test('creates a draft model revision (A03) and an endpoint binding (A04)', async () => {
+    mockedApi.post
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleRevision,
+            id: 102,
+            public_id: 'rev_v2',
+            revision: 'v2',
+            lifecycle: 'draft',
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleBinding,
+            id: 201,
+            public_id: 'bnd_02',
+            channel_id: 9,
+            upstream_model: 'gpt-4o-mini',
+            protocol: 'openai',
+          },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace />
+      </QueryClientProvider>
+    )
+
+    // A03 Create Revision
+    const openCreateRevBtn = await screen.findByRole('button', {
+      name: /Create Revision/i,
+    })
+    fireEvent.click(openCreateRevBtn)
+
+    fireEvent.change(await screen.findByLabelText('Revision'), {
+      target: { value: 'v2' },
+    })
+
+    const submitRevBtn = screen
+      .getAllByRole('button', { name: /Create Revision/i })
+      .at(-1)
+    expect(submitRevBtn).toBeDefined()
+    fireEvent.click(submitRevBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions',
+        expect.objectContaining({
+          revision: 'v2',
+          schema_version: 1,
+          capability_schema: expect.stringContaining('"operations"'),
+        }),
+        expect.any(Object)
+      )
+    })
+
+    // A04 Add Endpoint Binding
+    const openAddBindingBtn = await screen.findByRole('button', {
+      name: /Add Endpoint Binding/i,
+    })
+    fireEvent.click(openAddBindingBtn)
+
+    fireEvent.change(await screen.findByLabelText('Channel ID'), {
+      target: { value: '9' },
+    })
+    fireEvent.change(screen.getByLabelText('Upstream Model'), {
+      target: { value: 'gpt-4o-mini' },
+    })
+    fireEvent.change(screen.getByLabelText('Protocol'), {
+      target: { value: 'openai' },
+    })
+
+    const submitBindingBtn = screen
+      .getAllByRole('button', { name: /Add Endpoint Binding/i })
+      .at(-1)
+    expect(submitBindingBtn).toBeDefined()
+    fireEvent.click(submitBindingBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v2/bindings',
+        {
+          channel_id: 9,
+          upstream_model: 'gpt-4o-mini',
+          protocol: 'openai',
+          operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+        },
+        expect.any(Object)
+      )
+    })
   })
 })

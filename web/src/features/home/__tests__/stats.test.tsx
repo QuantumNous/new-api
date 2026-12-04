@@ -6,7 +6,7 @@ it under the terms of the GNU Affero General Public License as
 published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
 */
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'vitest'
 import { Stats } from '../components/sections/stats'
 
 describe('Stats Section Component', () => {

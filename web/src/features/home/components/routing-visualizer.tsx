@@ -7,8 +7,7 @@ published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
 */
 import { useState, useEffect } from 'react'
-import { useTranslation } from 'react-i18next'
-import { Activity, ArrowUpRight, Cpu, Network, ShieldCheck, Zap } from 'lucide-react'
+import { Cpu, ShieldCheck, Zap } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { GlassCard } from './glass-card'
@@ -54,7 +53,6 @@ const NODES: UpstreamNode[] = [
 ]
 
 export function RoutingVisualizer() {
-  const { t } = useTranslation()
   const [activeTab, setActiveTab] = useState<'stream' | 'metrics' | 'request'>('stream')
   const [activeNodeIndex, setActiveNodeIndex] = useState(0)
   const [tokensStreamed, setTokensStreamed] = useState(148)
