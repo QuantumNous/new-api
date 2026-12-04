@@ -128,6 +128,7 @@ func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	handlePermissionRoute(poolRoute, http.MethodGet, "/usage/export", authz.ChannelRead, controller.AdminExportPoolUsage)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/suppliers", authz.ChannelSensitiveWrite, controller.CreatePoolSupplier)
 	handlePermissionRoute(poolRoute, http.MethodPut, "/suppliers/:id", authz.ChannelSensitiveWrite, controller.UpdatePoolSupplier)
+	handlePermissionRoute(poolRoute, http.MethodPut, "/suppliers/:id/egress", authz.ChannelSensitiveWrite, middleware.RootAuth(), controller.SetPoolSupplierEgress)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/supplier_users", authz.ChannelSensitiveWrite, middleware.RootAuth(), controller.BindPoolSupplierUser)
 	handlePermissionRoute(poolRoute, http.MethodGet, "/model_map", authz.ChannelRead, controller.ListPoolModelMaps)
 	handlePermissionRoute(poolRoute, http.MethodPost, "/model_map", authz.ChannelSensitiveWrite, controller.CreatePoolModelMap)

@@ -333,7 +333,7 @@ describe('admin supplier keys page interactions', () => {
     expect(lastRequest().get('supplier_id')).toBe('3')
   })
 
-  it('has no switch, remove or add control for a key, only Edit limits', async () => {
+  it('has no switch or remove control for a key, only Edit limits and Add Key', async () => {
     setup()
     await expectListed(ALL_LISTED)
 
@@ -351,7 +351,7 @@ describe('admin supplier keys page interactions', () => {
       ).toBeEnabled()
     }
     expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Add Key/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Add Key' })).toBeEnabled()
     expect(
       within(screen.getByText('aws-a1').closest('tr') as HTMLElement).getByText(
         'Enabled'

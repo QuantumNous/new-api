@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { invalidEgress } from '@/features/vendor-keys/lib/add-keys'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { updateSupplierKeyLimits } from '../api'
@@ -96,6 +97,9 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
   const [values, setValues] = useState<KeyLimitsFormValues>(() =>
     keyLimitsFormValuesOf(key)
   )
+  // Never prefilled: the stored proxy URL is not sent to the browser.
+  const [egress, setEgress] = useState('')
+  const badEgress = invalidEgress(egress)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const groupsQuery = useQuotaGroupsQuery(key.supplier_id)
@@ -111,11 +115,16 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
   ) => setValues((current) => ({ ...current, [field]: value }))
 
   const save = async () => {
-    if (invalid.length > 0) return
+    if (invalid.length > 0 || badEgress) return
     setSaving(true)
     setError('')
     try {
-      await updateSupplierKeyLimits(buildKeyLimitsUpdate(key.id, values))
+      const update = buildKeyLimitsUpdate(key.id, values)
+      // Sent only when a new one was entered, so the stored one stays.
+      if (key.supplier_is_internal && egress.trim()) {
+        update.egress = egress.trim()
+      }
+      await updateSupplierKeyLimits(update)
       toast.success(t('Limits saved'))
       props.onSaved()
     } catch (err) {
@@ -200,6 +209,50 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
           )}
         </p>
       </div>
+      {key.supplier_is_internal && (
+        <div className='grid gap-2'>
+          <Label htmlFor='key-limits-egress'>{t('Egress proxy URL')}</Label>
+          <Input
+            id='key-limits-egress'
+            type='password'
+            autoComplete='new-password'
+            spellCheck={false}
+            aria-invalid={badEgress}
+            aria-describedby={
+              badEgress ? 'key-limits-egress-error' : 'key-limits-egress-hint'
+            }
+            value={egress}
+            onChange={(event) => setEgress(event.target.value)}
+          />
+          <p
+            id='key-limits-egress-hint'
+            className='text-muted-foreground text-xs'
+          >
+            {key.egress_host ? (
+              <>
+                {t('Current egress:')}{' '}
+                <span className='font-mono'>{key.egress_host}</span>.
+              </>
+            ) : (
+              t('No egress proxy is set, so the key is not used.')
+            )}{' '}
+            {t(
+              'Leave empty to keep it. With a new proxy the key is verified again and takes no traffic until it passes.'
+            )}
+          </p>
+          {badEgress && (
+            <p
+              id='key-limits-egress-error'
+              className='text-destructive text-xs'
+              role='alert'
+            >
+              {t(
+                'Enter an http, https, socks5 or socks5h proxy URL with no path, for example http://user:password@host:8080'
+              )}
+            </p>
+          )}
+        </div>
+      )}
       {error && (
         <Alert variant='destructive'>
           <AlertDescription>{error}</AlertDescription>
@@ -209,7 +262,10 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
         <Button type='button' variant='outline' onClick={props.onCancel}>
           {t('Cancel')}
         </Button>
-        <Button type='submit' disabled={saving || invalid.length > 0}>
+        <Button
+          type='submit'
+          disabled={saving || invalid.length > 0 || badEgress}
+        >
           {saving ? t('Saving...') : t('Save')}
         </Button>
       </div>

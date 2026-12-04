@@ -86,6 +86,21 @@ export async function listSupplierKeys(
   }
 }
 
+/**
+ * Replaces the egress proxy list of an external supplier; an empty list
+ * clears it. Root only.
+ */
+export async function setSupplierEgress(
+  supplierId: number,
+  egress: string[]
+): Promise<Supplier> {
+  const res = await api.put<ApiEnvelope<Supplier>>(
+    `/api/pool/suppliers/${supplierId}/egress`,
+    { egress }
+  )
+  return unwrap(res.data)
+}
+
 export async function listPoolSuppliers(): Promise<Supplier[]> {
   const res = await api.get<ApiEnvelope<Supplier[]>>('/api/pool/suppliers')
   return unwrap(res.data) ?? []

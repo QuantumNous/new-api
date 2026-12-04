@@ -82,7 +82,7 @@ func (input *quotaGroupInput) resolveShape(current quotaGroupShape) (quotaGroupS
 		shape.awsApiType = ""
 	}
 	if !validPoolCloudType(shape.cloudType) {
-		return shape, errors.New("cloud_type must be aws, azure, gcp or anthropic")
+		return shape, errors.New("cloud_type must be aws, azure, gcp, anthropic or vercel")
 	}
 	if !validPoolModelMapRegion(shape.region) {
 		return shape, errors.New("region is * (any region) or a region name: lower-case letters, digits and -, at most 64 bytes")

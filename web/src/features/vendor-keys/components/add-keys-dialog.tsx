@@ -36,6 +36,7 @@ import {
   MAX_KEYS_PER_UPLOAD,
   VENDOR_CHANNEL_TYPE,
   VENDOR_CHANNEL_TYPES,
+  VENDOR_OFFERED_CHANNEL_TYPES,
 } from '../constants'
 import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
 import {
@@ -44,6 +45,7 @@ import {
   countUploadKeys,
   exceedsUploadLimit,
   invalidAzureBaseUrl,
+  invalidEgress,
   missingAzureTarget,
 } from '../lib/add-keys'
 import { normalizeAzureBaseUrl } from '../lib/azure-base-url'
@@ -73,10 +75,38 @@ const INITIAL_VALUES: AddKeysFormValues = {
   dailyUsdLimit: '',
 }
 
+/** A supplier an admin may upload keys for. */
+export type AddKeysSupplier = {
+  id: number
+  label: string
+  isInternal: boolean
+}
+
+/** A quota group as the group select needs it. */
+type AddKeysQuotaGroup = {
+  id: number
+  name: string
+  region: string
+  cloud_type: string
+}
+
+/**
+ * What turns the dialog into the admin one: the supplier is chosen, its
+ * quota groups come from the caller, and keys of an internal supplier take
+ * an egress proxy URL. A vendor's dialog has none of it.
+ */
+export type AddKeysAdminOptions = {
+  suppliers: AddKeysSupplier[]
+  /** The groups of the chosen supplier. */
+  quotaGroups: AddKeysQuotaGroup[]
+  onSupplierChange: (supplierId: number) => void
+}
+
 type AddKeysDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onAdded: () => void
+  admin?: AddKeysAdminOptions
 }
 
 export function AddKeysDialog(props: AddKeysDialogProps) {
@@ -84,11 +114,19 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
   const [values, setValues] = useState<AddKeysFormValues>(INITIAL_VALUES)
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<AddKeysResult | null>(null)
-  const groupsQuery = useVendorQuotaGroupsQuery(props.open)
+  const admin = props.admin
+  const groupsQuery = useVendorQuotaGroupsQuery(props.open && !admin)
   const cloudType = cloudTypeOf(values.type)
-  const groups = (groupsQuery.data ?? []).filter(
-    (group) => group.cloud_type === cloudType
+  const groups: AddKeysQuotaGroup[] = (
+    admin ? admin.quotaGroups : (groupsQuery.data ?? [])
+  ).filter((group) => group.cloud_type === cloudType)
+  const supplier = admin?.suppliers.find(
+    (item) => item.id === values.supplierId
   )
+  const missingSupplier = admin !== undefined && !supplier
+  const takesEgress = supplier?.isInternal === true
+  const egress = takesEgress ? (values.egress ?? '').trim() : ''
+  const badEgress = invalidEgress(egress)
   const typeConfig = VENDOR_CHANNEL_TYPES.find(
     (item) => item.value === values.type
   )
@@ -104,7 +142,9 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     values.models.trim() !== '' &&
     !tooMany &&
     !missingAzure &&
-    !badAzureBaseUrl
+    !badAzureBaseUrl &&
+    !missingSupplier &&
+    !badEgress
 
   const set = <K extends keyof AddKeysFormValues>(
     field: K,
@@ -115,19 +155,21 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     if (!open) {
       setValues(INITIAL_VALUES)
       setResult(null)
+      admin?.onSupplierChange(0)
     }
     props.onOpenChange(open)
   }
 
   const submit = async () => {
     if (!canSubmit) return
-    const request = buildAddKeysRequest(values)
+    // Only keys of an internal supplier carry an egress proxy.
+    const request = buildAddKeysRequest({ ...values, egress })
     setSubmitting(true)
     try {
       const added = await addVendorKeys(request.mode, request.channel)
       setResult(added)
-      // The key text is not kept once it was sent.
-      setValues((current) => ({ ...current, key: '' }))
+      // The key text and the proxy URL are not kept once they were sent.
+      setValues((current) => ({ ...current, key: '', egress: '' }))
       if ((added.ids?.length ?? 0) > 0) props.onAdded()
     } catch (error) {
       handleServerError(error, t(ERROR_MESSAGES.ADD_KEYS))
@@ -157,6 +199,72 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     >
       <div className='grid gap-4'>
         {result && <AddKeysResultPanel result={result} />}
+        {admin && (
+          <div className='grid gap-2'>
+            <Label htmlFor='vendor-key-supplier'>{t('Supplier')}</Label>
+            <NativeSelect
+              id='vendor-key-supplier'
+              className='w-full'
+              value={String(values.supplierId ?? 0)}
+              onChange={(event) => {
+                const supplierId = Number(event.target.value)
+                setValues((current) => ({
+                  ...current,
+                  supplierId,
+                  quotaGroupId: 0,
+                  egress: '',
+                }))
+                admin.onSupplierChange(supplierId)
+              }}
+            >
+              <NativeSelectOption value='0'>
+                {t('Choose a supplier')}
+              </NativeSelectOption>
+              {admin.suppliers.map((item) => (
+                <NativeSelectOption key={item.id} value={String(item.id)}>
+                  {item.label}
+                  {item.isInternal ? ` · ${t('Internal')}` : ''}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
+        {takesEgress && (
+          <div className='grid gap-2'>
+            <Label htmlFor='vendor-key-egress'>{t('Egress proxy URL')}</Label>
+            <Input
+              id='vendor-key-egress'
+              type='password'
+              autoComplete='new-password'
+              spellCheck={false}
+              aria-invalid={badEgress}
+              aria-describedby={
+                badEgress ? 'vendor-key-egress-error' : 'vendor-key-egress-hint'
+              }
+              value={values.egress ?? ''}
+              onChange={(event) => set('egress', event.target.value)}
+            />
+            <p
+              id='vendor-key-egress-hint'
+              className='text-muted-foreground text-xs'
+            >
+              {t(
+                'Keys of an internal supplier are used only through this proxy; without one they are not used. It is stored encrypted and never shown again.'
+              )}
+            </p>
+            {badEgress && (
+              <p
+                id='vendor-key-egress-error'
+                className='text-destructive text-xs'
+                role='alert'
+              >
+                {t(
+                  'Enter an http, https, socks5 or socks5h proxy URL with no path, for example http://user:password@host:8080'
+                )}
+              </p>
+            )}
+          </div>
+        )}
         <div className='grid gap-2'>
           <Label htmlFor='vendor-key-type'>{t('Type')}</Label>
           <NativeSelect
@@ -168,7 +276,7 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
               set('quotaGroupId', 0)
             }}
           >
-            {VENDOR_CHANNEL_TYPES.map((item) => (
+            {VENDOR_OFFERED_CHANNEL_TYPES.map((item) => (
               <NativeSelectOption key={item.value} value={String(item.value)}>
                 {t(item.labelKey)}
               </NativeSelectOption>

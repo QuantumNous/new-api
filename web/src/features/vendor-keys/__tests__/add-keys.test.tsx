@@ -391,3 +391,44 @@ describe('add keys dialog, Azure', () => {
     expect(sentChannel(post)).not.toHaveProperty('base_url')
   })
 })
+
+describe('add keys dialog, Vercel', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('does not offer Vercel AI Gateway while the type is held back', () => {
+    renderDialog()
+
+    expect(screen.getByRole('option', { name: 'AWS Bedrock' })).toBeVisible()
+    expect(
+      screen.queryByRole('option', { name: 'Vercel AI Gateway' })
+    ).not.toBeInTheDocument()
+    // The type is still known, for keys that already exist.
+    expect(VENDOR_CHANNEL_TYPE.VERCEL).toBe(1001)
+  })
+
+  it('offers a vendor no supplier and no egress proxy field', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { id: 5, ids: [5] } },
+    })
+    renderDialog()
+    const user = userEvent.setup()
+
+    expect(screen.queryByLabelText('Supplier')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Egress proxy URL')).not.toBeInTheDocument()
+    await user.click(screen.getByLabelText('Key'))
+    await user.paste('AK1|SK1|us-east-1')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    const body = post.mock.calls[0][1] as { channel: Record<string, unknown> }
+    expect(body.channel).not.toHaveProperty('egress')
+    expect(body.channel).not.toHaveProperty('supplier_id')
+  })
+})

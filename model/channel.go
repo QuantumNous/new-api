@@ -96,6 +96,12 @@ type Channel struct {
 	// others and for keys uploaded before quota groups). It is not a secret;
 	// assigning a key to a group checks it without decrypting the key.
 	PoolRegion string `json:"pool_region" gorm:"type:varchar(64);not null;default:''"`
+	// PoolEgress is the egress proxy of a key of an internal supplier
+	// (suppliers.is_internal): the proxy URL, encrypted like the key
+	// (common.EncryptPoolKey), or '' for none. The gateway sends the key's
+	// requests through it and through nothing else. It never leaves New API
+	// in a response; an admin sees its scheme, host and port only.
+	PoolEgress string `json:"-" gorm:"column:pool_egress;type:varchar(2048);not null;default:''"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`

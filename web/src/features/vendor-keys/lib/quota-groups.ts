@@ -35,6 +35,8 @@ export function cloudTypeOf(channelType: number): string {
       return 'gcp'
     case VENDOR_CHANNEL_TYPE.ANTHROPIC:
       return 'anthropic'
+    case VENDOR_CHANNEL_TYPE.VERCEL:
+      return 'vercel'
     default:
       return ''
   }
@@ -49,6 +51,7 @@ export const QUOTA_GROUP_CLOUD_TYPES = [
   'azure',
   'gcp',
   'anthropic',
+  'vercel',
 ] as const
 
 export const QUOTA_GROUP_AWS_API_TYPES = ['invoke_model', 'mantle'] as const

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -27,7 +28,9 @@ import (
 // them through the same code here, so every one is built from
 // supplierChannelInput alone, carries an encrypted key, and keeps proxy,
 // overrides and mappings empty. Only an Azure key may carry a base URL: the
-// address of its Azure API Management endpoint (supplierBaseURL).
+// address of its Azure API Management endpoint (supplierBaseURL). Only a key
+// of an internal supplier may carry an egress proxy (supplierEgress), kept
+// encrypted in pool_egress, never in setting.
 
 var errVendorDatabase = common.NewMessage("Database error, please contact the administrator")
 
@@ -69,6 +72,74 @@ type supplierChannelInput struct {
 	// BaseURL is the APIM endpoint of an Azure key (supplierBaseURL); other
 	// types ignore it. A PUT may change it, not clear or add it.
 	BaseURL string `json:"base_url"`
+	// Egress is the egress proxy URL of a key of an internal supplier
+	// (supplierEgress); any other key refuses one. A PUT without the field
+	// keeps the stored one, and an empty one clears it.
+	Egress string `json:"egress"`
+}
+
+// maxSupplierEgressBytes bounds an egress proxy URL so its ciphertext fits
+// channels.pool_egress.
+const maxSupplierEgressBytes = 1024
+
+var (
+	errEgressNotAllowed = errors.New("egress_not_allowed: only a key of an internal supplier may carry an egress proxy")
+	errInvalidEgress    = errors.New("invalid_egress: egress must be an http, https, socks5 or socks5h proxy URL with a host and no path, query or fragment")
+)
+
+// supplierEgress checks the egress proxy URL of a key and returns the form
+// that is stored: empty for none. The rules are the gateway's ParseProxyURL
+// (internal/platform/config/route_policy.go), which checks the stored value
+// again: an http, https, socks5 or socks5h URL with a host, no path beyond
+// "/", and no query, fragment or opaque part.
+func supplierEgress(raw string) (string, error) {
+	egress := strings.TrimSpace(raw)
+	if egress == "" {
+		return "", nil
+	}
+	if len(egress) > maxSupplierEgressBytes {
+		return "", errInvalidEgress
+	}
+	parsed, err := url.Parse(egress)
+	if err != nil {
+		return "", errInvalidEgress
+	}
+	switch parsed.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return "", errInvalidEgress
+	}
+	if parsed.Hostname() == "" || (parsed.Path != "" && parsed.Path != "/") ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Opaque != "" {
+		return "", errInvalidEgress
+	}
+	parsed.Path, parsed.RawPath = "", ""
+	return parsed.String(), nil
+}
+
+// storedSupplierEgress decrypts the egress proxy of a stored channel; ok is
+// false when it has one that cannot be read.
+func storedSupplierEgress(channel *model.Channel) (egress string, ok bool) {
+	if channel.PoolEgress == "" {
+		return "", true
+	}
+	egress, err := common.DecryptPoolKey(channel.PoolEgress)
+	return egress, err == nil
+}
+
+// supplierEgressHost is all an admin sees of a key's egress proxy: its
+// scheme, host and port, never the credentials. An unreadable one shows as
+// empty.
+func supplierEgressHost(channel *model.Channel) string {
+	egress, ok := storedSupplierEgress(channel)
+	if !ok || egress == "" {
+		return ""
+	}
+	parsed, err := url.Parse(egress)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 // azureAPIMBaseURLPattern is the only base URL an Azure key may carry: an
@@ -424,6 +495,25 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
+	// Whether the key may carry an egress proxy is settled before its form:
+	// a vendor, whose supplier is never internal, is told it may not send
+	// one whatever it sent.
+	egress := ""
+	if strings.TrimSpace(input.Egress) != "" {
+		supplier, err := model.GetSupplierByID(supplierID)
+		if err != nil {
+			supplierDatabaseError(c, "load supplier", err)
+			return
+		}
+		if mapped || !supplier.IsInternal {
+			common.ApiError(c, errEgressNotAllowed)
+			return
+		}
+		if egress, err = supplierEgress(input.Egress); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	settings, err := parseSupplierSettings(input.Type, input.Settings, baseURL)
 	if err != nil {
 		common.ApiError(c, err)
@@ -503,6 +593,14 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		}
 		if baseURL != "" {
 			channel.BaseURL = &baseURL
+		}
+		if egress != "" {
+			// Every key of a batch goes through the same proxy; each row
+			// gets its own ciphertext.
+			if channel.PoolEgress, err = common.EncryptPoolKey(egress); err != nil {
+				supplierDatabaseError(c, "encrypt egress", err)
+				return
+			}
 		}
 		applySupplierLimits(&channel, limits)
 		if err := model.InsertSupplierChannel(&channel); err != nil {
@@ -624,6 +722,37 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 	}
 	if writeBaseURL {
 		updates["base_url"] = baseURL
+	}
+	// The egress proxy is not reset like setting: an edit that does not send
+	// it keeps the stored one. Only a key of an internal supplier may take
+	// one; an empty one clears it, and the gateway then stops using the key.
+	if value, ok := requestData["egress"]; ok && value != nil {
+		egress := ""
+		if strings.TrimSpace(input.Egress) != "" {
+			supplier, err := model.GetSupplierByID(origin.SupplierId)
+			if err != nil {
+				supplierDatabaseError(c, "load supplier", err)
+				return nil, false
+			}
+			if mapped || !supplier.IsInternal {
+				common.ApiError(c, errEgressNotAllowed)
+				return nil, false
+			}
+			if egress, err = supplierEgress(input.Egress); err != nil {
+				common.ApiError(c, err)
+				return nil, false
+			}
+		}
+		if stored, readable := storedSupplierEgress(&origin); !readable || stored != egress {
+			encrypted := ""
+			if egress != "" {
+				if encrypted, err = common.EncryptPoolKey(egress); err != nil {
+					supplierDatabaseError(c, "encrypt egress", err)
+					return nil, false
+				}
+			}
+			updates["pool_egress"] = encrypted
+		}
 	}
 	if _, ok := requestData["name"]; ok {
 		updates["name"] = input.Name

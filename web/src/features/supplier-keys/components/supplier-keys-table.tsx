@@ -46,9 +46,10 @@ type SupplierKeysTableProps = {
 }
 
 /**
- * Every supplier's keys with what the gateway reports of them. Limits and
- * quota group are the only things an admin changes here; enabling, removing
- * and adding keys stay on the Channels page and with the vendor.
+ * Every supplier's keys with what the gateway reports of them. Limits, quota
+ * group and the egress proxy of an internal key are what an admin changes
+ * here; enabling and removing keys stay on the Channels page and with the
+ * vendor.
  */
 export function SupplierKeysTable(props: SupplierKeysTableProps) {
   const { t, i18n } = useTranslation()
@@ -128,6 +129,26 @@ export function SupplierKeysTable(props: SupplierKeysTableProps) {
             disabled={key.status !== CHANNEL_STATUS.ENABLED}
           />
         ),
+      },
+      {
+        id: 'egress',
+        header: t('Egress'),
+        cell: (key) => {
+          if (key.egress_host) {
+            return <span className='font-mono text-xs'>{key.egress_host}</span>
+          }
+          // Only a key of an internal supplier needs one.
+          if (!key.supplier_is_internal) return <span>-</span>
+          return (
+            <StatusBadge
+              label={t(
+                key.has_egress ? 'Egress proxy unreadable' : 'No egress proxy'
+              )}
+              variant='warning'
+              copyable={false}
+            />
+          )
+        },
       },
       {
         id: 'quota_group',

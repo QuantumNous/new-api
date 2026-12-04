@@ -41,6 +41,10 @@ export type AddKeysFormValues = Partial<KeyLimitFormValues> & {
   apiVersion: string
   vertexKeyType: 'json' | 'api_key'
   vertexRegion: string
+  /** Admin uploads only; a vendor's keys go to its own supplier. */
+  supplierId?: number
+  /** Admin uploads only: the egress proxy of keys of an internal supplier. */
+  egress?: string
 }
 
 /** Vertex service-account keys come as one JSON value, a JSON array in batch. */
@@ -138,8 +142,22 @@ export function buildAddKeysRequest(values: AddKeysFormValues): {
   if (settings) channel.settings = settings
   const baseUrl = azureBaseUrlOf(values)
   if (baseUrl) channel.base_url = baseUrl
+  if (values.supplierId) channel.supplier_id = values.supplierId
+  if (values.egress?.trim()) channel.egress = values.egress.trim()
   Object.assign(channel, typedLimits(values))
   return { mode: values.batch ? 'batch' : 'single', channel }
+}
+
+/**
+ * The egress proxy rule the backend checks (supplierEgress): http, https,
+ * socks5 or socks5h, a host, and no path, query or fragment.
+ */
+const EGRESS_PATTERN = /^(https?|socks5h?):\/\/[^\s/?#]+\/?$/
+
+/** Text was entered that the backend would refuse as an egress proxy. */
+export function invalidEgress(text: string): boolean {
+  const egress = text.trim()
+  return egress !== '' && !EGRESS_PATTERN.test(egress)
 }
 
 /** The i18n key explaining a rejection reason; unknown reasons stay as is. */

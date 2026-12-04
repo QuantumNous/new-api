@@ -59,6 +59,19 @@
 | --- | --- | --- | --- |
 | 15 | 用户 12-03 定：平台支持给 Azure 类账号配 `base_url`，只收 `https://<name>.azure-api.net/cloud/v1/messages` 这种形态 | Azure（`type` 3）的供应商渠道多一种形态：上 key 时带 `base_url`（Azure API Management 地址，去首尾空白和末尾一个 `/` 后须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`，大小写敏感，否则整个请求拒绝，`message` 以 `invalid_base_url` 开头），存进 `channels.base_url`；这时 `settings.azure_resource` 不必填，带了也丢弃。不带 `base_url` 的 Azure 行与之前完全一样（`azure_resource` 必填，`base_url` 为空）。`PUT` 可以把 APIM 行的 `base_url` 改成另一个合法地址（不带或 `null` = 不改；不合格或清空回 `invalid_base_url`；管理员改地址要渠道敏感写权限），但两种形态不能互转：资源名形态的行带非空 `base_url` 回 `credential_immutable`；key 本身和 `type` 仍不能改。网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量。其余类型照旧：传了也忽略，`base_url` 恒为空。号商与管理员的 key 列表、详情多返回 `base_url`。网关要读 Azure 行的 `base_url`：非空时用 `Ocp-Apim-Subscription-Key` 头把请求发到这个地址。不加列、不迁移（`base_url` 是原版就有的列） | 第 2、7 节 |
 
+## 变更记录（12-04，外部供应商的跳板机列表；Vercel 类型先不放开）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 17 | 用户 12-04 定：外部供应商的跳板机链接也能配；key 按一致性哈希走跳板机；只有 root 能配；一家最多 50 个 | **新列** `suppliers.pool_egress`（text，默认 `''`，New API 启动迁移加，不回填）：这家**外部**供应商的跳板机列表的**密文**，格式和密钥同 `channels.key`（第 4 节，`enc:v1:` 开头）；明文是一个 JSON 字符串数组，每项是一个代理链接，规则同 `channels.pool_egress`（`http` / `https` / `socks5` / `socks5h`，有主机，没有路径、查询串、片段）。空串 = 没配。**写入**：只有 root，`PUT /api/pool/suppliers/:id/egress`，整份替换，空数组 = 清空；内部供应商拒绝（`egress_not_allowed`）；有一项不合格整个请求拒绝（`invalid_egress`）；去重后超过 50 个拒绝（`too_many_egress`）。**读出**：任何接口都不返回链接，供应商列表每项只带 `egress_count` 和 `egress_hosts`（每项的 `协议://主机:端口`）。**网关怎么用**：列非空且读得出时，这家每把 key 固定走列表里的一个，不再用号池配置里的出口；选法是 rendezvous 哈希，对每个链接算 `sha256(key 编号的十进制 + 0x00 + 协议://主机:端口)` 的前 8 字节（大端），取最大的，所以列表增删一项只挪动约 1/N 的 key，顺序和口令不影响结果。列为空时照旧用号池的出口。列非空但解不开、不是数组、或有一项不合格时，这家的 key 全部不调度，`key_stats.state_reason` 写 `egress_invalid`，不回落到号池的出口。一把 key 的出口变了（包括从号池出口变成列表里的、换了列表项、链接的口令变了）按「上游变了」处理：清运行态、回到待验证、重新准入。内部供应商的行网关不读这一列。网关读之前先探测列在不在，不在按没配处理 | 第 5 节 `suppliers`、第 7 节 |
+| 18 | 用户 12-04 定：Vercel 先只带能力，不准入、不接流量，平台侧也拦 | 渠道类型 1001 不在 `VENDOR_ALLOWED_CHANNEL_TYPES` 的代码默认值里，两个 Deployment 的清单也改回 `"33,3,41,14"`：管理员和号商都建不了 Vercel 的 key。「添加 Key」的类型下拉不列 Vercel。云类型 `vercel`（模型映射、配额组）仍然接受。网关侧另有开关 `pool_store.vercel_enabled`（默认关）：关着时已有的 Vercel key 只同步，不准入、不调度 | 第 7 节 |
+
+## 变更记录（12-03，内部供应商、key 的跳板机、Vercel）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 16 | 用户 12-03 定：允许多家内部供应商；内部 key 一把绑一个跳板机链接，没填不调度；号池支持 Vercel AI Gateway | **两个新列**（New API 启动迁移加，都带默认值，不回填）：`suppliers.is_internal`（boolean，默认 `false`；迁移把 `code = 'internal'` 的那一家置 `true`，可重复执行）和 `channels.pool_egress`（varchar(2048)，默认 `''`）。**内部供应商**：`is_internal = true` 的供应商是我们自己的账号，只有 root 能在新建时指定，建好后不能改；号商账号不能绑到任何内部供应商（之前只拦 `internal` 这一个代号）。**`pool_egress`**：这把 key 的跳板机（出口代理）链接的**密文**，格式和密钥同 `key` 列（第 4 节，`enc:v1:…`）；明文是 `http` / `https` / `socks5` / `socks5h` 的代理链接，有主机，没有路径、查询串、片段（New API 写入前校验，规则同网关的 `ParseProxyURL`，并去掉首尾空白和末尾的 `/`）。**只对内部供应商的 key 生效**：New API 只接受管理员接口给内部供应商的 key 写它（外部供应商的 key 或号商接口带非空 `egress`，整个请求拒绝，`message` 以 `egress_not_allowed` 开头；格式不合格以 `invalid_egress` 开头）；网关对外部供应商的行不管这一列是什么值都不用、不解密，照旧走池的出口。内部供应商的 key：列非空且解得开、格式对 → 只走这个链接；为空 → 不调度，`key_stats.state_reason` 写 `egress_missing`；解不开或格式不对 → 不调度，写 `egress_invalid`。链接可改（管理员 `PUT` 带 `egress`；不带或 `null` = 不改，空串 = 清空），改了以后网关重新过准入。新建带链接和实际改变链接都要渠道敏感写权限。**任何接口都不返回链接本身**：管理员的 `GET /api/pool/keys` 每条多 `supplier_is_internal`、`has_egress`、`egress_host`（`协议://主机:端口`，不含账号口令；没填或解不开为 `''`），号商接口不带这三个字段。**Vercel**：新渠道类型 `1001`（`ChannelTypeVercelAIGateway`，我们自己的类型，不占上游的连续编号），云类型 `vercel`；明文是一段不含空白的 API key，没有 `settings`、没有区域（`pool_region = ''`，模型映射用 `region = '*'` 的行），`base_url` 恒为空（地址由网关写死，平台和号商都填不了）。`pool_model_map.cloud_type`、`quota_groups.cloud_type` 多一个合法值 `vercel`。平台渠道（`supplier_id = 0`）不能用 `1001`。部署：`VENDOR_ALLOWED_CHANNEL_TYPES` 要加上 `1001`（`deploy/vendor-iso/k8s` 两个 Deployment 已改成 `33,3,41,14,1001`）。不用改的：网关账号的授权（整表授权，新列直接读得到）、`pool_rev` 触发器（行级，任何列变化都递增）、`key_stats` 的结构 | 第 2、5、7 节 |
+
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
 | 对象 | 谁做 | 怎么做 | 幂等 |
@@ -70,6 +83,7 @@
 | `group_stats`（12-02） | 部署，以 `newapi_app` 跑 `sql/02b_group_stats.sql`，在 03 之前 | `CREATE TABLE IF NOT EXISTS`。New API 读之前看表在不在，不在时组的 `stats` 为空数组 | 是 |
 | `pool_request_logs`（12-03） | 部署，以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql`，在 03 之前（已跑过 12-02 晚版 03 的库，默认权限会给新表和序列自动授权，不用重跑 03；重跑也无害） | `CREATE TABLE IF NOT EXISTS` 加四个 `CREATE INDEX IF NOT EXISTS`。New API 读之前看表在不在，不在时日志列表空、统计全 0，所以先发 New API、后跑 02c 也不会报错 | 是 |
 | `pool_usage_hourly`（12-03 消耗统计） | 部署，以 `newapi_app` 跑 `sql/02d_pool_usage_hourly.sql`，在 02c 之后（默认权限给新表自动授权，03 不用重跑） | `CREATE TABLE IF NOT EXISTS` 加一个 `CREATE INDEX IF NOT EXISTS`。New API 的汇总任务和接口先看表在不在，不在时任务跳过、接口返回空，所以先发 New API、后跑 02d 也不会报错；表建好后下一轮任务（≤ 5 分钟）首次回补 30 天 | 是 |
+| `suppliers.is_internal`、`channels.pool_egress`（12-03 内部供应商） | New API 启动迁移（AutoMigrate 加列，之后 `UPDATE suppliers SET is_internal = true WHERE code = 'internal' AND is_internal = false`） | 加列带默认值（`false`、`''`），不回填 `pool_egress`。网关读之前要先看这两列在不在（平台和网关谁先发版都有可能） | 是 |
 | 网关账号 | 部署 | 已经建过 `gateway_ro` 的库：用高权限账号 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（授权跟着角色走；PG 14 起默认的 SCRAM 密码改名后仍有效，MD5 密码会被清空、要重设），或者新建 `gateway_pool` 再对 `gateway_ro` 执行第 6 节 GRANT 的反向 REVOKE。然后以 `newapi_app` 重跑 `sql/03_gateway_grants.sql`（12-02 晚起是全表读写加默认权限，以后加列加表不用再补授权；变更记录第 11 条） | 03 可重复执行，跑过旧版 03 的库直接重跑 |
 
 ## 1. 表的归属
@@ -99,7 +113,7 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 | --- | --- | --- |
 | `id` | bigint | key 的编号，等于 `key_stats.channel_id`。**同一个 `id` 的 key 本身永远不变**（New API 拒绝改凭证，第 7 节），换凭证 = 旧行下线 + 新行；Azure 行的地址（`base_url`）可能变（12-03，见下） |
 | `supplier_id` | bigint | 所属供应商，`suppliers.id`；`> 0` |
-| `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`）。不会变 |
+| `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`），`1001` = Vercel AI Gateway（`cloud_type=vercel`，12-03）。不会变 |
 | `key` | text | **密文**，格式见第 4 节。明文格式见下面「明文格式」表。不会变 |
 | `status` | bigint | `1` 启用；`2` 禁用（号商或管理员手动停用，或已下线）；供应商渠道不会出现 `3` |
 | `models` | text | 逗号分隔的我们的模型名；号商上的 key 每个名字在 `pool_model_map` 里都有该 `cloud_type` 的启用行（任一 `region`） |
@@ -113,7 +127,8 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 | `pool_removed_at` | bigint | 下线时间（unix 秒）；`0` 表示未下线 |
 | `created_time` | bigint | 上 key 的时间（unix 秒） |
 | `quota_group_id` | bigint | 12-02。所属配额组 `quota_groups.id`；`0` = 不在组（存量全是 0），按单把 key 限流，行为不变。New API 保证：只会是同一家供应商的组，且云类型、AWS 调用方式、区域与组相符（第 7 节）。可变（号商改组、移出组）；下线的 key 保留原值 |
-| `pool_region` | varchar(64) | 12-02。key 的区域，New API 上 key 时写：AWS 取明文末段，GCP 取 `settings.vertex_region`，Azure、Anthropic 为 `''`。12-02 之前上的 key 为 `''`（不回填）。不是密钥；AWS 网关仍以明文末段为准 |
+| `pool_region` | varchar(64) | 12-02。key 的区域，New API 上 key 时写：AWS 取明文末段，GCP 取 `settings.vertex_region`，Azure、Anthropic、Vercel 为 `''`。12-02 之前上的 key 为 `''`（不回填）。不是密钥；AWS 网关仍以明文末段为准 |
+| `pool_egress` | varchar(2048) | 12-03。这把 key 的跳板机（出口代理）链接的**密文**（第 4 节的格式和密钥），`''` = 没填。明文是 `http` / `https` / `socks5` / `socks5h` 的代理链接，可带账号口令，有主机，没有路径、查询串、片段。**只有所属供应商 `is_internal = true` 时才生效**：这时非空且合法 → 只走这个链接；为空 → 不调度（`state_reason = egress_missing`）；解不开或不合法 → 不调度（`egress_invalid`）。外部供应商的行网关一律忽略这一列、不解密（New API 也不给它们写）。可变（管理员改链接、清空），变了重新准入。链接是凭证：日志、指标、`key_stats`、`pool_request_logs` 里不能出现 |
 
 Azure 行的 `base_url` 网关要读（12-03，见上表）；其余类型的 `base_url` 恒为空，网关不用读。网关不需要 `setting`（代理）、`header_override`、`param_override`、`model_mapping` 等列；供应商渠道这些列本来也恒为空（New API 每次写入都清空）。`key_fingerprint`、`pool_standby` 网关也不需要：行级策略已按 `pool_standby` 过滤。12-02 晚起网关账号对 `channels` 是表级授权，这些列读得到，在查询里引用也不会报错（变更记录第 11 条）；上表之外的列不属于本契约，New API 可能改，网关不要依赖。
 
@@ -126,6 +141,7 @@ Azure 行的 `base_url` 网关要读（12-03，见上表）；其余类型的 `b
 | `41` GCP，`vertex_key_type=json` | 服务账号 JSON，**New API 重写过**：只保留 `type`、`project_id`、`private_key_id`、`private_key`、`client_email`、`client_id`（可无）六个键，`token_uri`、`auth_uri`、证书地址、`universe_domain` 都不存 | JSON 对象；`type = service_account`；`project_id`、`private_key_id`、`private_key`（PEM 私钥）、`client_email` 非空 |
 | `41` GCP，`vertex_key_type=api_key` | API key | 非空、无空白、不是 JSON |
 | `14` Anthropic | API key | 以 `sk-ant-` 开头、无空白；`sk-ant-admin` 开头的管理 key 拒绝 |
+| `1001` Vercel AI Gateway（12-03） | API key | 非空、无空白；不按前缀校验 |
 
 New API 存的明文去掉了首尾空白。
 
@@ -272,6 +288,8 @@ CREATE TABLE suppliers (
     name        VARCHAR(128) NOT NULL DEFAULT '',
     target_tpm  BIGINT       NOT NULL DEFAULT 0, -- 我们希望这一家提供的容量，运营设置
     status      BIGINT       NOT NULL DEFAULT 1, -- 1 启用，2 停用
+    is_internal BOOLEAN      NOT NULL DEFAULT false, -- 12-03：我们自己的账号；只有这种供应商的 key 用 channels.pool_egress。建好后不变
+    pool_egress TEXT         NOT NULL DEFAULT '',    -- 12-04：外部供应商的跳板机列表，密文，明文是 JSON 字符串数组，最多 50 项；只有 root 能配；内部供应商恒为空
     created_at  BIGINT,                          -- unix 秒
     updated_at  BIGINT                           -- unix 秒
 );
@@ -280,7 +298,7 @@ CREATE UNIQUE INDEX idx_suppliers_code ON suppliers (code);
 CREATE TABLE pool_model_map (
     id             BIGSERIAL PRIMARY KEY,
     model          VARCHAR(255) NOT NULL,             -- 我们的模型名（channels.models 里的名字）
-    cloud_type     VARCHAR(16)  NOT NULL,             -- aws / azure / gcp / anthropic
+    cloud_type     VARCHAR(16)  NOT NULL,             -- aws / azure / gcp / anthropic / vercel
     region         VARCHAR(64)  NOT NULL DEFAULT '*', -- 区域或区域组（us-east-1、europe-west4、eastus、eu…）；'*' = 兜底
     upstream_model VARCHAR(255) NOT NULL,             -- 该云、该区域上的模型或部署名
     enabled        BOOLEAN      NOT NULL DEFAULT true,
@@ -327,7 +345,7 @@ CREATE TABLE IF NOT EXISTS key_stats (
 
 | `state` | 含义 | `state_reason` |
 | --- | --- | --- |
-| `pending` | 待验证（还没进过准入，或这把 key 还没有 `key_stats` 行） | 空 |
+| `pending` | 待验证（还没进过准入，或这把 key 还没有 `key_stats` 行） | 空；12-03 起内部供应商的 key 还可能是 `egress_missing`（没填跳板机）、`egress_invalid`（跳板机链接解不开或格式不对），这两种都不调度 |
 | `active` | 生效 | 空 |
 | `cooling` | 冷却，到 `cooldown_until` 自动恢复 | `rate_limited`（限流）、`daily_limit`（每日额度，长冷却）、`upstream_errors`（连续上游错误） |
 | `dead` | 已死亡 | `banned`（被封）、`unauthorized`（凭证无效）、`billing`（欠费）、`model_unavailable`（没开通模型）、`admission_failed`（准入没过）、`cooling_exhausted`（多次冷却后仍不可用）、`unsupported_type`（不支持的形态） |
@@ -396,7 +414,7 @@ CREATE TABLE quota_groups (
     id                  BIGSERIAL     PRIMARY KEY,
     supplier_id         BIGINT        NOT NULL,                -- = suppliers.id；号商只看得到、只改得了本家的组
     name                VARCHAR(64)   NOT NULL,                -- 同一家内唯一（网关不用）
-    cloud_type          VARCHAR(16)   NOT NULL,                -- aws / azure / gcp / anthropic
+    cloud_type          VARCHAR(16)   NOT NULL,                -- aws / azure / gcp / anthropic / vercel
     region              VARCHAR(64)   NOT NULL DEFAULT '*',    -- '*' = 不限区域；否则组内 key 都是这个区域
     aws_api_type        VARCHAR(16)   NOT NULL DEFAULT '',     -- aws 组：invoke_model / mantle（恒有值）；其它云 ''
     account_fingerprint VARCHAR(64)   NOT NULL DEFAULT '',     -- 账号标识的 HMAC（New API 本期不写，空串 = 未知）；网关用它识别同账号
@@ -605,7 +623,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 ## 7. New API 侧接口（号商与管理员）
 
-号商：普通用户 + `vendor_channel:manage` 授权 + `users.supplier_id` 绑定到一家非 `internal` 的供应商；令牌用原版访问令牌（带 `vendor_channel:manage` scope 或旧版令牌）。
+号商：普通用户 + `vendor_channel:manage` 授权 + `users.supplier_id` 绑定到一家非内部（`is_internal = false`，12-03 起按这个标记判断，不再只看代号 `internal`）的供应商；令牌用原版访问令牌（带 `vendor_channel:manage` scope 或旧版令牌）。
 
 | 接口 | 谁 | 说明 |
 | --- | --- | --- |
@@ -616,10 +634,11 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `POST /api/channel/status/batch`、`POST /api/channel/tag/enabled\|disabled`、`PUT /api/channel/tag` | 号商 | 启停、按标签操作；已下线的 key 不会被重新启用 |
 | `POST /api/channel/:id/status`（`{"status":1\|2}`） | 号商 | 单个 key 启停，与 `POST /api/channel/status/batch` 同语义：只认本家 key（别家、平台渠道、不存在的都回 `record not found`），已下线的 key 不会被重新启用；响应同原版管理员接口，`data` 为状态是否有变化（`true`/`false`） |
 | `GET /api/supplier/summary` | 号商 | 本家汇总（需求 3.3） |
-| `POST /api/channel/`（管理员） | 管理员 | `channel.supplier_id` 不填 = `internal`；填供应商 id = 该家；显式 `0` = 原版平台渠道（New API 自己转发） |
-| `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings`、把 APIM 形态 Azure key 的 `base_url` 实际改成另一个合法地址（12-03）、实际改变 `quota_group_id`（进组、换组、移出）还要渠道敏感写权限；会被拒的 `base_url`（不合格、清空、给资源名形态的 key 加）不看权限，与号商回同样的错误 |
-| `GET/POST /api/pool/suppliers`、`PUT /api/pool/suppliers/:id` | 管理员 | 供应商列表、新建、改 name/target_tpm/status |
-| `POST /api/pool/supplier_users` | root | `{"user_id","supplier_id"}` 绑定号商账号（`0` 解绑；不能绑 `internal`） |
+| `POST /api/channel/`（管理员） | 管理员 | `channel.supplier_id` 不填 = `internal`；填供应商 id = 该家；显式 `0` = 原版平台渠道（New API 自己转发；不能用类型 `1001`）。12-03：可带 `channel.egress`（跳板机链接），只有内部供应商的 key 能带，批量时同一个链接写到每一把上；外部供应商带非空的回 `egress_not_allowed`，格式不合格回 `invalid_egress`，都是整个请求拒绝。号商的 `POST` / `PUT` 带非空 `egress` 一律回 `egress_not_allowed` |
+| `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings`、把 APIM 形态 Azure key 的 `base_url` 实际改成另一个合法地址（12-03）、实际改变 `quota_group_id`（进组、换组、移出）、实际改变内部 key 的 `egress`（12-03；不带或 `null` = 不改，空串 = 清空，解密后与库里的比）还要渠道敏感写权限；会被拒的 `base_url`（不合格、清空、给资源名形态的 key 加）不看权限，与号商回同样的错误 |
+| `GET/POST /api/pool/suppliers`、`PUT /api/pool/suppliers/:id` | 管理员 | 供应商列表、新建、改 name/target_tpm/status。12-03：列表每项带 `is_internal`；新建可带 `is_internal`，只有 root 能传 `true`；`PUT` 带与现值不同的 `is_internal` 被拒绝 |
+| `PUT /api/pool/suppliers/:id/egress` | root | 12-04：`{"egress": ["http://user:pass@host:8080"]}` 整份替换这家外部供应商的跳板机列表，空数组清空；最多 50 个，重复的只存一个。返回供应商（带 `egress_count`、`egress_hosts`，不带链接）。供应商列表每项也带这两个字段 |
+| `POST /api/pool/supplier_users` | root | `{"user_id","supplier_id"}` 绑定号商账号（`0` 解绑；不能绑任何内部供应商） |
 | `GET/POST /api/pool/model_map`、`PUT/DELETE /api/pool/model_map/:id` | 管理员 | 模型映射 CRUD。新建 `{"model","cloud_type","region","upstream_model","enabled","output_burndown"}`，`region` 不填或空 = `*`；`output_burndown` 不填 = 1，须在 0.01–100 之间且最多两位小数（numeric(6,2)，不四舍五入，不符就拒绝）；(`model`, `cloud_type`, `region`) 重复时拒绝。改只允许 `upstream_model`、`enabled`、`output_burndown`；要改 `model`、`cloud_type`、`region` 就删了重建 |
 | `GET /api/supplier/quota_groups`、`GET /api/supplier/quota_groups/:id` | 号商 | 12-02。列本家的配额组（见下面「配额组」）。别家的组一律回 `quota_group_not_found` |
 | `POST /api/supplier/quota_groups`、`PUT/DELETE /api/supplier/quota_groups/:id` | 号商 | 建组（`supplier_id` 取登录身份，请求体里的不读）、改组、删组 |
@@ -656,7 +675,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | 字段 | 来源 |
 | --- | --- |
 | `id`、`name`、`remark`、`type`、`status`、`models`、`tag`、`settings` | `channels` |
-| `cloud_type` | `channels.type`：`33`→`aws`，`3`→`azure`，`41`→`gcp`，`14`→`anthropic` |
+| `cloud_type` | `channels.type`：`33`→`aws`，`3`→`azure`，`41`→`gcp`，`14`→`anthropic`，`1001`→`vercel` |
 | `aws_api_type` | 仅 AWS：`settings.aws_api_type`，没有时为 `invoke_model`；其它类型不返回这个字段 |
 | `pool_status` | `pool_removed_at > 0` → `removed`；否则 `pool_standby = true` → `standby`；否则 `key_stats.state`，无行或表外取值为 `pending` |
 | `pool_reason` | `key_stats.state_reason`，原样透传；下线且网关尚未写 `removed` 时为 `removed` |
@@ -705,7 +724,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 - 只列供应商渠道（`supplier_id > 0`，含 `internal`），平台渠道（`supplier_id = 0`）任何参数下都不出现。权限：管理员 + 渠道读（`authz.ChannelRead`）；普通用户、号商回 403。
 - 参数：`supplier_id`（不填 = 所有供应商；填了须是正整数，否则请求拒绝）、`p` / `page_size`（项目通用分页）、`status`（渠道状态，正整数按值精确匹配，如 `1` 启用、`2` 手动停用）、`pool_status`（`pending|active|cooling|dead|removed|standby`）、`include_removed`（默认 `false`，不列已下线的；`pool_status=removed` 时视为 `true`）、`keyword`（按 `name` 模糊匹配，或等于 `id`）。按 `id` 倒序。
-- `items` 每条是号商列表的 key 字段（上表）再加 `supplier_id`、`supplier_code`、`supplier_name`；不含 `key`（明文或密文）。
+- `items` 每条是号商列表的 key 字段（上表）再加 `supplier_id`、`supplier_code`、`supplier_name`，以及 12-03 的 `supplier_is_internal`、`has_egress`（`pool_egress` 非空）、`egress_host`（跳板机的 `协议://主机:端口`，不含账号口令；没填或解不开为 `''`）；不含 `key`（明文或密文），也不含跳板机链接本身。
 - `summary` 覆盖同一筛选条件下的全部 key（不分页）：`keys_total`、`pool_status_counts`（六个键都有）、`usd_total`（`key_stats.list_cost_usd` 之和），以及 `suppliers`（按 `supplier_id` 升序，每家同样四项加 `supplier_id`、`supplier_code`、`supplier_name`；没有 key 的供应商不出现）。
 
 ```json
@@ -725,7 +744,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 **号池请求日志**（12-03，`/api/supplier/logs[/stat]`、`/api/pool/logs[/stat]`，读第 5.2 节的 `pool_request_logs`）
 
-- 权限：号商接口要 `vendor_channel:manage`（`authz.VendorChannelManage`）且账号绑定了非 `internal` 的供应商，自动按当前用户的 `supplier_id` 过滤，传了别家的 `channel_id` 只会查不到，`supplier_id` 参数忽略；管理员接口要渠道读（`authz.ChannelRead`，与 `GET /api/pool/keys` 一致）。未登录 401，没权限 403。
+- 权限：号商接口要 `vendor_channel:manage`（`authz.VendorChannelManage`）且账号绑定了非内部的供应商，自动按当前用户的 `supplier_id` 过滤，传了别家的 `channel_id` 只会查不到，`supplier_id` 参数忽略；管理员接口要渠道读（`authz.ChannelRead`，与 `GET /api/pool/keys` 一致）。未登录 401，没权限 403。
 - 查询参数（四个接口相同）：
 
 | 参数 | 含义 | 缺省与校验 |
@@ -762,7 +781,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 **号池消耗统计**（12-03，`/api/supplier/usage[/export]`、`/api/pool/usage[/export]`，读第 5.3 节的 `pool_usage_hourly`）
 
-- 权限同「号池请求日志」：号商要 `vendor_channel:manage` 且绑定了非 `internal` 的供应商，强制本家（按 `pool_usage_hourly.supplier_id` 过滤，别家的 `channel_id` 查不到，`supplier_id` 参数忽略，key 名、组名只在本家找）；管理员要渠道读（`authz.ChannelRead`）。未登录 401，没权限 403。
+- 权限同「号池请求日志」：号商要 `vendor_channel:manage` 且绑定了非内部的供应商，强制本家（按 `pool_usage_hourly.supplier_id` 过滤，别家的 `channel_id` 查不到，`supplier_id` 参数忽略，key 名、组名只在本家找）；管理员要渠道读（`authz.ChannelRead`）。未登录 401，没权限 403。
 - 查询参数（四个接口相同，管理员多 `supplier_id`）：
 
 | 参数 | 取值 | 缺省与校验 |
@@ -823,3 +842,4 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 12-03 号池请求日志（变更记录第 12 条）：`router/pool_request_logs_test.go` 在 SQLite 和 PG 16 一次性容器上都通过，表用的是从本文第 5.2 节读出的 DDL 原文（SQLite 上把 `bigserial PRIMARY KEY` 换成 `INTEGER PRIMARY KEY AUTOINCREMENT`、`timestamptz` 换成 `TIMESTAMP`）。覆盖：表不存在时列表空、统计全 0；号商只看到本家（别家的 `channel_id` 查不到，`supplier_id` 参数忽略，关联名字只在本家找）；管理员看全部、`supplier_id` 过滤、`supplier_name` 只在管理员接口出现；`channel_id`、`model_name`（`model` 或 `upstream_model`）、`quota_group_id`（含 `0`）、`type`、`outcome`、`request_id` 逐个与组合；时间范围默认 24 小时、两端都含、31 天上限；`created_at DESC, id DESC`；`page_size` 默认 20、上限 100；统计的求和、计数与最近 60 秒的 `rpm`、`tpm`（忽略时间范围、其它筛选照常）；未登录 401、没权限 403。`TestPoolRequestLogsSQLMatchesContract` 保证 `sql/02c` 与第 5.2 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`，只建最小的 `channels`、`suppliers`）：跑 03 后 90 的三项新核对为 `missing`；跑 02c（重复两遍，第二遍只有 already exists NOTICE）后三项一致，没有重跑 03；`SET ROLE gateway_pool` 后用 `INSERT ... SELECT FROM unnest(...)` 写两行、`SELECT`、按第 5.2 节的 `ctid IN (SELECT ... LIMIT 5000)` 删掉 30 天前的那行都成功。
 - 12-03 号池消耗统计（变更记录第 14 条）：`router/pool_usage_hourly_test.go` 在 SQLite 和 PG 16 一次性容器上都通过（PG 上另以会话时区 `Asia/Kolkata`（+05:30）重跑一遍，结果相同），表用的是从本文第 5.3 节读出的 DDL 原文（SQLite 上把 `timestamptz` 换成 `TIMESTAMP`、`now()` 换成 `CURRENT_TIMESTAMP`）。汇总任务：两张表任一不存在时跳过、不写 `options`；首次从 now − 30 天（取整到整点）跑到当前小时 + 1，按天分批，汇总表逐行与 Go 里按同一规则算的期望值一致（`supplier_id`、`quota_group_id` 取最新一行，`cloud_type`、`region` 来自 `channels`，渠道不在了为空）；水位 = `to − 3h`、`LastRunAt` = 本轮时间；重跑结果不变；回看 3 小时内的晚到数据被收进、更早的不收，把水位拨回 10 小时（模拟停机）后收进；水位早于 30 天时从 30 天起；30 天前的明细永不进表；`source = 1` 的行不被覆盖；某批失败时整批回滚（删掉的行还在）、水位与 `LastRunAt` 不动，下一轮从同一水位补上；PG 上另一个连接持有 advisory 锁时本轮跳过、不写 `options`。接口：号商只见本家（别家的 `channel_ids` 查不到、`supplier_id` 参数忽略）；管理员看全部、`supplier_id` 过滤，`supplier_name`、`health`（`lag_seconds`、`zero_cost_hours`）只在管理员接口出现；`hour` / `day` 两种粒度、`dim=key|group|all`、`split_model` 的每一行与按汇总表算的期望值逐行一致，`totals` 与直接对 `pool_request_logs`（加 `source = 1` 的行）求和一致；UTC 15:30 归入北京时间前一天、UTC 16:30 归入当天；`group_totals`、`totals` 与行求和一致，`success_rate`；`source` 四种取值；`in_progress`；`include_zero` 的零行位置、计数与分页（`page_size` 取 1–4 逐页拼起来与一页全取相同），平台渠道不出现；`model`、`quota_group_id`（含 0）、`cloud_type`、`region`、`channel_ids` 筛选；`page_size` 默认 50、上限 200；整点、北京时间 0 点、31 / 366 天上限、`tz`、`dim`、布尔值、`channel_ids` 个数等校验；导出的表头（三种 `dim`、`split_model`）、BOM、行数、顺序、逐格内容、结束时间写次日 `00:00`、文件名（按天；按小时含 `T2400`；RFC 5987 编码；管理员不填 `supplier_id` 为 `all`）、公式前缀；未登录 401、没权限 403。`TestPoolUsageHourlySQLMatchesContract` 保证 `sql/02d` 与第 5.3 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`）：以 `newapi_app` 跑 02d 两遍（第二遍只有 already exists NOTICE），90 的新核对项 `pool_usage_hourly exists, owner` 为 `newapi_app`。
 - 12-03 Azure APIM `base_url`（变更记录第 15 条）：`router/vendor_azure_base_url_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierBaseURL` 在 SQLite 上通过（本条未在 PG 上跑）。覆盖：Azure 带合法 `base_url` 不带 `azure_resource` 建成、带了 `azure_resource`（含不合格的）丢弃；首尾空白与末尾 `/` 规范化；`http`、其它域名、`.azure-api.net.evil.com`、其它路径、query、fragment、端口、userinfo、大写主机名、多级子域、单字符名整个请求拒绝（`invalid_base_url`，批量也一把不建）；Azure 不带 `base_url`（含空串、只有 `/`）仍要 `azure_resource`；AWS、Anthropic 带了也存空串（`PUT` 也不写）；`PUT` 不带 `base_url` 或带 `null` 保留、带相同值（含空白和末尾 `/`）通过、带另一个合法地址改成新值且 `pool_rev` 增加；带空串 / 只有 `/` / 不合格值回 `invalid_base_url`，给资源名形态的 Azure key 加回 `credential_immutable`，号商与管理员都一样，被拒时不写；`key`、`type`、`azure_resource` 仍不能改；管理员建 APIM key 与 `PUT`（没有渠道敏感写权限的管理员改成另一个合法地址被拒、原样回存与会被拒的值不看权限，root 改成功）；`PUT` 响应与之后的 `GET` 返回新地址；号商列表、详情、`PUT` 响应和管理员 `GET /api/pool/keys` 都带 `base_url`。
+- 12-03 内部供应商、跳板机、Vercel（变更记录第 16 条）：`router/pool_egress_vercel_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierEgress` 在 SQLite 上通过；`router/` 的号池用例（`Vendor|Pool|Quota|Gateway|InternalSuppliers|SupplierKeyEgress|Vercel`）在 PG 16 一次性容器上通过。MySQL 未跑。覆盖：迁移给 `internal` 打标记且可重复执行；只有 root 能建内部供应商、`is_internal` 不能改、号商绑不上内部供应商；内部 key 带链接建、批量、改、清空，外部供应商和号商接口带链接被拒；没有敏感写权限改不了链接；任何响应都没有链接、口令和密文；Vercel 类型上 key、模型映射、配额组，平台渠道用 `1001` 被拒。

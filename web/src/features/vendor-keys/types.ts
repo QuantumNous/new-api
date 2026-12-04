@@ -195,6 +195,10 @@ export type AddKeysChannel = {
   settings?: string
   /** Azure only; omitted for every other type and on edit. */
   base_url?: string
+  /** Admin uploads only: the supplier the keys belong to. */
+  supplier_id?: number
+  /** Admin uploads only, keys of an internal supplier: the egress proxy URL. */
+  egress?: string
   tpm_limit?: number
   tpm_start?: number
   rpm_limit?: number

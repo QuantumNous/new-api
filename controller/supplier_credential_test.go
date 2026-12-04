@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,6 +145,9 @@ func TestCheckSupplierKeyFormats(t *testing.T) {
 		{"gcp api key", constant.ChannelTypeVertexAi, apiKey, " test-gcp-api-key\n", "", "test-gcp-api-key"},
 		{"gcp api key json", constant.ChannelTypeVertexAi, apiKey, `{"type":"service_account"}`, keyRejectInvalidFormat, ""},
 		{"gcp api key with space", constant.ChannelTypeVertexAi, apiKey, "test gcp", keyRejectInvalidFormat, ""},
+		{"vercel", constant.ChannelTypeVercelAIGateway, supplierSettings{}, " test-vercel-key\n", "", "test-vercel-key"},
+		{"vercel with space", constant.ChannelTypeVercelAIGateway, supplierSettings{}, "test vercel", keyRejectInvalidFormat, ""},
+		{"vercel two lines", constant.ChannelTypeVercelAIGateway, supplierSettings{}, "test-a\ntest-b", keyRejectInvalidFormat, ""},
 		{"empty", constant.ChannelTypeAzure, supplierSettings{}, "  ", keyRejectInvalidFormat, ""},
 		{"too long", constant.ChannelTypeAzure, supplierSettings{}, strings.Repeat("k", maxSupplierKeyBytes+1), keyRejectInvalidFormat, ""},
 		{"other type", constant.ChannelTypeOpenAI, supplierSettings{}, "test-key", keyRejectUnsupportedType, ""},
@@ -317,4 +322,60 @@ func TestSupplierBaseURLUpdate(t *testing.T) {
 		assert.Equal(t, c.want, got, c.name)
 		assert.Equal(t, c.write, write, c.name)
 	}
+}
+
+func TestSupplierEgress(t *testing.T) {
+	for _, test := range []struct{ name, raw, want string }{
+		{"none", "", ""},
+		{"blank", " \t\n", ""},
+		{"http with credentials", "  http://user:pass@proxy.example:8080\n", "http://user:pass@proxy.example:8080"},
+		{"https", "https://proxy.example", "https://proxy.example"},
+		{"socks5", "socks5://user:pass@proxy.example:1080", "socks5://user:pass@proxy.example:1080"},
+		{"socks5h", "socks5h://proxy.example:1080", "socks5h://proxy.example:1080"},
+		{"root path dropped", "http://proxy.example:8080/", "http://proxy.example:8080"},
+		{"ipv6", "http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"},
+	} {
+		got, err := supplierEgress(test.raw)
+		require.NoError(t, err, test.name)
+		assert.Equal(t, test.want, got, test.name)
+	}
+	for _, test := range []struct{ name, raw string }{
+		{"no scheme", "proxy.example:8080"},
+		{"host only", "proxy.example"},
+		{"other scheme", "ftp://proxy.example:21"},
+		{"socks4", "socks4://proxy.example:1080"},
+		{"upper case scheme of another kind", "WS://proxy.example"},
+		{"no host", "http://"},
+		{"port only", "http://:8080"},
+		{"credentials only", "http://user:pass@"},
+		{"path", "http://proxy.example:8080/path"},
+		{"query", "http://proxy.example:8080?a=1"},
+		{"empty query", "http://proxy.example:8080?"},
+		{"fragment", "http://proxy.example:8080#frag"},
+		{"opaque", "http:proxy.example:8080"},
+		{"space inside", "http://proxy .example:8080"},
+		{"bad port", "http://proxy.example:port"},
+		{"two urls", "http://a.example:1,http://b.example:2/x"},
+		{"too long", "http://" + strings.Repeat("a", maxSupplierEgressBytes) + ".example"},
+	} {
+		got, err := supplierEgress(test.raw)
+		require.Error(t, err, test.name)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_egress"), "%s: %v", test.name, err)
+		assert.Empty(t, got, test.name)
+		assert.NotContains(t, err.Error(), "proxy.example", "the refusal does not repeat the URL: %s", test.name)
+	}
+}
+
+func TestSupplierEgressHost(t *testing.T) {
+	encryptionKey := make([]byte, 32)
+	_, err := rand.Read(encryptionKey)
+	require.NoError(t, err)
+	t.Setenv(common.PoolKeyEncryptionKeyEnv, base64.StdEncoding.EncodeToString(encryptionKey))
+	encrypted, err := common.EncryptPoolKey("socks5://user:pass@proxy.example:1080")
+	require.NoError(t, err)
+	assert.Equal(t, "socks5://proxy.example:1080", supplierEgressHost(&model.Channel{PoolEgress: encrypted}))
+	assert.Equal(t, "", supplierEgressHost(&model.Channel{}))
+	assert.Equal(t, "", supplierEgressHost(&model.Channel{PoolEgress: "enc:v1:not-a-ciphertext"}), "an unreadable one shows as none")
+	_, readable := storedSupplierEgress(&model.Channel{PoolEgress: "enc:v1:not-a-ciphertext"})
+	assert.False(t, readable)
 }
