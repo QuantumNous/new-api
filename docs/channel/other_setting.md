@@ -39,7 +39,7 @@
 除了公网 OpenAI 兼容端点，`base_url` 也可以指向同一台机器上的本地 agent 守护进程。例如 AtomCode 在 `127.0.0.1:8080` 提供 `/v1/chat/completions`：
 
 1. 在 Web 控制台新建渠道，类型选 **OpenAI**
-2. Base URL 填 `http://127.0.0.1:8080/v1`（非空时覆盖该渠道类型的默认端点，见 `model/channel.go` 的 `GetBaseURL()`）
+2. Base URL 填 `http://127.0.0.1:8080`（非空时覆盖该渠道类型的默认端点，见 `model/channel.go` 的 `GetBaseURL()`；**不要带 `/v1`** —— OpenAI 渠道默认端点 `https://api.openai.com` 同样不含它，请求路径 `/v1/chat/completions` 由 `relay/channel/openai/adaptor.go` 自动拼接）
 3. 密钥填任意占位值（本地 agent 通常不校验）
 4. 模型填 agent 暴露的模型名
 
