@@ -72,8 +72,8 @@ func TestMaaSMigrationFresh(t *testing.T) {
 	require.NoError(t, MigrateMaaS(db))
 	require.NoError(t, VerifyMaaSSchema(db))
 
-	require.Len(t, AllModels(), 11)
-	require.Len(t, AllTableNames(), 11)
+	require.Len(t, AllModels(), 25)
+	require.Len(t, AllTableNames(), 25)
 	for _, table := range AllTableNames() {
 		assert.True(t, strings.HasPrefix(table, "maas_"), "table %s must use maas_ prefix", table)
 		assert.True(t, db.Migrator().HasTable(table), "table %s must exist", table)

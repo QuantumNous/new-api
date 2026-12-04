@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// AllModels returns pointers to all 11 MaaS P1 GORM models in dependency order.
+// AllModels returns pointers to all MaaS P1+P2 GORM models in dependency order.
 func AllModels() []any {
 	return []any{
 		&Organization{},
@@ -22,10 +22,24 @@ func AllModels() []any {
 		&CapabilityVerification{},
 		&ProjectModelPolicy{},
 		&ProjectKey{},
+		&PriceRevision{},
+		&BillingAccount{},
+		&FundReservation{},
+		&BudgetPeriod{},
+		&BudgetHold{},
+		&BillingOperation{},
+		&LedgerEntry{},
+		&Operation{},
+		&OperationAttempt{},
+		&IdempotencyKey{},
+		&UsageEvent{},
+		&ChargeRecord{},
+		&OutboxEvent{},
+		&PaymentEvent{},
 	}
 }
 
-// AllTableNames returns the explicit maas_* table names for all 11 P1 models.
+// AllTableNames returns the explicit maas_* table names for all MaaS P1+P2 models.
 func AllTableNames() []string {
 	return []string{
 		Organization{}.TableName(),
@@ -39,6 +53,20 @@ func AllTableNames() []string {
 		CapabilityVerification{}.TableName(),
 		ProjectModelPolicy{}.TableName(),
 		ProjectKey{}.TableName(),
+		PriceRevision{}.TableName(),
+		BillingAccount{}.TableName(),
+		FundReservation{}.TableName(),
+		BudgetPeriod{}.TableName(),
+		BudgetHold{}.TableName(),
+		BillingOperation{}.TableName(),
+		LedgerEntry{}.TableName(),
+		Operation{}.TableName(),
+		OperationAttempt{}.TableName(),
+		IdempotencyKey{}.TableName(),
+		UsageEvent{}.TableName(),
+		ChargeRecord{}.TableName(),
+		OutboxEvent{}.TableName(),
+		PaymentEvent{}.TableName(),
 	}
 }
 

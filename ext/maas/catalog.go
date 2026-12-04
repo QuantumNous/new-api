@@ -153,17 +153,18 @@ func (m *CatalogModel) BeforeCreate(_ *gorm.DB) error {
 
 // ModelRevision stores a versioned capability contract for a CatalogModel (table: maas_model_revisions).
 type ModelRevision struct {
-	ID               int64  `json:"id" gorm:"primaryKey"`
-	PublicID         string `json:"public_id" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_public_id"`
-	CatalogModelID   int64  `json:"catalog_model_id" gorm:"not null;uniqueIndex:idx_maas_revision_model_rev,priority:1"`
-	Revision         string `json:"revision" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_model_rev,priority:2"`
-	CapabilitySchema string `json:"capability_schema" gorm:"type:text"`
-	SchemaVersion    int    `json:"schema_version" gorm:"not null"`
-	SchemaHash       string `json:"schema_hash" gorm:"type:varchar(64);not null"`
-	Lifecycle        string `json:"lifecycle" gorm:"type:varchar(24);not null;index:idx_maas_revision_lifecycle"`
-	Version          int64  `json:"version" gorm:"not null"`
-	CreatedAt        int64  `json:"created_at" gorm:"type:bigint;not null"`
-	UpdatedAt        int64  `json:"updated_at" gorm:"type:bigint;not null"`
+	ID                  int64  `json:"id" gorm:"primaryKey"`
+	PublicID            string `json:"public_id" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_public_id"`
+	CatalogModelID      int64  `json:"catalog_model_id" gorm:"not null;uniqueIndex:idx_maas_revision_model_rev,priority:1"`
+	Revision            string `json:"revision" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_model_rev,priority:2"`
+	CapabilitySchema    string `json:"capability_schema" gorm:"type:text"`
+	SchemaVersion       int    `json:"schema_version" gorm:"not null"`
+	SchemaHash          string `json:"schema_hash" gorm:"type:varchar(64);not null"`
+	SalePriceRevisionID int64  `json:"sale_price_revision_id" gorm:"not null"`
+	Lifecycle           string `json:"lifecycle" gorm:"type:varchar(24);not null;index:idx_maas_revision_lifecycle"`
+	Version             int64  `json:"version" gorm:"not null"`
+	CreatedAt           int64  `json:"created_at" gorm:"type:bigint;not null"`
+	UpdatedAt           int64  `json:"updated_at" gorm:"type:bigint;not null"`
 }
 
 func (ModelRevision) TableName() string {
@@ -195,6 +196,9 @@ type EndpointBinding struct {
 	ProviderNamespaceHash string `json:"provider_namespace_hash" gorm:"type:varchar(64);not null"`
 	ExecutionConfig       string `json:"execution_config" gorm:"type:text"`
 	ConfigFingerprint     string `json:"config_fingerprint" gorm:"type:varchar(64);not null"`
+	CostPriceRevisionID   int64  `json:"cost_price_revision_id" gorm:"not null"`
+	SubsidyApproved       int    `json:"subsidy_approved" gorm:"not null"`
+	MaxCostPerOperation   int64  `json:"max_cost_per_operation" gorm:"type:bigint;not null"`
 	Status                string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_binding_rev_status,priority:2"`
 	Version               int64  `json:"version" gorm:"not null"`
 	CreatedAt             int64  `json:"created_at" gorm:"type:bigint;not null"`

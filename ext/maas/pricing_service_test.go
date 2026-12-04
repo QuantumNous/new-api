@@ -1,0 +1,629 @@
+package maas
+
+import (
+	"context"
+	"math"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func setupPricingTestEnv(t *testing.T) (*gorm.DB, *PricingService) {
+	t.Helper()
+	db := openTestDB(t)
+	require.NoError(t, MigrateMaaS(db))
+	fixedNow := time.Unix(testClockNow, 0).UTC()
+	svc := NewPricingService(db, func() time.Time { return fixedNow })
+	return db, svc
+}
+
+func TestPricingService_CreatePublishImmutabilityAndLookup(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	created, err := svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:                PriceKindSale,
+		TargetType:          PriceTargetModelRevision,
+		TargetID:            101,
+		Revision:            "2026-05-v1",
+		Expression:          `tier("base", p * 2.5 + c * 15)`,
+		Unit:                "token",
+		Currency:            "USD",
+		MinChargeQuota:      50,
+		MaxCostPerOperation: 100_000,
+		Source:              "catalog_admin",
+	})
+	require.NoError(t, err)
+	assert.True(t, len(created.PublicID) > len(PrefixPriceRevision))
+	assert.Equal(t, PriceStatusDraft, created.Status)
+	assert.Equal(t, int64(1), created.Version)
+	assert.Equal(t, DefaultQuotaPerUnit, created.QuotaPerUnit)
+	assert.Equal(t, "v1", created.ExpressionVersion)
+	assert.Equal(t, RoundingModeHalfUp, created.RoundingMode)
+
+	// Duplicate (kind, target_type, target_id, revision) rejected with ErrConflict.
+	_, err = svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   101,
+		Revision:   "2026-05-v1",
+		Expression: `tier("base", p * 3 + c * 15)`,
+	})
+	require.ErrorIs(t, err, ErrConflict)
+
+	// Get by public ID.
+	fetched, err := svc.GetPriceRevisionByPublicID(ctx, created.PublicID)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, fetched.ID)
+
+	// Wrong expected_version fails CAS with ErrVersionConflict.
+	_, err = svc.PublishPriceRevision(ctx, created.PublicID, 99)
+	require.ErrorIs(t, err, ErrVersionConflict)
+
+	// Valid publish transitions draft -> published and increments version.
+	published, err := svc.PublishPriceRevision(ctx, created.PublicID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, PriceStatusPublished, published.Status)
+	assert.Equal(t, int64(2), published.Version)
+
+	// Published revision is immutable: re-publishing fails with ErrConflict.
+	_, err = svc.PublishPriceRevision(ctx, created.PublicID, 2)
+	require.ErrorIs(t, err, ErrConflict)
+
+	// List filtered by kind and status.
+	items, total, err := svc.ListPriceRevisions(ctx, ListPriceRevisionsInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   101,
+		Status:     PriceStatusPublished,
+		Page:       1,
+		PageSize:   10,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, published.PublicID, items[0].PublicID)
+}
+
+func TestPricingService_MagnitudeAnomalyAndInvalidExpressionsBlocked(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name string
+		expr string
+	}{
+		{
+			name: "accidental_per_token_instead_of_per_million",
+			expr: `tier("base", p * 2500000 + c * 15000000)`,
+		},
+		{
+			name: "accidental_per_1k_exceeding_ceiling",
+			expr: `tier("base", p * 3000 + c * 15000)`,
+		},
+		{
+			name: "invalid_syntax",
+			expr: `tier("base", p * + c)`,
+		},
+		{
+			name: "negative_result",
+			expr: `tier("base", p * -2.5)`,
+		},
+		{
+			name: "nan_or_inf_division_by_zero",
+			expr: `tier("base", p / 0)`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+				Kind:       PriceKindSale,
+				TargetType: PriceTargetModelRevision,
+				TargetID:   201,
+				Revision:   "rev-" + tc.name,
+				Expression: tc.expr,
+			})
+			require.ErrorIs(t, err, ErrInvalidInput)
+		})
+	}
+
+	// Magnitude error is also blocked directly by ValidateAntiInversion even for in-memory revisions.
+	badSale := &PriceRevision{
+		PublicID:     "prc_bad_magnitude",
+		Kind:         PriceKindSale,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("base", p * 3000000 + c * 15000000)`,
+	}
+	goodCost := &PriceRevision{
+		PublicID:     "prc_good_cost",
+		Kind:         PriceKindCost,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("base", p * 2 + c * 10)`,
+	}
+	_, err := svc.ValidateAntiInversion(ctx, badSale, goodCost, nil)
+	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestPricingService_EvaluateExpressionQuota(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+
+	tests := []struct {
+		name         string
+		expr         string
+		usage        UsageEstimateInput
+		wantQuota    int64
+		wantTier     string
+		wantClamped  bool
+		wantErrIs    error
+	}{
+		{
+			name: "flat_token_half_up",
+			expr: `tier("base", p * 2.5 + c * 15)`,
+			usage: UsageEstimateInput{
+				PromptTokens:     1000,
+				CompletionTokens: 500,
+				QuotaPerUnit:     DefaultQuotaPerUnit,
+			},
+			// (1000*2.5 + 500*15) / 1e6 * 500000 = 10000 / 1e6 * 500000 = 5000
+			wantQuota: 5000,
+			wantTier:  "base",
+		},
+		{
+			name: "tiered_long_context",
+			expr: `len <= 128000 ? tier("standard", p * 3 + c * 15) : tier("long", p * 6 + c * 22.5)`,
+			usage: UsageEstimateInput{
+				PromptTokens:     200_000,
+				CompletionTokens: 1_000,
+				ContextLength:    200_000,
+				QuotaPerUnit:     DefaultQuotaPerUnit,
+			},
+			// (200000*6 + 1000*22.5) / 1e6 * 500000 = 1222500 * 0.5 = 611250
+			wantQuota: 611_250,
+			wantTier:  "long",
+		},
+		{
+			name: "min_charge_floor_applied",
+			expr: `tier("base", p * 1 + c * 1)`,
+			usage: UsageEstimateInput{
+				PromptTokens:   10,
+				MinChargeQuota: 250,
+				QuotaPerUnit:   DefaultQuotaPerUnit,
+			},
+			wantQuota: 250,
+			wantTier:  "base",
+		},
+		{
+			name: "ceil_rounding_mode",
+			expr: `tier("base", p * 1)`,
+			usage: UsageEstimateInput{
+				PromptTokens: 3, // 3 / 1e6 * 500000 = 1.5 -> ceil = 2
+				RoundingMode: RoundingModeCeil,
+				QuotaPerUnit: DefaultQuotaPerUnit,
+			},
+			wantQuota: 2,
+			wantTier:  "base",
+		},
+		{
+			name: "saturation_clamping_detected",
+			expr: `tier("base", p * 5000000)`,
+			usage: UsageEstimateInput{
+				PromptTokens: 1_000_000,
+				QuotaPerUnit: DefaultQuotaPerUnit,
+			},
+			wantQuota:   int64(math.MaxInt32),
+			wantTier:    "base",
+			wantClamped: true,
+		},
+		{
+			name: "negative_token_input_rejected",
+			expr: `tier("base", p * 2)`,
+			usage: UsageEstimateInput{
+				PromptTokens: -1,
+			},
+			wantErrIs: ErrInvalidInput,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := svc.EvaluateExpressionQuota(tc.expr, tc.usage)
+			if tc.wantErrIs != nil {
+				require.ErrorIs(t, err, tc.wantErrIs)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantQuota, res.Quota)
+			assert.Equal(t, tc.wantTier, res.TierName)
+			assert.Equal(t, tc.wantClamped, res.Clamped)
+		})
+	}
+}
+
+func TestPricingService_ValidateAntiInversionAndSubsidyWhitelist(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	// 1. Healthy positive margin passes.
+	healthySale := &PriceRevision{
+		PublicID:     "prc_sale_healthy",
+		Kind:         PriceKindSale,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("base", p * 3 + c * 15)`,
+	}
+	healthyCost := &PriceRevision{
+		PublicID:     "prc_cost_healthy",
+		Kind:         PriceKindCost,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("base", p * 2 + c * 10)`,
+	}
+	report, err := svc.ValidateAntiInversion(ctx, healthySale, healthyCost, nil)
+	require.NoError(t, err)
+	assert.True(t, report.Passed)
+	assert.False(t, report.SubsidyBypassed)
+	assert.Empty(t, report.Inversions)
+	assert.NotEmpty(t, report.Scenarios)
+
+	// 2. Tier-boundary inversion (sale stays standard at 32k+1 while cost jumps to long tier) blocked with 409 ErrPriceInversion.
+	tieredSale := &PriceRevision{
+		PublicID:     "prc_sale_tiered",
+		Kind:         PriceKindSale,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `len <= 128000 ? tier("std", p * 3 + c * 15) : tier("long", p * 6 + c * 22.5)`,
+	}
+	tieredCost := &PriceRevision{
+		PublicID:     "prc_cost_tiered",
+		Kind:         PriceKindCost,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `len <= 32000 ? tier("std", p * 2 + c * 10) : tier("long", p * 5 + c * 20)`,
+	}
+	blockedBinding := &EndpointBinding{ID: 1, SubsidyApproved: 0}
+	blockedReport, err := svc.ValidateAntiInversion(ctx, tieredSale, tieredCost, blockedBinding)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	assert.Equal(t, http.StatusConflict, HTTPStatus(err))
+	require.NotNil(t, blockedReport)
+	assert.False(t, blockedReport.Passed)
+	assert.False(t, blockedReport.SubsidyBypassed)
+	assert.NotEmpty(t, blockedReport.Inversions)
+
+	// 3. Same inverted pair passes with explicit warnings when binding has SubsidyApproved == 1.
+	subsidyBinding := &EndpointBinding{ID: 2, SubsidyApproved: 1}
+	subsidyReport, err := svc.ValidateAntiInversion(ctx, tieredSale, tieredCost, subsidyBinding)
+	require.NoError(t, err)
+	require.NotNil(t, subsidyReport)
+	assert.True(t, subsidyReport.Passed)
+	assert.True(t, subsidyReport.SubsidyBypassed)
+	assert.NotEmpty(t, subsidyReport.Inversions)
+	assert.NotEmpty(t, subsidyReport.Warnings)
+
+	// 4. Currency mismatch rejected with ErrInvalidInput.
+	eurCost := *healthyCost
+	eurCost.Currency = "EUR"
+	_, err = svc.ValidateAntiInversion(ctx, healthySale, &eurCost, nil)
+	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestPricingService_CheckCostExposure(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+
+	// Within cap (including exact boundary) passes.
+	require.NoError(t, svc.CheckCostExposure(100, 200, 300, 600))
+	require.NoError(t, svc.CheckCostExposure(0, 0, 500, 1000))
+
+	// Exceeding cap fails with ErrCostExposureExceeded (409).
+	err := svc.CheckCostExposure(100, 200, 301, 600)
+	require.ErrorIs(t, err, ErrCostExposureExceeded)
+	assert.Equal(t, http.StatusConflict, HTTPStatus(err))
+
+	// Int64 overflow rejected with ErrCostExposureExceeded.
+	err = svc.CheckCostExposure(math.MaxInt64-10, 20, 1, math.MaxInt64)
+	require.ErrorIs(t, err, ErrCostExposureExceeded)
+
+	// Negative input rejected with ErrInvalidInput.
+	err = svc.CheckCostExposure(-1, 0, 10, 100)
+	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestPricingService_EstimateOperation(t *testing.T) {
+	db, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	prodPubID, err := NewPublicID(PrefixModelProduct)
+	require.NoError(t, err)
+	prod := ModelProduct{
+		PublicID:     prodPubID,
+		ProductKey:   "openai-gpt",
+		Name:         "OpenAI GPT",
+		DeveloperKey: "openai",
+		Status:       CatalogStatusActive,
+		Version:      1,
+		CreatedAt:    testClockNow,
+		UpdatedAt:    testClockNow,
+	}
+	require.NoError(t, db.Create(&prod).Error)
+
+	mdlPubID, err := NewPublicID(PrefixCatalogModel)
+	require.NoError(t, err)
+	mdl := CatalogModel{
+		PublicID:      mdlPubID,
+		PublicModelID: "gpt-4o-maas",
+		ModelKeyHash:  SHA256Hex("gpt-4o-maas"),
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+		Status:        CatalogStatusActive,
+		Version:       1,
+		CreatedAt:     testClockNow,
+		UpdatedAt:     testClockNow,
+	}
+	require.NoError(t, db.Create(&mdl).Error)
+
+	revPubID, err := NewPublicID(PrefixModelRevision)
+	require.NoError(t, err)
+	capSchema := `{
+		"modalities": ["text"],
+		"operations": [
+			{
+				"operation": "chat",
+				"scenario": "default",
+				"input_modalities": ["text"],
+				"output_modalities": ["text"],
+				"parameters": {
+					"max_tokens": {"type": "integer", "min": 1, "max": 8192, "default": 1024}
+				}
+			}
+		]
+	}`
+	modelRev := ModelRevision{
+		PublicID:         revPubID,
+		CatalogModelID:   mdl.ID,
+		Revision:         "2026-05",
+		CapabilitySchema: capSchema,
+		SchemaVersion:    1,
+		SchemaHash:       SHA256Hex(capSchema),
+		Lifecycle:        RevisionLifecyclePublished,
+		Version:          1,
+		CreatedAt:        testClockNow,
+		UpdatedAt:        testClockNow,
+	}
+	require.NoError(t, db.Create(&modelRev).Error)
+
+	// Create draft sale price revision and attach to model revision.
+	saleDraft, err := svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:           PriceKindSale,
+		TargetType:     PriceTargetModelRevision,
+		TargetID:       modelRev.ID,
+		Revision:       "v1",
+		Expression:     `tier("base", p * 2.5 + c * 15)`,
+		MinChargeQuota: 100,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, db.Model(&modelRev).Update("sale_price_revision_id", saleDraft.ID).Error)
+	require.NoError(t, db.Model(&mdl).Updates(map[string]any{
+		"active_revision_id":  modelRev.ID,
+		"preview_revision_id": modelRev.ID,
+	}).Error)
+
+	// Unpublished draft sale price revision must fail with ErrPricingNotReady.
+	_, err = svc.EstimateOperation(ctx, EstimateInput{
+		ModelPublicID:         "gpt-4o-maas",
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		EstimatedPromptTokens: 2000,
+	})
+	require.ErrorIs(t, err, ErrPricingNotReady)
+
+	// Publish sale price revision.
+	salePub, err := svc.PublishPriceRevision(ctx, saleDraft.PublicID, saleDraft.Version)
+	require.NoError(t, err)
+
+	// Estimate with explicit max_tokens within schema ceiling (8192).
+	reqMaxTokens := int64(2000)
+	est, err := svc.EstimateOperation(ctx, EstimateInput{
+		ModelPublicID:            "gpt-4o-maas",
+		Operation:                OperationChat,
+		Scenario:                 DefaultScenario,
+		EstimatedPromptTokens:    4000,
+		ExpectedCompletionTokens: 500,
+		MaxTokens:                &reqMaxTokens,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-4o-maas", est.ModelPublicID)
+	assert.Equal(t, modelRev.PublicID, est.RevisionPublicID)
+	assert.Equal(t, salePub.ID, est.SalePriceRevisionID)
+	assert.Equal(t, salePub.PublicID, est.SalePriceRevisionPubID)
+	assert.Equal(t, "v1", est.ExpressionVersion)
+	assert.Equal(t, "base", est.EstimatedTier)
+	assert.Equal(t, "base", est.MaxChargeTier)
+	// Expected: (4000*2.5 + 500*15) / 1e6 * 500000 = 17500 * 0.5 = 8750
+	assert.Equal(t, int64(8750), est.EstimatedQuota)
+	// Max charge: (4000*2.5 + 2000*15) / 1e6 * 500000 = 40000 * 0.5 = 20000
+	assert.Equal(t, int64(20_000), est.MaxChargeQuota)
+	assert.GreaterOrEqual(t, est.MaxChargeQuota, est.EstimatedQuota)
+
+	// Requesting max_tokens above capability_schema max (8192) is rejected with ErrInvalidInput.
+	tooLargeMax := int64(16_384)
+	_, err = svc.EstimateOperation(ctx, EstimateInput{
+		ModelPublicID:         "gpt-4o-maas",
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		EstimatedPromptTokens: 1000,
+		MaxTokens:             &tooLargeMax,
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	// Omitting max_tokens defaults to schema ceiling (8192) and records assumption.
+	estDefault, err := svc.EstimateOperation(ctx, EstimateInput{
+		ModelPublicID:         mdl.PublicID,
+		UsePreview:            true,
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		EstimatedPromptTokens: 1000,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(8192), estDefault.BoundedMaxOutTokens)
+	assert.NotEmpty(t, estDefault.Assumptions)
+	assert.Greater(t, estDefault.MaxChargeQuota, estDefault.EstimatedQuota)
+}
+
+func TestPricingService_GenerateMarginSummary(t *testing.T) {
+	db, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	windowStart := testClockNow - 3600
+	windowEnd := testClockNow + 3600
+
+	// Two operations: model 10 (inverted: sale=20, cost=40 => margin=-20), model 20 (healthy: sale=100, cost=40 => margin=60).
+	opInverted := Operation{
+		PublicID:           "op_margin_inverted",
+		RootRequestID:      "req_inv",
+		RequestID:          "req_inv",
+		OrganizationID:     1,
+		ProjectID:          11,
+		OperationType:      OperationChat,
+		Scenario:           DefaultScenario,
+		RequestedModel:     "model-inverted",
+		CatalogModelID:     10,
+		ResolvedRevisionID: 100,
+		SalePriceRevID:     1000,
+		PayloadHash:        SHA256Hex("inv"),
+		MaxChargeQuota:     100,
+		CreatedAt:          testClockNow,
+		UpdatedAt:          testClockNow,
+	}
+	require.NoError(t, db.Create(&opInverted).Error)
+
+	opHealthy := Operation{
+		PublicID:           "op_margin_healthy",
+		RootRequestID:      "req_ok",
+		RequestID:          "req_ok",
+		OrganizationID:     1,
+		ProjectID:          11,
+		OperationType:      OperationChat,
+		Scenario:           DefaultScenario,
+		RequestedModel:     "model-healthy",
+		CatalogModelID:     20,
+		ResolvedRevisionID: 200,
+		SalePriceRevID:     2000,
+		PayloadHash:        SHA256Hex("ok"),
+		MaxChargeQuota:     200,
+		CreatedAt:          testClockNow,
+		UpdatedAt:          testClockNow,
+	}
+	require.NoError(t, db.Create(&opHealthy).Error)
+
+	attemptInv := OperationAttempt{
+		OperationID:    opInverted.ID,
+		AttemptNo:      1,
+		BindingID:      501,
+		ChannelID:      1,
+		CostPriceRevID: 1001,
+		SubmitState:    AttemptSubmitSucceeded,
+		CreatedAt:      testClockNow,
+		UpdatedAt:      testClockNow,
+	}
+	require.NoError(t, db.Create(&attemptInv).Error)
+
+	records := []ChargeRecord{
+		{
+			PublicID:        "chg_inv_sale",
+			BusinessKey:     "biz_inv_sale",
+			RecordType:      ChargeTypeSale,
+			OrganizationID:  1,
+			ProjectID:       11,
+			OperationID:     opInverted.ID,
+			PriceRevisionID: 1000,
+			AmountQuota:     20,
+			CreatedAt:       windowStart, // inclusive boundary
+		},
+		{
+			PublicID:        "chg_inv_cost",
+			BusinessKey:     "biz_inv_cost",
+			RecordType:      ChargeTypeCost,
+			OrganizationID:  1,
+			ProjectID:       11,
+			OperationID:     opInverted.ID,
+			AttemptID:       attemptInv.ID,
+			PriceRevisionID: 1001,
+			AmountQuota:     40,
+			CreatedAt:       testClockNow,
+		},
+		{
+			PublicID:        "chg_ok_sale",
+			BusinessKey:     "biz_ok_sale",
+			RecordType:      ChargeTypeSale,
+			OrganizationID:  1,
+			ProjectID:       11,
+			OperationID:     opHealthy.ID,
+			PriceRevisionID: 2000,
+			AmountQuota:     100,
+			CreatedAt:       testClockNow,
+		},
+		{
+			PublicID:        "chg_ok_cost",
+			BusinessKey:     "biz_ok_cost",
+			RecordType:      ChargeTypeCost,
+			OrganizationID:  1,
+			ProjectID:       11,
+			OperationID:     opHealthy.ID,
+			PriceRevisionID: 2001,
+			AmountQuota:     40,
+			CreatedAt:       testClockNow,
+		},
+		{
+			// Outside window (exact toUnix is exclusive) — must not be counted.
+			PublicID:        "chg_out_of_window",
+			BusinessKey:     "biz_out_of_window",
+			RecordType:      ChargeTypeCost,
+			OrganizationID:  1,
+			ProjectID:       11,
+			OperationID:     opHealthy.ID,
+			PriceRevisionID: 2001,
+			AmountQuota:     9999,
+			CreatedAt:       windowEnd,
+		},
+	}
+	for i := range records {
+		require.NoError(t, db.Create(&records[i]).Error)
+	}
+
+	report, err := svc.GenerateMarginSummary(ctx, windowStart, windowEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(120), report.TotalSaleQuota)
+	assert.Equal(t, int64(80), report.TotalCostQuota)
+	assert.Equal(t, int64(40), report.TotalMarginQuota)
+	require.Len(t, report.Items, 2)
+	require.Len(t, report.NegativeMarginItems, 1)
+
+	// Assert exact inverted model bucket: sale=20, cost=40 => margin=-20.
+	neg := report.NegativeMarginItems[0]
+	assert.Equal(t, int64(1), neg.OrganizationID)
+	assert.Equal(t, int64(10), neg.CatalogModelID)
+	assert.Equal(t, "model-inverted", neg.RequestedModel)
+	assert.Equal(t, []int64{501}, neg.BindingIDs)
+	assert.Equal(t, int64(20), neg.SaleQuota)
+	assert.Equal(t, int64(40), neg.CostQuota)
+	assert.Equal(t, int64(-20), neg.GrossMarginQuota)
+	assert.True(t, neg.NegativeMargin)
+	assert.InDelta(t, -1.0, neg.MarginRate, 1e-9)
+
+	// Invalid window rejected.
+	_, err = svc.GenerateMarginSummary(ctx, windowEnd, windowStart)
+	require.ErrorIs(t, err, ErrInvalidInput)
+}

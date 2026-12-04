@@ -64,14 +64,15 @@ func IsValidProjectStatus(status string) bool {
 
 // Organization represents a MaaS tenant organization (table: maas_organizations).
 type Organization struct {
-	ID          int64  `json:"id" gorm:"primaryKey"`
-	PublicID    string `json:"public_id" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_org_public_id"`
-	Name        string `json:"name" gorm:"type:varchar(128);not null"`
-	OwnerUserID int    `json:"owner_user_id" gorm:"not null;index:idx_maas_org_owner"`
-	Status      string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_org_status"`
-	Version     int64  `json:"version" gorm:"not null"`
-	CreatedAt   int64  `json:"created_at" gorm:"type:bigint;not null"`
-	UpdatedAt   int64  `json:"updated_at" gorm:"type:bigint;not null"`
+	ID               int64  `json:"id" gorm:"primaryKey"`
+	PublicID         string `json:"public_id" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_org_public_id"`
+	Name             string `json:"name" gorm:"type:varchar(128);not null"`
+	OwnerUserID      int    `json:"owner_user_id" gorm:"not null;index:idx_maas_org_owner"`
+	BillingAccountID int64  `json:"billing_account_id" gorm:"not null"`
+	Status           string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_org_status"`
+	Version          int64  `json:"version" gorm:"not null"`
+	CreatedAt        int64  `json:"created_at" gorm:"type:bigint;not null"`
+	UpdatedAt        int64  `json:"updated_at" gorm:"type:bigint;not null"`
 }
 
 func (Organization) TableName() string {
