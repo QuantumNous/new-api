@@ -46,6 +46,9 @@ export type SecurityProofScope =
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
+  | 'maas.org.transfer_ownership'
+  | 'maas.key.create'
+  | 'maas.catalog.publish'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -89,6 +92,18 @@ export type VerificationOperation =
       context: { token_id: number } | { legacy: true }
     }
   | {
+      scope: 'maas.org.transfer_ownership'
+      context: { organization_id: string; target_user_id: number }
+    }
+  | {
+      scope: 'maas.key.create'
+      context: { project_id: string; name?: string }
+    }
+  | {
+      scope: 'maas.catalog.publish'
+      context: { revision_id: string }
+    }
+  | {
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
@@ -97,6 +112,9 @@ export type VerificationOperation =
         | 'access_token.generate'
         | 'access_token.update'
         | 'access_token.revoke'
+        | 'maas.org.transfer_ownership'
+        | 'maas.key.create'
+        | 'maas.catalog.publish'
         | `admin.user.${string}`
       >
       context?: Record<string, never>
