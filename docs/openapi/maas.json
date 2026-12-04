@@ -1,0 +1,6636 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "new-api MaaS v5.0 P1 API Contract",
+    "version": "5.0.0-p1",
+    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1 (P0-04 / P1-10): Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), and Platform Catalog Governance (A01-A07). P2+ inference, billing, and production publication endpoints are intentionally excluded or gated (A07 returns 409 pricing_not_ready; callable is always false in P1)."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Same-origin new-api gateway deployment"
+    }
+  ],
+  "tags": [
+    {
+      "name": "P1-Tenant",
+      "description": "Organizations, projects, and memberships (T01-T17). Browser SessionBearer only."
+    },
+    {
+      "name": "P1-Keys",
+      "description": "Isolated sk-maas_ project service keys (K01-K05). K02 requires X-Security-Proof; K05 revokes immediately without MFA."
+    },
+    {
+      "name": "P1-Policies",
+      "description": "Project model policies decoupled from revision_id/preview_generation and dynamic access evaluation (M01-M03)."
+    },
+    {
+      "name": "P1-Catalog",
+      "description": "Public and project-scoped model catalog views (C01-C04). Accepts anonymous, SessionBearer, or ProjectKeyBearer."
+    },
+    {
+      "name": "P1-Admin",
+      "description": "Platform model catalog governance (A01-A07). Guarded by Casbin maas.catalog:read|write|publish."
+    }
+  ],
+  "paths": {
+    "/api/maas/v1/organizations": {
+      "get": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T01_listOrganizations",
+        "summary": "List organizations visible to the signed-in user (active memberships only).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of organizations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganizationPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T02_createOrganization",
+        "summary": "Create a new organization and atomically enroll the caller as owner.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrganizationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Organization created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganization"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}": {
+      "get": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T03_getOrganization",
+        "summary": "Get organization metadata along with caller's effective role and permissions.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Organization detail with nested role and permissions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganizationDetail"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T04_updateOrganization",
+        "summary": "Update organization name or status using expected_version CAS (owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrganizationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated organization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganization"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/members": {
+      "get": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T05_listOrganizationMembers",
+        "summary": "List organization members with pagination (owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated organization members.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganizationMemberPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T06_addOrganizationMember",
+        "summary": "Add an existing registered user to the organization (owner/admin; cannot assign owner).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddOrganizationMemberInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Organization member added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganizationMember"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/members/{user}": {
+      "patch": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T07_updateOrganizationMember",
+        "summary": "Update an organization member's role or status with expected_version CAS (owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/UserPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrganizationMemberInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated organization member.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganizationMember"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T08_removeOrganizationMember",
+        "summary": "Revoke an organization member and cascade-revoke their project memberships (owner/admin; cannot remove owner).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/UserPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Organization member removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganizationMember"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/transfer-ownership": {
+      "post": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T09_transferOrganizationOwnership",
+        "summary": "Atomically transfer organization ownership to an active member (current owner + X-Security-Proof).",
+        "description": "Requires a single-use browser-session security proof (`X-Security-Proof`) with scope `maas.org.transfer_ownership` and exact context `{\"organization_id\": \"<org>\", \"target_user_id\": <int>}`. PATs are explicitly rejected from acquiring or consuming this scope.",
+        "security": [
+          {
+            "SessionBearer": [],
+            "SecurityProofHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/XSecurityProofHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferOwnershipInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Organization with updated owner_user_id and incremented version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOrganization"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/projects": {
+      "get": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T10_listOrganizationProjects",
+        "summary": "List projects within the organization visible to the caller (billing has no default project access).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated organization projects.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T11_createProject",
+        "summary": "Create a project in the organization and enroll the creator as project admin (org owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Project created with default-deny model policies.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProject"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}": {
+      "get": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T12_getProject",
+        "summary": "Get project detail with parent organization, caller org_role/project_role, and effective permissions.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project detail for deep-link context.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectDetail"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T13_updateProject",
+        "summary": "Update project name, status, or draft budget_config with expected_version CAS (org owner/admin or project admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated project.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProject"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/members": {
+      "get": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T14_listProjectMembers",
+        "summary": "List members of this project (project admin or org owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated project members.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectMemberPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T15_addProjectMember",
+        "summary": "Add an active organization member to this project (project admin or org owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddProjectMemberInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Project member added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectMember"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/members/{user}": {
+      "patch": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T16_updateProjectMember",
+        "summary": "Update a project member's role or status with expected_version CAS (does not alter org role).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/UserPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectMemberInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated project member.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectMember"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "P1-Tenant"
+        ],
+        "operationId": "T17_removeProjectMember",
+        "summary": "Revoke a member from this project without affecting other projects or org owner/admin privileges.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/UserPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project member removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectMember"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/keys": {
+      "get": {
+        "tags": [
+          "P1-Keys"
+        ],
+        "operationId": "K01_listProjectKeys",
+        "summary": "List masked project service key metadata (project admin or org owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated masked project keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectKeyPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Keys"
+        ],
+        "operationId": "K02_createProjectKey",
+        "summary": "Create a new isolated sk-maas_ project service key and return plaintext raw_key once (requires X-Security-Proof).",
+        "description": "Requires a single-use browser-session security proof (`X-Security-Proof`) with scope `maas.key.create` and exact two-field context `{\"project_id\": \"<prj_public_id>\", \"name\": \"<trimmed_name>\"}`. PATs are rejected. Default TTL is 90 days; `expires_at=0` creates a never-expiring key. Scopes are validated as a subset of active project model policies even when trusted contract_test evidence is absent.",
+        "security": [
+          {
+            "SessionBearer": [],
+            "SecurityProofHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/XSecurityProofHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectKeyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Project key created with one-time plaintext raw_key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeCreateProjectKeyResponse"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/keys/{key}": {
+      "get": {
+        "tags": [
+          "P1-Keys"
+        ],
+        "operationId": "K03_getProjectKey",
+        "summary": "Get masked metadata for a single project key scoped to this project.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/KeyPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Masked project key metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectKey"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "P1-Keys"
+        ],
+        "operationId": "K04_updateProjectKey",
+        "summary": "Update project key name, scopes, or expiry with expected_version CAS (session + RBAC + CSRF, no MFA).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/KeyPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectKeyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated masked project key metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectKey"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "P1-Keys"
+        ],
+        "operationId": "K05_revokeProjectKey",
+        "summary": "Immediately revoke a project key with expected_version CAS (no MFA barrier for emergency stop-loss).",
+        "description": "Revokes the key immediately without requiring `X-Security-Proof` so leaked credentials can be invalidated with zero MFA friction. Preserves audit history and increments version; subsequent primary-DB checks reject immediately.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/KeyPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeProjectKeyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revoked project key metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectKey"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/model-policies": {
+      "get": {
+        "tags": [
+          "P1-Policies"
+        ],
+        "operationId": "M01_listProjectModelPolicies",
+        "summary": "List model policies configured for this project (project readable members).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated project model policies.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectModelPolicyPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/model-policies/{model}": {
+      "put": {
+        "tags": [
+          "P1-Policies"
+        ],
+        "operationId": "M02_upsertProjectModelPolicy",
+        "summary": "Create or update a project model policy bound to (project_id, catalog_model_id) without revision_id or preview_generation.",
+        "description": "Validates declared operation_scenarios as a subset of the model's current validated preview_revision_id (returning 409 preview_revision_not_ready if unset) and atomically bumps project.policy_version. Valid declarations succeed even when trusted contract_test evidence is absent.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/ModelPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertProjectModelPolicyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved project model policy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeProjectModelPolicy"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/projects/{project}/model-access/{model}": {
+      "get": {
+        "tags": [
+          "P1-Policies"
+        ],
+        "operationId": "M03_getProjectModelAccess",
+        "summary": "Evaluate dynamic effective operation_scenarios and readiness state for a model within this project.",
+        "description": "Returns catalog_visible, project_allowed, current preview revision_id, dynamically intersected operation_scenarios, callable=false, and not_ready_reasons (including preview_revision_not_ready, route_not_ready, evidence_not_ready, pricing_not_ready, funding_not_ready).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/ModelPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dynamic project model access and readiness evaluation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeModelCapabilities"
+                },
+                "example": {
+                  "success": true,
+                  "message": "",
+                  "request_id": "req_01j9example",
+                  "data": {
+                    "model_id": "mdl_01j9example00000000000000000000",
+                    "revision_id": "rev_01j9example00000000000000000000",
+                    "public_model_id": "example-video",
+                    "catalog_visible": true,
+                    "project_allowed": true,
+                    "operation_scenarios": [],
+                    "callable": false,
+                    "not_ready_reasons": [
+                      "evidence_not_ready",
+                      "funding_not_ready",
+                      "pricing_not_ready"
+                    ]
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/catalog/products": {
+      "get": {
+        "tags": [
+          "P1-Catalog"
+        ],
+        "operationId": "C01_listCatalogProducts",
+        "summary": "List visible model products (anonymous public view or scoped project view).",
+        "security": [
+          {},
+          {
+            "SessionBearer": []
+          },
+          {
+            "ProjectKeyBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "developer",
+            "in": "query",
+            "required": false,
+            "description": "Filter by normalized developer_key.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated visible products.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopePublicProductPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/catalog/models": {
+      "get": {
+        "tags": [
+          "P1-Catalog"
+        ],
+        "operationId": "C02_listCatalogModels",
+        "summary": "List visible catalog models filtered by operation, modality, developer, or product.",
+        "security": [
+          {},
+          {
+            "SessionBearer": []
+          },
+          {
+            "ProjectKeyBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MaaSOperation"
+            }
+          },
+          {
+            "name": "modality",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MaaSModality"
+            }
+          },
+          {
+            "name": "developer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "product_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter by opaque product public_id (prd_...).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated visible catalog models.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopePublicModelPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/catalog/models/{id}": {
+      "get": {
+        "tags": [
+          "P1-Catalog"
+        ],
+        "operationId": "C03_getCatalogModel",
+        "summary": "Get catalog model detail by opaque model_id (anonymous public view or scoped project view).",
+        "security": [
+          {},
+          {
+            "SessionBearer": []
+          },
+          {
+            "ProjectKeyBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog model detail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeCatalogModelDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/catalog/models/{id}/capabilities": {
+      "get": {
+        "tags": [
+          "P1-Catalog"
+        ],
+        "operationId": "C04_getCatalogModelCapabilities",
+        "summary": "Get dynamic model capabilities and readiness state (anonymous published view or project preview view).",
+        "description": "Accepts anonymous requests (public published data only), SessionBearer with organization_id/project_id query scope, or ProjectKeyBearer (credential-bound scope, additionally intersected with key scopes). In P1, callable is always false.",
+        "security": [
+          {},
+          {
+            "SessionBearer": []
+          },
+          {
+            "ProjectKeyBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dynamic capabilities and readiness view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeModelCapabilities"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/model-products": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A01_listModelProducts",
+        "summary": "List model products (platform permission: maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "developer_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CatalogStatus"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated admin model products.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelProductPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A01_createModelProduct",
+        "summary": "Create a model product (platform permission: maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateModelProductInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Model product created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelProduct"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/model-products/{id}": {
+      "patch": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A01_updateModelProduct",
+        "summary": "Update model product metadata or recommended model with expected_version CAS (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProductIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateModelProductInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated model product.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelProduct"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/catalog-models": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A02_listCatalogModels",
+        "summary": "List catalog models for platform administration (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "query",
+            "required": false,
+            "description": "Filter by product numeric ID or opaque product public_id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "visibility",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CatalogVisibility"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CatalogStatus"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated admin catalog models.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminCatalogModelPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A02_createCatalogModel",
+        "summary": "Create a strict catalog model identity (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCatalogModelInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Catalog model created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminCatalogModel"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/catalog-models/{id}": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A02_getCatalogModel",
+        "summary": "Get a single catalog model by opaque public_id (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admin catalog model detail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminCatalogModel"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A02_updateCatalogModel",
+        "summary": "Update catalog model metadata or set/clear validated preview_revision_id via expected_version CAS (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCatalogModelInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated catalog model.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminCatalogModel"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/catalog-models/{id}/revisions": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A03_listModelRevisions",
+        "summary": "List revisions belonging to a catalog model (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated model revisions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelRevisionPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A03_createModelRevision",
+        "summary": "Create a new draft model revision (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateModelRevisionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft model revision created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelRevision"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/model-revisions/{revision}": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A03_getModelRevision",
+        "summary": "Get a model revision by opaque public_id (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RevisionPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model revision detail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelRevision"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A03_updateModelRevision",
+        "summary": "Edit a draft revision and/or statically validate it to immutable 'validated' lifecycle via expected_version CAS (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RevisionPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateModelRevisionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated or validated model revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelRevision"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/model-revisions/{revision}/bindings": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A04_listEndpointBindings",
+        "summary": "List endpoint bindings attached to a model revision (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RevisionPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated endpoint bindings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminEndpointBindingPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A04_createEndpointBinding",
+        "summary": "Create an endpoint binding for a subset of the revision's operation_scenarios (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RevisionPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEndpointBindingInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Endpoint binding created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminEndpointBinding"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/endpoint-bindings/{binding}": {
+      "patch": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A04_updateEndpointBinding",
+        "summary": "Update an endpoint binding's scenarios, route, or status via expected_version CAS (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BindingPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEndpointBindingInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated endpoint binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminEndpointBinding"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/endpoint-bindings/{binding}/verifications": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A05_listCapabilityVerifications",
+        "summary": "List append-only capability verification evidence records for an endpoint binding (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BindingPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated capability verifications.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminCapabilityVerificationPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A05_appendManualAttestation",
+        "summary": "Append manual_attestation evidence to an endpoint binding (maas.catalog:write; contract_test is rejected).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BindingPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppendManualAttestationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Manual attestation appended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminCapabilityVerification"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/model-revisions/{revision}/readiness": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A06_getRevisionReadiness",
+        "summary": "Evaluate schema, route, evidence, pricing, funding, and delivery readiness for a model revision (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RevisionPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revision readiness evaluation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeRevisionReadiness"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/model-revisions/{revision}/publish": {
+      "post": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A07_publishModelRevision",
+        "summary": "Publish a model revision to production (P1 hard gate: returns 409 pricing_not_ready after maas.catalog:publish check).",
+        "description": "In P1, this endpoint verifies platform permission `maas.catalog:publish` and unconditionally returns `409 pricing_not_ready`, leaving active_revision_id and revision lifecycle unchanged. In P2+, production publication additionally requires `X-Security-Proof` with scope `maas.catalog.publish` and exact context `{\"revision_id\": \"<revision>\"}` (session-only; PAT rejected).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RevisionPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishModelRevisionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/PricingNotReady"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "SessionBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Session Access Token",
+        "description": "Dashboard browser session Access Bearer token verified via UserAuth + GetSessionAuthIdentity. Required for all /api/maas/v1 control-plane routes; Personal Access Tokens (PATs) and sk-maas_ project service keys are strictly rejected on /api/maas/v1."
+      },
+      "ProjectKeyBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "sk-maas_<64-hex>",
+        "description": "Isolated MaaS project service key ('sk-maas_' + 64 lowercase hex chars), verified in real time against the authoritative primary database (fail-closed). Accepted on /maas/v1/catalog/* for project-scoped views (bound strictly to the key's organization/project and scopes); rejected on /api/maas/v1."
+      },
+      "SecurityProofHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Security-Proof",
+        "description": "Single-use step-up security verification proof issued strictly to verified browser sessions (PATs are explicitly denied in service/access_token_scope.go). Required for:\n- T09 (`maas.org.transfer_ownership`): exact context `{\"organization_id\": \"<org_public_id>\", \"target_user_id\": <int>}`\n- K02 (`maas.key.create`): exact context `{\"project_id\": \"<prj_public_id>\", \"name\": \"<trimmed_name>\"}`\n- P2+ A07 (`maas.catalog.publish`): exact context `{\"revision_id\": \"<rev_public_id>\"}` (not required in P1 because A07 unconditionally returns 409 pricing_not_ready)"
+      }
+    },
+    "parameters": {
+      "PageParam": {
+        "name": "page",
+        "in": "query",
+        "required": false,
+        "description": "1-based page number (default 1).",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      },
+      "SizeParam": {
+        "name": "size",
+        "in": "query",
+        "required": false,
+        "description": "Items per page (default 20, max 100).",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
+      },
+      "OrgPathParam": {
+        "name": "org",
+        "in": "path",
+        "required": true,
+        "description": "Opaque organization public_id (org_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "ProjectPathParam": {
+        "name": "project",
+        "in": "path",
+        "required": true,
+        "description": "Opaque project public_id (prj_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "UserPathParam": {
+        "name": "user",
+        "in": "path",
+        "required": true,
+        "description": "Existing registered user integer ID.",
+        "schema": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        }
+      },
+      "KeyPathParam": {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "description": "Opaque project key public_id (pk_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "ModelPathParam": {
+        "name": "model",
+        "in": "path",
+        "required": true,
+        "description": "Opaque catalog model public_id (mdl_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "CatalogModelIdPathParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Opaque catalog model public_id (mdl_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "ProductIdPathParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Opaque model product public_id (prd_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "RevisionPathParam": {
+        "name": "revision",
+        "in": "path",
+        "required": true,
+        "description": "Opaque model revision public_id (rev_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "BindingPathParam": {
+        "name": "binding",
+        "in": "path",
+        "required": true,
+        "description": "Opaque endpoint binding public_id (bnd_...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "CatalogOrgScopeParam": {
+        "name": "organization_id",
+        "in": "query",
+        "required": false,
+        "description": "Organization public_id for session-scoped project catalog queries. Ignored/rejected if a ProjectKeyBearer attempts to switch away from its bound organization.",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "CatalogProjectScopeParam": {
+        "name": "project_id",
+        "in": "query",
+        "required": false,
+        "description": "Project public_id for session-scoped project catalog queries. ProjectKeyBearer scope is bound to its credential and cannot switch projects.",
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "XSecurityProofHeader": {
+        "name": "X-Security-Proof",
+        "in": "header",
+        "required": true,
+        "description": "Short-lived OWASP step-up verification proof token obtained from /api/user/security/verification and bound to the action scope and context.",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid input parameters, missing expected_version, or policy/scope subset violation.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas invalid input",
+              "code": "invalid_input",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Unauthenticated, PAT/project key rejected on control plane, or revoked/expired project key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas unauthorized",
+              "code": "unauthorized",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Authenticated caller lacks required role, platform permission, or valid step-up security proof.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas operation forbidden",
+              "code": "forbidden",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Resource does not exist or is invisible to the caller's tenant/project scope (cross-tenant anti-enumeration).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas resource not found",
+              "code": "not_found",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "CAS version_conflict, duplicate resource, lifecycle immutability conflict, or preview_revision_not_ready.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas version conflict",
+              "code": "version_conflict",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      },
+      "PricingNotReady": {
+        "description": "P1 hard gate: production publication is blocked until P2 pricing and funding contracts are active.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas pricing not ready",
+              "code": "pricing_not_ready",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      },
+      "MaaSUnavailable": {
+        "description": "MaaS schema not ready, service disabled, or authoritative primary database unavailable (fail-closed).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "example": {
+              "success": false,
+              "message": "maas unavailable",
+              "code": "maas_unavailable",
+              "request_id": "req_01j9example"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "MaaSModality": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "description": "Atomic modalities defined by MaaS v5.0."
+      },
+      "MaaSOperation": {
+        "type": "string",
+        "enum": [
+          "chat",
+          "responses",
+          "image.generate",
+          "image.edit",
+          "video.generate",
+          "audio.synthesize",
+          "audio.transcribe"
+        ],
+        "description": "Supported MaaS capability operations."
+      },
+      "OperationScenario": {
+        "type": "object",
+        "required": [
+          "operation",
+          "scenario"
+        ],
+        "description": "Concrete capability tuple without wildcards. Use scenario='default' when no sub-scenario applies.",
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/MaaSOperation"
+          },
+          "scenario": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$",
+            "example": "default",
+            "description": "Canonical lowercase ASCII scenario identifier (no wildcards). Use 'default' when unsegmented."
+          }
+        }
+      },
+      "KeyModelScope": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "operation_scenarios"
+        ],
+        "description": "Per-model declared operation_scenarios scope bound to an opaque catalog model public ID.",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "example": "mdl_01j9example00000000000000000000",
+            "description": "Opaque catalog model public_id (mdl_...)."
+          },
+          "operation_scenarios": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OperationScenario"
+            }
+          }
+        }
+      },
+      "OrgRole": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "admin",
+          "billing",
+          "member"
+        ]
+      },
+      "AssignableOrgRole": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "billing",
+          "member"
+        ],
+        "description": "Organization roles assignable via member add/update. Ownership can only change via T09 transfer-ownership."
+      },
+      "ProjectRole": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "developer",
+          "viewer"
+        ]
+      },
+      "TenantStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "suspended",
+          "disabled"
+        ]
+      },
+      "MemberStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "revoked"
+        ]
+      },
+      "ProjectKeyStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "revoked"
+        ]
+      },
+      "PolicyStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "disabled"
+        ]
+      },
+      "CatalogVisibility": {
+        "type": "string",
+        "enum": [
+          "public",
+          "private",
+          "unlisted"
+        ]
+      },
+      "CatalogStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "disabled",
+          "archived"
+        ]
+      },
+      "RevisionLifecycle": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "validated",
+          "published",
+          "deprecated"
+        ]
+      },
+      "BindingStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "disabled"
+        ]
+      },
+      "VerificationEvidenceKind": {
+        "type": "string",
+        "enum": [
+          "manual_attestation",
+          "contract_test"
+        ],
+        "description": "A05 client writes are strictly limited to 'manual_attestation'; 'contract_test' is produced only by trusted server verification runners."
+      },
+      "VerificationResult": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "failed"
+        ]
+      },
+      "ReadinessStatus": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "not_ready"
+        ]
+      },
+      "ReadinessReasonCode": {
+        "type": "string",
+        "enum": [
+          "preview_revision_not_ready",
+          "schema_not_validated",
+          "route_not_ready",
+          "evidence_not_ready",
+          "pricing_not_ready",
+          "funding_not_ready",
+          "delivery_not_ready"
+        ]
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_input",
+          "unauthorized",
+          "key_revoked",
+          "key_expired",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "version_conflict",
+          "pricing_not_ready",
+          "preview_revision_not_ready",
+          "invocation_not_ready",
+          "maas_unavailable",
+          "internal_error"
+        ]
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "code"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "enum": [
+              false
+            ],
+            "example": false
+          },
+          "message": {
+            "type": "string",
+            "example": "maas resource conflict"
+          },
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          }
+        }
+      },
+      "OrgPermissions": {
+        "type": "object",
+        "required": [
+          "can_view",
+          "can_manage",
+          "can_transfer_ownership"
+        ],
+        "properties": {
+          "can_view": {
+            "type": "boolean"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "can_transfer_ownership": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProjectPermissions": {
+        "type": "object",
+        "required": [
+          "can_view",
+          "can_manage",
+          "can_manage_keys",
+          "can_invoke"
+        ],
+        "properties": {
+          "can_view": {
+            "type": "boolean"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "can_manage_keys": {
+            "type": "boolean"
+          },
+          "can_invoke": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Organization": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "name",
+          "owner_user_id",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40,
+            "example": "org_01j9example00000000000000000000"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "owner_user_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TenantStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrgRole"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/OrgPermissions"
+          }
+        }
+      },
+      "OrganizationDetail": {
+        "type": "object",
+        "required": [
+          "organization",
+          "role",
+          "permissions"
+        ],
+        "description": "Organization metadata nested with caller's server-computed role and effective permissions (T03).",
+        "properties": {
+          "organization": {
+            "$ref": "#/components/schemas/Organization"
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrgRole"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/OrgPermissions"
+          }
+        }
+      },
+      "OrganizationMember": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "user_id",
+          "role",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrgRole"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Project": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "organization_id",
+          "name",
+          "status",
+          "policy_version",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40,
+            "example": "prj_01j9example00000000000000000000"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "$ref": "#/components/schemas/TenantStatus"
+          },
+          "budget_config": {
+            "type": "string",
+            "description": "Draft JSON object string stored in P1; budget enforcement begins in P2."
+          },
+          "policy_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_public_id": {
+            "type": "string",
+            "maxLength": 40,
+            "example": "org_01j9example00000000000000000000",
+            "description": "Parent organization public ID (included in list/create/update project responses)."
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRole"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/ProjectPermissions"
+          }
+        }
+      },
+      "ProjectDetail": {
+        "type": "object",
+        "required": [
+          "organization",
+          "project",
+          "org_role",
+          "project_role",
+          "permissions"
+        ],
+        "description": "Project metadata nested with parent organization, caller org_role/project_role, and effective permissions (T12).",
+        "properties": {
+          "organization": {
+            "$ref": "#/components/schemas/Organization"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          },
+          "org_role": {
+            "$ref": "#/components/schemas/OrgRole"
+          },
+          "project_role": {
+            "type": "string",
+            "enum": [
+              "",
+              "admin",
+              "developer",
+              "viewer"
+            ],
+            "description": "Explicit project membership role, or empty string when access is inherited from org owner/admin."
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/ProjectPermissions"
+          }
+        }
+      },
+      "ProjectMember": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "project_id",
+          "user_id",
+          "role",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateOrganizationInput": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "UpdateOrganizationInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "$ref": "#/components/schemas/TenantStatus"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AddOrganizationMemberInput": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "role"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "role": {
+            "$ref": "#/components/schemas/AssignableOrgRole"
+          }
+        }
+      },
+      "UpdateOrganizationMemberInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AssignableOrgRole"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "TransferOwnershipInput": {
+        "type": "object",
+        "required": [
+          "target_user_id",
+          "expected_version"
+        ],
+        "properties": {
+          "target_user_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "description": "Must be an active member of the organization and must match the target_user_id bound in X-Security-Proof."
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "CreateProjectInput": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "budget_config": {
+            "type": "string",
+            "description": "Optional valid JSON object string saved as draft budget configuration in P1."
+          }
+        }
+      },
+      "UpdateProjectInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "$ref": "#/components/schemas/TenantStatus"
+          },
+          "budget_config": {
+            "type": "string"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AddProjectMemberInput": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "role"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "description": "User must already be an active member of the parent organization."
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          }
+        }
+      },
+      "UpdateProjectMemberInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "ProjectKeyView": {
+        "type": "object",
+        "required": [
+          "public_id",
+          "organization_id",
+          "project_id",
+          "name",
+          "key_prefix",
+          "scopes",
+          "status",
+          "expires_at",
+          "version",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "description": "Masked project service key metadata. Never exposes key_hash or plaintext raw_key. expires_at=0 means never expires.",
+        "properties": {
+          "public_id": {
+            "type": "string",
+            "maxLength": 40,
+            "example": "pk_01j9example00000000000000000000"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_prefix": {
+            "type": "string",
+            "maxLength": 24,
+            "example": "sk-maas_a1b2c3d4",
+            "description": "Safe display prefix ('sk-maas_' + first 8 hex chars)."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyModelScope"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProjectKeyStatus"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Unix timestamp in seconds. 0 explicitly means the key never expires (default on creation is now + 90 days)."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_by": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateProjectKeyResponse": {
+        "type": "object",
+        "required": [
+          "key",
+          "raw_key"
+        ],
+        "description": "Returned once at K02 creation time only (Cache-Control: private, no-store). Plaintext raw_key cannot be retrieved again.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ProjectKeyView"
+          },
+          "raw_key": {
+            "type": "string",
+            "pattern": "^sk-maas_[0-9a-f]{64}$",
+            "example": "sk-maas_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "description": "One-time plaintext project service key ('sk-maas_' + 64 lowercase hex chars)."
+          }
+        }
+      },
+      "CreateProjectKeyInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "scopes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Unix timestamp in seconds. Omit for default 90-day TTL; pass 0 for never-expiring; positive values must be in the future."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyModelScope"
+            },
+            "description": "Per-model declared scopes. Each model_id and operation_scenarios must be a subset of an active project model policy (allowed even when trusted evidence is absent)."
+          }
+        }
+      },
+      "UpdateProjectKeyInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "0 for never-expiring, or a future Unix timestamp in seconds."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyModelScope"
+            }
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "RevokeProjectKeyInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "ProjectModelPolicy": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "operation_scenarios",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "description": "Project model policy bound strictly to (project_id, catalog_model_id). Intentionally decoupled from revision_id and preview_generation so effective scenarios are computed dynamically on read.",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "example": "mdl_01j9example00000000000000000000"
+          },
+          "public_model_id": {
+            "type": "string",
+            "example": "example-video"
+          },
+          "operation_scenarios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationScenario"
+            }
+          },
+          "limits": {
+            "type": "string",
+            "description": "Optional JSON object string specifying policy limits."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PolicyStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UpsertProjectModelPolicyInput": {
+        "type": "object",
+        "required": [
+          "operation_scenarios",
+          "expected_version"
+        ],
+        "properties": {
+          "operation_scenarios": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OperationScenario"
+            },
+            "description": "Declared scenarios; must be a subset of the model's current validated preview_revision_id declared scenarios. Trusted evidence is not required to save."
+          },
+          "limits": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ],
+            "description": "Optional JSON object or JSON-encoded object string (normalized server-side)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PolicyStatus"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "0 when creating a new policy; positive current version when updating an existing policy."
+          }
+        }
+      },
+      "PublicProductView": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_key",
+          "name",
+          "developer_key",
+          "description",
+          "status"
+        ],
+        "description": "Safe C01 public/project product view without internal DB IDs or procurement details.",
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "example": "prd_01j9example00000000000000000000"
+          },
+          "product_key": {
+            "type": "string",
+            "example": "example-family"
+          },
+          "name": {
+            "type": "string",
+            "example": "Example Model Family"
+          },
+          "developer_key": {
+            "type": "string",
+            "example": "example-dev"
+          },
+          "description": {
+            "type": "string"
+          },
+          "recommended_model_id": {
+            "type": "string",
+            "example": "mdl_01j9example00000000000000000000",
+            "description": "Opaque public_id of the recommended model, omitted when unset or not visible."
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          }
+        }
+      },
+      "PublicModelView": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "public_model_id",
+          "product_id",
+          "developer_key",
+          "visibility",
+          "status",
+          "operations",
+          "modalities"
+        ],
+        "description": "Safe C02 public/project catalog model summary.",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "example": "mdl_01j9example00000000000000000000"
+          },
+          "public_model_id": {
+            "type": "string",
+            "example": "example-video"
+          },
+          "product_id": {
+            "type": "string",
+            "example": "prd_01j9example00000000000000000000"
+          },
+          "developer_key": {
+            "type": "string",
+            "example": "example-dev"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/CatalogVisibility"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaaSOperation"
+            }
+          },
+          "modalities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaaSModality"
+            }
+          }
+        }
+      },
+      "CatalogModelDetail": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "public_model_id",
+          "product_id",
+          "product_key",
+          "developer_key",
+          "visibility",
+          "status",
+          "catalog_visible"
+        ],
+        "description": "Safe C03 model detail view. Anonymous callers never receive project_allowed or preview_revision_id.",
+        "properties": {
+          "model_id": {
+            "type": "string"
+          },
+          "public_model_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "product_key": {
+            "type": "string"
+          },
+          "developer_key": {
+            "type": "string"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/CatalogVisibility"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "catalog_visible": {
+            "type": "boolean"
+          },
+          "project_allowed": {
+            "type": "boolean"
+          },
+          "preview_revision_id": {
+            "type": "string"
+          },
+          "active_revision_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ModelCapabilitiesView": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "revision_id",
+          "public_model_id",
+          "catalog_visible",
+          "project_allowed",
+          "operation_scenarios",
+          "callable",
+          "not_ready_reasons"
+        ],
+        "description": "Dynamic capability & readiness view for C04 and M03. In P1, callable is always false. When trusted evidence is absent on an approved preview revision, revision_id is returned with empty operation_scenarios and evidence_not_ready; when preview_revision_id is unset, preview_revision_not_ready is returned; when active route bindings are missing, route_not_ready is returned.",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "example": "mdl_01j9example00000000000000000000"
+          },
+          "revision_id": {
+            "type": "string",
+            "example": "rev_01j9example00000000000000000000",
+            "description": "Active preview revision public_id (empty string if preview_revision_not_ready)."
+          },
+          "public_model_id": {
+            "type": "string",
+            "example": "example-video"
+          },
+          "catalog_visible": {
+            "type": "boolean"
+          },
+          "project_allowed": {
+            "type": "boolean"
+          },
+          "operation_scenarios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationScenario"
+            },
+            "description": "Dynamic intersection of revision_declared, active_binding_declared, valid_trusted_evidence, project_policy, and (if project key) key_scopes."
+          },
+          "callable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ],
+            "example": false,
+            "description": "Always false in P1 until P2 pricing, funding, and invocation gates are satisfied."
+          },
+          "not_ready_reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessReasonCode"
+            },
+            "example": [
+              "evidence_not_ready",
+              "funding_not_ready",
+              "pricing_not_ready"
+            ]
+          }
+        }
+      },
+      "AdminModelProduct": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "product_key",
+          "name",
+          "developer_key",
+          "description",
+          "recommended_model_id",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "product_key": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "developer_key": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "recommended_model_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateModelProductInput": {
+        "type": "object",
+        "required": [
+          "product_key",
+          "name",
+          "developer_key"
+        ],
+        "properties": {
+          "product_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "developer_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          }
+        }
+      },
+      "UpdateModelProductInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "developer_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "recommended_model_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "recommended_model_public_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AdminCatalogModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "public_model_id",
+          "model_key_hash",
+          "product_id",
+          "preview_revision_id",
+          "active_revision_id",
+          "visibility",
+          "status",
+          "legacy_metadata_id",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "public_model_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "model_key_hash": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          },
+          "product_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "preview_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "active_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/CatalogVisibility"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "legacy_metadata_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateCatalogModelInput": {
+        "type": "object",
+        "required": [
+          "public_model_id"
+        ],
+        "description": "Specify either product_id or product_public_id to associate the model with a ModelProduct.",
+        "properties": {
+          "public_model_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "product_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "product_public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/CatalogVisibility"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "legacy_metadata_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UpdateCatalogModelInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "description": "CAS update for CatalogModel. Setting preview_revision_id=0 or preview_revision_public_id='' clears the preview pointer; non-zero target must be a validated revision belonging to this model.",
+        "properties": {
+          "visibility": {
+            "$ref": "#/components/schemas/CatalogVisibility"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          "legacy_metadata_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "preview_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "preview_revision_public_id": {
+            "type": "string"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AdminModelRevision": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "catalog_model_id",
+          "revision",
+          "capability_schema",
+          "schema_version",
+          "schema_hash",
+          "lifecycle",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "catalog_model_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "capability_schema": {
+            "type": "string",
+            "description": "JSON string of capability-v1 schema."
+          },
+          "schema_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "schema_hash": {
+            "type": "string",
+            "description": "64-char SHA-256 hex digest once validated; empty while draft."
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/RevisionLifecycle"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateModelRevisionInput": {
+        "type": "object",
+        "required": [
+          "revision",
+          "capability_schema"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "capability_schema": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          }
+        }
+      },
+      "UpdateModelRevisionInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "description": "Edits a draft revision and optionally runs static validation (validate=true), transitioning lifecycle from draft to immutable validated and computing schema_hash.",
+        "properties": {
+          "capability_schema": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "validate": {
+            "type": "boolean",
+            "default": false
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AdminEndpointBinding": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "revision_id",
+          "operation_scenarios",
+          "channel_id",
+          "upstream_model",
+          "protocol",
+          "plugin_version_id",
+          "provider_namespace_hash",
+          "config_fingerprint",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "revision_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_scenarios": {
+            "type": "string",
+            "description": "Canonical JSON array string of OperationScenario tuples supported by this binding."
+          },
+          "channel_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "upstream_model": {
+            "type": "string",
+            "maxLength": 191
+          },
+          "protocol": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "plugin_version_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "provider_namespace_hash": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "config_fingerprint": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "status": {
+            "$ref": "#/components/schemas/BindingStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateEndpointBindingInput": {
+        "type": "object",
+        "required": [
+          "operation_scenarios",
+          "channel_id",
+          "upstream_model",
+          "protocol"
+        ],
+        "properties": {
+          "operation_scenarios": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OperationScenario"
+            }
+          },
+          "channel_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "upstream_model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 191
+          },
+          "protocol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "plugin_version_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "default": 0
+          },
+          "provider_namespace_hash": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "execution_config": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Execution-relevant config hashed into config_fingerprint (secrets are never returned)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/BindingStatus"
+          }
+        }
+      },
+      "UpdateEndpointBindingInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "operation_scenarios": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OperationScenario"
+            }
+          },
+          "channel_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "upstream_model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 191
+          },
+          "protocol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "plugin_version_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "provider_namespace_hash": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "execution_config": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "status": {
+            "$ref": "#/components/schemas/BindingStatus"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AdminCapabilityVerification": {
+        "type": "object",
+        "required": [
+          "id",
+          "binding_id",
+          "operation",
+          "scenario",
+          "contract_hash",
+          "config_fingerprint",
+          "evidence_kind",
+          "evidence_ref",
+          "result",
+          "verified_at",
+          "expires_at",
+          "actor_user_id",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "binding_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/MaaSOperation"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "contract_hash": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "config_fingerprint": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "evidence_kind": {
+            "$ref": "#/components/schemas/VerificationEvidenceKind"
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/VerificationResult"
+          },
+          "verified_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "actor_user_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AppendManualAttestationInput": {
+        "type": "object",
+        "required": [
+          "operation",
+          "scenario",
+          "result"
+        ],
+        "description": "Appends manual_attestation evidence to an endpoint binding. Any evidence_kind other than 'manual_attestation' (such as 'contract_test') is rejected with 400 invalid_input.",
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/MaaSOperation"
+          },
+          "scenario": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "evidence_kind": {
+            "type": "string",
+            "enum": [
+              "manual_attestation"
+            ],
+            "default": "manual_attestation"
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/VerificationResult"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional future Unix timestamp in seconds (defaults to now + 30 days when omitted or 0)."
+          }
+        }
+      },
+      "ReadinessCheckItem": {
+        "type": "object",
+        "required": [
+          "status",
+          "reasons"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ReadinessStatus"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessReasonCode"
+            }
+          }
+        }
+      },
+      "ScenarioReadinessCheck": {
+        "type": "object",
+        "required": [
+          "operation",
+          "scenario",
+          "route_ready",
+          "evidence_ready",
+          "not_ready_reasons"
+        ],
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/MaaSOperation"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "route_ready": {
+            "type": "boolean"
+          },
+          "evidence_ready": {
+            "type": "boolean"
+          },
+          "not_ready_reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessReasonCode"
+            }
+          }
+        }
+      },
+      "RevisionReadinessResult": {
+        "type": "object",
+        "required": [
+          "revision_id",
+          "lifecycle",
+          "checks",
+          "scenarios",
+          "callable",
+          "not_ready_reasons"
+        ],
+        "description": "Full A06 governance readiness evaluation across schema, route, evidence, pricing, funding, and delivery dimensions. In P1, pricing_not_ready and funding_not_ready are always present and callable is always false.",
+        "properties": {
+          "revision_id": {
+            "type": "string",
+            "example": "rev_01j9example00000000000000000000"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/RevisionLifecycle"
+          },
+          "checks": {
+            "type": "object",
+            "description": "Dimension checks keyed by schema, route, evidence, pricing, funding, and delivery.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReadinessCheckItem"
+            }
+          },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScenarioReadinessCheck"
+            }
+          },
+          "callable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ],
+            "example": false
+          },
+          "not_ready_reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessReasonCode"
+            }
+          }
+        }
+      },
+      "PublishModelRevisionInput": {
+        "type": "object",
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Optional CAS version in P1; P1 unconditionally returns 409 pricing_not_ready after platform permission verification."
+          }
+        }
+      },
+      "PageOrganization": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Organization"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageOrganizationMember": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrganizationMember"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageProject": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageProjectMember": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectMember"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageProjectKey": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectKeyView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageProjectModelPolicy": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectModelPolicy"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PagePublicProduct": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicProductView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PagePublicModel": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicModelView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageAdminModelProduct": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminModelProduct"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageAdminCatalogModel": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCatalogModel"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageAdminModelRevision": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminModelRevision"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageAdminEndpointBinding": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminEndpointBinding"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageAdminCapabilityVerification": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCapabilityVerification"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "EnvelopeOrganization": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Organization"
+          }
+        }
+      },
+      "EnvelopeOrganizationDetail": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/OrganizationDetail"
+          }
+        }
+      },
+      "EnvelopeOrganizationPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageOrganization"
+          }
+        }
+      },
+      "EnvelopeOrganizationMember": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/OrganizationMember"
+          }
+        }
+      },
+      "EnvelopeOrganizationMemberPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageOrganizationMember"
+          }
+        }
+      },
+      "EnvelopeProject": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Project"
+          }
+        }
+      },
+      "EnvelopeProjectDetail": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ProjectDetail"
+          }
+        }
+      },
+      "EnvelopeProjectPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageProject"
+          }
+        }
+      },
+      "EnvelopeProjectMember": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ProjectMember"
+          }
+        }
+      },
+      "EnvelopeProjectMemberPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageProjectMember"
+          }
+        }
+      },
+      "EnvelopeProjectKey": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ProjectKeyView"
+          }
+        }
+      },
+      "EnvelopeProjectKeyPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageProjectKey"
+          }
+        }
+      },
+      "EnvelopeCreateProjectKeyResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/CreateProjectKeyResponse"
+          }
+        }
+      },
+      "EnvelopeProjectModelPolicy": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ProjectModelPolicy"
+          }
+        }
+      },
+      "EnvelopeProjectModelPolicyPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageProjectModelPolicy"
+          }
+        }
+      },
+      "EnvelopePublicProductPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PagePublicProduct"
+          }
+        }
+      },
+      "EnvelopePublicModelPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PagePublicModel"
+          }
+        }
+      },
+      "EnvelopeCatalogModelDetail": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/CatalogModelDetail"
+          }
+        }
+      },
+      "EnvelopeModelCapabilities": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ModelCapabilitiesView"
+          }
+        }
+      },
+      "EnvelopeAdminModelProduct": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AdminModelProduct"
+          }
+        }
+      },
+      "EnvelopeAdminModelProductPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdminModelProduct"
+          }
+        }
+      },
+      "EnvelopeAdminCatalogModel": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AdminCatalogModel"
+          }
+        }
+      },
+      "EnvelopeAdminCatalogModelPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdminCatalogModel"
+          }
+        }
+      },
+      "EnvelopeAdminModelRevision": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AdminModelRevision"
+          }
+        }
+      },
+      "EnvelopeAdminModelRevisionPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdminModelRevision"
+          }
+        }
+      },
+      "EnvelopeAdminEndpointBinding": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AdminEndpointBinding"
+          }
+        }
+      },
+      "EnvelopeAdminEndpointBindingPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdminEndpointBinding"
+          }
+        }
+      },
+      "EnvelopeAdminCapabilityVerification": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AdminCapabilityVerification"
+          }
+        }
+      },
+      "EnvelopeAdminCapabilityVerificationPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdminCapabilityVerification"
+          }
+        }
+      },
+      "EnvelopeRevisionReadiness": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/RevisionReadinessResult"
+          }
+        }
+      }
+    }
+  }
+}
