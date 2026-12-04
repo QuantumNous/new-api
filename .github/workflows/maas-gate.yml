@@ -63,6 +63,9 @@ jobs:
           go test ./ext/scale/... -count=1
           go test ./service/authz/... -count=1
           go test ./router -run '^TestAccessToken' -count=1
+          go test ./controller -run '^TestStripeWebhookRetryableErrorsAndIdempotency$' -count=1
+          go test ./service -run '^TestDecodeUrlImageDataWithContext' -count=1
+          go test ./setting/operation_setting -run '^(TestQuotaSettingDefaultsDisableTrustBypass|TestValidateQuotaOption)$' -count=1
 
   maas-db-sqlite:
     name: MaaS DB Compat (sqlite)

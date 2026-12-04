@@ -662,12 +662,19 @@ func (s *TenantService) UpdateOrganizationMember(ctx context.Context, actorUserI
 			}
 			return fmt.Errorf("%w: load organization: %v", ErrMaaSUnavailable, err)
 		}
+		txOrgRole, err := ResolveOrgRole(tx, org.ID, actorUserID)
+		if err != nil {
+			return err
+		}
+		if !CanManageOrg(txOrgRole) {
+			return ErrForbidden
+		}
 		if targetUserID == currentOrg.OwnerUserID {
 			return fmt.Errorf("%w: cannot modify organization owner membership", ErrForbidden)
 		}
 
 		var target OrganizationMember
-		if err := tx.Where("organization_id = ? AND user_id = ?", org.ID, targetUserID).First(&target).Error; err != nil {
+		if err := lockForUpdate(tx).Where("organization_id = ? AND user_id = ?", org.ID, targetUserID).First(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}
@@ -678,6 +685,9 @@ func (s *TenantService) UpdateOrganizationMember(ctx context.Context, actorUserI
 		}
 		if actorUserID == targetUserID && input.Role != nil && *input.Role != target.Role {
 			return fmt.Errorf("%w: cannot modify own organization role", ErrForbidden)
+		}
+		if input.Status != nil && *input.Status == StatusActive && currentOrg.Status != StatusActive {
+			return fmt.Errorf("%w: organization must be active to activate members", ErrConflict)
 		}
 
 		updates := map[string]any{
@@ -762,7 +772,7 @@ func (s *TenantService) RemoveOrganizationMember(ctx context.Context, actorUserI
 		}
 
 		var target OrganizationMember
-		if err := tx.Where("organization_id = ? AND user_id = ?", org.ID, targetUserID).First(&target).Error; err != nil {
+		if err := lockForUpdate(tx).Where("organization_id = ? AND user_id = ?", org.ID, targetUserID).First(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}
@@ -1317,7 +1327,7 @@ func (s *TenantService) AddProjectMember(ctx context.Context, actorUserID int, p
 		}
 
 		var orgMember OrganizationMember
-		if err := tx.Where("organization_id = ? AND user_id = ? AND status = ?",
+		if err := lockForUpdate(tx).Where("organization_id = ? AND user_id = ? AND status = ?",
 			org.ID, input.UserID, StatusActive).First(&orgMember).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return fmt.Errorf("%w: user must be an active member of the organization", ErrInvalidInput)
@@ -1411,6 +1421,32 @@ func (s *TenantService) UpdateProjectMember(ctx context.Context, actorUserID int
 	now := s.currentUnix()
 	var updated ProjectMember
 	err = db.Transaction(func(tx *gorm.DB) error {
+		var currentOrg Organization
+		if err := tx.Where("id = ?", org.ID).First(&currentOrg).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load organization: %v", ErrMaaSUnavailable, err)
+		}
+		var currentProj Project
+		if err := tx.Where("id = ? AND organization_id = ?", proj.ID, org.ID).First(&currentProj).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load project: %v", ErrMaaSUnavailable, err)
+		}
+		txOrgRole, err := ResolveOrgRole(tx, org.ID, actorUserID)
+		if err != nil {
+			return err
+		}
+		txProjectRole, err := ResolveProjectRole(tx, org.ID, proj.ID, actorUserID)
+		if err != nil {
+			return err
+		}
+		if !CanManageProject(txOrgRole, txProjectRole) {
+			return ErrForbidden
+		}
+
 		var target ProjectMember
 		if err := tx.Where("organization_id = ? AND project_id = ? AND user_id = ?",
 			org.ID, proj.ID, targetUserID).First(&target).Error; err != nil {
@@ -1420,9 +1456,12 @@ func (s *TenantService) UpdateProjectMember(ctx context.Context, actorUserID int
 			return fmt.Errorf("%w: load project member: %v", ErrMaaSUnavailable, err)
 		}
 
-		if input.Status != nil && *input.Status == StatusActive && target.Status != StatusActive {
+		if input.Status != nil && *input.Status == StatusActive {
+			if currentOrg.Status != StatusActive || currentProj.Status != StatusActive {
+				return fmt.Errorf("%w: organization and project must be active to activate members", ErrConflict)
+			}
 			var orgMember OrganizationMember
-			if err := tx.Where("organization_id = ? AND user_id = ? AND status = ?",
+			if err := lockForUpdate(tx).Where("organization_id = ? AND user_id = ? AND status = ?",
 				org.ID, targetUserID, StatusActive).First(&orgMember).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return fmt.Errorf("%w: target user is not an active organization member", ErrConflict)

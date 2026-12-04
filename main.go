@@ -537,19 +537,9 @@ func isMaaSMigrateCommand(args []string) bool {
 
 func runMaaSMigrateCLI() int {
 	_ = godotenv.Load(".env")
-	common.DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
-	common.SetLogLanguage(common.DefaultLanguage)
-	common.DebugEnabled = os.Getenv("DEBUG") == "true"
-	common.IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
-	if sqlitePath := strings.TrimSpace(os.Getenv("SQLITE_PATH")); sqlitePath != "" {
-		if strings.Contains(sqlitePath, "?") {
-			common.SQLitePath = sqlitePath
-		} else {
-			common.SQLitePath = sqlitePath + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
-		}
-	}
+	common.InitEnv()
 
-	if err := model.InitDB(); err != nil {
+	if err := model.InitDBWithoutHostMigration(); err != nil {
 		common.SysError(common.LogText("maas-migrate: failed to initialize database: %s", err.Error()))
 		return 1
 	}
@@ -563,6 +553,10 @@ func runMaaSMigrateCLI() int {
 		common.SysError(common.LogText("maas-migrate: failed to migrate MaaS schema: %s", err.Error()))
 		return 1
 	}
+	if err := maas.VerifyMaaSSchema(model.DB); err != nil {
+		common.SysError(common.LogText("maas-migrate: failed to verify MaaS schema: %s", err.Error()))
+		return 1
+	}
 	maasSchemaReady.Store(true)
 	middleware.SetMaaSSchemaReady(true)
 	common.SysLog(common.LogText("maas-migrate: MaaS schema migration completed"))
@@ -571,16 +565,19 @@ func runMaaSMigrateCLI() int {
 
 func initMaaSSchema() error {
 	if common.GetEnvOrDefaultBool("MAAS_AUTO_MIGRATE", false) {
-		if err := maas.MigrateMaaS(model.DB); err != nil {
-			maasSchemaReady.Store(false)
-			middleware.SetMaaSSchemaReady(false)
-			common.SysError(common.LogText("failed to auto-migrate MaaS schema: %s", err.Error()))
-			return err
+		if common.IsMasterNode {
+			if err := maas.MigrateMaaS(model.DB); err != nil {
+				maasSchemaReady.Store(false)
+				middleware.SetMaaSSchemaReady(false)
+				common.SysError(common.LogText("failed to auto-migrate MaaS schema: %s", err.Error()))
+				return err
+			}
+			maasSchemaReady.Store(true)
+			middleware.SetMaaSSchemaReady(true)
+			common.SysLog(common.LogText("MaaS schema auto-migrated and ready"))
+			return nil
 		}
-		maasSchemaReady.Store(true)
-		middleware.SetMaaSSchemaReady(true)
-		common.SysLog(common.LogText("MaaS schema auto-migrated and ready"))
-		return nil
+		common.SysLog(common.LogText("MAAS_AUTO_MIGRATE=true ignored on slave node; verifying MaaS schema read-only"))
 	}
 	if err := maas.VerifyMaaSSchema(model.DB); err != nil {
 		maasSchemaReady.Store(false)

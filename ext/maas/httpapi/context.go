@@ -187,6 +187,10 @@ func ResolveCatalogPrincipal(db *gorm.DB) gin.HandlerFunc {
 			writeError(c, maas.ErrNotFound)
 			return
 		}
+		if org.Status != maas.StatusActive || proj.Status != maas.StatusActive {
+			writeError(c, maas.ErrForbidden)
+			return
+		}
 
 		principal := &maas.MaaSPrincipal{
 			Kind:           maas.PrincipalKindSession,

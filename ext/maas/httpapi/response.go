@@ -79,8 +79,13 @@ func writeError(c *gin.Context, err error) {
 	status := maas.HTTPStatus(err)
 	code := maas.ErrorCode(err)
 	msg := err.Error()
-	if status == http.StatusInternalServerError {
-		msg = "internal server error"
+	if status >= http.StatusInternalServerError {
+		common.SysError(common.LogText("maas httpapi error (status=%d code=%s request_id=%s): %v", status, code, requestIDFromContext(c), err))
+		if status == http.StatusServiceUnavailable {
+			msg = "service temporarily unavailable"
+		} else {
+			msg = "internal server error"
+		}
 	}
 	writeErrorWithStatus(c, status, code, msg)
 }

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -685,4 +686,225 @@ func TestControlPlaneAuthMiddlewareChain(t *testing.T) {
 	assert.Equal(t, int32(1), handlerCalls.Load())
 	assert.Equal(t, int64(user.Id), seenUserID.Load())
 	assert.Equal(t, int64(user.Role), seenRole.Load())
+}
+
+func TestWriteErrorRedactsServerErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name         string
+		err          error
+		wantStatus   int
+		wantCode     string
+		wantMessage  string
+		forbidSubstr string
+	}{
+		{
+			name:         "503 redacts wrapped SQL error",
+			err:          fmt.Errorf("%w: pq: relation maas_organizations does not exist", maas.ErrMaaSUnavailable),
+			wantStatus:   http.StatusServiceUnavailable,
+			wantCode:     "maas_unavailable",
+			wantMessage:  "service temporarily unavailable",
+			forbidSubstr: "maas_organizations",
+		},
+		{
+			name:         "500 redacts unexpected internal error",
+			err:          errors.New("sql: database is closed"),
+			wantStatus:   http.StatusInternalServerError,
+			wantCode:     "internal_error",
+			wantMessage:  "internal server error",
+			forbidSubstr: "database is closed",
+		},
+		{
+			name:        "400 preserves client error message",
+			err:         fmt.Errorf("%w: name is required", maas.ErrInvalidInput),
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_input",
+			wantMessage: "maas invalid input: name is required",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/maas/v1/organizations", nil)
+
+			writeError(c, tc.err)
+
+			assert.Equal(t, tc.wantStatus, rec.Code)
+			var env testEnvelope
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &env))
+			assert.False(t, env.Success)
+			assert.Equal(t, tc.wantCode, env.Code)
+			assert.Equal(t, tc.wantMessage, env.Message)
+			if tc.forbidSubstr != "" {
+				assert.NotContains(t, rec.Body.String(), tc.forbidSubstr)
+			}
+		})
+	}
+}
+
+func TestStepUpChecksAuthorizationBeforeProof(t *testing.T) {
+	env := setupHTTPAPITest(t)
+
+	_, ownerToken, ownerIdentity := env.createUserAndSession(t, "stepup-owner", common.RoleCommonUser)
+	adminUser, adminToken, _ := env.createUserAndSession(t, "stepup-admin", common.RoleCommonUser)
+	viewerUser, viewerToken, _ := env.createUserAndSession(t, "stepup-viewer", common.RoleCommonUser)
+	_, outsiderToken, _ := env.createUserAndSession(t, "stepup-outsider", common.RoleCommonUser)
+
+	// Create org and project as owner.
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
+		"name": "StepUp Org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org orgSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/members", ownerToken, nil, map[string]any{
+		"user_id": adminUser.Id,
+		"role":    maas.OrgRoleAdmin,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/members", ownerToken, nil, map[string]any{
+		"user_id": viewerUser.Id,
+		"role":    maas.OrgRoleMember,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/projects", ownerToken, nil, map[string]any{
+		"name": "StepUp Project",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var proj projectSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &proj))
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/members", ownerToken, nil, map[string]any{
+		"user_id": viewerUser.Id,
+		"role":    maas.ProjectRoleViewer,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	// 1. transferOwnership: outsider gets 404 not_found, non-owner org admin gets 403 forbidden (not SECURITY_PROOF_REQUIRED).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", outsiderToken, nil, map[string]any{
+		"target_user_id":   adminUser.Id,
+		"expected_version": org.Version,
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", adminToken, nil, map[string]any{
+		"target_user_id":   viewerUser.Id,
+		"expected_version": org.Version,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	// 2. createProjectKey: outsider gets 404 not_found, project viewer gets 403 forbidden (not SECURITY_PROOF_REQUIRED).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", outsiderToken, nil, map[string]any{
+		"name":   "outsider-key",
+		"scopes": []map[string]any{},
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", viewerToken, nil, map[string]any{
+		"name":   "viewer-key",
+		"scopes": []map[string]any{},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	// 3. Suspended project returns 409 conflict WITHOUT burning owner's single-use proof.
+	require.NoError(t, env.db.Model(&maas.Project{}).Where("id = ?", proj.ID).Update("status", maas.StatusSuspended).Error)
+	keyProof := issueProof(t, ownerIdentity, service.VerificationScopeMaaSKeyCreate, service.MaaSKeyCreateContext{
+		ProjectID: proj.PublicID,
+		Name:      "reusable-proof-key",
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+		"X-Security-Proof": keyProof,
+	}, map[string]any{
+		"name":   "reusable-proof-key",
+		"scopes": []map[string]any{},
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	require.NoError(t, env.db.Model(&maas.Project{}).Where("id = ?", proj.ID).Update("status", maas.StatusActive).Error)
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+		"X-Security-Proof": keyProof,
+	}, map[string]any{
+		"name":   "reusable-proof-key",
+		"scopes": []map[string]any{},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	// 4. Suspended org returns 409 conflict on transferOwnership WITHOUT burning owner's single-use proof.
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusSuspended).Error)
+	transferProof := issueProof(t, ownerIdentity, service.VerificationScopeMaaSOrgTransferOwnership, service.MaaSOrgTransferOwnershipContext{
+		OrganizationID: org.PublicID,
+		TargetUserID:   adminUser.Id,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", ownerToken, map[string]string{
+		"X-Security-Proof": transferProof,
+	}, map[string]any{
+		"target_user_id":   adminUser.Id,
+		"expected_version": org.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusActive).Error)
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", ownerToken, map[string]string{
+		"X-Security-Proof": transferProof,
+	}, map[string]any{
+		"target_user_id":   adminUser.Id,
+		"expected_version": org.Version,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestResolveCatalogPrincipalRejectsInactiveTenant(t *testing.T) {
+	env := setupHTTPAPITest(t)
+
+	_, ownerToken, _ := env.createUserAndSession(t, "catalog-inactive-owner", common.RoleCommonUser)
+	_, outsiderToken, _ := env.createUserAndSession(t, "catalog-inactive-outsider", common.RoleCommonUser)
+
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
+		"name": "Catalog Tenant Org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org orgSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/projects", ownerToken, nil, map[string]any{
+		"name": "Catalog Tenant Project",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var proj projectSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &proj))
+
+	catalogPath := fmt.Sprintf("/maas/v1/catalog/models?organization_id=%s&project_id=%s", org.PublicID, proj.PublicID)
+
+	// Active org and project succeed for member.
+	rec, _ = env.doJSON(t, http.MethodGet, catalogPath, ownerToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Suspended project rejects member with 403 forbidden while outsider still gets 404 not_found.
+	require.NoError(t, env.db.Model(&maas.Project{}).Where("id = ?", proj.ID).Update("status", maas.StatusSuspended).Error)
+	rec, envResp = env.doJSON(t, http.MethodGet, catalogPath, ownerToken, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodGet, catalogPath, outsiderToken, nil, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	// Active project under suspended org rejects member with 403 forbidden.
+	require.NoError(t, env.db.Model(&maas.Project{}).Where("id = ?", proj.ID).Update("status", maas.StatusActive).Error)
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusSuspended).Error)
+	rec, envResp = env.doJSON(t, http.MethodGet, catalogPath, ownerToken, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
 }

@@ -819,3 +819,118 @@ func stringsRepeatHex(ch byte, n int) string {
 	}
 	return string(buf)
 }
+
+func TestLockForUpdateAndMemberReactivationGuards(t *testing.T) {
+	db := setupMaaSServiceTestDB(t)
+	ctx := context.Background()
+	tenantSvc := NewTenantService(db)
+
+	assert.Nil(t, lockForUpdate(nil))
+	assert.NotNil(t, lockForUpdate(db))
+
+	const (
+		ownerID  = 701
+		memberID = 702
+	)
+
+	org, err := tenantSvc.CreateOrganization(ctx, ownerID, CreateOrganizationInput{Name: "Lock Guard Org"})
+	require.NoError(t, err)
+
+	orgMember, err := tenantSvc.AddOrganizationMember(ctx, ownerID, org.Organization.PublicID, AddOrganizationMemberInput{
+		UserID: memberID,
+		Role:   OrgRoleMember,
+	})
+	require.NoError(t, err)
+
+	proj, err := tenantSvc.CreateProject(ctx, ownerID, org.Organization.PublicID, CreateProjectInput{Name: "Lock Guard Proj"})
+	require.NoError(t, err)
+
+	projMember, err := tenantSvc.AddProjectMember(ctx, ownerID, proj.Project.PublicID, AddProjectMemberInput{
+		UserID: memberID,
+		Role:   ProjectRoleDeveloper,
+	})
+	require.NoError(t, err)
+
+	// Revoke organization member (cascades to project member).
+	revokedOrgMember, err := tenantSvc.RemoveOrganizationMember(ctx, ownerID, org.Organization.PublicID, memberID)
+	require.NoError(t, err)
+	assert.Equal(t, StatusRevoked, revokedOrgMember.Status)
+	assert.Greater(t, revokedOrgMember.Version, orgMember.Version)
+
+	var reloadedProjMember ProjectMember
+	require.NoError(t, db.Where("id = ?", projMember.ID).First(&reloadedProjMember).Error)
+	assert.Equal(t, StatusRevoked, reloadedProjMember.Status)
+
+	// Disabled organization blocks reactivating an organization member via UpdateOrganizationMember.
+	disabledOrg, err := tenantSvc.UpdateOrganization(ctx, ownerID, org.Organization.PublicID, UpdateOrganizationInput{
+		Status:          strPtr(StatusDisabled),
+		ExpectedVersion: org.Organization.Version,
+	})
+	require.NoError(t, err)
+
+	_, err = tenantSvc.UpdateOrganizationMember(ctx, ownerID, org.Organization.PublicID, memberID, UpdateOrganizationMemberInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: revokedOrgMember.Version,
+	})
+	assert.ErrorIs(t, err, ErrConflict)
+
+	// Re-enable organization -> reactivating organization member succeeds.
+	activeOrg, err := tenantSvc.UpdateOrganization(ctx, ownerID, org.Organization.PublicID, UpdateOrganizationInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: disabledOrg.Organization.Version,
+	})
+	require.NoError(t, err)
+
+	reactivatedOrgMember, err := tenantSvc.UpdateOrganizationMember(ctx, ownerID, org.Organization.PublicID, memberID, UpdateOrganizationMemberInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: revokedOrgMember.Version,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, StatusActive, reactivatedOrgMember.Status)
+
+	// Disabled project blocks reactivating a project member via UpdateProjectMember.
+	disabledProj, err := tenantSvc.UpdateProject(ctx, ownerID, proj.Project.PublicID, UpdateProjectInput{
+		Status:          strPtr(StatusDisabled),
+		ExpectedVersion: proj.Project.Version,
+	})
+	require.NoError(t, err)
+
+	_, err = tenantSvc.UpdateProjectMember(ctx, ownerID, proj.Project.PublicID, memberID, UpdateProjectMemberInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: reloadedProjMember.Version,
+	})
+	assert.ErrorIs(t, err, ErrConflict)
+
+	// Re-enable project, then disable organization -> reactivating project member is still blocked.
+	_, err = tenantSvc.UpdateProject(ctx, ownerID, proj.Project.PublicID, UpdateProjectInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: disabledProj.Project.Version,
+	})
+	require.NoError(t, err)
+
+	disabledOrgAgain, err := tenantSvc.UpdateOrganization(ctx, ownerID, org.Organization.PublicID, UpdateOrganizationInput{
+		Status:          strPtr(StatusDisabled),
+		ExpectedVersion: activeOrg.Organization.Version,
+	})
+	require.NoError(t, err)
+
+	_, err = tenantSvc.UpdateProjectMember(ctx, ownerID, proj.Project.PublicID, memberID, UpdateProjectMemberInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: reloadedProjMember.Version,
+	})
+	assert.ErrorIs(t, err, ErrConflict)
+
+	// Re-enable organization -> reactivating project member succeeds.
+	_, err = tenantSvc.UpdateOrganization(ctx, ownerID, org.Organization.PublicID, UpdateOrganizationInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: disabledOrgAgain.Organization.Version,
+	})
+	require.NoError(t, err)
+
+	reactivatedProjMember, err := tenantSvc.UpdateProjectMember(ctx, ownerID, proj.Project.PublicID, memberID, UpdateProjectMemberInput{
+		Status:          strPtr(StatusActive),
+		ExpectedVersion: reloadedProjMember.Version,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, StatusActive, reactivatedProjMember.Status)
+}

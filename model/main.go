@@ -198,6 +198,33 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 	return db, common.DatabaseTypeSQLite, err
 }
 
+// InitDBWithoutHostMigration connects to the primary database and configures the
+// connection pool without running host schema migrations or legacy token checks.
+// Intended for scoped CLI subcommands such as `new-api maas-migrate`.
+func InitDBWithoutHostMigration() error {
+	db, dbType, err := chooseDB("SQL_DSN", false)
+	if err != nil {
+		return err
+	}
+	common.SetMainDatabaseType(dbType)
+	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
+		common.SetLogDatabaseType(dbType)
+	}
+	initCol()
+	if common.DebugEnabled {
+		db = db.Debug()
+	}
+	DB = db
+	sqlDB, err := DB.DB()
+	if err != nil {
+		return err
+	}
+	sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
+	sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
+	sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+	return nil
+}
+
 func InitDB() (err error) {
 	db, dbType, err := chooseDB("SQL_DSN", false)
 	if err == nil {

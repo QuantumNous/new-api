@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -57,6 +59,23 @@ func (h *keyHandler) createProjectKey(c *gin.Context) {
 		return
 	}
 
+	actorUserID := actorUserIDFromContext(c)
+	if _, _, err := h.svc.ListProjectKeys(c.Request.Context(), actorUserID, projectPublicID, maas.PageRequest{Page: 1, Size: 1}); err != nil {
+		writeError(c, err)
+		return
+	}
+	if model.DB != nil {
+		projDetail, err := maas.NewTenantService(model.DB).GetProject(c.Request.Context(), actorUserID, projectPublicID)
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		if projDetail.Organization.Status != maas.StatusActive || projDetail.Project.Status != maas.StatusActive {
+			writeError(c, fmt.Errorf("%w: organization and project must be active to issue keys", maas.ErrConflict))
+			return
+		}
+	}
+
 	proofCtx, err := common.Marshal(service.MaaSKeyCreateContext{
 		ProjectID: projectPublicID,
 		Name:      trimmedName,
@@ -72,7 +91,7 @@ func (h *keyHandler) createProjectKey(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.CreateProjectKey(c.Request.Context(), actorUserIDFromContext(c), projectPublicID, input)
+	result, err := h.svc.CreateProjectKey(c.Request.Context(), actorUserID, projectPublicID, input)
 	if err != nil {
 		writeError(c, err)
 		return

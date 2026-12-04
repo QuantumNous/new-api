@@ -184,11 +184,17 @@ func (s *PolicyService) UpsertProjectModelPolicy(ctx context.Context, actorUserI
 	if !IsValidPolicyStatus(status) {
 		return nil, fmt.Errorf("%w: invalid policy status %q", ErrPolicyInvalidInput, status)
 	}
-	if strings.TrimSpace(input.Limits) != "" {
+	limits := strings.TrimSpace(input.Limits)
+	if limits != "" {
 		var limitsObj map[string]any
-		if err := common.UnmarshalJsonStr(input.Limits, &limitsObj); err != nil || limitsObj == nil {
+		if err := common.UnmarshalJsonStr(limits, &limitsObj); err != nil || limitsObj == nil {
 			return nil, fmt.Errorf("%w: limits must be a valid JSON object", ErrPolicyInvalidInput)
 		}
+		canonicalLimits, err := marshalCanonicalJSON(limitsObj)
+		if err != nil {
+			return nil, fmt.Errorf("%w: canonicalize limits: %v", ErrPolicyInvalidInput, err)
+		}
+		limits = canonicalLimits
 	}
 
 	normalizedScenarios, err := NormalizeOperationScenarios(input.OperationScenarios)
@@ -237,7 +243,7 @@ func (s *PolicyService) UpsertProjectModelPolicy(ctx context.Context, actorUserI
 		}
 
 		validatedSchema, err := ValidateCapabilitySchema(previewRev.SchemaVersion, previewRev.CapabilitySchema)
-		if err != nil {
+		if err != nil || previewRev.SchemaHash != validatedSchema.SchemaHash {
 			return ErrPreviewRevisionNotReady
 		}
 		if !IsOperationScenarioSubset(normalizedScenarios, validatedSchema.OperationScenarios) {
@@ -260,7 +266,7 @@ func (s *PolicyService) UpsertProjectModelPolicy(ctx context.Context, actorUserI
 				ProjectID:          input.ProjectID,
 				CatalogModelID:     model.ID,
 				OperationScenarios: encodedScenarios,
-				Limits:             input.Limits,
+				Limits:             limits,
 				Status:             status,
 				Version:            1,
 				CreatedAt:          now,
@@ -285,7 +291,7 @@ func (s *PolicyService) UpsertProjectModelPolicy(ctx context.Context, actorUserI
 					existing.ID, input.OrganizationID, input.ProjectID, input.ExpectedVersion).
 				Updates(map[string]any{
 					"operation_scenarios": encodedScenarios,
-					"limits":              input.Limits,
+					"limits":              limits,
 					"status":              status,
 					"version":             gorm.Expr("version + 1"),
 					"updated_at":          now,

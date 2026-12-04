@@ -193,6 +193,7 @@ type EndpointBinding struct {
 	Protocol              string `json:"protocol" gorm:"type:varchar(48);not null"`
 	PluginVersionID       int64  `json:"plugin_version_id" gorm:"not null"`
 	ProviderNamespaceHash string `json:"provider_namespace_hash" gorm:"type:varchar(64);not null"`
+	ExecutionConfig       string `json:"execution_config" gorm:"type:text"`
 	ConfigFingerprint     string `json:"config_fingerprint" gorm:"type:varchar(64);not null"`
 	Status                string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_binding_rev_status,priority:2"`
 	Version               int64  `json:"version" gorm:"not null"`

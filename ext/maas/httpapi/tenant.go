@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -203,6 +204,25 @@ func (h *tenantHandler) transferOwnership(c *gin.Context) {
 		return
 	}
 
+	actorUserID := actorUserIDFromContext(c)
+	orgDetail, err := h.svc.GetOrganization(c.Request.Context(), actorUserID, orgPublicID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if !maas.CanTransferOwnership(orgDetail.Role) || orgDetail.Organization.OwnerUserID != actorUserID {
+		writeError(c, maas.ErrForbidden)
+		return
+	}
+	if orgDetail.Organization.Status != maas.StatusActive {
+		writeError(c, fmt.Errorf("%w: organization must be active to transfer ownership", maas.ErrConflict))
+		return
+	}
+	if input.TargetUserID == actorUserID {
+		writeError(c, fmt.Errorf("%w: cannot transfer ownership to yourself", maas.ErrInvalidInput))
+		return
+	}
+
 	proofCtx, err := common.Marshal(service.MaaSOrgTransferOwnershipContext{
 		OrganizationID: orgPublicID,
 		TargetUserID:   input.TargetUserID,
@@ -218,7 +238,7 @@ func (h *tenantHandler) transferOwnership(c *gin.Context) {
 		return
 	}
 
-	detail, err := h.svc.TransferOwnership(c.Request.Context(), actorUserIDFromContext(c), orgPublicID, input)
+	detail, err := h.svc.TransferOwnership(c.Request.Context(), actorUserID, orgPublicID, input)
 	if err != nil {
 		writeError(c, err)
 		return

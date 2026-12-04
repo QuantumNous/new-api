@@ -46,7 +46,8 @@ const (
 const (
 	defaultPageSize                 = 20
 	maxPageSize                     = 100
-	maxCapabilitySchemaBytes        = 256 * 1024
+	maxCapabilitySchemaBytes        = 64*1024 - 1
+	maxSQLInChunkSize               = 500
 	defaultManualAttestationTTLSecs = 30 * 24 * 60 * 60
 )
 
@@ -116,12 +117,12 @@ func ValidateCapabilitySchema(schemaVersion int, rawSchema string) (*ValidatedCa
 	if schemaVersion <= 0 {
 		return nil, fmt.Errorf("%w: schema_version must be >= 1", ErrCatalogInvalidInput)
 	}
+	if len(rawSchema) > maxCapabilitySchemaBytes {
+		return nil, fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
+	}
 	trimmed := strings.TrimSpace(rawSchema)
 	if trimmed == "" {
 		return nil, fmt.Errorf("%w: capability_schema must not be empty", ErrCatalogInvalidInput)
-	}
-	if len(trimmed) > maxCapabilitySchemaBytes {
-		return nil, fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
 	}
 
 	var root map[string]any
@@ -276,6 +277,9 @@ func ValidateCapabilitySchema(schemaVersion int, rawSchema string) (*ValidatedCa
 	canonicalJSON, err := marshalCanonicalJSON(canonicalRoot)
 	if err != nil {
 		return nil, fmt.Errorf("%w: canonicalize capability_schema: %v", ErrCatalogInvalidInput, err)
+	}
+	if len(canonicalJSON) > maxCapabilitySchemaBytes {
+		return nil, fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
 	}
 	schemaHash := SHA256Hex(fmt.Sprintf("v%d:%s", schemaVersion, canonicalJSON))
 
@@ -1186,6 +1190,9 @@ func (s *CatalogService) CreateRevision(ctx context.Context, modelPublicID strin
 	if schemaVersion < 1 {
 		return nil, fmt.Errorf("%w: schema_version must be >= 1", ErrCatalogInvalidInput)
 	}
+	if len(input.CapabilitySchema) > maxCapabilitySchemaBytes {
+		return nil, fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
+	}
 
 	var model CatalogModel
 	if err := db.Where("public_id = ?", modelPublicID).First(&model).Error; err != nil {
@@ -1247,6 +1254,9 @@ func (s *CatalogService) UpdateOrValidateRevision(ctx context.Context, revisionP
 	if input.ExpectedVersion <= 0 {
 		return nil, fmt.Errorf("%w: expected_version must be > 0", ErrCatalogInvalidInput)
 	}
+	if input.CapabilitySchema != nil && len(*input.CapabilitySchema) > maxCapabilitySchemaBytes {
+		return nil, fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
+	}
 
 	var updated ModelRevision
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -1264,6 +1274,9 @@ func (s *CatalogService) UpdateOrValidateRevision(ctx context.Context, revisionP
 		nextSchema := existing.CapabilitySchema
 		if input.CapabilitySchema != nil {
 			nextSchema = *input.CapabilitySchema
+		}
+		if len(nextSchema) > maxCapabilitySchemaBytes {
+			return fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
 		}
 		nextVersion := existing.SchemaVersion
 		if input.SchemaVersion != nil {
@@ -1374,6 +1387,9 @@ func (s *CatalogService) CreateBinding(ctx context.Context, revisionPublicID str
 		}
 		return nil, fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
 	}
+	if rev.Lifecycle == RevisionLifecycleDeprecated {
+		return nil, fmt.Errorf("%w: cannot create binding on deprecated revision %q", ErrCatalogConflict, rev.PublicID)
+	}
 	validatedSchema, err := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema)
 	if err != nil {
 		return nil, fmt.Errorf("%w: revision capability_schema is not valid: %v", ErrCatalogInvalidInput, err)
@@ -1397,6 +1413,17 @@ func (s *CatalogService) CreateBinding(ctx context.Context, revisionPublicID str
 	}
 	if len(input.Protocol) > 48 {
 		return nil, fmt.Errorf("%w: protocol exceeds 48 characters", ErrCatalogInvalidInput)
+	}
+	if len(input.ProviderNamespaceHash) > 64 {
+		return nil, fmt.Errorf("%w: provider_namespace_hash exceeds 64 characters", ErrCatalogInvalidInput)
+	}
+
+	var encodedExecConfig string
+	if len(input.ExecutionConfig) > 0 {
+		encodedExecConfig, err = marshalCanonicalJSON(input.ExecutionConfig)
+		if err != nil {
+			return nil, fmt.Errorf("%w: canonicalize execution_config: %v", ErrCatalogInvalidInput, err)
+		}
 	}
 
 	fingerprint, err := ComputeBindingFingerprint(BindingFingerprintInput{
@@ -1429,6 +1456,7 @@ func (s *CatalogService) CreateBinding(ctx context.Context, revisionPublicID str
 		Protocol:              input.Protocol,
 		PluginVersionID:       input.PluginVersionID,
 		ProviderNamespaceHash: input.ProviderNamespaceHash,
+		ExecutionConfig:       encodedExecConfig,
 		ConfigFingerprint:     fingerprint,
 		Status:                status,
 		Version:               1,
@@ -1467,6 +1495,9 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 				return ErrCatalogNotFound
 			}
 			return fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
+		}
+		if rev.Lifecycle == RevisionLifecycleDeprecated {
+			return fmt.Errorf("%w: cannot update binding on deprecated revision %q", ErrCatalogConflict, rev.PublicID)
 		}
 		validatedSchema, err := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema)
 		if err != nil {
@@ -1511,6 +1542,9 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 		}
 		nextNamespaceHash := existing.ProviderNamespaceHash
 		if input.ProviderNamespaceHash != nil {
+			if len(*input.ProviderNamespaceHash) > 64 {
+				return fmt.Errorf("%w: provider_namespace_hash exceeds 64 characters", ErrCatalogInvalidInput)
+			}
 			nextNamespaceHash = *input.ProviderNamespaceHash
 		}
 		nextStatus := existing.Status
@@ -1521,6 +1555,24 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			nextStatus = *input.Status
 		}
 
+		var nextExecConfig map[string]any
+		encodedExecConfig := existing.ExecutionConfig
+		if input.ExecutionConfig != nil {
+			nextExecConfig = input.ExecutionConfig
+			if len(nextExecConfig) > 0 {
+				encodedExecConfig, err = marshalCanonicalJSON(nextExecConfig)
+				if err != nil {
+					return fmt.Errorf("%w: canonicalize execution_config: %v", ErrCatalogInvalidInput, err)
+				}
+			} else {
+				encodedExecConfig = ""
+			}
+		} else if strings.TrimSpace(existing.ExecutionConfig) != "" {
+			if err := common.UnmarshalJsonStr(existing.ExecutionConfig, &nextExecConfig); err != nil {
+				return fmt.Errorf("%w: decode binding execution_config: %v", ErrMaaSUnavailable, err)
+			}
+		}
+
 		fingerprint, err := ComputeBindingFingerprint(BindingFingerprintInput{
 			ChannelID:             nextChannelID,
 			UpstreamModel:         nextUpstream,
@@ -1528,7 +1580,7 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			PluginVersionID:       nextPluginVersionID,
 			ProviderNamespaceHash: nextNamespaceHash,
 			OperationScenarios:    nextScenarios,
-			ExecutionConfig:       input.ExecutionConfig,
+			ExecutionConfig:       nextExecConfig,
 		})
 		if err != nil {
 			return err
@@ -1547,6 +1599,7 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 				"protocol":                nextProtocol,
 				"plugin_version_id":       nextPluginVersionID,
 				"provider_namespace_hash": nextNamespaceHash,
+				"execution_config":        encodedExecConfig,
 				"config_fingerprint":      fingerprint,
 				"status":                  nextStatus,
 				"version":                 gorm.Expr("version + 1"),
@@ -1745,7 +1798,8 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 	validated, schemaErr := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema)
 	schemaReady := schemaErr == nil &&
 		(rev.Lifecycle == RevisionLifecycleValidated || rev.Lifecycle == RevisionLifecyclePublished) &&
-		isValidSHA256Hex(rev.SchemaHash)
+		isValidSHA256Hex(rev.SchemaHash) &&
+		rev.SchemaHash == validated.SchemaHash
 
 	schemaCheck := ReadinessCheckItem{Status: ReadinessStatusReady, Reasons: []string{}}
 	if !schemaReady {
@@ -1976,28 +2030,34 @@ func (s *CatalogService) ListPublicProducts(ctx context.Context, filter PublicPr
 	}
 
 	visibleModelByID := make(map[int64]CatalogModel, len(visibleModels))
-	productIDSet := make(map[int64]struct{}, len(visibleModels))
+	productIDs := make([]int64, 0, len(visibleModels))
 	for _, m := range visibleModels {
 		visibleModelByID[m.ID] = m
-		productIDSet[m.ProductID] = struct{}{}
+		productIDs = append(productIDs, m.ProductID)
 	}
-	productIDs := make([]int64, 0, len(productIDSet))
-	for pid := range productIDSet {
-		productIDs = append(productIDs, pid)
-	}
+	productIDs = dedupeSortedInt64s(productIDs)
 
-	q := db.Model(&ModelProduct{}).
-		Where("id IN ? AND status = ?", productIDs, CatalogStatusActive)
-	if dev := NormalizeASCIIKey(filter.DeveloperKey); dev != "" {
-		q = q.Where("developer_key = ?", dev)
+	dev := NormalizeASCIIKey(filter.DeveloperKey)
+	products := make([]ModelProduct, 0, len(productIDs))
+	for chunk := range slices.Chunk(productIDs, maxSQLInChunkSize) {
+		q := db.Model(&ModelProduct{}).
+			Where("id IN ? AND status = ?", chunk, CatalogStatusActive)
+		if dev != "" {
+			q = q.Where("developer_key = ?", dev)
+		}
+		var batch []ModelProduct
+		if err := q.Order("id ASC").Find(&batch).Error; err != nil {
+			return nil, fmt.Errorf("%w: list public products: %v", ErrMaaSUnavailable, err)
+		}
+		products = append(products, batch...)
 	}
+	slices.SortFunc(products, func(a, b ModelProduct) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 
-	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		return nil, fmt.Errorf("%w: count public products: %v", ErrMaaSUnavailable, err)
-	}
+	total := int64(len(products))
 	offset := (page - 1) * size
-	if total == 0 || int64(offset) >= total {
+	if total == 0 || offset >= len(products) {
 		return &PublicProductListResult{
 			Items: []PublicProductView{},
 			Total: total,
@@ -2005,14 +2065,11 @@ func (s *CatalogService) ListPublicProducts(ctx context.Context, filter PublicPr
 			Size:  size,
 		}, nil
 	}
+	end := min(offset+size, len(products))
+	pageProducts := products[offset:end]
 
-	var products []ModelProduct
-	if err := q.Order("id ASC").Offset(offset).Limit(size).Find(&products).Error; err != nil {
-		return nil, fmt.Errorf("%w: list public products: %v", ErrMaaSUnavailable, err)
-	}
-
-	views := make([]PublicProductView, 0, len(products))
-	for _, p := range products {
+	views := make([]PublicProductView, 0, len(pageProducts))
+	for _, p := range pageProducts {
 		view := PublicProductView{
 			ProductID:    p.PublicID,
 			ProductKey:   p.ProductKey,
@@ -2081,29 +2138,40 @@ func (s *CatalogService) ListPublicModels(ctx context.Context, filter PublicMode
 			revIDs = append(revIDs, m.PreviewRevisionID)
 		}
 	}
+	productIDs = dedupeSortedInt64s(productIDs)
+	revIDs = dedupeSortedInt64s(revIDs)
 
-	var products []ModelProduct
-	if err := db.Where("id IN ? AND status = ?", productIDs, CatalogStatusActive).Find(&products).Error; err != nil {
-		return nil, fmt.Errorf("%w: load public model products: %v", ErrMaaSUnavailable, err)
-	}
-	productByID := make(map[int64]ModelProduct, len(products))
-	for _, p := range products {
-		productByID[p.ID] = p
+	productByID := make(map[int64]ModelProduct, len(productIDs))
+	for chunk := range slices.Chunk(productIDs, maxSQLInChunkSize) {
+		var batch []ModelProduct
+		if err := db.Where("id IN ? AND status = ?", chunk, CatalogStatusActive).Find(&batch).Error; err != nil {
+			return nil, fmt.Errorf("%w: load public model products: %v", ErrMaaSUnavailable, err)
+		}
+		for _, p := range batch {
+			productByID[p.ID] = p
+		}
 	}
 
 	revByID := make(map[int64]ModelRevision, len(revIDs))
 	if len(revIDs) > 0 {
-		var revs []ModelRevision
-		if err := db.Where("id IN ?", revIDs).Find(&revs).Error; err != nil {
-			return nil, fmt.Errorf("%w: load public model revisions: %v", ErrMaaSUnavailable, err)
-		}
-		for _, r := range revs {
-			revByID[r.ID] = r
+		for chunk := range slices.Chunk(revIDs, maxSQLInChunkSize) {
+			var batch []ModelRevision
+			q := db.Where("id IN ?", chunk)
+			if principal != nil {
+				q = q.Where("lifecycle = ?", RevisionLifecycleValidated)
+			}
+			if err := q.Find(&batch).Error; err != nil {
+				return nil, fmt.Errorf("%w: load public model revisions: %v", ErrMaaSUnavailable, err)
+			}
+			for _, r := range batch {
+				revByID[r.ID] = r
+			}
 		}
 	}
 
-	// For project views, only expose preview revision metadata on models the project is authorized for.
+	// For project views, only expose preview revision metadata on models the project (and key scope) is authorized for.
 	allowedModelIDs := make(map[int64]struct{})
+	allowedKeyScenarios := make(map[int64]map[OperationScenario]struct{})
 	if principal != nil {
 		var policies []ProjectModelPolicy
 		if err := db.
@@ -2111,8 +2179,23 @@ func (s *CatalogService) ListPublicModels(ctx context.Context, filter PublicMode
 			Find(&policies).Error; err != nil {
 			return nil, fmt.Errorf("%w: load project model policies: %v", ErrMaaSUnavailable, err)
 		}
+		policyByModelID := make(map[int64]ProjectModelPolicy, len(policies))
 		for _, pol := range policies {
-			allowedModelIDs[pol.CatalogModelID] = struct{}{}
+			policyByModelID[pol.CatalogModelID] = pol
+		}
+		for _, m := range visibleModels {
+			pol, ok := policyByModelID[m.ID]
+			if !ok {
+				continue
+			}
+			if principal.IsProjectKey() {
+				if scopedSet, allowed := intersectPolicyWithKeyScope(&pol, *principal, m.PublicID); allowed {
+					allowedModelIDs[m.ID] = struct{}{}
+					allowedKeyScenarios[m.ID] = scopedSet
+				}
+				continue
+			}
+			allowedModelIDs[m.ID] = struct{}{}
 		}
 	}
 
@@ -2143,10 +2226,16 @@ func (s *CatalogService) ListPublicModels(ctx context.Context, filter PublicMode
 			targetRevID = m.PreviewRevisionID
 		}
 		if targetRevID > 0 {
-			if rev, ok := revByID[targetRevID]; ok {
+			if rev, ok := revByID[targetRevID]; ok && rev.CatalogModelID == m.ID && (principal == nil || rev.Lifecycle == RevisionLifecycleValidated) {
 				if parsed, err := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema); err == nil {
+					scopedSet := allowedKeyScenarios[m.ID]
 					opSet := make(map[string]struct{}, len(parsed.OperationScenarios))
 					for _, sc := range parsed.OperationScenarios {
+						if scopedSet != nil {
+							if _, inScope := scopedSet[sc]; !inScope {
+								continue
+							}
+						}
 						opSet[sc.Operation] = struct{}{}
 					}
 					for op := range opSet {
@@ -2239,7 +2328,7 @@ func (s *CatalogService) GetCatalogModelDetail(ctx context.Context, modelPublicI
 		}
 		if model.ActiveRevisionID > 0 {
 			var rev ModelRevision
-			if err := db.Where("id = ?", model.ActiveRevisionID).First(&rev).Error; err == nil {
+			if err := db.Where("id = ? AND catalog_model_id = ?", model.ActiveRevisionID, model.ID).First(&rev).Error; err == nil {
 				detail.ActiveRevisionID = rev.PublicID
 			}
 		}
@@ -2251,6 +2340,9 @@ func (s *CatalogService) GetCatalogModelDetail(ctx context.Context, modelPublicI
 		return nil, err
 	}
 	projectAllowed := policy != nil && policy.Status == PolicyStatusActive
+	if projectAllowed && principal.IsProjectKey() {
+		_, projectAllowed = intersectPolicyWithKeyScope(policy, *principal, model.PublicID)
+	}
 	catalogVisible := model.Visibility == VisibilityPublic || projectAllowed
 	if !catalogVisible {
 		return nil, ErrCatalogNotFound
@@ -2269,7 +2361,9 @@ func (s *CatalogService) GetCatalogModelDetail(ctx context.Context, modelPublicI
 	}
 	if projectAllowed && model.PreviewRevisionID > 0 {
 		var rev ModelRevision
-		if err := db.Where("id = ?", model.PreviewRevisionID).First(&rev).Error; err == nil {
+		if err := db.Where("id = ? AND catalog_model_id = ? AND lifecycle = ?",
+			model.PreviewRevisionID, model.ID, RevisionLifecycleValidated).
+			First(&rev).Error; err == nil {
 			detail.PreviewRevision = rev.PublicID
 		}
 	}
@@ -2308,13 +2402,24 @@ func (s *CatalogService) GetModelCapabilities(ctx context.Context, modelPublicID
 			}
 			return nil, fmt.Errorf("%w: load model product: %v", ErrMaaSUnavailable, err)
 		}
+		revisionID := ""
+		scenarios := []OperationScenario{}
+		if model.ActiveRevisionID > 0 {
+			var rev ModelRevision
+			if err := db.Where("id = ? AND catalog_model_id = ?", model.ActiveRevisionID, model.ID).First(&rev).Error; err == nil {
+				revisionID = rev.PublicID
+				if validated, err := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema); err == nil && rev.SchemaHash == validated.SchemaHash {
+					scenarios = validated.OperationScenarios
+				}
+			}
+		}
 		return &ModelCapabilitiesView{
 			ModelID:            model.PublicID,
-			RevisionID:         "",
+			RevisionID:         revisionID,
 			PublicModelID:      model.PublicModelID,
 			CatalogVisible:     true,
 			ProjectAllowed:     false,
-			OperationScenarios: []OperationScenario{},
+			OperationScenarios: scenarios,
 			Callable:           false,
 			NotReadyReasons:    []string{ReasonPricingNotReady},
 		}, nil
@@ -2344,15 +2449,15 @@ func (s *CatalogService) GetModelCapabilities(ctx context.Context, modelPublicID
 }
 
 func (s *CatalogService) loadVisibleCatalogModels(ctx context.Context, db *gorm.DB, principal *MaaSPrincipal) ([]CatalogModel, error) {
+	var publicModels []CatalogModel
+	if err := db.
+		Where("visibility = ? AND status = ?", VisibilityPublic, CatalogStatusActive).
+		Order("id ASC").
+		Find(&publicModels).Error; err != nil {
+		return nil, fmt.Errorf("%w: list public catalog models: %v", ErrMaaSUnavailable, err)
+	}
 	if principal == nil {
-		var models []CatalogModel
-		if err := db.
-			Where("visibility = ? AND status = ?", VisibilityPublic, CatalogStatusActive).
-			Order("id ASC").
-			Find(&models).Error; err != nil {
-			return nil, fmt.Errorf("%w: list public catalog models: %v", ErrMaaSUnavailable, err)
-		}
-		return models, nil
+		return publicModels, nil
 	}
 
 	var policies []ProjectModelPolicy
@@ -2361,22 +2466,110 @@ func (s *CatalogService) loadVisibleCatalogModels(ctx context.Context, db *gorm.
 		Find(&policies).Error; err != nil {
 		return nil, fmt.Errorf("%w: load project model policies: %v", ErrMaaSUnavailable, err)
 	}
-	policyModelIDs := make([]int64, 0, len(policies))
-	for _, pol := range policies {
-		policyModelIDs = append(policyModelIDs, pol.CatalogModelID)
+	if len(policies) == 0 {
+		return publicModels, nil
 	}
 
-	q := db.Model(&CatalogModel{}).Where("status = ?", CatalogStatusActive)
-	if len(policyModelIDs) > 0 {
-		q = q.Where("visibility = ? OR id IN ?", VisibilityPublic, policyModelIDs)
+	modelByID := make(map[int64]CatalogModel, len(publicModels))
+	for _, m := range publicModels {
+		modelByID[m.ID] = m
+	}
+
+	if principal.IsProjectKey() {
+		policyByModelID := make(map[int64]ProjectModelPolicy, len(policies))
+		for _, pol := range policies {
+			policyByModelID[pol.CatalogModelID] = pol
+		}
+		scopedPublicIDs := make([]string, 0, len(principal.Scopes))
+		for _, scope := range principal.Scopes {
+			if scope.ModelID != "" && len(scope.OperationScenarios) > 0 {
+				scopedPublicIDs = append(scopedPublicIDs, scope.ModelID)
+			}
+		}
+		slices.Sort(scopedPublicIDs)
+		scopedPublicIDs = slices.Compact(scopedPublicIDs)
+		for chunk := range slices.Chunk(scopedPublicIDs, maxSQLInChunkSize) {
+			var batch []CatalogModel
+			if err := db.
+				Where("status = ? AND public_id IN ?", CatalogStatusActive, chunk).
+				Order("id ASC").
+				Find(&batch).Error; err != nil {
+				return nil, fmt.Errorf("%w: list scoped catalog models: %v", ErrMaaSUnavailable, err)
+			}
+			for _, m := range batch {
+				if _, exists := modelByID[m.ID]; exists {
+					continue
+				}
+				pol, hasPolicy := policyByModelID[m.ID]
+				if !hasPolicy {
+					continue
+				}
+				if _, allowed := intersectPolicyWithKeyScope(&pol, *principal, m.PublicID); allowed {
+					modelByID[m.ID] = m
+				}
+			}
+		}
 	} else {
-		q = q.Where("visibility = ?", VisibilityPublic)
+		policyModelIDs := make([]int64, 0, len(policies))
+		for _, pol := range policies {
+			if _, exists := modelByID[pol.CatalogModelID]; !exists {
+				policyModelIDs = append(policyModelIDs, pol.CatalogModelID)
+			}
+		}
+		policyModelIDs = dedupeSortedInt64s(policyModelIDs)
+		for chunk := range slices.Chunk(policyModelIDs, maxSQLInChunkSize) {
+			var batch []CatalogModel
+			if err := db.
+				Where("status = ? AND id IN ?", CatalogStatusActive, chunk).
+				Order("id ASC").
+				Find(&batch).Error; err != nil {
+				return nil, fmt.Errorf("%w: list visible catalog models: %v", ErrMaaSUnavailable, err)
+			}
+			for _, m := range batch {
+				modelByID[m.ID] = m
+			}
+		}
 	}
-	var models []CatalogModel
-	if err := q.Order("id ASC").Find(&models).Error; err != nil {
-		return nil, fmt.Errorf("%w: list visible catalog models: %v", ErrMaaSUnavailable, err)
+
+	models := make([]CatalogModel, 0, len(modelByID))
+	for _, m := range modelByID {
+		models = append(models, m)
 	}
+	slices.SortFunc(models, func(a, b CatalogModel) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 	return models, nil
+}
+
+func dedupeSortedInt64s(ids []int64) []int64 {
+	if len(ids) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
+}
+
+func intersectPolicyWithKeyScope(policy *ProjectModelPolicy, principal MaaSPrincipal, modelPublicID string) (map[OperationScenario]struct{}, bool) {
+	if policy == nil || policy.Status != PolicyStatusActive {
+		return nil, false
+	}
+	keyScenarios, hasScope := principal.ScopesForModel(modelPublicID)
+	if !hasScope || len(keyScenarios) == 0 {
+		return nil, false
+	}
+	policyScenarios, err := policy.ParseOperationScenarios()
+	if err != nil || len(policyScenarios) == 0 {
+		return nil, false
+	}
+	keySet := toScenarioSet(keyScenarios)
+	allowed := make(map[OperationScenario]struct{})
+	for _, sc := range policyScenarios {
+		if _, ok := keySet[sc]; ok {
+			allowed[sc] = struct{}{}
+		}
+	}
+	return allowed, len(allowed) > 0
 }
 
 // --- Shared internal helpers used by CatalogService and PolicyService ---
@@ -2467,7 +2660,7 @@ func evaluateProjectModelAccess(
 	}
 
 	validatedSchema, err := ValidateCapabilitySchema(previewRev.SchemaVersion, previewRev.CapabilitySchema)
-	if err != nil {
+	if err != nil || previewRev.SchemaHash != validatedSchema.SchemaHash {
 		return &ModelCapabilitiesView{
 			ModelID:            model.PublicID,
 			RevisionID:         previewRev.PublicID,

@@ -2,6 +2,7 @@ package maas
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1107,4 +1108,271 @@ func TestCatalogPolicyRegressionSecurityVisibilityAndPagination(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotFound)
 	_, err = policySvc.GetProjectModelAccess(ctx, viewerSession, model1.PublicID, testClockNow)
 	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestCatalogAndPolicyHardeningRegressions(t *testing.T) {
+	ctx := context.Background()
+	db, catalogSvc, policySvc, env := setupCatalogPolicyTestEnv(t)
+
+	// 1. Schema byte limit <= 65535 enforced on CreateRevision, draft UpdateOrValidateRevision, and ValidateCapabilitySchema.
+	oversizedSchema := strings.Repeat("a", maxCapabilitySchemaBytes+1)
+	_, err := ValidateCapabilitySchema(1, oversizedSchema)
+	assert.ErrorIs(t, err, ErrCatalogInvalidInput)
+
+	pubProd, err := catalogSvc.CreateProduct(ctx, CreateProductInput{
+		ProductKey:   "hardening-pub-prod",
+		Name:         "Hardening Public Product",
+		DeveloperKey: "acme",
+	})
+	require.NoError(t, err)
+	privProd, err := catalogSvc.CreateProduct(ctx, CreateProductInput{
+		ProductKey:   "hardening-priv-prod",
+		Name:         "Hardening Private Product",
+		DeveloperKey: "acme",
+	})
+	require.NoError(t, err)
+
+	pubModel, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
+		PublicModelID: "acme/hardening-public",
+		ProductID:     pubProd.ID,
+		Visibility:    VisibilityPublic,
+	})
+	require.NoError(t, err)
+	privModel, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
+		PublicModelID: "acme/hardening-private",
+		ProductID:     privProd.ID,
+		Visibility:    VisibilityPrivate,
+	})
+	require.NoError(t, err)
+
+	_, err = catalogSvc.CreateRevision(ctx, pubModel.PublicID, CreateRevisionInput{
+		Revision:         "v-too-big",
+		CapabilitySchema: oversizedSchema,
+		SchemaVersion:    1,
+	})
+	assert.ErrorIs(t, err, ErrCatalogInvalidInput)
+
+	pubRev, err := catalogSvc.CreateRevision(ctx, pubModel.PublicID, CreateRevisionInput{
+		Revision:         "v1",
+		CapabilitySchema: videoDualScenarioSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+
+	_, err = catalogSvc.UpdateOrValidateRevision(ctx, pubRev.PublicID, UpdateRevisionInput{
+		CapabilitySchema: &oversizedSchema,
+		Validate:         false,
+		ExpectedVersion:  pubRev.Version,
+	})
+	assert.ErrorIs(t, err, ErrCatalogInvalidInput)
+
+	pubRev, err = catalogSvc.UpdateOrValidateRevision(ctx, pubRev.PublicID, UpdateRevisionInput{
+		Validate:        true,
+		ExpectedVersion: pubRev.Version,
+	})
+	require.NoError(t, err)
+
+	privRev, err := catalogSvc.CreateRevision(ctx, privModel.PublicID, CreateRevisionInput{
+		Revision:         "v1",
+		CapabilitySchema: videoSingleScenarioSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+	privRev, err = catalogSvc.UpdateOrValidateRevision(ctx, privRev.PublicID, UpdateRevisionInput{
+		Validate:        true,
+		ExpectedVersion: privRev.Version,
+	})
+	require.NoError(t, err)
+
+	pubModel, err = catalogSvc.UpdateCatalogModel(ctx, pubModel.PublicID, UpdateCatalogModelInput{
+		PreviewRevisionPublicID: &pubRev.PublicID,
+		ExpectedVersion:         pubModel.Version,
+	})
+	require.NoError(t, err)
+	privModel, err = catalogSvc.UpdateCatalogModel(ctx, privModel.PublicID, UpdateCatalogModelInput{
+		PreviewRevisionPublicID: &privRev.PublicID,
+		ExpectedVersion:         privModel.Version,
+	})
+	require.NoError(t, err)
+
+	// 2. EndpointBinding: ExecutionConfig persisted & preserved on nil UpdateBinding, ProviderNamespaceHash <= 64, deprecated revision rejected.
+	longHash := strings.Repeat("a", 65)
+	_, err = catalogSvc.CreateBinding(ctx, pubRev.PublicID, CreateBindingInput{
+		OperationScenarios:    []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "text_to_video"}},
+		ChannelID:             10,
+		UpstreamModel:         "up-1",
+		Protocol:              "openai",
+		ProviderNamespaceHash: longHash,
+	})
+	assert.ErrorIs(t, err, ErrCatalogInvalidInput)
+
+	binding, err := catalogSvc.CreateBinding(ctx, pubRev.PublicID, CreateBindingInput{
+		OperationScenarios: []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "text_to_video"}},
+		ChannelID:          10,
+		UpstreamModel:      "up-1",
+		Protocol:           "openai",
+		ExecutionConfig:    map[string]any{"timeout_sec": 30, "mode": "fast"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `{"mode":"fast","timeout_sec":30}`, binding.ExecutionConfig)
+
+	_, err = catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		ProviderNamespaceHash: &longHash,
+		ExpectedVersion:       binding.Version,
+	})
+	assert.ErrorIs(t, err, ErrCatalogInvalidInput)
+
+	disabledStatus := BindingStatusDisabled
+	updatedBinding, err := catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		Status:          &disabledStatus,
+		ExpectedVersion: binding.Version,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, binding.ExecutionConfig, updatedBinding.ExecutionConfig)
+	assert.Equal(t, binding.ConfigFingerprint, updatedBinding.ConfigFingerprint)
+
+	// Deprecated revision rejects both CreateBinding and UpdateBinding.
+	deprecatedRev, err := catalogSvc.CreateRevision(ctx, pubModel.PublicID, CreateRevisionInput{
+		Revision:         "v-dep",
+		CapabilitySchema: videoSingleScenarioSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+	depBinding, err := catalogSvc.CreateBinding(ctx, deprecatedRev.PublicID, CreateBindingInput{
+		OperationScenarios: []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "text_to_video"}},
+		ChannelID:          10,
+		UpstreamModel:      "up-dep",
+		Protocol:           "openai",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&ModelRevision{}).Where("id = ?", deprecatedRev.ID).Update("lifecycle", RevisionLifecycleDeprecated).Error)
+
+	_, err = catalogSvc.CreateBinding(ctx, deprecatedRev.PublicID, CreateBindingInput{
+		OperationScenarios: []OperationScenario{{Operation: OperationVideoGenerate, Scenario: "text_to_video"}},
+		ChannelID:          11,
+		UpstreamModel:      "up-dep-2",
+		Protocol:           "openai",
+	})
+	assert.ErrorIs(t, err, ErrCatalogConflict)
+
+	activeStatus := BindingStatusActive
+	_, err = catalogSvc.UpdateBinding(ctx, depBinding.PublicID, UpdateBindingInput{
+		Status:          &activeStatus,
+		ExpectedVersion: depBinding.Version,
+	})
+	assert.ErrorIs(t, err, ErrCatalogConflict)
+
+	// 3. PolicyService.UpsertProjectModelPolicy canonicalizes Limits whitespace.
+	pubPol, err := policySvc.UpsertProjectModelPolicy(ctx, env.ownerUser, UpsertProjectModelPolicyInput{
+		OrganizationID: env.org.ID,
+		ProjectID:      env.projectA.ID,
+		ModelPublicID:  pubModel.PublicID,
+		OperationScenarios: []OperationScenario{
+			{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+		},
+		Limits: "  { \"rpm\" : 60, \"burst\": 10 }  ",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `{"burst":10,"rpm":60}`, pubPol.Limits)
+
+	privPol, err := policySvc.UpsertProjectModelPolicy(ctx, env.ownerUser, UpsertProjectModelPolicyInput{
+		OrganizationID: env.org.ID,
+		ProjectID:      env.projectA.ID,
+		ModelPublicID:  privModel.PublicID,
+		OperationScenarios: []OperationScenario{
+			{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+		},
+		Limits: "   ",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "", privPol.Limits)
+
+	// 4. ProjectKey least-privilege scoping on C01-C03.
+	zeroScopeKey := &MaaSPrincipal{
+		Kind:           PrincipalKindProjectKey,
+		ProjectKeyID:   8001,
+		OrganizationID: env.org.ID,
+		ProjectID:      env.projectA.ID,
+	}
+	restrictedKey := &MaaSPrincipal{
+		Kind:           PrincipalKindProjectKey,
+		ProjectKeyID:   8002,
+		OrganizationID: env.org.ID,
+		ProjectID:      env.projectA.ID,
+		Scopes: []KeyModelScope{
+			{
+				ModelID: pubModel.PublicID,
+				OperationScenarios: []OperationScenario{
+					{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+				},
+			},
+		},
+	}
+
+	c01Zero, err := catalogSvc.ListPublicProducts(ctx, PublicProductFilter{}, zeroScopeKey)
+	require.NoError(t, err)
+	require.Len(t, c01Zero.Items, 1)
+	assert.Equal(t, pubProd.PublicID, c01Zero.Items[0].ProductID)
+
+	c02Zero, err := catalogSvc.ListPublicModels(ctx, PublicModelFilter{}, zeroScopeKey)
+	require.NoError(t, err)
+	require.Len(t, c02Zero.Items, 1)
+	assert.Equal(t, pubModel.PublicID, c02Zero.Items[0].ModelID)
+	assert.Empty(t, c02Zero.Items[0].Operations)
+
+	_, err = catalogSvc.GetCatalogModelDetail(ctx, privModel.PublicID, zeroScopeKey)
+	assert.ErrorIs(t, err, ErrCatalogNotFound)
+	pubDetailZero, err := catalogSvc.GetCatalogModelDetail(ctx, pubModel.PublicID, zeroScopeKey)
+	require.NoError(t, err)
+	assert.False(t, pubDetailZero.ProjectAllowed)
+	assert.Empty(t, pubDetailZero.PreviewRevision)
+
+	c02Restricted, err := catalogSvc.ListPublicModels(ctx, PublicModelFilter{}, restrictedKey)
+	require.NoError(t, err)
+	require.Len(t, c02Restricted.Items, 1)
+	assert.Equal(t, pubModel.PublicID, c02Restricted.Items[0].ModelID)
+	assert.Equal(t, []string{OperationVideoGenerate}, c02Restricted.Items[0].Operations)
+
+	_, err = catalogSvc.GetCatalogModelDetail(ctx, privModel.PublicID, restrictedKey)
+	assert.ErrorIs(t, err, ErrCatalogNotFound)
+	pubDetailRestricted, err := catalogSvc.GetCatalogModelDetail(ctx, pubModel.PublicID, restrictedKey)
+	require.NoError(t, err)
+	assert.True(t, pubDetailRestricted.ProjectAllowed)
+	assert.Equal(t, pubRev.PublicID, pubDetailRestricted.PreviewRevision)
+
+	// 5. C04 anonymous path respects model.ActiveRevisionID.
+	require.NoError(t, db.Model(&CatalogModel{}).Where("id = ?", pubModel.ID).Update("active_revision_id", pubRev.ID).Error)
+	anonCap, err := catalogSvc.GetModelCapabilities(ctx, pubModel.PublicID, nil, testClockNow)
+	require.NoError(t, err)
+	assert.Equal(t, pubRev.PublicID, anonCap.RevisionID)
+	assert.Equal(t, []OperationScenario{
+		{Operation: OperationVideoGenerate, Scenario: "image_to_video"},
+		{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
+	}, anonCap.OperationScenarios)
+
+	// 6. Tampered SchemaHash fails readiness and evaluateProjectModelAccess with schema_not_validated.
+	tamperedHash := strings.Repeat("0", 64)
+	require.NoError(t, db.Model(&ModelRevision{}).Where("id = ?", pubRev.ID).Update("schema_hash", tamperedHash).Error)
+
+	readiness, err := catalogSvc.GetRevisionReadiness(ctx, pubRev.PublicID, testClockNow)
+	require.NoError(t, err)
+	assert.Equal(t, ReadinessStatusNotReady, readiness.Checks["schema"].Status)
+	assert.Contains(t, readiness.NotReadyReasons, ReasonSchemaNotValidated)
+
+	sessionPrincipal := &MaaSPrincipal{
+		Kind:           PrincipalKindSession,
+		ActorUserID:    env.viewerUser,
+		OrganizationID: env.org.ID,
+		ProjectID:      env.projectA.ID,
+	}
+	tamperedCap, err := catalogSvc.GetModelCapabilities(ctx, pubModel.PublicID, sessionPrincipal, testClockNow)
+	require.NoError(t, err)
+	assert.Contains(t, tamperedCap.NotReadyReasons, ReasonSchemaNotValidated)
+	assert.Empty(t, tamperedCap.OperationScenarios)
+
+	// 7. Non-validated PreviewRevisionID is not exposed in C02/C03.
+	require.NoError(t, db.Model(&ModelRevision{}).Where("id = ?", privRev.ID).Update("lifecycle", RevisionLifecycleDraft).Error)
+	privDetailSession, err := catalogSvc.GetCatalogModelDetail(ctx, privModel.PublicID, sessionPrincipal)
+	require.NoError(t, err)
+	assert.Empty(t, privDetailSession.PreviewRevision)
 }
