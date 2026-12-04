@@ -33,9 +33,14 @@ const (
 	ReasonRouteNotReady           = "route_not_ready"
 	ReasonEvidenceNotReady        = "evidence_not_ready"
 	ReasonPricingNotReady         = "pricing_not_ready"
+	ReasonPriceInversion          = "price_inversion"
 	ReasonFundingNotReady         = "funding_not_ready"
 	ReasonDeliveryNotReady        = "delivery_not_ready"
 )
+
+func isLanguageOperation(operation string) bool {
+	return operation == OperationChat || operation == OperationResponses
+}
 
 // Readiness check statuses.
 const (
@@ -1142,12 +1147,13 @@ type CreateRevisionInput struct {
 	SchemaVersion    int
 }
 
-// UpdateRevisionInput defines CAS draft edits and/or static validation for a ModelRevision (A03).
+// UpdateRevisionInput defines CAS draft edits, optional sale price binding, and/or static validation for a ModelRevision (A03).
 type UpdateRevisionInput struct {
-	CapabilitySchema *string
-	SchemaVersion    *int
-	Validate         bool
-	ExpectedVersion  int64
+	CapabilitySchema    *string
+	SchemaVersion       *int
+	SalePriceRevisionID *int64
+	Validate            bool
+	ExpectedVersion     int64
 }
 
 // ListRevisions lists all revisions for a catalog model (A03).
@@ -1268,43 +1274,73 @@ func (s *CatalogService) UpdateOrValidateRevision(ctx context.Context, revisionP
 			return fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
 		}
 		if existing.Lifecycle != RevisionLifecycleDraft {
-			return fmt.Errorf("%w: revision %q is in %q lifecycle", ErrRevisionImmutable, existing.PublicID, existing.Lifecycle)
-		}
-
-		nextSchema := existing.CapabilitySchema
-		if input.CapabilitySchema != nil {
-			nextSchema = *input.CapabilitySchema
-		}
-		if len(nextSchema) > maxCapabilitySchemaBytes {
-			return fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
-		}
-		nextVersion := existing.SchemaVersion
-		if input.SchemaVersion != nil {
-			if *input.SchemaVersion < 1 {
-				return fmt.Errorf("%w: schema_version must be >= 1", ErrCatalogInvalidInput)
+			pricingOnlyOnValidated := existing.Lifecycle == RevisionLifecycleValidated &&
+				input.SalePriceRevisionID != nil &&
+				input.CapabilitySchema == nil &&
+				input.SchemaVersion == nil &&
+				!input.Validate
+			if !pricingOnlyOnValidated {
+				return fmt.Errorf("%w: revision %q is in %q lifecycle", ErrRevisionImmutable, existing.PublicID, existing.Lifecycle)
 			}
-			nextVersion = *input.SchemaVersion
 		}
 
 		updates := map[string]any{
-			"capability_schema": nextSchema,
-			"schema_version":    nextVersion,
-			"version":           gorm.Expr("version + 1"),
-			"updated_at":        s.currentTime(),
+			"version":    gorm.Expr("version + 1"),
+			"updated_at": s.currentTime(),
 		}
 
-		if input.Validate {
-			validated, err := ValidateCapabilitySchema(nextVersion, nextSchema)
-			if err != nil {
-				return err
+		if input.SalePriceRevisionID != nil {
+			saleRevID := *input.SalePriceRevisionID
+			if saleRevID < 0 {
+				return fmt.Errorf("%w: sale_price_revision_id must be >= 0", ErrCatalogInvalidInput)
 			}
-			updates["capability_schema"] = validated.CanonicalJSON
-			updates["schema_hash"] = validated.SchemaHash
-			updates["lifecycle"] = RevisionLifecycleValidated
+			if saleRevID > 0 {
+				var saleRev PriceRevision
+				if err := tx.Where("id = ?", saleRevID).First(&saleRev).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return fmt.Errorf("%w: sale price revision %d not found", ErrCatalogNotFound, saleRevID)
+					}
+					return fmt.Errorf("%w: load sale price revision: %v", ErrMaaSUnavailable, err)
+				}
+				if saleRev.Kind != PriceKindSale {
+					return fmt.Errorf("%w: price revision %d must have kind=%s, got %q", ErrCatalogInvalidInput, saleRevID, PriceKindSale, saleRev.Kind)
+				}
+			}
+			updates["sale_price_revision_id"] = saleRevID
+		}
+
+		if existing.Lifecycle == RevisionLifecycleDraft {
+			nextSchema := existing.CapabilitySchema
+			if input.CapabilitySchema != nil {
+				nextSchema = *input.CapabilitySchema
+			}
+			if len(nextSchema) > maxCapabilitySchemaBytes {
+				return fmt.Errorf("%w: capability_schema exceeds %d bytes", ErrCatalogInvalidInput, maxCapabilitySchemaBytes)
+			}
+			nextVersion := existing.SchemaVersion
+			if input.SchemaVersion != nil {
+				if *input.SchemaVersion < 1 {
+					return fmt.Errorf("%w: schema_version must be >= 1", ErrCatalogInvalidInput)
+				}
+				nextVersion = *input.SchemaVersion
+			}
+
+			updates["capability_schema"] = nextSchema
+			updates["schema_version"] = nextVersion
+
+			if input.Validate {
+				validated, err := ValidateCapabilitySchema(nextVersion, nextSchema)
+				if err != nil {
+					return err
+				}
+				updates["capability_schema"] = validated.CanonicalJSON
+				updates["schema_hash"] = validated.SchemaHash
+				updates["lifecycle"] = RevisionLifecycleValidated
+			}
 		}
 
 		res := tx.Model(&ModelRevision{}).
-			Where("id = ? AND version = ? AND lifecycle = ?", existing.ID, input.ExpectedVersion, RevisionLifecycleDraft).
+			Where("id = ? AND version = ? AND lifecycle = ?", existing.ID, input.ExpectedVersion, existing.Lifecycle).
 			Updates(updates)
 		if res.Error != nil {
 			return fmt.Errorf("%w: update revision: %v", ErrMaaSUnavailable, res.Error)
@@ -1346,6 +1382,9 @@ type UpdateBindingInput struct {
 	PluginVersionID       *int64
 	ProviderNamespaceHash *string
 	ExecutionConfig       map[string]any
+	CostPriceRevisionID   *int64
+	SubsidyApproved       *int
+	MaxCostPerOperation   *int64
 	Status                *string
 	ExpectedVersion       int64
 }
@@ -1554,6 +1593,40 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			}
 			nextStatus = *input.Status
 		}
+		nextCostPriceRevID := existing.CostPriceRevisionID
+		if input.CostPriceRevisionID != nil {
+			costRevID := *input.CostPriceRevisionID
+			if costRevID < 0 {
+				return fmt.Errorf("%w: cost_price_revision_id must be >= 0", ErrCatalogInvalidInput)
+			}
+			if costRevID > 0 {
+				var costRev PriceRevision
+				if err := tx.Where("id = ?", costRevID).First(&costRev).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return fmt.Errorf("%w: cost price revision %d not found", ErrCatalogNotFound, costRevID)
+					}
+					return fmt.Errorf("%w: load cost price revision: %v", ErrMaaSUnavailable, err)
+				}
+				if costRev.Kind != PriceKindCost {
+					return fmt.Errorf("%w: price revision %d must have kind=%s, got %q", ErrCatalogInvalidInput, costRevID, PriceKindCost, costRev.Kind)
+				}
+			}
+			nextCostPriceRevID = costRevID
+		}
+		nextSubsidyApproved := existing.SubsidyApproved
+		if input.SubsidyApproved != nil {
+			if *input.SubsidyApproved != 0 && *input.SubsidyApproved != 1 {
+				return fmt.Errorf("%w: subsidy_approved must be 0 or 1", ErrCatalogInvalidInput)
+			}
+			nextSubsidyApproved = *input.SubsidyApproved
+		}
+		nextMaxCostPerOp := existing.MaxCostPerOperation
+		if input.MaxCostPerOperation != nil {
+			if *input.MaxCostPerOperation < 0 {
+				return fmt.Errorf("%w: max_cost_per_operation must be >= 0", ErrCatalogInvalidInput)
+			}
+			nextMaxCostPerOp = *input.MaxCostPerOperation
+		}
 
 		var nextExecConfig map[string]any
 		encodedExecConfig := existing.ExecutionConfig
@@ -1601,6 +1674,9 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 				"provider_namespace_hash": nextNamespaceHash,
 				"execution_config":        encodedExecConfig,
 				"config_fingerprint":      fingerprint,
+				"cost_price_revision_id":  nextCostPriceRevID,
+				"subsidy_approved":        nextSubsidyApproved,
+				"max_cost_per_operation":  nextMaxCostPerOp,
 				"status":                  nextStatus,
 				"version":                 gorm.Expr("version + 1"),
 				"updated_at":              s.currentTime(),
@@ -1765,9 +1841,8 @@ type RevisionReadinessResult struct {
 	NotReadyReasons []string                      `json:"not_ready_reasons"`
 }
 
-// GetRevisionReadiness evaluates schema, route, evidence, pricing, funding, and delivery readiness
-// for revisionPublicID at timestamp now (A06). In P1, pricing_not_ready and funding_not_ready are
-// always present and callable is always false.
+// GetRevisionReadiness evaluates schema, route, evidence, pricing (with static anti-inversion),
+// funding, and delivery readiness for revisionPublicID at timestamp now (A06).
 func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPublicID string, now int64) (*RevisionReadinessResult, error) {
 	db, err := s.requireDB(ctx)
 	if err != nil {
@@ -1785,15 +1860,16 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 		return nil, fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
 	}
 
-	bindings, verifByBinding, err := loadRevisionBindingsAndVerifications(ctx, db, rev.ID)
+	return s.evaluateRevisionReadinessTx(ctx, db, &rev, now)
+}
+
+func (s *CatalogService) evaluateRevisionReadinessTx(ctx context.Context, tx *gorm.DB, rev *ModelRevision, now int64) (*RevisionReadinessResult, error) {
+	bindings, verifByBinding, err := loadRevisionBindingsAndVerifications(ctx, tx, rev.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	reasonSet := map[string]struct{}{
-		ReasonPricingNotReady: {},
-		ReasonFundingNotReady: {},
-	}
+	reasonSet := make(map[string]struct{})
 
 	validated, schemaErr := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema)
 	schemaReady := schemaErr == nil &&
@@ -1815,10 +1891,96 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 		declaredScenarios = validated.OperationScenarios
 	}
 
+	// Evaluate pricing gate: published sale PriceRevision + published cost PriceRevision
+	// on every active binding + static anti-inversion gate.
+	pricingReasonSet := make(map[string]struct{})
+	activeBindings := make([]EndpointBinding, 0, len(bindings))
+	for _, b := range bindings {
+		if b.Status == BindingStatusActive {
+			activeBindings = append(activeBindings, b)
+		}
+	}
+
+	var saleRev PriceRevision
+	saleReady := false
+	if rev.SalePriceRevisionID > 0 {
+		if err := tx.WithContext(ctx).Where("id = ?", rev.SalePriceRevisionID).First(&saleRev).Error; err == nil {
+			if saleRev.Kind == PriceKindSale && saleRev.Status == PriceStatusPublished {
+				saleReady = true
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: load sale price revision: %v", ErrMaaSUnavailable, err)
+		}
+	}
+
+	if !saleReady || len(activeBindings) == 0 {
+		pricingReasonSet[ReasonPricingNotReady] = struct{}{}
+	} else {
+		costIDs := make([]int64, 0, len(activeBindings))
+		missingCostID := false
+		for _, b := range activeBindings {
+			if b.CostPriceRevisionID <= 0 {
+				missingCostID = true
+				continue
+			}
+			costIDs = append(costIDs, b.CostPriceRevisionID)
+		}
+		if missingCostID {
+			pricingReasonSet[ReasonPricingNotReady] = struct{}{}
+		}
+		costIDs = dedupeSortedInt64s(costIDs)
+		costRevByID := make(map[int64]PriceRevision, len(costIDs))
+		for chunk := range slices.Chunk(costIDs, maxSQLInChunkSize) {
+			var batch []PriceRevision
+			if err := tx.WithContext(ctx).Where("id IN ?", chunk).Find(&batch).Error; err != nil {
+				return nil, fmt.Errorf("%w: load cost price revisions: %v", ErrMaaSUnavailable, err)
+			}
+			for _, pr := range batch {
+				costRevByID[pr.ID] = pr
+			}
+		}
+
+		pricingSvc := NewPricingService(tx, func() time.Time { return time.Unix(now, 0).UTC() })
+		for i := range activeBindings {
+			b := activeBindings[i]
+			if b.CostPriceRevisionID <= 0 {
+				continue
+			}
+			costRev, ok := costRevByID[b.CostPriceRevisionID]
+			if !ok || costRev.Kind != PriceKindCost || costRev.Status != PriceStatusPublished {
+				pricingReasonSet[ReasonPricingNotReady] = struct{}{}
+				continue
+			}
+			if _, invErr := pricingSvc.ValidateAntiInversion(ctx, &saleRev, &costRev, &b); invErr != nil {
+				if errors.Is(invErr, ErrPriceInversion) {
+					pricingReasonSet[ReasonPriceInversion] = struct{}{}
+				} else {
+					pricingReasonSet[ReasonPricingNotReady] = struct{}{}
+				}
+			}
+		}
+	}
+
+	pricingReasons := make([]string, 0, len(pricingReasonSet))
+	for r := range pricingReasonSet {
+		pricingReasons = append(pricingReasons, r)
+		reasonSet[r] = struct{}{}
+	}
+	slices.Sort(pricingReasons)
+
+	pricingCheck := ReadinessCheckItem{Status: ReadinessStatusReady, Reasons: []string{}}
+	if len(pricingReasons) > 0 {
+		pricingCheck = ReadinessCheckItem{Status: ReadinessStatusNotReady, Reasons: pricingReasons}
+	}
+
+	// Funding authority is active in P2.
+	fundingCheck := ReadinessCheckItem{Status: ReadinessStatusReady, Reasons: []string{}}
+
 	bindingInputs := buildEffectiveBindingInputs(bindings, verifByBinding)
 	scenarioChecks := make([]ScenarioReadinessCheck, 0, len(declaredScenarios))
 	allRoutesReady := len(declaredScenarios) > 0
 	allEvidenceReady := len(declaredScenarios) > 0 && schemaReady
+	allLanguageDeliveryReady := len(declaredScenarios) > 0
 
 	for _, sc := range declaredScenarios {
 		routeReady := false
@@ -1837,7 +1999,8 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 			}
 		}
 
-		scReasons := []string{ReasonFundingNotReady, ReasonPricingNotReady}
+		scReasons := make([]string, 0, len(pricingReasons)+3)
+		scReasons = append(scReasons, pricingReasons...)
 		if !routeReady {
 			allRoutesReady = false
 			scReasons = append(scReasons, ReasonRouteNotReady)
@@ -1845,6 +2008,12 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 		if !evidenceReady {
 			allEvidenceReady = false
 			scReasons = append(scReasons, ReasonEvidenceNotReady)
+		}
+		if !isLanguageOperation(sc.Operation) {
+			allLanguageDeliveryReady = false
+			scReasons = append(scReasons, ReasonDeliveryNotReady)
+		} else if !schemaReady || !routeReady {
+			scReasons = append(scReasons, ReasonDeliveryNotReady)
 		}
 		slices.Sort(scReasons)
 		scenarioChecks = append(scenarioChecks, ScenarioReadinessCheck{
@@ -1869,7 +2038,7 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 	}
 
 	deliveryCheck := ReadinessCheckItem{Status: ReadinessStatusReady, Reasons: []string{}}
-	if !schemaReady || !allRoutesReady {
+	if !schemaReady || !allRoutesReady || !allLanguageDeliveryReady {
 		deliveryCheck = ReadinessCheckItem{Status: ReadinessStatusNotReady, Reasons: []string{ReasonDeliveryNotReady}}
 		reasonSet[ReasonDeliveryNotReady] = struct{}{}
 	}
@@ -1878,8 +2047,8 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 		"schema":   schemaCheck,
 		"route":    routeCheck,
 		"evidence": evidenceCheck,
-		"pricing":  {Status: ReadinessStatusNotReady, Reasons: []string{ReasonPricingNotReady}},
-		"funding":  {Status: ReadinessStatusNotReady, Reasons: []string{ReasonFundingNotReady}},
+		"pricing":  pricingCheck,
+		"funding":  fundingCheck,
 		"delivery": deliveryCheck,
 	}
 
@@ -1889,33 +2058,145 @@ func (s *CatalogService) GetRevisionReadiness(ctx context.Context, revisionPubli
 	}
 	slices.Sort(reasons)
 
+	callable := len(reasons) == 0 && rev.Lifecycle == RevisionLifecyclePublished
+
 	return &RevisionReadinessResult{
 		RevisionID:      rev.PublicID,
 		Lifecycle:       rev.Lifecycle,
 		Checks:          checks,
 		Scenarios:       scenarioChecks,
-		Callable:        false,
+		Callable:        callable,
 		NotReadyReasons: reasons,
 	}, nil
 }
 
-// --- A07: Publish Revision (P1 Hard Gate) ---
+// --- A07: Publish Revision (P2 Unlock) ---
 
-// PublishRevision unconditionally blocks production publication in P1 with ErrPublishPricingNotReady
-// (HTTP 409 pricing_not_ready), leaving active_revision_id and revision lifecycle untouched (A07).
-func (s *CatalogService) PublishRevision(ctx context.Context, revisionPublicID string) error {
+// PublishRevision publishes a validated ModelRevision after verifying full readiness
+// (schema, route, evidence, published sale/cost pricing, static anti-inversion, funding, and delivery).
+// An optional expectedVersion may be supplied for optimistic version CAS.
+func (s *CatalogService) PublishRevision(ctx context.Context, revisionPublicID string, expectedVersion ...int64) error {
+	if len(expectedVersion) > 1 {
+		return fmt.Errorf("%w: at most one expected_version may be specified", ErrCatalogInvalidInput)
+	}
+	var expVer int64
+	requireCAS := false
+	if len(expectedVersion) == 1 {
+		expVer = expectedVersion[0]
+		requireCAS = true
+	}
+	_, err := s.publishRevisionInternal(ctx, revisionPublicID, expVer, requireCAS)
+	return err
+}
+
+// PublishRevisionWithCAS publishes a validated ModelRevision with mandatory expected_version CAS,
+// atomically transitioning the revision to published and advancing CatalogModel.ActiveRevisionID.
+func (s *CatalogService) PublishRevisionWithCAS(ctx context.Context, revisionPublicID string, expectedVersion int64) (*ModelRevision, error) {
+	return s.publishRevisionInternal(ctx, revisionPublicID, expectedVersion, true)
+}
+
+func (s *CatalogService) publishRevisionInternal(ctx context.Context, revisionPublicID string, expectedVersion int64, requireCAS bool) (*ModelRevision, error) {
 	db, err := s.requireDB(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var rev ModelRevision
-	if err := db.Where("public_id = ?", revisionPublicID).First(&rev).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrCatalogNotFound
+	pubID := strings.TrimSpace(revisionPublicID)
+	if pubID == "" {
+		return nil, fmt.Errorf("%w: revision public_id is required", ErrCatalogInvalidInput)
+	}
+	if requireCAS && expectedVersion <= 0 {
+		return nil, fmt.Errorf("%w: expected_version must be > 0", ErrCatalogInvalidInput)
+	}
+
+	now := s.currentTime()
+	var published ModelRevision
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var revMeta ModelRevision
+		if err := tx.Select("id", "catalog_model_id").Where("public_id = ?", pubID).First(&revMeta).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCatalogNotFound
+			}
+			return fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
 		}
-		return fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
+
+		// Lock parent CatalogModel before child ModelRevision to keep lock order deterministic.
+		var model CatalogModel
+		if err := lockForUpdate(tx).Where("id = ?", revMeta.CatalogModelID).First(&model).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCatalogNotFound
+			}
+			return fmt.Errorf("%w: load catalog model: %v", ErrMaaSUnavailable, err)
+		}
+
+		var rev ModelRevision
+		if err := lockForUpdate(tx).Where("id = ?", revMeta.ID).First(&rev).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCatalogNotFound
+			}
+			return fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
+		}
+
+		if requireCAS && rev.Version != expectedVersion {
+			return ErrCatalogVersionConflict
+		}
+		if rev.Lifecycle != RevisionLifecycleValidated {
+			return fmt.Errorf("%w: revision %q must be in validated lifecycle, got %q", ErrCatalogConflict, rev.PublicID, rev.Lifecycle)
+		}
+
+		readiness, err := s.evaluateRevisionReadinessTx(ctx, tx, &rev, now)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(readiness.NotReadyReasons, ReasonPricingNotReady) {
+			return ErrPublishPricingNotReady
+		}
+		if slices.Contains(readiness.NotReadyReasons, ReasonPriceInversion) {
+			return ErrPriceInversion
+		}
+		if len(readiness.NotReadyReasons) > 0 {
+			return fmt.Errorf("%w: revision %s not ready for publication (%s)", ErrCatalogConflict, rev.PublicID, strings.Join(readiness.NotReadyReasons, ", "))
+		}
+
+		nextRevVersion := rev.Version + 1
+		revRes := tx.Model(&ModelRevision{}).
+			Where("id = ? AND version = ? AND lifecycle = ?", rev.ID, rev.Version, RevisionLifecycleValidated).
+			Updates(map[string]any{
+				"lifecycle":  RevisionLifecyclePublished,
+				"version":    nextRevVersion,
+				"updated_at": now,
+			})
+		if revRes.Error != nil {
+			return fmt.Errorf("%w: publish revision: %v", ErrMaaSUnavailable, revRes.Error)
+		}
+		if revRes.RowsAffected == 0 {
+			return ErrCatalogVersionConflict
+		}
+
+		nextModelVersion := model.Version + 1
+		modelRes := tx.Model(&CatalogModel{}).
+			Where("id = ? AND version = ?", model.ID, model.Version).
+			Updates(map[string]any{
+				"active_revision_id": rev.ID,
+				"version":            nextModelVersion,
+				"updated_at":         now,
+			})
+		if modelRes.Error != nil {
+			return fmt.Errorf("%w: update catalog model active_revision_id: %v", ErrMaaSUnavailable, modelRes.Error)
+		}
+		if modelRes.RowsAffected == 0 {
+			return ErrCatalogVersionConflict
+		}
+
+		rev.Lifecycle = RevisionLifecyclePublished
+		rev.Version = nextRevVersion
+		rev.UpdatedAt = now
+		published = rev
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return ErrPublishPricingNotReady
+	return &published, nil
 }
 
 // --- C01-C04: Public & Project Catalog Views ---

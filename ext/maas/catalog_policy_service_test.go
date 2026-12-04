@@ -533,7 +533,7 @@ func TestCatalogServiceAdminA01ToA07(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, verifs, 1)
 
-	// A06: Readiness shows manual_attestation does NOT satisfy trusted evidence, and always has pricing/funding not ready.
+	// A06: Readiness shows manual_attestation does NOT satisfy trusted evidence; pricing is not ready, while P2 funding gate is active.
 	readiness, err := catalogSvc.GetRevisionReadiness(ctx, revValidated.PublicID, testClockNow)
 	require.NoError(t, err)
 	assert.False(t, readiness.Callable)
@@ -541,10 +541,10 @@ func TestCatalogServiceAdminA01ToA07(t *testing.T) {
 	assert.Equal(t, ReadinessStatusReady, readiness.Checks["route"].Status)
 	assert.Equal(t, ReadinessStatusNotReady, readiness.Checks["evidence"].Status)
 	assert.Equal(t, ReadinessStatusNotReady, readiness.Checks["pricing"].Status)
-	assert.Equal(t, ReadinessStatusNotReady, readiness.Checks["funding"].Status)
+	assert.Equal(t, ReadinessStatusReady, readiness.Checks["funding"].Status)
 	assert.Contains(t, readiness.NotReadyReasons, ReasonEvidenceNotReady)
 	assert.Contains(t, readiness.NotReadyReasons, ReasonPricingNotReady)
-	assert.Contains(t, readiness.NotReadyReasons, ReasonFundingNotReady)
+	assert.NotContains(t, readiness.NotReadyReasons, ReasonFundingNotReady)
 
 	// A07: PublishRevision always returns ErrPublishPricingNotReady in P1 without mutating state.
 	err = catalogSvc.PublishRevision(ctx, revValidated.PublicID)

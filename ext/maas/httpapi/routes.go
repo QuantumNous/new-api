@@ -15,6 +15,7 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 	keyH := newKeyHandler(maas.NewKeyService(db))
 	policyH := newPolicyHandler(db, maas.NewPolicyService(db))
 	adminH := newAdminHandler(maas.NewCatalogService(db))
+	billingH := newBillingHandler(db)
 
 	v1 := apiRouter.Group("/maas/v1")
 	v1.Use(
@@ -39,6 +40,14 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			orgs.POST("/:org/transfer-ownership", tenantH.transferOwnership)
 			orgs.GET("/:org/projects", tenantH.listProjects)
 			orgs.POST("/:org/projects", tenantH.createProject)
+
+			// P2: Organization Billing & Project Operations
+			orgs.GET("/:org/billing/account", billingH.getOrgBillingAccount)
+			orgs.PATCH("/:org/billing/account", billingH.updateOrgBillingAccount)
+			orgs.POST("/:org/billing/deposits", billingH.createOrgDeposit)
+			orgs.GET("/:org/billing/ledger", billingH.listOrgBillingLedger)
+			orgs.GET("/:org/billing/operations", billingH.listOrgBillingOperations)
+			orgs.GET("/:org/projects/:project/operations", billingH.listProjectOperations)
 		}
 
 		// T12–T17, K01–K05, M01–M03: Projects, Members, Keys & Model Policies
@@ -100,22 +109,36 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			// A06: Revision Readiness
 			admin.GET("/model-revisions/:revision/readiness", canRead, adminH.getRevisionReadiness)
 
-			// A07: Publish Revision (P1 hard gate)
+			// A07: Publish Revision (Step-Up MFA + Publish Gate)
 			admin.POST("/model-revisions/:revision/publish", canPublish, adminH.publishRevision)
+
+			// P2: Admin Pricing, Watchdogs & Recovery
+			admin.GET("/price-revisions", canRead, billingH.listPriceRevisions)
+			admin.POST("/price-revisions", canWrite, billingH.createPriceRevision)
+			admin.POST("/price-revisions/:price_rev/publish", canPublish, billingH.publishPriceRevision)
+			admin.POST("/price-revisions/anti-inversion-check", canRead, billingH.checkAntiInversion)
+			admin.GET("/billing/margin-summary", canRead, billingH.getMarginSummary)
+			admin.POST("/billing/reconcile", canWrite, billingH.reconcileBilling)
+			admin.GET("/billing/stuck-payments", canRead, billingH.listStuckPayments)
+			admin.POST("/outbox/:event_id/replay", canWrite, billingH.replayOutboxEvent)
 		}
 	}
 }
 
-// RegisterMaaSPublicRoutes mounts the MaaS public/dual-view catalog routes (C01–C04)
+// RegisterMaaSPublicRoutes mounts the MaaS public/dual-view catalog, estimate, operation, and QoS routes
 // under /maas/v1 and installs prefix-scoped JSON 404 handling for unmatched MaaS paths.
 func RegisterMaaSPublicRoutes(router *gin.Engine, db *gorm.DB, readyFn func() bool) {
 	router.Use(MaaSPrefixNotFoundMiddleware())
 
 	catalogH := newCatalogHandler(maas.NewCatalogService(db))
+	billingH := newBillingHandler(db)
 
 	v1 := router.Group("/maas/v1")
 	v1.Use(RequireMaaSReady(readyFn))
 	{
+		v1.POST("/estimates", middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db), billingH.estimateOperation)
+		v1.GET("/operations/:operation", middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db), billingH.getOperation)
+
 		catalog := v1.Group("/catalog")
 		catalog.Use(middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db))
 		{
@@ -123,6 +146,7 @@ func RegisterMaaSPublicRoutes(router *gin.Engine, db *gorm.DB, readyFn func() bo
 			catalog.GET("/models", catalogH.listModels)
 			catalog.GET("/models/:id", catalogH.getModel)
 			catalog.GET("/models/:id/capabilities", catalogH.getModelCapabilities)
+			catalog.GET("/models/:id/qos", billingH.getModelQoS)
 		}
 	}
 }

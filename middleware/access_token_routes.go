@@ -326,6 +326,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/maas/v1/organizations/:org/transfer-ownership":          accessTokenSessionRule,
 	"GET /api/maas/v1/organizations/:org/projects":                     accessTokenSessionRule,
 	"POST /api/maas/v1/organizations/:org/projects":                    accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org/billing/account":              accessTokenSessionRule,
+	"PATCH /api/maas/v1/organizations/:org/billing/account":            accessTokenSessionRule,
+	"POST /api/maas/v1/organizations/:org/billing/deposits":            accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org/billing/ledger":               accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org/billing/operations":           accessTokenSessionRule,
+	"GET /api/maas/v1/organizations/:org/projects/:project/operations": accessTokenSessionRule,
 	"GET /api/maas/v1/projects/:project":                               accessTokenSessionRule,
 	"PATCH /api/maas/v1/projects/:project":                             accessTokenSessionRule,
 	"GET /api/maas/v1/projects/:project/members":                       accessTokenSessionRule,
@@ -358,6 +364,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/maas/v1/admin/endpoint-bindings/:binding/verifications": accessTokenSessionRule,
 	"GET /api/maas/v1/admin/model-revisions/:revision/readiness":       accessTokenSessionRule,
 	"POST /api/maas/v1/admin/model-revisions/:revision/publish":        accessTokenSessionRule,
+	"GET /api/maas/v1/admin/price-revisions":                           accessTokenSessionRule,
+	"POST /api/maas/v1/admin/price-revisions":                          accessTokenSessionRule,
+	"POST /api/maas/v1/admin/price-revisions/:price_rev/publish":       accessTokenSessionRule,
+	"POST /api/maas/v1/admin/price-revisions/anti-inversion-check":     accessTokenSessionRule,
+	"GET /api/maas/v1/admin/billing/margin-summary":                    accessTokenSessionRule,
+	"POST /api/maas/v1/admin/billing/reconcile":                        accessTokenSessionRule,
+	"GET /api/maas/v1/admin/billing/stuck-payments":                    accessTokenSessionRule,
+	"POST /api/maas/v1/admin/outbox/:event_id/replay":                  accessTokenSessionRule,
 }
 
 var (

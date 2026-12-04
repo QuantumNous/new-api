@@ -5,7 +5,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/ext/maas"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -213,10 +216,11 @@ type createAdminRevisionRequest struct {
 }
 
 type updateAdminRevisionRequest struct {
-	CapabilitySchema *string `json:"capability_schema,omitempty"`
-	SchemaVersion    *int    `json:"schema_version,omitempty"`
-	Validate         bool    `json:"validate"`
-	ExpectedVersion  int64   `json:"expected_version"`
+	CapabilitySchema    *string `json:"capability_schema,omitempty"`
+	SchemaVersion       *int    `json:"schema_version,omitempty"`
+	SalePriceRevisionID *int64  `json:"sale_price_revision_id,omitempty"`
+	Validate            bool    `json:"validate"`
+	ExpectedVersion     int64   `json:"expected_version"`
 }
 
 // A03: GET /api/maas/v1/admin/catalog-models/:id/revisions
@@ -271,10 +275,11 @@ func (h *adminHandler) updateRevision(c *gin.Context) {
 		return
 	}
 	rev, err := h.svc.UpdateOrValidateRevision(c.Request.Context(), c.Param("revision"), maas.UpdateRevisionInput{
-		CapabilitySchema: req.CapabilitySchema,
-		SchemaVersion:    req.SchemaVersion,
-		Validate:         req.Validate,
-		ExpectedVersion:  req.ExpectedVersion,
+		CapabilitySchema:    req.CapabilitySchema,
+		SchemaVersion:       req.SchemaVersion,
+		SalePriceRevisionID: req.SalePriceRevisionID,
+		Validate:            req.Validate,
+		ExpectedVersion:     req.ExpectedVersion,
 	})
 	if err != nil {
 		writeError(c, err)
@@ -304,6 +309,9 @@ type updateAdminBindingRequest struct {
 	PluginVersionID       *int64                    `json:"plugin_version_id,omitempty"`
 	ProviderNamespaceHash *string                   `json:"provider_namespace_hash,omitempty"`
 	ExecutionConfig       map[string]any            `json:"execution_config,omitempty"`
+	CostPriceRevisionID   *int64                    `json:"cost_price_revision_id,omitempty"`
+	SubsidyApproved       *int                      `json:"subsidy_approved,omitempty"`
+	MaxCostPerOperation   *int64                    `json:"max_cost_per_operation,omitempty"`
 	Status                *string                   `json:"status,omitempty"`
 	ExpectedVersion       int64                     `json:"expected_version"`
 }
@@ -362,6 +370,9 @@ func (h *adminHandler) updateBinding(c *gin.Context) {
 		PluginVersionID:       req.PluginVersionID,
 		ProviderNamespaceHash: req.ProviderNamespaceHash,
 		ExecutionConfig:       req.ExecutionConfig,
+		CostPriceRevisionID:   req.CostPriceRevisionID,
+		SubsidyApproved:       req.SubsidyApproved,
+		MaxCostPerOperation:   req.MaxCostPerOperation,
 		Status:                req.Status,
 		ExpectedVersion:       req.ExpectedVersion,
 	})
@@ -433,15 +444,59 @@ func (h *adminHandler) getRevisionReadiness(c *gin.Context) {
 	writeSuccess(c, http.StatusOK, res)
 }
 
-// --- A07: Publish Revision (P1 Hard Gate) ---
+// --- A07: Publish Revision (Step-Up MFA + Publish Gate) ---
+
+type publishRevisionRequest struct {
+	ExpectedVersion int64 `json:"expected_version"`
+}
 
 // A07: POST /api/maas/v1/admin/model-revisions/:revision/publish
-// After platform publish permission check, P1 directly returns 409 pricing_not_ready (or 404 if missing).
+// Validates request body and target revision existence/version BEFORE consuming the single-use
+// Step-Up security proof, then delegates to CatalogService.PublishRevision.
 func (h *adminHandler) publishRevision(c *gin.Context) {
-	err := h.svc.PublishRevision(c.Request.Context(), c.Param("revision"))
+	revisionPublicID := strings.TrimSpace(c.Param("revision"))
+	if revisionPublicID == "" {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	var req publishRevisionRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	if req.ExpectedVersion <= 0 {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+
+	rev, err := h.svc.GetRevision(c.Request.Context(), revisionPublicID)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	writeError(c, maas.ErrPricingNotReady)
+	if rev.Version != req.ExpectedVersion {
+		writeError(c, maas.ErrVersionConflict)
+		return
+	}
+
+	proofCtx, err := common.Marshal(service.MaaSCatalogPublishContext{
+		RevisionID: rev.PublicID,
+	})
+	if err != nil {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{
+		Scope:   service.VerificationScopeMaaSCatalogPublish,
+		Context: proofCtx,
+	}) == nil {
+		return
+	}
+
+	updated, err := h.svc.PublishRevisionWithCAS(c.Request.Context(), rev.PublicID, req.ExpectedVersion)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, updated)
 }
