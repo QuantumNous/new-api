@@ -47,6 +47,12 @@ function getReasonLabel(reason: string, t: (key: string) => string): string {
       return t('Pricing not ready')
     case 'funding_not_ready':
       return t('Funding not ready')
+    case 'route_not_ready':
+      return t('Route not ready')
+    case 'schema_not_validated':
+      return t('Schema not validated')
+    case 'delivery_not_ready':
+      return t('Delivery not ready')
     default:
       return reason
   }
@@ -93,6 +99,7 @@ export function MaaSModelDetail(props: MaaSModelDetailProps) {
     )
   }
 
+  const isProjectScoped = Boolean(props.scope?.project_id)
   const notReadyReasons = capabilities.not_ready_reasons ?? []
   const operationScenarios = capabilities.operation_scenarios ?? []
   const hasPreviewMissing = notReadyReasons.includes(
@@ -128,10 +135,12 @@ export function MaaSModelDetail(props: MaaSModelDetailProps) {
             {t('Catalog Visible')}:{' '}
             {capabilities.catalog_visible ? t('Yes') : t('No')}
           </Badge>
-          <Badge variant='outline'>
-            {t('Project Allowed')}:{' '}
-            {capabilities.project_allowed ? t('Yes') : t('No')}
-          </Badge>
+          {isProjectScoped && (
+            <Badge variant='outline'>
+              {t('Project Allowed')}:{' '}
+              {capabilities.project_allowed ? t('Yes') : t('No')}
+            </Badge>
+          )}
           {capabilities.revision_id && (
             <Badge variant='secondary' data-testid='maas-preview-revision-id'>
               {capabilities.revision_id}
@@ -173,8 +182,8 @@ export function MaaSModelDetail(props: MaaSModelDetailProps) {
             </span>
             <div className='flex flex-wrap gap-1.5'>
               {notReadyReasons.map((reason) => (
-                <Badge key={reason} variant='destructive'>
-                  {reason} — {getReasonLabel(reason, t)}
+                <Badge key={reason} variant='destructive' title={reason}>
+                  {getReasonLabel(reason, t)}
                 </Badge>
               ))}
             </div>

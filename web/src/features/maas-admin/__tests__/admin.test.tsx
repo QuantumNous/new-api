@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import type {
+  AdminCapabilityVerification,
   AdminCatalogModel,
   AdminEndpointBinding,
   AdminModelProduct,
@@ -47,6 +48,7 @@ const sampleProduct: AdminModelProduct = {
   product_key: 'openai-gpt',
   name: 'OpenAI GPT',
   developer_key: 'openai',
+  description: 'GPT product family',
   recommended_model_id: 10,
   status: 'active',
   version: 1,
@@ -73,7 +75,7 @@ const sampleRevision: AdminModelRevision = {
   public_id: 'rev_v1',
   catalog_model_id: 10,
   revision: 'v1',
-  capability_schema: '{"operations":["chat"]}',
+  capability_schema: '{"operations":[{"operation":"chat","scenario":"default"}]}',
   schema_version: 1,
   schema_hash: 'a'.repeat(64),
   lifecycle: 'draft',
@@ -101,6 +103,22 @@ const sampleBinding: AdminEndpointBinding = {
   updated_at: 1700000000,
 }
 
+const sampleVerification: AdminCapabilityVerification = {
+  id: 300,
+  binding_id: 200,
+  operation: 'chat',
+  scenario: 'default',
+  contract_hash: 'a'.repeat(64),
+  config_fingerprint: 'b'.repeat(64),
+  evidence_kind: 'manual_attestation',
+  evidence_ref: 'AUDIT-99',
+  result: 'passed',
+  verified_at: 1700001000,
+  expires_at: 1702593000,
+  actor_user_id: 1,
+  created_at: 1700001000,
+}
+
 const sampleReadiness: AdminRevisionReadiness = {
   revision_id: 'rev_v1',
   lifecycle: 'draft',
@@ -117,8 +135,9 @@ const sampleReadiness: AdminRevisionReadiness = {
     {
       operation: 'chat',
       scenario: 'default',
-      ready: false,
-      reasons: ['evidence_not_ready'],
+      route_ready: true,
+      evidence_ready: false,
+      not_ready_reasons: ['evidence_not_ready'],
     },
   ],
   not_ready_reasons: [
@@ -128,13 +147,23 @@ const sampleReadiness: AdminRevisionReadiness = {
   ],
 }
 
-function setupDefaultGets() {
+function setupDefaultGets(overrides?: {
+  revisions?: AdminModelRevision[]
+  productsTotal?: number
+  modelsTotal?: number
+}) {
+  const revisionsList = overrides?.revisions ?? [sampleRevision]
   mockedApi.get.mockImplementation((url: string) => {
     if (url === '/api/maas/v1/admin/model-products') {
       return Promise.resolve({
         data: {
           success: true,
-          data: { items: [sampleProduct], total: 1, page: 1, size: 20 },
+          data: {
+            items: [sampleProduct],
+            total: overrides?.productsTotal ?? 1,
+            page: 1,
+            size: 20,
+          },
         },
       })
     }
@@ -142,7 +171,12 @@ function setupDefaultGets() {
       return Promise.resolve({
         data: {
           success: true,
-          data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+          data: {
+            items: [sampleModel],
+            total: overrides?.modelsTotal ?? 1,
+            page: 1,
+            size: 20,
+          },
         },
       })
     }
@@ -150,11 +184,16 @@ function setupDefaultGets() {
       return Promise.resolve({
         data: {
           success: true,
-          data: { items: [sampleRevision], total: 1, page: 1, size: 20 },
+          data: {
+            items: revisionsList,
+            total: revisionsList.length,
+            page: 1,
+            size: 20,
+          },
         },
       })
     }
-    if (url === '/api/maas/v1/admin/model-revisions/rev_v1/bindings') {
+    if (url.endsWith('/bindings')) {
       return Promise.resolve({
         data: {
           success: true,
@@ -162,7 +201,15 @@ function setupDefaultGets() {
         },
       })
     }
-    if (url === '/api/maas/v1/admin/model-revisions/rev_v1/readiness') {
+    if (url === '/api/maas/v1/admin/endpoint-bindings/bnd_01/verifications') {
+      return Promise.resolve({
+        data: {
+          success: true,
+          data: { items: [sampleVerification], total: 1, page: 1, size: 20 },
+        },
+      })
+    }
+    if (url.endsWith('/readiness')) {
       return Promise.resolve({
         data: { success: true, data: sampleReadiness },
       })
@@ -186,7 +233,7 @@ describe('MaaSAdminWorkspace', () => {
     setupDefaultGets()
   })
 
-  test('displays products, models, revisions, endpoint bindings, and A06 readiness including pricing_not_ready', async () => {
+  test('defaults canWrite and canPublish to false (fail-closed) when omitted', async () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
@@ -195,17 +242,174 @@ describe('MaaSAdminWorkspace', () => {
     )
 
     expect(await screen.findByText('OpenAI GPT')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Create Product/i })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: /Create Catalog Model/i })
+    ).toBeDisabled()
+    expect(
+      await screen.findByRole('button', { name: /Publish Revision/i })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: /Validate Draft/i })
+    ).toBeDisabled()
+    expect(
+      await screen.findByRole('button', { name: /Add Endpoint Binding/i })
+    ).toBeDisabled()
+  })
+
+  test('displays products, models, revisions, bindings (with channel & status), and A06 per-scenario readiness', async () => {
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('OpenAI GPT')).toBeInTheDocument()
     expect(screen.getByText('gpt-4o')).toBeInTheDocument()
     expect(await screen.findByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+    expect(screen.getByText('#5')).toBeInTheDocument()
     expect(
       await screen.findByTestId('maas-readiness-gate-pricing')
     ).toHaveTextContent('pricing_not_ready')
     expect(
       screen.getByTestId('maas-readiness-blocking-reasons')
     ).toHaveTextContent('pricing_not_ready')
+    const scenarioRow = screen.getByTestId(
+      'maas-readiness-scenario-chat:default'
+    )
+    expect(scenarioRow).toHaveTextContent('Route Ready')
+    expect(scenarioRow).toHaveTextContent('Evidence Missing')
+    expect(scenarioRow).toHaveTextContent('evidence_not_ready')
   })
 
-  test('clicking Publish Revision in P1 calls A07 directly without MFA and displays server 409 pricing_not_ready', async () => {
+  test('shows loading and error states for revisionsQuery instead of empty state', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/admin/model-products') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleProduct], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions') {
+        return Promise.reject(new Error('revisions failed'))
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    expect(
+      await screen.findByText('Failed to load model revisions')
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('No revisions found for this model')
+    ).not.toBeInTheDocument()
+  })
+
+  test('disables Publish Revision for draft revisions and invalidates readiness on Validate Draft', async () => {
+    let readinessFetches = 0
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/admin/model-products') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleProduct], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleRevision], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/bindings')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleBinding], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/readiness')) {
+        readinessFetches++
+        return Promise.resolve({
+          data: { success: true, data: sampleReadiness },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    mockedApi.patch.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { ...sampleRevision, lifecycle: 'validated', version: 4 },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    const publishBtn = await screen.findByRole('button', {
+      name: /Publish Revision/i,
+    })
+    expect(publishBtn).toBeDisabled()
+
+    await waitFor(() => {
+      expect(readinessFetches).toBeGreaterThanOrEqual(1)
+    })
+    const fetchesBeforeValidate = readinessFetches
+
+    fireEvent.click(screen.getByRole('button', { name: /Validate Draft/i }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v1',
+        { validate: true, expected_version: 3 },
+        expect.any(Object)
+      )
+    })
+
+    await waitFor(() => {
+      expect(readinessFetches).toBeGreaterThan(fetchesBeforeValidate)
+    })
+  })
+
+  test('clicking Publish Revision on a validated revision calls A07 and displays server 409 pricing_not_ready', async () => {
+    setupDefaultGets({
+      revisions: [{ ...sampleRevision, lifecycle: 'validated' }],
+    })
     mockedApi.post.mockRejectedValueOnce({
       response: {
         status: 409,
@@ -220,13 +424,14 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canWrite canPublish />
       </QueryClientProvider>
     )
 
     const publishBtn = await screen.findByRole('button', {
       name: /Publish Revision/i,
     })
+    expect(publishBtn).not.toBeDisabled()
     fireEvent.click(publishBtn)
 
     await waitFor(() => {
@@ -264,7 +469,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canWrite canPublish />
       </QueryClientProvider>
     )
 
@@ -286,9 +491,7 @@ describe('MaaSAdminWorkspace', () => {
     const refInput = screen.getByLabelText('Evidence Reference')
     fireEvent.change(refInput, { target: { value: 'TICKET-42' } })
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Submit Attestation' })
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Attestation' }))
 
     await waitFor(() => {
       expect(mockedApi.post).toHaveBeenCalledWith(
@@ -343,7 +546,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canWrite canPublish />
       </QueryClientProvider>
     )
 
@@ -386,7 +589,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canWrite canPublish />
       </QueryClientProvider>
     )
 
@@ -460,6 +663,240 @@ describe('MaaSAdminWorkspace', () => {
           visibility: 'public',
         },
         expect.any(Object)
+      )
+    })
+  })
+
+  test('edits a model product (A01 PATCH) and catalog model visibility/status (A02 PATCH)', async () => {
+    mockedApi.patch
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { ...sampleProduct, name: 'OpenAI GPT-Next', status: 'archived', version: 2 },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { ...sampleModel, visibility: 'public', status: 'archived', version: 3 },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('OpenAI GPT')).toBeInTheDocument()
+    const editButtons = await screen.findAllByRole('button', { name: 'Edit' })
+
+    // First Edit button is in Model Products table
+    fireEvent.click(editButtons[0])
+    fireEvent.change(await screen.findByLabelText('Name'), {
+      target: { value: 'OpenAI GPT-Next' },
+    })
+    fireEvent.change(screen.getByLabelText('Status'), {
+      target: { value: 'archived' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-products/prod_openai',
+        {
+          name: 'OpenAI GPT-Next',
+          developer_key: 'openai',
+          description: 'GPT product family',
+          status: 'archived',
+          expected_version: 1,
+        },
+        expect.any(Object)
+      )
+    })
+
+    // Second Edit button is in Catalog Models table
+    fireEvent.click(editButtons[1])
+    fireEvent.change(await screen.findByLabelText('Visibility'), {
+      target: { value: 'public' },
+    })
+    fireEvent.change(screen.getByLabelText('Status'), {
+      target: { value: 'archived' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/catalog-models/mdl_gpt_4o',
+        {
+          visibility: 'public',
+          status: 'archived',
+          expected_version: 2,
+        },
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('edits draft revision capability_schema (A03 PATCH) with client-side JSON validation', async () => {
+    mockedApi.patch.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { ...sampleRevision, version: 4 },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    const editSchemaBtn = await screen.findByRole('button', {
+      name: /Edit Schema/i,
+    })
+    fireEvent.click(editSchemaBtn)
+
+    const schemaTextarea = await screen.findByLabelText(
+      'Capability Schema (JSON)'
+    )
+    expect(schemaTextarea).toHaveValue(
+      JSON.stringify(
+        { operations: [{ operation: 'chat', scenario: 'default' }] },
+        null,
+        2
+      )
+    )
+
+    fireEvent.change(schemaTextarea, { target: { value: '{invalid json' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Schema' }))
+    expect(
+      await screen.findByText('Capability schema must be valid JSON')
+    ).toBeInTheDocument()
+    expect(mockedApi.patch).not.toHaveBeenCalled()
+
+    const updatedSchema = '{"modalities":["text"],"operations":[]}'
+    fireEvent.change(schemaTextarea, { target: { value: updatedSchema } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Schema' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v1',
+        {
+          capability_schema: updatedSchema,
+          expected_version: 3,
+        },
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('edits an endpoint binding (A04 PATCH) with custom protocol, status, and execution_config', async () => {
+    mockedApi.patch.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...sampleBinding,
+          upstream_model: 'claude-3-7-sonnet',
+          protocol: 'bedrock-converse',
+          status: 'disabled',
+          version: 2,
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' })
+    // Third Edit button is in Endpoint Bindings table
+    fireEvent.click(editButtons[2])
+
+    fireEvent.change(await screen.findByLabelText('Upstream Model'), {
+      target: { value: 'claude-3-7-sonnet' },
+    })
+    fireEvent.change(screen.getByLabelText('Protocol'), {
+      target: { value: 'custom' },
+    })
+    fireEvent.change(await screen.findByLabelText('Custom Protocol'), {
+      target: { value: 'bedrock-converse' },
+    })
+    fireEvent.change(screen.getByLabelText('Status'), {
+      target: { value: 'disabled' },
+    })
+    fireEvent.change(
+      screen.getByLabelText('Execution Config (Optional JSON)'),
+      { target: { value: '{"timeout_ms":5000}' } }
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/endpoint-bindings/bnd_01',
+        expect.objectContaining({
+          upstream_model: 'claude-3-7-sonnet',
+          protocol: 'bedrock-converse',
+          status: 'disabled',
+          execution_config: { timeout_ms: 5000 },
+          expected_version: 1,
+        }),
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('loads and renders A05 verification history when clicking Verifications on a binding', async () => {
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    const verifBtn = await screen.findByRole('button', {
+      name: /Verifications/i,
+    })
+    fireEvent.click(verifBtn)
+
+    const panel = await screen.findByTestId('maas-binding-verifications-panel')
+    await waitFor(() => {
+      expect(panel).toHaveTextContent('Manual Attestation')
+      expect(panel).toHaveTextContent('AUDIT-99')
+      expect(panel).toHaveTextContent('Passed')
+    })
+  })
+
+  test('renders Prev/Next pagination for products and models when total exceeds page size', async () => {
+    setupDefaultGets({ productsTotal: 25, modelsTotal: 25 })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    const productsPagination = await screen.findByTestId(
+      'maas-products-pagination'
+    )
+    expect(productsPagination).toHaveTextContent('Page 1 of 2 (25 items)')
+
+    const nextButtons = screen.getAllByRole('button', { name: /Next/i })
+    fireEvent.click(nextButtons[0])
+
+    await waitFor(() => {
+      expect(mockedApi.get).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-products',
+        expect.objectContaining({
+          params: { page: 2, size: 20 },
+        })
       )
     })
   })
@@ -538,7 +975,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canWrite canPublish />
       </QueryClientProvider>
     )
 
@@ -613,7 +1050,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canWrite canPublish />
       </QueryClientProvider>
     )
 

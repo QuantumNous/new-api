@@ -188,10 +188,6 @@ export interface UpdateProjectKeyPayload {
  * or `preview_generation`; effective scenarios are computed dynamically on read.
  */
 export interface MaaSProjectModelPolicy {
-  id?: number
-  organization_id?: number
-  project_id?: number
-  catalog_model_id?: number
   model_id: string
   public_model_id?: string
   operation_scenarios: OperationScenario[]

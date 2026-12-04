@@ -146,10 +146,8 @@ export interface ReadinessCheckItem {
 export interface ScenarioReadinessCheck {
   operation: string
   scenario: string
-  ready?: boolean
-  route_ready?: boolean
-  evidence_ready?: boolean
-  reasons?: string[]
+  route_ready: boolean
+  evidence_ready: boolean
   not_ready_reasons?: string[]
 }
 
@@ -203,6 +201,7 @@ export async function updateAdminModelProduct(
   productId: string,
   payload: {
     name?: string
+    developer_key?: string
     description?: string
     recommended_model_id?: number
     status?: CatalogStatus
@@ -317,6 +316,7 @@ export async function updateAdminModelRevision(
   revisionId: string,
   payload: {
     capability_schema?: string
+    schema_version?: number
     validate?: boolean
     expected_version: number
   },
@@ -369,7 +369,11 @@ export async function createAdminRevisionBinding(
 export async function updateAdminEndpointBinding(
   bindingId: string,
   payload: {
+    channel_id?: number
+    upstream_model?: string
+    protocol?: string
     operation_scenarios?: OperationScenario[]
+    execution_config?: Record<string, unknown>
     status?: BindingStatus
     expected_version: number
   },

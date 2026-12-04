@@ -27,9 +27,11 @@ import { MaaSTenantWorkspace } from '../index'
 import type {
   MaaSOrganization,
   MaaSOrganizationDetail,
+  MaaSOrganizationMember,
   MaaSProject,
   MaaSProjectDetail,
   MaaSProjectKey,
+  MaaSProjectMember,
   MaaSProjectModelPolicy,
 } from '../types'
 
@@ -166,14 +168,44 @@ const keyTwo: MaaSProjectKey = {
 }
 
 const policyOne: MaaSProjectModelPolicy = {
-  id: 11,
-  organization_id: 1,
-  project_id: 101,
-  catalog_model_id: 501,
   model_id: 'mdl_gpt_preview',
   operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
   status: 'active',
   version: 4,
+  created_at: 1700000000,
+  updated_at: 1700000000,
+}
+
+const orgOwnerMember: MaaSOrganizationMember = {
+  id: 1,
+  organization_id: 1,
+  user_id: 10,
+  role: 'owner',
+  status: 'active',
+  version: 1,
+  created_at: 1700000000,
+  updated_at: 1700000000,
+}
+
+const orgAdminMember: MaaSOrganizationMember = {
+  id: 2,
+  organization_id: 1,
+  user_id: 22,
+  role: 'admin',
+  status: 'active',
+  version: 2,
+  created_at: 1700000000,
+  updated_at: 1700000000,
+}
+
+const projectDevMember: MaaSProjectMember = {
+  id: 3,
+  organization_id: 1,
+  project_id: 101,
+  user_id: 22,
+  role: 'developer',
+  status: 'active',
+  version: 1,
   created_at: 1700000000,
   updated_at: 1700000000,
 }
@@ -195,6 +227,10 @@ function renderWorkspace(
       project_id: string
       name?: string
     }) => Promise<string>
+    requestTransferOwnershipProof?: (ctx: {
+      organization_id: string
+      target_user_id: number
+    }) => Promise<string>
   }
 ) {
   const queryClient = createTestQueryClient()
@@ -206,6 +242,7 @@ function renderWorkspace(
       >
         <MaaSTenantWorkspace
           requestKeyCreateProof={options?.requestKeyCreateProof}
+          requestTransferOwnershipProof={options?.requestTransferOwnershipProof}
         />
       </MaaSTenantProvider>
     </QueryClientProvider>
@@ -271,7 +308,15 @@ describe('MaaSTenantWorkspace', () => {
           },
         })
       }
-      if (url.endsWith('/model-policies')) {
+      if (url.endsWith('/model-policies') || url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/members')) {
         return Promise.resolve({
           data: {
             success: true,
@@ -356,6 +401,14 @@ describe('MaaSTenantWorkspace', () => {
           data: {
             success: true,
             data: { items: [policyOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
           },
         })
       }
@@ -480,6 +533,14 @@ describe('MaaSTenantWorkspace', () => {
           },
         })
       }
+      if (url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
 
@@ -561,6 +622,14 @@ describe('MaaSTenantWorkspace', () => {
           },
         })
       }
+      if (url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
 
@@ -590,7 +659,7 @@ describe('MaaSTenantWorkspace', () => {
     })
   })
 
-  test('disables key management actions when project member lacks can_manage_keys permission', async () => {
+  test('gates project keys query and renders read-only permission notice when project member lacks can_manage_keys permission', async () => {
     mockedApi.get.mockImplementation((url: string) => {
       if (url === '/api/maas/v1/organizations') {
         return Promise.resolve({
@@ -618,15 +687,15 @@ describe('MaaSTenantWorkspace', () => {
           data: { success: true, data: projectViewerDetail },
         })
       }
-      if (url === '/api/maas/v1/projects/proj_viewer/keys') {
+      if (url === '/api/maas/v1/projects/proj_viewer/model-policies') {
         return Promise.resolve({
           data: {
             success: true,
-            data: { items: [keyOne], total: 1, page: 1, size: 20 },
+            data: { items: [], total: 0, page: 1, size: 20 },
           },
         })
       }
-      if (url === '/api/maas/v1/projects/proj_viewer/model-policies') {
+      if (url.endsWith('/members')) {
         return Promise.resolve({
           data: {
             success: true,
@@ -642,13 +711,17 @@ describe('MaaSTenantWorkspace', () => {
       initialProjectId: 'proj_viewer',
     })
 
-    const createBtn = await screen.findByRole('button', {
+    expect(
+      await screen.findByTestId('maas-keys-readonly-notice')
+    ).toBeInTheDocument()
+    const createBtn = screen.getByRole('button', {
       name: /Create Project Key/i,
     })
-    const revokeBtn = await screen.findByRole('button', { name: /Revoke Key/i })
-
     expect(createBtn).toBeDisabled()
-    expect(revokeBtn).toBeDisabled()
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/projects/proj_viewer/keys',
+      expect.anything()
+    )
   })
 
   test('creates an organization (T02), refreshes list, and automatically switches to the new organization', async () => {
@@ -710,6 +783,14 @@ describe('MaaSTenantWorkspace', () => {
         })
       }
       if (url.endsWith('/keys') || url.endsWith('/model-policies')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/members')) {
         return Promise.resolve({
           data: {
             success: true,
@@ -823,6 +904,14 @@ describe('MaaSTenantWorkspace', () => {
           },
         })
       }
+      if (url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
 
@@ -914,6 +1003,14 @@ describe('MaaSTenantWorkspace', () => {
           data: {
             success: true,
             data: { items: [policyOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
           },
         })
       }
@@ -1049,6 +1146,14 @@ describe('MaaSTenantWorkspace', () => {
           },
         })
       }
+      if (url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
 
@@ -1072,9 +1177,19 @@ describe('MaaSTenantWorkspace', () => {
     // Table shows public_model_id instead of raw model_id
     expect(await screen.findByText('gpt-4o-preview')).toBeInTheDocument()
 
-    // M02 dropdown selection populates opaque model_id
+    // M02 dropdown selection queries catalog with active org/project scope and populates opaque model_id
     fireEvent.click(screen.getByRole('button', { name: /Add Model Policy/i }))
     const catalogSelect = await screen.findByLabelText('Catalog Model')
+    expect(mockedApi.get).toHaveBeenCalledWith(
+      '/maas/v1/catalog/models',
+      expect.objectContaining({
+        params: expect.objectContaining({
+          organization_id: 'org_alpha',
+          project_id: 'proj_one',
+          size: 100,
+        }),
+      })
+    )
     fireEvent.change(catalogSelect, { target: { value: 'mdl_opaque_09' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save Policy' }))
 
@@ -1107,5 +1222,388 @@ describe('MaaSTenantWorkspace', () => {
     expect(
       (screen.getByLabelText('Expiration') as HTMLSelectElement).value
     ).toBe('default_90d')
+  })
+
+  test('renders cold-start onboarding empty state with Create Organization action when user has 0 organizations', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace()
+
+    expect(await screen.findByText('Welcome to MaaS')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Organization')).not.toBeInTheDocument()
+    expect(screen.queryByText('No project selected')).not.toBeInTheDocument()
+
+    const createBtn = screen.getByRole('button', {
+      name: /Create Organization/i,
+    })
+    fireEvent.click(createBtn)
+    expect(
+      await screen.findByLabelText('Organization Name')
+    ).toBeInTheDocument()
+  })
+
+  test('edits active organization (T04) and active project (T13)', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (
+        url.endsWith('/keys') ||
+        url.endsWith('/model-policies') ||
+        url.endsWith('/members')
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.patch.mockResolvedValue({
+      data: { success: true, data: { ...orgAlpha, name: 'Alpha Renamed' } },
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    const editOrgBtn = await screen.findByRole('button', {
+      name: /Edit Organization/i,
+    })
+    fireEvent.click(editOrgBtn)
+    fireEvent.change(await screen.findByLabelText('Organization Name'), {
+      target: { value: 'Alpha Renamed' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations/org_alpha',
+        { name: 'Alpha Renamed', status: 'active', expected_version: 1 },
+        expect.any(Object)
+      )
+    })
+
+    const editProjectBtn = await screen.findByRole('button', {
+      name: /Edit Project/i,
+    })
+    fireEvent.click(editProjectBtn)
+    fireEvent.change(await screen.findByLabelText('Project Name'), {
+      target: { value: 'Project One Updated' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/projects/proj_one',
+        {
+          name: 'Project One Updated',
+          status: 'active',
+          expected_version: 1,
+        },
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('manages org/project members (T06, T08, T15) and transfers ownership with security proof (T09)', async () => {
+    const transferProofSpy = vi.fn().mockResolvedValue('proof_tok_t09')
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/members') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [orgOwnerMember, orgAdminMember],
+              total: 2,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/members') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [projectDevMember],
+              total: 1,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url.endsWith('/keys') || url.endsWith('/model-policies')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockResolvedValue({
+      data: { success: true, data: orgAlpha },
+    })
+    mockedApi.delete.mockResolvedValue({
+      data: { success: true },
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+      requestTransferOwnershipProof: transferProofSpy,
+    })
+
+    // Add organization member (T06)
+    const addOrgMemberBtn = await screen.findByRole('button', {
+      name: /Add Organization Member/i,
+    })
+    fireEvent.click(addOrgMemberBtn)
+    fireEvent.change(await screen.findByLabelText('User ID'), {
+      target: { value: '55' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add Member' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations/org_alpha/members',
+        { user_id: 55, role: 'member' },
+        expect.any(Object)
+      )
+    })
+
+    // Transfer ownership (T09)
+    const transferBtn = screen.getByRole('button', {
+      name: /Transfer Ownership/i,
+    })
+    fireEvent.click(transferBtn)
+    fireEvent.change(await screen.findByLabelText('Target User ID'), {
+      target: { value: '22' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Transfer' }))
+
+    await waitFor(() => {
+      expect(transferProofSpy).toHaveBeenCalledWith({
+        organization_id: 'org_alpha',
+        target_user_id: 22,
+      })
+    })
+    expect(mockedApi.post).toHaveBeenCalledWith(
+      '/api/maas/v1/organizations/org_alpha/transfer-ownership',
+      { target_user_id: 22, expected_version: 1 },
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'proof_tok_t09' },
+      })
+    )
+  })
+
+  test('displays key scopes, shows 0-scopes hint on create, edits key (K04), validates policy limits JSON, and paginates tables', async () => {
+    const scopedKey: MaaSProjectKey = {
+      ...keyOne,
+      scopes: [
+        {
+          model_id: 'mdl_gpt_preview',
+          operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+        },
+      ],
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/keys') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [scopedKey], total: 25, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one/model-policies') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [policyOne], total: 25, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/members') || url === '/maas/v1/catalog/models') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.patch.mockResolvedValueOnce({
+      data: { success: true, data: { ...scopedKey, name: 'Renamed Key' } },
+    })
+    mockedApi.put.mockResolvedValueOnce({
+      data: { success: true, data: { ...policyOne, limits: { rpm: 60 } } },
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    // Key scopes summary & pagination controls are visible
+    expect(
+      await screen.findByText('1 models / 1 scenarios')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('maas-keys-pagination')).toBeInTheDocument()
+    expect(screen.getByTestId('maas-policies-pagination')).toBeInTheDocument()
+
+    // Create key dialog shows non-blocking hint when 0 scopes are selected
+    fireEvent.click(screen.getByRole('button', { name: /Create Project Key/i }))
+    expect(
+      await screen.findByTestId('maas-key-empty-scopes-hint')
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    // Edit Key (K04)
+    fireEvent.click(screen.getByRole('button', { name: /Edit Key/i }))
+    fireEvent.change(await screen.findByLabelText('Key Name'), {
+      target: { value: 'Renamed Key' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/projects/proj_one/keys/key_one',
+        expect.objectContaining({
+          name: 'Renamed Key',
+          expected_version: 3,
+          scopes: [
+            {
+              model_id: 'mdl_gpt_preview',
+              operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+            },
+          ],
+        }),
+        expect.any(Object)
+      )
+    })
+
+    // Policy limits JSON validation & submission (M02)
+    fireEvent.click(screen.getByRole('button', { name: /Edit Policy/i }))
+    const limitsInput = await screen.findByLabelText('Limits (JSON)')
+    fireEvent.change(limitsInput, { target: { value: '[1, 2, 3]' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Policy' }))
+
+    expect(
+      await screen.findByTestId('maas-policy-limits-error')
+    ).toBeInTheDocument()
+    expect(mockedApi.put).not.toHaveBeenCalled()
+
+    fireEvent.change(limitsInput, { target: { value: '{"rpm": 60}' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Policy' }))
+
+    await waitFor(() => {
+      expect(mockedApi.put).toHaveBeenCalledWith(
+        '/api/maas/v1/projects/proj_one/model-policies/mdl_gpt_preview',
+        expect.objectContaining({
+          limits: { rpm: 60 },
+          expected_version: 4,
+        }),
+        expect.any(Object)
+      )
+    })
   })
 })

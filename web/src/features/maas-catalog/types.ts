@@ -82,5 +82,4 @@ export interface CatalogModelCapabilities {
   operation_scenarios: OperationScenario[]
   callable: boolean
   not_ready_reasons: string[]
-  capability_schema?: Record<string, unknown>
 }

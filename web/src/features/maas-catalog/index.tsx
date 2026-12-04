@@ -39,16 +39,25 @@ import {
 import { TitledCard } from '@/components/ui/titled-card'
 import { maasQueryKeys } from '@/features/maas-tenant/query-keys'
 import type { MaaSModality, MaaSOperation } from '@/features/maas-tenant/types'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { listCatalogModels } from './api'
 import { MaaSModelDetail } from './model-detail'
-import type { CatalogModelSummary, CatalogScopeParams } from './types'
+import type {
+  CatalogModelSummary,
+  CatalogScopeParams,
+  CatalogStatus,
+  CatalogVisibility,
+} from './types'
 
 export interface MaaSCatalogWorkspaceProps {
   scope?: CatalogScopeParams
   initialSelectedModelId?: string | null
   onSelectModel?: (modelId: string) => void
 }
+
+const CATALOG_PAGE_SIZE = 20
 
 const OPERATIONS: MaaSOperation[] = [
   'chat',
@@ -62,10 +71,62 @@ const OPERATIONS: MaaSOperation[] = [
 
 const MODALITIES: MaaSModality[] = ['text', 'image', 'video', 'audio']
 
+function getVisibilityLabel(
+  visibility: CatalogVisibility,
+  t: (key: string) => string
+): string {
+  switch (visibility) {
+    case 'public':
+      return t('Public')
+    case 'private':
+      return t('Private')
+    case 'unlisted':
+      return t('Unlisted')
+    default:
+      return t(visibility)
+  }
+}
+
+function getCatalogStatusLabel(
+  status: CatalogStatus,
+  t: (key: string) => string
+): string {
+  switch (status) {
+    case 'active':
+      return t('Active')
+    case 'disabled':
+      return t('Disabled')
+    case 'archived':
+      return t('Archived')
+    default:
+      return t(status)
+  }
+}
+
+function getModalityLabel(
+  modality: MaaSModality,
+  t: (key: string) => string
+): string {
+  switch (modality) {
+    case 'text':
+      return t('Text')
+    case 'image':
+      return t('Image')
+    case 'video':
+      return t('Video')
+    case 'audio':
+      return t('Audio')
+    default:
+      return t(modality)
+  }
+}
+
 export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [operation, setOperation] = React.useState<MaaSOperation | ''>('')
   const [modality, setModality] = React.useState<MaaSModality | ''>('')
+  const [page, setPage] = React.useState(1)
   const [selectedModelId, setSelectedModelId] = React.useState<string | null>(
     props.initialSelectedModelId ?? null
   )
@@ -78,9 +139,10 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
     [props.scope?.organization_id, props.scope?.project_id]
   )
 
-  // Clear selected model detail when project/org scope changes so previous project data is never leaked.
+  // Clear selected model detail and reset pagination when project/org scope changes.
   React.useEffect(() => {
     setSelectedModelId(props.initialSelectedModelId ?? null)
+    setPage(1)
   }, [
     props.scope?.organization_id,
     props.scope?.project_id,
@@ -88,7 +150,12 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
   ])
 
   const modelsQuery = useQuery({
-    queryKey: maasQueryKeys.catalogModels(scopeKey, { operation, modality }),
+    queryKey: maasQueryKeys.catalogModels(scopeKey, {
+      operation,
+      modality,
+      page,
+      size: CATALOG_PAGE_SIZE,
+    }),
     queryFn: ({ signal }) =>
       listCatalogModels(
         {
@@ -96,6 +163,8 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
           project_id: props.scope?.project_id,
           operation,
           modality,
+          page,
+          size: CATALOG_PAGE_SIZE,
         },
         signal
       ),
@@ -121,16 +190,67 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
         ),
       },
       {
+        id: 'developer_key',
+        header: t('Developer'),
+        cell: (row) => (
+          <span className='text-muted-foreground text-sm'>
+            {row.developer_key || '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'operations',
+        header: t('Operations'),
+        cell: (row) => {
+          const ops = row.operations ?? []
+          if (ops.length === 0) {
+            return <span className='text-muted-foreground text-sm'>—</span>
+          }
+          return (
+            <div className='flex flex-wrap gap-1'>
+              {ops.map((op) => (
+                <Badge key={op} variant='secondary'>
+                  {op}
+                </Badge>
+              ))}
+            </div>
+          )
+        },
+      },
+      {
+        id: 'modalities',
+        header: t('Modalities'),
+        cell: (row) => {
+          const mods = row.modalities ?? []
+          if (mods.length === 0) {
+            return <span className='text-muted-foreground text-sm'>—</span>
+          }
+          return (
+            <div className='flex flex-wrap gap-1'>
+              {mods.map((mod) => (
+                <Badge key={mod} variant='outline'>
+                  {getModalityLabel(mod, t)}
+                </Badge>
+              ))}
+            </div>
+          )
+        },
+      },
+      {
         id: 'visibility',
         header: t('Visibility'),
-        cell: (row) => <Badge variant='outline'>{row.visibility}</Badge>,
+        cell: (row) => (
+          <Badge variant='outline'>
+            {getVisibilityLabel(row.visibility, t)}
+          </Badge>
+        ),
       },
       {
         id: 'status',
         header: t('Status'),
         cell: (row) => (
           <StatusBadge
-            label={row.status}
+            label={getCatalogStatusLabel(row.status, t)}
             variant={row.status === 'active' ? 'success' : 'neutral'}
             copyable={false}
           />
@@ -154,6 +274,11 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
     [handleSelectModel, t]
   )
 
+  const totalModels = modelsQuery.data?.total ?? 0
+  const pageSize = modelsQuery.data?.size || CATALOG_PAGE_SIZE
+  const totalPages = Math.max(1, Math.ceil(totalModels / pageSize))
+  const showPagination = totalModels > pageSize || page > 1
+
   const renderModelsContent = () => {
     if (modelsQuery.isLoading) {
       return <LoadingState message={t('Loading model catalog...')} />
@@ -167,20 +292,58 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
       )
     }
     return (
-      <StaticDataTable
-        columns={columns}
-        data={modelsQuery.data?.items ?? []}
-        getRowKey={(row) => row.model_id}
-        emptyContent={
-          <EmptyState
-            className='min-h-[160px]'
-            title={t('No catalog models found')}
-            description={t(
-              'Adjust the filters or check project model permissions.'
-            )}
-          />
-        }
-      />
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={columns}
+          data={modelsQuery.data?.items ?? []}
+          getRowKey={(row) => row.model_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[160px]'
+              title={t('No catalog models found')}
+              description={t(
+                'Adjust the filters or check project model permissions.'
+              )}
+            />
+          }
+        />
+        {showPagination && (
+          <div
+            className='flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm'
+            data-testid='maas-catalog-pagination'
+          >
+            <span className='text-muted-foreground'>
+              {t('Page {{page}} of {{totalPages}} ({{total}} total)', {
+                page: formatNumber(page, locale),
+                totalPages: formatNumber(totalPages, locale),
+                total: formatNumber(totalModels, locale),
+              })}
+            </span>
+            <div className='flex items-center gap-2'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={page <= 1}
+                onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+              >
+                {t('Previous')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={page >= totalPages}
+                onClick={() =>
+                  setPage((prev) => Math.min(totalPages, prev + 1))
+                }
+              >
+                {t('Next')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
     )
   }
 
@@ -203,9 +366,10 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
               aria-label={t('Operation')}
               className='w-full'
               value={operation}
-              onChange={(event) =>
+              onChange={(event) => {
                 setOperation(event.target.value as MaaSOperation | '')
-              }
+                setPage(1)
+              }}
             >
               <NativeSelectOption value=''>
                 {t('All operations')}
@@ -225,16 +389,17 @@ export function MaaSCatalogWorkspace(props: MaaSCatalogWorkspaceProps) {
               aria-label={t('Modality')}
               className='w-full'
               value={modality}
-              onChange={(event) =>
+              onChange={(event) => {
                 setModality(event.target.value as MaaSModality | '')
-              }
+                setPage(1)
+              }}
             >
               <NativeSelectOption value=''>
                 {t('All modalities')}
               </NativeSelectOption>
               {MODALITIES.map((mod) => (
                 <NativeSelectOption key={mod} value={mod}>
-                  {mod}
+                  {getModalityLabel(mod, t)}
                 </NativeSelectOption>
               ))}
             </NativeSelect>

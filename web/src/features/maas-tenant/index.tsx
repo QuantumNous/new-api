@@ -21,7 +21,9 @@ import {
   AlertTriangle,
   Building2,
   FolderKanban,
+  Info,
   KeyRound,
+  Lock,
   Pencil,
   Plus,
   ShieldCheck,
@@ -53,6 +55,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
 import { TitledCard } from '@/components/ui/titled-card'
 import {
   SecureVerificationDialog,
@@ -74,9 +77,16 @@ import {
   listProjectKeys,
   listProjectModelPolicies,
   revokeProjectKey,
+  updateOrganization,
+  updateProject,
+  updateProjectKey,
   upsertProjectModelPolicy,
 } from './api'
 import { useMaaSTenant } from './context'
+import {
+  MaaSMembersPanel,
+  type RequestTransferOwnershipProofFn,
+} from './members-panel'
 import { maasQueryKeys } from './query-keys'
 import {
   DEFAULT_PROJECT_KEY_TTL_DAYS,
@@ -88,6 +98,8 @@ import {
   type MaaSProjectModelPolicy,
   type OperationScenario,
   type PolicyStatus,
+  type TenantStatus,
+  type UpdateProjectKeyPayload,
 } from './types'
 
 export type RequestKeyProofFn = (context: {
@@ -101,9 +113,16 @@ export interface MaaSTenantWorkspaceProps {
    * Revoking keys (K05) intentionally executes without MFA barriers.
    */
   requestKeyCreateProof?: RequestKeyProofFn
+  /**
+   * Optional security proof provider for `maas.org.transfer_ownership` (T09).
+   */
+  requestTransferOwnershipProof?: RequestTransferOwnershipProofFn
 }
 
 type KeyExpirationOption = 'default_90d' | 'never'
+type EditKeyExpirationOption = 'keep' | 'default_90d' | 'never'
+
+const TABLE_PAGE_SIZE = 20
 
 function formatKeyExpiry(
   expiresAt: number,
@@ -116,11 +135,71 @@ function formatKeyExpiry(
   return new Date(expiresAt * 1000).toLocaleDateString(locale)
 }
 
-function getStatusVariant(status: string): 'success' | 'danger' | 'warning' | 'neutral' {
+function getStatusVariant(
+  status: string
+): 'success' | 'danger' | 'warning' | 'neutral' {
   if (status === 'active') return 'success'
   if (status === 'revoked' || status === 'disabled') return 'danger'
   if (status === 'suspended') return 'warning'
   return 'neutral'
+}
+
+function getStatusLabel(status: string, t: (key: string) => string): string {
+  switch (status) {
+    case 'active':
+      return t('Active')
+    case 'revoked':
+      return t('Revoked')
+    case 'suspended':
+      return t('Suspended')
+    case 'disabled':
+      return t('Disabled')
+    default:
+      return t(status)
+  }
+}
+
+function formatLimitsForEditor(
+  limits: Record<string, unknown> | string | undefined
+): string {
+  if (!limits) return ''
+  if (typeof limits === 'string') {
+    const trimmed = limits.trim()
+    if (!trimmed) return ''
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        return JSON.stringify(parsed, null, 2)
+      }
+    } catch {
+      return trimmed
+    }
+    return trimmed
+  }
+  if (Object.keys(limits).length === 0) return ''
+  return JSON.stringify(limits, null, 2)
+}
+
+function parseLimitsJson(
+  text: string
+): { value: Record<string, unknown> | undefined; valid: boolean } {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return { value: undefined, valid: true }
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      return { value: parsed as Record<string, unknown>, valid: true }
+    }
+    return { value: undefined, valid: false }
+  } catch {
+    return { value: undefined, valid: false }
+  }
 }
 
 const SCOPE_KEY_SEP = '\0'
@@ -139,23 +218,77 @@ function encodeScopeSelection(modelId: string, item: OperationScenario): string 
   return `${modelId}${SCOPE_KEY_SEP}${item.operation}${SCOPE_KEY_SEP}${item.scenario}`
 }
 
-function buildKeyModelScopes(
+interface ScopeCandidateGroup {
+  model_id: string
+  display_label: string
+  operation_scenarios: OperationScenario[]
+}
+
+function buildScopeCandidateGroups(
   policies: MaaSProjectModelPolicy[],
+  existingScopes?: KeyModelScope[]
+): ScopeCandidateGroup[] {
+  const map = new Map<string, ScopeCandidateGroup>()
+
+  for (const policy of policies) {
+    map.set(policy.model_id, {
+      model_id: policy.model_id,
+      display_label: policy.public_model_id || policy.model_id,
+      operation_scenarios: [...policy.operation_scenarios],
+    })
+  }
+
+  for (const scope of existingScopes ?? []) {
+    const existing = map.get(scope.model_id)
+    if (!existing) {
+      map.set(scope.model_id, {
+        model_id: scope.model_id,
+        display_label: scope.model_id,
+        operation_scenarios: [...scope.operation_scenarios],
+      })
+      continue
+    }
+    for (const sc of scope.operation_scenarios) {
+      const hasScenario = existing.operation_scenarios.some(
+        (item) =>
+          item.operation === sc.operation && item.scenario === sc.scenario
+      )
+      if (!hasScenario) {
+        existing.operation_scenarios.push(sc)
+      }
+    }
+  }
+
+  return [...map.values()]
+}
+
+function buildKeyModelScopes(
+  groups: ScopeCandidateGroup[],
   selectedKeys: Set<string>
 ): KeyModelScope[] {
   const scopes: KeyModelScope[] = []
-  for (const policy of policies) {
-    const matched = policy.operation_scenarios.filter((sc) =>
-      selectedKeys.has(encodeScopeSelection(policy.model_id, sc))
+  for (const group of groups) {
+    const matched = group.operation_scenarios.filter((sc) =>
+      selectedKeys.has(encodeScopeSelection(group.model_id, sc))
     )
     if (matched.length > 0) {
       scopes.push({
-        model_id: policy.model_id,
+        model_id: group.model_id,
         operation_scenarios: matched,
       })
     }
   }
   return scopes
+}
+
+function extractScopeKeys(scopes: KeyModelScope[]): string[] {
+  const keys: string[] = []
+  for (const scope of scopes) {
+    for (const sc of scope.operation_scenarios) {
+      keys.push(encodeScopeSelection(scope.model_id, sc))
+    }
+  }
+  return keys
 }
 
 export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
@@ -167,9 +300,22 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
 
   const [createOrgDialogOpen, setCreateOrgDialogOpen] = React.useState(false)
   const [newOrgName, setNewOrgName] = React.useState('')
+  const [editOrgDialogOpen, setEditOrgDialogOpen] = React.useState(false)
+  const [editOrgName, setEditOrgName] = React.useState('')
+  const [editOrgStatus, setEditOrgStatus] =
+    React.useState<TenantStatus>('active')
+
   const [createProjectDialogOpen, setCreateProjectDialogOpen] =
     React.useState(false)
   const [newProjectName, setNewProjectName] = React.useState('')
+  const [editProjectDialogOpen, setEditProjectDialogOpen] =
+    React.useState(false)
+  const [editProjectName, setEditProjectName] = React.useState('')
+  const [editProjectStatus, setEditProjectStatus] =
+    React.useState<TenantStatus>('active')
+
+  const [keysPage, setKeysPage] = React.useState(1)
+  const [policiesPage, setPoliciesPage] = React.useState(1)
 
   const [policyDialogOpen, setPolicyDialogOpen] = React.useState(false)
   const [editingPolicy, setEditingPolicy] =
@@ -182,6 +328,10 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     React.useState<MaaSOperation>('chat')
   const [customScenarioName, setCustomScenarioName] = React.useState('')
   const [policyStatus, setPolicyStatus] = React.useState<PolicyStatus>('active')
+  const [policyLimitsText, setPolicyLimitsText] = React.useState('')
+  const [policyLimitsError, setPolicyLimitsError] = React.useState<
+    string | null
+  >(null)
 
   const [createDialogOpen, setCreateDialogOpen] = React.useState(false)
   const [keyName, setKeyName] = React.useState('')
@@ -193,11 +343,23 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     null
   )
 
+  const [editingKey, setEditingKey] = React.useState<MaaSProjectKey | null>(
+    null
+  )
+  const [editKeyName, setEditKeyName] = React.useState('')
+  const [editKeyExpirationMode, setEditKeyExpirationMode] =
+    React.useState<EditKeyExpirationOption>('keep')
+  const [editKeyScopeKeys, setEditKeyScopeKeys] = React.useState<string[]>([])
+
   const activeProjectId = tenant.project?.public_id ?? null
   const activeOrgId = tenant.organization?.public_id ?? null
   const canManageOrg = Boolean(
     tenant.organizationDetail?.permissions.can_manage ??
       tenant.organization?.permissions?.can_manage
+  )
+  const canTransferOwnership = Boolean(
+    tenant.organizationDetail?.permissions.can_transfer_ownership ??
+      tenant.organization?.permissions?.can_transfer_ownership
   )
   const canManageProject = Boolean(
     tenant.projectDetail?.permissions.can_manage ??
@@ -209,28 +371,48 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
   )
 
   const keysQuery = useQuery({
-    queryKey: maasQueryKeys.projectKeys(activeOrgId, activeProjectId ?? ''),
+    queryKey: maasQueryKeys.projectKeys(activeOrgId, activeProjectId ?? '', {
+      page: keysPage,
+      size: TABLE_PAGE_SIZE,
+    }),
     queryFn: ({ signal }) =>
-      listProjectKeys(activeProjectId as string, undefined, signal),
-    enabled: Boolean(activeProjectId),
+      listProjectKeys(
+        activeProjectId as string,
+        { page: keysPage, size: TABLE_PAGE_SIZE },
+        signal
+      ),
+    enabled: Boolean(activeProjectId) && canManageKeys,
   })
 
   const policiesQuery = useQuery({
     queryKey: maasQueryKeys.projectModelPolicies(
       activeOrgId,
-      activeProjectId ?? ''
+      activeProjectId ?? '',
+      { page: policiesPage, size: TABLE_PAGE_SIZE }
     ),
     queryFn: ({ signal }) =>
-      listProjectModelPolicies(activeProjectId as string, undefined, signal),
+      listProjectModelPolicies(
+        activeProjectId as string,
+        { page: policiesPage, size: TABLE_PAGE_SIZE },
+        signal
+      ),
     enabled: Boolean(activeProjectId),
   })
 
   const catalogModelsQuery = useQuery({
     queryKey: maasQueryKeys.catalogModels(
-      { organizationId: null, projectId: null },
+      { organizationId: activeOrgId, projectId: activeProjectId },
       { purpose: 'policy-picker', size: 100 }
     ),
-    queryFn: ({ signal }) => listCatalogModels({ size: 100 }, signal),
+    queryFn: ({ signal }) =>
+      listCatalogModels(
+        {
+          organization_id: activeOrgId ?? undefined,
+          project_id: activeProjectId ?? undefined,
+          size: 100,
+        },
+        signal
+      ),
     enabled: policyDialogOpen && !editingPolicy,
   })
 
@@ -247,21 +429,38 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     [policiesQuery.data?.items]
   )
 
+  const createKeyScopeGroups = React.useMemo(
+    () => buildScopeCandidateGroups(activePolicies),
+    [activePolicies]
+  )
+
+  const editKeyScopeGroups = React.useMemo(
+    () => buildScopeCandidateGroups(activePolicies, editingKey?.scopes),
+    [activePolicies, editingKey?.scopes]
+  )
+
   // Reset transient dialogs when switching organizations or projects.
   React.useEffect(() => {
     setCreateProjectDialogOpen(false)
     setNewProjectName('')
+    setEditOrgDialogOpen(false)
   }, [activeOrgId])
 
   React.useEffect(() => {
+    setKeysPage(1)
+    setPoliciesPage(1)
+    setEditProjectDialogOpen(false)
     setRevealedKey(null)
     setKeyToRevoke(null)
+    setEditingKey(null)
     setCreateDialogOpen(false)
     setKeyName('')
     setExpirationMode('default_90d')
     setSelectedScopeKeys([])
     setPolicyDialogOpen(false)
     setEditingPolicy(null)
+    setPolicyLimitsText('')
+    setPolicyLimitsError(null)
   }, [activeProjectId])
 
   const createOrgMutation = useMutation({
@@ -281,6 +480,49 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     },
   })
 
+  const updateOrgMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      organizationId: string
+      name: string
+      status: TenantStatus
+      expected_version: number
+    }) =>
+      updateOrganization(input.organizationId, {
+        name: input.name,
+        status: input.status,
+        expected_version: input.expected_version,
+      }),
+    onSuccess: (_updated, input) => {
+      setEditOrgDialogOpen(false)
+      toast.success(t('Organization updated'))
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.organizations(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.organization(input.organizationId),
+      })
+    },
+    onError: (error, input) => {
+      if (getServerErrorStatus(error) === 409) {
+        setEditOrgDialogOpen(false)
+        void queryClient.invalidateQueries({
+          queryKey: maasQueryKeys.organizations(),
+        })
+        void queryClient.invalidateQueries({
+          queryKey: maasQueryKeys.organization(input.organizationId),
+        })
+        toast.error(
+          t(
+            'Resource was modified by another request. Data has been refreshed; please retry.'
+          )
+        )
+        return
+      }
+      handleServerError(error, t('Failed to update organization'))
+    },
+  })
+
   const createProjectMutation = useMutation({
     retry: false,
     mutationFn: (input: { organizationId: string; name: string }) =>
@@ -296,6 +538,53 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     },
     onError: (error) => {
       handleServerError(error, t('Failed to create project'))
+    },
+  })
+
+  const updateProjectMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      projectId: string
+      name: string
+      status: TenantStatus
+      expected_version: number
+    }) =>
+      updateProject(input.projectId, {
+        name: input.name,
+        status: input.status,
+        expected_version: input.expected_version,
+      }),
+    onSuccess: (_updated, input) => {
+      setEditProjectDialogOpen(false)
+      toast.success(t('Project updated'))
+      if (activeOrgId) {
+        void queryClient.invalidateQueries({
+          queryKey: maasQueryKeys.organizationProjects(activeOrgId),
+        })
+      }
+      void queryClient.invalidateQueries({
+        queryKey: maasQueryKeys.project(activeOrgId, input.projectId),
+      })
+    },
+    onError: (error, input) => {
+      if (getServerErrorStatus(error) === 409) {
+        setEditProjectDialogOpen(false)
+        if (activeOrgId) {
+          void queryClient.invalidateQueries({
+            queryKey: maasQueryKeys.organizationProjects(activeOrgId),
+          })
+        }
+        void queryClient.invalidateQueries({
+          queryKey: maasQueryKeys.project(activeOrgId, input.projectId),
+        })
+        toast.error(
+          t(
+            'Resource was modified by another request. Data has been refreshed; please retry.'
+          )
+        )
+        return
+      }
+      handleServerError(error, t('Failed to update project'))
     },
   })
 
@@ -318,12 +607,18 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     onSuccess: (_saved, input) => {
       setPolicyDialogOpen(false)
       setEditingPolicy(null)
+      setPolicyLimitsText('')
+      setPolicyLimitsError(null)
       toast.success(t('Model policy saved'))
       void queryClient.invalidateQueries({
-        queryKey: maasQueryKeys.projectModelPolicies(
-          activeOrgId,
-          input.projectId
-        ),
+        queryKey: [
+          'maas',
+          'org',
+          activeOrgId ?? 'unknown',
+          'project',
+          input.projectId,
+          'model-policies',
+        ],
       })
       void queryClient.invalidateQueries({
         queryKey: maasQueryKeys.project(activeOrgId, input.projectId),
@@ -342,10 +637,14 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         setPolicyDialogOpen(false)
         setEditingPolicy(null)
         void queryClient.invalidateQueries({
-          queryKey: maasQueryKeys.projectModelPolicies(
-            activeOrgId,
-            input.projectId
-          ),
+          queryKey: [
+            'maas',
+            'org',
+            activeOrgId ?? 'unknown',
+            'project',
+            input.projectId,
+            'model-policies',
+          ],
         })
         toast.error(
           t(
@@ -358,9 +657,24 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     },
   })
 
+  const handleOpenEditOrgDialog = () => {
+    if (!tenant.organization) return
+    setEditOrgName(tenant.organization.name)
+    setEditOrgStatus(tenant.organization.status)
+    setEditOrgDialogOpen(true)
+  }
+
+  const handleOpenEditProjectDialog = () => {
+    if (!tenant.project) return
+    setEditProjectName(tenant.project.name)
+    setEditProjectStatus(tenant.project.status)
+    setEditProjectDialogOpen(true)
+  }
+
   const handleOpenPolicyDialog = React.useCallback(
     (policy: MaaSProjectModelPolicy | null) => {
       setEditingPolicy(policy)
+      setPolicyLimitsError(null)
       if (policy) {
         setPolicyModelId(policy.model_id)
         setPolicyScenarios(
@@ -369,10 +683,12 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
             : []
         )
         setPolicyStatus(policy.status)
+        setPolicyLimitsText(formatLimitsForEditor(policy.limits))
       } else {
         setPolicyModelId('')
         setPolicyScenarios([{ operation: 'chat', scenario: 'default' }])
         setPolicyStatus('active')
+        setPolicyLimitsText('')
       }
       setCustomScenarioOp('chat')
       setCustomScenarioName('')
@@ -432,11 +748,18 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     const trimmedModelId = policyModelId.trim()
     if (!trimmedModelId || policyScenarios.length === 0) return
 
+    const parsedLimits = parseLimitsJson(policyLimitsText)
+    if (!parsedLimits.valid) {
+      setPolicyLimitsError(t('Limits must be a valid JSON object.'))
+      return
+    }
+    setPolicyLimitsError(null)
+
     upsertPolicyMutation.mutate({
       projectId: activeProjectId,
       modelId: trimmedModelId,
       operation_scenarios: policyScenarios,
-      limits: editingPolicy?.limits,
+      limits: parsedLimits.value,
       status: policyStatus,
       expected_version: editingPolicy?.version ?? 0,
     })
@@ -483,12 +806,64 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       toast.success(t('Project key created'))
       if (activeProjectId) {
         void queryClient.invalidateQueries({
-          queryKey: maasQueryKeys.projectKeys(activeOrgId, activeProjectId),
+          queryKey: [
+            'maas',
+            'org',
+            activeOrgId ?? 'unknown',
+            'project',
+            activeProjectId,
+            'keys',
+          ],
         })
       }
     },
     onError: (error) => {
       handleServerError(error, t('Failed to create project key'))
+    },
+  })
+
+  const updateKeyMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      projectId: string
+      keyId: string
+      payload: UpdateProjectKeyPayload
+    }) => updateProjectKey(input.projectId, input.keyId, input.payload),
+    onSuccess: (_updated, input) => {
+      setEditingKey(null)
+      toast.success(t('Project key updated'))
+      void queryClient.invalidateQueries({
+        queryKey: [
+          'maas',
+          'org',
+          activeOrgId ?? 'unknown',
+          'project',
+          input.projectId,
+          'keys',
+        ],
+      })
+    },
+    onError: (error, input) => {
+      if (getServerErrorStatus(error) === 409) {
+        setEditingKey(null)
+        void queryClient.invalidateQueries({
+          queryKey: [
+            'maas',
+            'org',
+            activeOrgId ?? 'unknown',
+            'project',
+            input.projectId,
+            'keys',
+          ],
+        })
+        toast.error(
+          t(
+            'Resource was modified by another request. Data has been refreshed; please retry.'
+          )
+        )
+        return
+      }
+      handleServerError(error, t('Failed to update project key'))
     },
   })
 
@@ -507,7 +882,14 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       toast.success(t('Project key revoked'))
       if (activeProjectId) {
         void queryClient.invalidateQueries({
-          queryKey: maasQueryKeys.projectKeys(activeOrgId, activeProjectId),
+          queryKey: [
+            'maas',
+            'org',
+            activeOrgId ?? 'unknown',
+            'project',
+            activeProjectId,
+            'keys',
+          ],
         })
       }
     },
@@ -516,7 +898,14 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         setKeyToRevoke(null)
         if (activeProjectId) {
           void queryClient.invalidateQueries({
-            queryKey: maasQueryKeys.projectKeys(activeOrgId, activeProjectId),
+            queryKey: [
+              'maas',
+              'org',
+              activeOrgId ?? 'unknown',
+              'project',
+              activeProjectId,
+              'keys',
+            ],
           })
         }
         toast.error(
@@ -539,8 +928,24 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     }
   }
 
+  const handleOpenEditKeyDialog = React.useCallback((key: MaaSProjectKey) => {
+    setEditingKey(key)
+    setEditKeyName(key.name)
+    setEditKeyExpirationMode('keep')
+    setEditKeyScopeKeys(extractScopeKeys(key.scopes ?? []))
+  }, [])
+
   const handleToggleScope = (scopeKey: string, checked: boolean) => {
     setSelectedScopeKeys((prev) => {
+      if (checked) {
+        return prev.includes(scopeKey) ? prev : [...prev, scopeKey]
+      }
+      return prev.filter((item) => item !== scopeKey)
+    })
+  }
+
+  const handleToggleEditKeyScope = (scopeKey: string, checked: boolean) => {
+    setEditKeyScopeKeys((prev) => {
       if (checked) {
         return prev.includes(scopeKey) ? prev : [...prev, scopeKey]
       }
@@ -560,7 +965,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         ? 0
         : nowSec + DEFAULT_PROJECT_KEY_TTL_SECONDS
     const scopes = buildKeyModelScopes(
-      activePolicies,
+      createKeyScopeGroups,
       new Set(selectedScopeKeys)
     )
 
@@ -570,6 +975,36 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         name: trimmedName,
         expires_at: expiresAt,
         scopes,
+      },
+    })
+  }
+
+  const handleEditKeySubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!activeProjectId || !canManageKeys || !editingKey) return
+    const trimmedName = editKeyName.trim()
+    if (!trimmedName) return
+
+    let expiresAt: number | undefined
+    if (editKeyExpirationMode === 'never') {
+      expiresAt = 0
+    } else if (editKeyExpirationMode === 'default_90d') {
+      expiresAt = Math.floor(Date.now() / 1000) + DEFAULT_PROJECT_KEY_TTL_SECONDS
+    }
+
+    const scopes = buildKeyModelScopes(
+      editKeyScopeGroups,
+      new Set(editKeyScopeKeys)
+    )
+
+    updateKeyMutation.mutate({
+      projectId: activeProjectId,
+      keyId: editingKey.public_id,
+      payload: {
+        name: trimmedName,
+        ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+        scopes,
+        expected_version: editingKey.version,
       },
     })
   }
@@ -591,11 +1026,49 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         ),
       },
       {
+        id: 'scopes',
+        header: t('Scopes'),
+        cell: (row) => {
+          const scopes = row.scopes ?? []
+          const scenarioCount = scopes.reduce(
+            (sum, item) => sum + item.operation_scenarios.length,
+            0
+          )
+          if (scopes.length === 0 || scenarioCount === 0) {
+            return (
+              <span className='text-muted-foreground text-xs'>
+                {t('No scopes')}
+              </span>
+            )
+          }
+          return (
+            <div className='flex flex-wrap items-center gap-1'>
+              <Badge variant='outline'>
+                {t('{{models}} models / {{scenarios}} scenarios', {
+                  models: formatNumber(scopes.length, locale),
+                  scenarios: formatNumber(scenarioCount, locale),
+                })}
+              </Badge>
+              {scopes.slice(0, 2).map((scope) => (
+                <Badge key={scope.model_id} variant='secondary'>
+                  {scope.model_id}
+                </Badge>
+              ))}
+              {scopes.length > 2 && (
+                <Badge variant='secondary'>
+                  +{formatNumber(scopes.length - 2, locale)}
+                </Badge>
+              )}
+            </div>
+          )
+        },
+      },
+      {
         id: 'status',
         header: t('Status'),
         cell: (row) => (
           <StatusBadge
-            label={row.status}
+            label={getStatusLabel(row.status, t)}
             variant={getStatusVariant(row.status)}
             copyable={false}
           />
@@ -614,20 +1087,32 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         id: 'actions',
         header: t('Actions'),
         cell: (row) => (
-          <Button
-            type='button'
-            size='sm'
-            variant='destructive'
-            disabled={!canManageKeys || row.status === 'revoked'}
-            onClick={() => setKeyToRevoke(row)}
-          >
-            <Trash2 className='mr-1.5 size-3.5' aria-hidden='true' />
-            {t('Revoke Key')}
-          </Button>
+          <div className='flex flex-wrap gap-2'>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={!canManageKeys || row.status === 'revoked'}
+              onClick={() => handleOpenEditKeyDialog(row)}
+            >
+              <Pencil className='mr-1.5 size-3.5' aria-hidden='true' />
+              {t('Edit Key')}
+            </Button>
+            <Button
+              type='button'
+              size='sm'
+              variant='destructive'
+              disabled={!canManageKeys || row.status === 'revoked'}
+              onClick={() => setKeyToRevoke(row)}
+            >
+              <Trash2 className='mr-1.5 size-3.5' aria-hidden='true' />
+              {t('Revoke Key')}
+            </Button>
+          </div>
         ),
       },
     ],
-    [canManageKeys, locale, t]
+    [canManageKeys, handleOpenEditKeyDialog, locale, t]
   )
 
   const policyColumns = React.useMemo<
@@ -664,7 +1149,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         header: t('Status'),
         cell: (row) => (
           <StatusBadge
-            label={row.status}
+            label={getStatusLabel(row.status, t)}
             variant={getStatusVariant(row.status)}
             copyable={false}
           />
@@ -712,7 +1197,107 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     )
   }
 
+  const createOrgDialog = (
+    <Dialog
+      open={createOrgDialogOpen}
+      onOpenChange={(open) => {
+        setCreateOrgDialogOpen(open)
+        if (!open) setNewOrgName('')
+      }}
+      title={t('Create Organization')}
+      description={t(
+        'Create an isolated organization to group projects, policies, and service keys.'
+      )}
+    >
+      <form
+        className='flex flex-col gap-4'
+        onSubmit={(event) => {
+          event.preventDefault()
+          const trimmed = newOrgName.trim()
+          if (!trimmed) return
+          createOrgMutation.mutate(trimmed)
+        }}
+      >
+        <div className='flex flex-col gap-1.5'>
+          <Label htmlFor='maas-org-name'>{t('Organization Name')}</Label>
+          <Input
+            id='maas-org-name'
+            value={newOrgName}
+            onChange={(event) => setNewOrgName(event.target.value)}
+            placeholder={t('e.g. Acme Platform Team')}
+            required
+          />
+        </div>
+        <div className='flex justify-end gap-2 pt-2'>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => setCreateOrgDialogOpen(false)}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button
+            type='submit'
+            disabled={createOrgMutation.isPending || !newOrgName.trim()}
+          >
+            {t('Create Organization')}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+
+  // Cold-start onboarding when the user has 0 organizations.
+  if (tenant.organizations.length === 0) {
+    return (
+      <div className='flex flex-col gap-6'>
+        <EmptyState
+          bordered
+          icon={Building2}
+          title={t('Welcome to MaaS')}
+          description={t(
+            'Create your first organization to manage isolated projects, model policies, and service keys.'
+          )}
+          action={
+            <Button type='button' onClick={() => setCreateOrgDialogOpen(true)}>
+              <Plus className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Create Organization')}
+            </Button>
+          }
+        />
+        {createOrgDialog}
+      </div>
+    )
+  }
+
+  const keysTotal = keysQuery.data?.total ?? 0
+  const keysPageSize = keysQuery.data?.size || TABLE_PAGE_SIZE
+  const keysTotalPages = Math.max(1, Math.ceil(keysTotal / keysPageSize))
+  const showKeysPagination = keysTotal > keysPageSize || keysPage > 1
+
+  const policiesTotal = policiesQuery.data?.total ?? 0
+  const policiesPageSize = policiesQuery.data?.size || TABLE_PAGE_SIZE
+  const policiesTotalPages = Math.max(
+    1,
+    Math.ceil(policiesTotal / policiesPageSize)
+  )
+  const showPoliciesPagination =
+    policiesTotal > policiesPageSize || policiesPage > 1
+
   const renderKeysContent = () => {
+    if (!canManageKeys) {
+      return (
+        <Alert data-testid='maas-keys-readonly-notice'>
+          <Lock className='size-4' aria-hidden='true' />
+          <AlertTitle>{t('Restricted Access')}</AlertTitle>
+          <AlertDescription>
+            {t(
+              'You do not have permission to view or manage project keys. Contact a project or organization administrator.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )
+    }
     if (keysQuery.isLoading) {
       return <LoadingState message={t('Loading project keys...')} />
     }
@@ -725,20 +1310,58 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       )
     }
     return (
-      <StaticDataTable
-        columns={keyColumns}
-        data={keysQuery.data?.items ?? []}
-        getRowKey={(row) => row.public_id}
-        emptyContent={
-          <EmptyState
-            className='min-h-[140px]'
-            title={t('No project keys yet')}
-            description={t(
-              'Create a scoped project key to authenticate MaaS requests.'
-            )}
-          />
-        }
-      />
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={keyColumns}
+          data={keysQuery.data?.items ?? []}
+          getRowKey={(row) => row.public_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[140px]'
+              title={t('No project keys yet')}
+              description={t(
+                'Create a scoped project key to authenticate MaaS requests.'
+              )}
+            />
+          }
+        />
+        {showKeysPagination && (
+          <div
+            className='flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm'
+            data-testid='maas-keys-pagination'
+          >
+            <span className='text-muted-foreground'>
+              {t('Page {{page}} of {{totalPages}} ({{total}} total)', {
+                page: formatNumber(keysPage, locale),
+                totalPages: formatNumber(keysTotalPages, locale),
+                total: formatNumber(keysTotal, locale),
+              })}
+            </span>
+            <div className='flex items-center gap-2'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={keysPage <= 1}
+                onClick={() => setKeysPage((prev) => Math.max(1, prev - 1))}
+              >
+                {t('Previous')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={keysPage >= keysTotalPages}
+                onClick={() =>
+                  setKeysPage((prev) => Math.min(keysTotalPages, prev + 1))
+                }
+              >
+                {t('Next')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
     )
   }
 
@@ -755,20 +1378,60 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       )
     }
     return (
-      <StaticDataTable
-        columns={policyColumns}
-        data={policiesQuery.data?.items ?? []}
-        getRowKey={(row) => row.model_id}
-        emptyContent={
-          <EmptyState
-            className='min-h-[140px]'
-            title={t('No model policies configured')}
-            description={t(
-              'Model access is denied by default until a policy is added.'
-            )}
-          />
-        }
-      />
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={policyColumns}
+          data={policiesQuery.data?.items ?? []}
+          getRowKey={(row) => row.model_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[140px]'
+              title={t('No model policies configured')}
+              description={t(
+                'Model access is denied by default until a policy is added.'
+              )}
+            />
+          }
+        />
+        {showPoliciesPagination && (
+          <div
+            className='flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm'
+            data-testid='maas-policies-pagination'
+          >
+            <span className='text-muted-foreground'>
+              {t('Page {{page}} of {{totalPages}} ({{total}} total)', {
+                page: formatNumber(policiesPage, locale),
+                totalPages: formatNumber(policiesTotalPages, locale),
+                total: formatNumber(policiesTotal, locale),
+              })}
+            </span>
+            <div className='flex items-center gap-2'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={policiesPage <= 1}
+                onClick={() => setPoliciesPage((prev) => Math.max(1, prev - 1))}
+              >
+                {t('Previous')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={policiesPage >= policiesTotalPages}
+                onClick={() =>
+                  setPoliciesPage((prev) =>
+                    Math.min(policiesTotalPages, prev + 1)
+                  )
+                }
+              >
+                {t('Next')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
     )
   }
 
@@ -792,6 +1455,17 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
               <Plus className='mr-1.5 size-4' aria-hidden='true' />
               {t('Create Organization')}
             </Button>
+            {tenant.organization && canManageOrg && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={handleOpenEditOrgDialog}
+              >
+                <Pencil className='mr-1.5 size-3.5' aria-hidden='true' />
+                {t('Edit Organization')}
+              </Button>
+            )}
             <Button
               type='button'
               size='sm'
@@ -846,20 +1520,33 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         </div>
 
         {tenant.project ? (
-          <div className='mt-4 flex flex-wrap items-center gap-3 border-t pt-4 text-sm'>
-            <span className='inline-flex items-center gap-1.5 font-medium'>
-              <FolderKanban className='size-4' aria-hidden='true' />
-              {tenant.project.name}
-            </span>
-            <StatusBadge
-              label={tenant.project.status}
-              variant={getStatusVariant(tenant.project.status)}
-              copyable={false}
-            />
-            <span className='text-muted-foreground'>
-              {t('Policy Version')}: v
-              {formatNumber(tenant.project.policy_version, locale)}
-            </span>
+          <div className='mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm'>
+            <div className='flex flex-wrap items-center gap-3'>
+              <span className='inline-flex items-center gap-1.5 font-medium'>
+                <FolderKanban className='size-4' aria-hidden='true' />
+                {tenant.project.name}
+              </span>
+              <StatusBadge
+                label={getStatusLabel(tenant.project.status, t)}
+                variant={getStatusVariant(tenant.project.status)}
+                copyable={false}
+              />
+              <span className='text-muted-foreground'>
+                {t('Policy Version')}: v
+                {formatNumber(tenant.project.policy_version, locale)}
+              </span>
+            </div>
+            {canManageProject && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={handleOpenEditProjectDialog}
+              >
+                <Pencil className='mr-1.5 size-3.5' aria-hidden='true' />
+                {t('Edit Project')}
+              </Button>
+            )}
           </div>
         ) : (
           <EmptyState
@@ -920,50 +1607,85 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         </TitledCard>
       )}
 
+      {/* Organization & Project Members Panel (T05-T09, T14-T17) */}
+      <MaaSMembersPanel
+        organization={tenant.organization}
+        project={tenant.project}
+        canManageOrg={canManageOrg}
+        canManageProject={canManageProject}
+        canTransferOwnership={canTransferOwnership}
+        requestTransferOwnershipProof={props.requestTransferOwnershipProof}
+      />
+
       {/* Create Organization Dialog (T02) */}
+      {createOrgDialog}
+
+      {/* Edit Organization Dialog (T04) */}
       <Dialog
-        open={createOrgDialogOpen}
-        onOpenChange={(open) => {
-          setCreateOrgDialogOpen(open)
-          if (!open) setNewOrgName('')
-        }}
-        title={t('Create Organization')}
-        description={t(
-          'Create an isolated organization to group projects, policies, and service keys.'
-        )}
+        open={editOrgDialogOpen}
+        onOpenChange={setEditOrgDialogOpen}
+        title={t('Edit Organization')}
+        description={t('Update organization name and status.')}
       >
         <form
           className='flex flex-col gap-4'
           onSubmit={(event) => {
             event.preventDefault()
-            const trimmed = newOrgName.trim()
+            if (!activeOrgId || !tenant.organization) return
+            const trimmed = editOrgName.trim()
             if (!trimmed) return
-            createOrgMutation.mutate(trimmed)
+            updateOrgMutation.mutate({
+              organizationId: activeOrgId,
+              name: trimmed,
+              status: editOrgStatus,
+              expected_version: tenant.organization.version,
+            })
           }}
         >
           <div className='flex flex-col gap-1.5'>
-            <Label htmlFor='maas-org-name'>{t('Organization Name')}</Label>
+            <Label htmlFor='maas-edit-org-name'>{t('Organization Name')}</Label>
             <Input
-              id='maas-org-name'
-              value={newOrgName}
-              onChange={(event) => setNewOrgName(event.target.value)}
-              placeholder={t('e.g. Acme Platform Team')}
+              id='maas-edit-org-name'
+              value={editOrgName}
+              onChange={(event) => setEditOrgName(event.target.value)}
               required
             />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-org-status'>{t('Status')}</Label>
+            <NativeSelect
+              id='maas-edit-org-status'
+              aria-label={t('Status')}
+              className='w-full'
+              value={editOrgStatus}
+              onChange={(event) =>
+                setEditOrgStatus(event.target.value as TenantStatus)
+              }
+            >
+              <NativeSelectOption value='active'>
+                {t('Active')}
+              </NativeSelectOption>
+              <NativeSelectOption value='suspended'>
+                {t('Suspended')}
+              </NativeSelectOption>
+              <NativeSelectOption value='disabled'>
+                {t('Disabled')}
+              </NativeSelectOption>
+            </NativeSelect>
           </div>
           <div className='flex justify-end gap-2 pt-2'>
             <Button
               type='button'
               variant='outline'
-              onClick={() => setCreateOrgDialogOpen(false)}
+              onClick={() => setEditOrgDialogOpen(false)}
             >
               {t('Cancel')}
             </Button>
             <Button
               type='submit'
-              disabled={createOrgMutation.isPending || !newOrgName.trim()}
+              disabled={updateOrgMutation.isPending || !editOrgName.trim()}
             >
-              {t('Create Organization')}
+              {t('Save Changes')}
             </Button>
           </div>
         </form>
@@ -1025,12 +1747,88 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         </form>
       </Dialog>
 
+      {/* Edit Project Dialog (T13) */}
+      <Dialog
+        open={editProjectDialogOpen}
+        onOpenChange={setEditProjectDialogOpen}
+        title={t('Edit Project')}
+        description={t('Update project name and status.')}
+      >
+        <form
+          className='flex flex-col gap-4'
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!activeProjectId || !tenant.project) return
+            const trimmed = editProjectName.trim()
+            if (!trimmed) return
+            updateProjectMutation.mutate({
+              projectId: activeProjectId,
+              name: trimmed,
+              status: editProjectStatus,
+              expected_version: tenant.project.version,
+            })
+          }}
+        >
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-project-name'>{t('Project Name')}</Label>
+            <Input
+              id='maas-edit-project-name'
+              value={editProjectName}
+              onChange={(event) => setEditProjectName(event.target.value)}
+              required
+            />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-project-status'>{t('Status')}</Label>
+            <NativeSelect
+              id='maas-edit-project-status'
+              aria-label={t('Status')}
+              className='w-full'
+              value={editProjectStatus}
+              onChange={(event) =>
+                setEditProjectStatus(event.target.value as TenantStatus)
+              }
+            >
+              <NativeSelectOption value='active'>
+                {t('Active')}
+              </NativeSelectOption>
+              <NativeSelectOption value='suspended'>
+                {t('Suspended')}
+              </NativeSelectOption>
+              <NativeSelectOption value='disabled'>
+                {t('Disabled')}
+              </NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setEditProjectDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                updateProjectMutation.isPending || !editProjectName.trim()
+              }
+            >
+              {t('Save Changes')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
       {/* Upsert Project Model Policy Dialog (M02) */}
       <Dialog
         open={policyDialogOpen}
         onOpenChange={(open) => {
           setPolicyDialogOpen(open)
-          if (!open) setEditingPolicy(null)
+          if (!open) {
+            setEditingPolicy(null)
+            setPolicyLimitsError(null)
+          }
         }}
         title={
           editingPolicy ? t('Edit Model Policy') : t('Add Model Policy')
@@ -1186,6 +1984,31 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
           </div>
 
           <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-policy-limits'>{t('Limits (JSON)')}</Label>
+            <Textarea
+              id='maas-policy-limits'
+              className='font-mono text-xs'
+              rows={3}
+              value={policyLimitsText}
+              aria-invalid={policyLimitsError !== null}
+              onChange={(event) => {
+                setPolicyLimitsText(event.target.value)
+                if (policyLimitsError) setPolicyLimitsError(null)
+              }}
+              placeholder='{"rpm": 60, "tpm": 100000}'
+            />
+            {policyLimitsError && (
+              <p
+                className='text-destructive text-xs'
+                role='alert'
+                data-testid='maas-policy-limits-error'
+              >
+                {policyLimitsError}
+              </p>
+            )}
+          </div>
+
+          <div className='flex flex-col gap-1.5'>
             <Label htmlFor='maas-policy-status'>{t('Status')}</Label>
             <NativeSelect
               id='maas-policy-status'
@@ -1227,7 +2050,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         </form>
       </Dialog>
 
-      {/* Create Project Key Dialog */}
+      {/* Create Project Key Dialog (K02) */}
       <Dialog
         open={createDialogOpen}
         onOpenChange={handleCreateKeyDialogOpenChange}
@@ -1287,7 +2110,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
             <p className='text-muted-foreground text-xs'>
               {t('Select allowed models and operation scenarios for this key.')}
             </p>
-            {activePolicies.length === 0 ? (
+            {createKeyScopeGroups.length === 0 ? (
               <p className='text-muted-foreground rounded-md border px-3 py-2 text-xs'>
                 {t('No active model policies available to scope this key.')}
               </p>
@@ -1296,21 +2119,21 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
                 className='flex max-h-48 flex-col gap-2.5 overflow-y-auto rounded-md border p-3'
                 data-testid='maas-key-scope-selector'
               >
-                {activePolicies.map((policy) => (
+                {createKeyScopeGroups.map((group) => (
                   <div
-                    key={policy.model_id}
+                    key={group.model_id}
                     className='flex flex-col gap-1.5 border-b pb-2 last:border-b-0 last:pb-0'
                   >
                     <span className='font-mono text-xs font-medium'>
-                      {policy.public_model_id || policy.model_id}
+                      {group.display_label}
                     </span>
                     <div className='flex flex-wrap gap-3'>
-                      {policy.operation_scenarios.map((sc) => {
+                      {group.operation_scenarios.map((sc) => {
                         const scopeKey = encodeScopeSelection(
-                          policy.model_id,
+                          group.model_id,
                           sc
                         )
-                        const inputId = `maas-scope-${policy.model_id}-${sc.operation}-${sc.scenario}`
+                        const inputId = `maas-scope-${group.model_id}-${sc.operation}-${sc.scenario}`
                         const checked = selectedScopeKeys.includes(scopeKey)
                         return (
                           <label
@@ -1336,6 +2159,17 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
                 ))}
               </div>
             )}
+
+            {selectedScopeKeys.length === 0 && (
+              <Alert data-testid='maas-key-empty-scopes-hint'>
+                <Info className='size-4' aria-hidden='true' />
+                <AlertDescription>
+                  {t(
+                    'No scopes selected. This key will not be able to invoke any models until scopes are added.'
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
 
           <div className='flex justify-end gap-2 pt-2'>
@@ -1351,6 +2185,143 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
               disabled={createKeyMutation.isPending || !keyName.trim()}
             >
               {t('Create Key')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Edit Project Key Dialog (K04) */}
+      <Dialog
+        open={editingKey !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingKey(null)
+        }}
+        title={t('Edit Project Key')}
+        description={t('Update key name, expiration, and model scopes.')}
+      >
+        <form className='flex flex-col gap-4' onSubmit={handleEditKeySubmit}>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-key-name'>{t('Key Name')}</Label>
+            <Input
+              id='maas-edit-key-name'
+              value={editKeyName}
+              onChange={(event) => setEditKeyName(event.target.value)}
+              required
+            />
+          </div>
+
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-key-expiration'>{t('Expiration')}</Label>
+            <NativeSelect
+              id='maas-edit-key-expiration'
+              aria-label={t('Expiration')}
+              className='w-full'
+              value={editKeyExpirationMode}
+              onChange={(event) =>
+                setEditKeyExpirationMode(
+                  event.target.value as EditKeyExpirationOption
+                )
+              }
+            >
+              <NativeSelectOption value='keep'>
+                {editingKey
+                  ? t('Keep current ({{expiry}})', {
+                      expiry: formatKeyExpiry(editingKey.expires_at, locale, t),
+                    })
+                  : t('Keep current')}
+              </NativeSelectOption>
+              <NativeSelectOption value='default_90d'>
+                {t('90 days (Recommended)', {
+                  days: DEFAULT_PROJECT_KEY_TTL_DAYS,
+                })}
+              </NativeSelectOption>
+              <NativeSelectOption value='never'>
+                {t('Never expires')}
+              </NativeSelectOption>
+            </NativeSelect>
+          </div>
+
+          {editKeyExpirationMode === 'never' && (
+            <Alert variant='destructive'>
+              <AlertTriangle className='size-4' aria-hidden='true' />
+              <AlertTitle>{t('Never-expiring key warning')}</AlertTitle>
+              <AlertDescription>
+                {t(
+                  'A never-expiring key remains valid until manually revoked. Rotate or revoke immediately if compromised.'
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className='flex flex-col gap-2'>
+            <Label>{t('Key Scopes')}</Label>
+            {editKeyScopeGroups.length === 0 ? (
+              <p className='text-muted-foreground rounded-md border px-3 py-2 text-xs'>
+                {t('No active model policies available to scope this key.')}
+              </p>
+            ) : (
+              <div
+                className='flex max-h-48 flex-col gap-2.5 overflow-y-auto rounded-md border p-3'
+                data-testid='maas-edit-key-scope-selector'
+              >
+                {editKeyScopeGroups.map((group) => (
+                  <div
+                    key={group.model_id}
+                    className='flex flex-col gap-1.5 border-b pb-2 last:border-b-0 last:pb-0'
+                  >
+                    <span className='font-mono text-xs font-medium'>
+                      {group.display_label}
+                    </span>
+                    <div className='flex flex-wrap gap-3'>
+                      {group.operation_scenarios.map((sc) => {
+                        const scopeKey = encodeScopeSelection(
+                          group.model_id,
+                          sc
+                        )
+                        const inputId = `maas-edit-scope-${group.model_id}-${sc.operation}-${sc.scenario}`
+                        const checked = editKeyScopeKeys.includes(scopeKey)
+                        return (
+                          <label
+                            key={scopeKey}
+                            htmlFor={inputId}
+                            className='inline-flex cursor-pointer items-center gap-1.5 text-xs'
+                          >
+                            <Checkbox
+                              id={inputId}
+                              checked={checked}
+                              onCheckedChange={(next) =>
+                                handleToggleEditKeyScope(
+                                  scopeKey,
+                                  Boolean(next)
+                                )
+                              }
+                            />
+                            <span>
+                              {sc.operation}:{sc.scenario}
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setEditingKey(null)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={updateKeyMutation.isPending || !editKeyName.trim()}
+            >
+              {t('Save Changes')}
             </Button>
           </div>
         </form>

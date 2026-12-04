@@ -37,8 +37,11 @@ const sampleModel: CatalogModelSummary = {
   model_id: 'mdl_preview_01',
   public_model_id: 'gpt-4o-maas',
   product_id: 'prod_10',
+  developer_key: 'openai',
   visibility: 'private',
   status: 'active',
+  operations: ['chat', 'responses'],
+  modalities: ['text', 'image'],
 }
 
 function createTestQueryClient() {
@@ -270,5 +273,80 @@ describe('MaaSCatalogWorkspace & MaaSModelDetail', () => {
         screen.queryByTestId('maas-preview-revision-id')
       ).not.toBeInTheDocument()
     })
+  })
+
+  test('renders developer_key, operations, modalities, translated enum badges, and pagination controls', async () => {
+    mockedApi.get.mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [sampleModel], total: 45, page: 1, size: 20 },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSCatalogWorkspace
+          scope={{ organization_id: 'org_1', project_id: 'proj_1' }}
+        />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('gpt-4o-maas')).toBeInTheDocument()
+    expect(screen.getByText('openai')).toBeInTheDocument()
+    expect(screen.getByText('Private')).toBeInTheDocument()
+    expect(screen.getByText('Active')).toBeInTheDocument()
+    expect(screen.getByTestId('maas-catalog-pagination')).toBeInTheDocument()
+
+    const nextBtn = screen.getByRole('button', { name: 'Next' })
+    fireEvent.click(nextBtn)
+
+    await waitFor(() => {
+      expect(mockedApi.get).toHaveBeenCalledWith(
+        '/maas/v1/catalog/models',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            page: 2,
+            size: 20,
+          }),
+        })
+      )
+    })
+  })
+
+  test('shows human-readable labels for route/schema/delivery reasons without duplicates and hides Project Allowed in public mode', async () => {
+    const caps: CatalogModelCapabilities = {
+      model_id: 'mdl_preview_01',
+      revision_id: 'rev_approved_01',
+      public_model_id: 'gpt-4o-maas',
+      catalog_visible: true,
+      project_allowed: false,
+      operation_scenarios: [],
+      callable: false,
+      not_ready_reasons: [
+        'route_not_ready',
+        'schema_not_validated',
+        'delivery_not_ready',
+      ],
+    }
+
+    mockedApi.get.mockResolvedValue({
+      data: { success: true, data: caps },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSModelDetail modelId='mdl_preview_01' scope={{}} />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('Route not ready')).toBeInTheDocument()
+    expect(screen.getByText('Schema not validated')).toBeInTheDocument()
+    expect(screen.getByText('Delivery not ready')).toBeInTheDocument()
+    expect(
+      screen.queryByText(/route_not_ready — route_not_ready/i)
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(/Project Allowed/i)).not.toBeInTheDocument()
   })
 })
