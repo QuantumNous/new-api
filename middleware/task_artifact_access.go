@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/ext/maas/credextract"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -174,6 +175,12 @@ func popTaskArtifactAccessQuery(request *http.Request) (string, bool, bool) {
 func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
+
+		if handleMaaSProjectKeyAuth(c, credextract.EntryTaskArtifactAccess, credextract.ExtractOptions{
+			ArtifactAccessPresent: c.GetBool(taskArtifactAccessPresentContextKey),
+		}) {
+			return
+		}
 
 		rawAccess := c.GetString(taskArtifactAccessRawContextKey)
 		present := c.GetBool(taskArtifactAccessPresentContextKey)

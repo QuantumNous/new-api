@@ -235,10 +235,13 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAccountBind:           "account_security:write",
 	VerificationScopeAccountUnbind:         "account_security:write",
 	VerificationScopeAccountDelete:         "account_security:write",
-	VerificationScopeAccessTokenGenerate:   "",
-	VerificationScopeAccessTokenUpdate:     "",
-	VerificationScopeAccessTokenRevoke:     "",
-	VerificationScopeLogin:                 "",
+	VerificationScopeAccessTokenGenerate:      "",
+	VerificationScopeAccessTokenUpdate:        "",
+	VerificationScopeAccessTokenRevoke:        "",
+	VerificationScopeLogin:                    "",
+	VerificationScopeMaaSOrgTransferOwnership: "",
+	VerificationScopeMaaSKeyCreate:            "",
+	VerificationScopeMaaSCatalogPublish:       "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

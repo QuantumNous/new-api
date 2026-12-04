@@ -313,6 +313,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,
+
+	// MaaS control-plane routes under /api/maas/v1:
+	// - Tenant, project, member, key, and policy routes are browser-session-only
+	//   (declare with accessTokenSessionRule when mounted in router).
+	// - Catalog admin routes guarded by authz.MaaSCatalog* declare themselves
+	//   via DeclareAccessTokenPermissionRoute during router registration.
 }
 
 var (

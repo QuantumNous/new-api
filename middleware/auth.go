@@ -1,16 +1,21 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/ext/maas"
+	"github.com/QuantumNous/new-api/ext/maas/credextract"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -458,6 +463,9 @@ func TokenOrUserAuth() func(c *gin.Context) {
 // 仍然检查令牌 IP 白名单和用户是否被封禁。
 func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if handleMaaSProjectKeyAuth(c, credextract.EntryTokenAuthReadOnly, credextract.ExtractOptions{}) {
+			return
+		}
 		key := c.Request.Header.Get("Authorization")
 		if key == "" {
 			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenNotProvided)))
@@ -533,6 +541,9 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 
 func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if handleMaaSProjectKeyAuth(c, credextract.EntryTokenAuth, credextract.ExtractOptions{}) {
+			return
+		}
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
 		// 检查path包含/v1/messages 或 /v1/models
@@ -731,4 +742,149 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		}
 	}
 	return nil
+}
+
+const (
+	maasSchemaStateUnset    int32 = 0
+	maasSchemaStateReady    int32 = 1
+	maasSchemaStateNotReady int32 = -1
+)
+
+var maasSchemaState atomic.Int32
+
+func SetMaaSSchemaReady(ready bool) {
+	if ready {
+		maasSchemaState.Store(maasSchemaStateReady)
+		return
+	}
+	maasSchemaState.Store(maasSchemaStateNotReady)
+}
+
+func IsMaaSSchemaReady() bool {
+	return maasSchemaState.Load() != maasSchemaStateNotReady
+}
+
+// handleMaaSProjectKeyAuth runs unified pre-extraction before any host header/query
+// rewriting or stripping. Returns true when the request was handled/aborted (malformed,
+// conflicting, or MaaS project key); returns false for KindLegacy/KindNone so existing
+// host authentication runs untouched.
+func handleMaaSProjectKeyAuth(c *gin.Context, entry credextract.EntryPoint, opts credextract.ExtractOptions) bool {
+	res, err := credextract.ExtractWithOptions(c.Request, entry, opts)
+	if err != nil {
+		code := "invalid_project_key"
+		switch {
+		case errors.Is(err, credextract.ErrConflictingCredentials):
+			code = "conflicting_credentials"
+		case errors.Is(err, credextract.ErrMalformedProjectKey):
+			code = "malformed_project_key"
+		}
+		abortMaaSJSON(c, http.StatusUnauthorized, code, err.Error())
+		return true
+	}
+	if res.Kind != credextract.KindProjectKey {
+		return false
+	}
+	ok, unavailable := validateActiveMaaSProjectKey(c, res.ProjectKey)
+	if unavailable {
+		abortMaaSJSON(c, http.StatusServiceUnavailable, "maas_unavailable", "MaaS service is temporarily unavailable")
+		return true
+	}
+	if !ok {
+		abortMaaSJSON(c, http.StatusUnauthorized, "invalid_project_key", "invalid, revoked, or expired project key")
+		return true
+	}
+
+	path := ""
+	if c.Request != nil && c.Request.URL != nil {
+		path = c.Request.URL.Path
+	}
+	trimmedPath := path
+	if trimmedPath != "/" {
+		trimmedPath = strings.TrimRight(trimmedPath, "/")
+	}
+
+	if c.Request != nil && c.Request.Method == http.MethodGet {
+		switch trimmedPath {
+		case "/v1/models", "/v1beta/models", "/v1beta/openai/models":
+			proto := credextract.DetectModelsListProtocol(c.Request)
+			c.AbortWithStatusJSON(http.StatusOK, credextract.EmptyModelsListResponse(proto))
+			return true
+		}
+		if strings.HasPrefix(trimmedPath, "/v1/models/") {
+			abortMaaSJSON(c, http.StatusNotFound, "model_not_found", "model not found")
+			return true
+		}
+	}
+
+	abortMaaSJSON(c, http.StatusServiceUnavailable, "invocation_not_ready", "MaaS project key invocation is not ready")
+	return true
+}
+
+func validateActiveMaaSProjectKey(c *gin.Context, rawKey string) (ok bool, unavailable bool) {
+	if !IsMaaSSchemaReady() {
+		common.SysError(common.LogText("MaaS project key authentication unavailable: MaaS schema is not ready"))
+		return false, true
+	}
+	if model.DB == nil {
+		common.SysError(common.LogText("MaaS project key authentication unavailable: database is not initialized"))
+		return false, true
+	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	keyHash := maas.SHA256Hex(rawKey)
+
+	var projectKey maas.ProjectKey
+	if err := model.DB.WithContext(ctx).
+		Where("key_hash = ?", keyHash).
+		First(&projectKey).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, false
+		}
+		common.SysError(common.LogText("MaaS project key lookup error: %s", err.Error()))
+		return false, true
+	}
+	if projectKey.Status != maas.ProjectKeyStatusActive || projectKey.IsExpired(time.Now().Unix()) {
+		return false, false
+	}
+
+	var project maas.Project
+	if err := model.DB.WithContext(ctx).
+		Where("id = ? AND organization_id = ?", projectKey.ProjectID, projectKey.OrganizationID).
+		First(&project).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, false
+		}
+		common.SysError(common.LogText("MaaS project lookup error: %s", err.Error()))
+		return false, true
+	}
+	if project.Status != maas.StatusActive {
+		return false, false
+	}
+
+	var org maas.Organization
+	if err := model.DB.WithContext(ctx).
+		Where("id = ?", projectKey.OrganizationID).
+		First(&org).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, false
+		}
+		common.SysError(common.LogText("MaaS organization lookup error: %s", err.Error()))
+		return false, true
+	}
+	if org.Status != maas.StatusActive {
+		return false, false
+	}
+	return true, false
+}
+
+func abortMaaSJSON(c *gin.Context, statusCode int, code, message string) {
+	c.AbortWithStatusJSON(statusCode, gin.H{
+		"error": gin.H{
+			"message": message,
+			"type":    "maas_error",
+			"code":    code,
+		},
+	})
 }

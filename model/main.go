@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/ext/maas"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/clickhouse"
@@ -201,7 +202,7 @@ func InitDB() (err error) {
 	db, dbType, err := chooseDB("SQL_DSN", false)
 	if err == nil {
 		common.SetMainDatabaseType(dbType)
-		if os.Getenv("LOG_SQL_DSN") == "" {
+		if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
 			common.SetLogDatabaseType(dbType)
 		}
 		initCol()
@@ -253,7 +254,12 @@ func InitDB() (err error) {
 }
 
 func InitLogDB() (err error) {
-	if os.Getenv("LOG_SQL_DSN") == "" {
+	sqlitePath, _, _ := strings.Cut(common.SQLitePath, "?")
+	logSQLDSN := strings.TrimSpace(os.Getenv("LOG_SQL_DSN"))
+	if err := maas.ValidateLogDBTarget(os.Getenv("SQL_DSN"), logSQLDSN, sqlitePath); err != nil {
+		return err
+	}
+	if logSQLDSN == "" {
 		LOG_DB = DB
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
@@ -718,6 +724,9 @@ func migrateSubscriptionPlanPriceAmount() {
 }
 
 func closeDB(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
@@ -727,7 +736,7 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
-	if LOG_DB != DB {
+	if LOG_DB != nil && LOG_DB != DB {
 		err := closeDB(LOG_DB)
 		if err != nil {
 			return err

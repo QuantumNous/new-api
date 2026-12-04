@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/ext/maas"
 	scalebootstrap "github.com/QuantumNous/new-api/ext/scale/bootstrap"
 	scaleconfig "github.com/QuantumNous/new-api/ext/scale/config"
 	"github.com/QuantumNous/new-api/i18n"
@@ -51,9 +52,14 @@ var buildFS embed.FS
 //go:embed web/dist/index.html
 var indexPage []byte
 
+var maasSchemaReady atomic.Bool
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if isMaaSMigrateCommand(os.Args[1:]) {
+		os.Exit(runMaaSMigrateCLI())
 	}
 	startTime := time.Now()
 	kitutil.SetLogging(common.SysLog, func(message string) {
@@ -427,6 +433,9 @@ func InitResources() error {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
 	}
+	if err := initMaaSSchema(); err != nil {
+		return err
+	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()
 	if err = authz.Init(model.DB); err != nil {
@@ -502,5 +511,84 @@ func InitResources() error {
 
 	service.StartAuthArtifactCleanup()
 
+	return nil
+}
+
+func isMaaSMigrateCommand(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return i+1 < len(args) && args[i+1] == "maas-migrate"
+		}
+		if strings.HasPrefix(arg, "-") {
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			flagName := strings.TrimLeft(arg, "-")
+			if flagName == "port" || flagName == "log-dir" {
+				i++
+			}
+			continue
+		}
+		return arg == "maas-migrate"
+	}
+	return false
+}
+
+func runMaaSMigrateCLI() int {
+	_ = godotenv.Load(".env")
+	common.DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
+	common.SetLogLanguage(common.DefaultLanguage)
+	common.DebugEnabled = os.Getenv("DEBUG") == "true"
+	common.IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
+	if sqlitePath := strings.TrimSpace(os.Getenv("SQLITE_PATH")); sqlitePath != "" {
+		if strings.Contains(sqlitePath, "?") {
+			common.SQLitePath = sqlitePath
+		} else {
+			common.SQLitePath = sqlitePath + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+		}
+	}
+
+	if err := model.InitDB(); err != nil {
+		common.SysError(common.LogText("maas-migrate: failed to initialize database: %s", err.Error()))
+		return 1
+	}
+	defer func() {
+		if err := model.CloseDB(); err != nil {
+			common.SysError(common.LogText("maas-migrate: failed to close database: %s", err.Error()))
+		}
+	}()
+
+	if err := maas.MigrateMaaS(model.DB); err != nil {
+		common.SysError(common.LogText("maas-migrate: failed to migrate MaaS schema: %s", err.Error()))
+		return 1
+	}
+	maasSchemaReady.Store(true)
+	middleware.SetMaaSSchemaReady(true)
+	common.SysLog(common.LogText("maas-migrate: MaaS schema migration completed"))
+	return 0
+}
+
+func initMaaSSchema() error {
+	if common.GetEnvOrDefaultBool("MAAS_AUTO_MIGRATE", false) {
+		if err := maas.MigrateMaaS(model.DB); err != nil {
+			maasSchemaReady.Store(false)
+			middleware.SetMaaSSchemaReady(false)
+			common.SysError(common.LogText("failed to auto-migrate MaaS schema: %s", err.Error()))
+			return err
+		}
+		maasSchemaReady.Store(true)
+		middleware.SetMaaSSchemaReady(true)
+		common.SysLog(common.LogText("MaaS schema auto-migrated and ready"))
+		return nil
+	}
+	if err := maas.VerifyMaaSSchema(model.DB); err != nil {
+		maasSchemaReady.Store(false)
+		middleware.SetMaaSSchemaReady(false)
+		common.SysLog(common.LogText("WARN: MaaS schema not ready (run `new-api maas-migrate` or set MAAS_AUTO_MIGRATE=true): %s", err.Error()))
+		return nil
+	}
+	maasSchemaReady.Store(true)
+	middleware.SetMaaSSchemaReady(true)
 	return nil
 }

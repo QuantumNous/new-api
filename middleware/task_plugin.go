@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/ext/maas/credextract"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -69,6 +70,9 @@ func NativeRouteCredential(pluginKeys ...string) gin.HandlerFunc {
 	viduToken := slices.Contains(pluginKeys, "vidu")
 	googleKey := slices.Contains(pluginKeys, "google")
 	return func(c *gin.Context) {
+		if handleMaaSProjectKeyAuth(c, credextract.EntryNativeRoute, credextract.ExtractOptions{PluginKeys: pluginKeys}) {
+			return
+		}
 		header := c.Request.Header
 		if viduToken {
 			if scheme, token, found := strings.Cut(header.Get("Authorization"), " "); found && strings.EqualFold(scheme, "Token") {

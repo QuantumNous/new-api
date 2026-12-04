@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
@@ -46,6 +47,10 @@ const (
 	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
 	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
 	verificationScopeAdminUserPrefix       = "admin.user."
+	// MaaS high-risk step-up scopes (session-only; PATs are explicitly rejected).
+	VerificationScopeMaaSOrgTransferOwnership = "maas.org.transfer_ownership"
+	VerificationScopeMaaSKeyCreate            = "maas.key.create"
+	VerificationScopeMaaSCatalogPublish       = "maas.catalog.publish"
 )
 
 // adminUserManageActions are the ManageUser actions that change a user's
@@ -122,6 +127,20 @@ type AccessTokenUpdateContext struct {
 type AccessTokenRevokeContext struct {
 	TokenID int  `json:"token_id,omitempty"`
 	Legacy  bool `json:"legacy,omitempty"`
+}
+
+type MaaSOrgTransferOwnershipContext struct {
+	OrganizationID string `json:"organization_id"`
+	TargetUserID   int    `json:"target_user_id"`
+}
+
+type MaaSKeyCreateContext struct {
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name,omitempty"`
+}
+
+type MaaSCatalogPublishContext struct {
+	RevisionID string `json:"revision_id"`
 }
 
 const (
@@ -259,6 +278,47 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
+	case VerificationScopeMaaSOrgTransferOwnership:
+		var context MaaSOrgTransferOwnershipContext
+		if len(fields) != 2 || fields["organization_id"] == nil || fields["target_user_id"] == nil ||
+			common.Unmarshal(fields["organization_id"], &context.OrganizationID) != nil ||
+			common.Unmarshal(fields["target_user_id"], &context.TargetUserID) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.OrganizationID = strings.TrimSpace(context.OrganizationID)
+		if context.OrganizationID == "" || context.TargetUserID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeMaaSKeyCreate:
+		var context MaaSKeyCreateContext
+		if (len(fields) != 1 && len(fields) != 2) || fields["project_id"] == nil ||
+			common.Unmarshal(fields["project_id"], &context.ProjectID) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if len(fields) == 2 {
+			if fields["name"] == nil || common.GetJsonType(fields["name"]) != "string" ||
+				common.Unmarshal(fields["name"], &context.Name) != nil {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+			context.Name = strings.TrimSpace(context.Name)
+		}
+		context.ProjectID = strings.TrimSpace(context.ProjectID)
+		if context.ProjectID == "" {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeMaaSCatalogPublish:
+		var context MaaSCatalogPublishContext
+		if len(fields) != 1 || fields["revision_id"] == nil ||
+			common.Unmarshal(fields["revision_id"], &context.RevisionID) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.RevisionID = strings.TrimSpace(context.RevisionID)
+		if context.RevisionID == "" {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
@@ -330,7 +390,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
+		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
+		VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -381,6 +442,9 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
 		return nil, ErrVerificationForbidden
 	}
+	if scope == VerificationScopeMaaSCatalogPublish && !authz.Can(identity.UserID, state.Role, authz.MaaSCatalogPublish) {
+		return nil, ErrVerificationForbidden
+	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
 		return nil, err
 	}
@@ -395,7 +459,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
+				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
+				VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}
