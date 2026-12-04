@@ -34,6 +34,17 @@
 
 通过调整上述 JSON 配置中的值，可以灵活控制渠道的额外行为，比如是否进行格式化以及使用特定的网络代理。
 
+## 本地 agent 渠道示例
+
+除了公网 OpenAI 兼容端点，`base_url` 也可以指向同一台机器上的本地 agent 守护进程。例如 AtomCode 在 `127.0.0.1:8080` 提供 `/v1/chat/completions`：
+
+1. 在 Web 控制台新建渠道，类型选 **OpenAI**
+2. Base URL 填 `http://127.0.0.1:8080/v1`（非空时覆盖该渠道类型的默认端点，见 `model/channel.go` 的 `GetBaseURL()`）
+3. 密钥填任意占位值（本地 agent 通常不校验）
+4. 模型填 agent 暴露的模型名
+
+配置完成后，`relay/channel/openai/adaptor.go` 会用 `GetFullRequestURL(info.ChannelBaseUrl, ...)` 将该渠道的请求转发到本地端点，与其他 OpenAI 渠道走同一条路径。
+
 ## 升级兼容性
 
 旧版本会忽略代理地址中的 path、query 和 fragment。为避免升级后中断已有渠道流量，运行时会继续剥离这些遗留后缀，并对同一代理地址每个进程记录一次不含凭证和后缀的警告。该兼容逻辑不会改写数据库；再次保存渠道时必须按上述严格规则修正代理地址。
