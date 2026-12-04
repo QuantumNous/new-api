@@ -572,6 +572,27 @@ func TestMaaSLogDBSameTargetGuard(t *testing.T) {
 			sqlitePath: absSQLite,
 			wantErr:    true,
 		},
+		{
+			name:       "sqlite primary sqlitePath with file: prefix matches plain logDSN rejected",
+			mainDSN:    "",
+			logDSN:     absSQLite,
+			sqlitePath: "file:" + absSQLite + "?cache=shared&_busy_timeout=5000",
+			wantErr:    true,
+		},
+		{
+			name:       "sqlite primary sqlitePath with file:// prefix matches file: logDSN rejected",
+			mainDSN:    "",
+			logDSN:     "file:" + relSQLite + "?cache=shared",
+			sqlitePath: "file://localhost" + absSQLite + "?mode=rwc",
+			wantErr:    true,
+		},
+		{
+			name:       "sqlite mainDSN local with file: sqlitePath matches plain logDSN rejected",
+			mainDSN:    "local",
+			logDSN:     absSQLite,
+			sqlitePath: "file:" + relSQLite + "?cache=shared",
+			wantErr:    true,
+		},
 	}
 
 	for _, tc := range cases {

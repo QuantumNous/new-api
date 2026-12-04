@@ -65,7 +65,8 @@ func ValidateLogDBTarget(mainDSN, logDSN, sqlitePath string) error {
 func parseDBTarget(dsn, sqlitePath string, isMain bool) (normalizedDBTarget, error) {
 	if dsn == "" {
 		if isMain {
-			return normalizeSQLiteTarget(sqlitePath)
+			path := extractSQLitePath(strings.TrimSpace(sqlitePath), "one-api.db")
+			return normalizeSQLiteTarget(path)
 		}
 		return normalizedDBTarget{}, errors.New("empty DSN")
 	}
@@ -149,7 +150,10 @@ func isSQLiteTargetDSN(dsn string) bool {
 
 func extractSQLitePath(dsn, defaultSQLitePath string) string {
 	if strings.HasPrefix(dsn, "local") {
-		return defaultSQLitePath
+		dsn = strings.TrimSpace(defaultSQLitePath)
+		if dsn == "" || strings.HasPrefix(dsn, "local") {
+			return "one-api.db"
+		}
 	}
 	if strings.HasPrefix(dsn, "file://") || strings.HasPrefix(dsn, "sqlite://") {
 		if parsed, err := url.Parse(dsn); err == nil {
