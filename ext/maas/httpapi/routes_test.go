@@ -951,6 +951,7 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code)
 	var rev maas.ModelRevision
 	require.NoError(t, common.Unmarshal(envResp.Data, &rev))
+	require.NoError(t, env.db.Model(&maas.ModelRevision{}).Where("id = ?", rev.ID).Update("lifecycle", maas.RevisionLifecycleValidated).Error)
 
 	// 2. Admin price revisions: create sale & cost, list, publish, anti-inversion check.
 	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions", rootToken, nil, map[string]any{
@@ -1023,8 +1024,11 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	assert.False(t, antiReport.Passed)
 	assert.NotEmpty(t, antiReport.Inversions)
 
-	// Link active revision + published sale price for POST /maas/v1/estimates.
-	require.NoError(t, env.db.Model(&maas.ModelRevision{}).Where("id = ?", rev.ID).Update("sale_price_revision_id", salePrice.ID).Error)
+	// Link published active revision + published sale price for POST /maas/v1/estimates.
+	require.NoError(t, env.db.Model(&maas.ModelRevision{}).Where("id = ?", rev.ID).Updates(map[string]any{
+		"sale_price_revision_id": salePrice.ID,
+		"lifecycle":              maas.RevisionLifecyclePublished,
+	}).Error)
 	require.NoError(t, env.db.Model(&maas.CatalogModel{}).Where("id = ?", mdl.ID).Update("active_revision_id", rev.ID).Error)
 
 	maxTok := int64(1000)
@@ -1191,11 +1195,13 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	assert.Equal(t, int64(1), billOpsPage.Total)
 
 	// 5. Operations (platform + console) & QoS isolation.
+	var keyRow maas.ProjectKey
+	require.NoError(t, env.db.Where("public_id = ?", createdKey.Key.PublicID).First(&keyRow).Error)
 	opSvc := maas.NewOperationService(env.db)
 	op, _, err := opSvc.AdmitOperation(t.Context(), maas.AdmitOperationInput{
 		OrganizationID:     org.ID,
 		ProjectID:          proj.ID,
-		ProjectKeyID:       createdKey.Key.ID,
+		ProjectKeyID:       keyRow.ID,
 		OperationType:      "chat",
 		Scenario:           "text_generation",
 		RequestedModel:     mdl.PublicModelID,
@@ -1356,6 +1362,7 @@ func TestPublishRevisionStepUpPreAuthAndProof(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code)
 	var rev maas.ModelRevision
 	require.NoError(t, common.Unmarshal(envResp.Data, &rev))
+	require.NoError(t, env.db.Model(&maas.ModelRevision{}).Where("id = ?", rev.ID).Update("lifecycle", maas.RevisionLifecycleValidated).Error)
 
 	// 1. Non-admin gets 403 forbidden before Step-Up.
 	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-revisions/"+rev.PublicID+"/publish", commonToken, nil, map[string]any{

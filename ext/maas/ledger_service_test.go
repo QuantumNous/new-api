@@ -2,7 +2,6 @@ package maas
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 

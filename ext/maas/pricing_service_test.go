@@ -108,7 +108,7 @@ func TestPricingService_MagnitudeAnomalyAndInvalidExpressionsBlocked(t *testing.
 		},
 		{
 			name: "invalid_syntax",
-			expr: `tier("base", p * + c)`,
+			expr: `tier("base", p + )`,
 		},
 		{
 			name: "negative_result",
