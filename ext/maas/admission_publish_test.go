@@ -213,6 +213,108 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 	assert.True(t, readiness.Callable)
 	assert.Empty(t, readiness.NotReadyReasons)
 
+	// 3b. TargetID ownership & post-publish anti-inversion bypass protection.
+	foreignSale, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   rev.ID + 9999,
+		Revision:   "foreign-sale",
+		Expression: `tier("base", p * 4 + c * 16)`,
+	})
+	require.NoError(t, err)
+	foreignCost, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindCost,
+		TargetType: PriceTargetEndpointBinding,
+		TargetID:   binding.ID + 9999,
+		Revision:   "foreign-cost",
+		Expression: `tier("base", p * 1 + c * 5)`,
+	})
+	require.NoError(t, err)
+	_, err = catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		CostPriceRevisionID: &foreignCost.ID,
+		ExpectedVersion:     binding.Version,
+	})
+	require.ErrorIs(t, err, ErrCatalogInvalidInput)
+
+	// Post-publish CreateBinding without published cost price fails with ErrPricingNotReady.
+	_, err = catalogSvc.CreateBinding(ctx, publishedRev.PublicID, CreateBindingInput{
+		OperationScenarios: []OperationScenario{{Operation: OperationChat, Scenario: DefaultScenario}},
+		ChannelID:          19,
+		UpstreamModel:      "upstream-bypass",
+		Protocol:           "openai-chat",
+	})
+	require.ErrorIs(t, err, ErrPricingNotReady)
+
+	// Post-publish CreateBinding with inverted published cost price fails with ErrPriceInversion.
+	revLevelInvertedCost, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindCost,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   publishedRev.ID,
+		Revision:   "cost-rev-inverted",
+		Expression: `tier("base", p * 6 + c * 25)`,
+	})
+	require.NoError(t, err)
+	revLevelInvertedCost, err = pricingSvc.PublishPriceRevision(ctx, revLevelInvertedCost.PublicID, revLevelInvertedCost.Version)
+	require.NoError(t, err)
+	_, err = catalogSvc.CreateBinding(ctx, publishedRev.PublicID, CreateBindingInput{
+		OperationScenarios:  []OperationScenario{{Operation: OperationChat, Scenario: DefaultScenario}},
+		ChannelID:           19,
+		UpstreamModel:       "upstream-bypass",
+		Protocol:            "openai-chat",
+		CostPriceRevisionID: revLevelInvertedCost.ID,
+	})
+	require.ErrorIs(t, err, ErrPriceInversion)
+
+	// Post-publish UpdateBinding disabling subsidy on inverted binding fails with ErrPriceInversion.
+	subsidyOff := 0
+	_, err = catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		SubsidyApproved: &subsidyOff,
+		ExpectedVersion: binding.Version,
+	})
+	require.ErrorIs(t, err, ErrPriceInversion)
+
+	// Post-publish UpdateBinding with draft cost price fails with ErrPricingNotReady.
+	draftCost, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindCost,
+		TargetType: PriceTargetEndpointBinding,
+		TargetID:   binding.ID,
+		Revision:   "cost-draft-v2",
+		Expression: `tier("base", p * 1 + c * 5)`,
+	})
+	require.NoError(t, err)
+	_, err = catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		CostPriceRevisionID: &draftCost.ID,
+		ExpectedVersion:     binding.Version,
+	})
+	require.ErrorIs(t, err, ErrPricingNotReady)
+
+	// Verify foreign sale price TargetID rejected on validated revision and inactive model blocked from publish.
+	inactiveModel, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
+		PublicModelID: "acme/disabled-model",
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+		Status:        CatalogStatusDisabled,
+	})
+	require.NoError(t, err)
+	inactiveRev, err := catalogSvc.CreateRevision(ctx, inactiveModel.PublicID, CreateRevisionInput{
+		Revision:         "2026-06",
+		CapabilitySchema: languageChatResponsesSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+	inactiveRev, err = catalogSvc.UpdateOrValidateRevision(ctx, inactiveRev.PublicID, UpdateRevisionInput{
+		Validate:        true,
+		ExpectedVersion: inactiveRev.Version,
+	})
+	require.NoError(t, err)
+	_, err = catalogSvc.UpdateOrValidateRevision(ctx, inactiveRev.PublicID, UpdateRevisionInput{
+		SalePriceRevisionID: &foreignSale.ID,
+		ExpectedVersion:     inactiveRev.Version,
+	})
+	require.ErrorIs(t, err, ErrCatalogInvalidInput)
+	_, err = catalogSvc.PublishRevisionWithCAS(ctx, inactiveRev.PublicID, inactiveRev.Version)
+	require.ErrorIs(t, err, ErrCatalogConflict)
+
 	// 4. Non-language media revision still reports delivery_not_ready and cannot publish in P2.
 	mediaModel, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
 		PublicModelID: "acme/video-p2",
@@ -564,6 +666,30 @@ func TestAdmissionService_EndToEndLanguageLifecycle(t *testing.T) {
 	assert.Greater(t, settled.CapturedQuota, settled.ActualCostQuota)
 	assert.NotZero(t, settled.UsageEvent.ID)
 	assert.NotZero(t, settled.OutboxEvent.ID)
+	assert.Equal(t, "maas.billing.settled", settled.OutboxEvent.EventType)
+
+	// Verify no dead operation.settlement_pending outbox event was created.
+	var pendingEvtCount int64
+	require.NoError(t, db.Model(&OutboxEvent{}).Where("event_type = ?", "operation.settlement_pending").Count(&pendingEvtCount).Error)
+	assert.Equal(t, int64(0), pendingEvtCount)
+
+	// Re-entrant/idempotent SettleLanguageOperation returns the same result without bumping Operation.Version.
+	settledAgain, err := admissionSvc.SettleLanguageOperation(ctx, SettleLanguageInput{
+		OrganizationID:    org.ID,
+		OperationID:       admitted.Operation.ID,
+		AttemptID:         admitted.Attempt.ID,
+		ExpectedVersion:   admitted.Operation.Version,
+		ProviderRequestID: "prov-req-1",
+		HTTPStatus:        200,
+		LatencyMs:         420,
+		TTFTMs:            85,
+		PromptTokens:      1000,
+		CompletionTokens:  400,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, settled.Operation.Version, settledAgain.Operation.Version)
+	assert.Equal(t, settled.SaleCharge.ID, settledAgain.SaleCharge.ID)
+	assert.Equal(t, settled.OutboxEvent.ID, settledAgain.OutboxEvent.ID)
 
 	acctAfterSettle, err := ledgerSvc.GetAccountSummary(ctx, org.ID)
 	require.NoError(t, err)
@@ -649,4 +775,107 @@ func TestAdmissionService_EndToEndLanguageLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, acctAfterFail.Account.AvailableQuota, acctAfterCap.Account.AvailableQuota)
 	assert.Equal(t, int64(0), acctAfterCap.Account.ReservedQuota)
+
+	// Restore cap for P0/P1 regression checks below.
+	binding, err = catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		MaxCostPerOperation: &maxCostCap,
+		ExpectedVersion:     binding.Version,
+	})
+	require.NoError(t, err)
+
+	// 6. FailAndReleaseLanguageOperation CAS & attempt ownership guard:
+	// stale fail callback from attempt #1 after attempt #2 starts MUST NOT release reservation or mutate attempt #1.
+	admittedRetry, err := admissionSvc.AdmitLanguageOperation(ctx, AdmitLanguageInput{
+		Principal:             keyPrincipal,
+		ModelID:               model.PublicModelID,
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		PayloadHash:           SHA256Hex("payload-retry-guard"),
+		IdempotencyKey:        "idem-chat-retry-guard",
+		EstimatedPromptTokens: 1000,
+		MaxTokens:             &maxTok,
+	})
+	require.NoError(t, err)
+	staleVersion := admittedRetry.Operation.Version
+
+	// Cross-operation AttemptID is rejected with ErrNotFound before mutating anything.
+	err = admissionSvc.FailAndReleaseLanguageOperation(ctx, FailLanguageInput{
+		OrganizationID:  org.ID,
+		OperationID:     admittedRetry.Operation.ID,
+		AttemptID:       admitted.Attempt.ID, // belongs to a different operation
+		ExpectedVersion: staleVersion,
+		ErrorCode:       "cross_op",
+	})
+	require.ErrorIs(t, err, ErrNotFound)
+
+	// Create attempt #2 (bumps Operation.Version).
+	opSvc := NewOperationService(db)
+	opSvc.now = func() int64 { return fixedTime.Unix() }
+	_, err = opSvc.CreateAttemptBeforeDispatch(ctx, CreateAttemptInput{
+		OperationID:    admittedRetry.Operation.ID,
+		RetryNo:        1,
+		BindingID:      binding.ID,
+		ChannelID:      binding.ChannelID,
+		CostPriceRevID: costRev.ID,
+	})
+	require.NoError(t, err)
+
+	// Stale fail callback with attempt #1's ExpectedVersion MUST fail with ErrVersionConflict and leave reservation intact!
+	err = admissionSvc.FailAndReleaseLanguageOperation(ctx, FailLanguageInput{
+		OrganizationID:  org.ID,
+		OperationID:     admittedRetry.Operation.ID,
+		AttemptID:       admittedRetry.Attempt.ID,
+		ExpectedVersion: staleVersion,
+		ErrorCode:       "stale_attempt_1_fail",
+	})
+	require.ErrorIs(t, err, ErrVersionConflict)
+
+	var intactRes FundReservation
+	require.NoError(t, db.Where("operation_id = ?", admittedRetry.Operation.ID).First(&intactRes).Error)
+	assert.Equal(t, ReservationStateReserved, intactRes.State)
+
+	var intactAttempt1 OperationAttempt
+	require.NoError(t, db.Where("id = ?", admittedRetry.Attempt.ID).First(&intactAttempt1).Error)
+	assert.Equal(t, AttemptSubmitPending, intactAttempt1.SubmitState)
+
+	// 7. Concurrent replay window: Operation+IdempotencyKey committed without reservation/attempt returns retryable ErrConflict.
+	inFlightOp, _, err := opSvc.AdmitOperation(ctx, AdmitOperationInput{
+		OrganizationID:     org.ID,
+		ProjectID:          proj.ID,
+		ProjectKeyID:       keyPrincipal.ProjectKeyID,
+		ActorUserID:        keyPrincipal.ActorUserID,
+		OperationType:      OperationChat,
+		Scenario:           DefaultScenario,
+		RequestedModel:     model.PublicModelID,
+		CatalogModelID:     model.ID,
+		ResolvedRevisionID: rev.ID,
+		SalePriceRevID:     saleRev.ID,
+		PayloadHash:        SHA256Hex("payload-inflight-replay"),
+		MaxChargeQuota:     est.MaxChargeQuota,
+		IdempotencyKey:     "idem-inflight-replay",
+	})
+	require.NoError(t, err)
+
+	_, err = admissionSvc.AdmitLanguageOperation(ctx, AdmitLanguageInput{
+		Principal:             keyPrincipal,
+		ModelID:               model.PublicModelID,
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		PayloadHash:           SHA256Hex("payload-inflight-replay"),
+		IdempotencyKey:        "idem-inflight-replay",
+		EstimatedPromptTokens: 1000,
+		MaxTokens:             &maxTok,
+	})
+	require.ErrorIs(t, err, ErrConflict)
+
+	// 8. compensateFailedAdmission when ReleaseReservation fails marks FundingStateReconciliationRequired and keeps IdempotencyKey.
+	compErr := admissionSvc.compensateFailedAdmission(ctx, db, inFlightOp, "attempt_failed", "release:op:missing", "create_attempt_failed")
+	require.ErrorIs(t, compErr, ErrReconciliationRequired)
+
+	var reconOp Operation
+	require.NoError(t, db.Where("id = ?", inFlightOp.ID).First(&reconOp).Error)
+	assert.Equal(t, FundingStateReconciliationRequired, reconOp.FundingState)
+	var keptIdemCount int64
+	require.NoError(t, db.Model(&IdempotencyKey{}).Where("operation_id = ?", inFlightOp.ID).Count(&keptIdemCount).Error)
+	assert.Equal(t, int64(1), keptIdemCount)
 }

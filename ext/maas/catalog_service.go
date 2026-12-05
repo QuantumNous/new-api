@@ -1305,6 +1305,9 @@ func (s *CatalogService) UpdateOrValidateRevision(ctx context.Context, revisionP
 				if saleRev.Kind != PriceKindSale {
 					return fmt.Errorf("%w: price revision %d must have kind=%s, got %q", ErrCatalogInvalidInput, saleRevID, PriceKindSale, saleRev.Kind)
 				}
+				if saleRev.TargetType != PriceTargetModelRevision || saleRev.TargetID != existing.ID {
+					return fmt.Errorf("%w: sale price revision %d does not target model revision %d", ErrCatalogInvalidInput, saleRevID, existing.ID)
+				}
 			}
 			updates["sale_price_revision_id"] = saleRevID
 		}
@@ -1370,6 +1373,9 @@ type CreateBindingInput struct {
 	PluginVersionID       int64
 	ProviderNamespaceHash string
 	ExecutionConfig       map[string]any
+	CostPriceRevisionID   int64
+	SubsidyApproved       int
+	MaxCostPerOperation   int64
 	Status                string
 }
 
@@ -1456,6 +1462,57 @@ func (s *CatalogService) CreateBinding(ctx context.Context, revisionPublicID str
 	if len(input.ProviderNamespaceHash) > 64 {
 		return nil, fmt.Errorf("%w: provider_namespace_hash exceeds 64 characters", ErrCatalogInvalidInput)
 	}
+	if input.CostPriceRevisionID < 0 {
+		return nil, fmt.Errorf("%w: cost_price_revision_id must be >= 0", ErrCatalogInvalidInput)
+	}
+	if input.SubsidyApproved != 0 && input.SubsidyApproved != 1 {
+		return nil, fmt.Errorf("%w: subsidy_approved must be 0 or 1", ErrCatalogInvalidInput)
+	}
+	if input.MaxCostPerOperation < 0 {
+		return nil, fmt.Errorf("%w: max_cost_per_operation must be >= 0", ErrCatalogInvalidInput)
+	}
+
+	var costRev *PriceRevision
+	if input.CostPriceRevisionID > 0 {
+		var loadedCost PriceRevision
+		if err := db.Where("id = ?", input.CostPriceRevisionID).First(&loadedCost).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: cost price revision %d not found", ErrCatalogNotFound, input.CostPriceRevisionID)
+			}
+			return nil, fmt.Errorf("%w: load cost price revision: %v", ErrMaaSUnavailable, err)
+		}
+		if loadedCost.Kind != PriceKindCost {
+			return nil, fmt.Errorf("%w: price revision %d must have kind=%s, got %q", ErrCatalogInvalidInput, input.CostPriceRevisionID, PriceKindCost, loadedCost.Kind)
+		}
+		if loadedCost.TargetType != PriceTargetModelRevision || loadedCost.TargetID != rev.ID {
+			return nil, fmt.Errorf("%w: cost price revision %d does not target model revision %d", ErrCatalogInvalidInput, input.CostPriceRevisionID, rev.ID)
+		}
+		costRev = &loadedCost
+	}
+
+	if rev.Lifecycle == RevisionLifecyclePublished {
+		if costRev == nil || costRev.Status != PriceStatusPublished {
+			return nil, fmt.Errorf("%w: published revision %q requires a published cost_price_revision_id", ErrPublishPricingNotReady, rev.PublicID)
+		}
+		if rev.SalePriceRevisionID <= 0 {
+			return nil, fmt.Errorf("%w: published revision %q has no sale price revision", ErrPublishPricingNotReady, rev.PublicID)
+		}
+		var saleRev PriceRevision
+		if err := db.Where("id = ?", rev.SalePriceRevisionID).First(&saleRev).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: sale price revision %d not found", ErrPublishPricingNotReady, rev.SalePriceRevisionID)
+			}
+			return nil, fmt.Errorf("%w: load sale price revision: %v", ErrMaaSUnavailable, err)
+		}
+		if saleRev.Kind != PriceKindSale || saleRev.Status != PriceStatusPublished {
+			return nil, fmt.Errorf("%w: sale price revision %s is not published", ErrPublishPricingNotReady, saleRev.PublicID)
+		}
+		pricingSvc := NewPricingService(db, func() time.Time { return time.Unix(s.currentTime(), 0).UTC() })
+		candidate := EndpointBinding{SubsidyApproved: input.SubsidyApproved}
+		if _, err := pricingSvc.ValidateAntiInversion(ctx, &saleRev, costRev, &candidate); err != nil {
+			return nil, err
+		}
+	}
 
 	var encodedExecConfig string
 	if len(input.ExecutionConfig) > 0 {
@@ -1497,6 +1554,9 @@ func (s *CatalogService) CreateBinding(ctx context.Context, revisionPublicID str
 		ProviderNamespaceHash: input.ProviderNamespaceHash,
 		ExecutionConfig:       encodedExecConfig,
 		ConfigFingerprint:     fingerprint,
+		CostPriceRevisionID:   input.CostPriceRevisionID,
+		SubsidyApproved:       input.SubsidyApproved,
+		MaxCostPerOperation:   input.MaxCostPerOperation,
 		Status:                status,
 		Version:               1,
 		CreatedAt:             now,
@@ -1594,6 +1654,7 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			nextStatus = *input.Status
 		}
 		nextCostPriceRevID := existing.CostPriceRevisionID
+		var loadedCostRev *PriceRevision
 		if input.CostPriceRevisionID != nil {
 			costRevID := *input.CostPriceRevisionID
 			if costRevID < 0 {
@@ -1610,6 +1671,12 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 				if costRev.Kind != PriceKindCost {
 					return fmt.Errorf("%w: price revision %d must have kind=%s, got %q", ErrCatalogInvalidInput, costRevID, PriceKindCost, costRev.Kind)
 				}
+				validTarget := (costRev.TargetType == PriceTargetEndpointBinding && costRev.TargetID == existing.ID) ||
+					(costRev.TargetType == PriceTargetModelRevision && costRev.TargetID == rev.ID)
+				if !validTarget {
+					return fmt.Errorf("%w: cost price revision %d does not target binding %d or revision %d", ErrCatalogInvalidInput, costRevID, existing.ID, rev.ID)
+				}
+				loadedCostRev = &costRev
 			}
 			nextCostPriceRevID = costRevID
 		}
@@ -1619,6 +1686,44 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 				return fmt.Errorf("%w: subsidy_approved must be 0 or 1", ErrCatalogInvalidInput)
 			}
 			nextSubsidyApproved = *input.SubsidyApproved
+		}
+		if rev.Lifecycle == RevisionLifecyclePublished {
+			if nextCostPriceRevID <= 0 {
+				return fmt.Errorf("%w: published revision %q requires a published cost_price_revision_id", ErrPublishPricingNotReady, rev.PublicID)
+			}
+			if loadedCostRev == nil {
+				var existingCost PriceRevision
+				if err := tx.Where("id = ?", nextCostPriceRevID).First(&existingCost).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return fmt.Errorf("%w: cost price revision %d not found", ErrPublishPricingNotReady, nextCostPriceRevID)
+					}
+					return fmt.Errorf("%w: load cost price revision: %v", ErrMaaSUnavailable, err)
+				}
+				loadedCostRev = &existingCost
+			}
+			if loadedCostRev.Kind != PriceKindCost || loadedCostRev.Status != PriceStatusPublished {
+				return fmt.Errorf("%w: cost price revision %s must be published on a published model revision", ErrPublishPricingNotReady, loadedCostRev.PublicID)
+			}
+			if rev.SalePriceRevisionID <= 0 {
+				return fmt.Errorf("%w: published revision %q has no sale price revision", ErrPublishPricingNotReady, rev.PublicID)
+			}
+			var saleRev PriceRevision
+			if err := tx.Where("id = ?", rev.SalePriceRevisionID).First(&saleRev).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("%w: sale price revision %d not found", ErrPublishPricingNotReady, rev.SalePriceRevisionID)
+				}
+				return fmt.Errorf("%w: load sale price revision: %v", ErrMaaSUnavailable, err)
+			}
+			if saleRev.Kind != PriceKindSale || saleRev.Status != PriceStatusPublished {
+				return fmt.Errorf("%w: sale price revision %s is not published", ErrPublishPricingNotReady, saleRev.PublicID)
+			}
+			pricingSvc := NewPricingService(tx, func() time.Time { return time.Unix(s.currentTime(), 0).UTC() })
+			candidate := existing
+			candidate.CostPriceRevisionID = nextCostPriceRevID
+			candidate.SubsidyApproved = nextSubsidyApproved
+			if _, err := pricingSvc.ValidateAntiInversion(ctx, &saleRev, loadedCostRev, &candidate); err != nil {
+				return err
+			}
 		}
 		nextMaxCostPerOp := existing.MaxCostPerOperation
 		if input.MaxCostPerOperation != nil {
@@ -2126,6 +2231,9 @@ func (s *CatalogService) publishRevisionInternal(ctx context.Context, revisionPu
 				return ErrCatalogNotFound
 			}
 			return fmt.Errorf("%w: load catalog model: %v", ErrMaaSUnavailable, err)
+		}
+		if model.Status != CatalogStatusActive {
+			return fmt.Errorf("%w: catalog model %q is in status %q, must be active to publish", ErrCatalogConflict, model.PublicID, model.Status)
 		}
 
 		var rev ModelRevision

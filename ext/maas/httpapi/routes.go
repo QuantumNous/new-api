@@ -44,7 +44,6 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			// P2: Organization Billing & Project Operations
 			orgs.GET("/:org/billing/account", billingH.getOrgBillingAccount)
 			orgs.PATCH("/:org/billing/account", billingH.updateOrgBillingAccount)
-			orgs.POST("/:org/billing/deposits", billingH.createOrgDeposit)
 			orgs.GET("/:org/billing/ledger", billingH.listOrgBillingLedger)
 			orgs.GET("/:org/billing/operations", billingH.listOrgBillingOperations)
 			orgs.GET("/:org/projects/:project/operations", billingH.listProjectOperations)
@@ -113,6 +112,7 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			admin.POST("/model-revisions/:revision/publish", canPublish, adminH.publishRevision)
 
 			// P2: Admin Pricing, Watchdogs & Recovery
+			admin.POST("/organizations/:org/billing/deposits", canWrite, billingH.createOrgDeposit)
 			admin.GET("/price-revisions", canRead, billingH.listPriceRevisions)
 			admin.POST("/price-revisions", canWrite, billingH.createPriceRevision)
 			admin.POST("/price-revisions/:price_rev/publish", canPublish, billingH.publishPriceRevision)

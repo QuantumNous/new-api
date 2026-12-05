@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 )
 
@@ -361,6 +362,13 @@ func (h *adminHandler) updateBinding(c *gin.Context) {
 	if err := decodeJSONBody(c, &req); err != nil {
 		writeError(c, err)
 		return
+	}
+	if req.SubsidyApproved != nil && *req.SubsidyApproved == 1 {
+		identity, ok := middleware.GetSessionAuthIdentity(c)
+		if !ok || !authz.Can(identity.UserID, c.GetInt("role"), authz.MaaSCatalogPublish) {
+			writeError(c, maas.ErrForbidden)
+			return
+		}
 	}
 	binding, err := h.svc.UpdateBinding(c.Request.Context(), c.Param("binding"), maas.UpdateBindingInput{
 		OperationScenarios:    req.OperationScenarios,

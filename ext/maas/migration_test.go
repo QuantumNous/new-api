@@ -382,6 +382,181 @@ func TestMaaSMigrationRepeat(t *testing.T) {
 	assert.Equal(t, org.Name, loaded.Name)
 }
 
+type p1Organization struct {
+	ID          int64  `gorm:"primaryKey"`
+	PublicID    string `gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_org_public_id"`
+	Name        string `gorm:"type:varchar(128);not null"`
+	OwnerUserID int    `gorm:"not null;index:idx_maas_org_owner"`
+	Status      string `gorm:"type:varchar(24);not null;index:idx_maas_org_status"`
+	Version     int64  `gorm:"not null"`
+	CreatedAt   int64  `gorm:"type:bigint;not null"`
+	UpdatedAt   int64  `gorm:"type:bigint;not null"`
+}
+
+func (p1Organization) TableName() string { return "maas_organizations" }
+
+type p1ModelRevision struct {
+	ID               int64  `gorm:"primaryKey"`
+	PublicID         string `gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_public_id"`
+	CatalogModelID   int64  `gorm:"not null;uniqueIndex:idx_maas_revision_model_rev,priority:1"`
+	Revision         string `gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_revision_model_rev,priority:2"`
+	CapabilitySchema string `gorm:"type:text"`
+	SchemaVersion    int    `gorm:"not null"`
+	SchemaHash       string `gorm:"type:varchar(64);not null"`
+	Lifecycle        string `gorm:"type:varchar(24);not null;index:idx_maas_revision_lifecycle"`
+	Version          int64  `gorm:"not null"`
+	CreatedAt        int64  `gorm:"type:bigint;not null"`
+	UpdatedAt        int64  `gorm:"type:bigint;not null"`
+}
+
+func (p1ModelRevision) TableName() string { return "maas_model_revisions" }
+
+type p1EndpointBinding struct {
+	ID                    int64  `gorm:"primaryKey"`
+	PublicID              string `gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_binding_public_id"`
+	RevisionID            int64  `gorm:"not null;index:idx_maas_binding_rev_status,priority:1"`
+	OperationScenarios    string `gorm:"type:text"`
+	ChannelID             int    `gorm:"not null;index:idx_maas_binding_channel"`
+	UpstreamModel         string `gorm:"type:varchar(191);not null"`
+	Protocol              string `gorm:"type:varchar(48);not null"`
+	PluginVersionID       int64  `gorm:"not null"`
+	ProviderNamespaceHash string `gorm:"type:varchar(64);not null"`
+	ExecutionConfig       string `gorm:"type:text"`
+	ConfigFingerprint     string `gorm:"type:varchar(64);not null"`
+	Status                string `gorm:"type:varchar(24);not null;index:idx_maas_binding_rev_status,priority:2"`
+	Version               int64  `gorm:"not null"`
+	CreatedAt             int64  `gorm:"type:bigint;not null"`
+	UpdatedAt             int64  `gorm:"type:bigint;not null"`
+}
+
+func (p1EndpointBinding) TableName() string { return "maas_endpoint_bindings" }
+
+func TestMaaSMigrationP1ToP2Upgrade(t *testing.T) {
+	db := openTestDB(t)
+
+	// Step 1: Provision a P1-only schema (11 tables, without the 5 new P2 NOT NULL columns).
+	require.NoError(t, db.AutoMigrate(
+		&p1Organization{},
+		&OrganizationMember{},
+		&Project{},
+		&ProjectMember{},
+		&ModelProduct{},
+		&CatalogModel{},
+		&p1ModelRevision{},
+		&p1EndpointBinding{},
+		&CapabilityVerification{},
+		&ProjectModelPolicy{},
+		&ProjectKey{},
+	))
+
+	assert.False(t, db.Migrator().HasColumn(&Organization{}, "billing_account_id"))
+	assert.False(t, db.Migrator().HasColumn(&ModelRevision{}, "sale_price_revision_id"))
+	assert.False(t, db.Migrator().HasColumn(&EndpointBinding{}, "cost_price_revision_id"))
+	assert.False(t, db.Migrator().HasColumn(&EndpointBinding{}, "subsidy_approved"))
+	assert.False(t, db.Migrator().HasColumn(&EndpointBinding{}, "max_cost_per_operation"))
+
+	// Step 2: Populate non-empty P1 rows in the 3 tables that gain new NOT NULL columns in P2.
+	const now int64 = 1_750_000_000
+	orgPubID, err := NewPublicID(PrefixOrganization)
+	require.NoError(t, err)
+	p1Org := p1Organization{
+		PublicID:    orgPubID,
+		Name:        "Legacy P1 Org",
+		OwnerUserID: 3001,
+		Status:      StatusActive,
+		Version:     1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, db.Create(&p1Org).Error)
+
+	prodPubID, err := NewPublicID(PrefixModelProduct)
+	require.NoError(t, err)
+	prod := ModelProduct{
+		PublicID:     prodPubID,
+		ProductKey:   "legacy-prod",
+		Name:         "Legacy Product",
+		DeveloperKey: "legacy",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	require.NoError(t, db.Create(&prod).Error)
+
+	mdlPubID, err := NewPublicID(PrefixCatalogModel)
+	require.NoError(t, err)
+	mdl := CatalogModel{
+		PublicID:      mdlPubID,
+		PublicModelID: "legacy-model-v1",
+		ModelKeyHash:  SHA256Hex("legacy-model-v1"),
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	require.NoError(t, db.Create(&mdl).Error)
+
+	revPubID, err := NewPublicID(PrefixModelRevision)
+	require.NoError(t, err)
+	p1Rev := p1ModelRevision{
+		PublicID:         revPubID,
+		CatalogModelID:   mdl.ID,
+		Revision:         "v1",
+		CapabilitySchema: `{"op":"chat"}`,
+		SchemaVersion:    1,
+		SchemaHash:       SHA256Hex(`{"op":"chat"}`),
+		Lifecycle:        RevisionLifecyclePublished,
+		Version:          1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	require.NoError(t, db.Create(&p1Rev).Error)
+
+	bndPubID, err := NewPublicID(PrefixEndpointBinding)
+	require.NoError(t, err)
+	p1Bnd := p1EndpointBinding{
+		PublicID:              bndPubID,
+		RevisionID:            p1Rev.ID,
+		OperationScenarios:    `[{"operation":"chat.completions","scenario":"default"}]`,
+		ChannelID:             9,
+		UpstreamModel:         "legacy-upstream-v1",
+		Protocol:              "openai",
+		PluginVersionID:       0,
+		ProviderNamespaceHash: SHA256Hex("legacy-provider"),
+		ConfigFingerprint:     SHA256Hex("legacy-cfg"),
+		Status:                BindingStatusActive,
+		Version:               1,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}
+	require.NoError(t, db.Create(&p1Bnd).Error)
+
+	// Step 3: Upgrade non-empty P1 database to P2 via MigrateMaaS twice (upgrade + idempotency).
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+
+	// Step 4: Verify existing rows are preserved and all 5 new columns default to 0.
+	var upgradedOrg Organization
+	require.NoError(t, db.First(&upgradedOrg, p1Org.ID).Error)
+	assert.Equal(t, p1Org.PublicID, upgradedOrg.PublicID)
+	assert.Equal(t, "Legacy P1 Org", upgradedOrg.Name)
+	assert.Equal(t, int64(0), upgradedOrg.BillingAccountID)
+
+	var upgradedRev ModelRevision
+	require.NoError(t, db.First(&upgradedRev, p1Rev.ID).Error)
+	assert.Equal(t, p1Rev.PublicID, upgradedRev.PublicID)
+	assert.Equal(t, "v1", upgradedRev.Revision)
+	assert.Equal(t, int64(0), upgradedRev.SalePriceRevisionID)
+
+	var upgradedBnd EndpointBinding
+	require.NoError(t, db.First(&upgradedBnd, p1Bnd.ID).Error)
+	assert.Equal(t, p1Bnd.PublicID, upgradedBnd.PublicID)
+	assert.Equal(t, "legacy-upstream-v1", upgradedBnd.UpstreamModel)
+	assert.Equal(t, int64(0), upgradedBnd.CostPriceRevisionID)
+	assert.Equal(t, 0, upgradedBnd.SubsidyApproved)
+	assert.Equal(t, int64(0), upgradedBnd.MaxCostPerOperation)
+}
+
 func TestMaaSVerifySchemaBeforeAndAfter(t *testing.T) {
 	db := openTestDB(t)
 

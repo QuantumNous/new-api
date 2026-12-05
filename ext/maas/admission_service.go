@@ -308,6 +308,7 @@ func (s *AdmissionService) AdmitLanguageOperation(ctx context.Context, input Adm
 
 	estimate, err := s.pricingSvc.EstimateOperation(ctx, EstimateInput{
 		RevisionPublicID:         rev.PublicID,
+		AllowUnpublished:         true,
 		Operation:                opName,
 		Scenario:                 scenario,
 		EstimatedPromptTokens:    input.EstimatedPromptTokens,
@@ -408,7 +409,7 @@ func (s *AdmissionService) AdmitLanguageOperation(ctx context.Context, input Adm
 		BudgetScopes:   input.BudgetScopes,
 	})
 	if err != nil {
-		s.compensateFailedAdmission(ctx, db, op.ID, ErrorCode(err))
+		_ = s.compensateFailedAdmission(ctx, db, op, ErrorCode(err), "", "")
 		return nil, err
 	}
 
@@ -421,13 +422,16 @@ func (s *AdmissionService) AdmitLanguageOperation(ctx context.Context, input Adm
 		"estimated_cost_quota":          worstCostRes.Quota,
 	})
 	if err != nil {
-		_, _, _ = s.ledgerSvc.ReleaseReservation(ctx, ReleaseReservationInput{
-			BusinessKey:    fmt.Sprintf("release:op:%d:admit_abort", op.ID),
-			OrganizationID: op.OrganizationID,
-			OperationID:    op.ID,
-			Reason:         "cost_snapshot_marshal_failed",
-		})
-		s.compensateFailedAdmission(ctx, db, op.ID, ErrorCode(ErrMaaSUnavailable))
+		if compErr := s.compensateFailedAdmission(
+			ctx,
+			db,
+			op,
+			ErrorCode(ErrMaaSUnavailable),
+			fmt.Sprintf("release:op:%d:admit_abort", op.ID),
+			"cost_snapshot_marshal_failed",
+		); compErr != nil {
+			return nil, compErr
+		}
 		return nil, fmt.Errorf("%w: marshal cost snapshot: %v", ErrMaaSUnavailable, err)
 	}
 
@@ -444,13 +448,16 @@ func (s *AdmissionService) AdmitLanguageOperation(ctx context.Context, input Adm
 		NextRunAt:          nowUnix,
 	})
 	if err != nil {
-		_, _, _ = s.ledgerSvc.ReleaseReservation(ctx, ReleaseReservationInput{
-			BusinessKey:    fmt.Sprintf("release:op:%d:attempt_failed", op.ID),
-			OrganizationID: op.OrganizationID,
-			OperationID:    op.ID,
-			Reason:         "create_attempt_failed",
-		})
-		s.compensateFailedAdmission(ctx, db, op.ID, ErrorCode(err))
+		if compErr := s.compensateFailedAdmission(
+			ctx,
+			db,
+			op,
+			ErrorCode(err),
+			fmt.Sprintf("release:op:%d:attempt_failed", op.ID),
+			"create_attempt_failed",
+		); compErr != nil {
+			return nil, compErr
+		}
 		return nil, err
 	}
 
@@ -477,11 +484,17 @@ func (s *AdmissionService) loadReplayedAdmission(
 	fallbackBinding EndpointBinding,
 ) (*AdmittedLanguageOperation, error) {
 	var res FundReservation
-	if err := db.WithContext(ctx).Where("operation_id = ?", op.ID).First(&res).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := db.WithContext(ctx).Where("operation_id = ?", op.ID).First(&res).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: replayed operation %s reservation is still in progress; retry shortly", ErrConflict, op.PublicID)
+		}
 		return nil, fmt.Errorf("%w: load replayed reservation: %v", ErrMaaSUnavailable, err)
 	}
 	var attempt OperationAttempt
-	if err := db.WithContext(ctx).Where("operation_id = ?", op.ID).Order("attempt_no ASC").First(&attempt).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := db.WithContext(ctx).Where("operation_id = ?", op.ID).Order("attempt_no ASC").First(&attempt).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: replayed operation %s attempt is still in progress; retry shortly", ErrConflict, op.PublicID)
+		}
 		return nil, fmt.Errorf("%w: load replayed attempt: %v", ErrMaaSUnavailable, err)
 	}
 	binding := fallbackBinding
@@ -501,21 +514,51 @@ func (s *AdmissionService) loadReplayedAdmission(
 	}, nil
 }
 
-func (s *AdmissionService) compensateFailedAdmission(ctx context.Context, db *gorm.DB, operationID int64, errCode string) {
+func (s *AdmissionService) compensateFailedAdmission(
+	ctx context.Context,
+	db *gorm.DB,
+	op *Operation,
+	errCode string,
+	releaseBizKey string,
+	releaseReason string,
+) error {
 	nowUnix := s.currentTime().UTC().Unix()
-	_ = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		_ = tx.Model(&Operation{}).
-			Where("id = ?", operationID).
+	if releaseBizKey != "" {
+		if _, _, relErr := s.ledgerSvc.ReleaseReservation(ctx, ReleaseReservationInput{
+			BusinessKey:    releaseBizKey,
+			OrganizationID: op.OrganizationID,
+			OperationID:    op.ID,
+			Reason:         releaseReason,
+		}); relErr != nil {
+			_ = db.WithContext(ctx).Model(&Operation{}).
+				Where("id = ?", op.ID).
+				Updates(map[string]any{
+					"execution_state": ExecStateFailed,
+					"funding_state":   FundingStateReconciliationRequired,
+					"error_code":      errCode,
+					"version":         gorm.Expr("version + 1"),
+					"updated_at":      nowUnix,
+				}).Error
+			return fmt.Errorf("%w: failed to release reservation for operation %d: %v", ErrReconciliationRequired, op.ID, relErr)
+		}
+	}
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Operation{}).
+			Where("id = ?", op.ID).
 			Updates(map[string]any{
 				"execution_state": ExecStateFailed,
 				"funding_state":   FundingStateReleased,
 				"error_code":      errCode,
 				"version":         gorm.Expr("version + 1"),
 				"updated_at":      nowUnix,
-			}).Error
-		_ = tx.Where("operation_id = ?", operationID).Delete(&IdempotencyKey{}).Error
-		return nil
-	})
+			}).Error; err != nil {
+			return err
+		}
+		return tx.Where("operation_id = ?", op.ID).Delete(&IdempotencyKey{}).Error
+	}); err != nil {
+		return fmt.Errorf("%w: compensate failed admission for operation %d: %v", ErrMaaSUnavailable, op.ID, err)
+	}
+	return nil
 }
 
 // SettleLanguageOperation records the attempt completion and cost charge, appends the
@@ -541,6 +584,15 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("%w: load operation: %v", ErrMaaSUnavailable, err)
+	}
+	alreadySettled := op.ExecutionState == ExecStateSucceeded && op.FundingState == FundingStateSettled
+	if !alreadySettled {
+		if slices.Contains(validTerminalExecStates, op.ExecutionState) {
+			return nil, fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, op.ID, op.ExecutionState)
+		}
+		if input.ExpectedVersion > 0 && op.Version != input.ExpectedVersion {
+			return nil, ErrVersionConflict
+		}
 	}
 	var attempt OperationAttempt
 	if err := db.Where("id = ? AND operation_id = ?", input.AttemptID, op.ID).First(&attempt).Error; err != nil {
@@ -696,23 +748,10 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		return nil, err
 	}
 
-	finalizedOp, outboxEvt, err := s.opSvc.FinalizeOperationAndEnqueueOutbox(ctx, FinalizeOperationInput{
-		OperationID:     op.ID,
-		ExpectedVersion: input.ExpectedVersion,
-		ExecutionState:  ExecStateSucceeded,
-		DeliveryState:   DeliveryStateReady,
-		FundingState:    FundingStateSettlementPending,
-		LatencyMs:       input.LatencyMs,
-		TTFTMs:          input.TTFTMs,
-		OutboxEventKey:  fmt.Sprintf("op:%d:finalize:settlement_pending", op.ID),
-		OutboxEventType: "operation.settlement_pending",
-	})
-	if err != nil {
-		return nil, err
-	}
-
+	settleBizKey := fmt.Sprintf("settle:op:%d", op.ID)
+	outboxEventKey := "maas.billing.settled:" + settleBizKey
 	res, billingOp, saleCharge, err := s.ledgerSvc.SettleReservation(ctx, SettleReservationInput{
-		BusinessKey:     fmt.Sprintf("settle:op:%d", op.ID),
+		BusinessKey:     settleBizKey,
 		OrganizationID:  op.OrganizationID,
 		ProjectID:       op.ProjectID,
 		OperationID:     op.ID,
@@ -723,34 +762,65 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		PriceSnapshot:   string(salePriceSnapshotBytes),
 		Confidence:      confidence,
 		EmitOutboxEvent: true,
+		OutboxEventKey:  outboxEventKey,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	nowUnix := s.currentTime().UTC().Unix()
-	err = db.Transaction(func(tx *gorm.DB) error {
-		var lockedOp Operation
-		if err := lockForUpdate(tx).Where("id = ?", finalizedOp.ID).First(&lockedOp).Error; err != nil {
-			return fmt.Errorf("%w: load operation for settled transition: %v", ErrMaaSUnavailable, err)
+	var outboxEvt OutboxEvent
+	if err := db.Where("event_key = ?", outboxEventKey).First(&outboxEvt).Error; err != nil {
+		return nil, fmt.Errorf("%w: load settlement outbox event: %v", ErrMaaSUnavailable, err)
+	}
+
+	finalizedOp := &op
+	if !alreadySettled {
+		nowUnix := s.currentTime().UTC().Unix()
+		err = db.Transaction(func(tx *gorm.DB) error {
+			var lockedOp Operation
+			if err := lockForUpdate(tx).Where("id = ?", op.ID).First(&lockedOp).Error; err != nil {
+				return fmt.Errorf("%w: load operation for settled transition: %v", ErrMaaSUnavailable, err)
+			}
+			if lockedOp.ExecutionState == ExecStateSucceeded && lockedOp.FundingState == FundingStateSettled {
+				finalizedOp = &lockedOp
+				return nil
+			}
+			if slices.Contains(validTerminalExecStates, lockedOp.ExecutionState) {
+				return fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, lockedOp.ID, lockedOp.ExecutionState)
+			}
+			if input.ExpectedVersion > 0 && lockedOp.Version != input.ExpectedVersion {
+				return ErrVersionConflict
+			}
+			updateRes := tx.Model(&Operation{}).
+				Where("id = ? AND version = ?", lockedOp.ID, lockedOp.Version).
+				Updates(map[string]any{
+					"execution_state": ExecStateSucceeded,
+					"delivery_state":  DeliveryStateReady,
+					"funding_state":   FundingStateSettled,
+					"latency_ms":      input.LatencyMs,
+					"ttft_ms":         input.TTFTMs,
+					"version":         lockedOp.Version + 1,
+					"updated_at":      nowUnix,
+				})
+			if updateRes.Error != nil {
+				return fmt.Errorf("%w: mark operation settled: %v", ErrMaaSUnavailable, updateRes.Error)
+			}
+			if updateRes.RowsAffected == 0 {
+				return ErrVersionConflict
+			}
+			lockedOp.ExecutionState = ExecStateSucceeded
+			lockedOp.DeliveryState = DeliveryStateReady
+			lockedOp.FundingState = FundingStateSettled
+			lockedOp.LatencyMs = input.LatencyMs
+			lockedOp.TTFTMs = input.TTFTMs
+			lockedOp.Version++
+			lockedOp.UpdatedAt = nowUnix
+			finalizedOp = &lockedOp
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		if err := tx.Model(&Operation{}).
-			Where("id = ? AND version = ?", lockedOp.ID, lockedOp.Version).
-			Updates(map[string]any{
-				"funding_state": FundingStateSettled,
-				"version":       lockedOp.Version + 1,
-				"updated_at":    nowUnix,
-			}).Error; err != nil {
-			return fmt.Errorf("%w: mark operation settled: %v", ErrMaaSUnavailable, err)
-		}
-		lockedOp.FundingState = FundingStateSettled
-		lockedOp.Version++
-		lockedOp.UpdatedAt = nowUnix
-		finalizedOp = &lockedOp
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	return &SettledLanguageOperation{
@@ -761,7 +831,7 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		SaleCharge:      *saleCharge,
 		CostCharge:      costCharge,
 		BillingOp:       *billingOp,
-		OutboxEvent:     *outboxEvt,
+		OutboxEvent:     outboxEvt,
 		CapturedQuota:   res.CapturedQuota,
 		ReleasedQuota:   res.ReleasedQuota,
 		ActualCostQuota: costEval.Quota,
@@ -790,13 +860,27 @@ func (s *AdmissionService) FailAndReleaseLanguageOperation(ctx context.Context, 
 		}
 		return fmt.Errorf("%w: load operation: %v", ErrMaaSUnavailable, err)
 	}
+	if slices.Contains(validTerminalExecStates, op.ExecutionState) {
+		return fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, op.ID, op.ExecutionState)
+	}
+	if input.ExpectedVersion > 0 && op.Version != input.ExpectedVersion {
+		return ErrVersionConflict
+	}
+
+	var attempt OperationAttempt
+	if err := db.Where("id = ? AND operation_id = ?", input.AttemptID, op.ID).First(&attempt).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("%w: load attempt: %v", ErrMaaSUnavailable, err)
+	}
 
 	submitState := strings.TrimSpace(input.SubmitState)
 	if submitState == "" {
 		submitState = AttemptSubmitFailed
 	}
 	_, _, err = s.opSvc.CompleteAttempt(ctx, CompleteAttemptInput{
-		AttemptID:         input.AttemptID,
+		AttemptID:         attempt.ID,
 		SubmitState:       submitState,
 		ProviderRequestID: input.ProviderRequestID,
 		ProviderTaskID:    input.ProviderTaskID,
@@ -829,6 +913,9 @@ func (s *AdmissionService) FailAndReleaseLanguageOperation(ctx context.Context, 
 		var lockedOp Operation
 		if err := lockForUpdate(tx).Where("id = ?", op.ID).First(&lockedOp).Error; err != nil {
 			return fmt.Errorf("%w: load operation for failure transition: %v", ErrMaaSUnavailable, err)
+		}
+		if slices.Contains(validTerminalExecStates, lockedOp.ExecutionState) {
+			return fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, lockedOp.ID, lockedOp.ExecutionState)
 		}
 		if input.ExpectedVersion > 0 && lockedOp.Version != input.ExpectedVersion {
 			return ErrVersionConflict

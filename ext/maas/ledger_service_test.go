@@ -2,6 +2,7 @@ package maas
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,17 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 	ctx := context.Background()
 
 	org := createLedgerTestOrg(t, db, "Reserve Org", 103)
+	projPubID, err := NewPublicID(PrefixProject)
+	require.NoError(t, err)
+	proj := Project{
+		PublicID:       projPubID,
+		OrganizationID: org.ID,
+		Name:           "Reserve Project",
+		CreatedAt:      1_750_000_000,
+		UpdatedAt:      1_750_000_000,
+	}
+	require.NoError(t, db.Create(&proj).Error)
+
 	acct, err := svc.EnsureAccount(ctx, org.ID)
 	require.NoError(t, err)
 
@@ -201,7 +213,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 		AmountQuota:    100,
 		ExpiresAt:      1_750_003_600,
 		BudgetScopes: []BudgetScopeInput{
-			{ScopeType: BudgetScopeProject, ScopeID: 55, PeriodKey: "2026-12", LimitQuota: 120},
+			{ScopeType: BudgetScopeProject, ScopeID: proj.ID, PeriodKey: "2026-12", LimitQuota: 120},
 			{ScopeType: BudgetScopeOrganization, ScopeID: org.ID, PeriodKey: "2026-12", LimitQuota: 500},
 		},
 	}
@@ -229,7 +241,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 		OperationID:    1002,
 		AmountQuota:    30,
 		BudgetScopes: []BudgetScopeInput{
-			{ScopeType: BudgetScopeProject, ScopeID: 55, PeriodKey: "2026-12", LimitQuota: 120},
+			{ScopeType: BudgetScopeProject, ScopeID: proj.ID, PeriodKey: "2026-12", LimitQuota: 120},
 		},
 	})
 	require.ErrorIs(t, err, ErrBudgetExceeded)
@@ -249,7 +261,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 	_, _, _, err = svc.SettleReservation(ctx, SettleReservationInput{
 		BusinessKey:    "settle:op:1001:overcap",
 		OrganizationID: org.ID,
-		ProjectID:      55,
+		ProjectID:      proj.ID,
 		OperationID:    1001,
 		CaptureQuota:   101,
 	})
@@ -259,7 +271,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 	settleInput := SettleReservationInput{
 		BusinessKey:     "settle:op:1001",
 		OrganizationID:  org.ID,
-		ProjectID:       55,
+		ProjectID:       proj.ID,
 		OperationID:     1001,
 		AttemptID:       1,
 		PriceRevisionID: 7,
@@ -286,7 +298,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 
 	// Verify project budget period moved from reserved=100 to reserved=0, spent=60.
 	var projPeriod BudgetPeriod
-	require.NoError(t, db.Where("scope_type = ? AND scope_id = ? AND period_key = ?", BudgetScopeProject, 55, "2026-12").First(&projPeriod).Error)
+	require.NoError(t, db.Where("scope_type = ? AND scope_id = ? AND period_key = ?", BudgetScopeProject, proj.ID, "2026-12").First(&projPeriod).Error)
 	assert.Equal(t, int64(0), projPeriod.ReservedQuota)
 	assert.Equal(t, int64(60), projPeriod.SpentQuota)
 
@@ -315,7 +327,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 		OperationID:    1004,
 		AmountQuota:    50,
 		BudgetScopes: []BudgetScopeInput{
-			{ScopeType: BudgetScopeProject, ScopeID: 55, PeriodKey: "2026-12", LimitQuota: 120},
+			{ScopeType: BudgetScopeProject, ScopeID: proj.ID, PeriodKey: "2026-12", LimitQuota: 120},
 		},
 	})
 	require.NoError(t, err)
@@ -344,7 +356,7 @@ func TestLedgerReserveSettleReleaseAndBudgetHolds(t *testing.T) {
 	require.ErrorIs(t, err, ErrBillingIntentMismatch)
 
 	// Project budget reserved returns to 0 while spent stays 60.
-	require.NoError(t, db.Where("scope_type = ? AND scope_id = ? AND period_key = ?", BudgetScopeProject, 55, "2026-12").First(&projPeriod).Error)
+	require.NoError(t, db.Where("scope_type = ? AND scope_id = ? AND period_key = ?", BudgetScopeProject, proj.ID, "2026-12").First(&projPeriod).Error)
 	assert.Equal(t, int64(0), projPeriod.ReservedQuota)
 	assert.Equal(t, int64(60), projPeriod.SpentQuota)
 

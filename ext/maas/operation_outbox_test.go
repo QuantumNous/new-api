@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
@@ -272,6 +273,23 @@ func TestThreeAttemptLineageCostRecordsAndCustomerViewIsolation(t *testing.T) {
 	require.NotNil(t, c3Dup)
 	assert.Equal(t, c3.ID, c3Dup.ID)
 
+	// Terminal-state guard: cannot overwrite ActualCostQuota or flip SubmitState once terminal.
+	_, _, err = svc.CompleteAttempt(ctx, CompleteAttemptInput{
+		AttemptID:       a3.ID,
+		SubmitState:     AttemptSubmitSucceeded,
+		ActualCostQuota: 999,
+		HTTPStatus:      200,
+		Billable:        true,
+	})
+	require.ErrorIs(t, err, ErrConflict)
+	_, _, err = svc.CompleteAttempt(ctx, CompleteAttemptInput{
+		AttemptID:       a3.ID,
+		SubmitState:     AttemptSubmitFailed,
+		ActualCostQuota: 350,
+		HTTPStatus:      500,
+	})
+	require.ErrorIs(t, err, ErrConflict)
+
 	// Verify 3 distinct cost ChargeRecords exist in DB for this 1 operation.
 	var costRecords []ChargeRecord
 	require.NoError(t, db.Where("operation_id = ? AND record_type = ?", op.ID, ChargeTypeCost).Order("id ASC").Find(&costRecords).Error)
@@ -533,6 +551,58 @@ func TestOutboxLeaseClaimStaleRejectionDeadLetterAndReplay(t *testing.T) {
 	var completed OutboxEvent
 	require.NoError(t, db.Where("id = ?", evt.ID).First(&completed).Error)
 	assert.Equal(t, OutboxStateCompleted, completed.State)
+
+	// 9. Poison-pill expired-lease processing event with Attempts >= MaxAttempts transitions directly to dead_letter.
+	op2, _, err := opSvc.AdmitOperation(ctx, AdmitOperationInput{
+		OrganizationID: 1,
+		ProjectID:      2,
+		CatalogModelID: 61,
+		OperationType:  "chat.completions",
+		Scenario:       "text",
+		RequestedModel: "gemini-2.5-pro",
+		PayloadHash:    SHA256Hex("outbox-poison-pill"),
+		MaxChargeQuota: 500,
+	})
+	require.NoError(t, err)
+	_, poisonEvt, err := opSvc.FinalizeOperationAndEnqueueOutbox(ctx, FinalizeOperationInput{
+		OperationID:       op2.ID,
+		ExecutionState:    ExecStateSucceeded,
+		DeliveryState:     DeliveryStateReady,
+		FundingState:      FundingStateSettlementPending,
+		OutboxMaxAttempts: 2,
+	})
+	require.NoError(t, err)
+
+	// Claim attempt 1, expire lease; claim attempt 2, expire lease -> 3rd claim transitions directly to dead_letter!
+	c1, err := outboxSvc.ClaimPendingOutboxEvents(ctx, 10, 30*time.Second)
+	require.NoError(t, err)
+	require.Len(t, c1, 1)
+	now += 35
+	c2, err := outboxSvc.ClaimPendingOutboxEvents(ctx, 10, 30*time.Second)
+	require.NoError(t, err)
+	require.Len(t, c2, 1)
+	assert.Equal(t, 2, c2[0].Attempts)
+	now += 35
+	c3, err := outboxSvc.ClaimPendingOutboxEvents(ctx, 10, 30*time.Second)
+	require.NoError(t, err)
+	assert.Empty(t, c3)
+
+	var deadPoison OutboxEvent
+	require.NoError(t, db.Where("id = ?", poisonEvt.ID).First(&deadPoison).Error)
+	assert.Equal(t, OutboxStateDeadLetter, deadPoison.State)
+
+	// 10. Multi-byte UTF-8 LastError truncation preserves valid UTF-8 rune boundary.
+	_, err = outboxSvc.ReplayDeadLetterEvent(ctx, poisonEvt.ID)
+	require.NoError(t, err)
+	cUTF8, err := outboxSvc.ClaimPendingOutboxEvents(ctx, 10, 30*time.Second)
+	require.NoError(t, err)
+	require.Len(t, cUTF8, 1)
+	longUTF8Err := strings.Repeat("错", maxOutboxErrorBytes/3+10) // 3 bytes per rune, exceeds 65535 bytes
+	require.NoError(t, outboxSvc.MarkOutboxFailed(ctx, poisonEvt.ID, cUTF8[0].LeaseVersion, longUTF8Err, 10*time.Second))
+	var utf8Evt OutboxEvent
+	require.NoError(t, db.Where("id = ?", poisonEvt.ID).First(&utf8Evt).Error)
+	assert.LessOrEqual(t, len(utf8Evt.LastError), maxOutboxErrorBytes)
+	assert.True(t, utf8.ValidString(utf8Evt.LastError))
 }
 
 func TestFindStuckPaymentEventsWatchdog(t *testing.T) {
@@ -686,11 +756,35 @@ func TestGetModelQoSTelemetryAndStrictIsolation(t *testing.T) {
 		}).Error)
 	}
 
+	// Seed 2 in-flight operations in window — must NOT dilute AvailabilityRate / ErrorRate (terminal-only denominator).
+	for _, inflightState := range []string{ExecStateDispatching, ExecStateRunning} {
+		pubID, err := NewPublicID(opPublicIDPrefix)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&Operation{
+			PublicID:       pubID,
+			RootRequestID:  pubID,
+			RequestID:      pubID,
+			OrganizationID: 1,
+			ProjectID:      2,
+			OperationType:  "chat.completions",
+			Scenario:       "text",
+			RequestedModel: "model-qos-test",
+			CatalogModelID: targetModelID,
+			PayloadHash:    SHA256Hex(pubID),
+			ExecutionState: inflightState,
+			DeliveryState:  DeliveryStatePending,
+			FundingState:   FundingStateReserved,
+			Version:        1,
+			CreatedAt:      now - 10,
+			UpdatedAt:      now - 10,
+		}).Error)
+	}
+
 	telemetry, err := qosSvc.GetModelQoS(ctx, targetModelID, time.Hour)
 	require.NoError(t, err)
 	assert.Equal(t, targetModelID, telemetry.CatalogModelID)
 	assert.Equal(t, int64(3600), telemetry.WindowSeconds)
-	assert.Equal(t, int64(20), telemetry.TotalRequests)
+	assert.Equal(t, int64(22), telemetry.TotalRequests)
 	assert.Equal(t, int64(18), telemetry.SucceededCount)
 	assert.Equal(t, int64(2), telemetry.FailedCount)
 	assert.InDelta(t, 0.90, telemetry.AvailabilityRate, 1e-9)
@@ -699,6 +793,11 @@ func TestGetModelQoSTelemetryAndStrictIsolation(t *testing.T) {
 	assert.Equal(t, int64(1900), telemetry.LatencyP95Ms)
 	assert.Equal(t, int64(100), telemetry.TTFTP50Ms)
 	assert.Equal(t, int64(190), telemetry.TTFTP95Ms)
+
+	// Window > 24h is capped at 24h (86400s).
+	cappedTelemetry, err := qosSvc.GetModelQoS(ctx, targetModelID, 72*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, int64(24*3600), cappedTelemetry.WindowSeconds)
 
 	// Verify STRICT ISOLATION: serialized telemetry JSON MUST NEVER contain upstream/provider/channel/binding/cost fields.
 	raw, err := common.Marshal(telemetry)

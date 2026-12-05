@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 )
@@ -81,6 +82,22 @@ func (s *OutboxService) ClaimPendingOutboxEvents(ctx context.Context, limit int,
 
 		for _, evt := range candidates {
 			nextLeaseVersion := evt.LeaseVersion + 1
+			if evt.State == OutboxStateProcessing && evt.MaxAttempts > 0 && evt.Attempts >= evt.MaxAttempts {
+				res := tx.Model(&OutboxEvent{}).
+					Where("id = ? AND lease_version = ? AND state = ? AND next_run_at <= ?",
+						evt.ID, evt.LeaseVersion, OutboxStateProcessing, now).
+					Updates(map[string]any{
+						"state":         OutboxStateDeadLetter,
+						"lease_version": nextLeaseVersion,
+						"last_error":    "lease expired after reaching max_attempts",
+						"updated_at":    now,
+					})
+				if res.Error != nil {
+					return fmt.Errorf("%w: dead-letter expired outbox event %d: %v", ErrMaaSUnavailable, evt.ID, res.Error)
+				}
+				continue
+			}
+
 			nextAttempts := evt.Attempts + 1
 			res := tx.Model(&OutboxEvent{}).
 				Where("id = ? AND lease_version = ? AND (state = ? OR state = ?) AND next_run_at <= ?",
@@ -141,8 +158,11 @@ func (s *OutboxService) MarkOutboxCompleted(ctx context.Context, eventID, leaseV
 	}
 
 	var existing OutboxEvent
-	if err := db.Select("id").Where("id = ?", eventID).First(&existing).Error; errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrNotFound
+	if err := db.Select("id").Where("id = ?", eventID).First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("%w: verify outbox event %d: %v", ErrMaaSUnavailable, eventID, err)
 	}
 	return ErrVersionConflict
 }
@@ -158,7 +178,11 @@ func (s *OutboxService) MarkOutboxFailed(ctx context.Context, eventID, leaseVers
 		return fmt.Errorf("%w: event_id and lease_version must be positive", ErrInvalidInput)
 	}
 	if len(errMsg) > maxOutboxErrorBytes {
-		errMsg = errMsg[:maxOutboxErrorBytes]
+		end := maxOutboxErrorBytes
+		for end > 0 && !utf8.RuneStart(errMsg[end]) {
+			end--
+		}
+		errMsg = errMsg[:end]
 	}
 
 	now := s.currentTime()

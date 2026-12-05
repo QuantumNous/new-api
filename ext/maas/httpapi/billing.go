@@ -165,7 +165,8 @@ func decodeOptionalJSONBody(c *gin.Context, dst any) error {
 
 // POST /maas/v1/estimates
 func (h *billingHandler) estimateOperation(c *gin.Context) {
-	if principal := catalogPrincipalFromContext(c); principal != nil {
+	principal := catalogPrincipalFromContext(c)
+	if principal != nil {
 		setPrivateNoStore(c)
 	}
 	var input maas.EstimateInput
@@ -173,6 +174,35 @@ func (h *billingHandler) estimateOperation(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
+	modelID := strings.TrimSpace(input.ModelPublicID)
+	if modelID == "" {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	reqRevID := strings.TrimSpace(input.RevisionPublicID)
+	if principal == nil && (input.UsePreview || reqRevID != "") {
+		writeError(c, maas.ErrForbidden)
+		return
+	}
+
+	detail, err := h.catalogSvc.GetCatalogModelDetail(c.Request.Context(), modelID, principal)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if principal != nil {
+		if input.UsePreview && detail.PreviewRevision == "" {
+			writeError(c, maas.ErrForbidden)
+			return
+		}
+		if reqRevID != "" && reqRevID != detail.ActiveRevisionID && (detail.PreviewRevision == "" || reqRevID != detail.PreviewRevision) {
+			writeError(c, maas.ErrForbidden)
+			return
+		}
+		input.AllowUnpublished = input.UsePreview || reqRevID != ""
+	}
+
+	input.ModelPublicID = detail.ModelID
 	estimate, err := h.pricingSvc.EstimateOperation(c.Request.Context(), input)
 	if err != nil {
 		writeError(c, err)
@@ -283,6 +313,10 @@ func (h *billingHandler) updateOrgBillingAccount(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
+	if org.Status != maas.StatusActive {
+		writeError(c, maas.ErrForbidden)
+		return
+	}
 	var req updateBillingAccountRequest
 	if err := decodeJSONBody(c, &req); err != nil {
 		writeError(c, err)
@@ -296,11 +330,28 @@ func (h *billingHandler) updateOrgBillingAccount(c *gin.Context) {
 	writeSuccess(c, http.StatusOK, acct)
 }
 
-// POST /api/maas/v1/organizations/:org/billing/deposits
+// POST /api/maas/v1/admin/organizations/:org/billing/deposits
 func (h *billingHandler) createOrgDeposit(c *gin.Context) {
-	org, _, err := h.resolveOrgForBilling(c.Request.Context(), actorUserIDFromContext(c), c.Param("org"))
-	if err != nil {
-		writeError(c, err)
+	if h.db == nil {
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+	orgPublicID := strings.TrimSpace(c.Param("org"))
+	if orgPublicID == "" {
+		writeError(c, maas.ErrNotFound)
+		return
+	}
+	var org maas.Organization
+	if err := h.db.WithContext(c.Request.Context()).Where("public_id = ?", orgPublicID).First(&org).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(c, maas.ErrNotFound)
+			return
+		}
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+	if org.Status != maas.StatusActive {
+		writeError(c, maas.ErrForbidden)
 		return
 	}
 	var req createDepositRequest

@@ -68,7 +68,7 @@ type Organization struct {
 	PublicID         string `json:"public_id" gorm:"type:varchar(40);not null;uniqueIndex:idx_maas_org_public_id"`
 	Name             string `json:"name" gorm:"type:varchar(128);not null"`
 	OwnerUserID      int    `json:"owner_user_id" gorm:"not null;index:idx_maas_org_owner"`
-	BillingAccountID int64  `json:"billing_account_id" gorm:"not null"`
+	BillingAccountID int64  `json:"billing_account_id" gorm:"not null;default:0"`
 	Status           string `json:"status" gorm:"type:varchar(24);not null;index:idx_maas_org_status"`
 	Version          int64  `json:"version" gorm:"not null"`
 	CreatedAt        int64  `json:"created_at" gorm:"type:bigint;not null"`

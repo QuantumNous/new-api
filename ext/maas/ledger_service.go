@@ -22,6 +22,10 @@ const (
 	ledgerMaxBusinessKeyLen = 128
 	ledgerMaxPeriodKeyLen   = 32
 	ledgerMaxProviderLen    = 32
+	ledgerMaxEventTypeLen   = 48
+	ledgerMaxCurrencyLen    = 12
+	ledgerMaxSourceAmount   = 48
+	ledgerMaxChargeRefLen   = 128
 	ledgerMaxFreezeReason   = 255
 	ledgerMaxTextBytes      = 65535
 
@@ -164,21 +168,23 @@ type PaymentReversalInput struct {
 	Payload         string `json:"payload,omitempty"`
 }
 
-// ReconciliationResult reports the comparison between a BillingAccount's stored balances
-// and the aggregate sum of its append-only LedgerEntry rows.
+// ReconciliationResult reports the comparison between a BillingAccount's stored balances,
+// the aggregate sum of its append-only LedgerEntry rows, and active FundReservation rows.
 type ReconciliationResult struct {
-	AccountID         int64  `json:"account_id"`
-	OrganizationID    int64  `json:"organization_id"`
-	ExpectedAvailable int64  `json:"expected_available"`
-	ActualAvailable   int64  `json:"actual_available"`
-	ExpectedReserved  int64  `json:"expected_reserved"`
-	ActualReserved    int64  `json:"actual_reserved"`
-	AvailableDrift    int64  `json:"available_drift"`
-	ReservedDrift     int64  `json:"reserved_drift"`
-	Drifted           bool   `json:"drifted"`
-	AccountFrozen     bool   `json:"account_frozen"`
-	FreezeReason      string `json:"freeze_reason,omitempty"`
-	LedgerEntryCount  int64  `json:"ledger_entry_count"`
+	AccountID           int64  `json:"account_id"`
+	OrganizationID      int64  `json:"organization_id"`
+	ExpectedAvailable   int64  `json:"expected_available"`
+	ActualAvailable     int64  `json:"actual_available"`
+	ExpectedReserved    int64  `json:"expected_reserved"`
+	ActualReserved      int64  `json:"actual_reserved"`
+	ActiveReserved      int64  `json:"active_reserved,omitempty"`
+	AvailableDrift      int64  `json:"available_drift"`
+	ReservedDrift       int64  `json:"reserved_drift"`
+	ActiveReservedDrift int64  `json:"active_reserved_drift,omitempty"`
+	Drifted             bool   `json:"drifted"`
+	AccountFrozen       bool   `json:"account_frozen"`
+	FreezeReason        string `json:"freeze_reason,omitempty"`
+	LedgerEntryCount    int64  `json:"ledger_entry_count"`
 }
 
 // EnsureAccount idempotently creates or loads the organization's BillingAccount (prefixed acct_)
@@ -194,15 +200,21 @@ func (s *LedgerService) EnsureAccount(ctx context.Context, orgID int64) (*Billin
 
 	now := s.currentUnix()
 	var result BillingAccount
-	err = db.Transaction(func(tx *gorm.DB) error {
-		acct, txErr := s.ensureAccountTx(tx, orgID, now)
-		if txErr != nil {
-			return txErr
+	for attempt := range 2 {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			acct, txErr := s.ensureAccountTx(tx, orgID, now)
+			if txErr != nil {
+				return txErr
+			}
+			result = *acct
+			return nil
+		})
+		if err == nil {
+			return &result, nil
 		}
-		result = *acct
-		return nil
-	})
-	if err != nil {
+		if attempt == 0 && isUniqueConstraintError(err) {
+			continue
+		}
 		return nil, err
 	}
 	return &result, nil
@@ -242,12 +254,9 @@ func (s *LedgerService) ensureAccountTx(tx *gorm.DB, orgID int64, now int64) (*B
 			UpdatedAt:                now,
 		}
 		if createErr := tx.Create(&acct).Error; createErr != nil {
-			if !isUniqueConstraintError(createErr) {
-				return nil, fmt.Errorf("%w: create billing account: %v", ErrMaaSUnavailable, createErr)
-			}
-			if reloadErr := lockForUpdate(tx).Where("organization_id = ?", orgID).First(&acct).Error; reloadErr != nil {
-				return nil, fmt.Errorf("%w: reload billing account: %v", ErrMaaSUnavailable, reloadErr)
-			}
+			// Return immediately so PostgreSQL never executes further statements in an aborted (25P02) transaction.
+			// Callers handle unique-constraint races outside the rolled-back transaction.
+			return nil, fmt.Errorf("%w: create billing account: %w", ErrMaaSUnavailable, createErr)
 		}
 	}
 
@@ -376,11 +385,23 @@ func (s *LedgerService) Deposit(ctx context.Context, input DepositInput) (*Billi
 	if currency == "" {
 		currency = "USD"
 	}
+	if len(currency) > ledgerMaxCurrencyLen {
+		return nil, fmt.Errorf("%w: currency exceeds %d characters", ErrInvalidInput, ledgerMaxCurrencyLen)
+	}
 	sourceAmount := strings.TrimSpace(input.SourceAmount)
+	if len(sourceAmount) > ledgerMaxSourceAmount {
+		return nil, fmt.Errorf("%w: source_amount exceeds %d characters", ErrInvalidInput, ledgerMaxSourceAmount)
+	}
 	chargeRef := strings.TrimSpace(input.ChargeRef)
+	if len(chargeRef) > ledgerMaxChargeRefLen {
+		return nil, fmt.Errorf("%w: charge_ref exceeds %d characters", ErrInvalidInput, ledgerMaxChargeRefLen)
+	}
 	eventType := strings.TrimSpace(input.EventType)
 	if eventType == "" && provider != "" {
 		eventType = BillingOpTypeDeposit
+	}
+	if len(eventType) > ledgerMaxEventTypeLen {
+		return nil, fmt.Errorf("%w: event_type exceeds %d characters", ErrInvalidInput, ledgerMaxEventTypeLen)
 	}
 
 	intentHash, err := ledgerComputeIntentHash(struct {
@@ -410,149 +431,197 @@ func (s *LedgerService) Deposit(ctx context.Context, input DepositInput) (*Billi
 
 	now := s.currentUnix()
 	var result BillingOperation
-	err = db.Transaction(func(tx *gorm.DB) error {
-		existing, found, err := ledgerFindBillingOpByKeyTx(tx, businessKey)
-		if err != nil {
-			return err
-		}
-		if found {
-			if existing.IntentHash != intentHash {
-				return ErrBillingIntentMismatch
+	for attempt := range 2 {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			existing, found, err := ledgerFindBillingOpByKeyTx(tx, businessKey)
+			if err != nil {
+				return err
 			}
-			result = *existing
+			if found {
+				if existing.IntentHash != intentHash {
+					return ErrBillingIntentMismatch
+				}
+				result = *existing
+				return nil
+			}
+
+			var existingPayEvent *PaymentEvent
+			if provider != "" {
+				var pe PaymentEvent
+				peErr := lockForUpdate(tx).
+					Where("provider = ? AND provider_event_id = ?", provider, providerEventID).
+					First(&pe).Error
+				if peErr != nil && !errors.Is(peErr, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("%w: load payment event: %v", ErrMaaSUnavailable, peErr)
+				}
+				if peErr == nil {
+					if pe.OrganizationID != input.OrganizationID || pe.AmountQuota != input.AmountQuota || pe.EventType != eventType {
+						return ErrBillingIntentMismatch
+					}
+					if pe.BillingOperationID > 0 {
+						var linkedOp BillingOperation
+						if err := tx.Where("id = ?", pe.BillingOperationID).First(&linkedOp).Error; err != nil {
+							return fmt.Errorf("%w: load linked billing operation: %v", ErrMaaSUnavailable, err)
+						}
+						if linkedOp.Type != BillingOpTypeDeposit {
+							return ErrBillingIntentMismatch
+						}
+						if pe.State == PaymentEventStateApplied {
+							result = linkedOp
+							return nil
+						}
+					}
+					existingPayEvent = &pe
+				}
+			}
+
+			acct, err := s.loadOrEnsureAccountTx(tx, input.OrganizationID, now)
+			if err != nil {
+				return err
+			}
+
+			newAvail, err := ledgerSafeAddQuota(acct.AvailableQuota, input.AmountQuota)
+			if err != nil {
+				return err
+			}
+			if _, err := ledgerSafeAddQuota(newAvail, acct.ReservedQuota); err != nil {
+				return err
+			}
+
+			entrySeq := acct.NextEntrySeq
+			if err := tx.Model(&BillingAccount{}).
+				Where("id = ?", acct.ID).
+				Updates(map[string]any{
+					"available_quota": newAvail,
+					"next_entry_seq":  entrySeq + 1,
+					"version":         acct.Version + 1,
+					"updated_at":      now,
+				}).Error; err != nil {
+				return fmt.Errorf("%w: update billing account: %v", ErrMaaSUnavailable, err)
+			}
+
+			opPubID, err := NewPublicID(ledgerPrefixBillingOp)
+			if err != nil {
+				return fmt.Errorf("%w: generate billing operation id: %v", ErrMaaSUnavailable, err)
+			}
+			op := BillingOperation{
+				PublicID:       opPubID,
+				BusinessKey:    businessKey,
+				OrganizationID: acct.OrganizationID,
+				AccountID:      acct.ID,
+				OperationID:    0,
+				Type:           BillingOpTypeDeposit,
+				IntentHash:     intentHash,
+				ChargeRef:      chargeRef,
+				RequestedQuota: input.AmountQuota,
+				AppliedQuota:   input.AmountQuota,
+				UncoveredQuota: 0,
+				Currency:       currency,
+				SourceAmount:   sourceAmount,
+				Metadata:       input.Metadata,
+				State:          BillingOpStateApplied,
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}
+			if err := tx.Create(&op).Error; err != nil {
+				return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
+			}
+
+			entry := LedgerEntry{
+				BillingOperationID: op.ID,
+				OrganizationID:     acct.OrganizationID,
+				AccountID:          acct.ID,
+				EntrySeq:           entrySeq,
+				AvailableDelta:     input.AmountQuota,
+				ReservedDelta:      0,
+				AvailableAfter:     newAvail,
+				ReservedAfter:      acct.ReservedQuota,
+				BusinessRef:        businessKey,
+				CreatedAt:          now,
+			}
+			if err := tx.Create(&entry).Error; err != nil {
+				return fmt.Errorf("%w: create ledger entry: %v", ErrMaaSUnavailable, err)
+			}
+
+			if provider != "" {
+				if existingPayEvent != nil {
+					if err := tx.Model(&PaymentEvent{}).
+						Where("id = ?", existingPayEvent.ID).
+						Updates(map[string]any{
+							"state":                PaymentEventStateApplied,
+							"billing_operation_id": op.ID,
+							"updated_at":           now,
+						}).Error; err != nil {
+						return fmt.Errorf("%w: update payment event: %v", ErrMaaSUnavailable, err)
+					}
+				} else {
+					pe := PaymentEvent{
+						Provider:           provider,
+						ProviderEventID:    providerEventID,
+						ProviderOrderID:    providerOrderID,
+						OrganizationID:     acct.OrganizationID,
+						EventType:          eventType,
+						AmountQuota:        input.AmountQuota,
+						Currency:           currency,
+						SourceAmount:       sourceAmount,
+						Payload:            input.Payload,
+						State:              PaymentEventStateApplied,
+						BillingOperationID: op.ID,
+						CreatedAt:          now,
+						UpdatedAt:          now,
+					}
+					if err := tx.Create(&pe).Error; err != nil {
+						return fmt.Errorf("%w: create payment event: %w", ErrMaaSUnavailable, err)
+					}
+				}
+			}
+
+			result = op
 			return nil
+		})
+		if err == nil {
+			return &result, nil
+		}
+		if !isUniqueConstraintError(err) {
+			return nil, err
 		}
 
-		var existingPayEvent *PaymentEvent
+		// Transaction rolled back cleanly; recover concurrent duplicate race outside tx (PG 25P02-safe).
+		var existing BillingOperation
+		if reloadErr := db.Where("business_key = ?", businessKey).First(&existing).Error; reloadErr == nil {
+			if existing.IntentHash != intentHash {
+				return nil, ErrBillingIntentMismatch
+			}
+			return &existing, nil
+		} else if !errors.Is(reloadErr, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: reload billing operation: %v", ErrMaaSUnavailable, reloadErr)
+		}
+
 		if provider != "" {
 			var pe PaymentEvent
-			peErr := lockForUpdate(tx).
-				Where("provider = ? AND provider_event_id = ?", provider, providerEventID).
-				First(&pe).Error
-			if peErr != nil && !errors.Is(peErr, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("%w: load payment event: %v", ErrMaaSUnavailable, peErr)
-			}
-			if peErr == nil {
-				if pe.OrganizationID != input.OrganizationID || pe.AmountQuota != input.AmountQuota {
-					return ErrBillingIntentMismatch
+			if peErr := db.Where("provider = ? AND provider_event_id = ?", provider, providerEventID).First(&pe).Error; peErr == nil {
+				if pe.OrganizationID != input.OrganizationID || pe.AmountQuota != input.AmountQuota || pe.EventType != eventType {
+					return nil, ErrBillingIntentMismatch
 				}
 				if pe.State == PaymentEventStateApplied && pe.BillingOperationID > 0 {
 					var linkedOp BillingOperation
-					if err := tx.Where("id = ?", pe.BillingOperationID).First(&linkedOp).Error; err != nil {
-						return fmt.Errorf("%w: load linked billing operation: %v", ErrMaaSUnavailable, err)
+					if opErr := db.Where("id = ?", pe.BillingOperationID).First(&linkedOp).Error; opErr != nil {
+						return nil, fmt.Errorf("%w: load linked billing operation: %v", ErrMaaSUnavailable, opErr)
 					}
-					result = linkedOp
-					return nil
+					if linkedOp.Type != BillingOpTypeDeposit {
+						return nil, ErrBillingIntentMismatch
+					}
+					return &linkedOp, nil
 				}
-				existingPayEvent = &pe
+			} else if !errors.Is(peErr, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: reload payment event: %v", ErrMaaSUnavailable, peErr)
 			}
 		}
 
-		acct, err := s.loadOrEnsureAccountTx(tx, input.OrganizationID, now)
-		if err != nil {
-			return err
+		// Neither business_key nor payment_event existed (e.g. concurrent ensureAccountTx race); retry once.
+		if attempt == 0 {
+			continue
 		}
-
-		newAvail, err := ledgerSafeAddQuota(acct.AvailableQuota, input.AmountQuota)
-		if err != nil {
-			return err
-		}
-		if _, err := ledgerSafeAddQuota(newAvail, acct.ReservedQuota); err != nil {
-			return err
-		}
-
-		entrySeq := acct.NextEntrySeq
-		if err := tx.Model(&BillingAccount{}).
-			Where("id = ?", acct.ID).
-			Updates(map[string]any{
-				"available_quota": newAvail,
-				"next_entry_seq":  entrySeq + 1,
-				"version":         acct.Version + 1,
-				"updated_at":      now,
-			}).Error; err != nil {
-			return fmt.Errorf("%w: update billing account: %v", ErrMaaSUnavailable, err)
-		}
-
-		opPubID, err := NewPublicID(ledgerPrefixBillingOp)
-		if err != nil {
-			return fmt.Errorf("%w: generate billing operation id: %v", ErrMaaSUnavailable, err)
-		}
-		op := BillingOperation{
-			PublicID:       opPubID,
-			BusinessKey:    businessKey,
-			OrganizationID: acct.OrganizationID,
-			AccountID:      acct.ID,
-			OperationID:    0,
-			Type:           BillingOpTypeDeposit,
-			IntentHash:     intentHash,
-			ChargeRef:      chargeRef,
-			RequestedQuota: input.AmountQuota,
-			AppliedQuota:   input.AmountQuota,
-			UncoveredQuota: 0,
-			Currency:       currency,
-			SourceAmount:   sourceAmount,
-			Metadata:       input.Metadata,
-			State:          BillingOpStateApplied,
-			CreatedAt:      now,
-			UpdatedAt:      now,
-		}
-		if err := tx.Create(&op).Error; err != nil {
-			return fmt.Errorf("%w: create billing operation: %v", ErrMaaSUnavailable, err)
-		}
-
-		entry := LedgerEntry{
-			BillingOperationID: op.ID,
-			OrganizationID:     acct.OrganizationID,
-			AccountID:          acct.ID,
-			EntrySeq:           entrySeq,
-			AvailableDelta:     input.AmountQuota,
-			ReservedDelta:      0,
-			AvailableAfter:     newAvail,
-			ReservedAfter:      acct.ReservedQuota,
-			BusinessRef:        businessKey,
-			CreatedAt:          now,
-		}
-		if err := tx.Create(&entry).Error; err != nil {
-			return fmt.Errorf("%w: create ledger entry: %v", ErrMaaSUnavailable, err)
-		}
-
-		if provider != "" {
-			if existingPayEvent != nil {
-				if err := tx.Model(&PaymentEvent{}).
-					Where("id = ?", existingPayEvent.ID).
-					Updates(map[string]any{
-						"state":                PaymentEventStateApplied,
-						"billing_operation_id": op.ID,
-						"updated_at":           now,
-					}).Error; err != nil {
-					return fmt.Errorf("%w: update payment event: %v", ErrMaaSUnavailable, err)
-				}
-			} else {
-				pe := PaymentEvent{
-					Provider:           provider,
-					ProviderEventID:    providerEventID,
-					ProviderOrderID:    providerOrderID,
-					OrganizationID:     acct.OrganizationID,
-					EventType:          eventType,
-					AmountQuota:        input.AmountQuota,
-					Currency:           currency,
-					SourceAmount:       sourceAmount,
-					Payload:            input.Payload,
-					State:              PaymentEventStateApplied,
-					BillingOperationID: op.ID,
-					CreatedAt:          now,
-					UpdatedAt:          now,
-				}
-				if err := tx.Create(&pe).Error; err != nil {
-					return fmt.Errorf("%w: create payment event: %v", ErrMaaSUnavailable, err)
-				}
-			}
-		}
-
-		result = op
-		return nil
-	})
-	if err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -657,8 +726,39 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 			return fmt.Errorf("%w: check existing reservation: %v", ErrMaaSUnavailable, dupErr)
 		}
 
-		// Lock and validate budget periods in deterministic order to avoid deadlocks.
+		// Lock and validate budget periods in canonical (scope_type, scope_id, period_key) order to avoid deadlocks.
 		for _, scope := range canonicalScopes {
+			switch scope.ScopeType {
+			case BudgetScopeOrganization:
+				if scope.ScopeID != input.OrganizationID {
+					return ErrForbidden
+				}
+			case BudgetScopeProject:
+				var proj Project
+				if pErr := tx.Select("id", "organization_id").Where("id = ?", scope.ScopeID).First(&proj).Error; pErr != nil {
+					if errors.Is(pErr, gorm.ErrRecordNotFound) {
+						return ErrNotFound
+					}
+					return fmt.Errorf("%w: load project for budget scope: %v", ErrMaaSUnavailable, pErr)
+				}
+				if proj.OrganizationID != input.OrganizationID {
+					return ErrForbidden
+				}
+			case BudgetScopeProjectKey:
+				var key ProjectKey
+				if kErr := tx.Select("id", "organization_id").Where("id = ?", scope.ScopeID).First(&key).Error; kErr != nil {
+					if errors.Is(kErr, gorm.ErrRecordNotFound) {
+						return ErrNotFound
+					}
+					return fmt.Errorf("%w: load project key for budget scope: %v", ErrMaaSUnavailable, kErr)
+				}
+				if key.OrganizationID != input.OrganizationID {
+					return ErrForbidden
+				}
+			default:
+				return fmt.Errorf("%w: invalid budget scope_type %q", ErrInvalidInput, scope.ScopeType)
+			}
+
 			var period BudgetPeriod
 			pErr := lockForUpdate(tx).
 				Where("scope_type = ? AND scope_id = ? AND period_key = ?", scope.ScopeType, scope.ScopeID, scope.PeriodKey).
@@ -681,14 +781,14 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 					UpdatedAt:      now,
 				}
 				if err := tx.Create(&period).Error; err != nil {
-					return fmt.Errorf("%w: create budget period: %v", ErrMaaSUnavailable, err)
+					return fmt.Errorf("%w: create budget period: %w", ErrMaaSUnavailable, err)
 				}
 			} else if period.OrganizationID != input.OrganizationID {
 				return ErrForbidden
 			}
 
 			effectiveLimit := period.LimitQuota
-			if effectiveLimit == 0 && scope.LimitQuota > 0 {
+			if scope.LimitQuota > 0 {
 				effectiveLimit = scope.LimitQuota
 			}
 
@@ -705,14 +805,18 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 			if err != nil {
 				return err
 			}
+			periodUpdates := map[string]any{
+				"limit_quota":    effectiveLimit,
+				"reserved_quota": nextPeriodReserved,
+				"version":        period.Version + 1,
+				"updated_at":     now,
+			}
+			if scope.ConfigSnapshot != "" {
+				periodUpdates["config_snapshot"] = scope.ConfigSnapshot
+			}
 			if err := tx.Model(&BudgetPeriod{}).
 				Where("id = ?", period.ID).
-				Updates(map[string]any{
-					"limit_quota":    effectiveLimit,
-					"reserved_quota": nextPeriodReserved,
-					"version":        period.Version + 1,
-					"updated_at":     now,
-				}).Error; err != nil {
+				Updates(periodUpdates).Error; err != nil {
 				return fmt.Errorf("%w: update budget period: %v", ErrMaaSUnavailable, err)
 			}
 
@@ -726,7 +830,7 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 				UpdatedAt:      now,
 			}
 			if err := tx.Create(&hold).Error; err != nil {
-				return fmt.Errorf("%w: create budget hold: %v", ErrMaaSUnavailable, err)
+				return fmt.Errorf("%w: create budget hold: %w", ErrMaaSUnavailable, err)
 			}
 		}
 
@@ -756,7 +860,7 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 			UpdatedAt:     now,
 		}
 		if err := tx.Create(&res).Error; err != nil {
-			return fmt.Errorf("%w: create fund reservation: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create fund reservation: %w", ErrMaaSUnavailable, err)
 		}
 
 		opPubID, err := NewPublicID(ledgerPrefixBillingOp)
@@ -781,7 +885,7 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 			UpdatedAt:      now,
 		}
 		if err := tx.Create(&op).Error; err != nil {
-			return fmt.Errorf("%w: create billing operation: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
 		}
 
 		entry := LedgerEntry{
@@ -805,6 +909,26 @@ func (s *LedgerService) ReserveFunds(ctx context.Context, input ReserveFundsInpu
 		return nil
 	})
 	if err != nil {
+		if isUniqueConstraintError(err) {
+			var existing BillingOperation
+			if reloadErr := db.Where("business_key = ?", businessKey).First(&existing).Error; reloadErr == nil {
+				if existing.IntentHash != intentHash {
+					return nil, nil, ErrBillingIntentMismatch
+				}
+				var existingRes FundReservation
+				if resErr := db.Where("operation_id = ?", existing.OperationID).First(&existingRes).Error; resErr != nil {
+					return nil, nil, fmt.Errorf("%w: load existing reservation: %v", ErrMaaSUnavailable, resErr)
+				}
+				return &existingRes, &existing, nil
+			} else if !errors.Is(reloadErr, gorm.ErrRecordNotFound) {
+				return nil, nil, fmt.Errorf("%w: reload billing operation: %v", ErrMaaSUnavailable, reloadErr)
+			}
+
+			var dupRes FundReservation
+			if dupErr := db.Where("operation_id = ?", input.OperationID).First(&dupRes).Error; dupErr == nil {
+				return nil, nil, fmt.Errorf("%w: reservation already exists for operation %d", ErrConflict, input.OperationID)
+			}
+		}
 		return nil, nil, err
 	}
 	return &resResult, &opResult, nil
@@ -823,8 +947,8 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if input.OrganizationID <= 0 || input.OperationID <= 0 {
-		return nil, nil, nil, fmt.Errorf("%w: organization_id and operation_id must be positive", ErrInvalidInput)
+	if input.OrganizationID <= 0 || input.ProjectID <= 0 || input.OperationID <= 0 {
+		return nil, nil, nil, fmt.Errorf("%w: organization_id, project_id, and operation_id must be positive", ErrInvalidInput)
 	}
 	if input.CaptureQuota < 0 || input.CaptureQuota > int64(common.MaxWalletQuota) {
 		return nil, nil, nil, fmt.Errorf("%w: capture_quota out of range", ErrInvalidInput)
@@ -905,6 +1029,15 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 			return nil
 		}
 
+		// Global lock order: BillingAccount -> FundReservation -> BudgetPeriod (canonical scope order).
+		var acct BillingAccount
+		if err := lockForUpdate(tx).Where("organization_id = ?", input.OrganizationID).First(&acct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load billing account: %v", ErrMaaSUnavailable, err)
+		}
+
 		var res FundReservation
 		if err := lockForUpdate(tx).Where("operation_id = ?", input.OperationID).First(&res).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -912,15 +1045,7 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 			}
 			return fmt.Errorf("%w: load fund reservation: %v", ErrMaaSUnavailable, err)
 		}
-
-		var acct BillingAccount
-		if err := lockForUpdate(tx).Where("id = ?", res.AccountID).First(&acct).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
-			}
-			return fmt.Errorf("%w: load billing account: %v", ErrMaaSUnavailable, err)
-		}
-		if acct.OrganizationID != input.OrganizationID {
+		if res.AccountID != acct.ID {
 			return ErrForbidden
 		}
 		if res.State != ReservationStateReserved {
@@ -940,19 +1065,14 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 		}
 		newReserved := acct.ReservedQuota - res.ReservedQuota
 
-		// Settle all held budget holds for this operation in deterministic period order.
-		var holds []BudgetHold
-		if err := lockForUpdate(tx).
-			Where("operation_id = ? AND state = ?", input.OperationID, BudgetHoldStateHeld).
-			Order("budget_period_id ASC").
-			Find(&holds).Error; err != nil {
-			return fmt.Errorf("%w: load budget holds: %v", ErrMaaSUnavailable, err)
+		// Settle all held budget holds for this operation in canonical (scope_type, scope_id, period_key) order.
+		heldPeriods, err := ledgerLockHeldBudgetPeriodsTx(tx, input.OperationID)
+		if err != nil {
+			return err
 		}
-		for _, hold := range holds {
-			var period BudgetPeriod
-			if err := lockForUpdate(tx).Where("id = ?", hold.BudgetPeriodID).First(&period).Error; err != nil {
-				return fmt.Errorf("%w: load budget period: %v", ErrMaaSUnavailable, err)
-			}
+		for _, hp := range heldPeriods {
+			hold := hp.hold
+			period := hp.period
 			if period.ReservedQuota < hold.HeldQuota {
 				return fmt.Errorf("%w: budget period %d reserved_quota %d is less than hold %d", ErrReconciliationRequired, period.ID, period.ReservedQuota, hold.HeldQuota)
 			}
@@ -1033,7 +1153,7 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 			CreatedAt:       now,
 		}
 		if err := tx.Create(&charge).Error; err != nil {
-			return fmt.Errorf("%w: create charge record: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create charge record: %w", ErrMaaSUnavailable, err)
 		}
 
 		opPubID, err := NewPublicID(ledgerPrefixBillingOp)
@@ -1059,7 +1179,7 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 			UpdatedAt:      now,
 		}
 		if err := tx.Create(&op).Error; err != nil {
-			return fmt.Errorf("%w: create billing operation: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
 		}
 
 		entry := LedgerEntry{
@@ -1128,7 +1248,7 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 				UpdatedAt:     now,
 			}
 			if err := tx.Create(&outbox).Error; err != nil {
-				return fmt.Errorf("%w: create outbox event: %v", ErrMaaSUnavailable, err)
+				return fmt.Errorf("%w: create outbox event: %w", ErrMaaSUnavailable, err)
 			}
 		}
 
@@ -1138,6 +1258,25 @@ func (s *LedgerService) SettleReservation(ctx context.Context, input SettleReser
 		return nil
 	})
 	if err != nil {
+		if isUniqueConstraintError(err) {
+			var existing BillingOperation
+			if reloadErr := db.Where("business_key = ?", businessKey).First(&existing).Error; reloadErr == nil {
+				if existing.IntentHash != intentHash {
+					return nil, nil, nil, ErrBillingIntentMismatch
+				}
+				var existingRes FundReservation
+				if resErr := db.Where("operation_id = ?", existing.OperationID).First(&existingRes).Error; resErr != nil {
+					return nil, nil, nil, fmt.Errorf("%w: load existing reservation: %v", ErrMaaSUnavailable, resErr)
+				}
+				var existingCharge ChargeRecord
+				if chgErr := db.Where("business_key = ?", businessKey).First(&existingCharge).Error; chgErr != nil {
+					return nil, nil, nil, fmt.Errorf("%w: load existing charge record: %v", ErrMaaSUnavailable, chgErr)
+				}
+				return &existingRes, &existing, &existingCharge, nil
+			} else if !errors.Is(reloadErr, gorm.ErrRecordNotFound) {
+				return nil, nil, nil, fmt.Errorf("%w: reload billing operation: %v", ErrMaaSUnavailable, reloadErr)
+			}
+		}
 		return nil, nil, nil, err
 	}
 	return &resResult, &opResult, &chargeResult, nil
@@ -1200,6 +1339,15 @@ func (s *LedgerService) ReleaseReservation(ctx context.Context, input ReleaseRes
 			return nil
 		}
 
+		// Global lock order: BillingAccount -> FundReservation -> BudgetPeriod (canonical scope order).
+		var acct BillingAccount
+		if err := lockForUpdate(tx).Where("organization_id = ?", input.OrganizationID).First(&acct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load billing account: %v", ErrMaaSUnavailable, err)
+		}
+
 		var res FundReservation
 		if err := lockForUpdate(tx).Where("operation_id = ?", input.OperationID).First(&res).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1207,15 +1355,7 @@ func (s *LedgerService) ReleaseReservation(ctx context.Context, input ReleaseRes
 			}
 			return fmt.Errorf("%w: load fund reservation: %v", ErrMaaSUnavailable, err)
 		}
-
-		var acct BillingAccount
-		if err := lockForUpdate(tx).Where("id = ?", res.AccountID).First(&acct).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
-			}
-			return fmt.Errorf("%w: load billing account: %v", ErrMaaSUnavailable, err)
-		}
-		if acct.OrganizationID != input.OrganizationID {
+		if res.AccountID != acct.ID {
 			return ErrForbidden
 		}
 		if res.State != ReservationStateReserved {
@@ -1231,19 +1371,14 @@ func (s *LedgerService) ReleaseReservation(ctx context.Context, input ReleaseRes
 		}
 		newReserved := acct.ReservedQuota - res.ReservedQuota
 
-		// Release all held budget holds for this operation in deterministic period order.
-		var holds []BudgetHold
-		if err := lockForUpdate(tx).
-			Where("operation_id = ? AND state = ?", input.OperationID, BudgetHoldStateHeld).
-			Order("budget_period_id ASC").
-			Find(&holds).Error; err != nil {
-			return fmt.Errorf("%w: load budget holds: %v", ErrMaaSUnavailable, err)
+		// Release all held budget holds for this operation in canonical (scope_type, scope_id, period_key) order.
+		heldPeriods, err := ledgerLockHeldBudgetPeriodsTx(tx, input.OperationID)
+		if err != nil {
+			return err
 		}
-		for _, hold := range holds {
-			var period BudgetPeriod
-			if err := lockForUpdate(tx).Where("id = ?", hold.BudgetPeriodID).First(&period).Error; err != nil {
-				return fmt.Errorf("%w: load budget period: %v", ErrMaaSUnavailable, err)
-			}
+		for _, hp := range heldPeriods {
+			hold := hp.hold
+			period := hp.period
 			if period.ReservedQuota < hold.HeldQuota {
 				return fmt.Errorf("%w: budget period %d reserved_quota %d is less than hold %d", ErrReconciliationRequired, period.ID, period.ReservedQuota, hold.HeldQuota)
 			}
@@ -1319,7 +1454,7 @@ func (s *LedgerService) ReleaseReservation(ctx context.Context, input ReleaseRes
 			UpdatedAt:      now,
 		}
 		if err := tx.Create(&op).Error; err != nil {
-			return fmt.Errorf("%w: create billing operation: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
 		}
 
 		entry := LedgerEntry{
@@ -1343,9 +1478,223 @@ func (s *LedgerService) ReleaseReservation(ctx context.Context, input ReleaseRes
 		return nil
 	})
 	if err != nil {
+		if isUniqueConstraintError(err) {
+			var existing BillingOperation
+			if reloadErr := db.Where("business_key = ?", businessKey).First(&existing).Error; reloadErr == nil {
+				if existing.IntentHash != intentHash {
+					return nil, nil, ErrBillingIntentMismatch
+				}
+				var existingRes FundReservation
+				if resErr := db.Where("operation_id = ?", existing.OperationID).First(&existingRes).Error; resErr != nil {
+					return nil, nil, fmt.Errorf("%w: load existing reservation: %v", ErrMaaSUnavailable, resErr)
+				}
+				return &existingRes, &existing, nil
+			} else if !errors.Is(reloadErr, gorm.ErrRecordNotFound) {
+				return nil, nil, fmt.Errorf("%w: reload billing operation: %v", ErrMaaSUnavailable, reloadErr)
+			}
+		}
 		return nil, nil, err
 	}
 	return &resResult, &opResult, nil
+}
+
+// ExpireStaleReservations releases expired reserved FundReservation rows (ExpiresAt > 0 && ExpiresAt <= now),
+// restoring AvailableQuota and releasing associated BudgetHold rows in strict global lock order.
+func (s *LedgerService) ExpireStaleReservations(ctx context.Context, limit int) (int, error) {
+	db, err := s.requireDB(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+
+	now := s.currentUnix()
+	var stale []FundReservation
+	if err := db.Where("state = ? AND expires_at > 0 AND expires_at <= ?", ReservationStateReserved, now).
+		Order("expires_at ASC, id ASC").
+		Limit(limit).
+		Find(&stale).Error; err != nil {
+		return 0, fmt.Errorf("%w: list expired reservations: %v", ErrMaaSUnavailable, err)
+	}
+
+	expiredCount := 0
+	var errs []error
+	for _, candidate := range stale {
+		var acctRef struct {
+			OrganizationID int64 `gorm:"column:organization_id"`
+		}
+		if err := db.Table(BillingAccount{}.TableName()).
+			Select("organization_id").
+			Where("id = ?", candidate.AccountID).
+			Scan(&acctRef).Error; err != nil {
+			errs = append(errs, fmt.Errorf("load account %d for expired reservation %d: %w", candidate.AccountID, candidate.OperationID, err))
+			continue
+		}
+		if acctRef.OrganizationID <= 0 {
+			errs = append(errs, fmt.Errorf("missing account %d for expired reservation %d: %w", candidate.AccountID, candidate.OperationID, ErrReconciliationRequired))
+			continue
+		}
+
+		businessKey := fmt.Sprintf("expire:res:%d", candidate.OperationID)
+		intentHash, hashErr := ledgerComputeIntentHash(struct {
+			OpType         string `json:"op_type"`
+			OrganizationID int64  `json:"organization_id"`
+			OperationID    int64  `json:"operation_id"`
+			Reason         string `json:"reason"`
+		}{
+			OpType:         BillingOpTypeRelease,
+			OrganizationID: acctRef.OrganizationID,
+			OperationID:    candidate.OperationID,
+			Reason:         "reservation_expired",
+		})
+		if hashErr != nil {
+			errs = append(errs, hashErr)
+			continue
+		}
+
+		expired := false
+		txErr := db.Transaction(func(tx *gorm.DB) error {
+			// Global lock order: BillingAccount -> FundReservation -> BudgetPeriod (canonical scope order).
+			var acct BillingAccount
+			if err := lockForUpdate(tx).Where("organization_id = ?", acctRef.OrganizationID).First(&acct).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrNotFound
+				}
+				return fmt.Errorf("%w: load billing account: %v", ErrMaaSUnavailable, err)
+			}
+
+			var res FundReservation
+			if err := lockForUpdate(tx).Where("operation_id = ?", candidate.OperationID).First(&res).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return fmt.Errorf("%w: load fund reservation: %v", ErrMaaSUnavailable, err)
+			}
+			if res.AccountID != acct.ID {
+				return ErrForbidden
+			}
+			if res.State != ReservationStateReserved || res.ExpiresAt <= 0 || res.ExpiresAt > now {
+				return nil
+			}
+			if acct.ReservedQuota < res.ReservedQuota {
+				return fmt.Errorf("%w: account reserved_quota %d is less than reservation %d", ErrReconciliationRequired, acct.ReservedQuota, res.ReservedQuota)
+			}
+
+			newAvail, err := ledgerSafeAddQuota(acct.AvailableQuota, res.ReservedQuota)
+			if err != nil {
+				return err
+			}
+			newReserved := acct.ReservedQuota - res.ReservedQuota
+
+			heldPeriods, err := ledgerLockHeldBudgetPeriodsTx(tx, res.OperationID)
+			if err != nil {
+				return err
+			}
+			for _, hp := range heldPeriods {
+				hold := hp.hold
+				period := hp.period
+				if period.ReservedQuota < hold.HeldQuota {
+					return fmt.Errorf("%w: budget period %d reserved_quota %d is less than hold %d", ErrReconciliationRequired, period.ID, period.ReservedQuota, hold.HeldQuota)
+				}
+				if err := tx.Model(&BudgetPeriod{}).
+					Where("id = ?", period.ID).
+					Updates(map[string]any{
+						"reserved_quota": period.ReservedQuota - hold.HeldQuota,
+						"version":        period.Version + 1,
+						"updated_at":     now,
+					}).Error; err != nil {
+					return fmt.Errorf("%w: release budget period: %v", ErrMaaSUnavailable, err)
+				}
+				if err := tx.Model(&BudgetHold{}).
+					Where("id = ?", hold.ID).
+					Updates(map[string]any{
+						"settled_quota": 0,
+						"state":         BudgetHoldStateReleased,
+						"updated_at":    now,
+					}).Error; err != nil {
+					return fmt.Errorf("%w: release budget hold: %v", ErrMaaSUnavailable, err)
+				}
+			}
+
+			entrySeq := acct.NextEntrySeq
+			if err := tx.Model(&BillingAccount{}).
+				Where("id = ?", acct.ID).
+				Updates(map[string]any{
+					"available_quota": newAvail,
+					"reserved_quota":  newReserved,
+					"next_entry_seq":  entrySeq + 1,
+					"version":         acct.Version + 1,
+					"updated_at":      now,
+				}).Error; err != nil {
+				return fmt.Errorf("%w: update billing account: %v", ErrMaaSUnavailable, err)
+			}
+
+			if err := tx.Model(&FundReservation{}).
+				Where("id = ?", res.ID).
+				Updates(map[string]any{
+					"captured_quota": 0,
+					"released_quota": res.ReservedQuota,
+					"state":          ReservationStateExpired,
+					"version":        res.Version + 1,
+					"updated_at":     now,
+				}).Error; err != nil {
+				return fmt.Errorf("%w: expire fund reservation: %v", ErrMaaSUnavailable, err)
+			}
+
+			opPubID, err := NewPublicID(ledgerPrefixBillingOp)
+			if err != nil {
+				return fmt.Errorf("%w: generate billing operation id: %v", ErrMaaSUnavailable, err)
+			}
+			op := BillingOperation{
+				PublicID:       opPubID,
+				BusinessKey:    businessKey,
+				OrganizationID: acct.OrganizationID,
+				AccountID:      acct.ID,
+				OperationID:    res.OperationID,
+				Type:           BillingOpTypeRelease,
+				IntentHash:     intentHash,
+				RequestedQuota: res.ReservedQuota,
+				AppliedQuota:   res.ReservedQuota,
+				UncoveredQuota: 0,
+				Currency:       acct.Currency,
+				State:          BillingOpStateApplied,
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}
+			if err := tx.Create(&op).Error; err != nil {
+				return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
+			}
+
+			entry := LedgerEntry{
+				BillingOperationID: op.ID,
+				OrganizationID:     acct.OrganizationID,
+				AccountID:          acct.ID,
+				EntrySeq:           entrySeq,
+				AvailableDelta:     res.ReservedQuota,
+				ReservedDelta:      -res.ReservedQuota,
+				AvailableAfter:     newAvail,
+				ReservedAfter:      newReserved,
+				BusinessRef:        businessKey,
+				CreatedAt:          now,
+			}
+			if err := tx.Create(&entry).Error; err != nil {
+				return fmt.Errorf("%w: create ledger entry: %v", ErrMaaSUnavailable, err)
+			}
+
+			expired = true
+			return nil
+		})
+		if txErr != nil {
+			errs = append(errs, fmt.Errorf("expire reservation op %d: %w", candidate.OperationID, txErr))
+			continue
+		}
+		if expired {
+			expiredCount++
+		}
+	}
+
+	return expiredCount, errors.Join(errs...)
 }
 
 // RefundCharge idempotently credits a settled charge refund back to AvailableQuota.
@@ -1369,6 +1718,9 @@ func (s *LedgerService) RefundCharge(ctx context.Context, input RefundChargeInpu
 		return nil, fmt.Errorf("%w: metadata exceeds %d bytes", ErrInvalidInput, ledgerMaxTextBytes)
 	}
 	chargeRef := strings.TrimSpace(input.ChargeRef)
+	if len(chargeRef) > ledgerMaxChargeRefLen {
+		return nil, fmt.Errorf("%w: charge_ref exceeds %d characters", ErrInvalidInput, ledgerMaxChargeRefLen)
+	}
 
 	intentHash, err := ledgerComputeIntentHash(struct {
 		OpType         string `json:"op_type"`
@@ -1453,7 +1805,7 @@ func (s *LedgerService) RefundCharge(ctx context.Context, input RefundChargeInpu
 			UpdatedAt:      now,
 		}
 		if err := tx.Create(&op).Error; err != nil {
-			return fmt.Errorf("%w: create billing operation: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
 		}
 
 		entry := LedgerEntry{
@@ -1476,6 +1828,17 @@ func (s *LedgerService) RefundCharge(ctx context.Context, input RefundChargeInpu
 		return nil
 	})
 	if err != nil {
+		if isUniqueConstraintError(err) {
+			var existing BillingOperation
+			if reloadErr := db.Where("business_key = ?", businessKey).First(&existing).Error; reloadErr == nil {
+				if existing.IntentHash != intentHash {
+					return nil, ErrBillingIntentMismatch
+				}
+				return &existing, nil
+			} else if !errors.Is(reloadErr, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: reload billing operation: %v", ErrMaaSUnavailable, reloadErr)
+			}
+		}
 		return nil, err
 	}
 	return &result, nil
@@ -1514,7 +1877,7 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 		opType = BillingOpTypeChargeback
 	}
 	switch opType {
-	case BillingOpTypeChargeback, BillingOpTypeRefund, BillingOpTypeAdjustment:
+	case BillingOpTypeChargeback, BillingOpTypeAdjustment:
 	default:
 		return nil, fmt.Errorf("%w: invalid payment reversal type %q", ErrInvalidInput, opType)
 	}
@@ -1523,11 +1886,24 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 	if len(freezeReason) > ledgerMaxFreezeReason {
 		return nil, fmt.Errorf("%w: freeze_reason exceeds %d characters", ErrInvalidInput, ledgerMaxFreezeReason)
 	}
+	currencyInput := strings.TrimSpace(input.Currency)
+	if len(currencyInput) > ledgerMaxCurrencyLen {
+		return nil, fmt.Errorf("%w: currency exceeds %d characters", ErrInvalidInput, ledgerMaxCurrencyLen)
+	}
 	chargeRef := strings.TrimSpace(input.ChargeRef)
+	if len(chargeRef) > ledgerMaxChargeRefLen {
+		return nil, fmt.Errorf("%w: charge_ref exceeds %d characters", ErrInvalidInput, ledgerMaxChargeRefLen)
+	}
 	sourceAmount := strings.TrimSpace(input.SourceAmount)
+	if len(sourceAmount) > ledgerMaxSourceAmount {
+		return nil, fmt.Errorf("%w: source_amount exceeds %d characters", ErrInvalidInput, ledgerMaxSourceAmount)
+	}
 	eventType := strings.TrimSpace(input.EventType)
 	if eventType == "" && provider != "" {
 		eventType = opType
+	}
+	if len(eventType) > ledgerMaxEventTypeLen {
+		return nil, fmt.Errorf("%w: event_type exceeds %d characters", ErrInvalidInput, ledgerMaxEventTypeLen)
 	}
 
 	intentHash, err := ledgerComputeIntentHash(struct {
@@ -1580,16 +1956,21 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 				return fmt.Errorf("%w: load payment event: %v", ErrMaaSUnavailable, peErr)
 			}
 			if peErr == nil {
-				if pe.OrganizationID != input.OrganizationID || pe.AmountQuota != input.RequestedQuota {
+				if pe.OrganizationID != input.OrganizationID || pe.AmountQuota != input.RequestedQuota || pe.EventType != eventType {
 					return ErrBillingIntentMismatch
 				}
-				if (pe.State == PaymentEventStateApplied || pe.State == PaymentEventStateReconcile) && pe.BillingOperationID > 0 {
+				if pe.BillingOperationID > 0 {
 					var linkedOp BillingOperation
 					if err := tx.Where("id = ?", pe.BillingOperationID).First(&linkedOp).Error; err != nil {
 						return fmt.Errorf("%w: load linked billing operation: %v", ErrMaaSUnavailable, err)
 					}
-					result = linkedOp
-					return nil
+					if linkedOp.Type != opType {
+						return ErrBillingIntentMismatch
+					}
+					if pe.State == PaymentEventStateApplied || pe.State == PaymentEventStateReconcile {
+						result = linkedOp
+						return nil
+					}
 				}
 				existingPayEvent = &pe
 			}
@@ -1619,7 +2000,8 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 
 		newAvail := acct.AvailableQuota - applied
 		var entrySeq int64
-		if applied > 0 || shouldFreeze {
+		needsFreezeUpdate := shouldFreeze && (acct.Status != BillingAccountStatusFrozen || acct.FreezeReason != ledgerFreezeReasonDrift)
+		if applied > 0 || needsFreezeUpdate {
 			updates := map[string]any{
 				"version":    acct.Version + 1,
 				"updated_at": now,
@@ -1629,17 +2011,19 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 				updates["available_quota"] = newAvail
 				updates["next_entry_seq"] = entrySeq + 1
 			}
-			if shouldFreeze {
-				reason := freezeReason
-				if reason == "" {
-					if uncovered > 0 {
-						reason = ledgerFreezeReasonUncovered
-					} else {
-						reason = ledgerFreezeReasonReversal
-					}
-				}
+			if needsFreezeUpdate {
 				updates["status"] = BillingAccountStatusFrozen
-				updates["freeze_reason"] = reason
+				if acct.FreezeReason != ledgerFreezeReasonDrift {
+					reason := freezeReason
+					if reason == "" {
+						if uncovered > 0 {
+							reason = ledgerFreezeReasonUncovered
+						} else {
+							reason = ledgerFreezeReasonReversal
+						}
+					}
+					updates["freeze_reason"] = reason
+				}
 			}
 			if err := tx.Model(&BillingAccount{}).
 				Where("id = ?", acct.ID).
@@ -1648,7 +2032,7 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 			}
 		}
 
-		currency := strings.TrimSpace(input.Currency)
+		currency := currencyInput
 		if currency == "" {
 			currency = acct.Currency
 		}
@@ -1677,7 +2061,7 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 			UpdatedAt:      now,
 		}
 		if err := tx.Create(&op).Error; err != nil {
-			return fmt.Errorf("%w: create billing operation: %v", ErrMaaSUnavailable, err)
+			return fmt.Errorf("%w: create billing operation: %w", ErrMaaSUnavailable, err)
 		}
 
 		if applied > 0 {
@@ -1726,7 +2110,7 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 					UpdatedAt:          now,
 				}
 				if err := tx.Create(&pe).Error; err != nil {
-					return fmt.Errorf("%w: create payment event: %v", ErrMaaSUnavailable, err)
+					return fmt.Errorf("%w: create payment event: %w", ErrMaaSUnavailable, err)
 				}
 			}
 		}
@@ -1735,14 +2119,47 @@ func (s *LedgerService) ApplyPaymentReversal(ctx context.Context, input PaymentR
 		return nil
 	})
 	if err != nil {
+		if isUniqueConstraintError(err) {
+			var existing BillingOperation
+			if reloadErr := db.Where("business_key = ?", businessKey).First(&existing).Error; reloadErr == nil {
+				if existing.IntentHash != intentHash {
+					return nil, ErrBillingIntentMismatch
+				}
+				return &existing, nil
+			} else if !errors.Is(reloadErr, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: reload billing operation: %v", ErrMaaSUnavailable, reloadErr)
+			}
+
+			if provider != "" {
+				var pe PaymentEvent
+				if peErr := db.Where("provider = ? AND provider_event_id = ?", provider, providerEventID).First(&pe).Error; peErr == nil {
+					if pe.OrganizationID != input.OrganizationID || pe.AmountQuota != input.RequestedQuota || pe.EventType != eventType {
+						return nil, ErrBillingIntentMismatch
+					}
+					if (pe.State == PaymentEventStateApplied || pe.State == PaymentEventStateReconcile) && pe.BillingOperationID > 0 {
+						var linkedOp BillingOperation
+						if opErr := db.Where("id = ?", pe.BillingOperationID).First(&linkedOp).Error; opErr != nil {
+							return nil, fmt.Errorf("%w: load linked billing operation: %v", ErrMaaSUnavailable, opErr)
+						}
+						if linkedOp.Type != opType {
+							return nil, ErrBillingIntentMismatch
+						}
+						return &linkedOp, nil
+					}
+				} else if !errors.Is(peErr, gorm.ErrRecordNotFound) {
+					return nil, fmt.Errorf("%w: reload payment event: %v", ErrMaaSUnavailable, peErr)
+				}
+			}
+		}
 		return nil, err
 	}
 	return &result, nil
 }
 
 // ReconcileAccount compares SUM(available_delta) and SUM(reserved_delta) in maas_ledger_entries
-// against BillingAccount.{AvailableQuota,ReservedQuota}. On any drift, it immediately freezes
-// the account with FreezeReason = "ledger_drift_detected".
+// and active SUM(reserved_quota) in maas_fund_reservations against BillingAccount.{AvailableQuota,ReservedQuota},
+// and checks non-negative balances. On any drift, it immediately freezes the account with
+// FreezeReason = "ledger_drift_detected" without redundant rewrites when already frozen for drift.
 func (s *LedgerService) ReconcileAccount(ctx context.Context, accountID int64) (*ReconciliationResult, error) {
 	db, err := s.requireDB(ctx)
 	if err != nil {
@@ -1775,40 +2192,56 @@ func (s *LedgerService) ReconcileAccount(ctx context.Context, accountID int64) (
 			return fmt.Errorf("%w: aggregate ledger entries: %v", ErrMaaSUnavailable, err)
 		}
 
+		var resAgg struct {
+			ActiveReserved int64 `gorm:"column:active_reserved"`
+		}
+		if err := tx.Table(FundReservation{}.TableName()).
+			Select("COALESCE(SUM(reserved_quota), 0) AS active_reserved").
+			Where("account_id = ? AND state = ?", acct.ID, ReservationStateReserved).
+			Scan(&resAgg).Error; err != nil {
+			return fmt.Errorf("%w: aggregate active fund reservations: %v", ErrMaaSUnavailable, err)
+		}
+
 		availDrift := acct.AvailableQuota - agg.ExpectedAvailable
 		resDrift := acct.ReservedQuota - agg.ExpectedReserved
-		drifted := availDrift != 0 || resDrift != 0
+		activeResDrift := acct.ReservedQuota - resAgg.ActiveReserved
+		negativeBalance := acct.AvailableQuota < 0 || acct.ReservedQuota < 0
+		drifted := availDrift != 0 || resDrift != 0 || activeResDrift != 0 || negativeBalance
 
 		frozen := acct.Status == BillingAccountStatusFrozen
 		freezeReason := acct.FreezeReason
 		if drifted {
 			frozen = true
 			freezeReason = ledgerFreezeReasonDrift
-			if err := tx.Model(&BillingAccount{}).
-				Where("id = ?", acct.ID).
-				Updates(map[string]any{
-					"status":        BillingAccountStatusFrozen,
-					"freeze_reason": ledgerFreezeReasonDrift,
-					"version":       acct.Version + 1,
-					"updated_at":    now,
-				}).Error; err != nil {
-				return fmt.Errorf("%w: freeze drifted billing account: %v", ErrMaaSUnavailable, err)
+			if acct.Status != BillingAccountStatusFrozen || acct.FreezeReason != ledgerFreezeReasonDrift {
+				if err := tx.Model(&BillingAccount{}).
+					Where("id = ?", acct.ID).
+					Updates(map[string]any{
+						"status":        BillingAccountStatusFrozen,
+						"freeze_reason": ledgerFreezeReasonDrift,
+						"version":       acct.Version + 1,
+						"updated_at":    now,
+					}).Error; err != nil {
+					return fmt.Errorf("%w: freeze drifted billing account: %v", ErrMaaSUnavailable, err)
+				}
 			}
 		}
 
 		result = ReconciliationResult{
-			AccountID:         acct.ID,
-			OrganizationID:    acct.OrganizationID,
-			ExpectedAvailable: agg.ExpectedAvailable,
-			ActualAvailable:   acct.AvailableQuota,
-			ExpectedReserved:  agg.ExpectedReserved,
-			ActualReserved:    acct.ReservedQuota,
-			AvailableDrift:    availDrift,
-			ReservedDrift:     resDrift,
-			Drifted:           drifted,
-			AccountFrozen:     frozen,
-			FreezeReason:      freezeReason,
-			LedgerEntryCount:  agg.EntryCount,
+			AccountID:           acct.ID,
+			OrganizationID:      acct.OrganizationID,
+			ExpectedAvailable:   agg.ExpectedAvailable,
+			ActualAvailable:     acct.AvailableQuota,
+			ExpectedReserved:    agg.ExpectedReserved,
+			ActualReserved:      acct.ReservedQuota,
+			ActiveReserved:      resAgg.ActiveReserved,
+			AvailableDrift:      availDrift,
+			ReservedDrift:       resDrift,
+			ActiveReservedDrift: activeResDrift,
+			Drifted:             drifted,
+			AccountFrozen:       frozen,
+			FreezeReason:        freezeReason,
+			LedgerEntryCount:    agg.EntryCount,
 		}
 		return nil
 	})
@@ -1819,6 +2252,8 @@ func (s *LedgerService) ReconcileAccount(ctx context.Context, accountID int64) (
 }
 
 // RunReconciliationWatchdog reconciles all billing accounts in ascending ID order.
+// If reconciling one account fails, it continues checking remaining accounts and returns
+// all collected results alongside the joined error.
 func (s *LedgerService) RunReconciliationWatchdog(ctx context.Context) ([]ReconciliationResult, error) {
 	db, err := s.requireDB(ctx)
 	if err != nil {
@@ -1831,14 +2266,16 @@ func (s *LedgerService) RunReconciliationWatchdog(ctx context.Context) ([]Reconc
 	}
 
 	results := make([]ReconciliationResult, 0, len(accountIDs))
+	var errs []error
 	for _, id := range accountIDs {
-		res, err := s.ReconcileAccount(ctx, id)
-		if err != nil {
-			return nil, err
+		res, recErr := s.ReconcileAccount(ctx, id)
+		if recErr != nil {
+			errs = append(errs, fmt.Errorf("reconcile account %d: %w", id, recErr))
+			continue
 		}
 		results = append(results, *res)
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // ListLedgerEntries returns paginated ledger entries for an organization, newest first.
@@ -1927,6 +2364,73 @@ func ledgerFindBillingOpByKeyTx(tx *gorm.DB, businessKey string) (*BillingOperat
 		return nil, false, nil
 	}
 	return nil, false, fmt.Errorf("%w: load billing operation: %v", ErrMaaSUnavailable, err)
+}
+
+type ledgerLockedHoldPeriod struct {
+	hold   BudgetHold
+	period BudgetPeriod
+}
+
+// ledgerLockHeldBudgetPeriodsTx locks all held BudgetHold rows for operationID and acquires
+// FOR UPDATE locks on their BudgetPeriod rows in canonical (scope_type, scope_id, period_key)
+// order — matching ReserveFunds so concurrent reserve/settle/release/expire never deadlock.
+func ledgerLockHeldBudgetPeriodsTx(tx *gorm.DB, operationID int64) ([]ledgerLockedHoldPeriod, error) {
+	var holds []BudgetHold
+	if err := lockForUpdate(tx).
+		Where("operation_id = ? AND state = ?", operationID, BudgetHoldStateHeld).
+		Order("budget_period_id ASC").
+		Find(&holds).Error; err != nil {
+		return nil, fmt.Errorf("%w: load budget holds: %v", ErrMaaSUnavailable, err)
+	}
+	if len(holds) == 0 {
+		return nil, nil
+	}
+
+	periodIDs := make([]int64, 0, len(holds))
+	holdByPeriodID := make(map[int64]BudgetHold, len(holds))
+	for _, h := range holds {
+		periodIDs = append(periodIDs, h.BudgetPeriodID)
+		holdByPeriodID[h.BudgetPeriodID] = h
+	}
+
+	type periodKeyRow struct {
+		ID        int64  `gorm:"column:id"`
+		ScopeType string `gorm:"column:scope_type"`
+		ScopeID   int64  `gorm:"column:scope_id"`
+		PeriodKey string `gorm:"column:period_key"`
+	}
+	var keyRows []periodKeyRow
+	if err := tx.Table(BudgetPeriod{}.TableName()).
+		Select("id, scope_type, scope_id, period_key").
+		Where("id IN ?", periodIDs).
+		Scan(&keyRows).Error; err != nil {
+		return nil, fmt.Errorf("%w: load budget period keys: %v", ErrMaaSUnavailable, err)
+	}
+	if len(keyRows) != len(holds) {
+		return nil, fmt.Errorf("%w: missing budget period for held operation %d", ErrReconciliationRequired, operationID)
+	}
+	slices.SortFunc(keyRows, func(a, b periodKeyRow) int {
+		if c := cmp.Compare(a.ScopeType, b.ScopeType); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ScopeID, b.ScopeID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.PeriodKey, b.PeriodKey)
+	})
+
+	locked := make([]ledgerLockedHoldPeriod, 0, len(keyRows))
+	for _, kr := range keyRows {
+		var period BudgetPeriod
+		if err := lockForUpdate(tx).Where("id = ?", kr.ID).First(&period).Error; err != nil {
+			return nil, fmt.Errorf("%w: load budget period: %v", ErrMaaSUnavailable, err)
+		}
+		locked = append(locked, ledgerLockedHoldPeriod{
+			hold:   holdByPeriodID[kr.ID],
+			period: period,
+		})
+	}
+	return locked, nil
 }
 
 func ledgerValidateBusinessKey(key string) (string, error) {

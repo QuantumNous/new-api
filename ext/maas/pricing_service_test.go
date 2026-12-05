@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -150,6 +151,23 @@ func TestPricingService_MagnitudeAnomalyAndInvalidExpressionsBlocked(t *testing.
 		Expression:   `tier("base", p * 2 + c * 10)`,
 	}
 	_, err := svc.ValidateAntiInversion(ctx, badSale, goodCost, nil)
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	// MinChargeQuota exceeding common.MaxWalletQuota is rejected on creation and validation.
+	_, err = svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:           PriceKindSale,
+		TargetType:     PriceTargetModelRevision,
+		TargetID:       202,
+		Revision:       "rev-excessive-min",
+		Expression:     `tier("base", p * 2 + c * 10)`,
+		MinChargeQuota: int64(common.MaxWalletQuota) + 1,
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	badMinSale := *goodCost
+	badMinSale.Kind = PriceKindSale
+	badMinSale.MinChargeQuota = int64(common.MaxWalletQuota) + 1
+	_, err = svc.ValidateAntiInversion(ctx, &badMinSale, goodCost, nil)
 	require.ErrorIs(t, err, ErrInvalidInput)
 }
 
@@ -469,9 +487,28 @@ func TestPricingService_EstimateOperation(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidInput)
 
 	// Omitting max_tokens defaults to schema ceiling (8192) and records assumption.
+	// Preview/revision estimation requires AllowUnpublished=true; unauthorized callers get ErrForbidden.
+	_, err = svc.EstimateOperation(ctx, EstimateInput{
+		ModelPublicID:         mdl.PublicID,
+		UsePreview:            true,
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		EstimatedPromptTokens: 1000,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+
+	_, err = svc.EstimateOperation(ctx, EstimateInput{
+		RevisionPublicID:      modelRev.PublicID,
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		EstimatedPromptTokens: 1000,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+
 	estDefault, err := svc.EstimateOperation(ctx, EstimateInput{
 		ModelPublicID:         mdl.PublicID,
 		UsePreview:            true,
+		AllowUnpublished:      true,
 		Operation:             OperationChat,
 		Scenario:              DefaultScenario,
 		EstimatedPromptTokens: 1000,
@@ -480,6 +517,16 @@ func TestPricingService_EstimateOperation(t *testing.T) {
 	assert.Equal(t, int64(8192), estDefault.BoundedMaxOutTokens)
 	assert.NotEmpty(t, estDefault.Assumptions)
 	assert.Greater(t, estDefault.MaxChargeQuota, estDefault.EstimatedQuota)
+
+	// Inactive catalog model cannot be estimated.
+	require.NoError(t, db.Model(&mdl).Update("status", CatalogStatusDisabled).Error)
+	_, err = svc.EstimateOperation(ctx, EstimateInput{
+		ModelPublicID:         "gpt-4o-maas",
+		Operation:             OperationChat,
+		Scenario:              DefaultScenario,
+		EstimatedPromptTokens: 1000,
+	})
+	require.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestPricingService_GenerateMarginSummary(t *testing.T) {
@@ -626,4 +673,112 @@ func TestPricingService_GenerateMarginSummary(t *testing.T) {
 	// Invalid window rejected.
 	_, err = svc.GenerateMarginSummary(ctx, windowEnd, windowStart)
 	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestPricingService_TokenNormalizationAndExpandedProbeMatrix(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name      string
+		expr      string
+		usage     UsageEstimateInput
+		wantQuota int64
+		wantTier  string
+	}{
+		{
+			name: "openai_inclusive_subtracts_used_cr_keeps_unused_img",
+			expr: `tier("base", p * 2 + c * 10 + cr * 0.2)`,
+			usage: UsageEstimateInput{
+				PromptTokens:     1000,
+				CompletionTokens: 100,
+				CacheReadTokens:  400,
+				ImageInputTokens: 200,
+				QuotaPerUnit:     DefaultQuotaPerUnit,
+			},
+			// p = 1000 - 400 = 600 (img not in expr, stays in p); c = 100; cr = 400
+			// (600*2 + 100*10 + 400*0.2) / 1e6 * 500000 = 2280 * 0.5 = 1140
+			wantQuota: 1140,
+			wantTier:  "base",
+		},
+		{
+			name: "openai_inclusive_folds_unpriced_cc12h_2x_into_cc",
+			expr: `tier("base", p * 2 + cc * 3)`,
+			usage: UsageEstimateInput{
+				PromptTokens:        1000,
+				CacheCreationTokens: 200,
+				CacheCreation12h:    100,
+				QuotaPerUnit:        DefaultQuotaPerUnit,
+			},
+			// real cc tokens subtracted from p = 200 + 100 = 300 => p = 700
+			// cc billed = 200 + 100*2 = 400
+			// (700*2 + 400*3) / 1e6 * 500000 = 2600 * 0.5 = 1300
+			wantQuota: 1300,
+			wantTier:  "base",
+		},
+		{
+			name: "openai_inclusive_clamps_p_and_c_at_zero",
+			expr: `tier("base", p * 2 + c * 10 + cr * 0.5 + ao * 20)`,
+			usage: UsageEstimateInput{
+				PromptTokens:      100,
+				CompletionTokens:  50,
+				CacheReadTokens:   300,
+				AudioOutputTokens: 100,
+				QuotaPerUnit:      DefaultQuotaPerUnit,
+			},
+			// p clamped to 0, c clamped to 0 => (300*0.5 + 100*20) * 0.5 = 2150 * 0.5 = 1075
+			wantQuota: 1075,
+			wantTier:  "base",
+		},
+		{
+			name: "claude_exclusive_folds_unpriced_cr_and_cc1h_into_cc_and_uses_full_len",
+			expr: `len <= 1000 ? tier("std", p * 3 + cc * 3.75) : tier("long", p * 6 + cc * 7.5)`,
+			usage: UsageEstimateInput{
+				PromptTokens:           400,
+				CacheReadTokens:        500,
+				CacheCreationTokens:    200,
+				CacheCreation1h:        100,
+				ExclusiveSubcategories: true,
+				QuotaPerUnit:           DefaultQuotaPerUnit,
+			},
+			// len = 400 + 500 + 200 + 100 = 1200 > 1000 => long tier
+			// !usedVars["cr"] => p = 400 + 500 = 900
+			// !usedVars["cc1h"] => cc = 200 + 100*(6/3.75) = 360
+			// (900*6 + 360*7.5) / 1e6 * 500000 = (5400 + 2700) * 0.5 = 4050
+			wantQuota: 4050,
+			wantTier:  "long",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := svc.EvaluateExpressionQuota(tc.expr, tc.usage)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantQuota, res.Quota)
+			assert.Equal(t, tc.wantTier, res.TierName)
+		})
+	}
+
+	// Expanded probe matrix catches cost inversion on subcategory variables (e.g. audio output).
+	saleNoAudio := &PriceRevision{
+		PublicID:     "prc_sale_no_ao",
+		Kind:         PriceKindSale,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("base", p * 4 + c * 12)`,
+	}
+	costExpensiveAudio := &PriceRevision{
+		PublicID:     "prc_cost_exp_ao",
+		Kind:         PriceKindCost,
+		Unit:         "token",
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("base", p * 2 + c * 8 + ao * 40)`,
+	}
+	report, err := svc.ValidateAntiInversion(ctx, saleNoAudio, costExpensiveAudio, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, report)
+	assert.False(t, report.Passed)
+	assert.NotEmpty(t, report.Inversions)
 }

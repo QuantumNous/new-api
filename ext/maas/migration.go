@@ -70,7 +70,7 @@ func AllTableNames() []string {
 	}
 }
 
-// MigrateMaaS idempotently creates or updates all 11 MaaS tables and verifies they exist.
+// MigrateMaaS idempotently creates or updates all 25 MaaS tables and verifies they exist.
 // Intended to be executed serially by `new-api maas-migrate`, not on resident slave nodes.
 func MigrateMaaS(db *gorm.DB) error {
 	if db == nil {
@@ -82,7 +82,7 @@ func MigrateMaaS(db *gorm.DB) error {
 	return VerifyMaaSSchema(db)
 }
 
-// VerifyMaaSSchema performs a strictly read-only check that all 11 MaaS tables exist.
+// VerifyMaaSSchema performs a strictly read-only check that all 25 MaaS tables exist.
 // It never issues any DDL and is safe to invoke on resident nodes when MAAS_AUTO_MIGRATE=false.
 func VerifyMaaSSchema(db *gorm.DB) error {
 	if db == nil {

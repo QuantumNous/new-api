@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -34,6 +35,9 @@ const (
 	// maxReasonableUSDPerMillionTokens catches accidental $/1M-token vs $/token magnitude mistakes
 	// (e.g. entering $3/token as 3,000,000 or $3/1K as 3,000 in a v1 $/1M-token expression).
 	maxReasonableUSDPerMillionTokens float64 = 2000.0
+
+	// maxMarginSummaryRows bounds in-memory aggregation for GenerateMarginSummary.
+	maxMarginSummaryRows = 50_000
 )
 
 // PricingService manages immutable sale/cost price revisions, billingexpr-backed
@@ -90,26 +94,27 @@ type ListPriceRevisionsInput struct {
 
 // UsageEstimateInput carries token, media, or task usage dimensions for expression evaluation.
 type UsageEstimateInput struct {
-	PromptTokens        int64
-	CompletionTokens    int64
-	ContextLength       int64
-	CacheReadTokens     int64
-	CacheCreationTokens int64
-	CacheCreation1h     int64
-	CacheCreation12h    int64
-	ImageInputTokens    int64
-	ImageCacheTokens    int64
-	ImageOutputTokens   int64
-	AudioInputTokens    int64
-	AudioOutputTokens   int64
-	ImageCount          *int
-	Headers             map[string]string
-	Body                []byte
-	TaskUsage           map[string]any
-	TaskUsageBilling    bool
-	QuotaPerUnit        int64
-	RoundingMode        string
-	MinChargeQuota      int64
+	PromptTokens           int64
+	CompletionTokens       int64
+	ContextLength          int64
+	CacheReadTokens        int64
+	CacheCreationTokens    int64
+	CacheCreation1h        int64
+	CacheCreation12h       int64
+	ImageInputTokens       int64
+	ImageCacheTokens       int64
+	ImageOutputTokens      int64
+	AudioInputTokens       int64
+	AudioOutputTokens      int64
+	ExclusiveSubcategories bool
+	ImageCount             *int
+	Headers                map[string]string
+	Body                   []byte
+	TaskUsage              map[string]any
+	TaskUsageBilling       bool
+	QuotaPerUnit           int64
+	RoundingMode           string
+	MinChargeQuota         int64
 }
 
 // EvaluationResult holds the deterministic quota evaluation output for an expression.
@@ -152,6 +157,7 @@ type EstimateInput struct {
 	ModelPublicID            string            `json:"model_id"`
 	RevisionPublicID         string            `json:"revision_id,omitempty"`
 	UsePreview               bool              `json:"use_preview,omitempty"`
+	AllowUnpublished         bool              `json:"-"`
 	Operation                string            `json:"operation,omitempty"`
 	Scenario                 string            `json:"scenario,omitempty"`
 	EstimatedPromptTokens    int64             `json:"estimated_prompt_tokens"`
@@ -212,11 +218,17 @@ type MarginSummaryReport struct {
 }
 
 type pricingProbeScenario struct {
-	name             string
-	promptTokens     int64
-	completionTokens int64
-	cacheReadTokens  int64
-	contextLength    int64
+	name                string
+	promptTokens        int64
+	completionTokens    int64
+	cacheReadTokens     int64
+	cacheCreationTokens int64
+	cacheCreation1h     int64
+	cacheCreation12h    int64
+	imageInputTokens    int64
+	audioInputTokens    int64
+	audioOutputTokens   int64
+	contextLength       int64
 }
 
 var antiInversionProbeMatrix = []pricingProbeScenario{
@@ -231,6 +243,12 @@ var antiInversionProbeMatrix = []pricingProbeScenario{
 	{name: "tier_256k_boundary", promptTokens: 256_000, completionTokens: 8_000, contextLength: 256_000},
 	{name: "output_heavy", promptTokens: 1_000, completionTokens: 16_000, contextLength: 1_000},
 	{name: "cache_heavy", promptTokens: 20_000, completionTokens: 2_000, cacheReadTokens: 100_000, contextLength: 120_000},
+	{name: "cache_write_standard", promptTokens: 4_000, completionTokens: 1_000, cacheCreationTokens: 40_000, contextLength: 44_000},
+	{name: "cache_write_1h", promptTokens: 4_000, completionTokens: 1_000, cacheCreation1h: 40_000, contextLength: 44_000},
+	{name: "cache_write_12h", promptTokens: 4_000, completionTokens: 1_000, cacheCreation12h: 40_000, contextLength: 44_000},
+	{name: "image_input_heavy", promptTokens: 2_000, completionTokens: 1_000, imageInputTokens: 20_000, contextLength: 22_000},
+	{name: "audio_input_heavy", promptTokens: 2_000, completionTokens: 1_000, audioInputTokens: 20_000, contextLength: 22_000},
+	{name: "audio_output_heavy", promptTokens: 2_000, completionTokens: 1_000, audioOutputTokens: 10_000, contextLength: 2_000},
 	{name: "one_million_prompt", promptTokens: 1_000_000, completionTokens: 0, contextLength: 1_000_000},
 	{name: "one_million_completion", promptTokens: 0, completionTokens: 1_000_000, contextLength: 1_000_000},
 }
@@ -266,8 +284,8 @@ func (s *PricingService) CreatePriceRevision(ctx context.Context, in CreatePrice
 	if len(in.EvidenceRef) > maxPriceExpressionBytes {
 		return nil, fmt.Errorf("%w: evidence_ref exceeds %d bytes", ErrInvalidInput, maxPriceExpressionBytes)
 	}
-	if in.MinChargeQuota < 0 {
-		return nil, fmt.Errorf("%w: min_charge_quota must be non-negative", ErrInvalidInput)
+	if in.MinChargeQuota < 0 || in.MinChargeQuota > int64(common.MaxWalletQuota) {
+		return nil, fmt.Errorf("%w: min_charge_quota must be between 0 and %d", ErrInvalidInput, int64(common.MaxWalletQuota))
 	}
 	if in.MaxCostPerOperation < 0 {
 		return nil, fmt.Errorf("%w: max_cost_per_operation must be non-negative", ErrInvalidInput)
@@ -517,24 +535,123 @@ func (s *PricingService) EvaluateExpressionQuota(exprStr string, usage UsageEsti
 		return EvaluationResult{}, fmt.Errorf("%w: unsupported rounding_mode %q", ErrInvalidInput, usage.RoundingMode)
 	}
 
-	contextLen := usage.ContextLength
-	if contextLen <= 0 {
-		contextLen = usage.PromptTokens + usage.CacheReadTokens + usage.CacheCreationTokens + usage.CacheCreation1h + usage.CacheCreation12h
+	usedVars := billingexpr.UsedVars(exprStr)
+
+	p := float64(usage.PromptTokens)
+	c := float64(usage.CompletionTokens)
+	cr := float64(usage.CacheReadTokens)
+	cc := float64(usage.CacheCreationTokens)
+	cc1h := float64(usage.CacheCreation1h)
+	cc12h := float64(usage.CacheCreation12h)
+	img := float64(usage.ImageInputTokens)
+	imgCR := float64(usage.ImageCacheTokens)
+	imgO := float64(usage.ImageOutputTokens)
+	ai := float64(usage.AudioInputTokens)
+	ao := float64(usage.AudioOutputTokens)
+
+	// Mirror service.BuildTieredTokenParams semantics:
+	// - Inclusive (OpenAI): len = PromptTokens; subtract subcategories from p/c only when usedVars[var] is true,
+	//   folding unpriced cc12h at 2x into cc (if used) or p.
+	// - Exclusive (Claude / disjoint probe matrix): len = PromptTokens + cr + cc + cc1h;
+	//   fold unpriced subcategories into p/c (and unpriced cc1h at 6/3.75x, cc12h at 2x into cc/p).
+	inputLen := p
+	if usage.ExclusiveSubcategories {
+		inputLen = p + cr + cc + cc1h
+	}
+	if usage.ContextLength > 0 {
+		inputLen = float64(usage.ContextLength)
 	}
 
+	if usage.ExclusiveSubcategories {
+		if !usedVars["cr"] {
+			p += cr
+		}
+		if !usedVars["cc1h"] {
+			cc += cc1h * types.ClaudeCacheCreation1hMultiplier
+			cc1h = 0
+		}
+		if !usedVars["cc12h"] {
+			cc += cc12h * types.OpenAICacheCreation12hMultiplier
+			cc12h = 0
+		}
+		if !usedVars["cc"] {
+			p += cc
+			cc = 0
+		}
+		if !usedVars["img"] {
+			p += img
+			img = 0
+		}
+		if !usedVars["img_cr"] {
+			p += imgCR
+			imgCR = 0
+		}
+		if !usedVars["ai"] {
+			p += ai
+			ai = 0
+		}
+		if !usedVars["img_o"] {
+			c += imgO
+			imgO = 0
+		}
+		if !usedVars["ao"] {
+			c += ao
+			ao = 0
+		}
+	} else {
+		if usedVars["cr"] {
+			p -= cr
+		}
+		ccTokens := cc
+		if usedVars["cc12h"] {
+			p -= cc12h
+		} else {
+			ccTokens += cc12h
+			cc += cc12h * types.OpenAICacheCreation12hMultiplier
+			cc12h = 0
+		}
+		if usedVars["cc"] {
+			p -= ccTokens
+		} else {
+			p += cc - ccTokens
+			cc = 0
+		}
+		if usedVars["cc1h"] {
+			p -= cc1h
+		}
+		if usedVars["img"] {
+			p -= img
+		}
+		if usedVars["img_cr"] {
+			p -= imgCR
+		}
+		if usedVars["ai"] {
+			p -= ai
+		}
+		if usedVars["img_o"] {
+			c -= imgO
+		}
+		if usedVars["ao"] {
+			c -= ao
+		}
+	}
+
+	p = max(p, 0)
+	c = max(c, 0)
+
 	params := billingexpr.TokenParams{
-		P:     float64(usage.PromptTokens),
-		C:     float64(usage.CompletionTokens),
-		Len:   float64(contextLen),
-		CR:    float64(usage.CacheReadTokens),
-		CC:    float64(usage.CacheCreationTokens),
-		CC1h:  float64(usage.CacheCreation1h),
-		CC12h: float64(usage.CacheCreation12h),
-		Img:   float64(usage.ImageInputTokens),
-		ImgCR: float64(usage.ImageCacheTokens),
-		ImgO:  float64(usage.ImageOutputTokens),
-		AI:    float64(usage.AudioInputTokens),
-		AO:    float64(usage.AudioOutputTokens),
+		P:     p,
+		C:     c,
+		Len:   inputLen,
+		CR:    cr,
+		CC:    cc,
+		CC1h:  cc1h,
+		CC12h: cc12h,
+		Img:   img,
+		ImgCR: imgCR,
+		ImgO:  imgO,
+		AI:    ai,
+		AO:    ao,
 	}
 	reqInput := billingexpr.RequestInput{
 		Headers:    usage.Headers,
@@ -648,15 +765,24 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 	}
 
 	for _, sc := range antiInversionProbeMatrix {
-		saleRes, err := s.EvaluateExpressionQuota(saleRev.Expression, UsageEstimateInput{
-			PromptTokens:     sc.promptTokens,
-			CompletionTokens: sc.completionTokens,
-			CacheReadTokens:  sc.cacheReadTokens,
-			ContextLength:    sc.contextLength,
-			QuotaPerUnit:     saleQPU,
-			RoundingMode:     saleRev.RoundingMode,
-			MinChargeQuota:   saleRev.MinChargeQuota,
-		})
+		probeUsage := UsageEstimateInput{
+			PromptTokens:           sc.promptTokens,
+			CompletionTokens:       sc.completionTokens,
+			CacheReadTokens:        sc.cacheReadTokens,
+			CacheCreationTokens:    sc.cacheCreationTokens,
+			CacheCreation1h:        sc.cacheCreation1h,
+			CacheCreation12h:       sc.cacheCreation12h,
+			ImageInputTokens:       sc.imageInputTokens,
+			AudioInputTokens:       sc.audioInputTokens,
+			AudioOutputTokens:      sc.audioOutputTokens,
+			ContextLength:          sc.contextLength,
+			ExclusiveSubcategories: true,
+		}
+		saleUsage := probeUsage
+		saleUsage.QuotaPerUnit = saleQPU
+		saleUsage.RoundingMode = saleRev.RoundingMode
+		saleUsage.MinChargeQuota = saleRev.MinChargeQuota
+		saleRes, err := s.EvaluateExpressionQuota(saleRev.Expression, saleUsage)
 		if err != nil {
 			return nil, fmt.Errorf("sale evaluation failed on scenario %s: %w", sc.name, err)
 		}
@@ -664,15 +790,11 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 			return nil, fmt.Errorf("%w: sale price magnitude anomaly (quota saturated on scenario %s)", ErrInvalidInput, sc.name)
 		}
 
-		costRes, err := s.EvaluateExpressionQuota(costRev.Expression, UsageEstimateInput{
-			PromptTokens:     sc.promptTokens,
-			CompletionTokens: sc.completionTokens,
-			CacheReadTokens:  sc.cacheReadTokens,
-			ContextLength:    sc.contextLength,
-			QuotaPerUnit:     costQPU,
-			RoundingMode:     costRev.RoundingMode,
-			MinChargeQuota:   costRev.MinChargeQuota,
-		})
+		costUsage := probeUsage
+		costUsage.QuotaPerUnit = costQPU
+		costUsage.RoundingMode = costRev.RoundingMode
+		costUsage.MinChargeQuota = costRev.MinChargeQuota
+		costRes, err := s.EvaluateExpressionQuota(costRev.Expression, costUsage)
 		if err != nil {
 			return nil, fmt.Errorf("cost evaluation failed on scenario %s: %w", sc.name, err)
 		}
@@ -892,6 +1014,7 @@ func (s *PricingService) GenerateMarginSummary(ctx context.Context, fromUnix, to
 	if err := s.db.WithContext(ctx).
 		Where("created_at >= ? AND created_at < ?", fromUnix, toUnix).
 		Order("id ASC").
+		Limit(maxMarginSummaryRows).
 		Find(&records).Error; err != nil {
 		return nil, err
 	}
@@ -1021,6 +1144,9 @@ func (s *PricingService) GenerateMarginSummary(ctx context.Context, fromUnix, to
 }
 
 func (s *PricingService) validateExpressionForRevision(exprStr, unit string, quotaPerUnit int64, roundingMode string, minChargeQuota int64) error {
+	if minChargeQuota < 0 || minChargeQuota > int64(common.MaxWalletQuota) {
+		return fmt.Errorf("%w: min_charge_quota must be between 0 and %d", ErrInvalidInput, int64(common.MaxWalletQuota))
+	}
 	if _, err := billingexpr.CompileFromCache(exprStr); err != nil {
 		return fmt.Errorf("%w: invalid billing expression: %v", ErrInvalidInput, err)
 	}
@@ -1067,6 +1193,9 @@ func (s *PricingService) validateExpressionForRevision(exprStr, unit string, quo
 
 func (s *PricingService) resolveEstimateModelRevision(ctx context.Context, in EstimateInput) (*CatalogModel, *ModelRevision, error) {
 	if revPubID := strings.TrimSpace(in.RevisionPublicID); revPubID != "" {
+		if !in.AllowUnpublished {
+			return nil, nil, fmt.Errorf("%w: arbitrary revision_id estimation requires authorized access", ErrForbidden)
+		}
 		var rev ModelRevision
 		if err := s.db.WithContext(ctx).Where("public_id = ?", revPubID).First(&rev).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1075,7 +1204,7 @@ func (s *PricingService) resolveEstimateModelRevision(ctx context.Context, in Es
 			return nil, nil, err
 		}
 		var mdl CatalogModel
-		if err := s.db.WithContext(ctx).Where("id = ?", rev.CatalogModelID).First(&mdl).Error; err != nil {
+		if err := s.db.WithContext(ctx).Where("id = ? AND status = ?", rev.CatalogModelID, CatalogStatusActive).First(&mdl).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, nil, ErrNotFound
 			}
@@ -1091,7 +1220,7 @@ func (s *PricingService) resolveEstimateModelRevision(ctx context.Context, in Es
 
 	var mdl CatalogModel
 	err := s.db.WithContext(ctx).
-		Where("public_id = ? OR model_key_hash = ?", modelKey, SHA256Hex(modelKey)).
+		Where("(public_id = ? OR model_key_hash = ?) AND status = ?", modelKey, SHA256Hex(modelKey), CatalogStatusActive).
 		First(&mdl).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1102,6 +1231,9 @@ func (s *PricingService) resolveEstimateModelRevision(ctx context.Context, in Es
 
 	var revID int64
 	if in.UsePreview {
+		if !in.AllowUnpublished {
+			return nil, nil, fmt.Errorf("%w: preview revision estimation requires authorized access", ErrForbidden)
+		}
 		if mdl.PreviewRevisionID <= 0 {
 			return nil, nil, ErrPreviewNotReady
 		}
@@ -1119,6 +1251,9 @@ func (s *PricingService) resolveEstimateModelRevision(ctx context.Context, in Es
 			return nil, nil, ErrNotFound
 		}
 		return nil, nil, err
+	}
+	if !in.AllowUnpublished && rev.Lifecycle != RevisionLifecyclePublished {
+		return nil, nil, fmt.Errorf("%w: model revision %s is not published", ErrPricingNotReady, rev.PublicID)
 	}
 	return &mdl, &rev, nil
 }
@@ -1187,8 +1322,8 @@ func validateUsageEstimateInput(u UsageEstimateInput) error {
 	if u.QuotaPerUnit < 0 {
 		return fmt.Errorf("%w: quota_per_unit must be positive", ErrInvalidInput)
 	}
-	if u.MinChargeQuota < 0 {
-		return fmt.Errorf("%w: min_charge_quota must be non-negative", ErrInvalidInput)
+	if u.MinChargeQuota < 0 || u.MinChargeQuota > int64(common.MaxWalletQuota) {
+		return fmt.Errorf("%w: min_charge_quota must be between 0 and %d", ErrInvalidInput, int64(common.MaxWalletQuota))
 	}
 	return nil
 }

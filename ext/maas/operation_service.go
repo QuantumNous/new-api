@@ -535,6 +535,22 @@ func (s *OperationService) CompleteAttempt(ctx context.Context, input CompleteAt
 			return fmt.Errorf("%w: load operation attempt: %v", ErrMaaSUnavailable, err)
 		}
 
+		if attempt.SubmitState == AttemptSubmitSucceeded || attempt.SubmitState == AttemptSubmitFailed {
+			if attempt.SubmitState != submitState || attempt.ActualCostQuota != input.ActualCostQuota {
+				return fmt.Errorf("%w: attempt %d is already in terminal state %s", ErrConflict, attempt.ID, attempt.SubmitState)
+			}
+			if input.Billable || attempt.ActualCostQuota > 0 {
+				bizKey := fmt.Sprintf("cost:op:%d:attempt:%d", attempt.OperationID, attempt.AttemptNo)
+				var existingCharge ChargeRecord
+				if err := tx.Where("business_key = ?", bizKey).First(&existingCharge).Error; err == nil {
+					charge = &existingCharge
+				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("%w: lookup cost charge record: %v", ErrMaaSUnavailable, err)
+				}
+			}
+			return nil
+		}
+
 		var op Operation
 		if err := tx.Where("id = ?", attempt.OperationID).First(&op).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {

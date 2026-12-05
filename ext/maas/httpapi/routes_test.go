@@ -1040,6 +1040,38 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	assert.Greater(t, est.EstimatedQuota, int64(0))
 	assert.GreaterOrEqual(t, est.MaxChargeQuota, est.EstimatedQuota)
 
+	// Anonymous estimates must reject use_preview and explicit revision_id (403) and hide private models (404).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/estimates", "", nil, map[string]any{
+		"model_id":                mdl.PublicID,
+		"use_preview":             true,
+		"estimated_prompt_tokens": 1000,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/estimates", "", nil, map[string]any{
+		"model_id":                mdl.PublicID,
+		"revision_id":             rev.PublicID,
+		"estimated_prompt_tokens": 1000,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/catalog-models", rootToken, nil, map[string]any{
+		"product_id":      product.ID,
+		"public_model_id": "acme/p2-private",
+		"visibility":      maas.VisibilityPrivate,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var privModel maas.CatalogModel
+	require.NoError(t, common.Unmarshal(envResp.Data, &privModel))
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/maas/v1/estimates", "", nil, map[string]any{
+		"model_id":                privModel.PublicID,
+		"estimated_prompt_tokens": 1000,
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
 	// 3. Setup org, billing/member roles, project, and project key.
 	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
 		"name": "P2 Billing Org",
@@ -1110,8 +1142,23 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	require.NoError(t, common.Unmarshal(envResp.Data, &updatedAcct))
 	assert.Equal(t, int64(50000), updatedAcct.LowBalanceThresholdQuota)
 
-	// Deposit (idempotent by business_key).
-	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/billing/deposits", billingToken, nil, map[string]any{
+	// Deposit is platform-admin-only (tenant route removed -> 404; tenant billing role on admin route -> 403; admin -> 201).
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/billing/deposits", billingToken, nil, map[string]any{
+		"business_key": "dep-http-tenant-denied",
+		"amount_quota": 250000,
+		"currency":     "USD",
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", billingToken, nil, map[string]any{
+		"business_key": "dep-http-tenant-denied",
+		"amount_quota": 250000,
+		"currency":     "USD",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", rootToken, nil, map[string]any{
 		"business_key": "dep-http-001",
 		"amount_quota": 250000,
 		"currency":     "USD",
@@ -1120,6 +1167,16 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	var depOp maas.BillingOperation
 	require.NoError(t, common.Unmarshal(envResp.Data, &depOp))
 	assert.Equal(t, int64(250000), depOp.AppliedQuota)
+
+	// Suspended org cannot update low-balance threshold (403), then restore active status.
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusSuspended).Error)
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/organizations/"+org.PublicID+"/billing/account", billingToken, nil, map[string]any{
+		"low_balance_threshold_quota": 60000,
+		"expected_version":            updatedAcct.Version,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusActive).Error)
 
 	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/organizations/"+org.PublicID+"/billing/ledger", billingToken, nil, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -1362,6 +1419,7 @@ func TestMaaSControlRoutesHaveAccessTokenSessionRules(t *testing.T) {
 		}
 	}
 
+	assert.Equal(t, 57, len(registered), "expected exact 57 MaaS control-plane routes")
 	for _, key := range middleware.AccessTokenRouteRuleKeys() {
 		if len(key) > 0 && (containsMaaSControlPath(key)) {
 			assert.True(t, registered[key], "declared MaaS rule %s has no registered route", key)

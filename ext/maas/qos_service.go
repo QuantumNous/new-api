@@ -10,7 +10,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const defaultQoSWindow = time.Hour
+const (
+	defaultQoSWindow = time.Hour
+	maxQoSWindow     = 24 * time.Hour
+	maxQoSRows       = 50_000
+)
 
 // ModelQoSTelemetry exposes customer-facing availability and latency telemetry for a CatalogModel.
 // STRICT ISOLATION: MUST NEVER include upstream provider names, channel IDs, binding IDs, or procurement costs.
@@ -69,6 +73,9 @@ func (s *QoSService) GetModelQoS(ctx context.Context, catalogModelID int64, wind
 	if window <= 0 {
 		window = defaultQoSWindow
 	}
+	if window > maxQoSWindow {
+		window = maxQoSWindow
+	}
 
 	windowSec := max(int64(window.Seconds()), int64(1))
 	now := s.currentTime()
@@ -84,6 +91,8 @@ func (s *QoSService) GetModelQoS(ctx context.Context, catalogModelID int64, wind
 	if err := db.Model(&Operation{}).
 		Select("execution_state, latency_ms, ttft_ms").
 		Where("catalog_model_id = ? AND created_at >= ? AND created_at <= ?", catalogModelID, windowStart, now).
+		Order("created_at DESC, id DESC").
+		Limit(maxQoSRows).
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("%w: query model qos telemetry: %v", ErrMaaSUnavailable, err)
 	}
@@ -99,12 +108,17 @@ func (s *QoSService) GetModelQoS(ctx context.Context, catalogModelID int64, wind
 
 	latencies := make([]int64, 0, len(rows))
 	ttfts := make([]int64, 0, len(rows))
+	var terminalCount int64
 	for _, row := range rows {
 		switch row.ExecutionState {
 		case ExecStateSucceeded:
 			telemetry.SucceededCount++
+			terminalCount++
 		case ExecStateFailed, ExecStateOutcomeUnknown:
 			telemetry.FailedCount++
+			terminalCount++
+		case ExecStateCancelled:
+			terminalCount++
 		}
 		if row.LatencyMs > 0 {
 			latencies = append(latencies, row.LatencyMs)
@@ -114,8 +128,10 @@ func (s *QoSService) GetModelQoS(ctx context.Context, catalogModelID int64, wind
 		}
 	}
 
-	telemetry.AvailabilityRate = float64(telemetry.SucceededCount) / float64(telemetry.TotalRequests)
-	telemetry.ErrorRate = float64(telemetry.FailedCount) / float64(telemetry.TotalRequests)
+	if terminalCount > 0 {
+		telemetry.AvailabilityRate = float64(telemetry.SucceededCount) / float64(terminalCount)
+		telemetry.ErrorRate = float64(telemetry.FailedCount) / float64(terminalCount)
+	}
 
 	slices.Sort(latencies)
 	slices.Sort(ttfts)
