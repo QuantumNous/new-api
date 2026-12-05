@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -678,6 +679,13 @@ func UpdateUser(c *gin.Context) {
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, originUser.Role) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	updatedUser.Group = strings.TrimSpace(updatedUser.Group)
+	if updatedUser.Group == "" {
+		updatedUser.Group = originUser.Group
+	} else if !ratio_setting.ContainsGroupRatio(updatedUser.Group) {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	updatePassword := updatedUser.Password != ""
