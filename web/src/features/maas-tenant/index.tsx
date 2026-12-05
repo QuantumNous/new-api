@@ -82,6 +82,7 @@ import {
   updateProjectKey,
   upsertProjectModelPolicy,
 } from './api'
+import { MaaSBillingPanel } from './billing-panel'
 import { useMaaSTenant } from './context'
 import {
   MaaSMembersPanel,
@@ -353,6 +354,8 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
 
   const activeProjectId = tenant.project?.public_id ?? null
   const activeOrgId = tenant.organization?.public_id ?? null
+  const orgRole =
+    tenant.organizationDetail?.role ?? tenant.organization?.role ?? null
   const canManageOrg = Boolean(
     tenant.organizationDetail?.permissions.can_manage ??
       tenant.organization?.permissions?.can_manage
@@ -1606,6 +1609,13 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
           {renderPoliciesContent()}
         </TitledCard>
       )}
+
+      {/* Organization Billing, Ledger & Project Operations Panel */}
+      <MaaSBillingPanel
+        organization={tenant.organization}
+        project={tenant.project}
+        orgRole={orgRole}
+      />
 
       {/* Organization & Project Members Panel (T05-T09, T14-T17) */}
       <MaaSMembersPanel

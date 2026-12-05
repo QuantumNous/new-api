@@ -57,6 +57,10 @@ import {
 } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { TitledCard } from '@/components/ui/titled-card'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import type {
   CatalogStatus,
   CatalogVisibility,
@@ -112,10 +116,17 @@ import {
   MAAS_ADMIN_PAGE_SIZE,
   validateJsonObject,
 } from './helpers'
+import { listAdminPriceRevisions, maasAdminP2QueryKeys } from './p2-api'
+import { MaaSAdminPricingWatchdogPanel } from './pricing-watchdog-panel'
+
+export type RequestPublishProofFn = (context: {
+  revision_id: string
+}) => Promise<string | null>
 
 export interface MaaSAdminWorkspaceProps {
   canWrite?: boolean
   canPublish?: boolean
+  requestPublishProof?: RequestPublishProofFn
 }
 
 interface PublishConflictState {
@@ -189,6 +200,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
 
   const canWrite = props.canWrite ?? false
   const canPublish = props.canPublish ?? false
@@ -373,6 +385,50 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     enabled: Boolean(selectedRevisionId),
   })
 
+  const publishedSalePricesQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.priceRevisions({
+      kind: 'sale',
+      status: 'published',
+      page: 1,
+      size: 100,
+    }),
+    queryFn: ({ signal }) =>
+      listAdminPriceRevisions(
+        { kind: 'sale', status: 'published', page: 1, size: 100 },
+        signal
+      ),
+  })
+
+  const publishedCostPricesQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.priceRevisions({
+      kind: 'cost',
+      status: 'published',
+      page: 1,
+      size: 100,
+    }),
+    queryFn: ({ signal }) =>
+      listAdminPriceRevisions(
+        { kind: 'cost', status: 'published', page: 1, size: 100 },
+        signal
+      ),
+  })
+
+  const publishedSalePrices = React.useMemo(
+    () =>
+      (publishedSalePricesQuery.data?.items ?? []).filter(
+        (r) => r.kind === 'sale'
+      ),
+    [publishedSalePricesQuery.data?.items]
+  )
+
+  const publishedCostPrices = React.useMemo(
+    () =>
+      (publishedCostPricesQuery.data?.items ?? []).filter(
+        (r) => r.kind === 'cost'
+      ),
+    [publishedCostPricesQuery.data?.items]
+  )
+
   const createProductMutation = useMutation({
     retry: false,
     mutationFn: (payload: {
@@ -428,6 +484,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         void queryClient.invalidateQueries({
           queryKey: ['maas', 'admin', 'products'],
         })
+        setEditingProduct(null)
         toast.error(
           t(
             'Resource was modified by another request. Data has been refreshed; please retry.'
@@ -490,6 +547,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         void queryClient.invalidateQueries({
           queryKey: ['maas', 'admin', 'catalog-models'],
         })
+        setEditingModel(null)
         toast.error(
           t(
             'Resource was modified by another request. Data has been refreshed; please retry.'
@@ -604,15 +662,25 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     retry: false,
     mutationFn: (input: {
       revision: AdminModelRevision
-      capability_schema: string
+      capability_schema?: string
+      sale_price_revision_id?: number
     }) =>
       updateAdminModelRevision(input.revision.public_id, {
-        capability_schema: input.capability_schema,
+        ...(input.capability_schema !== undefined
+          ? { capability_schema: input.capability_schema }
+          : {}),
+        ...(input.sale_price_revision_id !== undefined
+          ? { sale_price_revision_id: input.sale_price_revision_id }
+          : {}),
         expected_version: input.revision.version,
       }),
     onSuccess: (_updated, input) => {
       setEditingSchemaRevision(null)
-      toast.success(t('Capability schema updated'))
+      toast.success(
+        input.capability_schema !== undefined
+          ? t('Capability schema updated')
+          : t('Revision pricing updated')
+      )
       if (selectedModelId) {
         void queryClient.invalidateQueries({
           queryKey: maasQueryKeys.adminModelRevisions(selectedModelId),
@@ -636,6 +704,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             input.revision.public_id
           ),
         })
+        setEditingSchemaRevision(null)
         toast.error(
           t(
             'Resource was modified by another request. Data has been refreshed; please retry.'
@@ -643,7 +712,12 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         )
         return
       }
-      handleServerError(error, t('Failed to update capability schema'))
+      handleServerError(
+        error,
+        input.capability_schema !== undefined
+          ? t('Failed to update capability schema')
+          : t('Failed to update revision pricing')
+      )
     },
   })
 
@@ -690,6 +764,9 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       status: BindingStatus
       operation_scenarios: OperationScenario[]
       execution_config?: Record<string, unknown>
+      cost_price_revision_id?: number
+      subsidy_approved?: number
+      max_cost_per_operation?: number
     }) =>
       updateAdminEndpointBinding(input.binding.public_id, {
         upstream_model: input.upstream_model,
@@ -698,6 +775,15 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         operation_scenarios: input.operation_scenarios,
         ...(input.execution_config
           ? { execution_config: input.execution_config }
+          : {}),
+        ...(input.cost_price_revision_id !== undefined
+          ? { cost_price_revision_id: input.cost_price_revision_id }
+          : {}),
+        ...(input.subsidy_approved !== undefined
+          ? { subsidy_approved: input.subsidy_approved }
+          : {}),
+        ...(input.max_cost_per_operation !== undefined
+          ? { max_cost_per_operation: input.max_cost_per_operation }
           : {}),
         expected_version: input.binding.version,
       }),
@@ -723,6 +809,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             queryKey: maasQueryKeys.adminRevisionReadiness(selectedRevisionId),
           })
         }
+        setEditingBinding(null)
         toast.error(
           t(
             'Resource was modified by another request. Data has been refreshed; please retry.'
@@ -773,17 +860,40 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     },
   })
 
-  // P1 A07 publish: no MFA prompt in P1; surfaces server 409 pricing_not_ready.
+  // A07 publish: requires Step-Up MFA proof (`maas.catalog.publish`).
   const publishMutation = useMutation({
     retry: false,
-    mutationFn: (revision: AdminModelRevision) =>
-      publishAdminModelRevision(revision.public_id, {
-        expected_version: revision.version,
-      }),
+    mutationFn: async (revision: AdminModelRevision) => {
+      let proofToken: string | null = null
+      if (props.requestPublishProof) {
+        proofToken = await props.requestPublishProof({
+          revision_id: revision.public_id,
+        })
+      } else {
+        const proof = await verification.requestVerification({
+          scope: 'maas.catalog.publish',
+          context: { revision_id: revision.public_id },
+          title: t('Verify revision publication'),
+          description: t(
+            'Confirm your identity before publishing this model revision.'
+          ),
+        })
+        proofToken = proof?.proof_token ?? null
+      }
+      if (!proofToken) {
+        return null
+      }
+      return publishAdminModelRevision(
+        revision.public_id,
+        { expected_version: revision.version },
+        proofToken
+      )
+    },
     onMutate: () => {
       setPublishConflict(null)
     },
-    onSuccess: (_published, revision) => {
+    onSuccess: (published, revision) => {
+      if (!published) return
       toast.success(t('Revision published'))
       if (selectedModelId) {
         void queryClient.invalidateQueries({
@@ -792,6 +902,12 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       }
       void queryClient.invalidateQueries({
         queryKey: maasQueryKeys.adminRevisionReadiness(revision.public_id),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['maas', 'admin', 'catalog-models'],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['maas', 'catalog'],
       })
     },
     onError: (error, revision) => {
@@ -991,13 +1107,20 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         id: 'revision',
         header: t('Revision'),
         cell: (row) => (
-          <div className='flex items-center gap-1.5'>
-            <span className='font-mono text-sm font-medium'>
-              {row.revision}
-            </span>
-            {selectedModel?.preview_revision_id === row.id && (
-              <Badge variant='secondary'>{t('Preview')}</Badge>
-            )}
+          <div className='flex flex-col gap-0.5'>
+            <div className='flex items-center gap-1.5'>
+              <span className='font-mono text-sm font-medium'>
+                {row.revision}
+              </span>
+              {selectedModel?.preview_revision_id === row.id && (
+                <Badge variant='secondary'>{t('Preview')}</Badge>
+              )}
+            </div>
+            <div className='text-muted-foreground flex items-center gap-1 font-mono text-xs'>
+              <span>#{row.id}</span>
+              <span>·</span>
+              <span>{row.public_id}</span>
+            </div>
           </div>
         ),
       },
@@ -1024,31 +1147,36 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       {
         id: 'actions',
         header: t('Actions'),
-        cell: (row) => (
-          <div className='flex flex-wrap gap-1.5'>
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              onClick={() => {
-                setSelectedRevisionId(row.public_id)
-                setPublishConflict(null)
-              }}
-            >
-              {t('Inspect Readiness')}
-            </Button>
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={row.lifecycle === 'draft' && !canWrite}
-              onClick={() => setEditingSchemaRevision(row)}
-            >
-              <Code2 className='mr-1 size-3.5' aria-hidden='true' />
-              {row.lifecycle === 'draft'
-                ? t('Edit Schema')
-                : t('View Schema')}
-            </Button>
+        cell: (row) => {
+          let schemaBtnLabel = t('View Schema')
+          if (row.lifecycle === 'draft') {
+            schemaBtnLabel = t('Edit Schema')
+          } else if (row.lifecycle === 'validated' && canWrite) {
+            schemaBtnLabel = t('Edit Pricing')
+          }
+          return (
+            <div className='flex flex-wrap gap-1.5'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  setSelectedRevisionId(row.public_id)
+                  setPublishConflict(null)
+                }}
+              >
+                {t('Inspect Readiness')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={row.lifecycle === 'draft' && !canWrite}
+                onClick={() => setEditingSchemaRevision(row)}
+              >
+                <Code2 className='mr-1 size-3.5' aria-hidden='true' />
+                {schemaBtnLabel}
+              </Button>
             {row.lifecycle === 'draft' && (
               <Button
                 type='button'
@@ -1098,21 +1226,22 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
                   {t('Set as Preview')}
                 </Button>
               )}
-            <Button
-              type='button'
-              size='sm'
-              disabled={
-                !canPublish ||
-                row.lifecycle !== 'validated' ||
-                publishMutation.isPending
-              }
-              onClick={() => publishMutation.mutate(row)}
-            >
-              <Rocket className='mr-1 size-3.5' aria-hidden='true' />
-              {t('Publish Revision')}
-            </Button>
-          </div>
-        ),
+              <Button
+                type='button'
+                size='sm'
+                disabled={
+                  !canPublish ||
+                  row.lifecycle !== 'validated' ||
+                  publishMutation.isPending
+                }
+                onClick={() => publishMutation.mutate(row)}
+              >
+                <Rocket className='mr-1 size-3.5' aria-hidden='true' />
+                {t('Publish Revision')}
+              </Button>
+            </div>
+          )
+        },
       },
     ],
     [
@@ -1144,7 +1273,14 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         id: 'upstream_model',
         header: t('Upstream Model'),
         cell: (row) => (
-          <span className='font-mono text-sm'>{row.upstream_model}</span>
+          <div className='flex flex-col gap-0.5'>
+            <span className='font-mono text-sm'>{row.upstream_model}</span>
+            <div className='text-muted-foreground flex items-center gap-1 font-mono text-xs'>
+              <span>#{row.id}</span>
+              <span>·</span>
+              <span>{row.public_id}</span>
+            </div>
+          </div>
         ),
       },
       {
@@ -1570,6 +1706,12 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         />
       )}
 
+      {/* P2 Pricing Revisions, Anti-Inversion Gate & Commercial Watchdogs */}
+      <MaaSAdminPricingWatchdogPanel
+        canWrite={canWrite}
+        canPublish={canPublish}
+      />
+
       {/* A01 Create Product Dialog */}
       <Dialog
         open={createProductDialogOpen}
@@ -1917,6 +2059,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       {/* A03 View / Edit Revision Capability Schema Dialog */}
       <EditRevisionSchemaDialog
         revision={editingSchemaRevision}
+        salePriceRevisions={publishedSalePrices}
         canWrite={canWrite}
         isPending={updateRevisionSchemaMutation.isPending}
         onClose={() => setEditingSchemaRevision(null)}
@@ -2031,6 +2174,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       {/* A04 Edit Endpoint Binding Dialog */}
       <EditBindingDialog
         binding={editingBinding}
+        costPriceRevisions={publishedCostPrices}
         isPending={updateBindingMutation.isPending}
         onClose={() => setEditingBinding(null)}
         onSubmit={(input) => updateBindingMutation.mutate(input)}
@@ -2164,6 +2308,8 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
           </div>
         </form>
       </Dialog>
+
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

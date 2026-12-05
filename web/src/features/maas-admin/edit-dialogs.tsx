@@ -57,6 +57,7 @@ import {
   STANDARD_OPERATIONS,
   validateJsonObject,
 } from './helpers'
+import type { AdminPriceRevision } from './p2-api'
 
 export interface TablePaginationProps {
   page: number
@@ -567,12 +568,14 @@ export function EditCatalogModelDialog(props: EditCatalogModelDialogProps) {
 
 export interface EditRevisionSchemaDialogProps {
   revision: AdminModelRevision | null
+  salePriceRevisions?: AdminPriceRevision[]
   canWrite: boolean
   isPending: boolean
   onClose: () => void
   onSubmit: (input: {
     revision: AdminModelRevision
-    capability_schema: string
+    capability_schema?: string
+    sale_price_revision_id?: number
   }) => void
 }
 
@@ -580,26 +583,59 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
   const { t } = useTranslation()
   const [schemaText, setSchemaText] = React.useState('')
   const [schemaError, setSchemaError] = React.useState<string | null>(null)
+  const [salePriceRevisionIdText, setSalePriceRevisionIdText] =
+    React.useState('0')
 
-  const isEditable =
+  const canEditSchema =
     props.revision?.lifecycle === 'draft' && props.canWrite
+  const canEditPricing =
+    (props.revision?.lifecycle === 'draft' ||
+      props.revision?.lifecycle === 'validated') &&
+    props.canWrite
 
   React.useEffect(() => {
     if (props.revision) {
       setSchemaText(formatJsonString(props.revision.capability_schema))
+      setSalePriceRevisionIdText(
+        props.revision.sale_price_revision_id &&
+          props.revision.sale_price_revision_id > 0
+          ? String(props.revision.sale_price_revision_id)
+          : '0'
+      )
       setSchemaError(null)
     }
   }, [props.revision])
 
+  const saleOptions = props.salePriceRevisions ?? []
+  const currentSalePriceId = props.revision?.sale_price_revision_id ?? 0
+  const hasCurrentSaleOption =
+    currentSalePriceId > 0 &&
+    saleOptions.some((rev) => rev.id === currentSalePriceId)
+
+  let dialogTitle = t('View Capability Schema')
+  if (canEditSchema) {
+    dialogTitle = t('Edit Capability Schema')
+  } else if (canEditPricing) {
+    dialogTitle = t('Edit Revision Pricing')
+  }
+
   let description: string | undefined
   if (props.revision) {
-    description = isEditable
-      ? t('Edit the JSON capability schema for draft revision {{rev}}.', {
-          rev: props.revision.revision,
-        })
-      : t('Read-only capability schema for revision {{rev}}.', {
-          rev: props.revision.revision,
-        })
+    if (canEditSchema) {
+      description = t(
+        'Edit the JSON capability schema for draft revision {{rev}}.',
+        { rev: props.revision.revision }
+      )
+    } else if (canEditPricing) {
+      description = t(
+        'Update sale price revision for validated revision {{rev}}. Capability schema is read-only.',
+        { rev: props.revision.revision }
+      )
+    } else {
+      description = t('Read-only capability schema for revision {{rev}}.', {
+        rev: props.revision.revision,
+      })
+    }
   }
 
   return (
@@ -608,18 +644,33 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
       onOpenChange={(open) => {
         if (!open) props.onClose()
       }}
-      title={
-        isEditable
-          ? t('Edit Capability Schema')
-          : t('View Capability Schema')
-      }
+      title={dialogTitle}
       description={description}
     >
       <form
         className='flex flex-col gap-4'
         onSubmit={(event) => {
           event.preventDefault()
-          if (!props.revision || !isEditable) return
+          if (!props.revision || !canEditPricing) return
+          const trimmedSalePriceId = salePriceRevisionIdText.trim()
+          const parsedSalePriceId =
+            trimmedSalePriceId === '' ? 0 : Number(trimmedSalePriceId)
+          if (
+            !Number.isInteger(parsedSalePriceId) ||
+            parsedSalePriceId < 0
+          ) {
+            return
+          }
+
+          if (!canEditSchema) {
+            setSchemaError(null)
+            props.onSubmit({
+              revision: props.revision,
+              sale_price_revision_id: parsedSalePriceId,
+            })
+            return
+          }
+
           const trimmed = schemaText.trim()
           if (!trimmed) return
           const result = validateJsonObject(trimmed)
@@ -631,13 +682,44 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
             )
             return
           }
+          const shouldSendSalePrice =
+            parsedSalePriceId > 0 ||
+            (props.revision.sale_price_revision_id ?? 0) > 0
           setSchemaError(null)
           props.onSubmit({
             revision: props.revision,
             capability_schema: trimmed,
+            ...(shouldSendSalePrice
+              ? { sale_price_revision_id: parsedSalePriceId }
+              : {}),
           })
         }}
       >
+        <div className='flex flex-col gap-1.5'>
+          <Label htmlFor='maas-edit-revision-sale-price-id'>
+            {t('Sale Price Revision ID')}
+          </Label>
+          <NativeSelect
+            id='maas-edit-revision-sale-price-id'
+            aria-label={t('Sale Price Revision ID')}
+            className='w-full'
+            value={salePriceRevisionIdText}
+            disabled={!canEditPricing}
+            onChange={(event) => setSalePriceRevisionIdText(event.target.value)}
+          >
+            <NativeSelectOption value='0'>{t('None (0)')}</NativeSelectOption>
+            {currentSalePriceId > 0 && !hasCurrentSaleOption && (
+              <NativeSelectOption value={String(currentSalePriceId)}>
+                {`#${currentSalePriceId}`}
+              </NativeSelectOption>
+            )}
+            {saleOptions.map((rev) => (
+              <NativeSelectOption key={rev.id} value={String(rev.id)}>
+                {`#${rev.id} · ${rev.public_id} · ${rev.revision}`}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
         <div className='flex flex-col gap-1.5'>
           <Label htmlFor='maas-edit-revision-schema'>
             {t('Capability Schema (JSON)')}
@@ -646,12 +728,12 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
             id='maas-edit-revision-schema'
             className='min-h-[240px] font-mono text-xs'
             value={schemaText}
-            readOnly={!isEditable}
+            readOnly={!canEditSchema}
             onChange={(event) => {
               setSchemaText(event.target.value)
               if (schemaError) setSchemaError(null)
             }}
-            required
+            required={canEditSchema}
           />
           {schemaError && (
             <p className='text-destructive text-xs'>{schemaError}</p>
@@ -659,14 +741,16 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
         </div>
         <div className='flex justify-end gap-2 pt-2'>
           <Button type='button' variant='outline' onClick={props.onClose}>
-            {isEditable ? t('Cancel') : t('Close')}
+            {canEditPricing ? t('Cancel') : t('Close')}
           </Button>
-          {isEditable && (
+          {canEditPricing && (
             <Button
               type='submit'
-              disabled={props.isPending || !schemaText.trim()}
+              disabled={
+                props.isPending || (canEditSchema && !schemaText.trim())
+              }
             >
-              {t('Save Schema')}
+              {canEditSchema ? t('Save Schema') : t('Save Changes')}
             </Button>
           )}
         </div>
@@ -677,6 +761,7 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
 
 export interface EditBindingDialogProps {
   binding: AdminEndpointBinding | null
+  costPriceRevisions?: AdminPriceRevision[]
   isPending: boolean
   onClose: () => void
   onSubmit: (input: {
@@ -686,6 +771,9 @@ export interface EditBindingDialogProps {
     status: BindingStatus
     operation_scenarios: OperationScenario[]
     execution_config?: Record<string, unknown>
+    cost_price_revision_id?: number
+    subsidy_approved?: number
+    max_cost_per_operation?: number
   }) => void
 }
 
@@ -699,6 +787,11 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
   const [executionConfigError, setExecutionConfigError] = React.useState<
     string | null
   >(null)
+  const [costPriceRevisionIdText, setCostPriceRevisionIdText] =
+    React.useState('0')
+  const [maxCostPerOpText, setMaxCostPerOpText] = React.useState('')
+  const [subsidyApproved, setSubsidyApproved] = React.useState(false)
+  const [subsidyTouched, setSubsidyTouched] = React.useState(false)
 
   React.useEffect(() => {
     if (props.binding) {
@@ -708,8 +801,28 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
       setScenarios(parseOperationScenarios(props.binding.operation_scenarios))
       setExecutionConfigText('')
       setExecutionConfigError(null)
+      setCostPriceRevisionIdText(
+        props.binding.cost_price_revision_id &&
+          props.binding.cost_price_revision_id > 0
+          ? String(props.binding.cost_price_revision_id)
+          : '0'
+      )
+      setMaxCostPerOpText(
+        props.binding.max_cost_per_operation &&
+          props.binding.max_cost_per_operation > 0
+          ? String(props.binding.max_cost_per_operation)
+          : ''
+      )
+      setSubsidyApproved(props.binding.subsidy_approved === 1)
+      setSubsidyTouched(false)
     }
   }, [props.binding])
+
+  const costOptions = props.costPriceRevisions ?? []
+  const currentCostPriceId = props.binding?.cost_price_revision_id ?? 0
+  const hasCurrentCostOption =
+    currentCostPriceId > 0 &&
+    costOptions.some((rev) => rev.id === currentCostPriceId)
 
   return (
     <Dialog
@@ -750,6 +863,33 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
             }
             executionConfig = result.value
           }
+          let costPriceRevisionId: number | undefined
+          const trimmedCostPriceId = costPriceRevisionIdText.trim()
+          const parsedCostPriceId =
+            trimmedCostPriceId === '' ? 0 : Number(trimmedCostPriceId)
+          if (!Number.isInteger(parsedCostPriceId) || parsedCostPriceId < 0) {
+            return
+          }
+          if (
+            parsedCostPriceId > 0 ||
+            (props.binding.cost_price_revision_id ?? 0) > 0
+          ) {
+            costPriceRevisionId = parsedCostPriceId
+          }
+
+          let maxCostPerOp: number | undefined
+          const trimmedMaxCost = maxCostPerOpText.trim()
+          if (trimmedMaxCost !== '') {
+            const parsedMaxCost = Number(trimmedMaxCost)
+            if (!Number.isInteger(parsedMaxCost) || parsedMaxCost < 0) {
+              return
+            }
+            maxCostPerOp = parsedMaxCost
+          } else if ((props.binding.max_cost_per_operation ?? 0) > 0) {
+            maxCostPerOp = 0
+          }
+          const shouldSendSubsidy =
+            subsidyTouched || props.binding.subsidy_approved === 1
           setExecutionConfigError(null)
           props.onSubmit({
             binding: props.binding,
@@ -758,6 +898,15 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
             status,
             operation_scenarios: scenarios,
             execution_config: executionConfig,
+            ...(costPriceRevisionId !== undefined
+              ? { cost_price_revision_id: costPriceRevisionId }
+              : {}),
+            ...(maxCostPerOp !== undefined
+              ? { max_cost_per_operation: maxCostPerOp }
+              : {}),
+            ...(shouldSendSubsidy
+              ? { subsidy_approved: subsidyApproved ? 1 : 0 }
+              : {}),
           })
         }}
       >
@@ -798,6 +947,62 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
           onChange={setScenarios}
           testId='maas-edit-binding-selected-scenarios'
         />
+        <div className='grid gap-3 sm:grid-cols-2'>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-binding-cost-price-id'>
+              {t('Cost Price Revision ID')}
+            </Label>
+            <NativeSelect
+              id='maas-edit-binding-cost-price-id'
+              aria-label={t('Cost Price Revision ID')}
+              className='w-full'
+              value={costPriceRevisionIdText}
+              onChange={(event) =>
+                setCostPriceRevisionIdText(event.target.value)
+              }
+            >
+              <NativeSelectOption value='0'>{t('None (0)')}</NativeSelectOption>
+              {currentCostPriceId > 0 && !hasCurrentCostOption && (
+                <NativeSelectOption value={String(currentCostPriceId)}>
+                  {`#${currentCostPriceId}`}
+                </NativeSelectOption>
+              )}
+              {costOptions.map((rev) => (
+                <NativeSelectOption key={rev.id} value={String(rev.id)}>
+                  {`#${rev.id} · ${rev.public_id} · ${rev.revision}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-edit-binding-max-cost'>
+              {t('Max Cost Per Operation (Quota)')}
+            </Label>
+            <Input
+              id='maas-edit-binding-max-cost'
+              type='number'
+              min={0}
+              step={1}
+              value={maxCostPerOpText}
+              onChange={(event) => setMaxCostPerOpText(event.target.value)}
+              placeholder={t('Optional per-operation quota ceiling')}
+            />
+          </div>
+        </div>
+        <label
+          htmlFor='maas-edit-binding-subsidy-approved'
+          className='inline-flex cursor-pointer items-center gap-2 text-sm'
+        >
+          <Checkbox
+            id='maas-edit-binding-subsidy-approved'
+            checked={subsidyApproved}
+            onCheckedChange={(checked) => {
+              setSubsidyApproved(Boolean(checked))
+              setSubsidyTouched(true)
+            }}
+          />
+          <span>{t('Subsidy Approved (allow negative margin)')}</span>
+        </label>
         <div className='flex flex-col gap-1.5'>
           <Label htmlFor='maas-edit-binding-exec-config'>
             {t('Execution Config (Optional JSON)')}

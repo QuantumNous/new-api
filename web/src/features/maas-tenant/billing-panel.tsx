@@ -1,0 +1,960 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Activity,
+  AlertTriangle,
+  Lock,
+  SlidersHorizontal,
+  Wallet,
+} from 'lucide-react'
+import * as React from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import {
+  StaticDataTable,
+  type StaticDataTableColumn,
+} from '@/components/data-table'
+import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { StatusBadge } from '@/components/status-badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { TitledCard } from '@/components/ui/titled-card'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
+import {
+  getServerErrorSources,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
+
+import {
+  getOrgBillingAccount,
+  listOrgBillingOperations,
+  listOrgLedgerEntries,
+  listProjectOperations,
+  maasBillingQueryKeys,
+  updateOrgBillingAccount,
+  type MaaSBillingOperation,
+  type MaaSLedgerEntry,
+  type MaaSProjectOperation,
+} from './billing-api'
+import type { MaaSOrganization, MaaSProject, OrgRole } from './types'
+
+export interface MaaSBillingPanelProps {
+  organization: MaaSOrganization | null
+  project: MaaSProject | null
+  orgRole: OrgRole | null
+}
+
+type BillingTableTab = 'ledger' | 'operations'
+
+const TABLE_PAGE_SIZE = 20
+
+function getBillingAccountStatusVariant(
+  status: string
+): 'success' | 'danger' | 'warning' | 'neutral' {
+  if (status === 'active') return 'success'
+  if (status === 'frozen') return 'danger'
+  return 'neutral'
+}
+
+function getBillingAccountStatusLabel(
+  status: string,
+  t: (key: string) => string
+): string {
+  if (status === 'active') return t('Active')
+  if (status === 'frozen') return t('Frozen')
+  return status
+}
+
+function getOperationStateVariant(
+  state: string
+): 'success' | 'danger' | 'warning' | 'neutral' {
+  switch (state) {
+    case 'succeeded':
+    case 'settled':
+    case 'applied':
+    case 'completed':
+      return 'success'
+    case 'failed':
+    case 'uncovered':
+    case 'outcome_unknown':
+    case 'reconciliation_required':
+      return 'danger'
+    case 'reserved':
+    case 'pending':
+    case 'running':
+    case 'admitted':
+    case 'partially_applied':
+      return 'warning'
+    default:
+      return 'neutral'
+  }
+}
+
+function formatSignedDelta(
+  value: number,
+  locale: string | undefined
+): string {
+  if (value > 0) {
+    return `+${formatNumber(value, locale)}`
+  }
+  return formatNumber(value, locale)
+}
+
+function formatLatencyMs(
+  value: number,
+  locale: string | undefined
+): string {
+  if (value <= 0) {
+    return '-'
+  }
+  return `${formatNumber(value, locale)} ms`
+}
+
+interface PaginationBarProps {
+  page: number
+  totalPages: number
+  total: number
+  locale: string | undefined
+  testId: string
+  onPrevious: () => void
+  onNext: () => void
+}
+
+function TablePaginationBar(props: PaginationBarProps) {
+  const { t } = useTranslation()
+
+  return (
+    <div
+      className='flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm'
+      data-testid={props.testId}
+    >
+      <span className='text-muted-foreground'>
+        {t('Page {{page}} of {{totalPages}} ({{total}} total)', {
+          page: formatNumber(props.page, props.locale),
+          totalPages: formatNumber(props.totalPages, props.locale),
+          total: formatNumber(props.total, props.locale),
+        })}
+      </span>
+      <div className='flex items-center gap-2'>
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          disabled={props.page <= 1}
+          onClick={props.onPrevious}
+        >
+          {t('Previous')}
+        </Button>
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          disabled={props.page >= props.totalPages}
+          onClick={props.onNext}
+        >
+          {t('Next')}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const queryClient = useQueryClient()
+
+  const activeOrgId = props.organization?.public_id ?? null
+  const activeProjectId = props.project?.public_id ?? null
+  const canAccessOrgBilling =
+    props.orgRole === 'owner' ||
+    props.orgRole === 'admin' ||
+    props.orgRole === 'billing'
+
+  const [activeBillingTab, setActiveBillingTab] =
+    React.useState<BillingTableTab>('ledger')
+  const [ledgerPage, setLedgerPage] = React.useState(1)
+  const [billingOpsPage, setBillingOpsPage] = React.useState(1)
+  const [projectOpsPage, setProjectOpsPage] = React.useState(1)
+
+  const [thresholdDialogOpen, setThresholdDialogOpen] = React.useState(false)
+  const [thresholdQuotaInput, setThresholdQuotaInput] = React.useState('')
+
+  React.useEffect(() => {
+    setLedgerPage(1)
+    setBillingOpsPage(1)
+    setThresholdDialogOpen(false)
+  }, [activeOrgId])
+
+  React.useEffect(() => {
+    setProjectOpsPage(1)
+  }, [activeOrgId, activeProjectId])
+
+  const accountQuery = useQuery({
+    queryKey: maasBillingQueryKeys.orgAccount(activeOrgId ?? ''),
+    queryFn: ({ signal }) =>
+      getOrgBillingAccount(activeOrgId as string, signal),
+    enabled: Boolean(activeOrgId) && canAccessOrgBilling,
+  })
+
+  const ledgerQuery = useQuery({
+    queryKey: maasBillingQueryKeys.orgLedger(activeOrgId ?? '', {
+      page: ledgerPage,
+      size: TABLE_PAGE_SIZE,
+    }),
+    queryFn: ({ signal }) =>
+      listOrgLedgerEntries(
+        activeOrgId as string,
+        { page: ledgerPage, size: TABLE_PAGE_SIZE },
+        signal
+      ),
+    enabled:
+      Boolean(activeOrgId) &&
+      canAccessOrgBilling &&
+      activeBillingTab === 'ledger',
+  })
+
+  const billingOpsQuery = useQuery({
+    queryKey: maasBillingQueryKeys.orgBillingOperations(activeOrgId ?? '', {
+      page: billingOpsPage,
+      size: TABLE_PAGE_SIZE,
+    }),
+    queryFn: ({ signal }) =>
+      listOrgBillingOperations(
+        activeOrgId as string,
+        { page: billingOpsPage, size: TABLE_PAGE_SIZE },
+        signal
+      ),
+    enabled:
+      Boolean(activeOrgId) &&
+      canAccessOrgBilling &&
+      activeBillingTab === 'operations',
+  })
+
+  const projectOpsQuery = useQuery({
+    queryKey: maasBillingQueryKeys.projectOperations(
+      activeOrgId,
+      activeProjectId ?? '',
+      { page: projectOpsPage, size: TABLE_PAGE_SIZE }
+    ),
+    queryFn: ({ signal }) =>
+      listProjectOperations(
+        activeOrgId as string,
+        activeProjectId as string,
+        { page: projectOpsPage, size: TABLE_PAGE_SIZE },
+        signal
+      ),
+    enabled: Boolean(activeOrgId && activeProjectId),
+  })
+
+  const updateThresholdMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      organizationId: string
+      low_balance_threshold_quota: number
+      expected_version: number
+    }) =>
+      updateOrgBillingAccount(input.organizationId, {
+        low_balance_threshold_quota: input.low_balance_threshold_quota,
+        expected_version: input.expected_version,
+      }),
+    onSuccess: (_updated, input) => {
+      setThresholdDialogOpen(false)
+      toast.success(t('Low balance threshold updated'))
+      void queryClient.invalidateQueries({
+        queryKey: maasBillingQueryKeys.orgAccount(input.organizationId),
+      })
+    },
+    onError: (error, input) => {
+      const isVersionConflict =
+        getServerErrorStatus(error) === 409 &&
+        getServerErrorSources(error).some(
+          (source) => source.code === 'version_conflict'
+        )
+      if (isVersionConflict) {
+        setThresholdDialogOpen(false)
+        void queryClient.invalidateQueries({
+          queryKey: maasBillingQueryKeys.orgAccount(input.organizationId),
+        })
+        toast.error(
+          t(
+            'Resource was modified by another request. Data has been refreshed; please retry.'
+          )
+        )
+        return
+      }
+      handleServerError(error, t('Failed to update low balance threshold'))
+    },
+  })
+
+  const accountSummary = accountQuery.data ?? null
+  const account = accountSummary?.account ?? null
+
+  const handleOpenThresholdDialog = () => {
+    if (!account) return
+    setThresholdQuotaInput(String(account.low_balance_threshold_quota))
+    setThresholdDialogOpen(true)
+  }
+
+  const handleThresholdSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!activeOrgId || !account || !canAccessOrgBilling) return
+    const parsedThreshold = Number.parseInt(thresholdQuotaInput.trim(), 10)
+    if (!Number.isFinite(parsedThreshold) || parsedThreshold < 0) {
+      return
+    }
+    updateThresholdMutation.mutate({
+      organizationId: activeOrgId,
+      low_balance_threshold_quota: parsedThreshold,
+      expected_version: account.version,
+    })
+  }
+
+  const ledgerColumns = React.useMemo<StaticDataTableColumn<MaaSLedgerEntry>[]>(
+    () => [
+      {
+        id: 'entry_seq',
+        header: t('Entry #'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            #{formatNumber(row.entry_seq, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'available_delta',
+        header: t('Available Delta'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatSignedDelta(row.available_delta, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'reserved_delta',
+        header: t('Reserved Delta'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatSignedDelta(row.reserved_delta, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'available_after',
+        header: t('Available After'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.available_after, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'reserved_after',
+        header: t('Reserved After'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.reserved_after, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'business_ref',
+        header: t('Business Reference'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>{row.business_ref || '-'}</span>
+        ),
+      },
+      {
+        id: 'created_at',
+        header: t('Created'),
+        cell: (row) => (
+          <span className='text-muted-foreground text-xs'>
+            {formatTimestampToDate(row.created_at)}
+          </span>
+        ),
+      },
+    ],
+    [locale, t]
+  )
+
+  const billingOpColumns = React.useMemo<
+    StaticDataTableColumn<MaaSBillingOperation>[]
+  >(
+    () => [
+      {
+        id: 'public_id',
+        header: t('Operation ID'),
+        cell: (row) => <span className='font-mono text-xs'>{row.public_id}</span>,
+      },
+      {
+        id: 'type',
+        header: t('Type'),
+        cell: (row) => <span className='text-xs'>{row.type}</span>,
+      },
+      {
+        id: 'business_key',
+        header: t('Business Key'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>{row.business_key}</span>
+        ),
+      },
+      {
+        id: 'requested_quota',
+        header: t('Requested Quota'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.requested_quota, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'applied_quota',
+        header: t('Applied Quota'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.applied_quota, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'state',
+        header: t('State'),
+        cell: (row) => (
+          <StatusBadge
+            label={row.state}
+            variant={getOperationStateVariant(row.state)}
+            copyable={false}
+          />
+        ),
+      },
+      {
+        id: 'created_at',
+        header: t('Created'),
+        cell: (row) => (
+          <span className='text-muted-foreground text-xs'>
+            {formatTimestampToDate(row.created_at)}
+          </span>
+        ),
+      },
+    ],
+    [locale, t]
+  )
+
+  const projectOpColumns = React.useMemo<
+    StaticDataTableColumn<MaaSProjectOperation>[]
+  >(
+    () => [
+      {
+        id: 'public_id',
+        header: t('Operation ID'),
+        cell: (row) => <span className='font-mono text-xs'>{row.public_id}</span>,
+      },
+      {
+        id: 'requested_model',
+        header: t('Model'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>{row.requested_model}</span>
+        ),
+      },
+      {
+        id: 'operation_type',
+        header: t('Operation Type'),
+        cell: (row) => <span className='text-xs'>{row.operation_type}</span>,
+      },
+      {
+        id: 'execution_state',
+        header: t('Execution State'),
+        cell: (row) => (
+          <StatusBadge
+            label={row.execution_state}
+            variant={getOperationStateVariant(row.execution_state)}
+            copyable={false}
+          />
+        ),
+      },
+      {
+        id: 'funding_state',
+        header: t('Funding State'),
+        cell: (row) => (
+          <StatusBadge
+            label={row.funding_state}
+            variant={getOperationStateVariant(row.funding_state)}
+            copyable={false}
+          />
+        ),
+      },
+      {
+        id: 'latency_ms',
+        header: t('Latency'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatLatencyMs(row.latency_ms, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'ttft_ms',
+        header: t('TTFT'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatLatencyMs(row.ttft_ms, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'created_at',
+        header: t('Created'),
+        cell: (row) => (
+          <span className='text-muted-foreground text-xs'>
+            {formatTimestampToDate(row.created_at)}
+          </span>
+        ),
+      },
+    ],
+    [locale, t]
+  )
+
+  if (!props.organization) {
+    return null
+  }
+
+  const ledgerTotal = ledgerQuery.data?.total ?? 0
+  const ledgerPageSize = ledgerQuery.data?.size || TABLE_PAGE_SIZE
+  const ledgerTotalPages = Math.max(1, Math.ceil(ledgerTotal / ledgerPageSize))
+  const showLedgerPagination = ledgerTotal > ledgerPageSize || ledgerPage > 1
+
+  const billingOpsTotal = billingOpsQuery.data?.total ?? 0
+  const billingOpsPageSize = billingOpsQuery.data?.size || TABLE_PAGE_SIZE
+  const billingOpsTotalPages = Math.max(
+    1,
+    Math.ceil(billingOpsTotal / billingOpsPageSize)
+  )
+  const showBillingOpsPagination =
+    billingOpsTotal > billingOpsPageSize || billingOpsPage > 1
+
+  const projectOpsTotal = projectOpsQuery.data?.total ?? 0
+  const projectOpsPageSize = projectOpsQuery.data?.size || TABLE_PAGE_SIZE
+  const projectOpsTotalPages = Math.max(
+    1,
+    Math.ceil(projectOpsTotal / projectOpsPageSize)
+  )
+  const showProjectOpsPagination =
+    projectOpsTotal > projectOpsPageSize || projectOpsPage > 1
+
+  const parsedThresholdQuota = Number.parseInt(thresholdQuotaInput.trim(), 10)
+  const isThresholdValid =
+    Number.isFinite(parsedThresholdQuota) && parsedThresholdQuota >= 0
+
+  const renderLedgerTab = () => {
+    if (ledgerQuery.isLoading) {
+      return <LoadingState message={t('Loading ledger entries...')} />
+    }
+    if (ledgerQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load ledger entries')}
+          onRetry={() => void ledgerQuery.refetch()}
+        />
+      )
+    }
+    return (
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={ledgerColumns}
+          data={ledgerQuery.data?.items ?? []}
+          getRowKey={(row) => String(row.id)}
+          emptyContent={
+            <EmptyState
+              className='min-h-[140px]'
+              title={t('No ledger entries yet')}
+              description={t(
+                'Deposits, reservations, and settlements will appear here.'
+              )}
+            />
+          }
+        />
+        {showLedgerPagination && (
+          <TablePaginationBar
+            page={ledgerPage}
+            totalPages={ledgerTotalPages}
+            total={ledgerTotal}
+            locale={locale}
+            testId='maas-ledger-pagination'
+            onPrevious={() => setLedgerPage((prev) => Math.max(1, prev - 1))}
+            onNext={() =>
+              setLedgerPage((prev) => Math.min(ledgerTotalPages, prev + 1))
+            }
+          />
+        )}
+      </div>
+    )
+  }
+
+  const renderBillingOpsTab = () => {
+    if (billingOpsQuery.isLoading) {
+      return <LoadingState message={t('Loading billing operations...')} />
+    }
+    if (billingOpsQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load billing operations')}
+          onRetry={() => void billingOpsQuery.refetch()}
+        />
+      )
+    }
+    return (
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={billingOpColumns}
+          data={billingOpsQuery.data?.items ?? []}
+          getRowKey={(row) => row.public_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[140px]'
+              title={t('No billing operations yet')}
+              description={t(
+                'Idempotent deposit and settlement operations will appear here.'
+              )}
+            />
+          }
+        />
+        {showBillingOpsPagination && (
+          <TablePaginationBar
+            page={billingOpsPage}
+            totalPages={billingOpsTotalPages}
+            total={billingOpsTotal}
+            locale={locale}
+            testId='maas-billing-ops-pagination'
+            onPrevious={() =>
+              setBillingOpsPage((prev) => Math.max(1, prev - 1))
+            }
+            onNext={() =>
+              setBillingOpsPage((prev) =>
+                Math.min(billingOpsTotalPages, prev + 1)
+              )
+            }
+          />
+        )}
+      </div>
+    )
+  }
+
+  const renderOrgBillingContent = () => {
+    if (!canAccessOrgBilling) {
+      return (
+        <Alert data-testid='maas-billing-readonly-notice'>
+          <Lock className='size-4' aria-hidden='true' />
+          <AlertTitle>{t('Restricted Access')}</AlertTitle>
+          <AlertDescription>
+            {t(
+              'Organization billing is restricted to organization owners, admins, and billing managers.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )
+    }
+
+    if (accountQuery.isLoading) {
+      return <LoadingState message={t('Loading billing account...')} />
+    }
+
+    if (accountQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load billing account')}
+          onRetry={() => void accountQuery.refetch()}
+        />
+      )
+    }
+
+    if (!account) {
+      return (
+        <EmptyState
+          className='min-h-[140px]'
+          title={t('Billing account unavailable')}
+          description={t(
+            'Unable to display organization billing balance at this time.'
+          )}
+        />
+      )
+    }
+
+    return (
+      <div className='flex flex-col gap-4'>
+        {accountSummary?.low_balance_warning && (
+          <Alert variant='destructive' data-testid='maas-low-balance-warning'>
+            <AlertTriangle className='size-4' aria-hidden='true' />
+            <AlertTitle>{t('Low Balance Warning')}</AlertTitle>
+            <AlertDescription>
+              {t(
+                'Available quota is at or below the configured low balance threshold. Deposit funds to avoid service interruption.'
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {account.status === 'frozen' && (
+          <Alert variant='destructive' data-testid='maas-account-frozen-alert'>
+            <AlertTriangle className='size-4' aria-hidden='true' />
+            <AlertTitle>{t('Billing Account Frozen')}</AlertTitle>
+            <AlertDescription>
+              {account.freeze_reason ||
+                t('New billable operations are blocked while this account is frozen.')}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>
+              {t('Available Quota')}
+            </div>
+            <div
+              className='mt-1 font-mono text-lg font-semibold'
+              data-testid='maas-billing-available-quota'
+            >
+              {formatNumber(account.available_quota, locale)}
+              {account.currency && (
+                <span className='text-muted-foreground ml-1.5 text-xs font-normal'>
+                  {` ${account.currency}`}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>
+              {t('Reserved Quota')}
+            </div>
+            <div
+              className='mt-1 font-mono text-lg font-semibold'
+              data-testid='maas-billing-reserved-quota'
+            >
+              {formatNumber(account.reserved_quota, locale)}
+              {account.currency && (
+                <span className='text-muted-foreground ml-1.5 text-xs font-normal'>
+                  {` ${account.currency}`}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>
+              {t('Low Balance Threshold')}
+            </div>
+            <div
+              className='mt-1 font-mono text-lg font-semibold'
+              data-testid='maas-billing-threshold-quota'
+            >
+              {formatNumber(account.low_balance_threshold_quota, locale)}
+              {account.currency && (
+                <span className='text-muted-foreground ml-1.5 text-xs font-normal'>
+                  {` ${account.currency}`}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>{t('Status')}</div>
+            <div className='mt-1.5 flex flex-wrap items-center gap-2'>
+              <StatusBadge
+                label={getBillingAccountStatusLabel(account.status, t)}
+                variant={getBillingAccountStatusVariant(account.status)}
+                copyable={false}
+              />
+              {account.freeze_reason && (
+                <span
+                  className='text-destructive text-xs'
+                  data-testid='maas-billing-freeze-reason'
+                >
+                  {account.freeze_reason}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <Tabs
+          value={activeBillingTab}
+          onValueChange={(value) =>
+            setActiveBillingTab(value as BillingTableTab)
+          }
+        >
+          <TabsList>
+            <TabsTrigger value='ledger'>{t('Ledger Entries')}</TabsTrigger>
+            <TabsTrigger value='operations'>
+              {t('Billing Operations')}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value='ledger' className='pt-2'>
+            {renderLedgerTab()}
+          </TabsContent>
+          <TabsContent value='operations' className='pt-2'>
+            {renderBillingOpsTab()}
+          </TabsContent>
+        </Tabs>
+      </div>
+    )
+  }
+
+  const renderProjectOpsContent = () => {
+    if (projectOpsQuery.isLoading) {
+      return <LoadingState message={t('Loading project operations...')} />
+    }
+    if (projectOpsQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load project operations')}
+          onRetry={() => void projectOpsQuery.refetch()}
+        />
+      )
+    }
+    return (
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={projectOpColumns}
+          data={projectOpsQuery.data?.items ?? []}
+          getRowKey={(row) => row.public_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[140px]'
+              title={t('No project operations yet')}
+              description={t(
+                'Model invocations executed under this project will appear here.'
+              )}
+            />
+          }
+        />
+        {showProjectOpsPagination && (
+          <TablePaginationBar
+            page={projectOpsPage}
+            totalPages={projectOpsTotalPages}
+            total={projectOpsTotal}
+            locale={locale}
+            testId='maas-project-ops-pagination'
+            onPrevious={() =>
+              setProjectOpsPage((prev) => Math.max(1, prev - 1))
+            }
+            onNext={() =>
+              setProjectOpsPage((prev) =>
+                Math.min(projectOpsTotalPages, prev + 1)
+              )
+            }
+          />
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className='flex flex-col gap-6'>
+      {/* Organization Billing & Ledger Card */}
+      <TitledCard
+        title={t('Organization Billing')}
+        description={t(
+          'Manage prepaid quota balance, low-balance alerts, ledger entries, and billing operations.'
+        )}
+        icon={<Wallet className='size-5' aria-hidden='true' />}
+        action={
+          canAccessOrgBilling ? (
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={!account}
+              onClick={handleOpenThresholdDialog}
+            >
+              <SlidersHorizontal
+                className='mr-1.5 size-3.5'
+                aria-hidden='true'
+              />
+              {t('Low Balance Threshold')}
+            </Button>
+          ) : undefined
+        }
+      >
+        {renderOrgBillingContent()}
+      </TitledCard>
+
+      {/* Project Operations Card */}
+      {props.project && (
+        <TitledCard
+          title={t('Project Operations')}
+          description={t(
+            'Recent model requests, execution states, funding states, and latency metrics for this project.'
+          )}
+          icon={<Activity className='size-5' aria-hidden='true' />}
+        >
+          {renderProjectOpsContent()}
+        </TitledCard>
+      )}
+
+      {/* Low Balance Threshold Dialog */}
+      <Dialog
+        open={thresholdDialogOpen}
+        onOpenChange={setThresholdDialogOpen}
+        title={t('Low Balance Threshold')}
+        description={t(
+          'Set the quota threshold below which a low balance warning is displayed.'
+        )}
+      >
+        <form className='flex flex-col gap-4' onSubmit={handleThresholdSubmit}>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-threshold-quota'>
+              {t('Low Balance Threshold (Quota)')}
+            </Label>
+            <Input
+              id='maas-threshold-quota'
+              type='number'
+              min={0}
+              step={1}
+              value={thresholdQuotaInput}
+              onChange={(event) => setThresholdQuotaInput(event.target.value)}
+              required
+            />
+          </div>
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setThresholdDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={updateThresholdMutation.isPending || !isThresholdValid}
+            >
+              {t('Save Threshold')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+    </div>
+  )
+}

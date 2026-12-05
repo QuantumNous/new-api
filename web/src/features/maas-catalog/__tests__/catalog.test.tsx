@@ -28,6 +28,7 @@ import type { CatalogModelCapabilities, CatalogModelSummary } from '../types'
 vi.mock('@/lib/api', () => ({
   api: {
     get: vi.fn(),
+    post: vi.fn(),
   },
 }))
 
@@ -162,10 +163,13 @@ describe('MaaSCatalogWorkspace & MaaSModelDetail', () => {
     expect(
       screen.getByTestId('maas-empty-effective-scenarios')
     ).toBeInTheDocument()
-    // C04-only detail fetch: should not make a redundant blocking C03 call.
-    expect(mockedApi.get).toHaveBeenCalledTimes(1)
+    // C04 capabilities + public QoS fetch: should not make a redundant blocking C03 call.
     expect(mockedApi.get).toHaveBeenCalledWith(
       '/maas/v1/catalog/models/mdl_preview_01/capabilities',
+      expect.any(Object)
+    )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/maas/v1/catalog/models/mdl_preview_01',
       expect.any(Object)
     )
   })
@@ -348,5 +352,247 @@ describe('MaaSCatalogWorkspace & MaaSModelDetail', () => {
       screen.queryByText(/route_not_ready — route_not_ready/i)
     ).not.toBeInTheDocument()
     expect(screen.queryByText(/Project Allowed/i)).not.toBeInTheDocument()
+  })
+
+  test('renders Live Model QoS (60m) metrics and gracefully handles zero-request windows', async () => {
+    const caps: CatalogModelCapabilities = {
+      model_id: 'mdl_preview_01',
+      revision_id: 'rev_approved_01',
+      public_model_id: 'gpt-4o-maas',
+      catalog_visible: true,
+      project_allowed: true,
+      operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+      callable: true,
+      not_ready_reasons: [],
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url.endsWith('/capabilities')) {
+        return Promise.resolve({ data: { success: true, data: caps } })
+      }
+      if (url.endsWith('/qos')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              catalog_model_id: 1,
+              window_seconds: 3600,
+              total_requests: 120,
+              succeeded_count: 119,
+              failed_count: 1,
+              availability_rate: 0.9917,
+              error_rate: 0.0083,
+              ttft_p50_ms: 140,
+              ttft_p95_ms: 310,
+              latency_p50_ms: 620,
+              latency_p95_ms: 1450,
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    const queryClient = createTestQueryClient()
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSModelDetail
+          modelId='mdl_preview_01'
+          scope={{ organization_id: 'org_1', project_id: 'proj_1' }}
+        />
+      </QueryClientProvider>
+    )
+
+    expect(
+      await screen.findByTestId('maas-qos-availability')
+    ).toHaveTextContent('99.17%')
+    expect(screen.getByTestId('maas-qos-total-requests')).toHaveTextContent(
+      '120'
+    )
+    expect(screen.getByTestId('maas-qos-ttft')).toHaveTextContent(
+      '140 ms / 310 ms'
+    )
+    expect(screen.getByTestId('maas-qos-latency')).toHaveTextContent(
+      '620 ms / 1,450 ms'
+    )
+    expect(
+      screen.queryByTestId('maas-qos-zero-traffic')
+    ).not.toBeInTheDocument()
+    unmount()
+
+    // Zero-request window fallback
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url.endsWith('/capabilities')) {
+        return Promise.resolve({ data: { success: true, data: caps } })
+      }
+      if (url.endsWith('/qos')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              catalog_model_id: 1,
+              window_seconds: 3600,
+              total_requests: 0,
+              succeeded_count: 0,
+              failed_count: 0,
+              availability_rate: 0,
+              error_rate: 0,
+              ttft_p50_ms: 0,
+              ttft_p95_ms: 0,
+              latency_p50_ms: 0,
+              latency_p95_ms: 0,
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    const zeroQueryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={zeroQueryClient}>
+        <MaaSModelDetail modelId='mdl_preview_01' scope={{}} />
+      </QueryClientProvider>
+    )
+
+    expect(
+      await screen.findByTestId('maas-qos-zero-traffic')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('maas-qos-availability')).toHaveTextContent('-')
+  })
+
+  test('submits Quick Cost Estimate form and displays estimate result or pricing_not_ready error', async () => {
+    const caps: CatalogModelCapabilities = {
+      model_id: 'mdl_preview_01',
+      revision_id: 'rev_approved_01',
+      public_model_id: 'gpt-4o-maas',
+      catalog_visible: true,
+      project_allowed: true,
+      operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+      callable: true,
+      not_ready_reasons: [],
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url.endsWith('/capabilities')) {
+        return Promise.resolve({ data: { success: true, data: caps } })
+      }
+      if (url.endsWith('/qos')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              catalog_model_id: 1,
+              window_seconds: 3600,
+              total_requests: 0,
+              succeeded_count: 0,
+              failed_count: 0,
+              availability_rate: 0,
+              error_rate: 0,
+              ttft_p50_ms: 0,
+              ttft_p95_ms: 0,
+              latency_p50_ms: 0,
+              latency_p95_ms: 0,
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          model_id: 'mdl_preview_01',
+          revision_id: 'rev_approved_01',
+          sale_price_revision_id: 42,
+          sale_price_revision_public_id: 'prev_sale_42',
+          expression_version: 'v1',
+          currency: 'USD',
+          quota_per_unit: 500000,
+          estimated_quota: 12500,
+          max_charge_quota: 28000,
+          estimated_tier: 'standard',
+          max_charge_tier: 'standard',
+          bounded_prompt_tokens: 2000,
+          bounded_expected_output_tokens: 400,
+          bounded_max_output_tokens: 1024,
+          clamped: false,
+          assumptions: [],
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSModelDetail
+          modelId='mdl_preview_01'
+          scope={{ organization_id: 'org_1', project_id: 'proj_1' }}
+        />
+      </QueryClientProvider>
+    )
+
+    const promptInput = await screen.findByLabelText('Prompt Tokens')
+    const completionInput = screen.getByLabelText('Completion Tokens')
+    const maxInput = screen.getByLabelText('Max Tokens (Optional)')
+
+    fireEvent.change(promptInput, { target: { value: '2000' } })
+    fireEvent.change(completionInput, { target: { value: '400' } })
+    fireEvent.change(maxInput, { target: { value: '1024' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Estimate Cost' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/estimates',
+        {
+          model_id: 'mdl_preview_01',
+          revision_id: 'rev_approved_01',
+          estimated_prompt_tokens: 2000,
+          expected_completion_tokens: 400,
+          max_tokens: 1024,
+        },
+        expect.objectContaining({
+          params: {
+            organization_id: 'org_1',
+            project_id: 'proj_1',
+          },
+        })
+      )
+    })
+
+    expect(
+      await screen.findByTestId('maas-estimate-estimated-quota')
+    ).toHaveTextContent('12,500 USD')
+    expect(
+      screen.getByTestId('maas-estimate-max-charge-quota')
+    ).toHaveTextContent('28,000 USD')
+    expect(screen.getByTestId('maas-estimate-rate')).toHaveTextContent(
+      '500,000'
+    )
+    expect(
+      screen.getByTestId('maas-estimate-sale-price-rev')
+    ).toHaveTextContent('prev_sale_42')
+    expect(screen.getByTestId('maas-estimate-tier')).toHaveTextContent(
+      'standard'
+    )
+
+    // Pricing not ready error state
+    mockedApi.post.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          success: false,
+          code: 'pricing_not_ready',
+          message: 'model revision has no sale price revision',
+        },
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Estimate Cost' }))
+    expect(await screen.findByTestId('maas-estimate-error')).toHaveTextContent(
+      'No published pricing is available for this model.'
+    )
   })
 })

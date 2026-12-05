@@ -27,6 +27,7 @@ import type {
   OperationScenario,
 } from '@/features/maas-tenant/types'
 import { api } from '@/lib/api'
+import { authRequestOptions } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 const MAAS_ADMIN_BASE = '/api/maas/v1/admin'
@@ -77,6 +78,7 @@ export interface AdminModelRevision {
   capability_schema: string
   schema_version: number
   schema_hash: string
+  sale_price_revision_id?: number
   lifecycle: RevisionLifecycle
   version: number
   created_at: number
@@ -93,6 +95,9 @@ export interface AdminEndpointBinding {
   protocol: string
   plugin_version_id: number
   config_fingerprint: string
+  cost_price_revision_id?: number
+  subsidy_approved?: number
+  max_cost_per_operation?: number
   status: BindingStatus
   version: number
   created_at: number
@@ -317,6 +322,7 @@ export async function updateAdminModelRevision(
   payload: {
     capability_schema?: string
     schema_version?: number
+    sale_price_revision_id?: number
     validate?: boolean
     expected_version: number
   },
@@ -374,6 +380,9 @@ export async function updateAdminEndpointBinding(
     protocol?: string
     operation_scenarios?: OperationScenario[]
     execution_config?: Record<string, unknown>
+    cost_price_revision_id?: number
+    subsidy_approved?: number
+    max_cost_per_operation?: number
     status?: BindingStatus
     expected_version: number
   },
@@ -431,7 +440,7 @@ export async function createAdminManualAttestation(
 }
 
 // ============================================================================
-// A06: Readiness & A07: Publish (P1 returns 409 pricing_not_ready without MFA)
+// A06: Readiness & A07: Publish (Step-Up MFA via X-Security-Proof)
 // ============================================================================
 
 export async function getAdminRevisionReadiness(
@@ -447,20 +456,29 @@ export async function getAdminRevisionReadiness(
 
 /**
  * A07: POST /api/maas/v1/admin/model-revisions/:revision/publish
- * In P1, executes without MFA and surfaces server `409 pricing_not_ready`.
+ * Attaches X-Security-Proof when a Step-Up proof token is provided.
  */
 export async function publishAdminModelRevision(
   revisionId: string,
   payload: { expected_version: number },
+  proofToken?: string,
   signal?: AbortSignal
 ): Promise<AdminModelRevision> {
+  const requestConfig = proofToken
+    ? {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        singleUseAuthorization: true,
+        signal,
+      }
+    : {
+        skipErrorHandler: true,
+        signal,
+      }
   const res = await api.post<MaaSApiEnvelope<AdminModelRevision>>(
     `${MAAS_ADMIN_BASE}/model-revisions/${encodeURIComponent(revisionId)}/publish`,
     payload,
-    {
-      skipErrorHandler: true,
-      signal,
-    }
+    requestConfig
   )
   return unwrapEnvelope(res.data)
 }

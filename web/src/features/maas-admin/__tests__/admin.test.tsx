@@ -31,6 +31,11 @@ import type {
   AdminRevisionReadiness,
 } from '../api'
 import { MaaSAdminWorkspace } from '../index'
+import type {
+  AdminPaymentEvent,
+  AdminPriceRevision,
+  MarginSummaryReport,
+} from '../p2-api'
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -147,13 +152,123 @@ const sampleReadiness: AdminRevisionReadiness = {
   ],
 }
 
+const sampleSalePriceRevision: AdminPriceRevision = {
+  id: 501,
+  public_id: 'prc_sale_v1',
+  kind: 'sale',
+  target_type: 'model_revision',
+  target_id: 100,
+  revision: 'v1',
+  expression: 'P * 5 + C * 15',
+  expression_version: 'v1',
+  unit: 'token',
+  currency: 'USD',
+  quota_per_unit: 500000,
+  rounding_mode: 'half_up',
+  min_charge_quota: 0,
+  max_cost_per_operation: 0,
+  source: 'manual',
+  evidence_ref: '',
+  effective_from: 1700000000,
+  status: 'draft',
+  version: 1,
+  created_at: 1700000000,
+  updated_at: 1700000000,
+}
+
+const sampleCostPriceRevision: AdminPriceRevision = {
+  ...sampleSalePriceRevision,
+  id: 502,
+  public_id: 'prc_cost_v1',
+  kind: 'cost',
+  target_type: 'endpoint_binding',
+  target_id: 200,
+  expression: 'P * 2 + C * 6',
+  status: 'published',
+  version: 2,
+}
+
+const sampleMarginSummary: MarginSummaryReport = {
+  from_unix: 1700000000,
+  to_unix: 1700086400,
+  total_sale_quota: 150000,
+  total_cost_quota: 90000,
+  total_adjustment_quota: 0,
+  total_margin_quota: 60000,
+  items: [],
+  negative_margin_items: [],
+}
+
+const sampleStuckPayment: AdminPaymentEvent = {
+  id: 701,
+  provider: 'stripe',
+  provider_event_id: 'evt_stuck_1',
+  provider_order_id: 'ord_stuck_99',
+  organization_id: 10,
+  event_type: 'checkout.session.completed',
+  amount_quota: 500000,
+  currency: 'USD',
+  source_amount: '1.00',
+  payload: '{}',
+  state: 'received',
+  billing_operation_id: 0,
+  error_message: '',
+  created_at: 1700000000,
+  updated_at: 1700000000,
+}
+
+function resolveP2DefaultGet(
+  url: string,
+  overrides?: {
+    priceRevisions?: AdminPriceRevision[]
+    marginSummary?: MarginSummaryReport
+    stuckPayments?: AdminPaymentEvent[]
+  }
+) {
+  if (url === '/api/maas/v1/admin/price-revisions') {
+    const items = overrides?.priceRevisions ?? [
+      sampleSalePriceRevision,
+      sampleCostPriceRevision,
+    ]
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: { items, total: items.length, page: 1, size: 20 },
+      },
+    })
+  }
+  if (url === '/api/maas/v1/admin/billing/margin-summary') {
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: overrides?.marginSummary ?? sampleMarginSummary,
+      },
+    })
+  }
+  if (url === '/api/maas/v1/admin/billing/stuck-payments') {
+    const items = overrides?.stuckPayments ?? []
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: { items, total: items.length },
+      },
+    })
+  }
+  return null
+}
+
 function setupDefaultGets(overrides?: {
   revisions?: AdminModelRevision[]
   productsTotal?: number
   modelsTotal?: number
+  priceRevisions?: AdminPriceRevision[]
+  marginSummary?: MarginSummaryReport
+  stuckPayments?: AdminPaymentEvent[]
 }) {
   const revisionsList = overrides?.revisions ?? [sampleRevision]
   mockedApi.get.mockImplementation((url: string) => {
+    const p2Result = resolveP2DefaultGet(url, overrides)
+    if (p2Result) return p2Result
     if (url === '/api/maas/v1/admin/model-products') {
       return Promise.resolve({
         data: {
@@ -287,6 +402,8 @@ describe('MaaSAdminWorkspace', () => {
 
   test('shows loading and error states for revisionsQuery instead of empty state', async () => {
     mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
       if (url === '/api/maas/v1/admin/model-products') {
         return Promise.resolve({
           data: {
@@ -327,6 +444,8 @@ describe('MaaSAdminWorkspace', () => {
   test('disables Publish Revision for draft revisions and invalidates readiness on Validate Draft', async () => {
     let readinessFetches = 0
     mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
       if (url === '/api/maas/v1/admin/model-products') {
         return Promise.resolve({
           data: {
@@ -406,17 +525,18 @@ describe('MaaSAdminWorkspace', () => {
     })
   })
 
-  test('clicking Publish Revision on a validated revision calls A07 and displays server 409 pricing_not_ready', async () => {
+  test('clicking Publish Revision on a validated revision requests Step-Up MFA proof, sends X-Security-Proof, and displays server 409 pricing_not_ready', async () => {
     setupDefaultGets({
       revisions: [{ ...sampleRevision, lifecycle: 'validated' }],
     })
+    const requestPublishProof = vi.fn().mockResolvedValue('proof_a07_token')
     mockedApi.post.mockRejectedValueOnce({
       response: {
         status: 409,
         data: {
           success: false,
           code: 'pricing_not_ready',
-          message: 'Production pricing is not configured for P1.',
+          message: 'Production pricing is not configured.',
         },
       },
     })
@@ -424,7 +544,11 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          requestPublishProof={requestPublishProof}
+        />
       </QueryClientProvider>
     )
 
@@ -435,10 +559,21 @@ describe('MaaSAdminWorkspace', () => {
     fireEvent.click(publishBtn)
 
     await waitFor(() => {
+      expect(requestPublishProof).toHaveBeenCalledWith({
+        revision_id: 'rev_v1',
+      })
+    })
+
+    await waitFor(() => {
       expect(mockedApi.post).toHaveBeenCalledWith(
         '/api/maas/v1/admin/model-revisions/rev_v1/publish',
         { expected_version: 3 },
-        expect.objectContaining({ skipErrorHandler: true })
+        expect.objectContaining({
+          skipErrorHandler: true,
+          skipBusinessError: true,
+          singleUseAuthorization: true,
+          headers: { 'X-Security-Proof': 'proof_a07_token' },
+        })
       )
     })
 
@@ -447,8 +582,38 @@ describe('MaaSAdminWorkspace', () => {
     )
     expect(conflictAlert).toHaveTextContent('409 pricing_not_ready')
     expect(conflictAlert).toHaveTextContent(
-      'Production pricing is not configured for P1.'
+      'Production pricing is not configured.'
     )
+  })
+
+  test('cancelling Step-Up MFA proof during Publish Revision does not call A07 publish endpoint', async () => {
+    setupDefaultGets({
+      revisions: [{ ...sampleRevision, lifecycle: 'validated' }],
+    })
+    const requestPublishProof = vi.fn().mockResolvedValue(null)
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          requestPublishProof={requestPublishProof}
+        />
+      </QueryClientProvider>
+    )
+
+    const publishBtn = await screen.findByRole('button', {
+      name: /Publish Revision/i,
+    })
+    fireEvent.click(publishBtn)
+
+    await waitFor(() => {
+      expect(requestPublishProof).toHaveBeenCalledWith({
+        revision_id: 'rev_v1',
+      })
+    })
+    expect(mockedApi.post).not.toHaveBeenCalled()
   })
 
   test('records manual attestation with scenario dropdown, passed/failed selection, and evidence_kind forced to manual_attestation', async () => {
@@ -510,6 +675,8 @@ describe('MaaSAdminWorkspace', () => {
 
   test('shows error states when readiness or bindings queries fail', async () => {
     mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
       if (url === '/api/maas/v1/admin/model-products') {
         return Promise.resolve({
           data: {
@@ -912,6 +1079,8 @@ describe('MaaSAdminWorkspace', () => {
     let modelsFetchCount = 0
 
     mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
       if (url === '/api/maas/v1/admin/model-products') {
         return Promise.resolve({
           data: {
@@ -1112,6 +1281,573 @@ describe('MaaSAdminWorkspace', () => {
           upstream_model: 'gpt-4o-mini',
           protocol: 'openai',
           operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+        },
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('edits sale_price_revision_id on revision and cost_price_revision_id, subsidy_approved, max_cost_per_operation on binding', async () => {
+    mockedApi.patch
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleRevision,
+            sale_price_revision_id: 501,
+            version: 4,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleBinding,
+            cost_price_revision_id: 502,
+            subsidy_approved: 1,
+            max_cost_per_operation: 25000,
+            version: 2,
+          },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /Edit Schema/i }))
+    fireEvent.change(await screen.findByLabelText('Sale Price Revision ID'), {
+      target: { value: '501' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Schema' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v1',
+        expect.objectContaining({
+          sale_price_revision_id: 501,
+          expected_version: 3,
+        }),
+        expect.any(Object)
+      )
+    })
+
+    const editButtons = await screen.findAllByRole('button', { name: 'Edit' })
+    fireEvent.click(editButtons[2])
+    fireEvent.change(await screen.findByLabelText('Cost Price Revision ID'), {
+      target: { value: '502' },
+    })
+    fireEvent.change(
+      screen.getByLabelText('Max Cost Per Operation (Quota)'),
+      { target: { value: '25000' } }
+    )
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Subsidy Approved (allow negative margin)',
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/endpoint-bindings/bnd_01',
+        expect.objectContaining({
+          cost_price_revision_id: 502,
+          max_cost_per_operation: 25000,
+          subsidy_approved: 1,
+          expected_version: 1,
+        }),
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('manages price revisions (filter, create, publish) and runs anti-inversion check with failing probe details', async () => {
+    mockedApi.post
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleSalePriceRevision,
+            id: 503,
+            public_id: 'prc_sale_v2',
+            revision: 'v2',
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleSalePriceRevision,
+            status: 'published',
+            version: 2,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            passed: false,
+            subsidy_bypassed: false,
+            sale_revision_id: 'prc_sale_v1',
+            cost_revision_id: 'prc_cost_v1',
+            scenarios: [
+              {
+                name: 'small_balanced',
+                prompt_tokens: 1000,
+                completion_tokens: 500,
+                sale_quota: 100,
+                cost_quota: 250,
+                margin_quota: -150,
+                sale_tier: 'default',
+                cost_tier: 'default',
+                inverted: true,
+              },
+            ],
+            inversions: [
+              {
+                name: 'small_balanced',
+                prompt_tokens: 1000,
+                completion_tokens: 500,
+                sale_quota: 100,
+                cost_quota: 250,
+                margin_quota: -150,
+                sale_tier: 'default',
+                cost_tier: 'default',
+                inverted: true,
+              },
+            ],
+          },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('prc_sale_v1')).toBeInTheDocument()
+    expect(screen.getByText('prc_cost_v1')).toBeInTheDocument()
+
+    // Filter by kind
+    fireEvent.change(screen.getByLabelText('Filter by Kind'), {
+      target: { value: 'sale' },
+    })
+    await waitFor(() => {
+      expect(mockedApi.get).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/price-revisions',
+        expect.objectContaining({
+          params: { page: 1, size: 20, kind: 'sale' },
+        })
+      )
+    })
+
+    // Create price revision
+    fireEvent.click(
+      screen.getByRole('button', { name: /Create Price Revision/i })
+    )
+    fireEvent.change(await screen.findByLabelText('Target ID'), {
+      target: { value: '100' },
+    })
+    fireEvent.change(screen.getByLabelText('Revision'), {
+      target: { value: 'v2' },
+    })
+    fireEvent.change(screen.getByLabelText('Billing Expression'), {
+      target: { value: 'P * 10 + C * 30' },
+    })
+    const createSubmit = screen
+      .getAllByRole('button', { name: /Create Price Revision/i })
+      .at(-1)
+    fireEvent.click(createSubmit as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/price-revisions',
+        expect.objectContaining({
+          kind: 'sale',
+          target_type: 'model_revision',
+          target_id: 100,
+          revision: 'v2',
+          expression: 'P * 10 + C * 30',
+        }),
+        expect.any(Object)
+      )
+    })
+
+    // Publish draft price revision
+    const publishButtons = screen.getAllByRole('button', { name: /^Publish$/i })
+    expect(publishButtons[0]).not.toBeDisabled()
+    expect(publishButtons[1]).toBeDisabled() // already published
+    fireEvent.click(publishButtons[0])
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/price-revisions/prc_sale_v1/publish',
+        { expected_version: 1 },
+        expect.any(Object)
+      )
+    })
+
+    // Anti-inversion check dialog
+    fireEvent.click(
+      screen.getByRole('button', { name: /Anti-Inversion Check/i })
+    )
+    fireEvent.change(
+      await screen.findByLabelText('Sale Price Revision Public ID'),
+      { target: { value: 'prc_sale_v1' } }
+    )
+    fireEvent.change(screen.getByLabelText('Cost Price Revision Public ID'), {
+      target: { value: 'prc_cost_v1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Run Check/i }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/price-revisions/anti-inversion-check',
+        {
+          sale_price_revision_id: 'prc_sale_v1',
+          cost_price_revision_id: 'prc_cost_v1',
+        },
+        expect.any(Object)
+      )
+    })
+
+    expect(
+      await screen.findByTestId('maas-anti-inversion-result')
+    ).toHaveTextContent('Price Inversion Detected')
+    expect(screen.getByTestId('maas-anti-inversion-probes')).toHaveTextContent(
+      'small_balanced'
+    )
+  })
+
+  test('renders commercial watchdogs: negative margin alerts, reconciliation drift, stuck payments, and outbox replay', async () => {
+    setupDefaultGets({
+      marginSummary: {
+        ...sampleMarginSummary,
+        total_sale_quota: 10000,
+        total_cost_quota: 12000,
+        total_margin_quota: -2000,
+        negative_margin_items: [
+          {
+            organization_id: 10,
+            catalog_model_id: 1,
+            requested_model: 'gpt-4o',
+            sale_quota: 10000,
+            cost_quota: 12000,
+            adjustment_quota: 0,
+            gross_margin_quota: -2000,
+            margin_rate: -0.2,
+            negative_margin: true,
+            record_count: 5,
+          },
+        ],
+      },
+      stuckPayments: [sampleStuckPayment],
+    })
+
+    mockedApi.post
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            results: [
+              {
+                account_id: 1,
+                organization_id: 10,
+                expected_available: 5000,
+                actual_available: 6000,
+                expected_reserved: 0,
+                actual_reserved: 0,
+                available_drift: 1000,
+                reserved_drift: 0,
+                drifted: true,
+                account_frozen: true,
+                freeze_reason: 'ledger_drift_detected',
+                ledger_entry_count: 12,
+              },
+            ],
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            id: 42,
+            event_key: 'evt_42',
+            aggregate_type: 'operation',
+            aggregate_id: 99,
+            event_type: 'operation.settled',
+            destination: 'internal',
+            payload: '{}',
+            state: 'pending',
+            attempts: 0,
+            max_attempts: 10,
+            next_run_at: 1700000100,
+            lease_version: 2,
+            last_error: '',
+            created_at: 1700000000,
+            updated_at: 1700000100,
+          },
+        },
+      })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    // Negative margin alert
+    const negAlert = await screen.findByTestId('maas-negative-margin-alert')
+    expect(negAlert).toHaveTextContent('Negative Margin Detected')
+    expect(negAlert).toHaveTextContent('gpt-4o')
+
+    // Stuck payments table
+    expect(await screen.findByText('ord_stuck_99')).toBeInTheDocument()
+    expect(screen.getByText('stripe')).toBeInTheDocument()
+
+    // Reconciliation watchdog
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Run Ledger Reconciliation Watchdog/i,
+      })
+    )
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/billing/reconcile',
+        {},
+        expect.any(Object)
+      )
+    })
+    const reconcilePanel = await screen.findByTestId(
+      'maas-reconciliation-results'
+    )
+    expect(reconcilePanel).toHaveTextContent('Checked 1 accounts')
+    expect(reconcilePanel).toHaveTextContent('Available Drift: 1,000')
+    expect(reconcilePanel).toHaveTextContent('Reserved Drift: 0')
+    expect(reconcilePanel).toHaveTextContent('ledger_drift_detected')
+
+    // Dead-letter outbox replay
+    fireEvent.change(screen.getByLabelText('Dead-Letter Outbox Event ID'), {
+      target: { value: '42' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Replay Outbox Event/i })
+    )
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/outbox/42/replay',
+        {},
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('exposes numeric DB IDs, allows validated revision pricing-only edit, clears price/cost fields to 0, records admin org deposit, and closes dialogs on 409 version_conflict', async () => {
+    const validatedRevision: AdminModelRevision = {
+      ...sampleRevision,
+      id: 100,
+      public_id: 'rev_v1',
+      lifecycle: 'validated',
+      sale_price_revision_id: 501,
+      version: 5,
+    }
+    const pricedBinding: AdminEndpointBinding = {
+      ...sampleBinding,
+      id: 200,
+      public_id: 'bnd_01',
+      cost_price_revision_id: 502,
+      max_cost_per_operation: 15000,
+      version: 4,
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
+      if (url === '/api/maas/v1/admin/model-products') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleProduct], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [validatedRevision], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/bindings')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [pricedBinding], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/readiness')) {
+        return Promise.resolve({
+          data: { success: true, data: sampleReadiness },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.patch
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { ...validatedRevision, sale_price_revision_id: 0, version: 6 },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...pricedBinding,
+            cost_price_revision_id: 0,
+            max_cost_per_operation: 0,
+            version: 5,
+          },
+        },
+      })
+      .mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: { success: false, code: 'version_conflict', message: 'stale' },
+        },
+      })
+
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          id: 90,
+          public_id: 'bop_admin_dep_1',
+          business_key: 'dep_admin_01',
+          state: 'applied',
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    // Numeric DB IDs alongside public_id in Revisions, Bindings, and Price Revisions tables
+    expect(await screen.findByText('#100')).toBeInTheDocument()
+    expect(screen.getByText('rev_v1')).toBeInTheDocument()
+    expect(await screen.findByText('#200')).toBeInTheDocument()
+    expect(screen.getByText('bnd_01')).toBeInTheDocument()
+    expect(await screen.findByText('#501')).toBeInTheDocument()
+    expect(screen.getByText('prc_sale_v1')).toBeInTheDocument()
+
+    // Validated revision: Edit Pricing keeps capability_schema read-only and sends ONLY sale_price_revision_id + expected_version (clearing to 0)
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Edit Pricing/i })
+    )
+    const schemaTextarea = await screen.findByLabelText(
+      'Capability Schema (JSON)'
+    )
+    expect(schemaTextarea).toHaveAttribute('readonly')
+    const saleSelect = screen.getByLabelText('Sale Price Revision ID')
+    fireEvent.change(saleSelect, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v1',
+        {
+          sale_price_revision_id: 0,
+          expected_version: 5,
+        },
+        expect.any(Object)
+      )
+    })
+    const firstPatchBody = mockedApi.patch.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >
+    expect(firstPatchBody.capability_schema).toBeUndefined()
+
+    // Binding: clearing cost_price_revision_id and max_cost_per_operation sends 0
+    const editButtons = await screen.findAllByRole('button', { name: 'Edit' })
+    fireEvent.click(editButtons[2])
+    const costSelect = await screen.findByLabelText('Cost Price Revision ID')
+    fireEvent.change(costSelect, { target: { value: '0' } })
+    const maxCostInput = screen.getByLabelText('Max Cost Per Operation (Quota)')
+    fireEvent.change(maxCostInput, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/endpoint-bindings/bnd_01',
+        expect.objectContaining({
+          cost_price_revision_id: 0,
+          max_cost_per_operation: 0,
+          expected_version: 4,
+        }),
+        expect.any(Object)
+      )
+    })
+
+    // 409 version_conflict on edit dialog closes the dialog automatically
+    fireEvent.click(editButtons[0])
+    await screen.findByLabelText('Developer Key')
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Developer Key')).not.toBeInTheDocument()
+    })
+
+    // Admin Record Org Deposit dialog
+    fireEvent.click(
+      screen.getByRole('button', { name: /Record Org Deposit/i })
+    )
+    fireEvent.change(await screen.findByLabelText('Organization Public ID'), {
+      target: { value: 'org_alpha' },
+    })
+    fireEvent.change(screen.getByLabelText('Business Key'), {
+      target: { value: 'dep_admin_01' },
+    })
+    fireEvent.change(screen.getByLabelText('Amount (Quota)'), {
+      target: { value: '300000' },
+    })
+    fireEvent.change(screen.getByLabelText('Charge Reference (Optional)'), {
+      target: { value: 'inv_admin_99' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Deposit' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/organizations/org_alpha/billing/deposits',
+        {
+          business_key: 'dep_admin_01',
+          amount_quota: 300000,
+          charge_ref: 'inv_admin_99',
         },
         expect.any(Object)
       )

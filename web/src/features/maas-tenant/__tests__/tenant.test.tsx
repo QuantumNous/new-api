@@ -1606,4 +1606,357 @@ describe('MaaSTenantWorkspace', () => {
       )
     })
   })
+
+  test('gates organization billing queries for member role while still loading project operations', async () => {
+    const orgMemberDetail: MaaSOrganizationDetail = {
+      organization: orgAlpha,
+      role: 'member',
+      permissions: {
+        can_view: true,
+        can_manage: false,
+        can_transfer_ownership: false,
+      },
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgMemberDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectViewer], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_viewer') {
+        return Promise.resolve({
+          data: { success: true, data: projectViewerDetail },
+        })
+      }
+      if (
+        url ===
+        '/api/maas/v1/organizations/org_alpha/projects/proj_viewer/operations'
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 1,
+                  public_id: 'op_proj_01',
+                  root_request_id: 'req_1',
+                  request_id: 'req_1',
+                  parent_request_id: '',
+                  parent_operation_id: 0,
+                  organization_id: 1,
+                  project_id: 101,
+                  project_key_id: 10,
+                  actor_user_id: 10,
+                  operation_type: 'chat',
+                  scenario: 'default',
+                  requested_model: 'gpt-4o-maas',
+                  catalog_model_id: 5,
+                  resolved_revision_id: 8,
+                  sale_price_rev_id: 3,
+                  payload_hash: 'abc',
+                  max_charge_quota: 5000,
+                  admission_snapshot: '',
+                  execution_state: 'succeeded',
+                  delivery_state: 'delivered',
+                  funding_state: 'settled',
+                  latency_ms: 420,
+                  ttft_ms: 115,
+                  error_code: '',
+                  version: 1,
+                  created_at: 1700000000,
+                  updated_at: 1700000000,
+                },
+              ],
+              total: 1,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url.endsWith('/model-policies') || url.endsWith('/members')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_viewer',
+    })
+
+    expect(
+      await screen.findByTestId('maas-billing-readonly-notice')
+    ).toBeInTheDocument()
+    expect(await screen.findByText('op_proj_01')).toBeInTheDocument()
+    expect(screen.getByText('gpt-4o-maas')).toBeInTheDocument()
+    expect(screen.getByText('420 ms')).toBeInTheDocument()
+    expect(screen.getByText('115 ms')).toBeInTheDocument()
+
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/organizations/org_alpha/billing/account',
+      expect.anything()
+    )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/organizations/org_alpha/billing/ledger',
+      expect.anything()
+    )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/organizations/org_alpha/billing/operations',
+      expect.anything()
+    )
+  })
+
+  test('renders billing summary with currency, hides tenant deposit action, switches ledger/operations tabs, and handles CAS version_conflict on threshold update', async () => {
+    let accountFetchCount = 0
+    const billingOrgDetail: MaaSOrganizationDetail = {
+      organization: orgAlpha,
+      role: 'billing',
+      permissions: {
+        can_view: true,
+        can_manage: false,
+        can_transfer_ownership: false,
+      },
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: billingOrgDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+        accountFetchCount++
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              account: {
+                id: 10,
+                public_id: 'ba_org_alpha',
+                organization_id: 1,
+                currency: 'USD',
+                available_quota: 80000,
+                reserved_quota: 5000,
+                low_balance_threshold_quota: 100000,
+                next_entry_seq: 3,
+                status: 'frozen',
+                freeze_reason: 'chargeback_review',
+                version: 7,
+                created_at: 1700000000,
+                updated_at: 1700000000,
+              },
+              low_balance_warning: true,
+            },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/ledger') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 1,
+                  billing_operation_id: 50,
+                  organization_id: 1,
+                  account_id: 10,
+                  entry_seq: 2,
+                  available_delta: 80000,
+                  reserved_delta: 0,
+                  available_after: 80000,
+                  reserved_after: 5000,
+                  business_ref: 'dep_seed_01',
+                  created_at: 1700000000,
+                },
+              ],
+              total: 1,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/operations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 50,
+                  public_id: 'bop_seed_01',
+                  business_key: 'dep_seed_01',
+                  organization_id: 1,
+                  account_id: 10,
+                  operation_id: 0,
+                  type: 'deposit',
+                  intent_hash: 'hash_1',
+                  charge_ref: 'inv_1',
+                  requested_quota: 80000,
+                  applied_quota: 80000,
+                  uncovered_quota: 0,
+                  currency: 'USD',
+                  source_amount: '',
+                  metadata: '',
+                  state: 'applied',
+                  error_message: '',
+                  created_at: 1700000000,
+                  updated_at: 1700000000,
+                },
+                {
+                  id: 51,
+                  public_id: 'bop_reconcile_01',
+                  business_key: 'dep_reconcile_01',
+                  organization_id: 1,
+                  account_id: 10,
+                  operation_id: 0,
+                  type: 'deposit',
+                  intent_hash: 'hash_2',
+                  charge_ref: 'inv_2',
+                  requested_quota: 10000,
+                  applied_quota: 0,
+                  uncovered_quota: 0,
+                  currency: 'USD',
+                  source_amount: '',
+                  metadata: '',
+                  state: 'reconciliation_required',
+                  error_message: '',
+                  created_at: 1700000100,
+                  updated_at: 1700000100,
+                },
+              ],
+              total: 2,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (
+        url.endsWith('/keys') ||
+        url.endsWith('/model-policies') ||
+        url.endsWith('/members') ||
+        url.endsWith('/operations')
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    expect(
+      await screen.findByTestId('maas-billing-available-quota')
+    ).toHaveTextContent('80,000 USD')
+    expect(screen.getByTestId('maas-billing-reserved-quota')).toHaveTextContent(
+      '5,000 USD'
+    )
+    expect(
+      screen.getByTestId('maas-billing-threshold-quota')
+    ).toHaveTextContent('100,000 USD')
+    expect(screen.getByTestId('maas-low-balance-warning')).toBeInTheDocument()
+    expect(screen.getByTestId('maas-billing-freeze-reason')).toHaveTextContent(
+      'chargeback_review'
+    )
+    expect(
+      screen.queryByRole('button', { name: /Deposit Funds/i })
+    ).not.toBeInTheDocument()
+    expect(await screen.findByText('dep_seed_01')).toBeInTheDocument()
+
+    // Switch to Billing Operations tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Billing Operations' }))
+    expect(await screen.findByText('bop_seed_01')).toBeInTheDocument()
+    expect(screen.getByText('reconciliation_required')).toBeInTheDocument()
+
+    // Low Balance Threshold CAS 409 version_conflict closes dialog and refreshes account
+    mockedApi.patch.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { success: false, code: 'version_conflict', message: 'stale' },
+      },
+    })
+
+    const beforeConflictFetches = accountFetchCount
+    fireEvent.click(
+      screen.getByRole('button', { name: /Low Balance Threshold/i })
+    )
+    const thresholdInput = await screen.findByLabelText(
+      'Low Balance Threshold (Quota)'
+    )
+    fireEvent.change(thresholdInput, { target: { value: '50000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Threshold' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations/org_alpha/billing/account',
+        {
+          low_balance_threshold_quota: 50000,
+          expected_version: 7,
+        },
+        expect.any(Object)
+      )
+    })
+    await waitFor(() => {
+      expect(accountFetchCount).toBeGreaterThan(beforeConflictFetches)
+    })
+    await waitFor(() => {
+      expect(
+        screen.queryByLabelText('Low Balance Threshold (Quota)')
+      ).not.toBeInTheDocument()
+    })
+  })
 })
