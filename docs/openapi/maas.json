@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "new-api MaaS v5.0 P1+P2+P3 API Contract",
-    "version": "5.0.0-p3",
-    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, and P3 Private Media Assets & Standardized Async Jobs."
+    "title": "new-api MaaS v5.0 P1+P2+P3+P4 API Contract",
+    "version": "5.0.0-p4",
+    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3+P4: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, P3 Private Media Assets & Standardized Async Jobs, and P4 Video Async Jobs (video.generate), Cancel/Retry Lifecycle, ETag/304 Conditional Polling, and Admin outcome_unknown Reconciliation."
   },
   "servers": [
     {
@@ -42,7 +42,7 @@
     },
     {
       "name": "P2-Admin",
-      "description": "Platform admin dual-side price revisions, anti-inversion checks, margin summaries, reconciliation watchdog, stuck payment inspection, and outbox replay."
+      "description": "Platform admin dual-side price revisions, anti-inversion checks, margin summaries, reconciliation watchdog, stuck payment inspection, outbox replay, and Step-Up MFA reconciliation of outcome_unknown operations."
     },
     {
       "name": "P3-Assets",
@@ -50,7 +50,7 @@
     },
     {
       "name": "P3-Jobs",
-      "description": "Standardized asynchronous multimodal jobs backed by the operation ledger and linked assets."
+      "description": "Standardized asynchronous multimodal jobs (image.generate, image.edit, video.generate) backed by the operation ledger and linked assets, including ETag/304 polling, cancel, and retry."
     }
   ],
   "paths": {
@@ -4308,6 +4308,77 @@
         }
       }
     },
+    "/api/maas/v1/admin/operations/{operation}/reconcile-unknown": {
+      "post": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A16_reconcileOutcomeUnknownOperation",
+        "summary": "Reconcile an outcome_unknown operation after verified upstream evidence check (maas.billing:write + Step-Up MFA X-Security-Proof).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OperationPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/XSecurityProofHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileOutcomeUnknownInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reconciled job view after applying confirmed failure release or confirmed success settlement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
     "/api/maas/v1/organizations/{org}/billing/stripe-checkout": {
       "post": {
         "tags": [
@@ -5106,7 +5177,7 @@
           "P3-Jobs"
         ],
         "operationId": "P3_createJob",
-        "summary": "Admit and enqueue a standardized asynchronous multimodal job with idempotency protection.",
+        "summary": "Admit and enqueue a standardized asynchronous multimodal job (image.generate, image.edit, video.generate) with idempotency protection.",
         "security": [
           {
             "ProjectKeyBearer": []
@@ -5313,11 +5384,135 @@
           },
           {
             "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Weak ETag from a previous GET /maas/v1/jobs/{job} response (e.g. W/\"op_01j9example-v3\"). Returns 304 Not Modified when the job version is unchanged.",
+            "schema": {
+              "type": "string",
+              "example": "W/\"op_01j9example-v3\""
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Job status and linked assets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag derived from job public ID and optimistic-lock version (W/\"<id>-v<version>\").",
+                "schema": {
+                  "type": "string",
+                  "example": "W/\"op_01j9example-v3\""
+                }
+              },
+              "X-MaaS-Poll-After": {
+                "description": "Recommended polling interval in seconds (3 for non-terminal jobs, 0 for terminal jobs).",
+                "schema": {
+                  "type": "string",
+                  "example": "3"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — job version matches the ETag supplied in If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              },
+              "ETag": {
+                "description": "Weak ETag derived from job public ID and optimistic-lock version (W/\"<id>-v<version>\").",
+                "schema": {
+                  "type": "string",
+                  "example": "W/\"op_01j9example-v3\""
+                }
+              },
+              "X-MaaS-Poll-After": {
+                "description": "Recommended polling interval in seconds (3 for non-terminal jobs, 0 for terminal jobs).",
+                "schema": {
+                  "type": "string",
+                  "example": "3"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/jobs/{job}/cancel": {
+      "post": {
+        "tags": [
+          "P3-Jobs"
+        ],
+        "operationId": "P4_cancelJob",
+        "summary": "Request cancellation of an active video.generate job (transitions active video jobs to cancel_requested and enqueues a cancel outbox item).",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelJobInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated video job view in cancel_requested state.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5346,6 +5541,105 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/jobs/{job}/retry": {
+      "post": {
+        "tags": [
+          "P3-Jobs"
+        ],
+        "operationId": "P4_retryJob",
+        "summary": "Retry a confirmed failed or cancelled video.generate job as a newly linked operation with mandatory Idempotency-Key protection.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Mandatory client-supplied idempotency key protecting retry admission against duplicate billing.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Retry job created as a newly linked operation (parent_operation_id populated, retry_no incremented) and funds reserved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Idempotent replay of an existing retry job (replayed=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "503": {
             "$ref": "#/components/responses/MaaSUnavailable"
@@ -5514,7 +5808,7 @@
         "name": "X-Security-Proof",
         "in": "header",
         "required": true,
-        "description": "Short-lived OWASP step-up verification proof token obtained from /api/user/security/verification and bound to the action scope and context.",
+        "description": "Short-lived OWASP step-up verification proof token obtained via GET /api/verify/methods and POST /api/verify and bound to the action scope and context.",
         "schema": {
           "type": "string",
           "minLength": 1
@@ -11878,7 +12172,7 @@
           "operation"
         ],
         "additionalProperties": true,
-        "description": "Standardized async job creation payload. Either model_id or model must be supplied, and idempotency_key must be supplied in either the Idempotency-Key header or request body. Additional operation-specific fields are preserved in the hashed payload.",
+        "description": "Standardized async job creation payload supporting image.generate, image.edit, and video.generate. Either model_id or model must be supplied, and idempotency_key must be supplied in either the Idempotency-Key header or request body. For video.generate jobs, duration_seconds (or seconds) bounds billable duration in seconds (1..300, or -1 for vendor-chosen duration which reserves 300s). Additional operation-specific fields are preserved in the hashed payload.",
         "properties": {
           "model_id": {
             "type": "string",
@@ -11908,6 +12202,20 @@
             "maximum": 10,
             "description": "Optional alias for image_count."
           },
+          "duration_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -1,
+            "maximum": 300,
+            "description": "Requested video duration in seconds for video.generate jobs (1..300, or -1 for vendor-chosen duration which reserves the 300s upper bound)."
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -1,
+            "maximum": 300,
+            "description": "Optional alias for duration_seconds."
+          },
           "input_asset_ids": {
             "type": "array",
             "items": {
@@ -11929,6 +12237,8 @@
         "required": [
           "id",
           "operation_id",
+          "retry_no",
+          "poll_after_seconds",
           "organization_id",
           "project_id",
           "project_key_id",
@@ -11952,6 +12262,23 @@
           "operation_id": {
             "type": "integer",
             "format": "int64"
+          },
+          "parent_operation_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Parent operation internal ID when this job was created via POST /maas/v1/jobs/{job}/retry."
+          },
+          "retry_no": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Zero-based retry lineage counter (0 for original job, incremented on each retry)."
+          },
+          "poll_after_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Recommended polling interval in seconds (3 while non-terminal, 0 once terminal)."
           },
           "organization_id": {
             "type": "integer",
@@ -12342,6 +12669,52 @@
           },
           "data": {
             "$ref": "#/components/schemas/StripeCheckoutResult"
+          }
+        }
+      },
+      "CancelJobInput": {
+        "type": "object",
+        "description": "Optional payload when requesting cancellation of an active async job.",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Optional human-readable cancellation reason recorded for auditability."
+          }
+        }
+      },
+      "ReconcileOutcomeUnknownInput": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "description": "Admin reconciliation payload for resolving an outcome_unknown operation after verifying upstream evidence.",
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "confirm_failed_release",
+              "confirm_succeeded_settle"
+            ],
+            "description": "Verified reconciliation decision: confirm_failed_release releases the reservation and marks the operation failed; confirm_succeeded_settle settles actual usage and marks the operation succeeded."
+          },
+          "evidence_note": {
+            "type": "string",
+            "description": "Optional operator note summarizing verified upstream evidence."
+          },
+          "actual_duration_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "maximum": 300,
+            "description": "Actual delivered video duration in seconds used for settlement when decision is confirm_succeeded_settle (0..300)."
+          },
+          "output_urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Optional verified upstream output URLs to register as output assets when decision is confirm_succeeded_settle."
           }
         }
       }

@@ -1455,7 +1455,7 @@ func TestMaaSControlRoutesHaveAccessTokenSessionRules(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, 60, len(registered), "expected exact 60 MaaS control-plane routes")
+	assert.Equal(t, 61, len(registered), "expected exact 61 MaaS control-plane routes")
 	for _, key := range middleware.AccessTokenRouteRuleKeys() {
 		if len(key) > 0 && (containsMaaSControlPath(key)) {
 			assert.True(t, registered[key], "declared MaaS rule %s has no registered route", key)
@@ -2330,4 +2330,321 @@ func TestMaaSP3AssetsJobsAndOptionCEndpoints(t *testing.T) {
 	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+createdJob.ID, key2.RawKey, nil, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Equal(t, "not_found", envResp.Code)
+}
+
+func TestMaaSP4VideoJobsCancelRetryCacheAndAdminReconcile(t *testing.T) {
+	env := setupHTTPAPITest(t)
+
+	_, rootToken, rootIdentity := env.createUserAndSession(t, "p4-root", common.RoleRootUser)
+	_, ownerToken, ownerIdentity := env.createUserAndSession(t, "p4-owner", common.RoleCommonUser)
+	viewerUser, viewerToken, _ := env.createUserAndSession(t, "p4-viewer", common.RoleCommonUser)
+
+	// Create org, project, add viewer member, and fund org account.
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
+		"name": "P4 Video Org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org orgSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/projects", ownerToken, nil, map[string]any{
+		"name": "P4 Video Project",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var proj projectSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &proj))
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/members", ownerToken, nil, map[string]any{
+		"user_id": viewerUser.Id,
+		"role":    maas.OrgRoleMember,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/members", ownerToken, nil, map[string]any{
+		"user_id": viewerUser.Id,
+		"role":    maas.ProjectRoleViewer,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	ledgerSvc := maas.NewLedgerService(env.db, nil)
+	_, err := ledgerSvc.Deposit(t.Context(), maas.DepositInput{
+		BusinessKey:    "p4-httpapi-deposit-1",
+		OrganizationID: org.ID,
+		AmountQuota:    20_000_000,
+		Currency:       "USD",
+	})
+	require.NoError(t, err)
+
+	// Setup published video catalog model + binding + sale/cost pricing + verification.
+	catSvc := maas.NewCatalogService(env.db)
+	pricingSvc := maas.NewPricingService(env.db, nil)
+
+	prod, err := catSvc.CreateProduct(t.Context(), maas.CreateProductInput{
+		ProductKey:   "p4-video-prod",
+		Name:         "P4 Video Gen",
+		DeveloperKey: "acme",
+	})
+	require.NoError(t, err)
+	mdl, err := catSvc.CreateCatalogModel(t.Context(), maas.CreateCatalogModelInput{
+		ProductID:     prod.ID,
+		PublicModelID: "p4-video-gen-1",
+		Visibility:    maas.VisibilityPublic,
+	})
+	require.NoError(t, err)
+	rev, err := catSvc.CreateRevision(t.Context(), mdl.PublicID, maas.CreateRevisionInput{
+		Revision: "v1",
+		CapabilitySchema: `{
+			"modalities":["text","video"],
+			"operations":[{"operation":"video.generate","scenario":"text_to_video","input_modalities":["text"],"output_modalities":["video"]}]
+		}`,
+		SchemaVersion: 1,
+	})
+	require.NoError(t, err)
+	salePrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:         maas.PriceKindSale,
+		TargetType:   maas.PriceTargetModelRevision,
+		TargetID:     rev.ID,
+		Revision:     "sale-v1",
+		Currency:     "USD",
+		Unit:         "task",
+		RoundingMode: maas.RoundingModeCeil,
+		Expression:   `u("seconds") * 0.10`,
+	})
+	require.NoError(t, err)
+	salePrice, err = pricingSvc.PublishPriceRevision(t.Context(), salePrice.PublicID, salePrice.Version)
+	require.NoError(t, err)
+	rev, err = catSvc.UpdateOrValidateRevision(t.Context(), rev.PublicID, maas.UpdateRevisionInput{
+		SalePriceRevisionID: &salePrice.ID,
+		Validate:            true,
+		ExpectedVersion:     rev.Version,
+	})
+	require.NoError(t, err)
+	binding, err := catSvc.CreateBinding(t.Context(), rev.PublicID, maas.CreateBindingInput{
+		ChannelID:          21,
+		UpstreamModel:      "sora-2",
+		OperationScenarios: []maas.OperationScenario{{Operation: maas.OperationVideoGenerate, Scenario: "text_to_video"}},
+		Protocol:           "openai_video",
+		Status:             maas.CatalogStatusActive,
+	})
+	require.NoError(t, err)
+	costPrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:         maas.PriceKindCost,
+		TargetType:   maas.PriceTargetEndpointBinding,
+		TargetID:     binding.ID,
+		Revision:     "cost-v1",
+		Currency:     "USD",
+		Unit:         "task",
+		RoundingMode: maas.RoundingModeCeil,
+		Expression:   `u("seconds") * 0.04`,
+	})
+	require.NoError(t, err)
+	costPrice, err = pricingSvc.PublishPriceRevision(t.Context(), costPrice.PublicID, costPrice.Version)
+	require.NoError(t, err)
+	binding, err = catSvc.UpdateBinding(t.Context(), binding.PublicID, maas.UpdateBindingInput{
+		CostPriceRevisionID: &costPrice.ID,
+		ExpectedVersion:     binding.Version,
+	})
+	require.NoError(t, err)
+	nowUnix := time.Now().Unix()
+	require.NoError(t, env.db.Create(&maas.CapabilityVerification{
+		BindingID:         binding.ID,
+		Operation:         maas.OperationVideoGenerate,
+		Scenario:          "text_to_video",
+		EvidenceKind:      maas.EvidenceKindContractTest,
+		EvidenceRef:       "p4-httpapi-contract-test",
+		ContractHash:      rev.SchemaHash,
+		ConfigFingerprint: binding.ConfigFingerprint,
+		Result:            maas.VerificationResultPassed,
+		VerifiedAt:        nowUnix - 5,
+		ExpiresAt:         nowUnix + 3600,
+		CreatedAt:         nowUnix,
+	}).Error)
+	_, err = catSvc.PublishRevisionWithCAS(t.Context(), rev.PublicID, rev.Version)
+	require.NoError(t, err)
+
+	rec, _ = env.doJSON(t, http.MethodPut, "/api/maas/v1/projects/"+proj.PublicID+"/model-policies/"+mdl.PublicID, ownerToken, nil, map[string]any{
+		"status":              maas.StatusActive,
+		"operation_scenarios": []map[string]string{{"operation": maas.OperationVideoGenerate, "scenario": "text_to_video"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	createKey := func(name string) maas.CreateProjectKeyResult {
+		proof := issueProof(t, ownerIdentity, service.VerificationScopeMaaSKeyCreate, service.MaaSKeyCreateContext{
+			ProjectID: proj.PublicID,
+			Name:      name,
+		})
+		r, e := env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+			"X-Security-Proof": proof,
+		}, map[string]any{
+			"name": name,
+			"scopes": []map[string]any{
+				{
+					"model_id":            mdl.PublicID,
+					"operation_scenarios": []map[string]string{{"operation": maas.OperationVideoGenerate, "scenario": "text_to_video"}},
+				},
+			},
+		})
+		require.Equal(t, http.StatusCreated, r.Code)
+		var out maas.CreateProjectKeyResult
+		require.NoError(t, common.Unmarshal(e.Data, &out))
+		return out
+	}
+	key1 := createKey("p4-key-1")
+	key2 := createKey("p4-key-2")
+
+	// 1. Video job create via POST /maas/v1/jobs (reject out-of-bounds duration, accept valid duration_seconds).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p4-vid-bad-dur",
+	}, map[string]any{
+		"model_id":         "p4-video-gen-1",
+		"operation":        maas.OperationVideoGenerate,
+		"scenario":         "text_to_video",
+		"duration_seconds": 301,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p4-vid-1",
+	}, map[string]any{
+		"model_id":         "p4-video-gen-1",
+		"operation":        maas.OperationVideoGenerate,
+		"scenario":         "text_to_video",
+		"duration_seconds": 5,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var vidJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &vidJob))
+	require.NotEmpty(t, vidJob.ID)
+	assert.Equal(t, maas.OperationVideoGenerate, vidJob.OperationType)
+	assert.Equal(t, 3, vidJob.PollAfterSeconds)
+
+	// 2. GET /maas/v1/jobs/:job emits ETag & X-MaaS-Poll-After, supports 304 Not Modified,
+	//    and enforces ProjectKey isolation strictly BEFORE 304 even on cache hit.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+vidJob.ID, key1.RawKey, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	etag := rec.Header().Get("ETag")
+	require.Equal(t, fmt.Sprintf(`W/"%s-v%d"`, vidJob.ID, vidJob.Version), etag)
+	assert.Equal(t, "3", rec.Header().Get("X-MaaS-Poll-After"))
+
+	rec, _ = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+vidJob.ID, key1.RawKey, map[string]string{
+		"If-None-Match": etag,
+	}, nil)
+	assert.Equal(t, http.StatusNotModified, rec.Code)
+	assert.Equal(t, etag, rec.Header().Get("ETag"))
+
+	// key2 in the same project MUST receive 404 even with matching If-None-Match on warm cache!
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+vidJob.ID, key2.RawKey, map[string]string{
+		"If-None-Match": etag,
+	}, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	// 3. POST /maas/v1/jobs/:job/cancel: viewer forbidden, key2 not found, key1 transitions to cancel_requested & invalidates cache.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+vidJob.ID+"/cancel?project_id="+proj.PublicID, viewerToken, nil, map[string]any{"reason": "viewer attempt"})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+vidJob.ID+"/cancel", key2.RawKey, nil, map[string]any{"reason": "other key"})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+vidJob.ID+"/cancel", key1.RawKey, nil, map[string]any{"reason": "user requested"})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var cancelledJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &cancelledJob))
+	assert.Equal(t, maas.ExecStateCancelRequested, cancelledJob.ExecutionState)
+	assert.Greater(t, cancelledJob.Version, vidJob.Version)
+
+	// Old ETag must NOT return 304 after cancel invalidated the cache.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+vidJob.ID, key1.RawKey, map[string]string{
+		"If-None-Match": etag,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotEqual(t, etag, rec.Header().Get("ETag"))
+
+	// 4. Create second video job, mark outcome_unknown -> retry MUST be blocked (409).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p4-vid-unknown-1",
+	}, map[string]any{
+		"model_id":  "p4-video-gen-1",
+		"operation": maas.OperationVideoGenerate,
+		"scenario":  "text_to_video",
+		"seconds":   6,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var unknownJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &unknownJob))
+
+	var unknownAttempt maas.OperationAttempt
+	require.NoError(t, env.db.Where("operation_id = ?", unknownJob.OperationID).First(&unknownAttempt).Error)
+	jobSvc := maas.NewJobService(env.db, nil)
+	require.NoError(t, jobSvc.MarkJobOutcomeUnknown(t.Context(), org.ID, unknownJob.OperationID, unknownAttempt.ID, "provider submit timeout"))
+
+	// Retry missing Idempotency-Key -> 400.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+unknownJob.ID+"/retry", key1.RawKey, nil, nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Retry on outcome_unknown -> 409 conflict!
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+unknownJob.ID+"/retry", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p4-retry-blocked-1",
+	}, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	// 5. Admin Step-Up MFA reconcile-unknown:
+	//    - Non-admin forbidden (403).
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/operations/"+unknownJob.ID+"/reconcile-unknown", ownerToken, nil, map[string]any{
+		"decision": "confirm_failed_release",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	//    - Pre-check BEFORE consuming proof: calling on non-outcome_unknown op returns 409 without consuming proof.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/operations/"+vidJob.ID+"/reconcile-unknown", rootToken, nil, map[string]any{
+		"decision": "confirm_failed_release",
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	//    - Missing Step-Up proof on outcome_unknown op returns 403 SECURITY_PROOF_REQUIRED.
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/operations/"+unknownJob.ID+"/reconcile-unknown", rootToken, nil, map[string]any{
+		"decision": "confirm_failed_release",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_REQUIRED")
+
+	//    - Valid Step-Up proof succeeds (confirm_failed_release -> failed).
+	reconcileProof := issueProof(t, rootIdentity, service.VerificationScopeMaaSBillingOperationReconcile, service.MaaSBillingOperationReconcileContext{
+		OperationID: unknownJob.ID,
+		Decision:    "confirm_failed_release",
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/operations/"+unknownJob.ID+"/reconcile-unknown", rootToken, map[string]string{
+		"X-Security-Proof": reconcileProof,
+	}, map[string]any{
+		"decision":      "confirm_failed_release",
+		"evidence_note": "provider confirmed task not accepted",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var reconciledJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &reconciledJob))
+	assert.Equal(t, maas.ExecStateFailed, reconciledJob.ExecutionState)
+	assert.Equal(t, 0, reconciledJob.PollAfterSeconds)
+
+	// 6. Now that unknownJob is confirmed failed, POST /maas/v1/jobs/:job/retry succeeds (201) and replays (200).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+unknownJob.ID+"/retry", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p4-retry-allowed-1",
+	}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var retriedJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &retriedJob))
+	assert.NotEqual(t, unknownJob.ID, retriedJob.ID)
+	assert.Equal(t, unknownJob.OperationID, retriedJob.ParentOperationID)
+	assert.Equal(t, 1, retriedJob.RetryNo)
+	assert.False(t, retriedJob.Replayed)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs/"+unknownJob.ID+"/retry", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p4-retry-allowed-1",
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var replayedRetry maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &replayedRetry))
+	assert.Equal(t, retriedJob.ID, replayedRetry.ID)
+	assert.True(t, replayedRetry.Replayed)
 }

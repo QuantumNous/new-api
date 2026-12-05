@@ -605,3 +605,609 @@ func TestRunOutboxTick_AsyncImageJobExecutionLifecycle(t *testing.T) {
 		assert.Equal(t, int64(1_000_000), acct.AvailableQuota)
 	})
 }
+
+const videoGenWorkerSchema = `{
+  "modalities": ["text", "video"],
+  "operations": [
+    {
+      "operation": "video.generate",
+      "scenario": "default",
+      "input_modalities": ["text"],
+      "output_modalities": ["video"]
+    }
+  ]
+}`
+
+func setupVideoWorkerTestFixture(t *testing.T, saleExpr, costExpr string, initialQuota int64) imageJobTestFixture {
+	t.Helper()
+	ctx := context.Background()
+	db := openTestDB(t)
+	require.NoError(t, MigrateMaaS(db))
+
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+
+	catalogSvc := NewCatalogService(db)
+	catalogSvc.now = func() int64 { return now.Unix() }
+	pricingSvc := NewPricingService(db, clock)
+	ledgerSvc := NewLedgerService(db, clock)
+	jobSvc := NewJobService(db, clock)
+
+	org := createLedgerTestOrg(t, db, "Video Worker Test Org", 501)
+	projPubID, err := NewPublicID(PrefixProject)
+	require.NoError(t, err)
+	proj := Project{
+		PublicID:       projPubID,
+		OrganizationID: org.ID,
+		Name:           "Video Worker Project",
+		Status:         StatusActive,
+		Version:        1,
+		CreatedAt:      now.Unix(),
+		UpdatedAt:      now.Unix(),
+	}
+	require.NoError(t, db.Create(&proj).Error)
+
+	_, err = ledgerSvc.EnsureAccount(ctx, org.ID)
+	require.NoError(t, err)
+	if initialQuota > 0 {
+		_, err = ledgerSvc.Deposit(ctx, DepositInput{
+			BusinessKey:    "dep:vid-worker:init",
+			OrganizationID: org.ID,
+			AmountQuota:    initialQuota,
+			Currency:       "USD",
+		})
+		require.NoError(t, err)
+	}
+
+	prod, err := catalogSvc.CreateProduct(ctx, CreateProductInput{
+		ProductKey:   "acme-video",
+		Name:         "Acme Video",
+		DeveloperKey: "acme",
+	})
+	require.NoError(t, err)
+	mdl, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
+		PublicModelID: "acme/video-v1",
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+	})
+	require.NoError(t, err)
+	rev, err := catalogSvc.CreateRevision(ctx, mdl.PublicID, CreateRevisionInput{
+		Revision:         "2026-12",
+		CapabilitySchema: videoGenWorkerSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+	rev, err = catalogSvc.UpdateOrValidateRevision(ctx, rev.PublicID, UpdateRevisionInput{
+		Validate:        true,
+		ExpectedVersion: rev.Version,
+	})
+	require.NoError(t, err)
+
+	binding, err := catalogSvc.CreateBinding(ctx, rev.PublicID, CreateBindingInput{
+		OperationScenarios: []OperationScenario{
+			{Operation: OperationVideoGenerate, Scenario: DefaultScenario},
+		},
+		ChannelID:     88,
+		UpstreamModel: "sora-2",
+		Protocol:      "openai-video",
+	})
+	require.NoError(t, err)
+	insertTrustedContractVerification(t, db, *binding, *rev, OperationVideoGenerate, DefaultScenario, now.Unix())
+
+	saleRev, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:         PriceKindSale,
+		TargetType:   PriceTargetModelRevision,
+		TargetID:     rev.ID,
+		Revision:     "sale-v1",
+		Expression:   saleExpr,
+		Unit:         PriceUnitTask,
+		Currency:     "USD",
+		QuotaPerUnit: 500_000,
+	})
+	require.NoError(t, err)
+	costRev, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:         PriceKindCost,
+		TargetType:   PriceTargetEndpointBinding,
+		TargetID:     binding.ID,
+		Revision:     "cost-v1",
+		Expression:   costExpr,
+		Unit:         PriceUnitTask,
+		Currency:     "USD",
+		QuotaPerUnit: 500_000,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, db.Model(&ModelRevision{}).Where("id = ?", rev.ID).Updates(map[string]any{
+		"lifecycle":              RevisionLifecyclePublished,
+		"sale_price_revision_id": saleRev.ID,
+	}).Error)
+	require.NoError(t, db.Model(&CatalogModel{}).Where("id = ?", mdl.ID).Update("active_revision_id", rev.ID).Error)
+	require.NoError(t, db.Model(&EndpointBinding{}).Where("id = ?", binding.ID).Update("cost_price_revision_id", costRev.ID).Error)
+	require.NoError(t, db.Model(&PriceRevision{}).Where("id IN ?", []int64{saleRev.ID, costRev.ID}).Update("status", PriceStatusPublished).Error)
+
+	encodedScenarios, err := MarshalOperationScenarios([]OperationScenario{
+		{Operation: OperationVideoGenerate, Scenario: DefaultScenario},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&ProjectModelPolicy{
+		OrganizationID:     org.ID,
+		ProjectID:          proj.ID,
+		CatalogModelID:     mdl.ID,
+		OperationScenarios: encodedScenarios,
+		Status:             PolicyStatusActive,
+		Version:            1,
+		CreatedAt:          now.Unix(),
+		UpdatedAt:          now.Unix(),
+	}).Error)
+
+	principal := MaaSPrincipal{
+		Kind:           PrincipalKindProjectKey,
+		OrganizationID: org.ID,
+		ProjectID:      proj.ID,
+		ProjectKeyID:   901,
+		Scopes: []KeyModelScope{
+			{
+				ModelID: mdl.PublicID,
+				OperationScenarios: []OperationScenario{
+					{Operation: OperationVideoGenerate, Scenario: DefaultScenario},
+				},
+			},
+		},
+	}
+
+	return imageJobTestFixture{
+		db:         db,
+		now:        now,
+		jobSvc:     jobSvc,
+		ledgerSvc:  ledgerSvc,
+		catalogSvc: catalogSvc,
+		org:        org,
+		project:    proj,
+		model:      mdl,
+		revision:   rev,
+		principal:  principal,
+	}
+}
+
+func TestVideoJobWorkers_SubmitPollSettleUnknownAndCancel(t *testing.T) {
+	t.Cleanup(func() {
+		SetDefaultVideoJobExecutors(nil, nil, nil)
+		SetDefaultJobStatusCacheStore(nil)
+	})
+
+	const (
+		saleExpr = `u("seconds") * 0.10`
+		costExpr = `u("seconds") * 0.05`
+	)
+
+	t.Run("submit_poll_settle_and_invalidates_status_cache", func(t *testing.T) {
+		SetDefaultJobStatusCacheStore(NewMemoryStatusCacheStore(128))
+		fx := setupVideoWorkerTestFixture(t, saleExpr, costExpr, 1_000_000)
+		ctx := context.Background()
+
+		pollStep := 0
+		SetDefaultVideoJobExecutors(
+			func(_ context.Context, req VideoJobSubmitRequest) (*VideoJobSubmitResult, error) {
+				assert.Equal(t, "sora-2", req.UpstreamModel)
+				assert.Equal(t, 10, req.DurationSeconds)
+				return &VideoJobSubmitResult{
+					ProviderRequestID: "req_vid_1",
+					ProviderTaskID:    "vid_task_001",
+					Status:            "queued",
+					HTTPStatus:        202,
+					LatencyMs:         120,
+				}, nil
+			},
+			func(_ context.Context, req VideoJobPollRequest) (*VideoJobPollResult, error) {
+				assert.Equal(t, "vid_task_001", req.ProviderTaskID)
+				pollStep++
+				if pollStep == 1 {
+					return &VideoJobPollResult{Status: "running", HTTPStatus: 200, LatencyMs: 40}, nil
+				}
+				return &VideoJobPollResult{
+					Status:                "succeeded",
+					HTTPStatus:            200,
+					LatencyMs:             55,
+					ActualDurationSeconds: 6, // 6s of 10s reserved -> partial refund
+				}, nil
+			},
+			nil,
+		)
+
+		job, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-submit-poll-ok",
+			DurationSeconds: 10,
+			Body:            []byte(`{"prompt":"sunrise over ocean"}`),
+		})
+		require.NoError(t, err)
+
+		// Prime status cache with dispatching view.
+		cachedBefore, err := DefaultJobStatusCache().GetOrLoad(ctx, fx.org.ID, fx.project.ID, job.ID, func(_ context.Context) (*JobView, error) {
+			return job, nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, ExecStateDispatching, cachedBefore.ExecutionState)
+
+		// 1. Outbox submit tick transitions to queued and stores ProviderTaskID + NextRunAt.
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, job.OperationID).Error)
+		assert.Equal(t, ExecStateQueued, op.ExecutionState)
+
+		var attempt OperationAttempt
+		require.NoError(t, fx.db.Where("operation_id = ?", job.OperationID).First(&attempt).Error)
+		assert.Equal(t, "vid_task_001", attempt.ProviderTaskID)
+		assert.Equal(t, AttemptSubmitSubmitted, attempt.SubmitState)
+		assert.Greater(t, attempt.NextRunAt, int64(0))
+
+		// Cache must have been invalidated so GetOrLoad reloads queued state.
+		reloadedQueued, err := DefaultJobStatusCache().GetOrLoad(ctx, fx.org.ID, fx.project.ID, job.ID, func(_ context.Context) (*JobView, error) {
+			return &JobView{ID: job.ID, ExecutionState: op.ExecutionState, Version: op.Version}, nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, ExecStateQueued, reloadedQueued.ExecutionState)
+
+		// 2. Poll tick 1: make due -> transitions queued -> running.
+		require.NoError(t, fx.db.Model(&OperationAttempt{}).Where("id = ?", attempt.ID).Update("next_run_at", time.Now().Unix()-1).Error)
+		polled, err := RunVideoPollTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, polled)
+
+		require.NoError(t, fx.db.First(&op, job.OperationID).Error)
+		assert.Equal(t, ExecStateRunning, op.ExecutionState)
+
+		// 3. Poll tick 2: make due -> transitions running -> succeeded and settles 6s (300_000 quota).
+		require.NoError(t, fx.db.Model(&OperationAttempt{}).Where("id = ?", attempt.ID).Update("next_run_at", time.Now().Unix()-1).Error)
+		polled, err = RunVideoPollTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, polled)
+
+		require.NoError(t, fx.db.First(&op, job.OperationID).Error)
+		assert.Equal(t, ExecStateSucceeded, op.ExecutionState)
+		assert.Equal(t, FundingStateSettled, op.FundingState)
+
+		acct, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acct.ReservedQuota)
+		assert.Equal(t, int64(700_000), acct.AvailableQuota)
+	})
+
+	t.Run("submit_uncertain_error_marks_outcome_unknown_without_blind_retry", func(t *testing.T) {
+		fx := setupVideoWorkerTestFixture(t, saleExpr, costExpr, 1_000_000)
+		ctx := context.Background()
+
+		submitCalls := 0
+		SetDefaultVideoJobExecutors(
+			func(_ context.Context, _ VideoJobSubmitRequest) (*VideoJobSubmitResult, error) {
+				submitCalls++
+				return nil, fmt.Errorf("%w: upstream read timeout", ErrMaaSUnavailable)
+			},
+			nil,
+			nil,
+		)
+
+		job, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-submit-timeout",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+		assert.Equal(t, 1, submitCalls)
+
+		// Second tick must NOT blind-retry the submit!
+		processed2, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 0, processed2)
+		assert.Equal(t, 1, submitCalls)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, job.OperationID).Error)
+		assert.Equal(t, ExecStateOutcomeUnknown, op.ExecutionState)
+
+		// Fund reservation MUST be preserved (500_000 reserved).
+		acct, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(500_000), acct.ReservedQuota)
+		assert.Equal(t, int64(500_000), acct.AvailableQuota)
+	})
+
+	t.Run("cancel_confirmed_releases_reservation_and_late_completion_settles", func(t *testing.T) {
+		fx := setupVideoWorkerTestFixture(t, saleExpr, costExpr, 2_000_000)
+		ctx := context.Background()
+
+		cancelMode := "confirmed"
+		SetDefaultVideoJobExecutors(
+			func(_ context.Context, req VideoJobSubmitRequest) (*VideoJobSubmitResult, error) {
+				return &VideoJobSubmitResult{
+					ProviderTaskID: fmt.Sprintf("vid_task_%d", req.OperationID),
+					Status:         "running",
+					HTTPStatus:     202,
+				}, nil
+			},
+			nil,
+			func(_ context.Context, _ VideoJobCancelRequest) (*VideoJobCancelResult, error) {
+				if cancelMode == "confirmed" {
+					return &VideoJobCancelResult{ConfirmedCancelled: true, HTTPStatus: 200}, nil
+				}
+				return &VideoJobCancelResult{
+					AlreadySucceeded:      true,
+					HTTPStatus:            409,
+					ActualDurationSeconds: 8,
+				}, nil
+			},
+		)
+
+		// Case A: Confirmed cancellation releases reservation cleanly.
+		jobCancel, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-cancel-confirmed",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+		_, err = RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+
+		_, err = fx.jobSvc.CancelJob(ctx, CancelJobInput{
+			OrganizationID: fx.org.ID,
+			ProjectID:      fx.project.ID,
+			ProjectKeyID:   fx.principal.ProjectKeyID,
+			JobPublicID:    jobCancel.ID,
+			Reason:         "user_requested",
+		})
+		require.NoError(t, err)
+
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+
+		var opCancel Operation
+		require.NoError(t, fx.db.First(&opCancel, jobCancel.OperationID).Error)
+		assert.Equal(t, ExecStateCancelled, opCancel.ExecutionState)
+		assert.Equal(t, FundingStateReleased, opCancel.FundingState)
+
+		acctAfterCancel, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acctAfterCancel.ReservedQuota)
+		assert.Equal(t, int64(2_000_000), acctAfterCancel.AvailableQuota)
+
+		// Case B: Late-completion race settles actual 8s (400_000 quota) instead of releasing.
+		cancelMode = "already_succeeded"
+		jobLate, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-cancel-late-complete",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+		_, err = RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+
+		_, err = fx.jobSvc.CancelJob(ctx, CancelJobInput{
+			OrganizationID: fx.org.ID,
+			ProjectID:      fx.project.ID,
+			ProjectKeyID:   fx.principal.ProjectKeyID,
+			JobPublicID:    jobLate.ID,
+			Reason:         "too_late",
+		})
+		require.NoError(t, err)
+
+		processed, err = RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+
+		var opLate Operation
+		require.NoError(t, fx.db.First(&opLate, jobLate.OperationID).Error)
+		assert.Equal(t, ExecStateSucceeded, opLate.ExecutionState)
+		assert.Equal(t, FundingStateSettled, opLate.FundingState)
+
+		acctAfterLate, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acctAfterLate.ReservedQuota)
+		assert.Equal(t, int64(1_600_000), acctAfterLate.AvailableQuota)
+	})
+
+	t.Run("duplicate_submit_prevented_on_crash_retry_and_cancel_defers_while_submitting", func(t *testing.T) {
+		fx := setupVideoWorkerTestFixture(t, saleExpr, costExpr, 1_000_000)
+		ctx := context.Background()
+
+		submitCalls := 0
+		SetDefaultVideoJobExecutors(
+			func(_ context.Context, _ VideoJobSubmitRequest) (*VideoJobSubmitResult, error) {
+				submitCalls++
+				return &VideoJobSubmitResult{
+					ProviderTaskID: "vid_should_not_run",
+					Status:         "queued",
+					HTTPStatus:     202,
+				}, nil
+			},
+			nil,
+			nil,
+		)
+
+		job, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-crash-retry-guard",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+
+		// Simulate a prior worker having claimed pending -> submitting right before crashing/losing lease.
+		require.NoError(t, fx.db.Model(&OperationAttempt{}).
+			Where("operation_id = ?", job.OperationID).
+			Update("submit_state", AttemptSubmitSubmitting).Error)
+
+		// While submitting is in flight, a cancel request must NOT prematurely refund; it must defer with backoff.
+		_, err = fx.jobSvc.CancelJob(ctx, CancelJobInput{
+			OrganizationID: fx.org.ID,
+			ProjectID:      fx.project.ID,
+			ProjectKeyID:   fx.principal.ProjectKeyID,
+			JobPublicID:    job.ID,
+			Reason:         "user_cancel_during_submit",
+		})
+		require.NoError(t, err)
+
+		// Reset submit outbox event so only cancel event runs first, verifying cancel defers while submitting.
+		var submitEvt OutboxEvent
+		require.NoError(t, fx.db.Where("event_type = ? AND aggregate_id = ?", OutboxEventTypeVideoJobSubmit, job.OperationID).First(&submitEvt).Error)
+		require.NoError(t, fx.db.Model(&OutboxEvent{}).Where("id = ?", submitEvt.ID).Update("next_run_at", time.Now().Unix()+3600).Error)
+
+		processedCancel, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 0, processedCancel)
+
+		// Funds must still be reserved (500_000), NOT refunded.
+		acctDuring, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(500_000), acctDuring.ReservedQuota)
+
+		// Now restore op to dispatching and make submit outbox due again (simulating lease expiry retry).
+		require.NoError(t, fx.db.Model(&Operation{}).Where("id = ?", job.OperationID).Update("execution_state", ExecStateDispatching).Error)
+		require.NoError(t, fx.db.Model(&OutboxEvent{}).Where("id = ?", submitEvt.ID).Update("next_run_at", time.Now().Unix()-1).Error)
+
+		processedSubmit, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processedSubmit)
+		assert.Equal(t, 0, submitCalls, "submitter must NEVER be called again when attempt is already submitting")
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, job.OperationID).Error)
+		assert.Equal(t, ExecStateOutcomeUnknown, op.ExecutionState)
+
+		acctAfter, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(500_000), acctAfter.ReservedQuota)
+	})
+
+	t.Run("empty_provider_task_id_escalates_to_outcome_unknown", func(t *testing.T) {
+		fx := setupVideoWorkerTestFixture(t, saleExpr, costExpr, 1_000_000)
+		ctx := context.Background()
+
+		SetDefaultVideoJobExecutors(
+			func(_ context.Context, _ VideoJobSubmitRequest) (*VideoJobSubmitResult, error) {
+				return &VideoJobSubmitResult{
+					ProviderRequestID: "req_empty_task",
+					ProviderTaskID:    "",
+					Status:            "queued",
+					HTTPStatus:        202,
+				}, nil
+			},
+			nil,
+			nil,
+		)
+
+		job, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-empty-task-id",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, job.OperationID).Error)
+		assert.Equal(t, ExecStateOutcomeUnknown, op.ExecutionState)
+
+		acct, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(500_000), acct.ReservedQuota)
+	})
+
+	t.Run("max_poll_age_and_permanent_poll_error_escalate_to_outcome_unknown", func(t *testing.T) {
+		fx := setupVideoWorkerTestFixture(t, saleExpr, costExpr, 2_000_000)
+		ctx := context.Background()
+
+		pollCalls := 0
+		SetDefaultVideoJobExecutors(
+			func(_ context.Context, req VideoJobSubmitRequest) (*VideoJobSubmitResult, error) {
+				return &VideoJobSubmitResult{
+					ProviderTaskID: fmt.Sprintf("vid_poll_%d", req.OperationID),
+					Status:         "running",
+					HTTPStatus:     202,
+				}, nil
+			},
+			func(_ context.Context, _ VideoJobPollRequest) (*VideoJobPollResult, error) {
+				pollCalls++
+				return nil, fmt.Errorf("%w: task not found at upstream", ErrNotFound)
+			},
+			nil,
+		)
+
+		// Case 1: Operation older than maxVideoPollAge (2h) escalates without calling poller.
+		agedJob, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-aged-poll",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+		_, err = RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+
+		require.NoError(t, fx.db.Model(&Operation{}).
+			Where("id = ?", agedJob.OperationID).
+			Update("created_at", time.Now().UTC().Add(-3*time.Hour).Unix()).Error)
+		require.NoError(t, fx.db.Model(&OperationAttempt{}).
+			Where("operation_id = ?", agedJob.OperationID).
+			Update("next_run_at", time.Now().UTC().Unix()-1).Error)
+
+		polled, err := RunVideoPollTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, polled)
+		assert.Equal(t, 0, pollCalls, "aged job must escalate before invoking upstream poller")
+
+		var agedOp Operation
+		require.NoError(t, fx.db.First(&agedOp, agedJob.OperationID).Error)
+		assert.Equal(t, ExecStateOutcomeUnknown, agedOp.ExecutionState)
+
+		var agedAttempt OperationAttempt
+		require.NoError(t, fx.db.Where("operation_id = ?", agedJob.OperationID).First(&agedAttempt).Error)
+		assert.Equal(t, int64(0), agedAttempt.NextRunAt)
+
+		// Case 2: Permanent ErrNotFound from poller escalates immediately to outcome_unknown.
+		permJob, err := fx.jobSvc.CreateJob(ctx, CreateJobInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationVideoGenerate,
+			IdempotencyKey:  "vid-perm-poll-err",
+			DurationSeconds: 10,
+		})
+		require.NoError(t, err)
+		_, err = RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		require.NoError(t, fx.db.Model(&OperationAttempt{}).
+			Where("operation_id = ?", permJob.OperationID).
+			Update("next_run_at", time.Now().UTC().Unix()-1).Error)
+
+		polled2, err := RunVideoPollTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, polled2)
+		assert.Equal(t, 1, pollCalls)
+
+		var permOp Operation
+		require.NoError(t, fx.db.First(&permOp, permJob.OperationID).Error)
+		assert.Equal(t, ExecStateOutcomeUnknown, permOp.ExecutionState)
+	})
+}

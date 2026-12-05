@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { MaaSBillingOperation } from '@/features/maas-tenant/billing-api'
+import type { MaaSJob } from '@/features/maas-tenant/p3-api'
 import type {
   MaaSApiEnvelope,
   MaaSPageParams,
@@ -214,6 +215,17 @@ export interface AdminOrganizationItem {
   available_quota: number
 }
 
+export type OutcomeUnknownReconcileDecision =
+  | 'confirm_failed_release'
+  | 'confirm_succeeded_settle'
+
+export interface ReconcileAdminOutcomeUnknownPayload {
+  decision: OutcomeUnknownReconcileDecision
+  evidence_note: string
+  actual_duration_seconds?: number
+  output_urls?: string[]
+}
+
 export const maasAdminP2QueryKeys = {
   priceRevisions: (params?: ListAdminPriceRevisionsParams) =>
     ['maas', 'admin', 'price-revisions', params ?? {}] as const,
@@ -377,5 +389,31 @@ export async function listAdminOrganizations(
   const res = await api.get<
     MaaSApiEnvelope<MaaSPageResult<AdminOrganizationItem>>
   >(`${MAAS_ADMIN_BASE}/organizations`, { params, signal })
+  return unwrapEnvelope(res.data)
+}
+
+// POST /api/maas/v1/admin/operations/:operation/reconcile-unknown
+export async function reconcileAdminOutcomeUnknownOperation(
+  operationPublicId: string,
+  payload: ReconcileAdminOutcomeUnknownPayload,
+  proofToken?: string,
+  signal?: AbortSignal
+): Promise<MaaSJob> {
+  const requestConfig = proofToken
+    ? {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        singleUseAuthorization: true,
+        signal,
+      }
+    : {
+        skipErrorHandler: true,
+        signal,
+      }
+  const res = await api.post<MaaSApiEnvelope<MaaSJob>>(
+    `${MAAS_ADMIN_BASE}/operations/${encodeURIComponent(operationPublicId)}/reconcile-unknown`,
+    payload,
+    requestConfig
+  )
   return unwrapEnvelope(res.data)
 }

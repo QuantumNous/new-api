@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,11 +15,13 @@ import (
 )
 
 type jobHandler struct {
+	db     *gorm.DB
 	jobSvc *maas.JobService
 }
 
 func newJobHandler(db *gorm.DB) *jobHandler {
 	return &jobHandler{
+		db:     db,
 		jobSvc: maas.NewJobService(db, nil),
 	}
 }
@@ -28,9 +33,15 @@ type createJobRequest struct {
 	Scenario        string   `json:"scenario,omitempty"`
 	ImageCount      int      `json:"image_count,omitempty"`
 	N               int      `json:"n,omitempty"`
+	DurationSeconds *int     `json:"duration_seconds,omitempty"`
+	Seconds         *int     `json:"seconds,omitempty"`
 	InputAssetIDs   []string `json:"input_asset_ids,omitempty"`
 	IdempotencyKey  string   `json:"idempotency_key,omitempty"`
 	ParentRequestID string   `json:"parent_request_id,omitempty"`
+}
+
+type cancelJobRequest struct {
+	Reason string `json:"reason,omitempty"`
 }
 
 func requireProjectScopedPrincipal(c *gin.Context) (*maas.MaaSPrincipal, bool) {
@@ -73,9 +84,23 @@ func (h *jobHandler) createJob(c *gin.Context) {
 		writeError(c, maas.ErrInvalidInput)
 		return
 	}
+	if req.DurationSeconds != nil && (*req.DurationSeconds < -1 || *req.DurationSeconds > maas.MaxVideoDurationSeconds) {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if req.Seconds != nil && (*req.Seconds < -1 || *req.Seconds > maas.MaxVideoDurationSeconds) {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
 	imageCount := req.ImageCount
 	if imageCount == 0 && req.N > 0 {
 		imageCount = req.N
+	}
+	durationSeconds := 0
+	if req.DurationSeconds != nil {
+		durationSeconds = *req.DurationSeconds
+	} else if req.Seconds != nil {
+		durationSeconds = *req.Seconds
 	}
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	if idempotencyKey == "" {
@@ -102,6 +127,7 @@ func (h *jobHandler) createJob(c *gin.Context) {
 		IdempotencyKey:  idempotencyKey,
 		PayloadHash:     maas.SHA256Hex(string(rawBody)),
 		ImageCount:      imageCount,
+		DurationSeconds: durationSeconds,
 		InputAssetIDs:   req.InputAssetIDs,
 		Headers:         headers,
 		Body:            rawBody,
@@ -152,20 +178,160 @@ func (h *jobHandler) listJobs(c *gin.Context) {
 	writeSuccess(c, http.StatusOK, res)
 }
 
+func (h *jobHandler) requireJobInvokePrincipal(c *gin.Context) (*maas.MaaSPrincipal, bool) {
+	principal, ok := requireProjectScopedPrincipal(c)
+	if !ok {
+		return nil, false
+	}
+	if !principal.IsProjectKey() && !principal.IsSession() {
+		writeError(c, maas.ErrForbidden)
+		return nil, false
+	}
+	if principal.IsSession() {
+		if h.db == nil {
+			writeError(c, maas.ErrMaaSUnavailable)
+			return nil, false
+		}
+		ctxDB := h.db.WithContext(c.Request.Context())
+		orgRole, err := maas.ResolveOrgRole(ctxDB, principal.OrganizationID, principal.ActorUserID)
+		if err != nil {
+			writeError(c, err)
+			return nil, false
+		}
+		projectRole, err := maas.ResolveProjectRole(ctxDB, principal.OrganizationID, principal.ProjectID, principal.ActorUserID)
+		if err != nil {
+			writeError(c, err)
+			return nil, false
+		}
+		if !maas.CanInvokeProject(orgRole, projectRole) {
+			writeError(c, maas.ErrForbidden)
+			return nil, false
+		}
+	}
+	return principal, true
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	ifNoneMatch = strings.TrimSpace(ifNoneMatch)
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for candidate := range strings.SplitSeq(ifNoneMatch, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" {
+			return true
+		}
+		if strings.TrimPrefix(candidate, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
 // GET /maas/v1/jobs/:job
 func (h *jobHandler) getJob(c *gin.Context) {
 	principal, ok := requireProjectScopedPrincipal(c)
 	if !ok {
 		return
 	}
-	var projectKeyID int64
-	if principal.IsProjectKey() {
-		projectKeyID = principal.ProjectKeyID
+	jobPublicID := strings.TrimSpace(c.Param("job"))
+	if jobPublicID == "" {
+		writeError(c, maas.ErrNotFound)
+		return
 	}
-	job, err := h.jobSvc.GetJob(c.Request.Context(), principal.OrganizationID, principal.ProjectID, projectKeyID, strings.TrimSpace(c.Param("job")))
+	job, err := maas.DefaultJobStatusCache().GetOrLoad(
+		c.Request.Context(),
+		principal.OrganizationID,
+		principal.ProjectID,
+		jobPublicID,
+		func(ctx context.Context) (*maas.JobView, error) {
+			return h.jobSvc.GetJob(ctx, principal.OrganizationID, principal.ProjectID, 0, jobPublicID)
+		},
+	)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
+	if principal.IsProjectKey() && job.ProjectKeyID != principal.ProjectKeyID {
+		writeError(c, maas.ErrNotFound)
+		return
+	}
+
+	etag := fmt.Sprintf(`W/"%s-v%d"`, job.ID, job.Version)
+	c.Header("ETag", etag)
+	c.Header("X-MaaS-Poll-After", strconv.Itoa(job.PollAfterSeconds))
+	if etagMatches(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
 	writeSuccess(c, http.StatusOK, job)
+}
+
+// POST /maas/v1/jobs/:job/cancel
+func (h *jobHandler) cancelJob(c *gin.Context) {
+	principal, ok := h.requireJobInvokePrincipal(c)
+	if !ok {
+		return
+	}
+	jobPublicID := strings.TrimSpace(c.Param("job"))
+	if jobPublicID == "" {
+		writeError(c, maas.ErrNotFound)
+		return
+	}
+	var req cancelJobRequest
+	if err := decodeOptionalJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	var projectKeyID int64
+	if principal.IsProjectKey() {
+		projectKeyID = principal.ProjectKeyID
+	}
+	job, err := h.jobSvc.CancelJob(c.Request.Context(), maas.CancelJobInput{
+		OrganizationID: principal.OrganizationID,
+		ProjectID:      principal.ProjectID,
+		ProjectKeyID:   projectKeyID,
+		JobPublicID:    jobPublicID,
+		Reason:         strings.TrimSpace(req.Reason),
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	maas.InvalidateJobStatusCache(c.Request.Context(), principal.OrganizationID, principal.ProjectID, job.ID)
+	writeSuccess(c, http.StatusOK, job)
+}
+
+// POST /maas/v1/jobs/:job/retry
+func (h *jobHandler) retryJob(c *gin.Context) {
+	principal, ok := h.requireJobInvokePrincipal(c)
+	if !ok {
+		return
+	}
+	jobPublicID := strings.TrimSpace(c.Param("job"))
+	if jobPublicID == "" {
+		writeError(c, maas.ErrNotFound)
+		return
+	}
+	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if idempotencyKey == "" {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	job, err := h.jobSvc.RetryJob(c.Request.Context(), maas.RetryJobInput{
+		Principal:      *principal,
+		JobPublicID:    jobPublicID,
+		IdempotencyKey: idempotencyKey,
+		RequestID:      requestIDFromContext(c),
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	status := http.StatusCreated
+	if job != nil && job.Replayed {
+		status = http.StatusOK
+	}
+	writeSuccess(c, status, job)
 }

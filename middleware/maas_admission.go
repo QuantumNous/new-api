@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -709,5 +710,352 @@ func MaaSImageAdmission(operationType string) gin.HandlerFunc {
 		}()
 
 		c.Next()
+	}
+}
+
+type maasVideoAdmissionPayload struct {
+	Model           string          `json:"model"`
+	Seconds         json.RawMessage `json:"seconds"`
+	DurationSeconds json.RawMessage `json:"duration_seconds"`
+	InputAssetIDs   []string        `json:"input_asset_ids"`
+}
+
+func parseVideoDurationRaw(raw json.RawMessage) (int, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false, nil
+	}
+	var intVal int
+	if err := common.Unmarshal(trimmed, &intVal); err == nil {
+		return intVal, true, nil
+	}
+	var strVal string
+	if err := common.Unmarshal(trimmed, &strVal); err == nil {
+		strVal = strings.TrimSpace(strVal)
+		if strVal == "" {
+			return 0, false, nil
+		}
+		v, err := strconv.Atoi(strVal)
+		if err != nil {
+			return 0, false, err
+		}
+		return v, true, nil
+	}
+	return 0, false, fmt.Errorf("invalid duration value")
+}
+
+func maasETagMatches(ifNoneMatch, etag string) bool {
+	ifNoneMatch = strings.TrimSpace(ifNoneMatch)
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for candidate := range strings.SplitSeq(ifNoneMatch, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" {
+			return true
+		}
+		if strings.TrimPrefix(candidate, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+// MaaSVideoAdmission handles POST /v1/videos for MaaS project keys via maas.JobService.CreateJob,
+// returning standardized OpenAI-compatible video task JSON without touching legacy wallet or
+// blocking on upstream providers. Non-MaaS requests bypass immediately with zero overhead.
+func MaaSVideoAdmission() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		principal, ok := MaaSPrincipalFromContext(c)
+		if !ok {
+			c.Next()
+			return
+		}
+
+		var (
+			body            []byte
+			payloadHash     string
+			modelID         string
+			durationSeconds int
+			inputAssetIDs   []string
+		)
+		if c.Request != nil && c.Request.Body != nil {
+			storage, err := common.GetBodyStorage(c)
+			if err != nil {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			if _, err := storage.Seek(0, io.SeekStart); err != nil {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			hasher := sha256.New()
+			if _, err := io.Copy(hasher, storage); err != nil {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			payloadHash = hex.EncodeToString(hasher.Sum(nil))
+			if _, err := storage.Seek(0, io.SeekStart); err != nil {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			c.Request.Body = io.NopCloser(storage)
+
+			contentType := strings.ToLower(c.Request.Header.Get("Content-Type"))
+			if strings.Contains(contentType, "multipart/form-data") {
+				form, formErr := common.ParseMultipartFormReusable(c)
+				if formErr != nil {
+					_, _ = storage.Seek(0, io.SeekStart)
+					c.Request.Body = io.NopCloser(storage)
+					abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid multipart form request body")
+					return
+				}
+				defer form.RemoveAll()
+
+				if len(form.File) > 0 {
+					_, _ = storage.Seek(0, io.SeekStart)
+					c.Request.Body = io.NopCloser(storage)
+					abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "multipart file uploads are not supported on /v1/videos; upload media via /maas/v1/assets and pass input_asset_ids")
+					return
+				}
+
+				if vals := form.Value["model"]; len(vals) > 0 {
+					modelID = strings.TrimSpace(vals[0])
+				}
+				hasDur := false
+				if vals := form.Value["duration_seconds"]; len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+					v, parseErr := strconv.Atoi(strings.TrimSpace(vals[0]))
+					if parseErr != nil || v < -1 || v == 0 || v > maas.MaxVideoDurationSeconds {
+						abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", fmt.Sprintf("duration_seconds must be -1 or an integer between 1 and %d", maas.MaxVideoDurationSeconds))
+						return
+					}
+					durationSeconds = v
+					hasDur = true
+				}
+				if vals := form.Value["seconds"]; len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+					v, parseErr := strconv.Atoi(strings.TrimSpace(vals[0]))
+					if parseErr != nil || v < -1 || v == 0 || v > maas.MaxVideoDurationSeconds {
+						abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", fmt.Sprintf("seconds must be -1 or an integer between 1 and %d", maas.MaxVideoDurationSeconds))
+						return
+					}
+					if !hasDur {
+						durationSeconds = v
+					}
+				}
+				if len(form.Value) > 0 {
+					formMap := make(map[string]any, len(form.Value))
+					for k, vals := range form.Value {
+						if len(vals) == 1 {
+							formMap[k] = vals[0]
+						} else if len(vals) > 1 {
+							formMap[k] = vals
+						}
+					}
+					if encoded, encErr := common.Marshal(formMap); encErr == nil && len(encoded) <= maxMaaSAdmissionInspectBytes {
+						body = encoded
+					}
+				}
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+			} else {
+				body, err = io.ReadAll(io.LimitReader(storage, maxMaaSAdmissionInspectBytes))
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				if err != nil {
+					abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+					return
+				}
+				if len(bytes.TrimSpace(body)) > 0 {
+					var payload maasVideoAdmissionPayload
+					if err := common.Unmarshal(body, &payload); err != nil {
+						abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid JSON request body")
+						return
+					}
+					modelID = strings.TrimSpace(payload.Model)
+					inputAssetIDs = payload.InputAssetIDs
+					durVal, hasDur, durErr := parseVideoDurationRaw(payload.DurationSeconds)
+					if durErr != nil {
+						abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid duration_seconds field")
+						return
+					}
+					secVal, hasSec, secErr := parseVideoDurationRaw(payload.Seconds)
+					if secErr != nil {
+						abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid seconds field")
+						return
+					}
+					if hasDur {
+						if durVal < -1 || durVal == 0 || durVal > maas.MaxVideoDurationSeconds {
+							abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", fmt.Sprintf("duration_seconds must be -1 or an integer between 1 and %d", maas.MaxVideoDurationSeconds))
+							return
+						}
+						durationSeconds = durVal
+					}
+					if hasSec {
+						if secVal < -1 || secVal == 0 || secVal > maas.MaxVideoDurationSeconds {
+							abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", fmt.Sprintf("seconds must be -1 or an integer between 1 and %d", maas.MaxVideoDurationSeconds))
+							return
+						}
+						if !hasDur {
+							durationSeconds = secVal
+						}
+					}
+				}
+			}
+		}
+
+		requestID := strings.TrimSpace(c.GetHeader("X-Request-ID"))
+		if requestID == "" {
+			requestID = strings.TrimSpace(c.GetString(common.RequestIdKey))
+		}
+		rootRequestID := strings.TrimSpace(c.GetHeader("X-MaaS-Root-Request-ID"))
+		if rootRequestID == "" {
+			rootRequestID = requestID
+		}
+		parentRequestID := strings.TrimSpace(c.GetHeader("X-MaaS-Parent-Request-ID"))
+		idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+		scenario := strings.TrimSpace(c.GetHeader("X-MaaS-Scenario"))
+
+		var headers map[string]string
+		if c.Request != nil && len(c.Request.Header) > 0 {
+			headers = make(map[string]string, len(c.Request.Header))
+			for k, vals := range c.Request.Header {
+				if len(vals) == 0 {
+					continue
+				}
+				lower := strings.ToLower(k)
+				if lower == "authorization" || lower == "cookie" || lower == "x-api-key" || lower == "x-goog-api-key" {
+					continue
+				}
+				headers[k] = vals[0]
+			}
+		}
+
+		if payloadHash == "" {
+			payloadHash = maas.SHA256Hex("")
+		}
+
+		job, err := maas.NewJobService(model.DB, nil).CreateJob(
+			c.Request.Context(),
+			maas.CreateJobInput{
+				Principal:       *principal,
+				ModelID:         modelID,
+				Operation:       maas.OperationVideoGenerate,
+				Scenario:        scenario,
+				RequestID:       requestID,
+				RootRequestID:   rootRequestID,
+				ParentRequestID: parentRequestID,
+				IdempotencyKey:  idempotencyKey,
+				PayloadHash:     payloadHash,
+				DurationSeconds: durationSeconds,
+				InputAssetIDs:   inputAssetIDs,
+				Headers:         headers,
+				Body:            body,
+			},
+		)
+		if err != nil {
+			status := maas.HTTPStatus(err)
+			code := maas.ErrorCode(err)
+			msg := err.Error()
+			if status == http.StatusServiceUnavailable {
+				msg = "MaaS service is temporarily unavailable"
+			} else if status >= http.StatusInternalServerError {
+				msg = "internal server error"
+			}
+			abortMaaSJSON(c, status, code, msg)
+			return
+		}
+
+		if job.ID != "" {
+			c.Header("X-MaaS-Operation-ID", job.ID)
+		}
+		c.Header("X-MaaS-Poll-After", strconv.Itoa(job.PollAfterSeconds))
+		statusCode := http.StatusCreated
+		if job.Replayed {
+			statusCode = http.StatusOK
+		}
+		c.AbortWithStatusJSON(statusCode, gin.H{
+			"id":         job.ID,
+			"object":     "video",
+			"status":     job.ExecutionState,
+			"model":      job.RequestedModel,
+			"created_at": job.CreatedAt,
+		})
+	}
+}
+
+// MaaSVideoRetrieve handles GET /v1/videos/:task_id for MaaS project keys strictly via the
+// short-TTL singleflight JobStatusCache with zero upstream provider calls. Non-MaaS requests
+// bypass immediately with zero overhead.
+func MaaSVideoRetrieve() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		principal, ok := MaaSPrincipalFromContext(c)
+		if !ok {
+			c.Next()
+			return
+		}
+
+		taskID := strings.TrimSpace(c.Param("task_id"))
+		if taskID == "" {
+			abortMaaSJSON(c, http.StatusNotFound, "not_found", "video job not found")
+			return
+		}
+
+		job, err := maas.DefaultJobStatusCache().GetOrLoad(
+			c.Request.Context(),
+			principal.OrganizationID,
+			principal.ProjectID,
+			taskID,
+			func(ctx context.Context) (*maas.JobView, error) {
+				return maas.NewJobService(model.DB, nil).GetJob(ctx, principal.OrganizationID, principal.ProjectID, 0, taskID)
+			},
+		)
+		if err != nil {
+			status := maas.HTTPStatus(err)
+			code := maas.ErrorCode(err)
+			msg := err.Error()
+			if status == http.StatusServiceUnavailable {
+				msg = "MaaS service is temporarily unavailable"
+			} else if status >= http.StatusInternalServerError {
+				msg = "internal server error"
+			}
+			abortMaaSJSON(c, status, code, msg)
+			return
+		}
+		if principal.IsProjectKey() && job.ProjectKeyID != principal.ProjectKeyID {
+			abortMaaSJSON(c, http.StatusNotFound, "not_found", "video job not found")
+			return
+		}
+		if job.OperationType != maas.OperationVideoGenerate {
+			abortMaaSJSON(c, http.StatusNotFound, "not_found", "video job not found")
+			return
+		}
+
+		etag := fmt.Sprintf(`W/"%s-v%d"`, job.ID, job.Version)
+		c.Header("ETag", etag)
+		c.Header("X-MaaS-Poll-After", strconv.Itoa(job.PollAfterSeconds))
+		if maasETagMatches(c.GetHeader("If-None-Match"), etag) {
+			c.AbortWithStatus(http.StatusNotModified)
+			return
+		}
+
+		resp := gin.H{
+			"id":             job.ID,
+			"object":         "video",
+			"status":         job.ExecutionState,
+			"model":          job.RequestedModel,
+			"created_at":     job.CreatedAt,
+			"updated_at":     job.UpdatedAt,
+			"delivery_state": job.DeliveryState,
+		}
+		if job.ErrorCode != "" {
+			resp["error_code"] = job.ErrorCode
+		}
+		if len(job.Assets) > 0 {
+			resp["assets"] = job.Assets
+		}
+		c.AbortWithStatusJSON(http.StatusOK, resp)
 	}
 }

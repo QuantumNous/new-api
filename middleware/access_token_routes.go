@@ -375,6 +375,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/maas/v1/admin/billing/reconcile":                        accessTokenSessionRule,
 	"GET /api/maas/v1/admin/billing/stuck-payments":                    accessTokenSessionRule,
 	"POST /api/maas/v1/admin/outbox/:event_id/replay":                  accessTokenSessionRule,
+	"POST /api/maas/v1/admin/operations/:operation/reconcile-unknown":  accessTokenSessionRule,
 }
 
 var (

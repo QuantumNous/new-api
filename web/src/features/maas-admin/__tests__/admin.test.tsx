@@ -39,6 +39,25 @@ import type {
   MarginSummaryReport,
 } from '../p2-api'
 
+const mockRequestVerification = vi.fn()
+
+vi.mock('@/features/auth/secure-verification', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@/features/auth/secure-verification')
+    >()
+  return {
+    ...actual,
+    useSecureVerification: () => {
+      const real = actual.useSecureVerification()
+      return {
+        ...real,
+        requestVerification: mockRequestVerification,
+      }
+    },
+  }
+})
+
 vi.mock('@/lib/api', () => ({
   api: {
     get: vi.fn(),
@@ -2730,5 +2749,161 @@ describe('MaaSAdminWorkspace', () => {
       screen.getByRole('tab', { name: /Pricing & Anti-Inversion/i })
     )
     expect(await screen.findByText('prc_sale_v1')).toBeInTheDocument()
+  })
+
+  test('reconciles outcome-unknown operation with Step-Up MFA scope/context, X-Security-Proof, and conditional actual_duration_seconds', async () => {
+    mockRequestVerification.mockResolvedValueOnce({
+      proof_token: 'proof_reconcile_01',
+      expires_at: 1700003600,
+      method: '2fa',
+      scope: 'maas.billing.operation.reconcile',
+    })
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          id: 'op_unknown_42',
+          operation_id: 42,
+          organization_id: 1,
+          project_id: 2,
+          project_key_id: 3,
+          operation_type: 'video.generate',
+          scenario: 'text_to_video',
+          requested_model: 'sora-2',
+          execution_state: 'succeeded',
+          delivery_state: 'ready',
+          funding_state: 'settled',
+          max_charge_quota: 500000,
+          latency_ms: 12000,
+          version: 4,
+          created_at: 1700000000,
+          updated_at: 1700000100,
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace
+          canRead
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+        />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Reconcile Operation/i })
+    )
+
+    // Default decision is confirm_failed_release: Actual Duration input is hidden
+    expect(
+      screen.queryByLabelText('Actual Duration (Seconds)')
+    ).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Operation Public ID'), {
+      target: { value: 'op_unknown_42' },
+    })
+    fireEvent.change(screen.getByLabelText('Decision'), {
+      target: { value: 'confirm_succeeded_settle' },
+    })
+
+    const durationInput = await screen.findByLabelText(
+      'Actual Duration (Seconds)'
+    )
+    fireEvent.change(durationInput, { target: { value: '12' } })
+    fireEvent.change(screen.getByLabelText('Evidence Note'), {
+      target: { value: 'Verified output delivered in upstream console' },
+    })
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm Reconciliation' })
+    )
+
+    await waitFor(() => {
+      expect(mockRequestVerification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'maas.billing.operation.reconcile',
+          context: {
+            operation_id: 'op_unknown_42',
+            decision: 'confirm_succeeded_settle',
+          },
+        })
+      )
+    })
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/operations/op_unknown_42/reconcile-unknown',
+        {
+          decision: 'confirm_succeeded_settle',
+          evidence_note: 'Verified output delivered in upstream console',
+          actual_duration_seconds: 12,
+        },
+        expect.objectContaining({
+          skipErrorHandler: true,
+          skipBusinessError: true,
+          singleUseAuthorization: true,
+          headers: { 'X-Security-Proof': 'proof_reconcile_01' },
+        })
+      )
+    })
+  })
+
+  test('cancelling Step-Up MFA proof during outcome-unknown reconciliation skips API call and enforces canWriteBilling gate', async () => {
+    mockRequestVerification.mockResolvedValueOnce(null)
+
+    const queryClient = createTestQueryClient()
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling={false} />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
+    )
+    expect(
+      await screen.findByRole('button', { name: /Reconcile Operation/i })
+    ).toBeDisabled()
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Reconcile Operation/i })
+    )
+    fireEvent.change(screen.getByLabelText('Operation Public ID'), {
+      target: { value: 'op_unknown_99' },
+    })
+    fireEvent.change(screen.getByLabelText('Evidence Note'), {
+      target: { value: 'Supplier confirmed job failed before render' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm Reconciliation' })
+    )
+
+    await waitFor(() => {
+      expect(mockRequestVerification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'maas.billing.operation.reconcile',
+          context: {
+            operation_id: 'op_unknown_99',
+            decision: 'confirm_failed_release',
+          },
+        })
+      )
+    })
+    expect(mockedApi.post).not.toHaveBeenCalled()
   })
 })

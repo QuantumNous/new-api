@@ -816,15 +816,27 @@ func handleMaaSProjectKeyAuth(c *gin.Context, entry credextract.EntryPoint, opts
 		}
 	}
 
-	if entry == credextract.EntryTokenAuth && c.Request != nil && c.Request.Method == http.MethodPost {
-		switch trimmedPath {
-		case "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations", "/v1/images/edits":
-			c.Set(MaaSPrincipalContextKey, principal)
-			common.SetContextKey(c, constant.ContextKeyUserId, principal.ActorUserID)
-			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
-			common.SetContextKey(c, constant.ContextKeyTokenId, 0)
-			c.Next()
-			return true
+	if entry == credextract.EntryTokenAuth && c.Request != nil {
+		switch c.Request.Method {
+		case http.MethodPost:
+			switch trimmedPath {
+			case "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations", "/v1/images/edits", "/v1/videos":
+				c.Set(MaaSPrincipalContextKey, principal)
+				common.SetContextKey(c, constant.ContextKeyUserId, principal.ActorUserID)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyTokenId, 0)
+				c.Next()
+				return true
+			}
+		case http.MethodGet:
+			if rest, ok := strings.CutPrefix(trimmedPath, "/v1/videos/"); ok && rest != "" && !strings.Contains(rest, "/") {
+				c.Set(MaaSPrincipalContextKey, principal)
+				common.SetContextKey(c, constant.ContextKeyUserId, principal.ActorUserID)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyTokenId, 0)
+				c.Next()
+				return true
+			}
 		}
 	}
 

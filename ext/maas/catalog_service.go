@@ -46,8 +46,12 @@ func isImageOperation(operation string) bool {
 	return operation == OperationImageGenerate || operation == OperationImageEdit
 }
 
+func isVideoOperation(operation string) bool {
+	return operation == OperationVideoGenerate
+}
+
 func isDeliverySupportedOperation(operation string) bool {
-	return isLanguageOperation(operation) || isImageOperation(operation)
+	return isLanguageOperation(operation) || isImageOperation(operation) || isVideoOperation(operation)
 }
 
 // Readiness check statuses.

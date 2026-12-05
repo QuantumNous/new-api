@@ -198,6 +198,7 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			admin.POST("/billing/reconcile", canBillingWrite, billingH.reconcileBilling)
 			admin.GET("/billing/stuck-payments", canBillingRead, billingH.listStuckPayments)
 			admin.POST("/outbox/:event_id/replay", canBillingWrite, billingH.replayOutboxEvent)
+			admin.POST("/operations/:operation/reconcile-unknown", canBillingWrite, billingH.reconcileOutcomeUnknownOperation)
 		}
 	}
 }
@@ -244,6 +245,8 @@ func RegisterMaaSPublicRoutes(router *gin.Engine, db *gorm.DB, readyFn func() bo
 			jobs.POST("", jobH.createJob)
 			jobs.GET("", jobH.listJobs)
 			jobs.GET("/:job", jobH.getJob)
+			jobs.POST("/:job/cancel", jobH.cancelJob)
+			jobs.POST("/:job/retry", jobH.retryJob)
 		}
 
 		catalog := v1.Group("/catalog")

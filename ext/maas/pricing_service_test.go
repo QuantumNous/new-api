@@ -901,3 +901,106 @@ func TestPricingService_ValidateAntiInversion_ImageAndTaskProbes(t *testing.T) {
 	assert.True(t, report.Passed)
 	assert.Empty(t, report.Inversions)
 }
+
+func TestPricingService_PriceUnitVideoConsistencyAndBoundaryProbes(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	// 1. PriceUnitVideo must reject fixed() (which carries a 1,000,000x token-scale factor).
+	_, err := svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   301,
+		Revision:   "vid-fixed-bad",
+		Unit:       PriceUnitVideo,
+		Expression: `fixed(0.50)`,
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	// 2. Flat USD expression with PriceUnitVideo evaluates with TaskUsageBilling=true (0.50 USD = 250,000 quota, NOT 0.25 quota).
+	flatSale := &PriceRevision{
+		PublicID:     "prc_vid_flat_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitVideo,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `0.50`,
+	}
+	flatCost := &PriceRevision{
+		PublicID:     "prc_vid_flat_cost",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitVideo,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `0.30`,
+	}
+	flatReport, err := svc.ValidateAntiInversion(ctx, flatSale, flatCost, nil)
+	require.NoError(t, err)
+	assert.True(t, flatReport.Passed)
+
+	probesByName := make(map[string]AntiInversionScenarioResult, len(flatReport.Scenarios))
+	for _, sc := range flatReport.Scenarios {
+		probesByName[sc.Name] = sc
+	}
+	for _, name := range []string{"video_seconds_1", "video_seconds_5", "video_seconds_10", "video_seconds_30", "video_seconds_300"} {
+		sc, ok := probesByName[name]
+		require.True(t, ok, "expected video probe %s", name)
+		assert.Equal(t, int64(250_000), sc.SaleQuota)
+		assert.Equal(t, int64(150_000), sc.CostQuota)
+	}
+
+	// 3. Boundary probes at 1s and 300s catch inversions that {5, 10, 30} would miss.
+	tieredSale := &PriceRevision{
+		PublicID:     "prc_vid_tier_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitVideo,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("seconds") <= 60 ? u("seconds") * 0.10 : u("seconds") * 0.05`,
+	}
+	linearCost := &PriceRevision{
+		PublicID:     "prc_vid_linear_cost",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitVideo,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("seconds") * 0.08`,
+	}
+	inv300Report, err := svc.ValidateAntiInversion(ctx, tieredSale, linearCost, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, inv300Report)
+	assert.False(t, inv300Report.Passed)
+	require.NotEmpty(t, inv300Report.Inversions)
+	assert.Equal(t, "video_seconds_300", inv300Report.Inversions[0].Name)
+
+	// 1s minimum charge inversion: cost has MinChargeQuota=100,000 ($0.20) while sale is $0.10/s (50,000 at 1s).
+	sale1s := &PriceRevision{
+		PublicID:     "prc_vid_1s_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitVideo,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("seconds") * 0.10`,
+	}
+	cost1sFloor := &PriceRevision{
+		PublicID:       "prc_vid_1s_cost",
+		Kind:           PriceKindCost,
+		Unit:           PriceUnitVideo,
+		Currency:       "USD",
+		QuotaPerUnit:   DefaultQuotaPerUnit,
+		RoundingMode:   RoundingModeHalfUp,
+		MinChargeQuota: 100_000,
+		Expression:     `u("seconds") * 0.02`,
+	}
+	inv1sReport, err := svc.ValidateAntiInversion(ctx, sale1s, cost1sFloor, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, inv1sReport)
+	assert.False(t, inv1sReport.Passed)
+	require.NotEmpty(t, inv1sReport.Inversions)
+	assert.Equal(t, "video_seconds_1", inv1sReport.Inversions[0].Name)
+}

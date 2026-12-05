@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -3165,5 +3165,376 @@ describe('MaaSTenantWorkspace', () => {
     const calledUrls = mockedApi.get.mock.calls.map((call) => call[0])
     expect(calledUrls).not.toContain('/maas/v1/assets')
     expect(calledUrls).not.toContain('/maas/v1/jobs')
+  })
+
+  test('supports video job creation with duration_seconds and scenario, cancels active jobs, retries failed jobs, and hides Retry on outcome_unknown', async () => {
+    const runningVideoJob = {
+      id: 'op_vid_running',
+      operation_id: 201,
+      organization_id: 1,
+      project_id: 101,
+      project_key_id: 0,
+      operation_type: 'video.generate',
+      scenario: 'text_to_video',
+      requested_model: 'sora-2',
+      execution_state: 'running',
+      delivery_state: 'pending',
+      funding_state: 'reserved',
+      max_charge_quota: 50000,
+      latency_ms: 0,
+      poll_after_seconds: 3,
+      retry_no: 0,
+      version: 1,
+      assets: [],
+      created_at: 1700000100,
+      updated_at: 1700000100,
+    }
+
+    const failedVideoJob = {
+      ...runningVideoJob,
+      id: 'op_vid_failed',
+      operation_id: 202,
+      parent_operation_id: 200,
+      retry_no: 1,
+      execution_state: 'failed',
+      funding_state: 'released',
+      poll_after_seconds: 0,
+      version: 2,
+    }
+
+    const outcomeUnknownJob = {
+      ...runningVideoJob,
+      id: 'op_vid_unknown',
+      operation_id: 203,
+      execution_state: 'outcome_unknown',
+      funding_state: 'reconciliation_required',
+      poll_after_seconds: 0,
+      retry_no: 0,
+      version: 3,
+    }
+
+    const cancelRequestedJob = {
+      ...runningVideoJob,
+      id: 'op_vid_cancelling',
+      operation_id: 204,
+      execution_state: 'cancel_requested',
+      poll_after_seconds: 3,
+      retry_no: 0,
+      version: 2,
+    }
+
+    const runningImageJob = {
+      ...runningVideoJob,
+      id: 'op_img_running',
+      operation_id: 205,
+      operation_type: 'image.generate',
+      scenario: 'default',
+      requested_model: 'gpt-image-1',
+      execution_state: 'running',
+      poll_after_seconds: 2,
+      retry_no: 0,
+      version: 1,
+    }
+
+    const failedImageJob = {
+      ...runningImageJob,
+      id: 'op_img_failed',
+      operation_id: 206,
+      execution_state: 'failed',
+      funding_state: 'released',
+      poll_after_seconds: 0,
+      version: 2,
+    }
+
+    const cancelledImageEditJob = {
+      ...runningImageJob,
+      id: 'op_img_edit_cancelled',
+      operation_id: 207,
+      operation_type: 'image.edit',
+      execution_state: 'cancelled',
+      funding_state: 'released',
+      poll_after_seconds: 0,
+      version: 2,
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/maas/v1/assets') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [
+                runningVideoJob,
+                failedVideoJob,
+                outcomeUnknownJob,
+                cancelRequestedJob,
+                runningImageJob,
+                failedImageJob,
+                cancelledImageEditJob,
+              ],
+              total: 7,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url.endsWith('/keys')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockImplementation((url: string) => {
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...runningVideoJob,
+              id: 'op_vid_created',
+              scenario: 'image_to_video',
+            },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs/op_vid_running/cancel') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...runningVideoJob,
+              execution_state: 'cancel_requested',
+              version: 2,
+            },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs/op_vid_failed/retry') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              ...runningVideoJob,
+              id: 'op_vid_retried',
+              parent_operation_id: 202,
+              retry_no: 2,
+              execution_state: 'queued',
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected POST ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Assets & Image Jobs' })
+    )
+
+    // Verify table rows render Retry #1 badge, Outcome Unknown badge, and exact Cancel/Retry visibility
+    expect(await screen.findByText('op_vid_running')).toBeInTheDocument()
+    const runningRow = screen.getByText('op_vid_running').closest('tr')
+    const failedRow = screen.getByText('op_vid_failed').closest('tr')
+    const unknownRow = screen.getByText('op_vid_unknown').closest('tr')
+    const cancellingRow = screen.getByText('op_vid_cancelling').closest('tr')
+
+    expect(runningRow).not.toBeNull()
+    expect(failedRow).not.toBeNull()
+    expect(unknownRow).not.toBeNull()
+    expect(cancellingRow).not.toBeNull()
+
+    // Active running job: Cancel is shown, Retry is strictly hidden
+    expect(
+      within(runningRow as HTMLElement).getByRole('button', { name: 'Cancel' })
+    ).toBeEnabled()
+    expect(
+      within(runningRow as HTMLElement).queryByRole('button', { name: 'Retry' })
+    ).not.toBeInTheDocument()
+
+    // Failed job with retry_no=1: Retry #1 badge and Retry button shown, Cancel hidden
+    expect(
+      within(failedRow as HTMLElement).getByText('Retry #1')
+    ).toBeInTheDocument()
+    expect(
+      within(failedRow as HTMLElement).getByRole('button', { name: 'Retry' })
+    ).toBeEnabled()
+    expect(
+      within(failedRow as HTMLElement).queryByRole('button', { name: 'Cancel' })
+    ).not.toBeInTheDocument()
+
+    // outcome_unknown job: clear Outcome Unknown badge, neither Cancel nor Retry allowed
+    expect(
+      within(unknownRow as HTMLElement).getByText('Outcome Unknown')
+    ).toBeInTheDocument()
+    expect(
+      within(unknownRow as HTMLElement).queryByRole('button', { name: 'Retry' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(unknownRow as HTMLElement).queryByRole('button', {
+        name: 'Cancel',
+      })
+    ).not.toBeInTheDocument()
+
+    // cancel_requested job: neither Cancel nor Retry allowed
+    expect(
+      within(cancellingRow as HTMLElement).queryByRole('button', {
+        name: 'Retry',
+      })
+    ).not.toBeInTheDocument()
+    expect(
+      within(cancellingRow as HTMLElement).queryByRole('button', {
+        name: 'Cancel',
+      })
+    ).not.toBeInTheDocument()
+
+    // Non-video jobs (image.generate / image.edit): neither Cancel nor Retry rendered even in running/failed/cancelled states
+    const runningImageRow = screen.getByText('op_img_running').closest('tr')
+    const failedImageRow = screen.getByText('op_img_failed').closest('tr')
+    const cancelledImageEditRow = screen
+      .getByText('op_img_edit_cancelled')
+      .closest('tr')
+    expect(runningImageRow).not.toBeNull()
+    expect(failedImageRow).not.toBeNull()
+    expect(cancelledImageEditRow).not.toBeNull()
+    for (const nonVideoRow of [
+      runningImageRow,
+      failedImageRow,
+      cancelledImageEditRow,
+    ]) {
+      expect(
+        within(nonVideoRow as HTMLElement).queryByRole('button', {
+          name: 'Cancel',
+        })
+      ).not.toBeInTheDocument()
+      expect(
+        within(nonVideoRow as HTMLElement).queryByRole('button', {
+          name: 'Retry',
+        })
+      ).not.toBeInTheDocument()
+    }
+
+    // Switch form to video.generate: Scenario + Duration (Seconds) replace Image Count
+    fireEvent.change(screen.getByLabelText('Operation'), {
+      target: { value: 'video.generate' },
+    })
+    expect(screen.queryByLabelText('Image Count')).not.toBeInTheDocument()
+    const scenarioSelect = screen.getByLabelText('Scenario')
+    const durationInput = screen.getByLabelText(
+      'Duration (Seconds)'
+    ) as HTMLInputElement
+    expect(durationInput.value).toBe('5')
+
+    fireEvent.change(screen.getByLabelText('Model ID'), {
+      target: { value: 'sora-2' },
+    })
+    fireEvent.change(scenarioSelect, {
+      target: { value: 'image_to_video' },
+    })
+    fireEvent.change(durationInput, {
+      target: { value: '12' },
+    })
+    fireEvent.change(screen.getByLabelText('Prompt'), {
+      target: { value: 'Slow cinematic pan across mountains at sunrise' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Video Job' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/jobs',
+        {
+          operation: 'video.generate',
+          model_id: 'sora-2',
+          scenario: 'image_to_video',
+          duration_seconds: 12,
+          prompt: 'Slow cinematic pan across mountains at sunrise',
+        },
+        expect.objectContaining({
+          params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          headers: expect.objectContaining({
+            'Idempotency-Key': expect.stringMatching(/^job_/),
+          }),
+        })
+      )
+    })
+
+    // Cancel active running job via ConfirmDialog
+    fireEvent.click(
+      within(runningRow as HTMLElement).getByRole('button', { name: 'Cancel' })
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Confirm Cancel' })
+    )
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/jobs/op_vid_running/cancel',
+        {},
+        expect.objectContaining({
+          params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+        })
+      )
+    })
+
+    // Retry failed job with a fresh Idempotency-Key header
+    fireEvent.click(
+      within(failedRow as HTMLElement).getByRole('button', { name: 'Retry' })
+    )
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/jobs/op_vid_failed/retry',
+        {},
+        expect.objectContaining({
+          params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          headers: expect.objectContaining({
+            'Idempotency-Key': expect.stringMatching(/^retry_/),
+          }),
+        })
+      )
+    })
   })
 })

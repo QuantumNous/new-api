@@ -30,6 +30,7 @@ type billingHandler struct {
 	ledgerSvc             *maas.LedgerService
 	pricingSvc            *maas.PricingService
 	opSvc                 *maas.OperationService
+	jobSvc                *maas.JobService
 	outboxSvc             *maas.OutboxService
 	qosSvc                *maas.QoSService
 	catalogSvc            *maas.CatalogService
@@ -42,6 +43,7 @@ func newBillingHandler(db *gorm.DB, stripeCheckoutCreator StripeCheckoutCreator)
 		ledgerSvc:             maas.NewLedgerService(db, nil),
 		pricingSvc:            maas.NewPricingService(db, nil),
 		opSvc:                 maas.NewOperationService(db),
+		jobSvc:                maas.NewJobService(db, nil),
 		outboxSvc:             maas.NewOutboxService(db),
 		qosSvc:                maas.NewQoSService(db),
 		catalogSvc:            maas.NewCatalogService(db),
@@ -515,6 +517,13 @@ type reconcileBillingRequest struct {
 	AccountID int64 `json:"account_id,omitempty"`
 }
 
+type reconcileOutcomeUnknownRequest struct {
+	Decision              string   `json:"decision"`
+	EvidenceNote          string   `json:"evidence_note,omitempty"`
+	ActualDurationSeconds int      `json:"actual_duration_seconds,omitempty"`
+	OutputURLs            []string `json:"output_urls,omitempty"`
+}
+
 // GET /api/maas/v1/admin/price-revisions
 func (h *billingHandler) listPriceRevisions(c *gin.Context) {
 	pageReq, err := parsePageQuery(c)
@@ -771,6 +780,78 @@ func (h *billingHandler) replayOutboxEvent(c *gin.Context) {
 		return
 	}
 	writeSuccess(c, http.StatusOK, evt)
+}
+
+// POST /api/maas/v1/admin/operations/:operation/reconcile-unknown
+func (h *billingHandler) reconcileOutcomeUnknownOperation(c *gin.Context) {
+	if h.db == nil {
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+	opPublicID := strings.TrimSpace(c.Param("operation"))
+	if opPublicID == "" {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	var req reconcileOutcomeUnknownRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	decision := strings.TrimSpace(req.Decision)
+	if decision != "confirm_failed_release" && decision != "confirm_succeeded_settle" {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if req.ActualDurationSeconds < 0 || req.ActualDurationSeconds > maas.MaxVideoDurationSeconds {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+
+	// Pre-check target existence and state BEFORE consuming one-time Step-Up MFA proof.
+	var op maas.Operation
+	if err := h.db.WithContext(c.Request.Context()).Where("public_id = ?", opPublicID).First(&op).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(c, maas.ErrNotFound)
+			return
+		}
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+	if op.ExecutionState != maas.ExecStateOutcomeUnknown {
+		writeError(c, maas.ErrConflict)
+		return
+	}
+
+	proofCtx, err := common.Marshal(service.MaaSBillingOperationReconcileContext{
+		OperationID: op.PublicID,
+		Decision:    decision,
+	})
+	if err != nil {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{
+		Scope:   service.VerificationScopeMaaSBillingOperationReconcile,
+		Context: proofCtx,
+	}) == nil {
+		return
+	}
+
+	job, err := h.jobSvc.ReconcileOutcomeUnknownJob(c.Request.Context(), maas.ReconcileOutcomeUnknownInput{
+		OperationPublicID:     op.PublicID,
+		Decision:              decision,
+		EvidenceNote:          strings.TrimSpace(req.EvidenceNote),
+		ActualDurationSeconds: req.ActualDurationSeconds,
+		OutputURLs:            req.OutputURLs,
+		ActorUserID:           int64(actorUserIDFromContext(c)),
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	maas.InvalidateJobStatusCache(c.Request.Context(), op.OrganizationID, op.ProjectID, op.PublicID)
+	writeSuccess(c, http.StatusOK, job)
 }
 
 // AdminOrganizationItem is a lightweight organization + balance summary for admin pickers.

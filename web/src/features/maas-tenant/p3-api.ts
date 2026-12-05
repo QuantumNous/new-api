@@ -126,16 +126,33 @@ export interface MaaSOperationAsset {
   created_at: number
 }
 
-export type MaaSImageJobOperation = 'image.generate' | 'image.edit'
+export type MaaSJobOperation =
+  | 'image.generate'
+  | 'image.edit'
+  | 'video.generate'
 
-export interface CreateImageJobPayload {
+export type MaaSImageJobOperation = MaaSJobOperation
+
+export type MaaSVideoJobScenario =
+  | 'text_to_video'
+  | 'image_to_video'
+  | 'default'
+
+export interface CreateJobPayload {
   model_id: string
-  operation: MaaSImageJobOperation
+  operation: MaaSJobOperation
   scenario?: string
-  image_count: number
+  image_count?: number
+  duration_seconds?: number
   input_asset_ids?: string[]
   prompt: string
   idempotency_key?: string
+}
+
+export type CreateImageJobPayload = CreateJobPayload
+
+export interface CancelJobPayload {
+  reason?: string
 }
 
 export interface ListJobsParams extends MaaSPageParams {
@@ -147,6 +164,9 @@ export interface ListJobsParams extends MaaSPageParams {
 export interface MaaSJob {
   id: string
   operation_id: number
+  parent_operation_id?: number
+  retry_no?: number
+  poll_after_seconds?: number
   organization_id: number
   project_id: number
   project_key_id: number
@@ -165,6 +185,8 @@ export interface MaaSJob {
   created_at: number
   updated_at: number
 }
+
+export type JobView = MaaSJob
 
 export interface CreateOrgStripeCheckoutPayload {
   amount_usd: number
@@ -258,14 +280,14 @@ function buildProjectScopeParams(
   return params
 }
 
-function generateIdempotencyKey(): string {
+function generateIdempotencyKey(prefix = 'job'): string {
   if (
     typeof crypto !== 'undefined' &&
     typeof crypto.randomUUID === 'function'
   ) {
-    return `job_${crypto.randomUUID()}`
+    return `${prefix}_${crypto.randomUUID()}`
   }
-  return `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
 }
 
 // ============================================================================
@@ -403,13 +425,13 @@ export async function deleteAsset(
 }
 
 // ============================================================================
-// P3: Image Generation & Edit Jobs (/maas/v1/jobs*)
+// P3/P4: Image & Video Generation Jobs (/maas/v1/jobs*)
 // ============================================================================
 
 /** POST /maas/v1/jobs */
-export async function createImageJob(
+export async function createJob(
   scope: MaaSProjectScope,
-  payload: CreateImageJobPayload,
+  payload: CreateJobPayload,
   signal?: AbortSignal
 ): Promise<MaaSJob> {
   const idempotencyKey =
@@ -427,6 +449,8 @@ export async function createImageJob(
   )
   return unwrapEnvelope(res.data)
 }
+
+export const createImageJob = createJob
 
 /** GET /maas/v1/jobs */
 export async function listJobs(
@@ -457,6 +481,49 @@ export async function getJob(
     `${MAAS_PUBLIC_BASE}/jobs/${encodeURIComponent(jobId)}`,
     {
       params: buildProjectScopeParams(scope),
+      signal,
+    }
+  )
+  return unwrapEnvelope(res.data)
+}
+
+/** POST /maas/v1/jobs/:job/cancel */
+export async function cancelJob(
+  scope: MaaSProjectScope,
+  jobPublicId: string,
+  reason?: string,
+  signal?: AbortSignal
+): Promise<MaaSJob> {
+  const trimmedReason = reason?.trim()
+  const body: CancelJobPayload = trimmedReason ? { reason: trimmedReason } : {}
+  const res = await api.post<MaaSApiEnvelope<MaaSJob>>(
+    `${MAAS_PUBLIC_BASE}/jobs/${encodeURIComponent(jobPublicId)}/cancel`,
+    body,
+    {
+      params: buildProjectScopeParams(scope),
+      signal,
+    }
+  )
+  return unwrapEnvelope(res.data)
+}
+
+/** POST /maas/v1/jobs/:job/retry */
+export async function retryJob(
+  scope: MaaSProjectScope,
+  jobPublicId: string,
+  idempotencyKey?: string,
+  signal?: AbortSignal
+): Promise<MaaSJob> {
+  const resolvedIdempotencyKey =
+    idempotencyKey?.trim() || generateIdempotencyKey('retry')
+  const res = await api.post<MaaSApiEnvelope<MaaSJob>>(
+    `${MAAS_PUBLIC_BASE}/jobs/${encodeURIComponent(jobPublicId)}/retry`,
+    {},
+    {
+      params: buildProjectScopeParams(scope),
+      headers: {
+        'Idempotency-Key': resolvedIdempotencyKey,
+      },
       signal,
     }
   )

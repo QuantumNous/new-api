@@ -113,6 +113,7 @@ type CreateJobInput struct {
 	IdempotencyKey  string            `json:"-"`
 	PayloadHash     string            `json:"-"`
 	ImageCount      int               `json:"image_count,omitempty"`
+	DurationSeconds int               `json:"duration_seconds,omitempty"`
 	InputAssetIDs   []string          `json:"input_asset_ids,omitempty"`
 	Headers         map[string]string `json:"-"`
 	Body            []byte            `json:"-"`
@@ -132,25 +133,48 @@ type ListJobsInput struct {
 
 // JobView is the standardized customer-facing job projection backed by Operation.PublicID.
 type JobView struct {
-	ID             string               `json:"id"`
-	OperationID    int64                `json:"operation_id"`
-	OrganizationID int64                `json:"organization_id"`
-	ProjectID      int64                `json:"project_id"`
-	ProjectKeyID   int64                `json:"project_key_id"`
-	OperationType  string               `json:"operation_type"`
-	Scenario       string               `json:"scenario"`
-	RequestedModel string               `json:"requested_model"`
-	ExecutionState string               `json:"execution_state"`
-	DeliveryState  string               `json:"delivery_state"`
-	FundingState   string               `json:"funding_state"`
-	MaxChargeQuota int64                `json:"max_charge_quota"`
-	LatencyMs      int64                `json:"latency_ms"`
-	ErrorCode      string               `json:"error_code,omitempty"`
-	Version        int64                `json:"version"`
-	Replayed       bool                 `json:"replayed,omitempty"`
-	Assets         []OperationAssetView `json:"assets,omitempty"`
-	CreatedAt      int64                `json:"created_at"`
-	UpdatedAt      int64                `json:"updated_at"`
+	ID                string               `json:"id"`
+	OperationID       int64                `json:"operation_id"`
+	ParentOperationID int64                `json:"parent_operation_id,omitempty"`
+	RetryNo           int                  `json:"retry_no"`
+	PollAfterSeconds  int                  `json:"poll_after_seconds"`
+	OrganizationID    int64                `json:"organization_id"`
+	ProjectID         int64                `json:"project_id"`
+	ProjectKeyID      int64                `json:"project_key_id"`
+	OperationType     string               `json:"operation_type"`
+	Scenario          string               `json:"scenario"`
+	RequestedModel    string               `json:"requested_model"`
+	ExecutionState    string               `json:"execution_state"`
+	DeliveryState     string               `json:"delivery_state"`
+	FundingState      string               `json:"funding_state"`
+	MaxChargeQuota    int64                `json:"max_charge_quota"`
+	LatencyMs         int64                `json:"latency_ms"`
+	ErrorCode         string               `json:"error_code,omitempty"`
+	Version           int64                `json:"version"`
+	Replayed          bool                 `json:"replayed,omitempty"`
+	Assets            []OperationAssetView `json:"assets,omitempty"`
+	CreatedAt         int64                `json:"created_at"`
+	UpdatedAt         int64                `json:"updated_at"`
+}
+
+func pollAfterSecondsForState(execState string) int {
+	if slices.Contains(validTerminalExecStates, execState) {
+		return 0
+	}
+	return 3
+}
+
+func extractRetryNo(admissionSnapshot string) int {
+	if strings.TrimSpace(admissionSnapshot) == "" {
+		return 0
+	}
+	var snap struct {
+		RetryNo int `json:"retry_no"`
+	}
+	if err := common.UnmarshalJsonStr(admissionSnapshot, &snap); err != nil || snap.RetryNo < 0 {
+		return 0
+	}
+	return snap.RetryNo
 }
 
 func toJobView(op *Operation, assets []OperationAssetView, replayed bool) *JobView {
@@ -158,25 +182,28 @@ func toJobView(op *Operation, assets []OperationAssetView, replayed bool) *JobVi
 		assets = []OperationAssetView{}
 	}
 	return &JobView{
-		ID:             op.PublicID,
-		OperationID:    op.ID,
-		OrganizationID: op.OrganizationID,
-		ProjectID:      op.ProjectID,
-		ProjectKeyID:   op.ProjectKeyID,
-		OperationType:  op.OperationType,
-		Scenario:       op.Scenario,
-		RequestedModel: op.RequestedModel,
-		ExecutionState: op.ExecutionState,
-		DeliveryState:  op.DeliveryState,
-		FundingState:   op.FundingState,
-		MaxChargeQuota: op.MaxChargeQuota,
-		LatencyMs:      op.LatencyMs,
-		ErrorCode:      op.ErrorCode,
-		Version:        op.Version,
-		Replayed:       replayed,
-		Assets:         assets,
-		CreatedAt:      op.CreatedAt,
-		UpdatedAt:      op.UpdatedAt,
+		ID:                op.PublicID,
+		OperationID:       op.ID,
+		ParentOperationID: op.ParentOperationID,
+		RetryNo:           extractRetryNo(op.AdmissionSnapshot),
+		PollAfterSeconds:  pollAfterSecondsForState(op.ExecutionState),
+		OrganizationID:    op.OrganizationID,
+		ProjectID:         op.ProjectID,
+		ProjectKeyID:      op.ProjectKeyID,
+		OperationType:     op.OperationType,
+		Scenario:          op.Scenario,
+		RequestedModel:    op.RequestedModel,
+		ExecutionState:    op.ExecutionState,
+		DeliveryState:     op.DeliveryState,
+		FundingState:      op.FundingState,
+		MaxChargeQuota:    op.MaxChargeQuota,
+		LatencyMs:         op.LatencyMs,
+		ErrorCode:         op.ErrorCode,
+		Version:           op.Version,
+		Replayed:          replayed,
+		Assets:            assets,
+		CreatedAt:         op.CreatedAt,
+		UpdatedAt:         op.UpdatedAt,
 	}
 }
 
@@ -871,6 +898,7 @@ func (s *JobService) SettleImageOperation(ctx context.Context, input SettleImage
 			return nil
 		})
 		if err == nil {
+			InvalidateJobStatusCache(ctx, settledResult.Operation.OrganizationID, settledResult.Operation.ProjectID, settledResult.Operation.PublicID)
 			return &settledResult, nil
 		}
 		if txAttempt == 0 && isUniqueConstraintError(err) {
@@ -878,6 +906,7 @@ func (s *JobService) SettleImageOperation(ctx context.Context, input SettleImage
 		}
 		return nil, err
 	}
+	InvalidateJobStatusCache(ctx, settledResult.Operation.OrganizationID, settledResult.Operation.ProjectID, settledResult.Operation.PublicID)
 	return &settledResult, nil
 }
 
@@ -1006,52 +1035,87 @@ func (s *JobService) recordImageOutputsTx(tx *gorm.DB, op *Operation, attemptID 
 }
 
 // CreateJob admits a standardized async job (requiring IdempotencyKey), delegating image
-// operations to AdmitImageOperation(Async: true) and returning a JobView reusing Operation.PublicID.
+// operations to AdmitImageOperation(Async: true) and video operations to
+// AdmitVideoOperation(Async: true), returning a JobView reusing Operation.PublicID.
 func (s *JobService) CreateJob(ctx context.Context, input CreateJobInput) (*JobView, error) {
 	idemKey := strings.TrimSpace(input.IdempotencyKey)
 	if idemKey == "" {
 		return nil, fmt.Errorf("%w: idempotency_key is required to create a job", ErrInvalidInput)
 	}
 	opName := strings.TrimSpace(input.Operation)
-	if !isImageOperation(opName) {
-		return nil, fmt.Errorf("%w: operation %q is not supported for P3 jobs", ErrInvocationNotReady, opName)
-	}
+	switch {
+	case isImageOperation(opName):
+		imageCount := input.ImageCount
+		if imageCount == 0 {
+			imageCount = 1
+		}
 
-	imageCount := input.ImageCount
-	if imageCount == 0 {
-		imageCount = 1
-	}
+		payloadHash := strings.TrimSpace(input.PayloadHash)
+		if payloadHash == "" {
+			payloadHash = computeJobPayloadHash(input.ModelID, opName, input.Scenario, imageCount, input.InputAssetIDs, input.Body)
+		}
 
-	payloadHash := strings.TrimSpace(input.PayloadHash)
-	if payloadHash == "" {
-		payloadHash = computeJobPayloadHash(input.ModelID, opName, input.Scenario, imageCount, input.InputAssetIDs, input.Body)
-	}
+		admitted, err := s.AdmitImageOperation(ctx, AdmitImageInput{
+			Principal:       input.Principal,
+			ModelID:         input.ModelID,
+			Operation:       opName,
+			Scenario:        input.Scenario,
+			RequestID:       input.RequestID,
+			RootRequestID:   input.RootRequestID,
+			ParentRequestID: input.ParentRequestID,
+			PayloadHash:     payloadHash,
+			IdempotencyKey:  idemKey,
+			ImageCount:      imageCount,
+			InputAssetIDs:   input.InputAssetIDs,
+			Headers:         input.Headers,
+			Body:            input.Body,
+			Async:           true,
+		})
+		if err != nil {
+			return nil, err
+		}
 
-	admitted, err := s.AdmitImageOperation(ctx, AdmitImageInput{
-		Principal:       input.Principal,
-		ModelID:         input.ModelID,
-		Operation:       opName,
-		Scenario:        input.Scenario,
-		RequestID:       input.RequestID,
-		RootRequestID:   input.RootRequestID,
-		ParentRequestID: input.ParentRequestID,
-		PayloadHash:     payloadHash,
-		IdempotencyKey:  idemKey,
-		ImageCount:      imageCount,
-		InputAssetIDs:   input.InputAssetIDs,
-		Headers:         input.Headers,
-		Body:            input.Body,
-		Async:           true,
-	})
-	if err != nil {
-		return nil, err
-	}
+		assets, err := s.assetSvc.ListOperationAssets(ctx, admitted.Operation.ID)
+		if err != nil {
+			return nil, err
+		}
+		return toJobView(&admitted.Operation, assets, admitted.Replayed), nil
 
-	assets, err := s.assetSvc.ListOperationAssets(ctx, admitted.Operation.ID)
-	if err != nil {
-		return nil, err
+	case isVideoOperation(opName):
+		payloadHash := strings.TrimSpace(input.PayloadHash)
+		if payloadHash == "" {
+			payloadHash = computeJobPayloadHash(input.ModelID, opName, input.Scenario, input.DurationSeconds, input.InputAssetIDs, input.Body)
+		}
+
+		admitted, err := s.AdmitVideoOperation(ctx, AdmitVideoInput{
+			Principal:       input.Principal,
+			ModelID:         input.ModelID,
+			Operation:       opName,
+			Scenario:        input.Scenario,
+			RequestID:       input.RequestID,
+			RootRequestID:   input.RootRequestID,
+			ParentRequestID: input.ParentRequestID,
+			PayloadHash:     payloadHash,
+			IdempotencyKey:  idemKey,
+			DurationSeconds: input.DurationSeconds,
+			InputAssetIDs:   input.InputAssetIDs,
+			Headers:         input.Headers,
+			Body:            input.Body,
+			Async:           true,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		assets, err := s.assetSvc.ListOperationAssets(ctx, admitted.Operation.ID)
+		if err != nil {
+			return nil, err
+		}
+		return toJobView(&admitted.Operation, assets, admitted.Replayed), nil
+
+	default:
+		return nil, fmt.Errorf("%w: operation %q is not supported for async jobs", ErrInvocationNotReady, opName)
 	}
-	return toJobView(&admitted.Operation, assets, admitted.Replayed), nil
 }
 
 // ListJobs returns a paginated list of jobs scoped to an organization (and optional project,

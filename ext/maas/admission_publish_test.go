@@ -315,16 +315,17 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 	_, err = catalogSvc.PublishRevisionWithCAS(ctx, inactiveRev.PublicID, inactiveRev.Version)
 	require.ErrorIs(t, err, ErrCatalogConflict)
 
-	// 4. Non-language media revision still reports delivery_not_ready and cannot publish in P2.
+	// 4. P5-gated audio revision still reports delivery_not_ready and cannot publish in P4.
+	audioSchema := `{"modalities":["text","audio"],"operations":[{"operation":"audio.synthesize","scenario":"default","input_modalities":["text"],"output_modalities":["audio"]}]}`
 	mediaModel, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
-		PublicModelID: "acme/video-p2",
+		PublicModelID: "acme/audio-p5",
 		ProductID:     prod.ID,
 		Visibility:    VisibilityPublic,
 	})
 	require.NoError(t, err)
 	mediaRev, err := catalogSvc.CreateRevision(ctx, mediaModel.PublicID, CreateRevisionInput{
 		Revision:         "2026-06",
-		CapabilitySchema: videoDualScenarioSchema,
+		CapabilitySchema: audioSchema,
 		SchemaVersion:    1,
 	})
 	require.NoError(t, err)
@@ -335,16 +336,14 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 	require.NoError(t, err)
 	mediaBinding, err := catalogSvc.CreateBinding(ctx, mediaRev.PublicID, CreateBindingInput{
 		OperationScenarios: []OperationScenario{
-			{Operation: OperationVideoGenerate, Scenario: "text_to_video"},
-			{Operation: OperationVideoGenerate, Scenario: "image_to_video"},
+			{Operation: OperationAudioSynthesize, Scenario: DefaultScenario},
 		},
 		ChannelID:     11,
-		UpstreamModel: "upstream-video-p2",
-		Protocol:      "openai-video",
+		UpstreamModel: "upstream-audio-p5",
+		Protocol:      "openai-audio",
 	})
 	require.NoError(t, err)
-	insertTrustedContractVerification(t, db, *mediaBinding, *mediaRev, OperationVideoGenerate, "text_to_video", fixedTime.Unix())
-	insertTrustedContractVerification(t, db, *mediaBinding, *mediaRev, OperationVideoGenerate, "image_to_video", fixedTime.Unix())
+	insertTrustedContractVerification(t, db, *mediaBinding, *mediaRev, OperationAudioSynthesize, DefaultScenario, fixedTime.Unix())
 
 	mediaSaleRev, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
 		Kind:       PriceKindSale,

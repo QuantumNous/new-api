@@ -23,6 +23,7 @@ const (
 	// PriceRevision unit identifiers.
 	PriceUnitToken = "token"
 	PriceUnitImage = "image"
+	PriceUnitVideo = "video"
 	PriceUnitTask  = "task"
 
 	// DefaultQuotaPerUnit matches common.QuotaPerUnit ($0.002 / 1K tokens = 500,000 quota per USD).
@@ -773,23 +774,37 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 	costUsedVars := billingexpr.UsedVars(costRev.Expression)
 	saleUsageKeys := billingexpr.UsedUsageKeys(saleRev.Expression)
 	costUsageKeys := billingexpr.UsedUsageKeys(costRev.Expression)
-	isTaskExpr := saleUnit == PriceUnitTask ||
-		costUnit == PriceUnitTask ||
+	isTaskExpr := isTaskUsageUnit(saleUnit) ||
+		isTaskUsageUnit(costUnit) ||
 		len(saleUsageKeys) > 0 ||
 		len(costUsageKeys) > 0
-	probeImageOrTask := isTaskExpr ||
+	probeImageOrTask := saleUnit == PriceUnitTask ||
+		costUnit == PriceUnitTask ||
 		saleUnit == PriceUnitImage ||
 		costUnit == PriceUnitImage ||
 		saleUsedVars["image_count"] ||
-		costUsedVars["image_count"]
+		costUsedVars["image_count"] ||
+		saleUsageKeys["image_count"] ||
+		costUsageKeys["image_count"]
+	probeVideoOrTask := isTaskExpr ||
+		saleUnit == PriceUnitVideo ||
+		costUnit == PriceUnitVideo ||
+		saleUsageKeys["seconds"] ||
+		costUsageKeys["seconds"] ||
+		saleUsageKeys["video_seconds"] ||
+		costUsageKeys["video_seconds"]
 
 	imageProbeCounts := []int{1, 2, 4, 10}
+	videoProbeSeconds := []int{1, 5, 10, 30, 300}
 	totalScenarios := 0
 	if !isTaskExpr {
 		totalScenarios += len(antiInversionProbeMatrix)
 	}
 	if probeImageOrTask {
 		totalScenarios += len(imageProbeCounts)
+	}
+	if probeVideoOrTask {
+		totalScenarios += len(videoProbeSeconds)
 	}
 
 	report := &AntiInversionReport{
@@ -801,7 +816,7 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 
 	evaluateProbe := func(name string, promptTokens, completionTokens, cacheReadTokens int64, baseUsage UsageEstimateInput) error {
 		saleUsage := baseUsage
-		saleUsage.TaskUsageBilling = saleUnit == PriceUnitTask
+		saleUsage.TaskUsageBilling = isTaskUsageUnit(saleUnit)
 		saleUsage.QuotaPerUnit = saleQPU
 		saleUsage.RoundingMode = saleRev.RoundingMode
 		saleUsage.MinChargeQuota = saleRev.MinChargeQuota
@@ -814,7 +829,7 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 		}
 
 		costUsage := baseUsage
-		costUsage.TaskUsageBilling = costUnit == PriceUnitTask
+		costUsage.TaskUsageBilling = isTaskUsageUnit(costUnit)
 		costUsage.QuotaPerUnit = costQPU
 		costUsage.RoundingMode = costRev.RoundingMode
 		costUsage.MinChargeQuota = costRev.MinChargeQuota
@@ -885,6 +900,31 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 				TaskUsage:  taskUsage,
 			}
 			if err := evaluateProbe(fmt.Sprintf("image_count_%d", n), 0, 0, 0, probeUsage); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if probeVideoOrTask {
+		for _, sec := range videoProbeSeconds {
+			taskUsage := map[string]any{
+				"seconds":       float64(sec),
+				"video_seconds": float64(sec),
+			}
+			for key := range saleUsageKeys {
+				if _, exists := taskUsage[key]; !exists {
+					taskUsage[key] = float64(sec)
+				}
+			}
+			for key := range costUsageKeys {
+				if _, exists := taskUsage[key]; !exists {
+					taskUsage[key] = float64(sec)
+				}
+			}
+			probeUsage := UsageEstimateInput{
+				TaskUsage: taskUsage,
+			}
+			if err := evaluateProbe(fmt.Sprintf("video_seconds_%d", sec), 0, 0, 0, probeUsage); err != nil {
 				return nil, err
 			}
 		}
@@ -1012,7 +1052,7 @@ func (s *PricingService) EstimateOperation(ctx context.Context, in EstimateInput
 	}
 
 	qpu := effectiveQuotaPerUnit(saleRev.QuotaPerUnit)
-	isTaskExpr := saleRev.Unit == "task" || len(billingexpr.UsedUsageKeys(saleRev.Expression)) > 0
+	isTaskExpr := isTaskUsageUnit(NormalizeASCIIKey(saleRev.Unit)) || len(billingexpr.UsedUsageKeys(saleRev.Expression)) > 0
 
 	baseUsage := UsageEstimateInput{
 		PromptTokens:     in.EstimatedPromptTokens,
@@ -1220,7 +1260,7 @@ func (s *PricingService) validateExpressionForRevision(exprStr, unit string, quo
 	}
 
 	usedUsageKeys := billingexpr.UsedUsageKeys(exprStr)
-	isTaskExpr := unit == "task" || len(usedUsageKeys) > 0
+	isTaskExpr := isTaskUsageUnit(NormalizeASCIIKey(unit)) || len(usedUsageKeys) > 0
 	if len(usedUsageKeys) > 0 && billingexpr.UsesChatQuantities(exprStr) {
 		return fmt.Errorf("%w: billing expression cannot mix task usage u() with chat token quantities", ErrInvalidInput)
 	}
@@ -1401,6 +1441,10 @@ func effectiveQuotaPerUnit(qpu int64) int64 {
 		return DefaultQuotaPerUnit
 	}
 	return qpu
+}
+
+func isTaskUsageUnit(unit string) bool {
+	return unit == PriceUnitTask || unit == PriceUnitVideo
 }
 
 func extractMaxTokensFromCapabilitySchema(rawSchema, operation, scenario string) int64 {

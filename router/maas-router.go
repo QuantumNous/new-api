@@ -18,6 +18,8 @@ func init() {
 		StripeCheckoutCreator: createMaaSOrgStripeCheckout,
 	})
 	maas.SetDefaultImageJobExecutor(service.ExecuteMaaSImageJob)
+	maas.SetDefaultVideoJobExecutors(service.SubmitMaaSVideoJob, service.PollMaaSVideoJob, service.CancelMaaSVideoJob)
+	maas.SetDefaultJobStatusCacheStore(service.NewRedisJobStatusCacheStore())
 }
 
 func listHostChannelsForMaaSAdmin(ctx context.Context, query string, limit int) ([]httpapi.ChannelPickerItem, error) {

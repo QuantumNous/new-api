@@ -75,12 +75,14 @@ import {
   listAdminStuckPayments,
   maasAdminP2QueryKeys,
   publishAdminPriceRevision,
+  reconcileAdminOutcomeUnknownOperation,
   replayAdminOutboxEvent,
   runAdminReconciliationWatchdog,
   type AdminPaymentEvent,
   type AdminPriceRevision,
   type AntiInversionReport,
   type CreateAdminPriceRevisionPayload,
+  type OutcomeUnknownReconcileDecision,
   type PriceRevisionKind,
   type PriceRevisionTargetType,
   type ReconciliationResult,
@@ -180,6 +182,16 @@ export function MaaSAdminPricingWatchdogPanel(
   const [depositBusinessKey, setDepositBusinessKey] = React.useState('')
   const [depositAmountQuota, setDepositAmountQuota] = React.useState('')
   const [depositChargeRef, setDepositChargeRef] = React.useState('')
+
+  // Reconcile Outcome-Unknown Operation dialog state
+  const [reconcileOpDialogOpen, setReconcileOpDialogOpen] =
+    React.useState(false)
+  const [reconcileOpPublicId, setReconcileOpPublicId] = React.useState('')
+  const [reconcileDecision, setReconcileDecision] =
+    React.useState<OutcomeUnknownReconcileDecision>('confirm_failed_release')
+  const [reconcileEvidenceNote, setReconcileEvidenceNote] = React.useState('')
+  const [reconcileActualDuration, setReconcileActualDuration] =
+    React.useState('')
 
   const priceListParams = React.useMemo(
     () => ({
@@ -484,6 +496,68 @@ export function MaaSAdminPricingWatchdogPanel(
     setDepositAmountQuota('')
     setDepositChargeRef('')
     setOrgDepositDialogOpen(true)
+  }
+
+  const reconcileOutcomeUnknownMutation = useMutation({
+    retry: false,
+    mutationFn: async (input: {
+      operationPublicId: string
+      decision: OutcomeUnknownReconcileDecision
+      evidence_note: string
+      actual_duration_seconds?: number
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'maas.billing.operation.reconcile',
+        context: {
+          operation_id: input.operationPublicId,
+          decision: input.decision,
+        },
+        title: t('Verify outcome-unknown reconciliation'),
+        description: t(
+          'Confirm your identity before manually reconciling this outcome-unknown operation.'
+        ),
+      })
+      const proofToken = proof?.proof_token ?? null
+      if (!proofToken) {
+        return null
+      }
+      return reconcileAdminOutcomeUnknownOperation(
+        input.operationPublicId,
+        {
+          decision: input.decision,
+          evidence_note: input.evidence_note,
+          ...(input.actual_duration_seconds !== undefined
+            ? { actual_duration_seconds: input.actual_duration_seconds }
+            : {}),
+        },
+        proofToken
+      )
+    },
+    onSuccess: (job) => {
+      if (!job) return
+      setReconcileOpDialogOpen(false)
+      setReconcileOpPublicId('')
+      setReconcileDecision('confirm_failed_release')
+      setReconcileEvidenceNote('')
+      setReconcileActualDuration('')
+      toast.success(
+        t('Operation {{id}} reconciled ({{state}})', {
+          id: job.id,
+          state: job.execution_state,
+        })
+      )
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to reconcile outcome-unknown operation'))
+    },
+  })
+
+  const handleOpenReconcileOpDialog = () => {
+    setReconcileOpPublicId('')
+    setReconcileDecision('confirm_failed_release')
+    setReconcileEvidenceNote('')
+    setReconcileActualDuration('')
+    setReconcileOpDialogOpen(true)
   }
 
   const handleCloseAntiInversionDialog = () => {
@@ -1151,6 +1225,30 @@ export function MaaSAdminPricingWatchdogPanel(
               {t('Replay Outbox Event')}
             </Button>
           </form>
+
+          {/* Outcome-Unknown Operation Reconciliation */}
+          <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-4'>
+            <div>
+              <h4 className='text-sm font-medium'>
+                {t('Reconcile Outcome-Unknown Operation')}
+              </h4>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Manually resolve an outcome-unknown job after verifying upstream execution, releasing or settling reserved funds with Step-Up MFA.'
+                )}
+              </p>
+            </div>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={!canWrite}
+              onClick={handleOpenReconcileOpDialog}
+            >
+              <ShieldAlert className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Reconcile Operation')}
+            </Button>
+          </div>
         </div>
         </TitledCard>
       )}
@@ -1672,6 +1770,155 @@ export function MaaSAdminPricingWatchdogPanel(
             </Button>
           </div>
         </form>
+        </Dialog>
+      )}
+
+      {/* Reconcile Outcome-Unknown Operation Dialog */}
+      {showOperations && (
+        <Dialog
+          open={reconcileOpDialogOpen}
+          onOpenChange={(open) => {
+            setReconcileOpDialogOpen(open)
+            if (!open) {
+              setReconcileOpPublicId('')
+              setReconcileDecision('confirm_failed_release')
+              setReconcileEvidenceNote('')
+              setReconcileActualDuration('')
+            }
+          }}
+          title={t('Reconcile Outcome-Unknown Operation')}
+          description={t(
+            'Manually resolve an outcome-unknown job after verifying upstream execution, releasing or settling reserved funds with Step-Up MFA.'
+          )}
+        >
+          <form
+            className='flex flex-col gap-4'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!canWrite) return
+              const trimmedOpId = reconcileOpPublicId.trim()
+              const trimmedNote = reconcileEvidenceNote.trim()
+              if (!trimmedOpId || !trimmedNote) return
+              let parsedDuration: number | undefined
+              if (reconcileDecision === 'confirm_succeeded_settle') {
+                const trimmedDur = reconcileActualDuration.trim()
+                if (trimmedDur !== '') {
+                  const num = Number(trimmedDur)
+                  if (!Number.isInteger(num) || num < 1 || num > 300) {
+                    return
+                  }
+                  parsedDuration = num
+                }
+              }
+              reconcileOutcomeUnknownMutation.mutate({
+                operationPublicId: trimmedOpId,
+                decision: reconcileDecision,
+                evidence_note: trimmedNote,
+                ...(parsedDuration !== undefined
+                  ? { actual_duration_seconds: parsedDuration }
+                  : {}),
+              })
+            }}
+          >
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-reconcile-op-id'>
+                {t('Operation Public ID')}
+              </Label>
+              <Input
+                id='maas-admin-reconcile-op-id'
+                value={reconcileOpPublicId}
+                onChange={(event) => setReconcileOpPublicId(event.target.value)}
+                placeholder='op_...'
+                required
+              />
+            </div>
+
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-reconcile-decision'>
+                {t('Decision')}
+              </Label>
+              <NativeSelect
+                id='maas-admin-reconcile-decision'
+                aria-label={t('Decision')}
+                className='w-full'
+                value={reconcileDecision}
+                onChange={(event) =>
+                  setReconcileDecision(
+                    event.target.value as OutcomeUnknownReconcileDecision
+                  )
+                }
+              >
+                <NativeSelectOption value='confirm_failed_release'>
+                  {t('Confirm Failed (Release Funds)')}
+                </NativeSelectOption>
+                <NativeSelectOption value='confirm_succeeded_settle'>
+                  {t('Confirm Succeeded (Settle Funds)')}
+                </NativeSelectOption>
+              </NativeSelect>
+            </div>
+
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-reconcile-evidence'>
+                {t('Evidence Note')}
+              </Label>
+              <Textarea
+                id='maas-admin-reconcile-evidence'
+                className='min-h-[80px]'
+                value={reconcileEvidenceNote}
+                onChange={(event) =>
+                  setReconcileEvidenceNote(event.target.value)
+                }
+                placeholder={t('Describe upstream verification evidence...')}
+                required
+              />
+            </div>
+
+            {reconcileDecision === 'confirm_succeeded_settle' && (
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-reconcile-duration'>
+                  {t('Actual Duration (Seconds)')}
+                </Label>
+                <Input
+                  id='maas-admin-reconcile-duration'
+                  type='number'
+                  min={1}
+                  max={300}
+                  step={1}
+                  value={reconcileActualDuration}
+                  onChange={(event) =>
+                    setReconcileActualDuration(event.target.value)
+                  }
+                  placeholder={t('Optional (1–300)')}
+                />
+              </div>
+            )}
+
+            <div className='flex justify-end gap-2 pt-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => setReconcileOpDialogOpen(false)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='submit'
+                disabled={
+                  !canWrite ||
+                  reconcileOutcomeUnknownMutation.isPending ||
+                  !reconcileOpPublicId.trim() ||
+                  !reconcileEvidenceNote.trim() ||
+                  (reconcileDecision === 'confirm_succeeded_settle' &&
+                    reconcileActualDuration.trim() !== '' &&
+                    (!Number.isInteger(Number(reconcileActualDuration.trim())) ||
+                      Number(reconcileActualDuration.trim()) < 1 ||
+                      Number(reconcileActualDuration.trim()) > 300))
+                }
+              >
+                {t('Confirm Reconciliation')}
+              </Button>
+            </div>
+          </form>
         </Dialog>
       )}
 
