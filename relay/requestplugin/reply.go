@@ -508,7 +508,8 @@ func releaseReply(output jsplugin.ReplyOutput, result jsplugin.ReplyResult) (str
 		merged = append(merged, mask)
 	}
 	text := output.Text
-	cut := jsplugin.UTF16Len(text)
+	totalUnits := jsplugin.UTF16Len(text)
+	cut := totalUnits
 	if !output.Final {
 		cut = max(0, cut-result.Hold)
 	}
@@ -517,14 +518,25 @@ func releaseReply(output jsplugin.ReplyOutput, result jsplugin.ReplyResult) (str
 			cut = mask.End
 		}
 	}
-	end := utf16Byte(text, cut, false)
+	end, endUnits := len(text), totalUnits
+	if cut < totalUnits {
+		endCursor := utf16Cursor{text: text}
+		end = endCursor.byteOffset(cut, false)
+		endUnits = endCursor.units
+	}
 	var released strings.Builder
+	released.Grow(end)
 	var applied []jsplugin.ReplyMask
+	cursor := utf16Cursor{text: text}
 	from := 0
 	for _, mask := range merged {
-		start, stop := utf16Byte(text, mask.Start, false), utf16Byte(text, mask.End, true)
+		start := cursor.byteOffset(mask.Start, false)
+		stop := cursor.byteOffset(mask.End, true)
 		if stop > end {
 			break
+		}
+		if applied == nil {
+			applied = make([]jsplugin.ReplyMask, 0, len(merged))
 		}
 		released.WriteString(text[from:start])
 		released.WriteString(replyMask)
@@ -532,7 +544,7 @@ func releaseReply(output jsplugin.ReplyOutput, result jsplugin.ReplyResult) (str
 		applied = append(applied, mask)
 	}
 	released.WriteString(text[from:end])
-	return released.String(), text[end:], jsplugin.UTF16Len(text[:end]), applied
+	return released.String(), text[end:], endUnits, applied
 }
 
 // shiftMarks moves the part marks of text past the masks applied to it,
@@ -540,9 +552,42 @@ func releaseReply(output jsplugin.ReplyOutput, result jsplugin.ReplyResult) (str
 // part where it starts: the mark moves to the end of its replyMask.
 func shiftMarks(marks []int, text string, masks []jsplugin.ReplyMask) []int {
 	shifted := slices.Clone(marks)
+	if len(marks) == 0 || len(masks) == 0 {
+		return shifted
+	}
+	cursor := utf16Cursor{text: text}
+	if slices.IsSorted(marks) {
+		delta := 0
+		i := 0
+		for _, mask := range masks {
+			start := cursor.byteOffset(mask.Start, false)
+			stop := cursor.byteOffset(mask.End, true)
+			for i < len(marks) && marks[i] <= start {
+				shifted[i] += delta
+				i++
+			}
+			for i < len(marks) && marks[i] < stop {
+				shifted[i] = start + len(replyMask) + delta
+				i++
+			}
+			delta += len(replyMask) - (stop - start)
+		}
+		for ; i < len(marks); i++ {
+			shifted[i] += delta
+		}
+		return shifted
+	}
+	type byteSpan struct{ start, stop int }
+	spans := make([]byteSpan, len(masks))
+	for m, mask := range masks {
+		spans[m] = byteSpan{
+			start: cursor.byteOffset(mask.Start, false),
+			stop:  cursor.byteOffset(mask.End, true),
+		}
+	}
 	// From the last mask back, so each mask's offsets still hold in text.
-	for m := len(masks) - 1; m >= 0; m-- {
-		start, stop := utf16Byte(text, masks[m].Start, false), utf16Byte(text, masks[m].End, true)
+	for m := len(spans) - 1; m >= 0; m-- {
+		start, stop := spans[m].start, spans[m].stop
 		for i, mark := range marks {
 			switch {
 			case mark >= stop:
@@ -555,29 +600,38 @@ func shiftMarks(marks []int, text string, masks []jsplugin.ReplyMask) []int {
 	return shifted
 }
 
-// utf16Byte is the byte offset in text of a UTF-16 offset. Inside a
-// surrogate pair it rounds down, or up when up is set.
-func utf16Byte(text string, units int, up bool) int {
-	count := 0
-	for index := 0; index < len(text); {
-		if count >= units {
-			return index
+// utf16Cursor walks text once to convert non-decreasing UTF-16 offsets to byte
+// offsets. Inside a surrogate pair it rounds down, or up when up is set,
+// without advancing past the pair so repeated lookups stay exact.
+type utf16Cursor struct {
+	text  string
+	index int
+	units int
+}
+
+func (c *utf16Cursor) byteOffset(target int, up bool) int {
+	if target < c.units {
+		c.index, c.units = 0, 0
+	}
+	for c.index < len(c.text) {
+		if c.units >= target {
+			return c.index
 		}
-		r, size := utf8.DecodeRuneInString(text[index:])
+		r, size := utf8.DecodeRuneInString(c.text[c.index:])
 		width := 1
 		if r >= 0x10000 {
 			width = 2
 		}
-		if count+width > units {
+		if c.units+width > target {
 			if up {
-				return index + size
+				return c.index + size
 			}
-			return index
+			return c.index
 		}
-		count += width
-		index += size
+		c.units += width
+		c.index += size
 	}
-	return len(text)
+	return len(c.text)
 }
 
 // replyField is a text member of an answer or a stream event: Path in sjson
