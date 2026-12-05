@@ -397,18 +397,20 @@ describe('MaaSAdminWorkspace', () => {
     expect(screen.getByText('gpt-4o')).toBeInTheDocument()
     expect(await screen.findByText('gpt-4o-2024-11-20')).toBeInTheDocument()
     expect(screen.getByText('#5')).toBeInTheDocument()
-    expect(
-      await screen.findByTestId('maas-readiness-gate-pricing')
-    ).toHaveTextContent('pricing_not_ready')
+    const pricingGate = await screen.findByTestId('maas-readiness-gate-pricing')
+    expect(pricingGate).toHaveTextContent('Pricing')
+    expect(pricingGate).toHaveTextContent('Pricing not ready')
     expect(
       screen.getByTestId('maas-readiness-blocking-reasons')
-    ).toHaveTextContent('pricing_not_ready')
+    ).toHaveTextContent('Pricing not ready')
     const scenarioRow = screen.getByTestId(
       'maas-readiness-scenario-chat:default'
     )
     expect(scenarioRow).toHaveTextContent('Route Ready')
     expect(scenarioRow).toHaveTextContent('Evidence Missing')
-    expect(scenarioRow).toHaveTextContent('evidence_not_ready')
+    expect(scenarioRow).toHaveTextContent(
+      'Trusted verification evidence not ready'
+    )
   })
 
   test('shows loading and error states for revisionsQuery instead of empty state', async () => {
@@ -1490,7 +1492,8 @@ describe('MaaSAdminWorkspace', () => {
       )
     })
 
-    const editButtons = await screen.findAllByRole('button', { name: 'Edit' })
+    expect(await screen.findByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' })
     fireEvent.click(editButtons[2])
     fireEvent.change(await screen.findByLabelText('Cost Price Revision ID'), {
       target: { value: '502' },
@@ -1986,7 +1989,8 @@ describe('MaaSAdminWorkspace', () => {
     expect(firstPatchBody.capability_schema).toBeUndefined()
 
     // Binding: clearing cost_price_revision_id and max_cost_per_operation sends 0
-    const editButtons = await screen.findAllByRole('button', { name: 'Edit' })
+    expect(await screen.findByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' })
     fireEvent.click(editButtons[2])
     const costSelect = await screen.findByLabelText('Cost Price Revision ID')
     fireEvent.change(costSelect, { target: { value: '0' } })
@@ -2093,5 +2097,336 @@ describe('MaaSAdminWorkspace', () => {
       '/api/maas/v1/admin/billing/stuck-payments',
       expect.anything()
     )
+  })
+
+  test('disables subsidy_approved for canWrite-only editors and omits untouched subsidy_approved from binding PATCH payload', async () => {
+    const subsidizedBinding: AdminEndpointBinding = {
+      ...sampleBinding,
+      subsidy_approved: 1,
+      version: 3,
+    }
+    mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
+      if (url === '/api/maas/v1/admin/model-products') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleProduct], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleModel], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sampleRevision], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/bindings')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [subsidizedBinding], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/readiness')) {
+        return Promise.resolve({
+          data: { success: true, data: sampleReadiness },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    mockedApi.patch.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { ...subsidizedBinding, upstream_model: 'gpt-4o-updated', version: 4 },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish={false} canReadBilling />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('gpt-4o-2024-11-20')).toBeInTheDocument()
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' })
+    fireEvent.click(editButtons[2])
+
+    const subsidyCheckbox = await screen.findByRole('checkbox', {
+      name: 'Subsidy Approved (allow negative margin)',
+    })
+    expect(subsidyCheckbox).toHaveAttribute('aria-disabled', 'true')
+
+    fireEvent.change(screen.getByLabelText('Upstream Model'), {
+      target: { value: 'gpt-4o-updated' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/endpoint-bindings/bnd_01',
+        expect.objectContaining({
+          upstream_model: 'gpt-4o-updated',
+          expected_version: 3,
+        }),
+        expect.any(Object)
+      )
+    })
+    const patchBody = mockedApi.patch.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >
+    expect(patchBody.subsidy_approved).toBeUndefined()
+  })
+
+  test('keeps selectedModel stable across catalog model pagination and fetches size=100 products for Create Catalog Model', async () => {
+    const page2Model: AdminCatalogModel = {
+      ...sampleModel,
+      id: 11,
+      public_id: 'mdl_page_2',
+      public_model_id: 'gpt-4.1',
+      preview_revision_id: 0,
+    }
+    const extraProduct: AdminModelProduct = {
+      ...sampleProduct,
+      id: 25,
+      public_id: 'prod_extra',
+      product_key: 'extra-family',
+      name: 'Extra Family',
+    }
+    mockedApi.get.mockImplementation(
+      (url: string, config?: { params?: Record<string, unknown> }) => {
+        const p2Result = resolveP2DefaultGet(url)
+        if (p2Result) return p2Result
+        if (url === '/api/maas/v1/admin/model-products') {
+          const isAllOptions = config?.params?.size === 100
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: {
+                items: isAllOptions
+                  ? [sampleProduct, extraProduct]
+                  : [sampleProduct],
+                total: 25,
+                page: Number(config?.params?.page ?? 1),
+                size: Number(config?.params?.size ?? 20),
+              },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/admin/catalog-models') {
+          const page = Number(config?.params?.page ?? 1)
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: {
+                items: page === 2 ? [page2Model] : [sampleModel],
+                total: 25,
+                page,
+                size: 20,
+              },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/admin/catalog-models/mdl_gpt_4o/revisions') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [sampleRevision], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url.endsWith('/bindings')) {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [sampleBinding], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url.endsWith('/readiness')) {
+          return Promise.resolve({
+            data: { success: true, data: sampleReadiness },
+          })
+        }
+        return Promise.reject(new Error(`Unexpected GET ${url}`))
+      }
+    )
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    // Initially on page 1: sampleModel is selected and sampleRevision shows Clear Preview
+    expect(
+      await screen.findByRole('button', { name: /Clear Preview/i })
+    ).toBeInTheDocument()
+
+    // Paginate Catalog Models to page 2 (sampleModel is no longer in page 2 items)
+    const modelsPagination = screen.getByTestId('maas-models-pagination')
+    const nextBtn = modelsPagination.querySelectorAll('button')[1]
+    fireEvent.click(nextBtn)
+
+    expect(await screen.findByText('gpt-4.1')).toBeInTheDocument()
+    // selectedModel stays stable so Clear Preview button remains rendered
+    expect(
+      screen.getByRole('button', { name: /Clear Preview/i })
+    ).toBeInTheDocument()
+
+    // Create Catalog Model dropdown includes product from size=100 query
+    fireEvent.click(
+      screen.getByRole('button', { name: /Create Catalog Model/i })
+    )
+    const productSelect = await screen.findByLabelText('Product')
+    expect(productSelect).toHaveTextContent('Extra Family (extra-family)')
+  })
+
+  test('supports optional cost_price_revision_id when creating an endpoint binding and decouples Anti-Inversion dropdowns by target_type and dialog reset', async () => {
+    const publishedSale: AdminPriceRevision = {
+      ...sampleSalePriceRevision,
+      id: 601,
+      public_id: 'prc_sale_pub',
+      kind: 'sale',
+      target_type: 'model_revision',
+      status: 'published',
+    }
+    const mismatchedSaleOnBinding: AdminPriceRevision = {
+      ...sampleSalePriceRevision,
+      id: 602,
+      public_id: 'prc_sale_wrong_target',
+      kind: 'sale',
+      target_type: 'endpoint_binding',
+      status: 'published',
+    }
+    const publishedCost: AdminPriceRevision = {
+      ...sampleCostPriceRevision,
+      id: 603,
+      public_id: 'prc_cost_pub',
+      kind: 'cost',
+      target_type: 'endpoint_binding',
+      status: 'published',
+    }
+    const mismatchedCostOnRevision: AdminPriceRevision = {
+      ...sampleCostPriceRevision,
+      id: 604,
+      public_id: 'prc_cost_wrong_target',
+      kind: 'cost',
+      target_type: 'model_revision',
+      status: 'published',
+    }
+
+    setupDefaultGets({
+      priceRevisions: [
+        publishedSale,
+        mismatchedSaleOnBinding,
+        publishedCost,
+        mismatchedCostOnRevision,
+      ],
+    })
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...sampleBinding,
+          id: 205,
+          public_id: 'bnd_with_cost',
+          cost_price_revision_id: 603,
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+        />
+      </QueryClientProvider>
+    )
+
+    // 1. Add Endpoint Binding with published endpoint_binding cost price revision
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Add Endpoint Binding/i })
+    )
+    const costSelect = await screen.findByLabelText('Cost Price Revision ID')
+    expect(costSelect).toHaveTextContent('prc_cost_pub')
+    expect(costSelect).not.toHaveTextContent('prc_cost_wrong_target')
+
+    fireEvent.change(screen.getByLabelText('Channel ID'), {
+      target: { value: '7' },
+    })
+    fireEvent.change(screen.getByLabelText('Upstream Model'), {
+      target: { value: 'gpt-4o-costed' },
+    })
+    fireEvent.change(costSelect, { target: { value: '603' } })
+
+    const submitBindingBtn = screen
+      .getAllByRole('button', { name: /Add Endpoint Binding/i })
+      .at(-1)
+    fireEvent.click(submitBindingBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v1/bindings',
+        {
+          channel_id: 7,
+          upstream_model: 'gpt-4o-costed',
+          protocol: 'openai',
+          operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+          cost_price_revision_id: 603,
+        },
+        expect.any(Object)
+      )
+    })
+
+    // 2. Filter price table to 'sale' only — Anti-Inversion dropdowns still show both published sale & cost filtered by target_type
+    fireEvent.change(screen.getByLabelText('Filter by Kind'), {
+      target: { value: 'sale' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Anti-Inversion Check/i })
+    )
+
+    const salePicker = await screen.findByLabelText(
+      'Published Sale Price Revision'
+    )
+    const costPicker = screen.getByLabelText('Published Cost Price Revision')
+    expect(salePicker).toHaveTextContent('prc_sale_pub')
+    expect(salePicker).not.toHaveTextContent('prc_sale_wrong_target')
+    expect(costPicker).toHaveTextContent('prc_cost_pub')
+    expect(costPicker).not.toHaveTextContent('prc_cost_wrong_target')
+
+    // Change input to custom value, close dialog, reopen -> values reset to default instead of stale custom value
+    fireEvent.change(screen.getByLabelText('Sale Price Revision Public ID'), {
+      target: { value: 'prc_stale_custom' },
+    })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Anti-Inversion Check/i })
+    )
+    expect(
+      await screen.findByLabelText('Sale Price Revision Public ID')
+    ).toHaveValue('prc_sale_pub')
   })
 })

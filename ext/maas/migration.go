@@ -82,7 +82,7 @@ func MigrateMaaS(db *gorm.DB) error {
 	return VerifyMaaSSchema(db)
 }
 
-// VerifyMaaSSchema performs a strictly read-only check that all 25 MaaS tables exist.
+// VerifyMaaSSchema performs a strictly read-only check that all 25 MaaS tables and critical P2 columns exist.
 // It never issues any DDL and is safe to invoke on resident nodes when MAAS_AUTO_MIGRATE=false.
 func VerifyMaaSSchema(db *gorm.DB) error {
 	if db == nil {
@@ -97,6 +97,27 @@ func VerifyMaaSSchema(db *gorm.DB) error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("maas schema not ready: missing tables: %s", strings.Join(missing, ", "))
+	}
+
+	requiredColumns := []struct {
+		model  any
+		table  string
+		column string
+	}{
+		{&Organization{}, Organization{}.TableName(), "billing_account_id"},
+		{&ModelRevision{}, ModelRevision{}.TableName(), "sale_price_revision_id"},
+		{&EndpointBinding{}, EndpointBinding{}.TableName(), "cost_price_revision_id"},
+		{&EndpointBinding{}, EndpointBinding{}.TableName(), "subsidy_approved"},
+		{&EndpointBinding{}, EndpointBinding{}.TableName(), "max_cost_per_operation"},
+	}
+	var missingCols []string
+	for _, req := range requiredColumns {
+		if !migrator.HasColumn(req.model, req.column) {
+			missingCols = append(missingCols, req.table+"."+req.column)
+		}
+	}
+	if len(missingCols) > 0 {
+		return fmt.Errorf("maas schema not ready: missing columns: %s", strings.Join(missingCols, ", "))
 	}
 	return nil
 }

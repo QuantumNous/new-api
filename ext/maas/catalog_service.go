@@ -1589,7 +1589,7 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			return fmt.Errorf("%w: load binding: %v", ErrMaaSUnavailable, err)
 		}
 		var rev ModelRevision
-		if err := tx.Where("id = ?", existing.RevisionID).First(&rev).Error; err != nil {
+		if err := lockForUpdate(tx).Where("id = ?", existing.RevisionID).First(&rev).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrCatalogNotFound
 			}
@@ -1688,6 +1688,23 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			nextSubsidyApproved = *input.SubsidyApproved
 		}
 		if rev.Lifecycle == RevisionLifecyclePublished {
+			if nextChannelID != existing.ChannelID {
+				return fmt.Errorf("%w: cannot mutate channel_id on published revision %q", ErrCatalogConflict, rev.PublicID)
+			}
+			if nextUpstream != existing.UpstreamModel {
+				return fmt.Errorf("%w: cannot mutate upstream_model on published revision %q", ErrCatalogConflict, rev.PublicID)
+			}
+			if existing.Status == BindingStatusActive && nextStatus != BindingStatusActive {
+				var otherActiveCount int64
+				if err := tx.Model(&EndpointBinding{}).
+					Where("revision_id = ? AND id <> ? AND status = ?", rev.ID, existing.ID, BindingStatusActive).
+					Count(&otherActiveCount).Error; err != nil {
+					return fmt.Errorf("%w: count active bindings: %v", ErrMaaSUnavailable, err)
+				}
+				if otherActiveCount == 0 {
+					return fmt.Errorf("%w: cannot disable the last active binding on published revision %q", ErrCatalogConflict, rev.PublicID)
+				}
+			}
 			if nextCostPriceRevID <= 0 {
 				return fmt.Errorf("%w: published revision %q requires a published cost_price_revision_id", ErrPublishPricingNotReady, rev.PublicID)
 			}
@@ -1749,6 +1766,9 @@ func (s *CatalogService) UpdateBinding(ctx context.Context, bindingPublicID stri
 			if err := common.UnmarshalJsonStr(existing.ExecutionConfig, &nextExecConfig); err != nil {
 				return fmt.Errorf("%w: decode binding execution_config: %v", ErrMaaSUnavailable, err)
 			}
+		}
+		if rev.Lifecycle == RevisionLifecyclePublished && encodedExecConfig != existing.ExecutionConfig {
+			return fmt.Errorf("%w: cannot mutate execution_config on published revision %q", ErrCatalogConflict, rev.PublicID)
 		}
 
 		fingerprint, err := ComputeBindingFingerprint(BindingFingerprintInput{
@@ -2194,6 +2214,57 @@ func (s *CatalogService) PublishRevision(ctx context.Context, revisionPublicID s
 	return err
 }
 
+// ValidateRevisionPublishPreconditions performs read-only precondition checks (revision existence,
+// expected_version match, validated lifecycle, active CatalogModel, and active ModelProduct) before
+// Step-Up MFA proof consumption.
+func (s *CatalogService) ValidateRevisionPublishPreconditions(ctx context.Context, revisionPublicID string, expectedVersion int64) (*ModelRevision, error) {
+	db, err := s.requireDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pubID := strings.TrimSpace(revisionPublicID)
+	if pubID == "" {
+		return nil, fmt.Errorf("%w: revision public_id is required", ErrCatalogInvalidInput)
+	}
+	if expectedVersion <= 0 {
+		return nil, fmt.Errorf("%w: expected_version must be > 0", ErrCatalogInvalidInput)
+	}
+	var rev ModelRevision
+	if err := db.Where("public_id = ?", pubID).First(&rev).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrCatalogNotFound
+		}
+		return nil, fmt.Errorf("%w: load revision: %v", ErrMaaSUnavailable, err)
+	}
+	if rev.Version != expectedVersion {
+		return nil, ErrCatalogVersionConflict
+	}
+	if rev.Lifecycle != RevisionLifecycleValidated {
+		return nil, fmt.Errorf("%w: revision %q must be in validated lifecycle, got %q", ErrCatalogConflict, rev.PublicID, rev.Lifecycle)
+	}
+	var model CatalogModel
+	if err := db.Where("id = ?", rev.CatalogModelID).First(&model).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrCatalogNotFound
+		}
+		return nil, fmt.Errorf("%w: load catalog model: %v", ErrMaaSUnavailable, err)
+	}
+	if model.Status != CatalogStatusActive {
+		return nil, fmt.Errorf("%w: catalog model %q is in status %q, must be active to publish", ErrCatalogConflict, model.PublicID, model.Status)
+	}
+	var product ModelProduct
+	if err := db.Where("id = ?", model.ProductID).First(&product).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrCatalogNotFound
+		}
+		return nil, fmt.Errorf("%w: load model product: %v", ErrMaaSUnavailable, err)
+	}
+	if product.Status != CatalogStatusActive {
+		return nil, fmt.Errorf("%w: model product %q is in status %q, must be active to publish", ErrCatalogConflict, product.PublicID, product.Status)
+	}
+	return &rev, nil
+}
+
 // PublishRevisionWithCAS publishes a validated ModelRevision with mandatory expected_version CAS,
 // atomically transitioning the revision to published and advancing CatalogModel.ActiveRevisionID.
 func (s *CatalogService) PublishRevisionWithCAS(ctx context.Context, revisionPublicID string, expectedVersion int64) (*ModelRevision, error) {
@@ -2234,6 +2305,17 @@ func (s *CatalogService) publishRevisionInternal(ctx context.Context, revisionPu
 		}
 		if model.Status != CatalogStatusActive {
 			return fmt.Errorf("%w: catalog model %q is in status %q, must be active to publish", ErrCatalogConflict, model.PublicID, model.Status)
+		}
+
+		var product ModelProduct
+		if err := tx.Where("id = ?", model.ProductID).First(&product).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCatalogNotFound
+			}
+			return fmt.Errorf("%w: load model product: %v", ErrMaaSUnavailable, err)
+		}
+		if product.Status != CatalogStatusActive {
+			return fmt.Errorf("%w: model product %q is in status %q, must be active to publish", ErrCatalogConflict, product.PublicID, product.Status)
 		}
 
 		var rev ModelRevision

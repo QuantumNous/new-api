@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"math"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +21,14 @@ import (
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if service.HasMaaSAdmittedOperation(c) {
+		if c != nil {
+			if est := c.GetInt64("maas_estimated_prompt_tokens"); est > 0 {
+				if est > math.MaxInt {
+					est = math.MaxInt
+				}
+				info.SetEstimatePromptTokens(int(est))
+			}
+		}
 		return nil
 	}
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}

@@ -226,6 +226,10 @@ func (h *billingHandler) getOperation(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
+	if principal.IsProjectKey() && detail.Operation.ProjectKeyID != principal.ProjectKeyID {
+		writeError(c, maas.ErrNotFound)
+		return
+	}
 	writeSuccess(c, http.StatusOK, detail)
 }
 

@@ -762,6 +762,7 @@ export function EditRevisionSchemaDialog(props: EditRevisionSchemaDialogProps) {
 export interface EditBindingDialogProps {
   binding: AdminEndpointBinding | null
   costPriceRevisions?: AdminPriceRevision[]
+  canPublish?: boolean
   isPending: boolean
   onClose: () => void
   onSubmit: (input: {
@@ -779,6 +780,7 @@ export interface EditBindingDialogProps {
 
 export function EditBindingDialog(props: EditBindingDialogProps) {
   const { t } = useTranslation()
+  const canPublish = props.canPublish ?? false
   const [upstreamModel, setUpstreamModel] = React.useState('')
   const [protocol, setProtocol] = React.useState('openai')
   const [status, setStatus] = React.useState<BindingStatus>('active')
@@ -888,8 +890,7 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
           } else if ((props.binding.max_cost_per_operation ?? 0) > 0) {
             maxCostPerOp = 0
           }
-          const shouldSendSubsidy =
-            subsidyTouched || props.binding.subsidy_approved === 1
+          const shouldSendSubsidy = canPublish && subsidyTouched
           setExecutionConfigError(null)
           props.onSubmit({
             binding: props.binding,
@@ -991,12 +992,14 @@ export function EditBindingDialog(props: EditBindingDialogProps) {
         </div>
         <label
           htmlFor='maas-edit-binding-subsidy-approved'
-          className='inline-flex cursor-pointer items-center gap-2 text-sm'
+          className={`inline-flex items-center gap-2 text-sm ${canPublish ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}
         >
           <Checkbox
             id='maas-edit-binding-subsidy-approved'
             checked={subsidyApproved}
+            disabled={!canPublish}
             onCheckedChange={(checked) => {
+              if (!canPublish) return
               setSubsidyApproved(Boolean(checked))
               setSubsidyTouched(true)
             }}

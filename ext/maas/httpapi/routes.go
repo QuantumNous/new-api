@@ -12,7 +12,7 @@ import (
 // under apiRouter's /maas/v1 prefix (resulting in /api/maas/v1/...).
 func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn func() bool) {
 	tenantH := newTenantHandler(maas.NewTenantService(db))
-	keyH := newKeyHandler(maas.NewKeyService(db))
+	keyH := newKeyHandler(db, maas.NewKeyService(db))
 	policyH := newPolicyHandler(db, maas.NewPolicyService(db))
 	adminH := newAdminHandler(maas.NewCatalogService(db))
 	billingH := newBillingHandler(db)

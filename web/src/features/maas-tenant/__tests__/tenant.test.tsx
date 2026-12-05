@@ -480,11 +480,24 @@ describe('MaaSTenantWorkspace', () => {
     expect(
       screen.getByRole('button', { name: 'Copy project key' })
     ).toBeInTheDocument()
+    const quickstartSnippet = screen.getByTestId('maas-created-key-quickstart')
+    expect(quickstartSnippet).toHaveTextContent('POST')
+    expect(quickstartSnippet).toHaveTextContent('/v1/chat/completions')
+    expect(quickstartSnippet).toHaveTextContent(
+      `Authorization: Bearer ${createdRawKey}`
+    )
+    expect(quickstartSnippet).toHaveTextContent('mdl_gpt_preview')
+    expect(
+      screen.getByRole('button', { name: 'Copy quickstart command' })
+    ).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'I have saved this key' }))
     await waitFor(() => {
       expect(screen.queryByTestId('maas-created-raw-key')).not.toBeInTheDocument()
     })
+    expect(
+      screen.queryByTestId('maas-created-key-quickstart')
+    ).not.toBeInTheDocument()
   })
 
   test('revokes a project key directly via ConfirmDialog without MFA barrier', async () => {
@@ -1927,7 +1940,31 @@ describe('MaaSTenantWorkspace', () => {
     // Switch to Billing Operations tab
     fireEvent.click(screen.getByRole('tab', { name: 'Billing Operations' }))
     expect(await screen.findByText('bop_seed_01')).toBeInTheDocument()
-    expect(screen.getByText('reconciliation_required')).toBeInTheDocument()
+    const reconcileRow = screen.getByText('bop_reconcile_01').closest('tr')
+    expect(reconcileRow).not.toBeNull()
+    expect(reconcileRow).toHaveTextContent('Reconciliation Required')
+
+    // Clicking a Billing Operation row opens the Operation Detail Dialog
+    fireEvent.click(screen.getByText('bop_reconcile_01'))
+    const billingDetailDialog = await screen.findByTestId(
+      'maas-operation-detail-dialog'
+    )
+    expect(billingDetailDialog).toHaveTextContent('bop_reconcile_01')
+    expect(billingDetailDialog).toHaveTextContent('dep_reconcile_01')
+    expect(billingDetailDialog).toHaveTextContent('Reconciliation Required')
+    expect(billingDetailDialog).toHaveTextContent('10,000')
+    const closeButton = screen
+      .getAllByRole('button', { name: 'Close' })
+      .at(-1)
+    expect(closeButton).toBeDefined()
+    if (closeButton) {
+      fireEvent.click(closeButton)
+    }
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('maas-operation-detail-dialog')
+      ).not.toBeInTheDocument()
+    })
 
     // Low Balance Threshold CAS 409 version_conflict closes dialog and refreshes account
     mockedApi.patch.mockRejectedValueOnce({
@@ -1963,6 +2000,457 @@ describe('MaaSTenantWorkspace', () => {
     await waitFor(() => {
       expect(
         screen.queryByLabelText('Low Balance Threshold (Quota)')
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  test('displays copyable organization public_id in both workspace header and billing header', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              account: {
+                id: 10,
+                public_id: 'ba_org_alpha',
+                organization_id: 1,
+                currency: 'USD',
+                available_quota: 50000,
+                reserved_quota: 0,
+                low_balance_threshold_quota: 10000,
+                next_entry_seq: 1,
+                status: 'active',
+                freeze_reason: '',
+                version: 1,
+                created_at: 1700000000,
+                updated_at: 1700000000,
+              },
+              low_balance_warning: false,
+            },
+          },
+        })
+      }
+      if (
+        url.endsWith('/keys') ||
+        url.endsWith('/model-policies') ||
+        url.endsWith('/members') ||
+        url.endsWith('/ledger') ||
+        url.endsWith('/operations')
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    const workspaceOrgId = await screen.findByTestId('maas-org-public-id')
+    expect(workspaceOrgId).toHaveTextContent('org_alpha')
+
+    const billingOrgId = await screen.findByTestId('maas-billing-org-public-id')
+    expect(billingOrgId).toHaveTextContent('org_alpha')
+
+    expect(
+      screen.getAllByRole('button', { name: 'Copy organization ID' })
+    ).toHaveLength(2)
+  })
+
+  test('filters project operations by execution_state and funding_state and opens Operation Detail Dialog on row click', async () => {
+    const failedOp = {
+      id: 99,
+      public_id: 'op_failed_99',
+      root_request_id: 'req_root_99',
+      request_id: 'req_99',
+      parent_request_id: '',
+      parent_operation_id: 0,
+      organization_id: 1,
+      project_id: 101,
+      project_key_id: 10,
+      actor_user_id: 10,
+      operation_type: 'image.generate',
+      scenario: 'high_res',
+      requested_model: 'flux-pro',
+      catalog_model_id: 9,
+      resolved_revision_id: 12,
+      sale_price_rev_id: 4,
+      payload_hash: 'hash_99',
+      max_charge_quota: 12000,
+      settled_quota: 8000,
+      uncovered_quota: 2500,
+      admission_snapshot: '',
+      execution_state: 'failed',
+      delivery_state: 'transfer_failed',
+      funding_state: 'reconciliation_required',
+      latency_ms: 910,
+      ttft_ms: 0,
+      error_code: 'upstream_timeout',
+      error_message: 'Upstream timed out after 30s',
+      version: 2,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    }
+
+    mockedApi.get.mockImplementation(
+      (url: string, config?: { params?: Record<string, unknown> }) => {
+        if (url === '/api/maas/v1/organizations') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha') {
+          return Promise.resolve({
+            data: { success: true, data: orgAlphaDetail },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [projectOne], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/projects/proj_one') {
+          return Promise.resolve({
+            data: { success: true, data: projectOneDetail },
+          })
+        }
+        if (
+          url ===
+          '/api/maas/v1/organizations/org_alpha/projects/proj_one/operations'
+        ) {
+          const matchesExec =
+            !config?.params?.execution_state ||
+            config.params.execution_state === 'failed'
+          const matchesFunding =
+            !config?.params?.funding_state ||
+            config.params.funding_state === 'reconciliation_required'
+          const items = matchesExec && matchesFunding ? [failedOp] : []
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items, total: items.length, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: {
+                account: {
+                  id: 10,
+                  public_id: 'ba_org_alpha',
+                  organization_id: 1,
+                  currency: 'USD',
+                  available_quota: 50000,
+                  reserved_quota: 0,
+                  low_balance_threshold_quota: 10000,
+                  next_entry_seq: 1,
+                  status: 'active',
+                  freeze_reason: '',
+                  version: 1,
+                  created_at: 1700000000,
+                  updated_at: 1700000000,
+                },
+                low_balance_warning: false,
+              },
+            },
+          })
+        }
+        if (
+          url.endsWith('/keys') ||
+          url.endsWith('/model-policies') ||
+          url.endsWith('/members') ||
+          url.endsWith('/ledger') ||
+          url.endsWith('/operations')
+        ) {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [], total: 0, page: 1, size: 20 },
+            },
+          })
+        }
+        return Promise.reject(new Error(`Unexpected GET ${url}`))
+      }
+    )
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    expect(await screen.findByText('op_failed_99')).toBeInTheDocument()
+    expect(screen.getByText('Image Generation')).toBeInTheDocument()
+
+    // Filter by execution_state and funding_state
+    const execFilter = screen.getByLabelText('Execution State')
+    const fundingFilter = screen.getByLabelText('Funding State')
+    fireEvent.change(execFilter, { target: { value: 'failed' } })
+    fireEvent.change(fundingFilter, {
+      target: { value: 'reconciliation_required' },
+    })
+
+    await waitFor(() => {
+      expect(mockedApi.get).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations/org_alpha/projects/proj_one/operations',
+        expect.objectContaining({
+          params: {
+            page: 1,
+            size: 20,
+            execution_state: 'failed',
+            funding_state: 'reconciliation_required',
+          },
+        })
+      )
+    })
+
+    // Click row to open Operation Detail Dialog
+    fireEvent.click(await screen.findByText('op_failed_99'))
+    const detailDialog = await screen.findByTestId(
+      'maas-operation-detail-dialog'
+    )
+    expect(detailDialog).toHaveTextContent('op_failed_99')
+    expect(detailDialog).toHaveTextContent('req_root_99')
+    expect(detailDialog).toHaveTextContent('Image Generation')
+    expect(detailDialog).toHaveTextContent('high_res')
+    expect(detailDialog).toHaveTextContent('Failed')
+    expect(detailDialog).toHaveTextContent('Reconciliation Required')
+    expect(detailDialog).toHaveTextContent('Transfer Failed')
+    expect(detailDialog).toHaveTextContent('upstream_timeout')
+    expect(detailDialog).toHaveTextContent('Upstream timed out after 30s')
+    expect(detailDialog).toHaveTextContent('12,000')
+    expect(detailDialog).toHaveTextContent('8,000')
+    expect(detailDialog).toHaveTextContent('2,500')
+    expect(
+      screen.getByRole('button', { name: 'Copy operation ID' })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Copy root request ID' })
+    ).toBeInTheDocument()
+  })
+
+  test('fetches key scope policies with size=100 independent of table pagination and distinguishes non-version_conflict 409 errors from version_conflict', async () => {
+    const pageTwoPolicy: MaaSProjectModelPolicy = {
+      model_id: 'mdl_page_two_model',
+      public_model_id: 'claude-sonnet-4',
+      operation_scenarios: [{ operation: 'responses', scenario: 'default' }],
+      status: 'active',
+      version: 1,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    }
+
+    mockedApi.get.mockImplementation(
+      (url: string, config?: { params?: Record<string, unknown> }) => {
+        if (url === '/api/maas/v1/organizations') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha') {
+          return Promise.resolve({
+            data: { success: true, data: orgAlphaDetail },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [projectOne], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/projects/proj_one') {
+          return Promise.resolve({
+            data: { success: true, data: projectOneDetail },
+          })
+        }
+        if (url === '/api/maas/v1/projects/proj_one/model-policies') {
+          if (config?.params?.size === 100) {
+            return Promise.resolve({
+              data: {
+                success: true,
+                data: {
+                  items: [policyOne, pageTwoPolicy],
+                  total: 25,
+                  page: 1,
+                  size: 100,
+                },
+              },
+            })
+          }
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [policyOne], total: 25, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha/members') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: {
+                items: [orgOwnerMember, orgAdminMember],
+                total: 2,
+                page: 1,
+                size: 20,
+              },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/projects/proj_one/members') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [projectDevMember], total: 1, page: 1, size: 20 },
+            },
+          })
+        }
+        if (
+          url.endsWith('/keys') ||
+          url.endsWith('/ledger') ||
+          url.endsWith('/operations')
+        ) {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: { items: [], total: 0, page: 1, size: 20 },
+            },
+          })
+        }
+        if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+          return Promise.resolve({
+            data: {
+              success: true,
+              data: {
+                account: {
+                  id: 10,
+                  public_id: 'ba_org_alpha',
+                  organization_id: 1,
+                  currency: 'USD',
+                  available_quota: 50000,
+                  reserved_quota: 0,
+                  low_balance_threshold_quota: 10000,
+                  next_entry_seq: 1,
+                  status: 'active',
+                  freeze_reason: '',
+                  version: 1,
+                  created_at: 1700000000,
+                  updated_at: 1700000000,
+                },
+                low_balance_warning: false,
+              },
+            },
+          })
+        }
+        return Promise.reject(new Error(`Unexpected GET ${url}`))
+      }
+    )
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    // Open Create Project Key dialog -> fetches policies with size=100 and shows claude-sonnet-4
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Create Project Key/i })
+    )
+    expect(await screen.findByText('claude-sonnet-4')).toBeInTheDocument()
+    expect(mockedApi.get).toHaveBeenCalledWith(
+      '/api/maas/v1/projects/proj_one/model-policies',
+      expect.objectContaining({
+        params: { page: 1, size: 100 },
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    // Non-version_conflict 409 on Edit Organization keeps dialog open
+    mockedApi.patch.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          success: false,
+          code: 'organization_name_conflict',
+          message: 'Name already taken',
+        },
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit Organization/i }))
+    const orgNameInput = await screen.findByLabelText('Organization Name')
+    fireEvent.change(orgNameInput, { target: { value: 'Duplicate Org' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => {
+      expect(mockedApi.patch).toHaveBeenCalledWith(
+        '/api/maas/v1/organizations/org_alpha',
+        expect.objectContaining({ name: 'Duplicate Org' }),
+        expect.any(Object)
+      )
+    })
+    // Dialog remains open for business 409
+    expect(screen.getByLabelText('Organization Name')).toBeInTheDocument()
+
+    // True version_conflict 409 closes dialog
+    mockedApi.patch.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          success: false,
+          code: 'version_conflict',
+          message: 'Stale version',
+        },
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => {
+      expect(
+        screen.queryByLabelText('Organization Name')
       ).not.toBeInTheDocument()
     })
   })

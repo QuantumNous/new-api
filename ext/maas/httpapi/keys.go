@@ -1,25 +1,28 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type keyHandler struct {
+	db  *gorm.DB
 	svc *maas.KeyService
 }
 
-func newKeyHandler(svc *maas.KeyService) *keyHandler {
-	return &keyHandler{svc: svc}
+func newKeyHandler(db *gorm.DB, svc *maas.KeyService) *keyHandler {
+	return &keyHandler{db: db, svc: svc}
 }
 
 // K01: GET /api/maas/v1/projects/:project/keys
@@ -54,9 +57,20 @@ func (h *keyHandler) createProjectKey(c *gin.Context) {
 		return
 	}
 	trimmedName := strings.TrimSpace(input.Name)
-	if trimmedName == "" {
+	if trimmedName == "" || len(trimmedName) > 128 {
 		writeError(c, maas.ErrInvalidInput)
 		return
+	}
+	if input.ExpiresAt != nil {
+		val := *input.ExpiresAt
+		if val < 0 {
+			writeError(c, fmt.Errorf("%w: expires_at must be 0 (never) or a future unix timestamp", maas.ErrInvalidInput))
+			return
+		}
+		if val > 0 && val <= time.Now().Unix() {
+			writeError(c, fmt.Errorf("%w: expires_at must be in the future", maas.ErrInvalidInput))
+			return
+		}
 	}
 
 	actorUserID := actorUserIDFromContext(c)
@@ -64,8 +78,10 @@ func (h *keyHandler) createProjectKey(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	if model.DB != nil {
-		projDetail, err := maas.NewTenantService(model.DB).GetProject(c.Request.Context(), actorUserID, projectPublicID)
+	var projDetail *maas.ProjectDetail
+	if h.db != nil {
+		var err error
+		projDetail, err = maas.NewTenantService(h.db).GetProject(c.Request.Context(), actorUserID, projectPublicID)
 		if err != nil {
 			writeError(c, err)
 			return
@@ -73,6 +89,62 @@ func (h *keyHandler) createProjectKey(c *gin.Context) {
 		if projDetail.Organization.Status != maas.StatusActive || projDetail.Project.Status != maas.StatusActive {
 			writeError(c, fmt.Errorf("%w: organization and project must be active to issue keys", maas.ErrConflict))
 			return
+		}
+	}
+	if len(input.Scopes) > 0 {
+		seenModels := make(map[string]struct{}, len(input.Scopes))
+		for _, scope := range input.Scopes {
+			modelPublicID := strings.TrimSpace(scope.ModelID)
+			if modelPublicID == "" {
+				writeError(c, fmt.Errorf("%w: scope model_id must not be empty", maas.ErrInvalidInput))
+				return
+			}
+			if _, dup := seenModels[modelPublicID]; dup {
+				writeError(c, fmt.Errorf("%w: duplicate scope for model_id %q", maas.ErrInvalidInput, modelPublicID))
+				return
+			}
+			scenarios, err := maas.NormalizeOperationScenarios(scope.OperationScenarios)
+			if err != nil {
+				writeError(c, fmt.Errorf("%w: invalid operation_scenarios for model_id %q: %v", maas.ErrInvalidInput, modelPublicID, err))
+				return
+			}
+			seenModels[modelPublicID] = struct{}{}
+
+			if h.db != nil && projDetail != nil {
+				ctxDB := h.db.WithContext(c.Request.Context())
+				var catalogModel maas.CatalogModel
+				if err := ctxDB.Where("public_id = ?", modelPublicID).First(&catalogModel).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						writeError(c, fmt.Errorf("%w: model %q not found", maas.ErrInvalidInput, modelPublicID))
+						return
+					}
+					writeError(c, fmt.Errorf("%w: load catalog model: %v", maas.ErrMaaSUnavailable, err))
+					return
+				}
+				if catalogModel.Status != maas.CatalogStatusActive {
+					writeError(c, fmt.Errorf("%w: model %q is not active", maas.ErrInvalidInput, modelPublicID))
+					return
+				}
+				var policy maas.ProjectModelPolicy
+				if err := ctxDB.Where("organization_id = ? AND project_id = ? AND catalog_model_id = ? AND status = ?",
+					projDetail.Organization.ID, projDetail.Project.ID, catalogModel.ID, maas.PolicyStatusActive).First(&policy).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						writeError(c, fmt.Errorf("%w: model %q is not authorized by active project policy", maas.ErrInvalidInput, modelPublicID))
+						return
+					}
+					writeError(c, fmt.Errorf("%w: load project model policy: %v", maas.ErrMaaSUnavailable, err))
+					return
+				}
+				policyScenarios, err := policy.ParseOperationScenarios()
+				if err != nil {
+					writeError(c, fmt.Errorf("%w: parse project model policy scenarios: %v", maas.ErrMaaSUnavailable, err))
+					return
+				}
+				if !maas.IsOperationScenarioSubset(scenarios, policyScenarios) {
+					writeError(c, fmt.Errorf("%w: requested operation_scenarios for model %q exceed project policy", maas.ErrInvalidInput, modelPublicID))
+					return
+				}
+			}
 		}
 	}
 

@@ -573,6 +573,57 @@ func TestMaaSVerifySchemaBeforeAndAfter(t *testing.T) {
 	require.NoError(t, VerifyMaaSSchema(db))
 }
 
+func TestMaaSVerifySchemaMissingP2Columns(t *testing.T) {
+	db := openTestDB(t)
+
+	// Provision all 25 tables using P1 definitions for the 3 upgraded tables so every table exists
+	// but the 5 required P2 columns are absent.
+	require.NoError(t, db.AutoMigrate(
+		&p1Organization{},
+		&OrganizationMember{},
+		&Project{},
+		&ProjectMember{},
+		&ModelProduct{},
+		&CatalogModel{},
+		&p1ModelRevision{},
+		&p1EndpointBinding{},
+		&CapabilityVerification{},
+		&ProjectModelPolicy{},
+		&ProjectKey{},
+		&PriceRevision{},
+		&BillingAccount{},
+		&FundReservation{},
+		&BudgetPeriod{},
+		&BudgetHold{},
+		&BillingOperation{},
+		&LedgerEntry{},
+		&Operation{},
+		&OperationAttempt{},
+		&IdempotencyKey{},
+		&UsageEvent{},
+		&ChargeRecord{},
+		&OutboxEvent{},
+		&PaymentEvent{},
+	))
+
+	err := VerifyMaaSSchema(db)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maas_organizations.billing_account_id")
+	assert.Contains(t, err.Error(), "maas_model_revisions.sale_price_revision_id")
+	assert.Contains(t, err.Error(), "maas_endpoint_bindings.cost_price_revision_id")
+	assert.Contains(t, err.Error(), "maas_endpoint_bindings.subsidy_approved")
+	assert.Contains(t, err.Error(), "maas_endpoint_bindings.max_cost_per_operation")
+
+	// VerifyMaaSSchema must remain strictly read-only and never add columns.
+	assert.False(t, db.Migrator().HasColumn(&Organization{}, "billing_account_id"))
+	assert.False(t, db.Migrator().HasColumn(&ModelRevision{}, "sale_price_revision_id"))
+	assert.False(t, db.Migrator().HasColumn(&EndpointBinding{}, "cost_price_revision_id"))
+
+	// After MigrateMaaS adds the P2 columns, VerifyMaaSSchema must succeed.
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+}
+
 func TestMaaSLogDBSameTargetGuard(t *testing.T) {
 	tempDir := t.TempDir()
 	absSQLite := filepath.Join(tempDir, "one-api.db")

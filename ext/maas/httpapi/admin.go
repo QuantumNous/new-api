@@ -299,6 +299,9 @@ type createAdminBindingRequest struct {
 	PluginVersionID       int64                    `json:"plugin_version_id"`
 	ProviderNamespaceHash string                   `json:"provider_namespace_hash"`
 	ExecutionConfig       map[string]any           `json:"execution_config"`
+	CostPriceRevisionID   *int64                   `json:"cost_price_revision_id,omitempty"`
+	SubsidyApproved       *int                     `json:"subsidy_approved,omitempty"`
+	MaxCostPerOperation   *int64                   `json:"max_cost_per_operation,omitempty"`
 	Status                string                   `json:"status"`
 }
 
@@ -339,7 +342,14 @@ func (h *adminHandler) createBinding(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	binding, err := h.svc.CreateBinding(c.Request.Context(), c.Param("revision"), maas.CreateBindingInput{
+	if req.SubsidyApproved != nil && *req.SubsidyApproved == 1 {
+		identity, ok := middleware.GetSessionAuthIdentity(c)
+		if !ok || !authz.Can(identity.UserID, c.GetInt("role"), authz.MaaSCatalogPublish) {
+			writeError(c, maas.ErrForbidden)
+			return
+		}
+	}
+	input := maas.CreateBindingInput{
 		OperationScenarios:    req.OperationScenarios,
 		ChannelID:             req.ChannelID,
 		UpstreamModel:         req.UpstreamModel,
@@ -348,7 +358,17 @@ func (h *adminHandler) createBinding(c *gin.Context) {
 		ProviderNamespaceHash: req.ProviderNamespaceHash,
 		ExecutionConfig:       req.ExecutionConfig,
 		Status:                req.Status,
-	})
+	}
+	if req.CostPriceRevisionID != nil {
+		input.CostPriceRevisionID = *req.CostPriceRevisionID
+	}
+	if req.SubsidyApproved != nil {
+		input.SubsidyApproved = *req.SubsidyApproved
+	}
+	if req.MaxCostPerOperation != nil {
+		input.MaxCostPerOperation = *req.MaxCostPerOperation
+	}
+	binding, err := h.svc.CreateBinding(c.Request.Context(), c.Param("revision"), input)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -477,13 +497,9 @@ func (h *adminHandler) publishRevision(c *gin.Context) {
 		return
 	}
 
-	rev, err := h.svc.GetRevision(c.Request.Context(), revisionPublicID)
+	rev, err := h.svc.ValidateRevisionPublishPreconditions(c.Request.Context(), revisionPublicID, req.ExpectedVersion)
 	if err != nil {
 		writeError(c, err)
-		return
-	}
-	if rev.Version != req.ExpectedVersion {
-		writeError(c, maas.ErrVersionConflict)
 		return
 	}
 

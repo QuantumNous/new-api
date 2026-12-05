@@ -206,19 +206,69 @@ export function MaaSAdminPricingWatchdogPanel(
     enabled: canRead,
   })
 
+  const publishedSaleRevisionsQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.priceRevisions({
+      kind: 'sale',
+      target_type: 'model_revision',
+      status: 'published',
+      page: 1,
+      size: 100,
+    }),
+    queryFn: ({ signal }) =>
+      listAdminPriceRevisions(
+        {
+          kind: 'sale',
+          target_type: 'model_revision',
+          status: 'published',
+          page: 1,
+          size: 100,
+        },
+        signal
+      ),
+    enabled: canRead,
+  })
+
+  const publishedCostRevisionsQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.priceRevisions({
+      kind: 'cost',
+      target_type: 'endpoint_binding',
+      status: 'published',
+      page: 1,
+      size: 100,
+    }),
+    queryFn: ({ signal }) =>
+      listAdminPriceRevisions(
+        {
+          kind: 'cost',
+          target_type: 'endpoint_binding',
+          status: 'published',
+          page: 1,
+          size: 100,
+        },
+        signal
+      ),
+    enabled: canRead,
+  })
+
   const priceRevisions = React.useMemo(
     () => priceRevisionsQuery.data?.items ?? [],
     [priceRevisionsQuery.data?.items]
   )
 
   const saleRevisionOptions = React.useMemo(
-    () => priceRevisions.filter((r) => r.kind === 'sale'),
-    [priceRevisions]
+    () =>
+      (publishedSaleRevisionsQuery.data?.items ?? []).filter(
+        (r) => r.kind === 'sale' && r.target_type === 'model_revision'
+      ),
+    [publishedSaleRevisionsQuery.data?.items]
   )
 
   const costRevisionOptions = React.useMemo(
-    () => priceRevisions.filter((r) => r.kind === 'cost'),
-    [priceRevisions]
+    () =>
+      (publishedCostRevisionsQuery.data?.items ?? []).filter(
+        (r) => r.kind === 'cost' && r.target_type === 'endpoint_binding'
+      ),
+    [publishedCostRevisionsQuery.data?.items]
   )
 
   const createPriceRevisionMutation = useMutation({
@@ -416,14 +466,18 @@ export function MaaSAdminPricingWatchdogPanel(
     setOrgDepositDialogOpen(true)
   }
 
+  const handleCloseAntiInversionDialog = () => {
+    setAntiInversionDialogOpen(false)
+    setSaleRevPublicId('')
+    setCostRevPublicId('')
+    setCheckSubsidyApproved(false)
+    setAntiInversionReport(null)
+  }
+
   const handleOpenAntiInversionDialog = () => {
     setAntiInversionReport(null)
-    if (!saleRevPublicId && saleRevisionOptions.length > 0) {
-      setSaleRevPublicId(saleRevisionOptions[0].public_id)
-    }
-    if (!costRevPublicId && costRevisionOptions.length > 0) {
-      setCostRevPublicId(costRevisionOptions[0].public_id)
-    }
+    setSaleRevPublicId(saleRevisionOptions[0]?.public_id ?? '')
+    setCostRevPublicId(costRevisionOptions[0]?.public_id ?? '')
     setCheckSubsidyApproved(false)
     setAntiInversionDialogOpen(true)
   }
@@ -1290,9 +1344,10 @@ export function MaaSAdminPricingWatchdogPanel(
       <Dialog
         open={antiInversionDialogOpen}
         onOpenChange={(open) => {
-          setAntiInversionDialogOpen(open)
-          if (!open) {
-            setAntiInversionReport(null)
+          if (open) {
+            setAntiInversionDialogOpen(true)
+          } else {
+            handleCloseAntiInversionDialog()
           }
         }}
         title={t('Anti-Inversion Check')}
@@ -1315,6 +1370,35 @@ export function MaaSAdminPricingWatchdogPanel(
           }}
         >
           <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-anti-inversion-sale-select'>
+              {t('Published Sale Price Revision')}
+            </Label>
+            <NativeSelect
+              id='maas-anti-inversion-sale-select'
+              aria-label={t('Published Sale Price Revision')}
+              className='w-full'
+              value={
+                saleRevisionOptions.some((r) => r.public_id === saleRevPublicId)
+                  ? saleRevPublicId
+                  : ''
+              }
+              onChange={(event) => {
+                if (event.target.value) {
+                  setSaleRevPublicId(event.target.value)
+                }
+              }}
+            >
+              <NativeSelectOption value=''>
+                {t('Select a published sale price revision')}
+              </NativeSelectOption>
+              {saleRevisionOptions.map((rev) => (
+                <NativeSelectOption key={rev.public_id} value={rev.public_id}>
+                  {`#${rev.id} · ${rev.public_id} · ${rev.revision}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className='flex flex-col gap-1.5'>
             <Label htmlFor='maas-anti-inversion-sale-id'>
               {t('Sale Price Revision Public ID')}
             </Label>
@@ -1325,6 +1409,35 @@ export function MaaSAdminPricingWatchdogPanel(
               placeholder='prc_...'
               required
             />
+          </div>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-anti-inversion-cost-select'>
+              {t('Published Cost Price Revision')}
+            </Label>
+            <NativeSelect
+              id='maas-anti-inversion-cost-select'
+              aria-label={t('Published Cost Price Revision')}
+              className='w-full'
+              value={
+                costRevisionOptions.some((r) => r.public_id === costRevPublicId)
+                  ? costRevPublicId
+                  : ''
+              }
+              onChange={(event) => {
+                if (event.target.value) {
+                  setCostRevPublicId(event.target.value)
+                }
+              }}
+            >
+              <NativeSelectOption value=''>
+                {t('Select a published cost price revision')}
+              </NativeSelectOption>
+              {costRevisionOptions.map((rev) => (
+                <NativeSelectOption key={rev.public_id} value={rev.public_id}>
+                  {`#${rev.id} · ${rev.public_id} · ${rev.revision}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
           </div>
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='maas-anti-inversion-cost-id'>
@@ -1358,7 +1471,7 @@ export function MaaSAdminPricingWatchdogPanel(
             <Button
               type='button'
               variant='outline'
-              onClick={() => setAntiInversionDialogOpen(false)}
+              onClick={handleCloseAntiInversionDialog}
             >
               {t('Close')}
             </Button>

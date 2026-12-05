@@ -28,6 +28,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CopyButton } from '@/components/copy-button'
 import {
   StaticDataTable,
   type StaticDataTableColumn,
@@ -41,6 +42,11 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from '@/components/ui/native-select'
+import { TableCell, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TitledCard } from '@/components/ui/titled-card'
 import { toIntlLocale } from '@/i18n/languages'
@@ -76,7 +82,38 @@ export interface MaaSBillingPanelProps {
 
 type BillingTableTab = 'ledger' | 'operations'
 
+type MaaSProjectOperationDetail = MaaSProjectOperation & {
+  error_message?: string
+  settled_quota?: number
+  uncovered_quota?: number
+}
+
+type SelectedOperationDetail =
+  | { kind: 'project'; op: MaaSProjectOperationDetail }
+  | { kind: 'billing'; op: MaaSBillingOperation }
+
 const TABLE_PAGE_SIZE = 20
+
+const EXECUTION_STATE_OPTIONS = [
+  'admitted',
+  'dispatching',
+  'queued',
+  'running',
+  'succeeded',
+  'failed',
+  'cancel_requested',
+  'cancelled',
+  'outcome_unknown',
+] as const
+
+const FUNDING_STATE_OPTIONS = [
+  'reserved',
+  'settlement_pending',
+  'settled',
+  'release_pending',
+  'released',
+  'reconciliation_required',
+] as const
 
 function getBillingAccountStatusVariant(
   status: string
@@ -103,20 +140,175 @@ function getOperationStateVariant(
     case 'settled':
     case 'applied':
     case 'completed':
+    case 'ready':
+    case 'delivered':
+    case 'released':
       return 'success'
     case 'failed':
     case 'uncovered':
     case 'outcome_unknown':
     case 'reconciliation_required':
+    case 'transfer_failed':
+    case 'cancelled':
       return 'danger'
     case 'reserved':
     case 'pending':
     case 'running':
     case 'admitted':
+    case 'dispatching':
+    case 'queued':
+    case 'cancel_requested':
+    case 'settlement_pending':
+    case 'release_pending':
+    case 'transferring':
     case 'partially_applied':
       return 'warning'
     default:
       return 'neutral'
+  }
+}
+
+function getExecutionStateLabel(
+  state: string,
+  t: (key: string) => string
+): string {
+  switch (state) {
+    case 'admitted':
+      return t('Admitted')
+    case 'dispatching':
+      return t('Dispatching')
+    case 'queued':
+      return t('Queued')
+    case 'running':
+      return t('Running')
+    case 'succeeded':
+      return t('Succeeded')
+    case 'failed':
+      return t('Failed')
+    case 'cancel_requested':
+      return t('Cancel Requested')
+    case 'cancelled':
+      return t('Cancelled')
+    case 'outcome_unknown':
+      return t('Outcome Unknown')
+    default:
+      return state
+  }
+}
+
+function getFundingStateLabel(
+  state: string,
+  t: (key: string) => string
+): string {
+  switch (state) {
+    case 'reserved':
+      return t('Reserved')
+    case 'settlement_pending':
+      return t('Settlement Pending')
+    case 'settled':
+      return t('Settled')
+    case 'release_pending':
+      return t('Release Pending')
+    case 'released':
+      return t('Released')
+    case 'reconciliation_required':
+      return t('Reconciliation Required')
+    case 'uncovered':
+      return t('Uncovered')
+    default:
+      return state
+  }
+}
+
+function getDeliveryStateLabel(
+  state: string,
+  t: (key: string) => string
+): string {
+  switch (state) {
+    case 'pending':
+      return t('Pending')
+    case 'transferring':
+      return t('Transferring')
+    case 'ready':
+      return t('Ready')
+    case 'delivered':
+      return t('Delivered')
+    case 'transfer_failed':
+      return t('Transfer Failed')
+    case 'expired':
+      return t('Expired')
+    default:
+      return state
+  }
+}
+
+function getBillingOpStateLabel(
+  state: string,
+  t: (key: string) => string
+): string {
+  switch (state) {
+    case 'pending':
+      return t('Pending')
+    case 'applied':
+      return t('Applied')
+    case 'partially_applied':
+      return t('Partially Applied')
+    case 'failed':
+      return t('Failed')
+    case 'reconciliation_required':
+      return t('Reconciliation Required')
+    case 'completed':
+      return t('Completed')
+    default:
+      return state
+  }
+}
+
+function getBillingOpTypeLabel(
+  type: string,
+  t: (key: string) => string
+): string {
+  switch (type) {
+    case 'deposit':
+      return t('Deposit')
+    case 'reserve':
+      return t('Reserve')
+    case 'capture':
+      return t('Capture')
+    case 'release':
+      return t('Release')
+    case 'refund':
+      return t('Refund')
+    case 'chargeback':
+      return t('Chargeback')
+    case 'adjustment':
+      return t('Adjustment')
+    default:
+      return type
+  }
+}
+
+function getOperationTypeLabel(
+  opType: string,
+  t: (key: string) => string
+): string {
+  switch (opType) {
+    case 'chat':
+      return t('Chat')
+    case 'responses':
+      return t('Responses')
+    case 'image.generate':
+      return t('Image Generation')
+    case 'image.edit':
+      return t('Image Edit')
+    case 'video.generate':
+      return t('Video Generation')
+    case 'audio.synthesize':
+      return t('Audio Synthesis')
+    case 'audio.transcribe':
+      return t('Audio Transcription')
+    default:
+      return opType
   }
 }
 
@@ -230,6 +422,10 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
   const [ledgerPage, setLedgerPage] = React.useState(1)
   const [billingOpsPage, setBillingOpsPage] = React.useState(1)
   const [projectOpsPage, setProjectOpsPage] = React.useState(1)
+  const [projectOpsExecState, setProjectOpsExecState] = React.useState('')
+  const [projectOpsFundingState, setProjectOpsFundingState] = React.useState('')
+  const [selectedOp, setSelectedOp] =
+    React.useState<SelectedOperationDetail | null>(null)
 
   const [thresholdDialogOpen, setThresholdDialogOpen] = React.useState(false)
   const [thresholdQuotaInput, setThresholdQuotaInput] = React.useState('')
@@ -238,10 +434,14 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
     setLedgerPage(1)
     setBillingOpsPage(1)
     setThresholdDialogOpen(false)
+    setSelectedOp(null)
   }, [activeOrgId])
 
   React.useEffect(() => {
     setProjectOpsPage(1)
+    setProjectOpsExecState('')
+    setProjectOpsFundingState('')
+    setSelectedOp(null)
   }, [activeOrgId, activeProjectId])
 
   const accountQuery = useQuery({
@@ -285,17 +485,29 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       activeBillingTab === 'operations',
   })
 
+  const projectOpsParams = React.useMemo(
+    () => ({
+      page: projectOpsPage,
+      size: TABLE_PAGE_SIZE,
+      ...(projectOpsExecState ? { execution_state: projectOpsExecState } : {}),
+      ...(projectOpsFundingState
+        ? { funding_state: projectOpsFundingState }
+        : {}),
+    }),
+    [projectOpsPage, projectOpsExecState, projectOpsFundingState]
+  )
+
   const projectOpsQuery = useQuery({
     queryKey: maasBillingQueryKeys.projectOperations(
       activeOrgId,
       activeProjectId ?? '',
-      { page: projectOpsPage, size: TABLE_PAGE_SIZE }
+      projectOpsParams
     ),
     queryFn: ({ signal }) =>
       listProjectOperations(
         activeOrgId as string,
         activeProjectId as string,
-        { page: projectOpsPage, size: TABLE_PAGE_SIZE },
+        projectOpsParams,
         signal
       ),
     enabled: Boolean(activeOrgId && activeProjectId),
@@ -443,7 +655,9 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       {
         id: 'type',
         header: t('Type'),
-        cell: (row) => <span className='text-xs'>{row.type}</span>,
+        cell: (row) => (
+          <span className='text-xs'>{getBillingOpTypeLabel(row.type, t)}</span>
+        ),
       },
       {
         id: 'business_key',
@@ -475,7 +689,7 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
         header: t('State'),
         cell: (row) => (
           <StatusBadge
-            label={row.state}
+            label={getBillingOpStateLabel(row.state, t)}
             variant={getOperationStateVariant(row.state)}
             copyable={false}
           />
@@ -513,14 +727,18 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       {
         id: 'operation_type',
         header: t('Operation Type'),
-        cell: (row) => <span className='text-xs'>{row.operation_type}</span>,
+        cell: (row) => (
+          <span className='text-xs'>
+            {getOperationTypeLabel(row.operation_type, t)}
+          </span>
+        ),
       },
       {
         id: 'execution_state',
         header: t('Execution State'),
         cell: (row) => (
           <StatusBadge
-            label={row.execution_state}
+            label={getExecutionStateLabel(row.execution_state, t)}
             variant={getOperationStateVariant(row.execution_state)}
             copyable={false}
           />
@@ -531,7 +749,7 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
         header: t('Funding State'),
         cell: (row) => (
           <StatusBadge
-            label={row.funding_state}
+            label={getFundingStateLabel(row.funding_state, t)}
             variant={getOperationStateVariant(row.funding_state)}
             copyable={false}
           />
@@ -662,6 +880,29 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
           columns={billingOpColumns}
           data={billingOpsQuery.data?.items ?? []}
           getRowKey={(row) => row.public_id}
+          renderRow={(row, index) => (
+            <TableRow
+              key={row.public_id}
+              tabIndex={0}
+              className='hover:bg-muted/50 cursor-pointer'
+              onClick={() => setSelectedOp({ kind: 'billing', op: row })}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  setSelectedOp({ kind: 'billing', op: row })
+                }
+              }}
+            >
+              {billingOpColumns.map((column) => (
+                <TableCell
+                  key={column.id}
+                  className='max-w-full min-w-0 overflow-hidden'
+                >
+                  {column.cell?.(row, index)}
+                </TableCell>
+              ))}
+            </TableRow>
+          )}
           emptyContent={
             <EmptyState
               className='min-h-[140px]'
@@ -880,6 +1121,29 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
           columns={projectOpColumns}
           data={projectOpsQuery.data?.items ?? []}
           getRowKey={(row) => row.public_id}
+          renderRow={(row, index) => (
+            <TableRow
+              key={row.public_id}
+              tabIndex={0}
+              className='hover:bg-muted/50 cursor-pointer'
+              onClick={() => setSelectedOp({ kind: 'project', op: row })}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  setSelectedOp({ kind: 'project', op: row })
+                }
+              }}
+            >
+              {projectOpColumns.map((column) => (
+                <TableCell
+                  key={column.id}
+                  className='max-w-full min-w-0 overflow-hidden'
+                >
+                  {column.cell?.(row, index)}
+                </TableCell>
+              ))}
+            </TableRow>
+          )}
           emptyContent={
             <EmptyState
               className='min-h-[140px]'
@@ -921,21 +1185,41 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
         )}
         icon={<Wallet className='size-5' aria-hidden='true' />}
         action={
-          canAccessOrgBilling ? (
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={!account}
-              onClick={handleOpenThresholdDialog}
+          <div className='flex flex-wrap items-center gap-2'>
+            <div
+              className='flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs'
+              data-testid='maas-billing-org-public-id'
             >
-              <SlidersHorizontal
-                className='mr-1.5 size-3.5'
-                aria-hidden='true'
+              <span className='text-muted-foreground'>
+                {t('Organization Public ID')}:
+              </span>
+              <code className='text-foreground font-mono'>
+                {props.organization.public_id}
+              </code>
+              <CopyButton
+                value={props.organization.public_id}
+                size='icon'
+                className='size-6'
+                iconClassName='size-3.5'
+                aria-label={t('Copy organization ID')}
               />
-              {t('Low Balance Threshold')}
-            </Button>
-          ) : undefined
+            </div>
+            {canAccessOrgBilling && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!account}
+                onClick={handleOpenThresholdDialog}
+              >
+                <SlidersHorizontal
+                  className='mr-1.5 size-3.5'
+                  aria-hidden='true'
+                />
+                {t('Low Balance Threshold')}
+              </Button>
+            )}
+          </div>
         }
       >
         {renderOrgBillingContent()}
@@ -950,9 +1234,411 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
           )}
           icon={<Activity className='size-5' aria-hidden='true' />}
         >
-          {renderProjectOpsContent()}
+          <div className='flex flex-col gap-4'>
+            <div
+              className='grid gap-3 sm:grid-cols-2'
+              data-testid='maas-project-ops-filters'
+            >
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-project-ops-exec-filter'>
+                  {t('Execution State')}
+                </Label>
+                <NativeSelect
+                  id='maas-project-ops-exec-filter'
+                  aria-label={t('Execution State')}
+                  className='w-full'
+                  value={projectOpsExecState}
+                  onChange={(event) => {
+                    setProjectOpsExecState(event.target.value)
+                    setProjectOpsPage(1)
+                  }}
+                >
+                  <NativeSelectOption value=''>
+                    {t('All execution states')}
+                  </NativeSelectOption>
+                  {EXECUTION_STATE_OPTIONS.map((state) => (
+                    <NativeSelectOption key={state} value={state}>
+                      {getExecutionStateLabel(state, t)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-project-ops-funding-filter'>
+                  {t('Funding State')}
+                </Label>
+                <NativeSelect
+                  id='maas-project-ops-funding-filter'
+                  aria-label={t('Funding State')}
+                  className='w-full'
+                  value={projectOpsFundingState}
+                  onChange={(event) => {
+                    setProjectOpsFundingState(event.target.value)
+                    setProjectOpsPage(1)
+                  }}
+                >
+                  <NativeSelectOption value=''>
+                    {t('All funding states')}
+                  </NativeSelectOption>
+                  {FUNDING_STATE_OPTIONS.map((state) => (
+                    <NativeSelectOption key={state} value={state}>
+                      {getFundingStateLabel(state, t)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+            {renderProjectOpsContent()}
+          </div>
         </TitledCard>
       )}
+
+      {/* Operation Detail Dialog */}
+      <Dialog
+        open={selectedOp !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedOp(null)
+        }}
+        title={t('Operation Details')}
+        description={t(
+          'Inspect execution, funding, delivery, and error details for this operation.'
+        )}
+        footer={
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => setSelectedOp(null)}
+          >
+            {t('Close')}
+          </Button>
+        }
+      >
+        {selectedOp?.kind === 'project' && (
+          <div
+            className='flex flex-col gap-4 text-sm'
+            data-testid='maas-operation-detail-dialog'
+          >
+            {(selectedOp.op.error_code || selectedOp.op.error_message) && (
+              <Alert variant='destructive' data-testid='maas-operation-error'>
+                <AlertTriangle className='size-4' aria-hidden='true' />
+                <AlertTitle>
+                  {selectedOp.op.error_code || t('Error Message')}
+                </AlertTitle>
+                {selectedOp.op.error_message && (
+                  <AlertDescription>
+                    {selectedOp.op.error_message}
+                  </AlertDescription>
+                )}
+              </Alert>
+            )}
+
+            <dl className='grid gap-3 sm:grid-cols-2'>
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Operation ID')}
+                </dt>
+                <dd className='flex items-center justify-between gap-2'>
+                  <code className='break-all font-mono text-xs'>
+                    {selectedOp.op.public_id}
+                  </code>
+                  <CopyButton
+                    value={selectedOp.op.public_id}
+                    size='icon'
+                    className='size-6'
+                    iconClassName='size-3.5'
+                    aria-label={t('Copy operation ID')}
+                  />
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Root Request ID')}
+                </dt>
+                <dd className='flex items-center justify-between gap-2'>
+                  <code className='break-all font-mono text-xs'>
+                    {selectedOp.op.root_request_id || '-'}
+                  </code>
+                  {selectedOp.op.root_request_id && (
+                    <CopyButton
+                      value={selectedOp.op.root_request_id}
+                      size='icon'
+                      className='size-6'
+                      iconClassName='size-3.5'
+                      aria-label={t('Copy root request ID')}
+                    />
+                  )}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Operation Type')}
+                </dt>
+                <dd className='text-xs font-medium'>
+                  {getOperationTypeLabel(selectedOp.op.operation_type, t)}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Scenario')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {selectedOp.op.scenario || '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Execution State')}
+                </dt>
+                <dd>
+                  <StatusBadge
+                    label={getExecutionStateLabel(
+                      selectedOp.op.execution_state,
+                      t
+                    )}
+                    variant={getOperationStateVariant(
+                      selectedOp.op.execution_state
+                    )}
+                    copyable={false}
+                  />
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Funding State')}
+                </dt>
+                <dd>
+                  <StatusBadge
+                    label={getFundingStateLabel(selectedOp.op.funding_state, t)}
+                    variant={getOperationStateVariant(
+                      selectedOp.op.funding_state
+                    )}
+                    copyable={false}
+                  />
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Delivery State')}
+                </dt>
+                <dd>
+                  <StatusBadge
+                    label={getDeliveryStateLabel(
+                      selectedOp.op.delivery_state,
+                      t
+                    )}
+                    variant={getOperationStateVariant(
+                      selectedOp.op.delivery_state
+                    )}
+                    copyable={false}
+                  />
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>{t('Model')}</dt>
+                <dd className='font-mono text-xs'>
+                  {selectedOp.op.requested_model || '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Error Code')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {selectedOp.op.error_code || '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Error Message')}
+                </dt>
+                <dd className='break-words text-xs'>
+                  {selectedOp.op.error_message || '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Max Charge Quota')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {formatNumber(selectedOp.op.max_charge_quota, locale)}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Settled Quota')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {selectedOp.op.settled_quota !== undefined
+                    ? formatNumber(selectedOp.op.settled_quota, locale)
+                    : '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Uncovered Quota')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {selectedOp.op.uncovered_quota !== undefined
+                    ? formatNumber(selectedOp.op.uncovered_quota, locale)
+                    : '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Created')}
+                </dt>
+                <dd className='text-muted-foreground text-xs'>
+                  {formatTimestampToDate(selectedOp.op.created_at)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+
+        {selectedOp?.kind === 'billing' && (
+          <div
+            className='flex flex-col gap-4 text-sm'
+            data-testid='maas-operation-detail-dialog'
+          >
+            {selectedOp.op.error_message && (
+              <Alert variant='destructive' data-testid='maas-operation-error'>
+                <AlertTriangle className='size-4' aria-hidden='true' />
+                <AlertTitle>{t('Error Message')}</AlertTitle>
+                <AlertDescription>
+                  {selectedOp.op.error_message}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <dl className='grid gap-3 sm:grid-cols-2'>
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Operation ID')}
+                </dt>
+                <dd className='flex items-center justify-between gap-2'>
+                  <code className='break-all font-mono text-xs'>
+                    {selectedOp.op.public_id}
+                  </code>
+                  <CopyButton
+                    value={selectedOp.op.public_id}
+                    size='icon'
+                    className='size-6'
+                    iconClassName='size-3.5'
+                    aria-label={t('Copy operation ID')}
+                  />
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Business Key')}
+                </dt>
+                <dd className='flex items-center justify-between gap-2'>
+                  <code className='break-all font-mono text-xs'>
+                    {selectedOp.op.business_key || '-'}
+                  </code>
+                  {selectedOp.op.business_key && (
+                    <CopyButton
+                      value={selectedOp.op.business_key}
+                      size='icon'
+                      className='size-6'
+                      iconClassName='size-3.5'
+                      aria-label={t('Copy business key')}
+                    />
+                  )}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Operation Type')}
+                </dt>
+                <dd className='text-xs font-medium'>
+                  {getBillingOpTypeLabel(selectedOp.op.type, t)}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>{t('State')}</dt>
+                <dd>
+                  <StatusBadge
+                    label={getBillingOpStateLabel(selectedOp.op.state, t)}
+                    variant={getOperationStateVariant(selectedOp.op.state)}
+                    copyable={false}
+                  />
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Requested Quota')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {formatNumber(selectedOp.op.requested_quota, locale)}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Settled Quota')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {formatNumber(selectedOp.op.applied_quota, locale)}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Uncovered Quota')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {formatNumber(selectedOp.op.uncovered_quota, locale)}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Charge Reference')}
+                </dt>
+                <dd className='font-mono text-xs'>
+                  {selectedOp.op.charge_ref || '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5 sm:col-span-2'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Error Message')}
+                </dt>
+                <dd className='break-words text-xs'>
+                  {selectedOp.op.error_message || '-'}
+                </dd>
+              </div>
+
+              <div className='flex flex-col gap-1 rounded-md border p-2.5'>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Created')}
+                </dt>
+                <dd className='text-muted-foreground text-xs'>
+                  {formatTimestampToDate(selectedOp.op.created_at)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+      </Dialog>
 
       {/* Low Balance Threshold Dialog */}
       <Dialog

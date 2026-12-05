@@ -437,6 +437,9 @@ func (s *TenantService) UpdateOrganization(ctx context.Context, actorUserID int,
 		updates["name"] = name
 	}
 	if input.Status != nil {
+		if orgRole != OrgRoleOwner {
+			return nil, fmt.Errorf("%w: only organization owner may change organization status", ErrForbidden)
+		}
 		if !IsValidOrgStatus(*input.Status) {
 			return nil, fmt.Errorf("%w: invalid organization status %q", ErrInvalidInput, *input.Status)
 		}
@@ -452,6 +455,16 @@ func (s *TenantService) UpdateOrganization(ctx context.Context, actorUserID int,
 
 	var updated Organization
 	err = db.Transaction(func(tx *gorm.DB) error {
+		var currentOrg Organization
+		if err := lockForUpdate(tx).Where("id = ?", org.ID).First(&currentOrg).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load organization: %v", ErrMaaSUnavailable, err)
+		}
+		if input.Status != nil && currentOrg.Status == CatalogStatusArchived && *input.Status == StatusActive {
+			return fmt.Errorf("%w: cannot reactivate an archived organization", ErrConflict)
+		}
 		res := tx.Model(&Organization{}).
 			Where("id = ? AND version = ?", org.ID, input.ExpectedVersion).
 			Updates(updates)
@@ -815,6 +828,29 @@ func (s *TenantService) RemoveOrganizationMember(ctx context.Context, actorUserI
 		return nil, err
 	}
 	return &updated, nil
+}
+
+// VerifyActiveOrganizationMember checks whether targetUserID holds an active membership in orgID.
+// Returns ErrNotFound if no membership exists or ErrConflict if the membership is not active.
+func (s *TenantService) VerifyActiveOrganizationMember(ctx context.Context, orgID int64, targetUserID int) error {
+	db, err := s.requireDB(ctx)
+	if err != nil {
+		return err
+	}
+	if orgID <= 0 || targetUserID <= 0 {
+		return fmt.Errorf("%w: organization_id and target_user_id must be positive", ErrInvalidInput)
+	}
+	var member OrganizationMember
+	if err := db.Where("organization_id = ? AND user_id = ?", orgID, targetUserID).First(&member).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("%w: load target member: %v", ErrMaaSUnavailable, err)
+	}
+	if member.Status != StatusActive {
+		return fmt.Errorf("%w: target user must be an active organization member", ErrConflict)
+	}
+	return nil
 }
 
 // TransferOwnership (T09) atomically transfers organization ownership from the current owner to
@@ -1221,6 +1257,26 @@ func (s *TenantService) UpdateProject(ctx context.Context, actorUserID int, proj
 
 	var updated Project
 	err = db.Transaction(func(tx *gorm.DB) error {
+		var currentOrg Organization
+		if err := tx.Where("id = ?", org.ID).First(&currentOrg).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load organization: %v", ErrMaaSUnavailable, err)
+		}
+		if currentOrg.Status != StatusActive {
+			return fmt.Errorf("%w: organization must be active to update projects", ErrConflict)
+		}
+		var currentProj Project
+		if err := lockForUpdate(tx).Where("id = ? AND organization_id = ?", proj.ID, org.ID).First(&currentProj).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("%w: load project: %v", ErrMaaSUnavailable, err)
+		}
+		if input.Status != nil && currentProj.Status == CatalogStatusArchived && *input.Status == StatusActive {
+			return fmt.Errorf("%w: cannot reactivate an archived project", ErrConflict)
+		}
 		res := tx.Model(&Project{}).
 			Where("id = ? AND organization_id = ? AND version = ?", proj.ID, org.ID, input.ExpectedVersion).
 			Updates(updates)

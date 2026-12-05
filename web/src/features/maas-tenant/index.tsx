@@ -124,6 +124,34 @@ type KeyExpirationOption = 'default_90d' | 'never'
 type EditKeyExpirationOption = 'keep' | 'default_90d' | 'never'
 
 const TABLE_PAGE_SIZE = 20
+const KEY_SCOPE_POLICIES_PAGE_SIZE = 100
+
+interface CreatedKeyReveal {
+  rawKey: string
+  firstModelId: string
+}
+
+function isVersionConflictError(error: unknown): boolean {
+  return (
+    getServerErrorStatus(error) === 409 &&
+    getServerErrorSources(error).some(
+      (source) => source.code === 'version_conflict'
+    )
+  )
+}
+
+function buildKeyQuickstartCurl(rawKey: string, modelId: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://your-gateway-host'
+  return [
+    `curl -X POST ${origin}/v1/chat/completions \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -H "Authorization: Bearer ${rawKey}" \\`,
+    `  -d '{"model":"${modelId}","messages":[{"role":"user","content":"Hello"}]}'`,
+  ].join('\n')
+}
 
 function formatKeyExpiry(
   expiresAt: number,
@@ -339,7 +367,9 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
   const [expirationMode, setExpirationMode] =
     React.useState<KeyExpirationOption>('default_90d')
   const [selectedScopeKeys, setSelectedScopeKeys] = React.useState<string[]>([])
-  const [revealedKey, setRevealedKey] = React.useState<string | null>(null)
+  const [createdKey, setCreatedKey] = React.useState<CreatedKeyReveal | null>(
+    null
+  )
   const [keyToRevoke, setKeyToRevoke] = React.useState<MaaSProjectKey | null>(
     null
   )
@@ -402,6 +432,21 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     enabled: Boolean(activeProjectId),
   })
 
+  const keyScopePoliciesQuery = useQuery({
+    queryKey: maasQueryKeys.projectModelPolicies(
+      activeOrgId,
+      activeProjectId ?? '',
+      { page: 1, size: KEY_SCOPE_POLICIES_PAGE_SIZE }
+    ),
+    queryFn: ({ signal }) =>
+      listProjectModelPolicies(
+        activeProjectId as string,
+        { page: 1, size: KEY_SCOPE_POLICIES_PAGE_SIZE },
+        signal
+      ),
+    enabled: Boolean(activeProjectId) && (createDialogOpen || editingKey !== null),
+  })
+
   const catalogModelsQuery = useQuery({
     queryKey: maasQueryKeys.catalogModels(
       { organizationId: activeOrgId, projectId: activeProjectId },
@@ -426,10 +471,12 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
 
   const activePolicies = React.useMemo(
     () =>
-      (policiesQuery.data?.items ?? []).filter(
-        (policy) => policy.status === 'active'
-      ),
-    [policiesQuery.data?.items]
+      (
+        keyScopePoliciesQuery.data?.items ??
+        policiesQuery.data?.items ??
+        []
+      ).filter((policy) => policy.status === 'active'),
+    [keyScopePoliciesQuery.data?.items, policiesQuery.data?.items]
   )
 
   const createKeyScopeGroups = React.useMemo(
@@ -453,7 +500,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     setKeysPage(1)
     setPoliciesPage(1)
     setEditProjectDialogOpen(false)
-    setRevealedKey(null)
+    setCreatedKey(null)
     setKeyToRevoke(null)
     setEditingKey(null)
     setCreateDialogOpen(false)
@@ -507,7 +554,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       })
     },
     onError: (error, input) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setEditOrgDialogOpen(false)
         void queryClient.invalidateQueries({
           queryKey: maasQueryKeys.organizations(),
@@ -570,7 +617,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       })
     },
     onError: (error, input) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setEditProjectDialogOpen(false)
         if (activeOrgId) {
           void queryClient.invalidateQueries({
@@ -631,12 +678,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       })
     },
     onError: (error, input) => {
-      const isVersionConflict =
-        getServerErrorStatus(error) === 409 &&
-        getServerErrorSources(error).some(
-          (source) => source.code === 'version_conflict'
-        )
-      if (isVersionConflict) {
+      if (isVersionConflictError(error)) {
         setPolicyDialogOpen(false)
         setEditingPolicy(null)
         void queryClient.invalidateQueries({
@@ -799,13 +841,25 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       }
       return createProjectKey(input.projectId, input.payload, proofToken)
     },
-    onSuccess: (result) => {
+    onSuccess: (result, input) => {
       if (!result) return
+      const firstScopedModelId =
+        result.key?.scopes?.[0]?.model_id ??
+        input.payload.scopes?.[0]?.model_id ??
+        ''
+      const matchedGroup = createKeyScopeGroups.find(
+        (group) => group.model_id === firstScopedModelId
+      )
+      const firstModelId =
+        matchedGroup?.display_label || firstScopedModelId || 'your-model-id'
       setCreateDialogOpen(false)
       setKeyName('')
       setExpirationMode('default_90d')
       setSelectedScopeKeys([])
-      setRevealedKey(result.raw_key)
+      setCreatedKey({
+        rawKey: result.raw_key,
+        firstModelId,
+      })
       toast.success(t('Project key created'))
       if (activeProjectId) {
         void queryClient.invalidateQueries({
@@ -847,7 +901,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       })
     },
     onError: (error, input) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setEditingKey(null)
         void queryClient.invalidateQueries({
           queryKey: [
@@ -897,7 +951,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
       }
     },
     onError: (error) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setKeyToRevoke(null)
         if (activeProjectId) {
           void queryClient.invalidateQueries({
@@ -1438,6 +1492,10 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     )
   }
 
+  const quickstartCurl = createdKey
+    ? buildKeyQuickstartCurl(createdKey.rawKey, createdKey.firstModelId)
+    : null
+
   return (
     <div className='flex flex-col gap-6'>
       {/* Organization & Project Switcher */}
@@ -1499,6 +1557,24 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            {tenant.organization && (
+              <div
+                className='text-muted-foreground flex items-center gap-1.5 text-xs'
+                data-testid='maas-org-public-id'
+              >
+                <span>{t('Organization Public ID')}:</span>
+                <code className='bg-muted text-foreground rounded px-1.5 py-0.5 font-mono'>
+                  {tenant.organization.public_id}
+                </code>
+                <CopyButton
+                  value={tenant.organization.public_id}
+                  size='icon'
+                  className='size-6'
+                  iconClassName='size-3.5'
+                  aria-label={t('Copy organization ID')}
+                />
+              </div>
+            )}
           </div>
 
           <div className='flex flex-col gap-1.5'>
@@ -2339,32 +2415,58 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
 
       {/* Reveal-Once Plaintext Key Dialog */}
       <Dialog
-        open={revealedKey !== null}
+        open={createdKey !== null}
         onOpenChange={(open) => {
-          if (!open) setRevealedKey(null)
+          if (!open) setCreatedKey(null)
         }}
         title={t('Save Your Project Key')}
         description={t(
           'This plaintext key is shown only once. Store it securely now; it cannot be retrieved after closing this dialog.'
         )}
         footer={
-          <Button type='button' onClick={() => setRevealedKey(null)}>
+          <Button type='button' onClick={() => setCreatedKey(null)}>
             {t('I have saved this key')}
           </Button>
         }
       >
-        {revealedKey && (
-          <div className='flex items-center gap-2 rounded-lg border p-3'>
-            <code
-              data-testid='maas-created-raw-key'
-              className='min-w-0 flex-1 break-all font-mono text-sm'
-            >
-              {revealedKey}
-            </code>
-            <CopyButton
-              value={revealedKey}
-              aria-label={t('Copy project key')}
-            />
+        {createdKey && (
+          <div className='flex flex-col gap-4'>
+            <div className='flex items-center gap-2 rounded-lg border p-3'>
+              <code
+                data-testid='maas-created-raw-key'
+                className='min-w-0 flex-1 break-all font-mono text-sm'
+              >
+                {createdKey.rawKey}
+              </code>
+              <CopyButton
+                value={createdKey.rawKey}
+                aria-label={t('Copy project key')}
+              />
+            </div>
+
+            {quickstartCurl && (
+              <div className='flex flex-col gap-2'>
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='text-xs font-medium'>
+                    {t('Quickstart (cURL)')}
+                  </span>
+                  <CopyButton
+                    value={quickstartCurl}
+                    size='sm'
+                    variant='outline'
+                    aria-label={t('Copy quickstart command')}
+                  >
+                    {t('Copy')}
+                  </CopyButton>
+                </div>
+                <pre
+                  data-testid='maas-created-key-quickstart'
+                  className='bg-muted overflow-x-auto rounded-lg border p-3 font-mono text-xs whitespace-pre-wrap break-all'
+                >
+                  {quickstartCurl}
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </Dialog>

@@ -1575,6 +1575,355 @@ func TestMaaSAdminBillingRBACAndStepUpPreChecks(t *testing.T) {
 	assert.Equal(t, maas.PriceStatusPublished, publishedPrice.Status)
 }
 
+func TestMaaSBatch2P1Guardrails(t *testing.T) {
+	env := setupHTTPAPITest(t)
+	wasMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() {
+		common.IsMasterNode = wasMaster
+	})
+	require.NoError(t, env.db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(env.db))
+
+	_, rootToken, rootIdentity := env.createUserAndSession(t, "b2-root", common.RoleRootUser)
+	writeAdmin, writeAdminToken, _ := env.createUserAndSession(t, "b2-write-admin", common.RoleAdminUser)
+	_, ownerToken, ownerIdentity := env.createUserAndSession(t, "b2-owner", common.RoleCommonUser)
+	adminMember, adminMemberToken, _ := env.createUserAndSession(t, "b2-org-admin", common.RoleCommonUser)
+	outsider, _, _ := env.createUserAndSession(t, "b2-outsider", common.RoleCommonUser)
+
+	// Grant writeAdmin maas.catalog:read + maas.catalog:write ONLY (no maas.catalog:publish).
+	require.NoError(t, authz.SetUserPermissions(writeAdmin.Id, authz.PermissionsMap{
+		authz.ResourceMaaSCatalog: {
+			authz.ActionRead:  true,
+			authz.ActionWrite: true,
+		},
+	}))
+
+	// --- Setup product, model, revision, and published prices ---
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-products", rootToken, nil, map[string]any{
+		"product_key":   "b2-chat",
+		"name":          "B2 Chat",
+		"developer_key": "acme",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var product maas.ModelProduct
+	require.NoError(t, common.Unmarshal(envResp.Data, &product))
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/catalog-models", rootToken, nil, map[string]any{
+		"product_id":      product.ID,
+		"public_model_id": "acme/b2-chat",
+		"visibility":      maas.VisibilityPublic,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var mdl maas.CatalogModel
+	require.NoError(t, common.Unmarshal(envResp.Data, &mdl))
+
+	validSchema := `{"modalities":["text"],"operations":[{"operation":"chat","scenario":"text_generation","input_modalities":["text"],"output_modalities":["text"]}]}`
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/catalog-models/"+mdl.PublicID+"/revisions", rootToken, nil, map[string]any{
+		"revision":          "r1",
+		"capability_schema": validSchema,
+		"schema_version":    1,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var rev maas.ModelRevision
+	require.NoError(t, common.Unmarshal(envResp.Data, &rev))
+
+	// P1 #15: publishRevision rejects draft revision BEFORE consuming single-use Step-Up proof.
+	pubProof := issueProof(t, rootIdentity, service.VerificationScopeMaaSCatalogPublish, service.MaaSCatalogPublishContext{
+		RevisionID: rev.PublicID,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-revisions/"+rev.PublicID+"/publish", rootToken, map[string]string{
+		"X-Security-Proof": pubProof,
+	}, map[string]any{
+		"expected_version": rev.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	// Validate revision; disabled model or disabled product also rejects BEFORE consuming proof.
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/admin/model-revisions/"+rev.PublicID, rootToken, nil, map[string]any{
+		"validate":         true,
+		"expected_version": rev.Version,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, common.Unmarshal(envResp.Data, &rev))
+
+	require.NoError(t, env.db.Model(&maas.ModelProduct{}).Where("id = ?", product.ID).Update("status", maas.CatalogStatusDisabled).Error)
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-revisions/"+rev.PublicID+"/publish", rootToken, map[string]string{
+		"X-Security-Proof": pubProof,
+	}, map[string]any{
+		"expected_version": rev.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+	require.NoError(t, env.db.Model(&maas.ModelProduct{}).Where("id = ?", product.ID).Update("status", maas.CatalogStatusActive).Error)
+
+	// Unburned proof now reaches PublishRevisionWithCAS (returns pricing_not_ready).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-revisions/"+rev.PublicID+"/publish", rootToken, map[string]string{
+		"X-Security-Proof": pubProof,
+	}, map[string]any{
+		"expected_version": rev.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "pricing_not_ready", envResp.Code)
+
+	// Create and publish sale & cost price revisions.
+	pricingSvc := maas.NewPricingService(env.db, nil)
+	salePrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:       maas.PriceKindSale,
+		TargetType: maas.PriceTargetModelRevision,
+		TargetID:   rev.ID,
+		Revision:   "sale-v1",
+		Expression: `tier("base", p * 4 + c * 16)`,
+	})
+	require.NoError(t, err)
+	salePrice, err = pricingSvc.PublishPriceRevision(t.Context(), salePrice.PublicID, salePrice.Version)
+	require.NoError(t, err)
+
+	costPrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:       maas.PriceKindCost,
+		TargetType: maas.PriceTargetModelRevision,
+		TargetID:   rev.ID,
+		Revision:   "cost-v1",
+		Expression: `tier("base", p * 1 + c * 5)`,
+	})
+	require.NoError(t, err)
+	costPrice, err = pricingSvc.PublishPriceRevision(t.Context(), costPrice.PublicID, costPrice.Version)
+	require.NoError(t, err)
+
+	// P1 #13: POST /admin/model-revisions/:revision/bindings enforces MaaSCatalogPublish for subsidy_approved=1
+	// and persists cost_price_revision_id, subsidy_approved, max_cost_per_operation.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-revisions/"+rev.PublicID+"/bindings", writeAdminToken, nil, map[string]any{
+		"channel_id":             11,
+		"upstream_model":         "b2-upstream",
+		"protocol":               "openai",
+		"cost_price_revision_id": costPrice.ID,
+		"subsidy_approved":       1,
+		"max_cost_per_operation": 50000,
+		"operation_scenarios":    []map[string]string{{"operation": "chat", "scenario": "text_generation"}},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/model-revisions/"+rev.PublicID+"/bindings", rootToken, nil, map[string]any{
+		"channel_id":             11,
+		"upstream_model":         "b2-upstream",
+		"protocol":               "openai",
+		"cost_price_revision_id": costPrice.ID,
+		"subsidy_approved":       1,
+		"max_cost_per_operation": 50000,
+		"operation_scenarios":    []map[string]string{{"operation": "chat", "scenario": "text_generation"}},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var binding maas.EndpointBinding
+	require.NoError(t, common.Unmarshal(envResp.Data, &binding))
+	assert.Equal(t, costPrice.ID, binding.CostPriceRevisionID)
+	assert.Equal(t, 1, binding.SubsidyApproved)
+	assert.Equal(t, int64(50000), binding.MaxCostPerOperation)
+
+	// P1 #15: Published revision binding immutability & last-active-binding guard.
+	require.NoError(t, env.db.Model(&maas.ModelRevision{}).Where("id = ?", rev.ID).Updates(map[string]any{
+		"sale_price_revision_id": salePrice.ID,
+		"lifecycle":              maas.RevisionLifecyclePublished,
+	}).Error)
+
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/admin/endpoint-bindings/"+binding.PublicID, rootToken, nil, map[string]any{
+		"channel_id":       99,
+		"expected_version": binding.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/admin/endpoint-bindings/"+binding.PublicID, rootToken, nil, map[string]any{
+		"upstream_model":   "other-upstream",
+		"expected_version": binding.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/admin/endpoint-bindings/"+binding.PublicID, rootToken, nil, map[string]any{
+		"execution_config": map[string]any{"timeout_ms": 5000},
+		"expected_version": binding.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/admin/endpoint-bindings/"+binding.PublicID, rootToken, nil, map[string]any{
+		"status":           maas.BindingStatusDisabled,
+		"expected_version": binding.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+
+	// --- Tenant lifecycle guardrails + Step-Up pre-checks + P1 #14 operation key scope ---
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
+		"name": "B2 Org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org orgSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/members", ownerToken, nil, map[string]any{
+		"user_id": adminMember.Id,
+		"role":    maas.OrgRoleAdmin,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	// OrgRoleAdmin cannot change org status (403).
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/organizations/"+org.PublicID, adminMemberToken, nil, map[string]any{
+		"status":           maas.StatusSuspended,
+		"expected_version": org.Version,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/projects", ownerToken, nil, map[string]any{
+		"name": "B2 Project",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var proj projectSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &proj))
+
+	// UpdateProject rejected when parent org is suspended (409).
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusSuspended).Error)
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/projects/"+proj.PublicID, ownerToken, nil, map[string]any{
+		"name":             "B2 Project Renamed",
+		"expected_version": proj.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusActive).Error)
+
+	// Archived -> active transition rejected on both org and project (409).
+	require.NoError(t, env.db.Model(&maas.Project{}).Where("id = ?", proj.ID).Update("status", maas.CatalogStatusArchived).Error)
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/projects/"+proj.PublicID, ownerToken, nil, map[string]any{
+		"status":           maas.StatusActive,
+		"expected_version": proj.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+	require.NoError(t, env.db.Model(&maas.Project{}).Where("id = ?", proj.ID).Update("status", maas.StatusActive).Error)
+
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.CatalogStatusArchived).Error)
+	rec, envResp = env.doJSON(t, http.MethodPatch, "/api/maas/v1/organizations/"+org.PublicID, ownerToken, nil, map[string]any{
+		"status":           maas.StatusActive,
+		"expected_version": org.Version,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
+	require.NoError(t, env.db.Model(&maas.Organization{}).Where("id = ?", org.ID).Update("status", maas.StatusActive).Error)
+
+	// P1 #15: createProjectKey validates ExpiresAt and Scopes BEFORE consuming single-use proof.
+	keyProof1 := issueProof(t, ownerIdentity, service.VerificationScopeMaaSKeyCreate, service.MaaSKeyCreateContext{
+		ProjectID: proj.PublicID,
+		Name:      "b2-key-1",
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+		"X-Security-Proof": keyProof1,
+	}, map[string]any{
+		"name":       "b2-key-1",
+		"expires_at": int64(1),
+		"scopes":     []map[string]any{},
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+		"X-Security-Proof": keyProof1,
+	}, map[string]any{
+		"name": "b2-key-1",
+		"scopes": []map[string]any{
+			{
+				"model_id":            mdl.PublicID,
+				"operation_scenarios": []map[string]string{{"operation": "chat", "scenario": "text_generation"}},
+			},
+		},
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	// Same proof still works for a valid key creation!
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+		"X-Security-Proof": keyProof1,
+	}, map[string]any{
+		"name":   "b2-key-1",
+		"scopes": []map[string]any{},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var key1 maas.CreateProjectKeyResult
+	require.NoError(t, common.Unmarshal(envResp.Data, &key1))
+
+	keyProof2 := issueProof(t, ownerIdentity, service.VerificationScopeMaaSKeyCreate, service.MaaSKeyCreateContext{
+		ProjectID: proj.PublicID,
+		Name:      "b2-key-2",
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+		"X-Security-Proof": keyProof2,
+	}, map[string]any{
+		"name":   "b2-key-2",
+		"scopes": []map[string]any{},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var key2 maas.CreateProjectKeyResult
+	require.NoError(t, common.Unmarshal(envResp.Data, &key2))
+
+	// P1 #14: GET /maas/v1/operations/:operation enforces ProjectKeyID ownership (404 for another key in same project).
+	var key1Row maas.ProjectKey
+	require.NoError(t, env.db.Where("public_id = ?", key1.Key.PublicID).First(&key1Row).Error)
+	opSvc := maas.NewOperationService(env.db)
+	op, _, err := opSvc.AdmitOperation(t.Context(), maas.AdmitOperationInput{
+		OrganizationID:     org.ID,
+		ProjectID:          proj.ID,
+		ProjectKeyID:       key1Row.ID,
+		OperationType:      "chat",
+		Scenario:           "text_generation",
+		RequestedModel:     mdl.PublicModelID,
+		CatalogModelID:     mdl.ID,
+		ResolvedRevisionID: rev.ID,
+		SalePriceRevID:     salePrice.ID,
+		PayloadHash:        maas.SHA256Hex("b2-scope-check"),
+		MaxChargeQuota:     1000,
+	})
+	require.NoError(t, err)
+
+	rec, _ = env.doJSON(t, http.MethodGet, "/maas/v1/operations/"+op.PublicID, key1.RawKey, nil, nil)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/operations/"+op.PublicID, key2.RawKey, nil, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	// P1 #15: transferOwnership validates ExpectedVersion and active TargetUserID BEFORE consuming proof.
+	transferProof := issueProof(t, ownerIdentity, service.VerificationScopeMaaSOrgTransferOwnership, service.MaaSOrgTransferOwnershipContext{
+		OrganizationID: org.PublicID,
+		TargetUserID:   adminMember.Id,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", ownerToken, map[string]string{
+		"X-Security-Proof": transferProof,
+	}, map[string]any{
+		"target_user_id":   adminMember.Id,
+		"expected_version": org.Version + 99,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "version_conflict", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", ownerToken, nil, map[string]any{
+		"target_user_id":   outsider.Id,
+		"expected_version": org.Version,
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	// Previously unburned transferProof now succeeds on valid transfer.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/transfer-ownership", ownerToken, map[string]string{
+		"X-Security-Proof": transferProof,
+	}, map[string]any{
+		"target_user_id":   adminMember.Id,
+		"expected_version": org.Version,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
 func containsMaaSControlPath(ruleKey string) bool {
 	return len(ruleKey) > 0 && (bytes.Contains([]byte(ruleKey), []byte(" /api/maas/v1/")) || bytes.HasSuffix([]byte(ruleKey), []byte(" /api/maas/v1")))
 }

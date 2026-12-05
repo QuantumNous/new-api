@@ -56,7 +56,10 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerErrorStatus } from '@/lib/server-error-message'
+import {
+  getServerErrorSources,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 
 import {
   addOrganizationMember,
@@ -137,6 +140,15 @@ function getMemberStatusLabel(
   if (status === 'active') return t('Active')
   if (status === 'revoked') return t('Revoked')
   return t(status)
+}
+
+function isVersionConflictError(error: unknown): boolean {
+  return (
+    getServerErrorStatus(error) === 409 &&
+    getServerErrorSources(error).some(
+      (source) => source.code === 'version_conflict'
+    )
+  )
 }
 
 function parsePositiveUserId(value: string): number | null {
@@ -273,7 +285,7 @@ export function MaaSMembersPanel(props: MaaSMembersPanelProps) {
       })
     },
     onError: (error, input) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setEditingOrgMember(null)
         void queryClient.invalidateQueries({
           queryKey: maasQueryKeys.organizationMembers(input.organizationId),
@@ -360,7 +372,7 @@ export function MaaSMembersPanel(props: MaaSMembersPanelProps) {
       })
     },
     onError: (error, input) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setTransferDialogOpen(false)
         void queryClient.invalidateQueries({
           queryKey: maasQueryKeys.organization(input.organizationId),
@@ -426,7 +438,7 @@ export function MaaSMembersPanel(props: MaaSMembersPanelProps) {
       })
     },
     onError: (error, input) => {
-      if (getServerErrorStatus(error) === 409) {
+      if (isVersionConflictError(error)) {
         setEditingProjectMember(null)
         void queryClient.invalidateQueries({
           queryKey: maasQueryKeys.projectMembers(activeOrgId, input.projectId),

@@ -82,6 +82,14 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
+	if HasMaaSAdmittedOperation(c) {
+		return
+	}
+	if c != nil {
+		if val, ok := c.Get("maas_principal"); ok && val != nil {
+			return
+		}
+	}
 	userId := c.GetInt("id")
 	tokenName := c.GetString("token_name")
 	modelName := c.GetString("original_model")

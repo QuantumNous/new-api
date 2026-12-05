@@ -3,6 +3,8 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +34,8 @@ const (
 	MaaSRequestHeadersContextKey = "maas_request_headers"
 	// MaaSRequestBodyContextKey stores the inspected request body for settlement rule evaluation.
 	MaaSRequestBodyContextKey = "maas_request_body"
+	// MaaSEstimatedPromptTokensKey stores the estimated prompt tokens (int64) on the Gin context.
+	MaaSEstimatedPromptTokensKey = "maas_estimated_prompt_tokens"
 
 	maxMaaSAdmissionInspectBytes = 64 * 1024
 )
@@ -132,6 +136,7 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 
 		var body []byte
 		var bodySize int64
+		var payloadHash string
 		var payload maasLanguageAdmissionPayload
 		if c.Request != nil && c.Request.Body != nil {
 			storage, err := common.GetBodyStorage(c)
@@ -139,6 +144,17 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
 				return
 			}
+			if _, err := storage.Seek(0, io.SeekStart); err != nil {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			hasher := sha256.New()
+			if _, err := io.Copy(hasher, storage); err != nil {
+				_, _ = storage.Seek(0, io.SeekStart)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			payloadHash = hex.EncodeToString(hasher.Sum(nil))
 			if _, err := storage.Seek(0, io.SeekStart); err != nil {
 				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
 				return
@@ -227,6 +243,10 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 			estimatedPromptTokens = max(effectiveSize/4, int64(1))
 		}
 
+		if payloadHash == "" {
+			payloadHash = maas.SHA256Hex("")
+		}
+
 		admissionSvc := maas.NewAdmissionService(model.DB, nil)
 		admitted, err := admissionSvc.AdmitLanguageOperation(
 			c.Request.Context(),
@@ -238,7 +258,7 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 				RequestID:             requestID,
 				RootRequestID:         rootRequestID,
 				ParentRequestID:       parentRequestID,
-				PayloadHash:           maas.SHA256Hex(string(body)),
+				PayloadHash:           payloadHash,
 				IdempotencyKey:        idempotencyKey,
 				EstimatedPromptTokens: estimatedPromptTokens,
 				MaxTokens:             maxTokens,
@@ -296,6 +316,7 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 		}
 		c.Set(MaaSRequestHeadersContextKey, headers)
 		c.Set(MaaSRequestBodyContextKey, body)
+		c.Set(MaaSEstimatedPromptTokensKey, estimatedPromptTokens)
 		c.Set(MaaSOperationStartedAtKey, time.Now())
 		c.Set(MaaSAdmittedOperationKey, admitted)
 
@@ -308,7 +329,8 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 			if c.Writer != nil {
 				status = c.Writer.Status()
 			}
-			if panicked != nil || c.IsAborted() || status >= http.StatusBadRequest {
+			clientDisconnected := c.Request != nil && c.Request.Context().Err() != nil
+			if panicked != nil || c.IsAborted() || status >= http.StatusBadRequest || clientDisconnected {
 				errCode := "handler_aborted"
 				errMsg := "downstream handler aborted or failed before operation settlement"
 				if panicked != nil {
@@ -317,8 +339,18 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 					if status < http.StatusInternalServerError {
 						status = http.StatusInternalServerError
 					}
+				} else if clientDisconnected && !c.IsAborted() && status < http.StatusBadRequest {
+					errCode = "client_disconnected"
+					errMsg = "client disconnected before operation settlement"
+					if status == 0 {
+						status = 499
+					}
 				}
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+				cleanupBase := context.Background()
+				if c.Request != nil {
+					cleanupBase = context.WithoutCancel(c.Request.Context())
+				}
+				cleanupCtx, cancel := context.WithTimeout(cleanupBase, 5*time.Second)
 				defer cancel()
 				_ = admissionSvc.FailAndReleaseLanguageOperation(cleanupCtx, maas.FailLanguageInput{
 					OrganizationID: admitted.Operation.OrganizationID,

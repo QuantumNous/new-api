@@ -361,6 +361,9 @@ export async function createAdminRevisionBinding(
     protocol: string
     plugin_version_id?: number
     operation_scenarios: OperationScenario[]
+    cost_price_revision_id?: number
+    subsidy_approved?: number
+    max_cost_per_operation?: number
   },
   signal?: AbortSignal
 ): Promise<AdminEndpointBinding> {

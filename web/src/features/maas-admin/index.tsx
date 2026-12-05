@@ -187,6 +187,52 @@ function getLifecycleVariant(
   return 'neutral'
 }
 
+function getReadinessGateLabel(
+  gate: string,
+  t: (key: string) => string
+): string {
+  switch (gate) {
+    case 'schema':
+      return t('Schema')
+    case 'route':
+      return t('Route')
+    case 'evidence':
+      return t('Evidence')
+    case 'pricing':
+      return t('Pricing')
+    case 'funding':
+      return t('Funding')
+    case 'delivery':
+      return t('Delivery')
+    default:
+      return gate
+  }
+}
+
+function getReadinessReasonLabel(
+  reason: string,
+  t: (key: string) => string
+): string {
+  switch (reason) {
+    case 'preview_revision_not_ready':
+      return t('Preview revision not ready')
+    case 'evidence_not_ready':
+      return t('Trusted verification evidence not ready')
+    case 'pricing_not_ready':
+      return t('Pricing not ready')
+    case 'funding_not_ready':
+      return t('Funding not ready')
+    case 'route_not_ready':
+      return t('Route not ready')
+    case 'schema_not_validated':
+      return t('Schema not validated')
+    case 'delivery_not_ready':
+      return t('Delivery not ready')
+    default:
+      return reason
+  }
+}
+
 const DEFAULT_CAPABILITY_SCHEMA_TEMPLATE = JSON.stringify(
   {
     modalities: ['text'],
@@ -259,6 +305,8 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const [bindingScenarios, setBindingScenarios] = React.useState<
     OperationScenario[]
   >([{ operation: 'chat', scenario: 'default' }])
+  const [bindingCostPriceRevisionId, setBindingCostPriceRevisionId] =
+    React.useState('0')
   const [editingBinding, setEditingBinding] =
     React.useState<AdminEndpointBinding | null>(null)
   const [selectedBindingId, setSelectedBindingId] = React.useState<
@@ -268,6 +316,8 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const [selectedModelId, setSelectedModelId] = React.useState<string | null>(
     null
   )
+  const [selectedModelRecord, setSelectedModelRecord] =
+    React.useState<AdminCatalogModel | null>(null)
   const [selectedRevisionId, setSelectedRevisionId] = React.useState<
     string | null
   >(null)
@@ -318,6 +368,16 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       ),
   })
 
+  const productOptionsQuery = useQuery({
+    queryKey: maasQueryKeys.adminProducts({
+      page: 1,
+      size: 100,
+    }),
+    queryFn: ({ signal }) =>
+      listAdminModelProducts({ page: 1, size: 100 }, signal),
+    enabled: canWrite,
+  })
+
   const modelsQuery = useQuery({
     queryKey: maasQueryKeys.adminCatalogModels({
       page: modelsPage,
@@ -335,21 +395,48 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     [productsQuery.data?.items]
   )
 
+  const productOptions = React.useMemo(
+    () => productOptionsQuery.data?.items ?? products,
+    [productOptionsQuery.data?.items, products]
+  )
+
   const models = React.useMemo(
     () => modelsQuery.data?.items ?? [],
     [modelsQuery.data?.items]
   )
 
-  const selectedModel = React.useMemo(
-    () => models.find((m) => m.public_id === selectedModelId) ?? null,
-    [models, selectedModelId]
-  )
+  const selectedModel = React.useMemo(() => {
+    if (!selectedModelId) return null
+    const fromPage = models.find((m) => m.public_id === selectedModelId)
+    if (fromPage) return fromPage
+    if (selectedModelRecord?.public_id === selectedModelId) {
+      return selectedModelRecord
+    }
+    return null
+  }, [models, selectedModelId, selectedModelRecord])
 
   React.useEffect(() => {
     if (!selectedModelId && models.length > 0) {
       setSelectedModelId(models[0].public_id)
+      setSelectedModelRecord(models[0])
+      return
+    }
+    if (!selectedModelId) return
+    const fromPage = models.find((m) => m.public_id === selectedModelId)
+    if (fromPage) {
+      setSelectedModelRecord(fromPage)
     }
   }, [selectedModelId, models])
+
+  React.useEffect(() => {
+    if (
+      createModelDialogOpen &&
+      !newModelProductId &&
+      productOptions.length > 0
+    ) {
+      setNewModelProductId(String(productOptions[0].id))
+    }
+  }, [createModelDialogOpen, newModelProductId, productOptions])
 
   const revisionsQuery = useQuery({
     queryKey: maasQueryKeys.adminModelRevisions(selectedModelId ?? ''),
@@ -400,13 +487,20 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const publishedSalePricesQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.priceRevisions({
       kind: 'sale',
+      target_type: 'model_revision',
       status: 'published',
       page: 1,
       size: 100,
     }),
     queryFn: ({ signal }) =>
       listAdminPriceRevisions(
-        { kind: 'sale', status: 'published', page: 1, size: 100 },
+        {
+          kind: 'sale',
+          target_type: 'model_revision',
+          status: 'published',
+          page: 1,
+          size: 100,
+        },
         signal
       ),
     enabled: canReadBilling,
@@ -415,13 +509,20 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const publishedCostPricesQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.priceRevisions({
       kind: 'cost',
+      target_type: 'endpoint_binding',
       status: 'published',
       page: 1,
       size: 100,
     }),
     queryFn: ({ signal }) =>
       listAdminPriceRevisions(
-        { kind: 'cost', status: 'published', page: 1, size: 100 },
+        {
+          kind: 'cost',
+          target_type: 'endpoint_binding',
+          status: 'published',
+          page: 1,
+          size: 100,
+        },
         signal
       ),
     enabled: canReadBilling,
@@ -430,7 +531,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const publishedSalePrices = React.useMemo(
     () =>
       (publishedSalePricesQuery.data?.items ?? []).filter(
-        (r) => r.kind === 'sale'
+        (r) => r.kind === 'sale' && r.target_type === 'model_revision'
       ),
     [publishedSalePricesQuery.data?.items]
   )
@@ -438,7 +539,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const publishedCostPrices = React.useMemo(
     () =>
       (publishedCostPricesQuery.data?.items ?? []).filter(
-        (r) => r.kind === 'cost'
+        (r) => r.kind === 'cost' && r.target_type === 'endpoint_binding'
       ),
     [publishedCostPricesQuery.data?.items]
   )
@@ -522,6 +623,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       setNewPublicModelId('')
       setNewModelVisibility('private')
       setSelectedModelId(created.public_id)
+      setSelectedModelRecord(created)
       setSelectedRevisionId(null)
       setPublishConflict(null)
       toast.success(t('Catalog model created'))
@@ -546,8 +648,11 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         status: input.status,
         expected_version: input.model.version,
       }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       setEditingModel(null)
+      if (updated.public_id === selectedModelId) {
+        setSelectedModelRecord(updated)
+      }
       toast.success(t('Catalog model updated'))
       void queryClient.invalidateQueries({
         queryKey: ['maas', 'admin', 'catalog-models'],
@@ -583,7 +688,10 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         preview_revision_id: input.previewRevisionId,
         expected_version: input.model.version,
       }),
-    onSuccess: (_updated, input) => {
+    onSuccess: (updated, input) => {
+      if (updated.public_id === selectedModelId) {
+        setSelectedModelRecord(updated)
+      }
       toast.success(
         input.previewRevisionId === 0
           ? t('Preview revision cleared')
@@ -620,7 +728,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
 
   const handleOpenCreateModelDialog = () => {
     setNewPublicModelId('')
-    setNewModelProductId(products[0] ? String(products[0].id) : '')
+    setNewModelProductId(productOptions[0] ? String(productOptions[0].id) : '')
     setNewModelVisibility('private')
     setCreateModelDialogOpen(true)
   }
@@ -638,6 +746,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     setBindingUpstreamModel('')
     setBindingProtocol('openai')
     setBindingScenarios([{ operation: 'chat', scenario: 'default' }])
+    setBindingCostPriceRevisionId('0')
     setCreateBindingDialogOpen(true)
   }
 
@@ -743,12 +852,16 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       upstream_model: string
       protocol: string
       operation_scenarios: OperationScenario[]
+      cost_price_revision_id?: number
     }) =>
       createAdminRevisionBinding(input.revisionId, {
         channel_id: input.channel_id,
         upstream_model: input.upstream_model,
         protocol: input.protocol,
         operation_scenarios: input.operation_scenarios,
+        ...(input.cost_price_revision_id !== undefined
+          ? { cost_price_revision_id: input.cost_price_revision_id }
+          : {}),
       }),
     onSuccess: (_created, input) => {
       setCreateBindingDialogOpen(false)
@@ -756,6 +869,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       setBindingUpstreamModel('')
       setBindingProtocol('openai')
       setBindingScenarios([{ operation: 'chat', scenario: 'default' }])
+      setBindingCostPriceRevisionId('0')
       toast.success(t('Endpoint binding created'))
       void queryClient.invalidateQueries({
         queryKey: maasQueryKeys.adminRevisionBindings(input.revisionId),
@@ -1090,6 +1204,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
               }
               onClick={() => {
                 setSelectedModelId(row.public_id)
+                setSelectedModelRecord(row)
                 setSelectedRevisionId(null)
                 setPublishConflict(null)
               }}
@@ -1443,15 +1558,23 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
           {readinessEntries.map(([gate, item]) => {
             const isReady = item.status === 'ready'
             const firstReason = item.reasons?.[0]
+            let gateStatusLabel = t('Not Ready')
+            if (isReady) {
+              gateStatusLabel = t('Ready')
+            } else if (firstReason) {
+              gateStatusLabel = getReadinessReasonLabel(firstReason, t)
+            }
             return (
               <div
                 key={gate}
                 data-testid={`maas-readiness-gate-${gate}`}
                 className='flex items-center justify-between rounded-md border px-3 py-2 text-sm'
               >
-                <span className='font-medium capitalize'>{gate}</span>
+                <span className='font-medium'>
+                  {getReadinessGateLabel(gate, t)}
+                </span>
                 <StatusBadge
-                  label={isReady ? t('Ready') : (firstReason ?? t('Not Ready'))}
+                  label={gateStatusLabel}
                   variant={isReady ? 'success' : 'danger'}
                   copyable={false}
                 />
@@ -1505,7 +1628,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
                       <div className='flex flex-wrap gap-1'>
                         {reasons.map((reason) => (
                           <Badge key={reason} variant='destructive'>
-                            {reason}
+                            {getReadinessReasonLabel(reason, t)}
                           </Badge>
                         ))}
                       </div>
@@ -1524,7 +1647,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
           >
             {notReadyReasons.map((reason) => (
               <Badge key={reason} variant='destructive'>
-                {reason}
+                {getReadinessReasonLabel(reason, t)}
               </Badge>
             ))}
           </div>
@@ -1608,7 +1731,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
           <Button
             type='button'
             size='sm'
-            disabled={!canWrite || products.length === 0}
+            disabled={!canWrite || productOptions.length === 0}
             onClick={handleOpenCreateModelDialog}
           >
             <Plus className='mr-1.5 size-4' aria-hidden='true' />
@@ -1892,7 +2015,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
               value={newModelProductId}
               onChange={(event) => setNewModelProductId(event.target.value)}
             >
-              {products.map((prod) => (
+              {productOptions.map((prod) => (
                 <NativeSelectOption
                   key={prod.public_id}
                   value={String(prod.id)}
@@ -2093,6 +2216,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             setBindingUpstreamModel('')
             setBindingProtocol('openai')
             setBindingScenarios([{ operation: 'chat', scenario: 'default' }])
+            setBindingCostPriceRevisionId('0')
           }
         }}
         title={t('Add Endpoint Binding')}
@@ -2108,12 +2232,17 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             const parsedChannelId = Number(bindingChannelId)
             const trimmedUpstream = bindingUpstreamModel.trim()
             const trimmedProtocol = bindingProtocol.trim()
+            const trimmedCostPriceId = bindingCostPriceRevisionId.trim()
+            const parsedCostPriceId =
+              trimmedCostPriceId === '' ? 0 : Number(trimmedCostPriceId)
             if (
               !Number.isInteger(parsedChannelId) ||
               parsedChannelId <= 0 ||
               !trimmedUpstream ||
               !trimmedProtocol ||
-              bindingScenarios.length === 0
+              bindingScenarios.length === 0 ||
+              !Number.isInteger(parsedCostPriceId) ||
+              parsedCostPriceId < 0
             ) {
               return
             }
@@ -2123,6 +2252,9 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
               upstream_model: trimmedUpstream,
               protocol: trimmedProtocol,
               operation_scenarios: bindingScenarios,
+              ...(parsedCostPriceId > 0
+                ? { cost_price_revision_id: parsedCostPriceId }
+                : {}),
             })
           }}
         >
@@ -2164,6 +2296,27 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             onChange={setBindingScenarios}
             testId='maas-binding-selected-scenarios'
           />
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-admin-binding-cost-price-id'>
+              {t('Cost Price Revision ID')}
+            </Label>
+            <NativeSelect
+              id='maas-admin-binding-cost-price-id'
+              aria-label={t('Cost Price Revision ID')}
+              className='w-full'
+              value={bindingCostPriceRevisionId}
+              onChange={(event) =>
+                setBindingCostPriceRevisionId(event.target.value)
+              }
+            >
+              <NativeSelectOption value='0'>{t('None (0)')}</NativeSelectOption>
+              {publishedCostPrices.map((rev) => (
+                <NativeSelectOption key={rev.id} value={String(rev.id)}>
+                  {`#${rev.id} · ${rev.public_id} · ${rev.revision}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
           <div className='flex justify-end gap-2 pt-2'>
             <Button
               type='button'
@@ -2192,6 +2345,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
       <EditBindingDialog
         binding={editingBinding}
         costPriceRevisions={publishedCostPrices}
+        canPublish={canPublish}
         isPending={updateBindingMutation.isPending}
         onClose={() => setEditingBinding(null)}
         onSubmit={(input) => updateBindingMutation.mutate(input)}

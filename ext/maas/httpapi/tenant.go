@@ -222,6 +222,14 @@ func (h *tenantHandler) transferOwnership(c *gin.Context) {
 		writeError(c, fmt.Errorf("%w: cannot transfer ownership to yourself", maas.ErrInvalidInput))
 		return
 	}
+	if orgDetail.Organization.Version != input.ExpectedVersion {
+		writeError(c, maas.ErrVersionConflict)
+		return
+	}
+	if err := h.svc.VerifyActiveOrganizationMember(c.Request.Context(), orgDetail.Organization.ID, input.TargetUserID); err != nil {
+		writeError(c, err)
+		return
+	}
 
 	proofCtx, err := common.Marshal(service.MaaSOrgTransferOwnershipContext{
 		OrganizationID: orgPublicID,
