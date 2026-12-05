@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	rootcommon "github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -14,6 +15,17 @@ import (
 func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.Request) error {
 	if info.ChannelMeta == nil {
 		info.ChannelMeta = &relaycommon.ChannelMeta{}
+	}
+
+	if c != nil {
+		if maasUpstreamModel := strings.TrimSpace(c.GetString("maas_upstream_model")); maasUpstreamModel != "" {
+			info.UpstreamModelName = maasUpstreamModel
+			info.IsModelMapped = info.OriginModelName != "" && info.OriginModelName != maasUpstreamModel
+			if request != nil {
+				request.SetModelName(info.UpstreamModelName)
+			}
+			return nil
+		}
 	}
 
 	// map model name

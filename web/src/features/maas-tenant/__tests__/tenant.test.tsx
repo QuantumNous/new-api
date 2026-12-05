@@ -1899,15 +1899,22 @@ describe('MaaSTenantWorkspace', () => {
       initialProjectId: 'proj_one',
     })
 
-    expect(
-      await screen.findByTestId('maas-billing-available-quota')
-    ).toHaveTextContent('80,000 USD')
-    expect(screen.getByTestId('maas-billing-reserved-quota')).toHaveTextContent(
-      '5,000 USD'
+    const availableQuotaEl = await screen.findByTestId(
+      'maas-billing-available-quota'
     )
-    expect(
-      screen.getByTestId('maas-billing-threshold-quota')
-    ).toHaveTextContent('100,000 USD')
+    expect(availableQuotaEl).toHaveTextContent('$0.16')
+    expect(availableQuotaEl).toHaveTextContent('80,000 quota')
+    expect(availableQuotaEl).not.toHaveTextContent('80,000 USD')
+
+    const reservedQuotaEl = screen.getByTestId('maas-billing-reserved-quota')
+    expect(reservedQuotaEl).toHaveTextContent('$0.01')
+    expect(reservedQuotaEl).toHaveTextContent('5,000 quota')
+    expect(reservedQuotaEl).not.toHaveTextContent('5,000 USD')
+
+    const thresholdQuotaEl = screen.getByTestId('maas-billing-threshold-quota')
+    expect(thresholdQuotaEl).toHaveTextContent('$0.2')
+    expect(thresholdQuotaEl).toHaveTextContent('100,000 quota')
+    expect(thresholdQuotaEl).not.toHaveTextContent('100,000 USD')
     expect(screen.getByTestId('maas-low-balance-warning')).toBeInTheDocument()
     expect(screen.getByTestId('maas-billing-freeze-reason')).toHaveTextContent(
       'chargeback_review'

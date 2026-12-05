@@ -21,7 +21,10 @@ import { createFileRoute } from '@tanstack/react-router'
 import { Main } from '@/components/layout'
 import { MaaSAdminWorkspace } from '@/features/maas-admin'
 import {
+  canPublishMaaSBilling,
   canPublishMaaSCatalog,
+  canReadMaaSBilling,
+  canWriteMaaSBilling,
   canWriteMaaSCatalog,
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
@@ -33,6 +36,9 @@ function MaaSAdminRoute() {
       <MaaSAdminWorkspace
         canWrite={canWriteMaaSCatalog(user)}
         canPublish={canPublishMaaSCatalog(user)}
+        canReadBilling={canReadMaaSBilling(user)}
+        canWriteBilling={canWriteMaaSBilling(user)}
+        canPublishBilling={canPublishMaaSBilling(user)}
       />
     </Main>
   )

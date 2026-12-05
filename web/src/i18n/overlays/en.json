@@ -34,6 +34,7 @@
     "Billing Expression": "Billing Expression",
     "Billing Operations": "Billing Operations",
     "Billing account unavailable": "Billing account unavailable",
+    "Billing administration requires maas.billing:read permission.": "Billing administration requires maas.billing:read permission.",
     "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.": "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.",
     "Business Key": "Business Key",
     "Business Reference": "Business Reference",
@@ -67,7 +68,9 @@
     "Confirm Revoke": "Confirm Revoke",
     "Confirm Transfer": "Confirm Transfer",
     "Confirm your identity before creating a project key.": "Confirm your identity before creating a project key.",
+    "Confirm your identity before crediting quota to this organization.": "Confirm your identity before crediting quota to this organization.",
     "Confirm your identity before publishing this model revision.": "Confirm your identity before publishing this model revision.",
+    "Confirm your identity before publishing this price revision.": "Confirm your identity before publishing this price revision.",
     "Confirm your identity before transferring organization ownership.": "Confirm your identity before transferring organization ownership.",
     "Connect to New API model services with support for multiple task plugins": "Connect to HMaas model services with support for multiple task plugins",
     "Consecutive failures required to open the circuit.": "Consecutive failures required to open the circuit.",
@@ -540,7 +543,9 @@
     "Verified At": "Verified At",
     "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.": "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.",
     "Verify key creation": "Verify key creation",
+    "Verify organization deposit": "Verify organization deposit",
     "Verify ownership transfer": "Verify ownership transfer",
+    "Verify price revision publication": "Verify price revision publication",
     "Verify revision publication": "Verify revision publication",
     "View Capability Schema": "View Capability Schema",
     "View MaaS model products, catalog models, revisions, bindings, and capability verifications.": "View MaaS model products, catalog models, revisions, bindings, and capability verifications.",
@@ -574,6 +579,7 @@
     "e.g. v1": "e.g. v1",
     "{{count}} negative margin": "{{count}} negative margin",
     "{{count}} probe scenarios have cost exceeding sale price.": "{{count}} probe scenarios have cost exceeding sale price.",
-    "{{models}} models / {{scenarios}} scenarios": "{{models}} models / {{scenarios}} scenarios"
+    "{{models}} models / {{scenarios}} scenarios": "{{models}} models / {{scenarios}} scenarios",
+    "{{quota}} quota": "{{quota}} quota"
   }
 }

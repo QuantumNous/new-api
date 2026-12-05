@@ -26,6 +26,7 @@ export type AdminCapabilities = AdminPermissionMatrix
 export const ADMIN_PERMISSION_RESOURCES = {
   AUDIT: 'audit',
   CHANNEL: 'channel',
+  MAAS_BILLING: 'maas.billing',
   MAAS_CATALOG: 'maas.catalog',
   TASK_PLUGIN: 'task_plugin',
 } as const
@@ -111,6 +112,34 @@ export function canPublishMaaSCatalog(
   return hasPermission(
     user,
     ADMIN_PERMISSION_RESOURCES.MAAS_CATALOG,
+    ADMIN_PERMISSION_ACTIONS.PUBLISH
+  )
+}
+
+export function canReadMaaSBilling(user: AuthUser | null | undefined): boolean {
+  return hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.MAAS_BILLING,
+    ADMIN_PERMISSION_ACTIONS.READ
+  )
+}
+
+export function canWriteMaaSBilling(
+  user: AuthUser | null | undefined
+): boolean {
+  return hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.MAAS_BILLING,
+    ADMIN_PERMISSION_ACTIONS.WRITE
+  )
+}
+
+export function canPublishMaaSBilling(
+  user: AuthUser | null | undefined
+): boolean {
+  return hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.MAAS_BILLING,
     ADMIN_PERMISSION_ACTIONS.PUBLISH
   )
 }

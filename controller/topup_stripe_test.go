@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
@@ -192,5 +193,138 @@ func TestStripeWebhookRetryableErrorsAndIdempotency(t *testing.T) {
 		payload := `{"id":"evt_async_fail","type":"checkout.session.async_payment_failed","data":{"object":{"client_reference_id":"ref_pending_transient"}}}`
 		rec := sendWebhook(payload, signStripeWebhookPayload(payload, webhookSecret, now))
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	})
+}
+
+func TestStripeWebhookMaaSDepositCurrencyAndAudit(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+
+	oldAPISecret := setting.StripeApiSecret
+	oldWebhookSecret := setting.StripeWebhookSecret
+	oldPriceID := setting.StripePriceId
+	oldDB := model.DB
+	oldLogDB := model.LOG_DB
+	oldQuotaPerUnit := common.QuotaPerUnit
+
+	const webhookSecret = "whsec_test_maas_deposit"
+	setting.StripeApiSecret = "sk_test_maas_deposit"
+	setting.StripeWebhookSecret = webhookSecret
+	setting.StripePriceId = "price_test_maas_deposit"
+	common.QuotaPerUnit = 500000
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, maas.MigrateMaaS(db))
+	model.DB = db
+	model.LOG_DB = db
+
+	t.Cleanup(func() {
+		setting.StripeApiSecret = oldAPISecret
+		setting.StripeWebhookSecret = oldWebhookSecret
+		setting.StripePriceId = oldPriceID
+		model.DB = oldDB
+		model.LOG_DB = oldLogDB
+		common.QuotaPerUnit = oldQuotaPerUnit
+		if sqlDB, dbErr := db.DB(); dbErr == nil {
+			require.NoError(t, sqlDB.Close())
+		}
+	})
+
+	now := time.Now().Unix()
+	activeOrg := maas.Organization{
+		PublicID:    "org_stripe_active_1",
+		Name:        "Active MaaS Org",
+		OwnerUserID: 201,
+		Status:      maas.StatusActive,
+		Version:     1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, db.Create(&activeOrg).Error)
+
+	suspendedOrg := maas.Organization{
+		PublicID:    "org_stripe_suspended_1",
+		Name:        "Suspended MaaS Org",
+		OwnerUserID: 202,
+		Status:      maas.StatusSuspended,
+		Version:     1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, db.Create(&suspendedOrg).Error)
+
+	gin.SetMode(gin.TestMode)
+	sendWebhook := func(payload string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader(payload))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		ctx.Request.Header.Set("Stripe-Signature", signStripeWebhookPayload(payload, webhookSecret, now))
+		StripeWebhook(ctx)
+		return recorder
+	}
+
+	t.Run("non-USD currency rejected and audited in PaymentEvent", func(t *testing.T) {
+		payload := `{"id":"evt_maas_eur_1","type":"checkout.session.completed","data":{"object":{"id":"cs_maas_eur_1","status":"complete","payment_status":"paid","amount_total":1000,"currency":"eur","metadata":{"maas_org_id":"org_stripe_active_1"}}}}`
+		rec := sendWebhook(payload)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var pe maas.PaymentEvent
+		require.NoError(t, db.Where("provider = ? AND provider_event_id = ?", "stripe", "evt_maas_eur_1").First(&pe).Error)
+		assert.Equal(t, maas.PaymentEventStateFailed, pe.State)
+		assert.Equal(t, activeOrg.ID, pe.OrganizationID)
+		assert.Equal(t, "EUR", pe.Currency)
+		assert.Equal(t, "cs_maas_eur_1", pe.ProviderOrderID)
+		assert.Contains(t, pe.ErrorMessage, "only USD is supported")
+
+		var acctCount int64
+		require.NoError(t, db.Model(&maas.BillingAccount{}).Where("organization_id = ?", activeOrg.ID).Count(&acctCount).Error)
+		assert.Equal(t, int64(0), acctCount)
+	})
+
+	t.Run("inactive and missing orgs rejected and audited in PaymentEvent", func(t *testing.T) {
+		inactivePayload := `{"id":"evt_maas_inactive_1","type":"checkout.session.completed","data":{"object":{"id":"cs_maas_inactive_1","status":"complete","payment_status":"paid","amount_total":1000,"currency":"usd","metadata":{"maas_org_id":"org_stripe_suspended_1"}}}}`
+		rec := sendWebhook(inactivePayload)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var peInactive maas.PaymentEvent
+		require.NoError(t, db.Where("provider = ? AND provider_event_id = ?", "stripe", "evt_maas_inactive_1").First(&peInactive).Error)
+		assert.Equal(t, maas.PaymentEventStateFailed, peInactive.State)
+		assert.Equal(t, suspendedOrg.ID, peInactive.OrganizationID)
+		assert.Equal(t, "cs_maas_inactive_1", peInactive.ProviderOrderID)
+
+		missingPayload := `{"id":"evt_maas_missing_1","type":"checkout.session.completed","data":{"object":{"id":"cs_maas_missing_1","status":"complete","payment_status":"paid","amount_total":1000,"currency":"usd","metadata":{"maas_org_id":"org_does_not_exist"}}}}`
+		rec = sendWebhook(missingPayload)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var peMissing maas.PaymentEvent
+		require.NoError(t, db.Where("provider = ? AND provider_event_id = ?", "stripe", "evt_maas_missing_1").First(&peMissing).Error)
+		assert.Equal(t, maas.PaymentEventStateFailed, peMissing.State)
+		assert.Equal(t, int64(0), peMissing.OrganizationID)
+		assert.Equal(t, "cs_maas_missing_1", peMissing.ProviderOrderID)
+	})
+
+	t.Run("valid USD deposit credits account with session id fallback and deduplicates across events", func(t *testing.T) {
+		payload1 := `{"id":"evt_maas_usd_1","type":"checkout.session.completed","data":{"object":{"id":"cs_maas_usd_1","status":"complete","payment_status":"paid","amount_total":1000,"currency":"usd","metadata":{"maas_org_id":"org_stripe_active_1"}}}}`
+		rec := sendWebhook(payload1)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var acct maas.BillingAccount
+		require.NoError(t, db.Where("organization_id = ?", activeOrg.ID).First(&acct).Error)
+		assert.Equal(t, int64(5_000_000), acct.AvailableQuota)
+
+		var pe maas.PaymentEvent
+		require.NoError(t, db.Where("provider = ? AND provider_event_id = ?", "stripe", "evt_maas_usd_1").First(&pe).Error)
+		assert.Equal(t, maas.PaymentEventStateApplied, pe.State)
+		assert.Equal(t, "cs_maas_usd_1", pe.ProviderOrderID)
+
+		// Second webhook for the same Checkout Session ID with a different event ID must not double-credit.
+		payload2 := `{"id":"evt_maas_usd_2","type":"checkout.session.async_payment_succeeded","data":{"object":{"id":"cs_maas_usd_1","status":"complete","payment_status":"paid","amount_total":1000,"currency":"usd","metadata":{"maas_org_id":"org_stripe_active_1"}}}}`
+		rec = sendWebhook(payload2)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var acctAfter maas.BillingAccount
+		require.NoError(t, db.Where("organization_id = ?", activeOrg.ID).First(&acctAfter).Error)
+		assert.Equal(t, int64(5_000_000), acctAfter.AvailableQuota)
 	})
 }

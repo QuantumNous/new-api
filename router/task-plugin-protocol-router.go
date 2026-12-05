@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -29,8 +30,15 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 	case "openai_responses.create":
 		return []gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth(),
-			middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
+			middleware.ModelRequestRateLimit(), middleware.MaaSLanguageAdmissionByPath(),
+			skipWhenMaaSAdmitted(middleware.RouteTaskPluginEndpoint()),
+			skipWhenMaaSAdmitted(middleware.PrepareTaskPluginEndpoint()),
+			middleware.Distribute(),
 			func(c *gin.Context) {
+				if service.HasMaaSAdmittedOperation(c) {
+					controller.Relay(c, types.RelayFormatOpenAIResponses)
+					return
+				}
 				controller.RelayTaskPluginEndpoint(c, func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIResponses) })
 			},
 		}, nil
@@ -56,5 +64,15 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 		return []gin.HandlerFunc{middleware.RouteTag("relay"), middleware.TokenAuth(), controller.VideoProxy}, nil
 	default:
 		return nil, fmt.Errorf("host protocol registry operation %s.%s has no handler", protocol, operation)
+	}
+}
+
+func skipWhenMaaSAdmitted(handler gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if service.HasMaaSAdmittedOperation(c) {
+			c.Next()
+			return
+		}
+		handler(c)
 	}
 }

@@ -44,6 +44,10 @@ import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TitledCard } from '@/components/ui/titled-card'
 import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
@@ -134,6 +138,30 @@ function formatLatencyMs(
     return '-'
   }
   return `${formatNumber(value, locale)} ms`
+}
+
+function formatBillingQuotaMonetary(
+  quota: number,
+  currency: string | undefined,
+  locale: string | undefined
+): string {
+  const quotaPerUnit = getCurrencyDisplay().config.quotaPerUnit
+  const amount = quota / quotaPerUnit
+  const normalizedCurrency = currency?.trim().toUpperCase()
+  if (!normalizedCurrency || normalizedCurrency === 'USD') {
+    return formatBillingCurrencyFromUSD(amount, { locale })
+  }
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: normalizedCurrency,
+      currencyDisplay: 'narrowSymbol',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: Math.abs(amount) >= 1 ? 2 : 4,
+    }).format(amount)
+  } catch {
+    return formatBillingCurrencyFromUSD(amount, { locale })
+  }
 }
 
 interface PaginationBarProps {
@@ -735,48 +763,60 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
             <div className='text-muted-foreground text-xs'>
               {t('Available Quota')}
             </div>
-            <div
-              className='mt-1 font-mono text-lg font-semibold'
-              data-testid='maas-billing-available-quota'
-            >
-              {formatNumber(account.available_quota, locale)}
-              {account.currency && (
-                <span className='text-muted-foreground ml-1.5 text-xs font-normal'>
-                  {` ${account.currency}`}
-                </span>
-              )}
+            <div className='mt-1' data-testid='maas-billing-available-quota'>
+              <div className='font-mono text-lg font-semibold'>
+                {formatBillingQuotaMonetary(
+                  account.available_quota,
+                  account.currency,
+                  locale
+                )}
+              </div>
+              <div className='text-muted-foreground font-mono text-xs'>
+                {t('{{quota}} quota', {
+                  quota: formatNumber(account.available_quota, locale),
+                })}
+              </div>
             </div>
           </div>
           <div className='rounded-lg border p-3'>
             <div className='text-muted-foreground text-xs'>
               {t('Reserved Quota')}
             </div>
-            <div
-              className='mt-1 font-mono text-lg font-semibold'
-              data-testid='maas-billing-reserved-quota'
-            >
-              {formatNumber(account.reserved_quota, locale)}
-              {account.currency && (
-                <span className='text-muted-foreground ml-1.5 text-xs font-normal'>
-                  {` ${account.currency}`}
-                </span>
-              )}
+            <div className='mt-1' data-testid='maas-billing-reserved-quota'>
+              <div className='font-mono text-lg font-semibold'>
+                {formatBillingQuotaMonetary(
+                  account.reserved_quota,
+                  account.currency,
+                  locale
+                )}
+              </div>
+              <div className='text-muted-foreground font-mono text-xs'>
+                {t('{{quota}} quota', {
+                  quota: formatNumber(account.reserved_quota, locale),
+                })}
+              </div>
             </div>
           </div>
           <div className='rounded-lg border p-3'>
             <div className='text-muted-foreground text-xs'>
               {t('Low Balance Threshold')}
             </div>
-            <div
-              className='mt-1 font-mono text-lg font-semibold'
-              data-testid='maas-billing-threshold-quota'
-            >
-              {formatNumber(account.low_balance_threshold_quota, locale)}
-              {account.currency && (
-                <span className='text-muted-foreground ml-1.5 text-xs font-normal'>
-                  {` ${account.currency}`}
-                </span>
-              )}
+            <div className='mt-1' data-testid='maas-billing-threshold-quota'>
+              <div className='font-mono text-lg font-semibold'>
+                {formatBillingQuotaMonetary(
+                  account.low_balance_threshold_quota,
+                  account.currency,
+                  locale
+                )}
+              </div>
+              <div className='text-muted-foreground font-mono text-xs'>
+                {t('{{quota}} quota', {
+                  quota: formatNumber(
+                    account.low_balance_threshold_quota,
+                    locale
+                  ),
+                })}
+              </div>
             </div>
           </div>
           <div className='rounded-lg border p-3'>

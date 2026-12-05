@@ -375,10 +375,21 @@ describe('MaaSAdminWorkspace', () => {
   })
 
   test('displays products, models, revisions, bindings (with channel & status), and A06 per-scenario readiness', async () => {
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -426,10 +437,21 @@ describe('MaaSAdminWorkspace', () => {
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -493,10 +515,21 @@ describe('MaaSAdminWorkspace', () => {
       },
     })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -631,10 +664,21 @@ describe('MaaSAdminWorkspace', () => {
       },
     })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -710,10 +754,21 @@ describe('MaaSAdminWorkspace', () => {
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -753,10 +808,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -849,10 +915,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -914,10 +991,21 @@ describe('MaaSAdminWorkspace', () => {
       },
     })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -974,10 +1062,21 @@ describe('MaaSAdminWorkspace', () => {
       },
     })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1020,10 +1119,21 @@ describe('MaaSAdminWorkspace', () => {
   })
 
   test('loads and renders A05 verification history when clicking Verifications on a binding', async () => {
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1043,10 +1153,21 @@ describe('MaaSAdminWorkspace', () => {
   test('renders Prev/Next pagination for products and models when total exceeds page size', async () => {
     setupDefaultGets({ productsTotal: 25, modelsTotal: 25 })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1141,10 +1262,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1216,10 +1348,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1312,10 +1455,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1427,10 +1581,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1482,17 +1647,25 @@ describe('MaaSAdminWorkspace', () => {
       )
     })
 
-    // Publish draft price revision
+    // Publish draft price revision (Step-Up MFA proof required)
     const publishButtons = screen.getAllByRole('button', { name: /^Publish$/i })
     expect(publishButtons[0]).not.toBeDisabled()
     expect(publishButtons[1]).toBeDisabled() // already published
     fireEvent.click(publishButtons[0])
 
     await waitFor(() => {
+      expect(pricePublishProofSpy).toHaveBeenCalledWith({
+        price_revision_id: 'prc_sale_v1',
+      })
+    })
+    await waitFor(() => {
       expect(mockedApi.post).toHaveBeenCalledWith(
         '/api/maas/v1/admin/price-revisions/prc_sale_v1/publish',
         { expected_version: 1 },
-        expect.any(Object)
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'proof_price_pub_01' },
+          singleUseAuthorization: true,
+        })
       )
     })
 
@@ -1600,10 +1773,21 @@ describe('MaaSAdminWorkspace', () => {
         },
       })
 
+    const pricePublishProofSpy = vi
+      .fn()
+      .mockResolvedValue('proof_price_pub_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestPricePublishProof={pricePublishProofSpy}
+        />
       </QueryClientProvider>
     )
 
@@ -1751,14 +1935,21 @@ describe('MaaSAdminWorkspace', () => {
       },
     })
 
+    const orgDepositProofSpy = vi.fn().mockResolvedValue('proof_org_dep_01')
+
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestOrgDepositProof={orgDepositProofSpy}
+        />
       </QueryClientProvider>
     )
-
-    // Numeric DB IDs alongside public_id in Revisions, Bindings, and Price Revisions tables
     expect(await screen.findByText('#100')).toBeInTheDocument()
     expect(screen.getByText('rev_v1')).toBeInTheDocument()
     expect(await screen.findByText('#200')).toBeInTheDocument()
@@ -1842,6 +2033,12 @@ describe('MaaSAdminWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Deposit' }))
 
     await waitFor(() => {
+      expect(orgDepositProofSpy).toHaveBeenCalledWith({
+        organization_id: 'org_alpha',
+        amount_quota: 300000,
+      })
+    })
+    await waitFor(() => {
       expect(mockedApi.post).toHaveBeenCalledWith(
         '/api/maas/v1/admin/organizations/org_alpha/billing/deposits',
         {
@@ -1849,8 +2046,52 @@ describe('MaaSAdminWorkspace', () => {
           amount_quota: 300000,
           charge_ref: 'inv_admin_99',
         },
-        expect.any(Object)
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'proof_org_dep_01' },
+          singleUseAuthorization: true,
+        })
       )
     })
+  })
+
+  test('gates billing queries and actions behind maas.billing permissions even when catalog write/publish is granted', async () => {
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('OpenAI GPT')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('maas-admin-billing-readonly-notice')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Create Price Revision/i })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: /Record Org Deposit/i })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', {
+        name: /Run Ledger Reconciliation Watchdog/i,
+      })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: /Anti-Inversion Check/i })
+    ).toBeDisabled()
+
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/admin/price-revisions',
+      expect.anything()
+    )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/admin/billing/margin-summary',
+      expect.anything()
+    )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/admin/billing/stuck-payments',
+      expect.anything()
+    )
   })
 })

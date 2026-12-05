@@ -398,6 +398,12 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	if HasMaaSAdmittedOperation(ctx) {
+		billingUsage := effectiveBillingUsage(usage)
+		isClaude := usageSemanticFromUsage(relayInfo, billingUsage) == "anthropic"
+		SettleMaaSAdmittedOperation(ctx, relayInfo, billingUsage, isClaude)
+		return
+	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {

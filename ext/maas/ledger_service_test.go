@@ -599,3 +599,184 @@ func TestLedgerPaginationListEntriesAndOperations(t *testing.T) {
 	require.Len(t, opsPage2, 1)
 	assert.Equal(t, org1.ID, opsPage2[0].OrganizationID)
 }
+
+func TestLedgerDepositCurrencyConsistencyAndRejectedPaymentEvent(t *testing.T) {
+	db, svc, _ := newLedgerTestService(t)
+	ctx := context.Background()
+
+	org := createLedgerTestOrg(t, db, "Currency Org", 109)
+	acct, err := svc.EnsureAccount(ctx, org.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "USD", acct.Currency)
+
+	// Non-USD deposit against USD account is rejected with ErrInvalidInput.
+	_, err = svc.Deposit(ctx, DepositInput{
+		BusinessKey:     "dep:eur:1",
+		OrganizationID:  org.ID,
+		AmountQuota:     500,
+		Currency:        "EUR",
+		SourceAmount:    "1.00",
+		Provider:        "stripe",
+		ProviderEventID: "evt_eur_1",
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	summary, err := svc.GetAccountSummary(ctx, org.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), summary.Account.AvailableQuota)
+
+	// RecordRejectedPaymentEvent persists an idempotent audit row.
+	pe1, err := svc.RecordRejectedPaymentEvent(ctx, RecordRejectedPaymentEventInput{
+		Provider:        "stripe",
+		ProviderEventID: "evt_eur_1",
+		ProviderOrderID: "cs_eur_1",
+		OrganizationID:  org.ID,
+		EventType:       "checkout.session.completed",
+		Currency:        "EUR",
+		SourceAmount:    "1000",
+		State:           PaymentEventStateFailed,
+		ErrorMessage:    "unsupported currency EUR",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, PaymentEventStateFailed, pe1.State)
+	assert.Equal(t, "EUR", pe1.Currency)
+
+	// Re-recording the same (provider, provider_event_id) is idempotent.
+	pe2, err := svc.RecordRejectedPaymentEvent(ctx, RecordRejectedPaymentEventInput{
+		Provider:        "stripe",
+		ProviderEventID: "evt_eur_1",
+		ProviderOrderID: "cs_eur_1",
+		OrganizationID:  org.ID,
+		EventType:       "checkout.session.completed",
+		Currency:        "EUR",
+		SourceAmount:    "1000",
+		ErrorMessage:    "duplicate call",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, pe1.ID, pe2.ID)
+	assert.Equal(t, PaymentEventStateFailed, pe2.State)
+
+	// Valid lowercase "usd" deposit succeeds and cannot be overwritten by RecordRejectedPaymentEvent.
+	_, err = svc.Deposit(ctx, DepositInput{
+		BusinessKey:     "dep:usd:ok",
+		OrganizationID:  org.ID,
+		AmountQuota:     500,
+		Currency:        "usd",
+		SourceAmount:    "1.00",
+		Provider:        "stripe",
+		ProviderEventID: "evt_usd_ok",
+		ProviderOrderID: "cs_usd_ok",
+	})
+	require.NoError(t, err)
+
+	peApplied, err := svc.RecordRejectedPaymentEvent(ctx, RecordRejectedPaymentEventInput{
+		Provider:        "stripe",
+		ProviderEventID: "evt_usd_ok",
+		OrganizationID:  org.ID,
+		ErrorMessage:    "should not overwrite applied",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, PaymentEventStateApplied, peApplied.State)
+}
+
+func TestLedgerSettleExpiredReservationCoversAndRecordsShortfall(t *testing.T) {
+	db, svc, clock := newLedgerTestService(t)
+	ctx := context.Background()
+
+	org := createLedgerTestOrg(t, db, "Expired Res Org", 110)
+	acct, err := svc.EnsureAccount(ctx, org.ID)
+	require.NoError(t, err)
+	_, err = svc.Deposit(ctx, DepositInput{
+		BusinessKey:    "dep:exp:init",
+		OrganizationID: org.ID,
+		AmountQuota:    1000,
+	})
+	require.NoError(t, err)
+
+	// Reserve 400 with 60s TTL, then expire it.
+	_, _, err = svc.ReserveFunds(ctx, ReserveFundsInput{
+		BusinessKey:    "res:exp:op1",
+		OrganizationID: org.ID,
+		OperationID:    7001,
+		AmountQuota:    400,
+		ExpiresAt:      clock.Unix() + 60,
+	})
+	require.NoError(t, err)
+
+	*clock = clock.Add(120 * time.Second)
+	expiredCount, err := svc.ExpireStaleReservations(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, expiredCount)
+
+	// 1. Full cover from available_quota when balance is sufficient.
+	res1, op1, chg1, err := svc.SettleReservation(ctx, SettleReservationInput{
+		BusinessKey:    "settle:exp:op1",
+		OrganizationID: org.ID,
+		ProjectID:      1,
+		OperationID:    7001,
+		CaptureQuota:   250,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, ReservationStateSettled, res1.State)
+	assert.Equal(t, int64(250), res1.CapturedQuota)
+	assert.Equal(t, int64(250), op1.AppliedQuota)
+	assert.Equal(t, int64(0), op1.UncoveredQuota)
+	assert.Equal(t, BillingOpStateApplied, op1.State)
+	assert.Equal(t, int64(250), chg1.AmountQuota)
+
+	// 2. Partial cover when available_quota < CaptureQuota records UncoveredQuota without negative balance.
+	_, _, err = svc.ReserveFunds(ctx, ReserveFundsInput{
+		BusinessKey:    "res:exp:op2",
+		OrganizationID: org.ID,
+		OperationID:    7002,
+		AmountQuota:    750,
+		ExpiresAt:      clock.Unix() + 60,
+	})
+	require.NoError(t, err)
+	*clock = clock.Add(120 * time.Second)
+	expiredCount, err = svc.ExpireStaleReservations(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, expiredCount)
+
+	// Drain 700 via another operation so only 50 remains available.
+	_, _, err = svc.ReserveFunds(ctx, ReserveFundsInput{
+		BusinessKey:    "res:exp:drain",
+		OrganizationID: org.ID,
+		OperationID:    7003,
+		AmountQuota:    700,
+		ExpiresAt:      clock.Unix() + 600,
+	})
+	require.NoError(t, err)
+	_, _, _, err = svc.SettleReservation(ctx, SettleReservationInput{
+		BusinessKey:    "settle:exp:drain",
+		OrganizationID: org.ID,
+		ProjectID:      1,
+		OperationID:    7003,
+		CaptureQuota:   700,
+	})
+	require.NoError(t, err)
+
+	res2, op2, _, err := svc.SettleReservation(ctx, SettleReservationInput{
+		BusinessKey:    "settle:exp:op2",
+		OrganizationID: org.ID,
+		ProjectID:      1,
+		OperationID:    7002,
+		CaptureQuota:   300,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, ReservationStateSettled, res2.State)
+	assert.Equal(t, int64(50), res2.CapturedQuota)
+	assert.Equal(t, int64(300), op2.RequestedQuota)
+	assert.Equal(t, int64(50), op2.AppliedQuota)
+	assert.Equal(t, int64(250), op2.UncoveredQuota)
+	assert.Equal(t, BillingOpStateReconcile, op2.State)
+
+	summary, err := svc.GetAccountSummary(ctx, org.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), summary.Account.AvailableQuota)
+	assert.Equal(t, int64(0), summary.Account.ReservedQuota)
+
+	recon, err := svc.ReconcileAccount(ctx, acct.ID)
+	require.NoError(t, err)
+	assert.False(t, recon.Drifted)
+}

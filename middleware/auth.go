@@ -784,12 +784,12 @@ func handleMaaSProjectKeyAuth(c *gin.Context, entry credextract.EntryPoint, opts
 	if res.Kind != credextract.KindProjectKey {
 		return false
 	}
-	ok, unavailable := validateActiveMaaSProjectKey(c, res.ProjectKey)
+	principal, unavailable := validateActiveMaaSProjectKey(c, res.ProjectKey)
 	if unavailable {
 		abortMaaSJSON(c, http.StatusServiceUnavailable, "maas_unavailable", "MaaS service is temporarily unavailable")
 		return true
 	}
-	if !ok {
+	if principal == nil {
 		abortMaaSJSON(c, http.StatusUnauthorized, "invalid_project_key", "invalid, revoked, or expired project key")
 		return true
 	}
@@ -816,18 +816,30 @@ func handleMaaSProjectKeyAuth(c *gin.Context, entry credextract.EntryPoint, opts
 		}
 	}
 
+	if entry == credextract.EntryTokenAuth && c.Request != nil && c.Request.Method == http.MethodPost {
+		switch trimmedPath {
+		case "/v1/chat/completions", "/v1/responses", "/v1/messages":
+			c.Set(MaaSPrincipalContextKey, principal)
+			common.SetContextKey(c, constant.ContextKeyUserId, principal.ActorUserID)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyTokenId, 0)
+			c.Next()
+			return true
+		}
+	}
+
 	abortMaaSJSON(c, http.StatusServiceUnavailable, "invocation_not_ready", "MaaS project key invocation is not ready")
 	return true
 }
 
-func validateActiveMaaSProjectKey(c *gin.Context, rawKey string) (ok bool, unavailable bool) {
+func validateActiveMaaSProjectKey(c *gin.Context, rawKey string) (*maas.MaaSPrincipal, bool) {
 	if !IsMaaSSchemaReady() {
 		common.SysError(common.LogText("MaaS project key authentication unavailable: MaaS schema is not ready"))
-		return false, true
+		return nil, true
 	}
 	if model.DB == nil {
 		common.SysError(common.LogText("MaaS project key authentication unavailable: database is not initialized"))
-		return false, true
+		return nil, true
 	}
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
@@ -840,13 +852,13 @@ func validateActiveMaaSProjectKey(c *gin.Context, rawKey string) (ok bool, unava
 		Where("key_hash = ?", keyHash).
 		First(&projectKey).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, false
+			return nil, false
 		}
 		common.SysError(common.LogText("MaaS project key lookup error: %s", err.Error()))
-		return false, true
+		return nil, true
 	}
 	if projectKey.Status != maas.ProjectKeyStatusActive || projectKey.IsExpired(time.Now().Unix()) {
-		return false, false
+		return nil, false
 	}
 
 	var project maas.Project
@@ -854,13 +866,13 @@ func validateActiveMaaSProjectKey(c *gin.Context, rawKey string) (ok bool, unava
 		Where("id = ? AND organization_id = ?", projectKey.ProjectID, projectKey.OrganizationID).
 		First(&project).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, false
+			return nil, false
 		}
 		common.SysError(common.LogText("MaaS project lookup error: %s", err.Error()))
-		return false, true
+		return nil, true
 	}
 	if project.Status != maas.StatusActive {
-		return false, false
+		return nil, false
 	}
 
 	var org maas.Organization
@@ -868,15 +880,31 @@ func validateActiveMaaSProjectKey(c *gin.Context, rawKey string) (ok bool, unava
 		Where("id = ?", projectKey.OrganizationID).
 		First(&org).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, false
+			return nil, false
 		}
 		common.SysError(common.LogText("MaaS organization lookup error: %s", err.Error()))
-		return false, true
+		return nil, true
 	}
 	if org.Status != maas.StatusActive {
-		return false, false
+		return nil, false
 	}
-	return true, false
+
+	var scopes []maas.KeyModelScope
+	if strings.TrimSpace(projectKey.Scopes) != "" {
+		if err := common.UnmarshalJsonStr(projectKey.Scopes, &scopes); err != nil {
+			common.SysError(common.LogText("MaaS project key scopes parse error (key_id=%d): %s", projectKey.ID, err.Error()))
+			return nil, true
+		}
+	}
+
+	return &maas.MaaSPrincipal{
+		Kind:           maas.PrincipalKindProjectKey,
+		OrganizationID: projectKey.OrganizationID,
+		ProjectID:      projectKey.ProjectID,
+		ProjectKeyID:   projectKey.ID,
+		ActorUserID:    projectKey.CreatedBy,
+		Scopes:         scopes,
+	}, false
 }
 
 func abortMaaSJSON(c *gin.Context, statusCode int, code, message string) {

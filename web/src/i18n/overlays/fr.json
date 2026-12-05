@@ -34,6 +34,7 @@
     "Billing Expression": "Expression de facturation",
     "Billing Operations": "Opérations de facturation",
     "Billing account unavailable": "Compte de facturation indisponible",
+    "Billing administration requires maas.billing:read permission.": "L'administration de la facturation nécessite la permission maas.billing:read.",
     "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.": "Associez un canal amont, un nom de modèle, un protocole et des scénarios d'opération à cette révision.",
     "Business Key": "Clé métier",
     "Business Reference": "Référence métier",
@@ -67,7 +68,9 @@
     "Confirm Revoke": "Confirmer la révocation",
     "Confirm Transfer": "Confirmer le transfert",
     "Confirm your identity before creating a project key.": "Confirmez votre identité avant de créer une clé de projet.",
+    "Confirm your identity before crediting quota to this organization.": "Confirmez votre identité avant de créditer du quota à cette organisation.",
     "Confirm your identity before publishing this model revision.": "Confirmez votre identité avant de publier cette révision de modèle.",
+    "Confirm your identity before publishing this price revision.": "Confirmez votre identité avant de publier cette révision tarifaire.",
     "Confirm your identity before transferring organization ownership.": "Confirmez votre identité avant de transférer la propriété de l'organisation.",
     "Connect to New API model services with support for multiple task plugins": "Accéder aux modèles via HMaas avec plusieurs plugins de tâches",
     "Consecutive failures required to open the circuit.": "Nombre d'échecs consécutifs requis pour ouvrir le circuit.",
@@ -540,7 +543,9 @@
     "Verified At": "Vérifié le",
     "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.": "Vérifiez la concordance des soldes avec le grand livre et gelez les comptes en écart.",
     "Verify key creation": "Vérifier la création de la clé",
+    "Verify organization deposit": "Vérifier le dépôt de l'organisation",
     "Verify ownership transfer": "Vérifier le transfert de propriété",
+    "Verify price revision publication": "Vérifier la publication de la révision tarifaire",
     "Verify revision publication": "Vérifier la publication de révision",
     "View Capability Schema": "Voir le schéma de capacités",
     "View MaaS model products, catalog models, revisions, bindings, and capability verifications.": "Afficher les produits de modèles MaaS, modèles du catalogue, révisions, liaisons et vérifications de capacités.",
@@ -573,6 +578,7 @@
     "e.g. v1": "ex. v1",
     "{{count}} negative margin": "{{count}} marge négative",
     "{{count}} probe scenarios have cost exceeding sale price.": "{{count}} scénarios testés ont un coût supérieur au prix de vente.",
-    "{{models}} models / {{scenarios}} scenarios": "{{models}} modèles / {{scenarios}} scénarios"
+    "{{models}} models / {{scenarios}} scenarios": "{{models}} modèles / {{scenarios}} scénarios",
+    "{{quota}} quota": "{{quota}} quota"
   }
 }

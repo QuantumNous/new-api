@@ -2748,6 +2748,12 @@ func (s *CatalogService) GetCatalogModelDetail(ctx context.Context, modelPublicI
 		CatalogVisible: true,
 		ProjectAllowed: projectAllowed,
 	}
+	if model.ActiveRevisionID > 0 {
+		var rev ModelRevision
+		if err := db.Where("id = ? AND catalog_model_id = ?", model.ActiveRevisionID, model.ID).First(&rev).Error; err == nil {
+			detail.ActiveRevisionID = rev.PublicID
+		}
+	}
 	if projectAllowed && model.PreviewRevisionID > 0 {
 		var rev ModelRevision
 		if err := db.Where("id = ? AND catalog_model_id = ? AND lifecycle = ?",
@@ -2793,13 +2799,42 @@ func (s *CatalogService) GetModelCapabilities(ctx context.Context, modelPublicID
 		}
 		revisionID := ""
 		scenarios := []OperationScenario{}
+		callable := false
+		notReadyReasons := []string{ReasonPricingNotReady}
 		if model.ActiveRevisionID > 0 {
 			var rev ModelRevision
 			if err := db.Where("id = ? AND catalog_model_id = ?", model.ActiveRevisionID, model.ID).First(&rev).Error; err == nil {
 				revisionID = rev.PublicID
-				if validated, err := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema); err == nil && rev.SchemaHash == validated.SchemaHash {
+				validated, schemaErr := ValidateCapabilitySchema(rev.SchemaVersion, rev.CapabilitySchema)
+				schemaValid := schemaErr == nil && rev.SchemaHash == validated.SchemaHash
+				if schemaValid {
 					scenarios = validated.OperationScenarios
 				}
+				if rev.Lifecycle == RevisionLifecyclePublished {
+					reasonSet := make(map[string]struct{})
+					if !schemaValid {
+						reasonSet[ReasonSchemaNotValidated] = struct{}{}
+					}
+					bindings, _, err := loadRevisionBindingsAndVerifications(ctx, db, rev.ID)
+					if err != nil {
+						return nil, err
+					}
+					pricingReady, err := isRevisionPricingReady(ctx, db, &rev, bindings)
+					if err != nil {
+						return nil, err
+					}
+					if !pricingReady {
+						reasonSet[ReasonPricingNotReady] = struct{}{}
+					}
+					notReadyReasons = make([]string, 0, len(reasonSet))
+					for r := range reasonSet {
+						notReadyReasons = append(notReadyReasons, r)
+					}
+					slices.Sort(notReadyReasons)
+					callable = len(scenarios) > 0 && len(notReadyReasons) == 0
+				}
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: load active revision: %v", ErrMaaSUnavailable, err)
 			}
 		}
 		return &ModelCapabilitiesView{
@@ -2809,8 +2844,8 @@ func (s *CatalogService) GetModelCapabilities(ctx context.Context, modelPublicID
 			CatalogVisible:     true,
 			ProjectAllowed:     false,
 			OperationScenarios: scenarios,
-			Callable:           false,
-			NotReadyReasons:    []string{ReasonPricingNotReady},
+			Callable:           callable,
+			NotReadyReasons:    notReadyReasons,
 		}, nil
 	}
 
@@ -3016,7 +3051,29 @@ func evaluateProjectModelAccess(
 		}, nil
 	}
 
-	if model.PreviewRevisionID == 0 {
+	var governingRev ModelRevision
+	revFound := false
+	if model.ActiveRevisionID > 0 {
+		err := db.WithContext(ctx).
+			Where("id = ? AND catalog_model_id = ? AND lifecycle = ?", model.ActiveRevisionID, model.ID, RevisionLifecyclePublished).
+			First(&governingRev).Error
+		if err == nil {
+			revFound = true
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: load active revision: %v", ErrMaaSUnavailable, err)
+		}
+	}
+	if !revFound && model.PreviewRevisionID > 0 {
+		err := db.WithContext(ctx).
+			Where("id = ? AND catalog_model_id = ? AND lifecycle = ?", model.PreviewRevisionID, model.ID, RevisionLifecycleValidated).
+			First(&governingRev).Error
+		if err == nil {
+			revFound = true
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: load preview revision: %v", ErrMaaSUnavailable, err)
+		}
+	}
+	if !revFound {
 		return &ModelCapabilitiesView{
 			ModelID:            model.PublicID,
 			RevisionID:         "",
@@ -3029,30 +3086,11 @@ func evaluateProjectModelAccess(
 		}, nil
 	}
 
-	var previewRev ModelRevision
-	if err := db.WithContext(ctx).
-		Where("id = ? AND catalog_model_id = ? AND lifecycle = ?", model.PreviewRevisionID, model.ID, RevisionLifecycleValidated).
-		First(&previewRev).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return &ModelCapabilitiesView{
-				ModelID:            model.PublicID,
-				RevisionID:         "",
-				PublicModelID:      model.PublicModelID,
-				CatalogVisible:     true,
-				ProjectAllowed:     true,
-				OperationScenarios: []OperationScenario{},
-				Callable:           false,
-				NotReadyReasons:    []string{ReasonPreviewRevisionNotReady},
-			}, nil
-		}
-		return nil, fmt.Errorf("%w: load preview revision: %v", ErrMaaSUnavailable, err)
-	}
-
-	validatedSchema, err := ValidateCapabilitySchema(previewRev.SchemaVersion, previewRev.CapabilitySchema)
-	if err != nil || previewRev.SchemaHash != validatedSchema.SchemaHash {
+	validatedSchema, err := ValidateCapabilitySchema(governingRev.SchemaVersion, governingRev.CapabilitySchema)
+	if err != nil || governingRev.SchemaHash != validatedSchema.SchemaHash {
 		return &ModelCapabilitiesView{
 			ModelID:            model.PublicID,
-			RevisionID:         previewRev.PublicID,
+			RevisionID:         governingRev.PublicID,
 			PublicModelID:      model.PublicModelID,
 			CatalogVisible:     true,
 			ProjectAllowed:     true,
@@ -3077,7 +3115,7 @@ func evaluateProjectModelAccess(
 		}
 	}
 
-	bindings, verifByBinding, err := loadRevisionBindingsAndVerifications(ctx, db, previewRev.ID)
+	bindings, verifByBinding, err := loadRevisionBindingsAndVerifications(ctx, db, governingRev.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -3085,7 +3123,7 @@ func evaluateProjectModelAccess(
 
 	effective := ComputeEffectiveScenarios(EffectiveScenariosInput{
 		RevisionScenarios:  validatedSchema.OperationScenarios,
-		RevisionSchemaHash: previewRev.SchemaHash,
+		RevisionSchemaHash: governingRev.SchemaHash,
 		Bindings:           bindingInputs,
 		PolicyScenarios:    policyScenarios,
 		PolicyActive:       true,
@@ -3094,9 +3132,27 @@ func evaluateProjectModelAccess(
 		Now:                now,
 	})
 
-	reasonSet := map[string]struct{}{
-		ReasonFundingNotReady: {},
-		ReasonPricingNotReady: {},
+	reasonSet := make(map[string]struct{})
+	if governingRev.Lifecycle == RevisionLifecyclePublished {
+		pricingReady, err := isRevisionPricingReady(ctx, db, &governingRev, bindings)
+		if err != nil {
+			return nil, err
+		}
+		if !pricingReady {
+			reasonSet[ReasonPricingNotReady] = struct{}{}
+		}
+		if orgID > 0 {
+			fundingReady, err := isOrgFundingReady(ctx, db, orgID)
+			if err != nil {
+				return nil, err
+			}
+			if !fundingReady {
+				reasonSet[ReasonFundingNotReady] = struct{}{}
+			}
+		}
+	} else {
+		reasonSet[ReasonFundingNotReady] = struct{}{}
+		reasonSet[ReasonPricingNotReady] = struct{}{}
 	}
 
 	// Determine candidate scenarios allowed by revision ∩ policy (∩ key) to distinguish missing
@@ -3147,16 +3203,80 @@ func evaluateProjectModelAccess(
 	}
 	slices.Sort(reasons)
 
+	callable := governingRev.Lifecycle == RevisionLifecyclePublished && len(effective) > 0 && len(reasons) == 0
+
 	return &ModelCapabilitiesView{
 		ModelID:            model.PublicID,
-		RevisionID:         previewRev.PublicID,
+		RevisionID:         governingRev.PublicID,
 		PublicModelID:      model.PublicModelID,
 		CatalogVisible:     true,
 		ProjectAllowed:     true,
 		OperationScenarios: effective,
-		Callable:           false,
+		Callable:           callable,
 		NotReadyReasons:    reasons,
 	}, nil
+}
+
+func isRevisionPricingReady(ctx context.Context, db *gorm.DB, rev *ModelRevision, bindings []EndpointBinding) (bool, error) {
+	if rev == nil || rev.SalePriceRevisionID <= 0 {
+		return false, nil
+	}
+	var saleRev PriceRevision
+	if err := db.WithContext(ctx).Where("id = ?", rev.SalePriceRevisionID).First(&saleRev).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: load sale price revision: %v", ErrMaaSUnavailable, err)
+	}
+	if saleRev.Kind != PriceKindSale || saleRev.Status != PriceStatusPublished {
+		return false, nil
+	}
+
+	costIDs := make([]int64, 0, len(bindings))
+	for _, b := range bindings {
+		if b.Status != BindingStatusActive {
+			continue
+		}
+		if b.SubsidyApproved == 1 {
+			return true, nil
+		}
+		if b.CostPriceRevisionID > 0 {
+			costIDs = append(costIDs, b.CostPriceRevisionID)
+		}
+	}
+	costIDs = dedupeSortedInt64s(costIDs)
+	if len(costIDs) == 0 {
+		return false, nil
+	}
+	for chunk := range slices.Chunk(costIDs, maxSQLInChunkSize) {
+		var count int64
+		if err := db.WithContext(ctx).
+			Model(&PriceRevision{}).
+			Where("id IN ? AND kind = ? AND status = ?", chunk, PriceKindCost, PriceStatusPublished).
+			Count(&count).Error; err != nil {
+			return false, fmt.Errorf("%w: check cost price revisions: %v", ErrMaaSUnavailable, err)
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isOrgFundingReady(ctx context.Context, db *gorm.DB, orgID int64) (bool, error) {
+	if orgID <= 0 {
+		return false, nil
+	}
+	var acct BillingAccount
+	if err := db.WithContext(ctx).
+		Where("organization_id = ?", orgID).
+		First(&acct).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: load billing account: %v", ErrMaaSUnavailable, err)
+	}
+	return acct.Status == BillingAccountStatusActive && acct.AvailableQuota > 0, nil
 }
 
 func verifyProjectReadPrincipal(ctx context.Context, db *gorm.DB, principal MaaSPrincipal) error {

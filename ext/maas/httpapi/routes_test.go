@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -917,7 +918,7 @@ func TestResolveCatalogPrincipalRejectsInactiveTenant(t *testing.T) {
 func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	env := setupHTTPAPITest(t)
 
-	_, rootToken, _ := env.createUserAndSession(t, "p2-root", common.RoleRootUser)
+	_, rootToken, rootIdentity := env.createUserAndSession(t, "p2-root", common.RoleRootUser)
 	_, ownerToken, ownerIdentity := env.createUserAndSession(t, "p2-owner", common.RoleCommonUser)
 	billingUser, billingToken, _ := env.createUserAndSession(t, "p2-billing", common.RoleCommonUser)
 	memberUser, memberToken, _ := env.createUserAndSession(t, "p2-member", common.RoleCommonUser)
@@ -997,7 +998,19 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	rec, _ = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/price-revisions", ownerToken, nil, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
-	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions/"+salePrice.PublicID+"/publish", rootToken, nil, map[string]any{
+	// Publish price revision requires Step-Up MFA proof.
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions/"+salePrice.PublicID+"/publish", rootToken, nil, map[string]any{
+		"expected_version": salePrice.Version,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_REQUIRED")
+
+	pricePublishProof := issueProof(t, rootIdentity, service.VerificationScopeMaaSBillingPricePublish, service.MaaSBillingPricePublishContext{
+		PriceRevisionID: salePrice.PublicID,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions/"+salePrice.PublicID+"/publish", rootToken, map[string]string{
+		"X-Security-Proof": pricePublishProof,
+	}, map[string]any{
 		"expected_version": salePrice.Version,
 	})
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -1162,7 +1175,22 @@ func TestMaaSP2BillingAdminEstimateAndQoS(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Equal(t, "forbidden", envResp.Code)
 
-	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", rootToken, nil, map[string]any{
+	// Deposit requires Step-Up MFA proof even for authorized billing admins.
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", rootToken, nil, map[string]any{
+		"business_key": "dep-http-001",
+		"amount_quota": 250000,
+		"currency":     "USD",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_REQUIRED")
+
+	depositProof := issueProof(t, rootIdentity, service.VerificationScopeMaaSBillingDeposit, service.MaaSBillingDepositContext{
+		OrganizationID: org.PublicID,
+		AmountQuota:    250000,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", rootToken, map[string]string{
+		"X-Security-Proof": depositProof,
+	}, map[string]any{
 		"business_key": "dep-http-001",
 		"amount_quota": 250000,
 		"currency":     "USD",
@@ -1432,6 +1460,119 @@ func TestMaaSControlRoutesHaveAccessTokenSessionRules(t *testing.T) {
 			assert.True(t, registered[key], "declared MaaS rule %s has no registered route", key)
 		}
 	}
+}
+
+func TestMaaSAdminBillingRBACAndStepUpPreChecks(t *testing.T) {
+	env := setupHTTPAPITest(t)
+	wasMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() {
+		common.IsMasterNode = wasMaster
+	})
+	require.NoError(t, env.db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(env.db))
+
+	_, rootToken, _ := env.createUserAndSession(t, "rbac-root", common.RoleRootUser)
+	catalogAdmin, catalogAdminToken, _ := env.createUserAndSession(t, "rbac-catalog-admin", common.RoleAdminUser)
+	billingAdmin, billingAdminToken, billingAdminIdentity := env.createUserAndSession(t, "rbac-billing-admin", common.RoleAdminUser)
+
+	// Grant catalogAdmin full maas.catalog:* permissions ONLY (no maas.billing:*).
+	require.NoError(t, authz.SetUserPermissions(catalogAdmin.Id, authz.PermissionsMap{
+		authz.ResourceMaaSCatalog: {
+			authz.ActionRead:    true,
+			authz.ActionWrite:   true,
+			authz.ActionPublish: true,
+		},
+	}))
+	// Grant billingAdmin maas.billing:write + maas.billing:publish.
+	require.NoError(t, authz.SetUserPermissions(billingAdmin.Id, authz.PermissionsMap{
+		authz.ResourceMaaSBilling: {
+			authz.ActionRead:    true,
+			authz.ActionWrite:   true,
+			authz.ActionPublish: true,
+		},
+	}))
+
+	// Create org and draft price revision as root.
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", rootToken, nil, map[string]any{
+		"name": "RBAC Billing Org",
+		"slug": "rbac-billing-org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org maas.Organization
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions", rootToken, nil, map[string]any{
+		"kind":        maas.PriceKindSale,
+		"target_type": maas.PriceTargetModelRevision,
+		"target_id":   9001,
+		"revision":    "v1",
+		"expression":  "p * 2.0 + c * 6.0",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var priceRev maas.PriceRevision
+	require.NoError(t, common.Unmarshal(envResp.Data, &priceRev))
+
+	// 1. maas.catalog:write user gets 403 on POST /api/maas/v1/admin/organizations/:org/billing/deposits
+	// and on POST /api/maas/v1/admin/price-revisions/:price_rev/publish.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", catalogAdminToken, nil, map[string]any{
+		"business_key": "dep-catalog-denied",
+		"amount_quota": 100000,
+		"currency":     "USD",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions/"+priceRev.PublicID+"/publish", catalogAdminToken, nil, map[string]any{
+		"expected_version": priceRev.Version,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	// 2. Deposit pre-check: invalid input (400) does NOT burn single-use proof; valid request with proof succeeds.
+	depositProof := issueProof(t, billingAdminIdentity, service.VerificationScopeMaaSBillingDeposit, service.MaaSBillingDepositContext{
+		OrganizationID: org.PublicID,
+		AmountQuota:    100000,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", billingAdminToken, map[string]string{
+		"X-Security-Proof": depositProof,
+	}, map[string]any{
+		"business_key": "",
+		"amount_quota": 100000,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/deposits", billingAdminToken, map[string]string{
+		"X-Security-Proof": depositProof,
+	}, map[string]any{
+		"business_key": "dep-billing-admin-001",
+		"amount_quota": 100000,
+		"currency":     "USD",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	// 3. PublishPriceRevision pre-check: stale version (409) does NOT burn single-use proof; valid version with proof succeeds.
+	publishProof := issueProof(t, billingAdminIdentity, service.VerificationScopeMaaSBillingPricePublish, service.MaaSBillingPricePublishContext{
+		PriceRevisionID: priceRev.PublicID,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions/"+priceRev.PublicID+"/publish", billingAdminToken, map[string]string{
+		"X-Security-Proof": publishProof,
+	}, map[string]any{
+		"expected_version": priceRev.Version + 99,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "version_conflict", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/price-revisions/"+priceRev.PublicID+"/publish", billingAdminToken, map[string]string{
+		"X-Security-Proof": publishProof,
+	}, map[string]any{
+		"expected_version": priceRev.Version,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var publishedPrice maas.PriceRevision
+	require.NoError(t, common.Unmarshal(envResp.Data, &publishedPrice))
+	assert.Equal(t, maas.PriceStatusPublished, publishedPrice.Status)
 }
 
 func containsMaaSControlPath(ruleKey string) bool {

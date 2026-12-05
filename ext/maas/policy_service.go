@@ -146,10 +146,11 @@ func (s *PolicyService) ListProjectModelPolicies(ctx context.Context, actorUserI
 }
 
 // UpsertProjectModelPolicy creates or updates a project model policy bound to (project_id, catalog_model_id) (M02).
-// It verifies the target model has an explicit validated preview_revision_id (returning ErrPreviewRevisionNotReady
-// if absent), checks that declared operation_scenarios are a subset of the current preview revision's declared
-// scenarios (without requiring trusted evidence), performs version CAS on updates, and atomically increments
-// maas_projects.policy_version in the same transaction.
+// It resolves the governing revision by preferring the published active_revision_id and falling back to
+// the validated preview_revision_id when active_revision_id is unset (returning ErrPreviewRevisionNotReady
+// if neither is ready), checks that declared operation_scenarios are a subset of the governing revision's
+// declared scenarios (without requiring trusted evidence), performs version CAS on updates, and atomically
+// increments maas_projects.policy_version in the same transaction.
 func (s *PolicyService) UpsertProjectModelPolicy(ctx context.Context, actorUserID int, input UpsertProjectModelPolicyInput) (*ProjectModelPolicy, error) {
 	db, err := s.requireDB(ctx)
 	if err != nil {
@@ -228,26 +229,36 @@ func (s *PolicyService) UpsertProjectModelPolicy(ctx context.Context, actorUserI
 			return fmt.Errorf("%w: load model product: %v", ErrMaaSUnavailable, err)
 		}
 
-		if model.PreviewRevisionID == 0 {
+		var governingRev ModelRevision
+		switch {
+		case model.ActiveRevisionID > 0:
+			if err := tx.Where("id = ? AND catalog_model_id = ? AND lifecycle = ?",
+				model.ActiveRevisionID, model.ID, RevisionLifecyclePublished).
+				First(&governingRev).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrPreviewRevisionNotReady
+				}
+				return fmt.Errorf("%w: load active revision: %v", ErrMaaSUnavailable, err)
+			}
+		case model.PreviewRevisionID > 0:
+			if err := tx.Where("id = ? AND catalog_model_id = ? AND lifecycle = ?",
+				model.PreviewRevisionID, model.ID, RevisionLifecycleValidated).
+				First(&governingRev).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrPreviewRevisionNotReady
+				}
+				return fmt.Errorf("%w: load preview revision: %v", ErrMaaSUnavailable, err)
+			}
+		default:
 			return ErrPreviewRevisionNotReady
 		}
 
-		var previewRev ModelRevision
-		if err := tx.Where("id = ? AND catalog_model_id = ? AND lifecycle = ?",
-			model.PreviewRevisionID, model.ID, RevisionLifecycleValidated).
-			First(&previewRev).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrPreviewRevisionNotReady
-			}
-			return fmt.Errorf("%w: load preview revision: %v", ErrMaaSUnavailable, err)
-		}
-
-		validatedSchema, err := ValidateCapabilitySchema(previewRev.SchemaVersion, previewRev.CapabilitySchema)
-		if err != nil || previewRev.SchemaHash != validatedSchema.SchemaHash {
+		validatedSchema, err := ValidateCapabilitySchema(governingRev.SchemaVersion, governingRev.CapabilitySchema)
+		if err != nil || governingRev.SchemaHash != validatedSchema.SchemaHash {
 			return ErrPreviewRevisionNotReady
 		}
 		if !IsOperationScenarioSubset(normalizedScenarios, validatedSchema.OperationScenarios) {
-			return fmt.Errorf("%w: policy operation_scenarios must be a subset of current preview revision declared scenarios", ErrPolicyInvalidInput)
+			return fmt.Errorf("%w: policy operation_scenarios must be a subset of governing revision declared scenarios", ErrPolicyInvalidInput)
 		}
 
 		now := s.currentTime()

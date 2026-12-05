@@ -89,6 +89,7 @@ func SetRelayRouter(router *gin.Engine) {
 	{
 		//http router
 		httpRouter := relayV1Router.Group("")
+		httpRouter.Use(middleware.MaaSLanguageAdmissionByPath())
 		httpRouter.Use(middleware.Distribute())
 
 		// claude related routes

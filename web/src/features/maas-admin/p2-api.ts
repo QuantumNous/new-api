@@ -23,6 +23,7 @@ import type {
   MaaSPageResult,
 } from '@/features/maas-tenant/types'
 import { api } from '@/lib/api'
+import { authRequestOptions } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 const MAAS_ADMIN_BASE = '/api/maas/v1/admin'
@@ -247,12 +248,24 @@ export async function createAdminPriceRevision(
 export async function publishAdminPriceRevision(
   priceRevPublicId: string,
   payload: { expected_version: number },
+  proofToken?: string,
   signal?: AbortSignal
 ): Promise<AdminPriceRevision> {
+  const requestConfig = proofToken
+    ? {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        singleUseAuthorization: true,
+        signal,
+      }
+    : {
+        skipErrorHandler: true,
+        signal,
+      }
   const res = await api.post<MaaSApiEnvelope<AdminPriceRevision>>(
     `${MAAS_ADMIN_BASE}/price-revisions/${encodeURIComponent(priceRevPublicId)}/publish`,
     payload,
-    { signal }
+    requestConfig
   )
   return unwrapEnvelope(res.data)
 }
@@ -324,12 +337,24 @@ export async function replayAdminOutboxEvent(
 export async function createAdminOrgDeposit(
   orgPublicId: string,
   payload: CreateAdminOrgDepositPayload,
+  proofToken?: string,
   signal?: AbortSignal
 ): Promise<MaaSBillingOperation> {
+  const requestConfig = proofToken
+    ? {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        singleUseAuthorization: true,
+        signal,
+      }
+    : {
+        skipErrorHandler: true,
+        signal,
+      }
   const res = await api.post<MaaSApiEnvelope<MaaSBillingOperation>>(
     `${MAAS_ADMIN_BASE}/organizations/${encodeURIComponent(orgPublicId)}/billing/deposits`,
     payload,
-    { signal }
+    requestConfig
   )
   return unwrapEnvelope(res.data)
 }

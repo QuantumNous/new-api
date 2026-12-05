@@ -204,6 +204,15 @@ func main() {
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
 
+	var maasWorkerCancel context.CancelFunc
+	if common.IsMasterNode && middleware.IsMaaSSchemaReady() {
+		var maasWorkerCtx context.Context
+		maasWorkerCtx, maasWorkerCancel = context.WithCancel(context.Background())
+		defer maasWorkerCancel()
+		maas.StartBackgroundWorkers(maasWorkerCtx, model.DB, maas.DefaultBackgroundWorkerConfig())
+		common.SysLog(common.LogText("MaaS background workers started"))
+	}
+
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true
 		common.SysLog(common.LogText("batch update enabled with interval %ss", strconv.Itoa(common.BatchUpdateInterval)))
@@ -281,6 +290,9 @@ func main() {
 	defer httpCancel()
 	if err := srv.Shutdown(httpCtx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+	}
+	if maasWorkerCancel != nil {
+		maasWorkerCancel()
 	}
 
 	// Use an independent timeout context for post-HTTP drain so an exhausted HTTP

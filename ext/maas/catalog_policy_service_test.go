@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1375,4 +1376,154 @@ func TestCatalogAndPolicyHardeningRegressions(t *testing.T) {
 	privDetailSession, err := catalogSvc.GetCatalogModelDetail(ctx, privModel.PublicID, sessionPrincipal)
 	require.NoError(t, err)
 	assert.Empty(t, privDetailSession.PreviewRevision)
+}
+
+func TestPublishedRevisionAllowsPolicyUpsertAndReportsCallableWhenFundedAndPriced(t *testing.T) {
+	ctx := context.Background()
+	db, catalogSvc, policySvc, env := setupCatalogPolicyTestEnv(t)
+	pricingSvc := NewPricingService(db, func() time.Time { return time.Unix(testClockNow, 0).UTC() })
+	ledgerSvc := NewLedgerService(db, func() time.Time { return time.Unix(testClockNow, 0).UTC() })
+
+	prod, err := catalogSvc.CreateProduct(ctx, CreateProductInput{
+		ProductKey:   "pub-chat",
+		Name:         "Published Chat",
+		DeveloperKey: "acme",
+	})
+	require.NoError(t, err)
+
+	mdl, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
+		PublicModelID: "acme/pub-chat",
+		ProductID:     prod.ID,
+		Visibility:    VisibilityPublic,
+	})
+	require.NoError(t, err)
+
+	rev, err := catalogSvc.CreateRevision(ctx, mdl.PublicID, CreateRevisionInput{
+		Revision:         "2026-01",
+		CapabilitySchema: languageChatResponsesSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+
+	rev, err = catalogSvc.UpdateOrValidateRevision(ctx, rev.PublicID, UpdateRevisionInput{
+		Validate:        true,
+		ExpectedVersion: rev.Version,
+	})
+	require.NoError(t, err)
+
+	salePrice, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   rev.ID,
+		Revision:   "v1",
+		Expression: "p * 2.0 + c * 6.0",
+	})
+	require.NoError(t, err)
+	salePrice, err = pricingSvc.PublishPriceRevision(ctx, salePrice.PublicID, salePrice.Version)
+	require.NoError(t, err)
+
+	rev, err = catalogSvc.UpdateOrValidateRevision(ctx, rev.PublicID, UpdateRevisionInput{
+		SalePriceRevisionID: &salePrice.ID,
+		ExpectedVersion:     rev.Version,
+	})
+	require.NoError(t, err)
+
+	binding, err := catalogSvc.CreateBinding(ctx, rev.PublicID, CreateBindingInput{
+		OperationScenarios: []OperationScenario{
+			{Operation: OperationChat, Scenario: DefaultScenario},
+			{Operation: OperationResponses, Scenario: DefaultScenario},
+		},
+		ChannelID:     101,
+		UpstreamModel: "upstream-chat",
+		Protocol:      "openai-chat",
+		Status:        BindingStatusActive,
+	})
+	require.NoError(t, err)
+
+	costPrice, err := pricingSvc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindCost,
+		TargetType: PriceTargetEndpointBinding,
+		TargetID:   binding.ID,
+		Revision:   "v1",
+		Expression: "p * 1.0 + c * 3.0",
+	})
+	require.NoError(t, err)
+	costPrice, err = pricingSvc.PublishPriceRevision(ctx, costPrice.PublicID, costPrice.Version)
+	require.NoError(t, err)
+
+	binding, err = catalogSvc.UpdateBinding(ctx, binding.PublicID, UpdateBindingInput{
+		CostPriceRevisionID: &costPrice.ID,
+		ExpectedVersion:     binding.Version,
+	})
+	require.NoError(t, err)
+
+	insertSyntheticContractTestEvidence(t, db, *binding, *rev,
+		OperationScenario{Operation: OperationChat, Scenario: DefaultScenario},
+		testClockNow-60, testClockNow+3600)
+	insertSyntheticContractTestEvidence(t, db, *binding, *rev,
+		OperationScenario{Operation: OperationResponses, Scenario: DefaultScenario},
+		testClockNow-60, testClockNow+3600)
+
+	// Publish revision -> ActiveRevisionID is set, PreviewRevisionID remains 0.
+	publishedRev, err := catalogSvc.PublishRevisionWithCAS(ctx, rev.PublicID, rev.Version)
+	require.NoError(t, err)
+	assert.Equal(t, RevisionLifecyclePublished, publishedRev.Lifecycle)
+
+	// UpsertProjectModelPolicy must succeed against the published ActiveRevisionID.
+	pol, err := policySvc.UpsertProjectModelPolicy(ctx, env.ownerUser, UpsertProjectModelPolicyInput{
+		OrganizationID:     env.org.ID,
+		ProjectID:          env.projectA.ID,
+		ModelPublicID:      mdl.PublicID,
+		OperationScenarios: []OperationScenario{{Operation: OperationChat, Scenario: DefaultScenario}},
+		Status:             PolicyStatusActive,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), pol.Version)
+
+	sessionPrincipal := &MaaSPrincipal{
+		Kind:           PrincipalKindSession,
+		ActorUserID:    env.ownerUser,
+		OrganizationID: env.org.ID,
+		ProjectID:      env.projectA.ID,
+	}
+
+	// Authenticated GetCatalogModelDetail populates ActiveRevisionID.
+	detail, err := catalogSvc.GetCatalogModelDetail(ctx, mdl.PublicID, sessionPrincipal)
+	require.NoError(t, err)
+	assert.Equal(t, publishedRev.PublicID, detail.ActiveRevisionID)
+
+	// Anonymous capabilities on published priced model reports Callable=true.
+	anonCap, err := catalogSvc.GetModelCapabilities(ctx, mdl.PublicID, nil, testClockNow)
+	require.NoError(t, err)
+	assert.Equal(t, publishedRev.PublicID, anonCap.RevisionID)
+	assert.True(t, anonCap.Callable)
+	assert.Empty(t, anonCap.NotReadyReasons)
+
+	// Before org deposit: project-scoped capabilities reports funding_not_ready and Callable=false.
+	unfundedCap, err := catalogSvc.GetModelCapabilities(ctx, mdl.PublicID, sessionPrincipal, testClockNow)
+	require.NoError(t, err)
+	assert.Equal(t, publishedRev.PublicID, unfundedCap.RevisionID)
+	assert.False(t, unfundedCap.Callable)
+	assert.Equal(t, []string{ReasonFundingNotReady}, unfundedCap.NotReadyReasons)
+
+	// Fund the org billing account -> project-scoped C04 and M03 report Callable=true with empty NotReadyReasons.
+	_, err = ledgerSvc.Deposit(ctx, DepositInput{
+		BusinessKey:    "dep-published-callable-001",
+		OrganizationID: env.org.ID,
+		AmountQuota:    500000,
+		Currency:       "USD",
+	})
+	require.NoError(t, err)
+
+	fundedCap, err := catalogSvc.GetModelCapabilities(ctx, mdl.PublicID, sessionPrincipal, testClockNow)
+	require.NoError(t, err)
+	assert.Equal(t, publishedRev.PublicID, fundedCap.RevisionID)
+	assert.True(t, fundedCap.Callable)
+	assert.Empty(t, fundedCap.NotReadyReasons)
+	assert.Equal(t, []OperationScenario{{Operation: OperationChat, Scenario: DefaultScenario}}, fundedCap.OperationScenarios)
+
+	fundedAccess, err := policySvc.GetProjectModelAccess(ctx, *sessionPrincipal, mdl.PublicID, testClockNow)
+	require.NoError(t, err)
+	assert.True(t, fundedAccess.Callable)
+	assert.Empty(t, fundedAccess.NotReadyReasons)
 }

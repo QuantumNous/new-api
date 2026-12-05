@@ -45,6 +45,10 @@ import {
 } from '@/features/maas-tenant/billing-api'
 import { maasQueryKeys } from '@/features/maas-tenant/query-keys'
 import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import {
   getServerErrorMessage,
@@ -91,6 +95,34 @@ function formatQoSLatency(
     return '-'
   }
   return `${formatNumber(value, locale)} ms`
+}
+
+function formatEstimateMonetaryAmount(
+  quota: number,
+  currency: string | undefined,
+  quotaPerUnit: number | undefined,
+  locale: string | undefined
+): string {
+  const effectiveQuotaPerUnit =
+    quotaPerUnit && quotaPerUnit > 0
+      ? quotaPerUnit
+      : getCurrencyDisplay().config.quotaPerUnit
+  const amount = quota / effectiveQuotaPerUnit
+  const normalizedCurrency = currency?.trim().toUpperCase()
+  if (!normalizedCurrency || normalizedCurrency === 'USD') {
+    return formatBillingCurrencyFromUSD(amount, { locale })
+  }
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: normalizedCurrency,
+      currencyDisplay: 'narrowSymbol',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: Math.abs(amount) >= 1 ? 2 : 4,
+    }).format(amount)
+  } catch {
+    return formatBillingCurrencyFromUSD(amount, { locale })
+  }
 }
 
 export function MaaSModelDetail(props: MaaSModelDetailProps) {
@@ -200,7 +232,7 @@ export function MaaSModelDetail(props: MaaSModelDetailProps) {
     if (!isEstimateFormValid) return
     const payload: EstimateMaaSOperationPayload = {
       model_id: resolvedModelId,
-      ...(capabilities.revision_id
+      ...(isProjectScoped && capabilities.revision_id
         ? { revision_id: capabilities.revision_id }
         : {}),
       estimated_prompt_tokens: parsedPromptTokens,
@@ -526,15 +558,25 @@ export function MaaSModelDetail(props: MaaSModelDetailProps) {
                   {t('Estimated Quota')}
                 </div>
                 <div
-                  className='mt-1 font-mono text-sm font-semibold'
+                  className='mt-1'
                   data-testid='maas-estimate-estimated-quota'
                 >
-                  {formatNumber(estimateResult.estimated_quota, locale)}
-                  {estimateResult.currency && (
-                    <span className='text-muted-foreground ml-1 text-xs font-normal'>
-                      {` ${estimateResult.currency}`}
-                    </span>
-                  )}
+                  <div className='font-mono text-sm font-semibold'>
+                    {formatEstimateMonetaryAmount(
+                      estimateResult.estimated_quota,
+                      estimateResult.currency,
+                      estimateResult.quota_per_unit,
+                      locale
+                    )}
+                  </div>
+                  <div className='text-muted-foreground font-mono text-xs'>
+                    {t('{{quota}} quota', {
+                      quota: formatNumber(
+                        estimateResult.estimated_quota,
+                        locale
+                      ),
+                    })}
+                  </div>
                 </div>
               </div>
               <div>
@@ -542,15 +584,25 @@ export function MaaSModelDetail(props: MaaSModelDetailProps) {
                   {t('Max Charge Quota')}
                 </div>
                 <div
-                  className='mt-1 font-mono text-sm font-semibold'
+                  className='mt-1'
                   data-testid='maas-estimate-max-charge-quota'
                 >
-                  {formatNumber(estimateResult.max_charge_quota, locale)}
-                  {estimateResult.currency && (
-                    <span className='text-muted-foreground ml-1 text-xs font-normal'>
-                      {` ${estimateResult.currency}`}
-                    </span>
-                  )}
+                  <div className='font-mono text-sm font-semibold'>
+                    {formatEstimateMonetaryAmount(
+                      estimateResult.max_charge_quota,
+                      estimateResult.currency,
+                      estimateResult.quota_per_unit,
+                      locale
+                    )}
+                  </div>
+                  <div className='text-muted-foreground font-mono text-xs'>
+                    {t('{{quota}} quota', {
+                      quota: formatNumber(
+                        estimateResult.max_charge_quota,
+                        locale
+                      ),
+                    })}
+                  </div>
                 </div>
               </div>
               <div>

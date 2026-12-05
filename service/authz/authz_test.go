@@ -163,6 +163,11 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionWrite:   false,
 			ActionPublish: false,
 		},
+		ResourceMaaSBilling: {
+			ActionRead:    false,
+			ActionWrite:   false,
+			ActionPublish: false,
+		},
 	}, ExplicitUserPermissions(42))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
@@ -196,6 +201,11 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 		},
 		ResourceAudit: {ActionRead: false},
 		ResourceMaaSCatalog: {
+			ActionRead:    false,
+			ActionWrite:   false,
+			ActionPublish: false,
+		},
+		ResourceMaaSBilling: {
 			ActionRead:    false,
 			ActionWrite:   false,
 			ActionPublish: false,
@@ -359,9 +369,45 @@ func TestMaaSCatalogGrantAndRevokeForNonRootUser(t *testing.T) {
 			ActionWrite:   false,
 			ActionPublish: false,
 		},
+		ResourceMaaSBilling: {
+			ActionRead:    false,
+			ActionWrite:   false,
+			ActionPublish: false,
+		},
 	}))
 	assert.False(t, Can(2, common.RoleAdminUser, MaaSCatalogRead))
 	assert.False(t, Can(2, common.RoleAdminUser, MaaSCatalogWrite))
 	assert.False(t, Can(2, common.RoleAdminUser, MaaSCatalogPublish))
 	assert.Empty(t, ExplicitUserOverrides(2))
+
+	// MaaS billing permissions are strictly separated from catalog permissions.
+	assert.True(t, Can(1, common.RoleRootUser, MaaSBillingRead))
+	assert.True(t, Can(1, common.RoleRootUser, MaaSBillingWrite))
+	assert.True(t, Can(1, common.RoleRootUser, MaaSBillingPublish))
+
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingRead))
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingWrite))
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingPublish))
+
+	require.NoError(t, SetUserPermissions(2, PermissionsMap{
+		ResourceMaaSCatalog: {
+			ActionRead:    true,
+			ActionWrite:   true,
+			ActionPublish: true,
+		},
+	}))
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingRead))
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingWrite))
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingPublish))
+
+	require.NoError(t, SetUserPermissions(2, PermissionsMap{
+		ResourceMaaSBilling: {
+			ActionRead:    true,
+			ActionWrite:   true,
+			ActionPublish: false,
+		},
+	}))
+	assert.True(t, Can(2, common.RoleAdminUser, MaaSBillingRead))
+	assert.True(t, Can(2, common.RoleAdminUser, MaaSBillingWrite))
+	assert.False(t, Can(2, common.RoleAdminUser, MaaSBillingPublish))
 }

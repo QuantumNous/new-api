@@ -748,6 +748,49 @@ func TestPricingService_TokenNormalizationAndExpandedProbeMatrix(t *testing.T) {
 			wantQuota: 4050,
 			wantTier:  "long",
 		},
+		{
+			name: "openai_inclusive_folds_unpriced_cc1h_multiplier_into_cc",
+			expr: `tier("base", p * 3 + cc * 3.75)`,
+			usage: UsageEstimateInput{
+				PromptTokens:        1000,
+				CacheCreationTokens: 200,
+				CacheCreation1h:     100,
+				QuotaPerUnit:        DefaultQuotaPerUnit,
+			},
+			// real cc tokens subtracted from p = 200 + 100 = 300 => p = 700
+			// cc billed = 200 + 100*(6/3.75) = 360
+			// (700*3 + 360*3.75) / 1e6 * 500000 = (2100 + 1350) * 0.5 = 1725
+			wantQuota: 1725,
+			wantTier:  "base",
+		},
+		{
+			name: "openai_inclusive_folds_unpriced_cc1h_into_p_when_cc_also_omitted",
+			expr: `tier("base", p * 3)`,
+			usage: UsageEstimateInput{
+				PromptTokens:        1000,
+				CacheCreationTokens: 200,
+				CacheCreation1h:     100,
+				QuotaPerUnit:        DefaultQuotaPerUnit,
+			},
+			// p already has 1x cc and 1x cc1h; extra cc1h weight = 100*(6/3.75 - 1) = 60 => p = 1060
+			// 1060*3 / 1e6 * 500000 = 3180 * 0.5 = 1590
+			wantQuota: 1590,
+			wantTier:  "base",
+		},
+		{
+			name: "openai_inclusive_len_defaults_to_prompt_tokens_without_double_counting_cache",
+			expr: `len <= 1000 ? tier("std", p * 2 + cr * 0.5) : tier("long", p * 6 + cr * 1.5)`,
+			usage: UsageEstimateInput{
+				PromptTokens:    900,
+				CacheReadTokens: 400,
+				QuotaPerUnit:    DefaultQuotaPerUnit,
+			},
+			// inclusive len = PromptTokens = 900 <= 1000 => std tier
+			// p = 900 - 400 = 500; cr = 400
+			// (500*2 + 400*0.5) / 1e6 * 500000 = 1200 * 0.5 = 600
+			wantQuota: 600,
+			wantTier:  "std",
+		},
 	}
 
 	for _, tc := range tests {

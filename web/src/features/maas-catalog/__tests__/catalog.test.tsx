@@ -562,12 +562,19 @@ describe('MaaSCatalogWorkspace & MaaSModelDetail', () => {
       )
     })
 
-    expect(
-      await screen.findByTestId('maas-estimate-estimated-quota')
-    ).toHaveTextContent('12,500 USD')
-    expect(
-      screen.getByTestId('maas-estimate-max-charge-quota')
-    ).toHaveTextContent('28,000 USD')
+    const estimatedQuotaEl = await screen.findByTestId(
+      'maas-estimate-estimated-quota'
+    )
+    expect(estimatedQuotaEl).toHaveTextContent('$0.025')
+    expect(estimatedQuotaEl).toHaveTextContent('12,500 quota')
+    expect(estimatedQuotaEl).not.toHaveTextContent('12,500 USD')
+
+    const maxChargeQuotaEl = screen.getByTestId(
+      'maas-estimate-max-charge-quota'
+    )
+    expect(maxChargeQuotaEl).toHaveTextContent('$0.056')
+    expect(maxChargeQuotaEl).toHaveTextContent('28,000 quota')
+    expect(maxChargeQuotaEl).not.toHaveTextContent('28,000 USD')
     expect(screen.getByTestId('maas-estimate-rate')).toHaveTextContent(
       '500,000'
     )
@@ -594,5 +601,107 @@ describe('MaaSCatalogWorkspace & MaaSModelDetail', () => {
     expect(await screen.findByTestId('maas-estimate-error')).toHaveTextContent(
       'No published pricing is available for this model.'
     )
+  })
+
+  test('omits revision_id from public catalog estimate payload when not project-scoped', async () => {
+    const caps: CatalogModelCapabilities = {
+      model_id: 'mdl_public_01',
+      revision_id: 'rev_published_01',
+      public_model_id: 'gpt-4o-public',
+      catalog_visible: true,
+      project_allowed: false,
+      operation_scenarios: [{ operation: 'chat', scenario: 'default' }],
+      callable: true,
+      not_ready_reasons: [],
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url.endsWith('/capabilities')) {
+        return Promise.resolve({ data: { success: true, data: caps } })
+      }
+      if (url.endsWith('/qos')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              catalog_model_id: 1,
+              window_seconds: 3600,
+              total_requests: 0,
+              succeeded_count: 0,
+              failed_count: 0,
+              availability_rate: 0,
+              error_rate: 0,
+              ttft_p50_ms: 0,
+              ttft_p95_ms: 0,
+              latency_p50_ms: 0,
+              latency_p95_ms: 0,
+            },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          model_id: 'mdl_public_01',
+          revision_id: 'rev_published_01',
+          sale_price_revision_id: 42,
+          sale_price_revision_public_id: 'prev_sale_42',
+          expression_version: 'v1',
+          currency: 'USD',
+          quota_per_unit: 500000,
+          estimated_quota: 500000,
+          max_charge_quota: 1000000,
+          estimated_tier: 'standard',
+          max_charge_tier: 'standard',
+          bounded_prompt_tokens: 1000,
+          bounded_expected_output_tokens: 500,
+          bounded_max_output_tokens: 500,
+          clamped: false,
+          assumptions: [],
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSModelDetail modelId='mdl_public_01' scope={{}} />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Estimate Cost' })
+    )
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/estimates',
+        {
+          model_id: 'mdl_public_01',
+          estimated_prompt_tokens: 1000,
+          expected_completion_tokens: 500,
+        },
+        expect.not.objectContaining({
+          params: expect.anything(),
+        })
+      )
+    })
+
+    const postedPayload = mockedApi.post.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >
+    expect(postedPayload.revision_id).toBeUndefined()
+
+    const estimatedQuotaEl = await screen.findByTestId(
+      'maas-estimate-estimated-quota'
+    )
+    expect(estimatedQuotaEl).toHaveTextContent('$1')
+    expect(estimatedQuotaEl).toHaveTextContent('500,000 quota')
+    expect(estimatedQuotaEl).not.toHaveTextContent('500,000 USD')
   })
 })

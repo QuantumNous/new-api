@@ -34,6 +34,7 @@
     "Billing Expression": "Выражение тарификации",
     "Billing Operations": "Платёжные операции",
     "Billing account unavailable": "Платёжный счёт недоступен",
+    "Billing administration requires maas.billing:read permission.": "Для управления биллингом требуется разрешение maas.billing:read.",
     "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.": "Привяжите вышестоящий канал, имя модели, протокол и сценарии операций к этой ревизии.",
     "Business Key": "Бизнес-ключ",
     "Business Reference": "Бизнес-ссылка",
@@ -67,7 +68,9 @@
     "Confirm Revoke": "Подтвердить отзыв",
     "Confirm Transfer": "Подтвердить передачу",
     "Confirm your identity before creating a project key.": "Подтвердите свою личность перед созданием ключа проекта.",
+    "Confirm your identity before crediting quota to this organization.": "Подтвердите личность перед зачислением квоты этой организации.",
     "Confirm your identity before publishing this model revision.": "Подтвердите личность перед публикацией этой ревизии модели.",
+    "Confirm your identity before publishing this price revision.": "Подтвердите личность перед публикацией этой версии тарифа.",
     "Confirm your identity before transferring organization ownership.": "Подтвердите личность перед передачей прав владельца организации.",
     "Connect to New API model services with support for multiple task plugins": "Доступ к моделям через HMaas с поддержкой нескольких плагинов задач",
     "Consecutive failures required to open the circuit.": "Число последовательных сбоев для размыкания цепи.",
@@ -539,7 +542,9 @@
     "Verified At": "Время проверки",
     "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.": "Сверьте балансы счетов с суммой записей регистра и заморозьте счета с расхождениями.",
     "Verify key creation": "Подтверждение создания ключа",
+    "Verify organization deposit": "Подтвердить пополнение организации",
     "Verify ownership transfer": "Подтвердить передачу владения",
+    "Verify price revision publication": "Подтвердить публикацию версии тарифа",
     "Verify revision publication": "Подтвердить публикацию ревизии",
     "View Capability Schema": "Просмотр схемы возможностей",
     "View MaaS model products, catalog models, revisions, bindings, and capability verifications.": "Просмотр продуктов моделей MaaS, моделей каталога, ревизий, привязок и проверок возможностей.",
@@ -572,6 +577,7 @@
     "e.g. v1": "например, v1",
     "{{count}} negative margin": "{{count}} с отриц. маржой",
     "{{count}} probe scenarios have cost exceeding sale price.": "В {{count}} сценариях себестоимость превышает цену продажи.",
-    "{{models}} models / {{scenarios}} scenarios": "{{models}} мод. / {{scenarios}} сцен."
+    "{{models}} models / {{scenarios}} scenarios": "{{models}} мод. / {{scenarios}} сцен.",
+    "{{quota}} quota": "{{quota}} квоты"
   }
 }

@@ -34,6 +34,7 @@
     "Billing Expression": "計費表達式",
     "Billing Operations": "帳務操作紀錄",
     "Billing account unavailable": "資金帳戶暫不可用",
+    "Billing administration requires maas.billing:read permission.": "計費管理需要 maas.billing:read 權限。",
     "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.": "將上游渠道、模型名稱、協定與操作場景綁定到此修訂。",
     "Business Key": "冪等業務鍵",
     "Business Reference": "業務引用",
@@ -67,7 +68,9 @@
     "Confirm Revoke": "確認撤銷",
     "Confirm Transfer": "確認轉移",
     "Confirm your identity before creating a project key.": "建立專案金鑰前請確認您的身分。",
+    "Confirm your identity before crediting quota to this organization.": "在向該組織儲值額度前，請先驗證您的身分。",
     "Confirm your identity before publishing this model revision.": "正式發布此模型修訂版前請先驗證您的身分。",
+    "Confirm your identity before publishing this price revision.": "在發佈此價格版本前，請先驗證您的身分。",
     "Confirm your identity before transferring organization ownership.": "轉移組織所有權前請先驗證您的身分。",
     "Connect to New API model services with support for multiple task plugins": "接入 HMaas 閘道的模型服務，支援多個任務外掛",
     "Consecutive failures required to open the circuit.": "觸發熔斷所需的連續上游失敗次數。",
@@ -541,7 +544,9 @@
     "Verified At": "驗證時間",
     "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.": "逐帳戶核對資金餘額與複式分錄代數和，發現漂移立即凍結異常帳戶。",
     "Verify key creation": "驗證金鑰建立",
+    "Verify organization deposit": "驗證組織儲值",
     "Verify ownership transfer": "驗證所有權轉移",
+    "Verify price revision publication": "驗證價格版本發佈",
     "Verify revision publication": "驗證修訂發布",
     "View Capability Schema": "檢視能力 Schema",
     "View MaaS model products, catalog models, revisions, bindings, and capability verifications.": "檢視 MaaS 模型產品、目錄模型、修訂版本、端點綁定及能力驗證記錄。",
@@ -575,6 +580,7 @@
     "e.g. v1": "例如：v1",
     "{{count}} negative margin": "{{count}} 項負毛利",
     "{{count}} probe scenarios have cost exceeding sale price.": "{{count}} 個探測場景的採購成本高於銷售價格。",
-    "{{models}} models / {{scenarios}} scenarios": "{{models}} 個模型 / {{scenarios}} 個場景"
+    "{{models}} models / {{scenarios}} scenarios": "{{models}} 個模型 / {{scenarios}} 個場景",
+    "{{quota}} quota": "{{quota}} 額度"
   }
 }

@@ -109,6 +109,11 @@ type SettleLanguageInput struct {
 	CacheCreationTokens int64
 	CacheCreation1h     int64
 	CacheCreation12h    int64
+	ImageInputTokens    int64
+	ImageCacheTokens    int64
+	ImageOutputTokens   int64
+	AudioInputTokens    int64
+	AudioOutputTokens   int64
 	UsageSource         string
 	UsageEventKey       string
 	UsageEvidenceRef    string
@@ -329,7 +334,7 @@ func (s *AdmissionService) AdmitLanguageOperation(ctx context.Context, input Adm
 		PromptTokens:     estimate.BoundedPromptTokens,
 		CompletionTokens: estimate.BoundedMaxOutTokens,
 		CacheReadTokens:  input.CacheReadTokens,
-		ContextLength:    estimate.BoundedPromptTokens + input.CacheReadTokens,
+		ContextLength:    estimate.BoundedPromptTokens,
 		Headers:          input.Headers,
 		Body:             input.Body,
 		QuotaPerUnit:     effectiveQuotaPerUnit(selectedCostRev.QuotaPerUnit),
@@ -561,9 +566,11 @@ func (s *AdmissionService) compensateFailedAdmission(
 	return nil
 }
 
-// SettleLanguageOperation records the attempt completion and cost charge, appends the
-// normalized UsageEvent, evaluates the actual sale charge (capped at op.MaxChargeQuota),
-// atomically captures and releases the reservation, and finalizes the operation.
+// SettleLanguageOperation atomically settles the reservation (or debits available_quota when
+// the reservation expired during a long-running operation), updates the Operation to terminal
+// state, completes the attempt with its cost charge, and appends the normalized UsageEvent
+// inside a single database transaction following global lock order:
+// BillingAccount -> FundReservation -> BudgetPeriod -> Operation -> OperationAttempt.
 func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input SettleLanguageInput) (*SettledLanguageOperation, error) {
 	db, err := s.requireDB(ctx)
 	if err != nil {
@@ -574,6 +581,8 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 	}
 	if input.PromptTokens < 0 || input.CompletionTokens < 0 || input.ContextLength < 0 ||
 		input.CacheReadTokens < 0 || input.CacheCreationTokens < 0 || input.CacheCreation1h < 0 || input.CacheCreation12h < 0 ||
+		input.ImageInputTokens < 0 || input.ImageCacheTokens < 0 || input.ImageOutputTokens < 0 ||
+		input.AudioInputTokens < 0 || input.AudioOutputTokens < 0 ||
 		input.LatencyMs < 0 || input.TTFTMs < 0 {
 		return nil, fmt.Errorf("%w: token counts and latencies must be non-negative", ErrInvalidInput)
 	}
@@ -585,7 +594,8 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		}
 		return nil, fmt.Errorf("%w: load operation: %v", ErrMaaSUnavailable, err)
 	}
-	alreadySettled := op.ExecutionState == ExecStateSucceeded && op.FundingState == FundingStateSettled
+	alreadySettled := op.ExecutionState == ExecStateSucceeded &&
+		(op.FundingState == FundingStateSettled || op.FundingState == FundingStateReconciliationRequired)
 	if !alreadySettled {
 		if slices.Contains(validTerminalExecStates, op.ExecutionState) {
 			return nil, fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, op.ID, op.ExecutionState)
@@ -619,7 +629,7 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 
 	contextLen := input.ContextLength
 	if contextLen <= 0 {
-		contextLen = input.PromptTokens + input.CacheReadTokens + input.CacheCreationTokens + input.CacheCreation1h + input.CacheCreation12h
+		contextLen = input.PromptTokens
 	}
 
 	usagePayloadBytes, err := common.Marshal(map[string]any{
@@ -630,6 +640,11 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		"cache_creation_tokens": input.CacheCreationTokens,
 		"cache_creation_1h":     input.CacheCreation1h,
 		"cache_creation_12h":    input.CacheCreation12h,
+		"image_input_tokens":    input.ImageInputTokens,
+		"image_cache_tokens":    input.ImageCacheTokens,
+		"image_output_tokens":   input.ImageOutputTokens,
+		"audio_input_tokens":    input.AudioInputTokens,
+		"audio_output_tokens":   input.AudioOutputTokens,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal usage snapshot: %v", ErrMaaSUnavailable, err)
@@ -644,6 +659,11 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		CacheCreationTokens: input.CacheCreationTokens,
 		CacheCreation1h:     input.CacheCreation1h,
 		CacheCreation12h:    input.CacheCreation12h,
+		ImageInputTokens:    input.ImageInputTokens,
+		ImageCacheTokens:    input.ImageCacheTokens,
+		ImageOutputTokens:   input.ImageOutputTokens,
+		AudioInputTokens:    input.AudioInputTokens,
+		AudioOutputTokens:   input.AudioOutputTokens,
 		Headers:             input.Headers,
 		Body:                input.Body,
 	}
@@ -706,7 +726,7 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 	if httpStatus == 0 {
 		httpStatus = 200
 	}
-	completedAttempt, costCharge, err := s.opSvc.CompleteAttempt(ctx, CompleteAttemptInput{
+	completeAttemptIn := CompleteAttemptInput{
 		AttemptID:         attempt.ID,
 		SubmitState:       AttemptSubmitSucceeded,
 		ProviderRequestID: input.ProviderRequestID,
@@ -718,9 +738,6 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		PriceSnapshot:     string(costPriceSnapshotBytes),
 		Currency:          costRev.Currency,
 		Confidence:        confidence,
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	usageSource := strings.TrimSpace(input.UsageSource)
@@ -735,7 +752,7 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 	if usageCompleteness == "" {
 		usageCompleteness = UsageCompletenessComplete
 	}
-	usageEvent, err := s.opSvc.RecordUsageEvent(ctx, RecordUsageEventInput{
+	usageEvt, err := validateUsageEventInput(RecordUsageEventInput{
 		OperationID:     op.ID,
 		AttemptID:       attempt.ID,
 		Source:          usageSource,
@@ -750,7 +767,7 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 
 	settleBizKey := fmt.Sprintf("settle:op:%d", op.ID)
 	outboxEventKey := "maas.billing.settled:" + settleBizKey
-	res, billingOp, saleCharge, err := s.ledgerSvc.SettleReservation(ctx, SettleReservationInput{
+	settleIn := SettleReservationInput{
 		BusinessKey:     settleBizKey,
 		OrganizationID:  op.OrganizationID,
 		ProjectID:       op.ProjectID,
@@ -763,79 +780,243 @@ func (s *AdmissionService) SettleLanguageOperation(ctx context.Context, input Se
 		Confidence:      confidence,
 		EmitOutboxEvent: true,
 		OutboxEventKey:  outboxEventKey,
-	})
+	}
+	preparedSettle, err := prepareSettleReservationInput(settleIn)
 	if err != nil {
 		return nil, err
 	}
 
-	var outboxEvt OutboxEvent
-	if err := db.Where("event_key = ?", outboxEventKey).First(&outboxEvt).Error; err != nil {
-		return nil, fmt.Errorf("%w: load settlement outbox event: %v", ErrMaaSUnavailable, err)
-	}
-
-	finalizedOp := &op
-	if !alreadySettled {
-		nowUnix := s.currentTime().UTC().Unix()
+	nowUnix := s.currentTime().UTC().Unix()
+	var settledResult SettledLanguageOperation
+	for txAttempt := range 2 {
 		err = db.Transaction(func(tx *gorm.DB) error {
+			// 1. Settle reservation (locks BillingAccount -> FundReservation -> BudgetPeriod).
+			res, billingOp, saleCharge, outboxEvt, txErr := s.ledgerSvc.settleReservationTx(tx, settleIn, preparedSettle, nowUnix)
+			if txErr != nil {
+				return txErr
+			}
+
+			// 2. Lock Operation and transition to terminal state (strictly after BudgetPeriod).
 			var lockedOp Operation
-			if err := lockForUpdate(tx).Where("id = ?", op.ID).First(&lockedOp).Error; err != nil {
+			if err := lockForUpdate(tx).Where("id = ? AND organization_id = ?", op.ID, input.OrganizationID).First(&lockedOp).Error; err != nil {
 				return fmt.Errorf("%w: load operation for settled transition: %v", ErrMaaSUnavailable, err)
 			}
-			if lockedOp.ExecutionState == ExecStateSucceeded && lockedOp.FundingState == FundingStateSettled {
-				finalizedOp = &lockedOp
-				return nil
+			opAlreadySettled := lockedOp.ExecutionState == ExecStateSucceeded &&
+				(lockedOp.FundingState == FundingStateSettled || lockedOp.FundingState == FundingStateReconciliationRequired)
+			if !opAlreadySettled {
+				if slices.Contains(validTerminalExecStates, lockedOp.ExecutionState) {
+					return fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, lockedOp.ID, lockedOp.ExecutionState)
+				}
+				if input.ExpectedVersion > 0 && lockedOp.Version != input.ExpectedVersion {
+					return ErrVersionConflict
+				}
+				fundingState := FundingStateSettled
+				if billingOp.UncoveredQuota > 0 {
+					fundingState = FundingStateReconciliationRequired
+				}
+				updateRes := tx.Model(&Operation{}).
+					Where("id = ? AND version = ?", lockedOp.ID, lockedOp.Version).
+					Updates(map[string]any{
+						"execution_state": ExecStateSucceeded,
+						"delivery_state":  DeliveryStateReady,
+						"funding_state":   fundingState,
+						"latency_ms":      input.LatencyMs,
+						"ttft_ms":         input.TTFTMs,
+						"version":         lockedOp.Version + 1,
+						"updated_at":      nowUnix,
+					})
+				if updateRes.Error != nil {
+					return fmt.Errorf("%w: mark operation settled: %v", ErrMaaSUnavailable, updateRes.Error)
+				}
+				if updateRes.RowsAffected == 0 {
+					return ErrVersionConflict
+				}
+				lockedOp.ExecutionState = ExecStateSucceeded
+				lockedOp.DeliveryState = DeliveryStateReady
+				lockedOp.FundingState = fundingState
+				lockedOp.LatencyMs = input.LatencyMs
+				lockedOp.TTFTMs = input.TTFTMs
+				lockedOp.Version++
+				lockedOp.UpdatedAt = nowUnix
 			}
-			if slices.Contains(validTerminalExecStates, lockedOp.ExecutionState) {
-				return fmt.Errorf("%w: operation %d is already in terminal state %s", ErrConflict, lockedOp.ID, lockedOp.ExecutionState)
+
+			// 3. Complete OperationAttempt and append cost ChargeRecord on the same tx.
+			completedAttempt, costCharge, txErr := completeAttemptTx(tx, &lockedOp, completeAttemptIn, nowUnix)
+			if txErr != nil {
+				return txErr
 			}
-			if input.ExpectedVersion > 0 && lockedOp.Version != input.ExpectedVersion {
-				return ErrVersionConflict
+
+			// 4. Append UsageEvent idempotently on the same tx.
+			usageEvent, txErr := recordUsageEventTx(tx, usageEvt, nowUnix)
+			if txErr != nil {
+				return txErr
 			}
-			updateRes := tx.Model(&Operation{}).
-				Where("id = ? AND version = ?", lockedOp.ID, lockedOp.Version).
-				Updates(map[string]any{
-					"execution_state": ExecStateSucceeded,
-					"delivery_state":  DeliveryStateReady,
-					"funding_state":   FundingStateSettled,
-					"latency_ms":      input.LatencyMs,
-					"ttft_ms":         input.TTFTMs,
-					"version":         lockedOp.Version + 1,
-					"updated_at":      nowUnix,
-				})
-			if updateRes.Error != nil {
-				return fmt.Errorf("%w: mark operation settled: %v", ErrMaaSUnavailable, updateRes.Error)
+
+			var outboxVal OutboxEvent
+			if outboxEvt != nil {
+				outboxVal = *outboxEvt
 			}
-			if updateRes.RowsAffected == 0 {
-				return ErrVersionConflict
+
+			settledResult = SettledLanguageOperation{
+				Operation:       lockedOp,
+				Attempt:         *completedAttempt,
+				UsageEvent:      *usageEvent,
+				Reservation:     *res,
+				SaleCharge:      *saleCharge,
+				CostCharge:      costCharge,
+				BillingOp:       *billingOp,
+				OutboxEvent:     outboxVal,
+				CapturedQuota:   billingOp.AppliedQuota,
+				ReleasedQuota:   res.ReleasedQuota,
+				ActualCostQuota: costEval.Quota,
 			}
-			lockedOp.ExecutionState = ExecStateSucceeded
-			lockedOp.DeliveryState = DeliveryStateReady
-			lockedOp.FundingState = FundingStateSettled
-			lockedOp.LatencyMs = input.LatencyMs
-			lockedOp.TTFTMs = input.TTFTMs
-			lockedOp.Version++
-			lockedOp.UpdatedAt = nowUnix
-			finalizedOp = &lockedOp
 			return nil
 		})
-		if err != nil {
-			return nil, err
+		if err == nil {
+			return &settledResult, nil
 		}
+		if txAttempt == 0 && isUniqueConstraintError(err) {
+			continue
+		}
+		return nil, err
+	}
+	return &settledResult, nil
+}
+
+func completeAttemptTx(tx *gorm.DB, op *Operation, input CompleteAttemptInput, now int64) (*OperationAttempt, *ChargeRecord, error) {
+	submitState := strings.TrimSpace(input.SubmitState)
+	if input.AttemptID <= 0 || !slices.Contains(validAttemptCompleteStates, submitState) {
+		return nil, nil, fmt.Errorf("%w: valid attempt_id and submit_state are required", ErrInvalidInput)
+	}
+	if input.ActualCostQuota < 0 || input.HTTPStatus < 0 {
+		return nil, nil, fmt.Errorf("%w: actual_cost_quota and http_status must be non-negative", ErrInvalidInput)
+	}
+	if len(input.ErrorMessage) > maxOperationTextBytes {
+		return nil, nil, fmt.Errorf("%w: error_message exceeds %d bytes", ErrInvalidInput, maxOperationTextBytes)
+	}
+	if err := validateOptionalJSONText("usage_snapshot", input.UsageSnapshot); err != nil {
+		return nil, nil, err
+	}
+	if err := validateOptionalJSONText("price_snapshot", input.PriceSnapshot); err != nil {
+		return nil, nil, err
 	}
 
-	return &SettledLanguageOperation{
-		Operation:       *finalizedOp,
-		Attempt:         *completedAttempt,
-		UsageEvent:      *usageEvent,
-		Reservation:     *res,
-		SaleCharge:      *saleCharge,
-		CostCharge:      costCharge,
-		BillingOp:       *billingOp,
-		OutboxEvent:     outboxEvt,
-		CapturedQuota:   res.CapturedQuota,
-		ReleasedQuota:   res.ReleasedQuota,
-		ActualCostQuota: costEval.Quota,
-	}, nil
+	confidence := strings.TrimSpace(input.Confidence)
+	if confidence == "" {
+		confidence = ChargeConfidenceConfirmed
+	} else if !IsValidChargeConfidence(confidence) {
+		return nil, nil, fmt.Errorf("%w: invalid charge confidence %q", ErrInvalidInput, confidence)
+	}
+
+	currency := strings.TrimSpace(input.Currency)
+	if currency == "" {
+		currency = "USD"
+	}
+
+	var attempt OperationAttempt
+	if err := lockForUpdate(tx).Where("id = ?", input.AttemptID).First(&attempt).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("%w: load operation attempt: %v", ErrMaaSUnavailable, err)
+	}
+
+	if attempt.SubmitState == AttemptSubmitSucceeded || attempt.SubmitState == AttemptSubmitFailed {
+		if attempt.SubmitState != submitState || attempt.ActualCostQuota != input.ActualCostQuota {
+			return nil, nil, fmt.Errorf("%w: attempt %d is already in terminal state %s", ErrConflict, attempt.ID, attempt.SubmitState)
+		}
+		var charge *ChargeRecord
+		if input.Billable || attempt.ActualCostQuota > 0 {
+			bizKey := fmt.Sprintf("cost:op:%d:attempt:%d", attempt.OperationID, attempt.AttemptNo)
+			var existingCharge ChargeRecord
+			if err := tx.Where("business_key = ?", bizKey).First(&existingCharge).Error; err == nil {
+				charge = &existingCharge
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, fmt.Errorf("%w: lookup cost charge record: %v", ErrMaaSUnavailable, err)
+			}
+		}
+		return &attempt, charge, nil
+	}
+
+	providerReqID := strings.TrimSpace(input.ProviderRequestID)
+	providerTaskID := strings.TrimSpace(input.ProviderTaskID)
+	if err := tx.Model(&OperationAttempt{}).
+		Where("id = ?", attempt.ID).
+		Updates(map[string]any{
+			"submit_state":        submitState,
+			"provider_request_id": providerReqID,
+			"provider_task_id":    providerTaskID,
+			"actual_cost_quota":   input.ActualCostQuota,
+			"http_status":         input.HTTPStatus,
+			"error_message":       input.ErrorMessage,
+			"updated_at":          now,
+		}).Error; err != nil {
+		return nil, nil, fmt.Errorf("%w: update operation attempt: %v", ErrMaaSUnavailable, err)
+	}
+	attempt.SubmitState = submitState
+	attempt.ProviderRequestID = providerReqID
+	attempt.ProviderTaskID = providerTaskID
+	attempt.ActualCostQuota = input.ActualCostQuota
+	attempt.HTTPStatus = input.HTTPStatus
+	attempt.ErrorMessage = input.ErrorMessage
+	attempt.UpdatedAt = now
+
+	if !input.Billable && input.ActualCostQuota == 0 {
+		return &attempt, nil, nil
+	}
+
+	bizKey := fmt.Sprintf("cost:op:%d:attempt:%d", attempt.OperationID, attempt.AttemptNo)
+	var existingCharge ChargeRecord
+	if err := tx.Where("business_key = ?", bizKey).First(&existingCharge).Error; err == nil {
+		return &attempt, &existingCharge, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, fmt.Errorf("%w: lookup cost charge record: %v", ErrMaaSUnavailable, err)
+	}
+
+	chargePubID, err := NewPublicID(chargePublicIDPrefix)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: generate charge public id: %v", ErrMaaSUnavailable, err)
+	}
+	priceSnapshot := input.PriceSnapshot
+	if priceSnapshot == "" {
+		priceSnapshot = attempt.CostSnapshot
+	}
+
+	record := ChargeRecord{
+		PublicID:        chargePubID,
+		BusinessKey:     bizKey,
+		RecordType:      ChargeTypeCost,
+		OrganizationID:  op.OrganizationID,
+		ProjectID:       op.ProjectID,
+		OperationID:     attempt.OperationID,
+		AttemptID:       attempt.ID,
+		PriceRevisionID: attempt.CostPriceRevID,
+		UsageSnapshot:   input.UsageSnapshot,
+		PriceSnapshot:   priceSnapshot,
+		AmountQuota:     input.ActualCostQuota,
+		Currency:        currency,
+		Confidence:      confidence,
+		CorrectionOfID:  0,
+		CreatedAt:       now,
+	}
+	if err := tx.Create(&record).Error; err != nil {
+		return nil, nil, fmt.Errorf("%w: create cost charge record: %w", ErrMaaSUnavailable, err)
+	}
+	return &attempt, &record, nil
+}
+
+func recordUsageEventTx(tx *gorm.DB, evt UsageEvent, now int64) (*UsageEvent, error) {
+	var existing UsageEvent
+	if err := tx.Where("event_key = ?", evt.EventKey).First(&existing).Error; err == nil {
+		return &existing, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("%w: lookup usage event: %v", ErrMaaSUnavailable, err)
+	}
+	evt.CreatedAt = now
+	if err := tx.Create(&evt).Error; err != nil {
+		return nil, fmt.Errorf("%w: create usage event: %w", ErrMaaSUnavailable, err)
+	}
+	return &evt, nil
 }
 
 // FailAndReleaseLanguageOperation records the failed attempt (including any billable

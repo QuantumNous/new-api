@@ -11,6 +11,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/ext/maas"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -359,6 +361,24 @@ func (h *billingHandler) createOrgDeposit(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
+	if strings.TrimSpace(req.BusinessKey) == "" || req.AmountQuota <= 0 {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	proofCtx, err := common.Marshal(service.MaaSBillingDepositContext{
+		OrganizationID: org.PublicID,
+		AmountQuota:    req.AmountQuota,
+	})
+	if err != nil {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{
+		Scope:   service.VerificationScopeMaaSBillingDeposit,
+		Context: proofCtx,
+	}) == nil {
+		return
+	}
 	op, err := h.ledgerSvc.Deposit(c.Request.Context(), maas.DepositInput{
 		BusinessKey:     req.BusinessKey,
 		OrganizationID:  org.ID,
@@ -538,12 +558,47 @@ func (h *billingHandler) createPriceRevision(c *gin.Context) {
 
 // POST /api/maas/v1/admin/price-revisions/:price_rev/publish
 func (h *billingHandler) publishPriceRevision(c *gin.Context) {
+	priceRevPublicID := strings.TrimSpace(c.Param("price_rev"))
+	if priceRevPublicID == "" {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
 	var req publishPriceRevisionRequest
 	if err := decodeJSONBody(c, &req); err != nil {
 		writeError(c, err)
 		return
 	}
-	rev, err := h.pricingSvc.PublishPriceRevision(c.Request.Context(), c.Param("price_rev"), req.ExpectedVersion)
+	if req.ExpectedVersion <= 0 {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	existing, err := h.pricingSvc.GetPriceRevisionByPublicID(c.Request.Context(), priceRevPublicID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if existing.Version != req.ExpectedVersion {
+		writeError(c, maas.ErrVersionConflict)
+		return
+	}
+	if existing.Status != maas.PriceStatusDraft {
+		writeError(c, maas.ErrConflict)
+		return
+	}
+	proofCtx, err := common.Marshal(service.MaaSBillingPricePublishContext{
+		PriceRevisionID: existing.PublicID,
+	})
+	if err != nil {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{
+		Scope:   service.VerificationScopeMaaSBillingPricePublish,
+		Context: proofCtx,
+	}) == nil {
+		return
+	}
+	rev, err := h.pricingSvc.PublishPriceRevision(c.Request.Context(), existing.PublicID, req.ExpectedVersion)
 	if err != nil {
 		writeError(c, err)
 		return

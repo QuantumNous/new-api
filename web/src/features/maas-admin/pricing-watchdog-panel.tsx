@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   DollarSign,
+  Lock,
   Plus,
   RefreshCw,
   Rocket,
@@ -53,6 +54,10 @@ import {
 } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { TitledCard } from '@/components/ui/titled-card'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { maasBillingQueryKeys } from '@/features/maas-tenant/billing-api'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -80,9 +85,21 @@ import {
   type ReconciliationResult,
 } from './p2-api'
 
+export type RequestPricePublishProofFn = (context: {
+  price_revision_id: string
+}) => Promise<string | null>
+
+export type RequestOrgDepositProofFn = (context: {
+  organization_id: string
+  amount_quota: number
+}) => Promise<string | null>
+
 export interface MaaSAdminPricingWatchdogPanelProps {
-  canWrite: boolean
-  canPublish: boolean
+  canRead?: boolean
+  canWrite?: boolean
+  canPublish?: boolean
+  requestPricePublishProof?: RequestPricePublishProofFn
+  requestOrgDepositProof?: RequestOrgDepositProofFn
 }
 
 type KindFilter = 'all' | PriceRevisionKind
@@ -112,6 +129,11 @@ export function MaaSAdminPricingWatchdogPanel(
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
+
+  const canRead = props.canRead ?? false
+  const canWrite = props.canWrite ?? false
+  const canPublish = props.canPublish ?? false
 
   // Price revisions state
   const [kindFilter, setKindFilter] = React.useState<KindFilter>('all')
@@ -163,11 +185,13 @@ export function MaaSAdminPricingWatchdogPanel(
   const priceRevisionsQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.priceRevisions(priceListParams),
     queryFn: ({ signal }) => listAdminPriceRevisions(priceListParams, signal),
+    enabled: canRead,
   })
 
   const marginSummaryQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.marginSummary(),
     queryFn: ({ signal }) => getAdminMarginSummary(undefined, signal),
+    enabled: canRead,
   })
 
   const stuckPaymentsQuery = useQuery({
@@ -179,6 +203,7 @@ export function MaaSAdminPricingWatchdogPanel(
         { older_than_seconds: STUCK_PAYMENT_THRESHOLD_SECONDS },
         signal
       ),
+    enabled: canRead,
   })
 
   const priceRevisions = React.useMemo(
@@ -222,11 +247,34 @@ export function MaaSAdminPricingWatchdogPanel(
 
   const publishPriceRevisionMutation = useMutation({
     retry: false,
-    mutationFn: (rev: AdminPriceRevision) =>
-      publishAdminPriceRevision(rev.public_id, {
-        expected_version: rev.version,
-      }),
-    onSuccess: () => {
+    mutationFn: async (rev: AdminPriceRevision) => {
+      let proofToken: string | null = null
+      if (props.requestPricePublishProof) {
+        proofToken = await props.requestPricePublishProof({
+          price_revision_id: rev.public_id,
+        })
+      } else {
+        const proof = await verification.requestVerification({
+          scope: 'maas.billing.price.publish',
+          context: { price_revision_id: rev.public_id },
+          title: t('Verify price revision publication'),
+          description: t(
+            'Confirm your identity before publishing this price revision.'
+          ),
+        })
+        proofToken = proof?.proof_token ?? null
+      }
+      if (!proofToken) {
+        return null
+      }
+      return publishAdminPriceRevision(
+        rev.public_id,
+        { expected_version: rev.version },
+        proofToken
+      )
+    },
+    onSuccess: (published) => {
+      if (!published) return
       toast.success(t('Price revision published'))
       void queryClient.invalidateQueries({
         queryKey: ['maas', 'admin', 'price-revisions'],
@@ -304,18 +352,47 @@ export function MaaSAdminPricingWatchdogPanel(
 
   const createOrgDepositMutation = useMutation({
     retry: false,
-    mutationFn: (input: {
+    mutationFn: async (input: {
       orgPublicId: string
       business_key: string
       amount_quota: number
       charge_ref?: string
-    }) =>
-      createAdminOrgDeposit(input.orgPublicId, {
-        business_key: input.business_key,
-        amount_quota: input.amount_quota,
-        ...(input.charge_ref ? { charge_ref: input.charge_ref } : {}),
-      }),
-    onSuccess: (_op, input) => {
+    }) => {
+      let proofToken: string | null = null
+      if (props.requestOrgDepositProof) {
+        proofToken = await props.requestOrgDepositProof({
+          organization_id: input.orgPublicId,
+          amount_quota: input.amount_quota,
+        })
+      } else {
+        const proof = await verification.requestVerification({
+          scope: 'maas.billing.deposit',
+          context: {
+            organization_id: input.orgPublicId,
+            amount_quota: input.amount_quota,
+          },
+          title: t('Verify organization deposit'),
+          description: t(
+            'Confirm your identity before crediting quota to this organization.'
+          ),
+        })
+        proofToken = proof?.proof_token ?? null
+      }
+      if (!proofToken) {
+        return null
+      }
+      return createAdminOrgDeposit(
+        input.orgPublicId,
+        {
+          business_key: input.business_key,
+          amount_quota: input.amount_quota,
+          ...(input.charge_ref ? { charge_ref: input.charge_ref } : {}),
+        },
+        proofToken
+      )
+    },
+    onSuccess: (op, input) => {
+      if (!op) return
       setOrgDepositDialogOpen(false)
       setDepositOrgPublicId('')
       setDepositBusinessKey('')
@@ -436,7 +513,7 @@ export function MaaSAdminPricingWatchdogPanel(
             type='button'
             size='sm'
             disabled={
-              !props.canPublish ||
+              !canPublish ||
               row.status !== 'draft' ||
               publishPriceRevisionMutation.isPending
             }
@@ -448,7 +525,7 @@ export function MaaSAdminPricingWatchdogPanel(
         ),
       },
     ],
-    [locale, props.canPublish, publishPriceRevisionMutation, t]
+    [canPublish, locale, publishPriceRevisionMutation, t]
   )
 
   const stuckPaymentColumns = React.useMemo<
@@ -500,7 +577,20 @@ export function MaaSAdminPricingWatchdogPanel(
     [locale, t]
   )
 
+  const renderBillingRestrictedAlert = (testId: string) => (
+    <Alert data-testid={testId}>
+      <Lock className='size-4' aria-hidden='true' />
+      <AlertTitle>{t('Restricted Access')}</AlertTitle>
+      <AlertDescription>
+        {t('Billing administration requires maas.billing:read permission.')}
+      </AlertDescription>
+    </Alert>
+  )
+
   const renderPriceRevisionsContent = () => {
+    if (!canRead) {
+      return renderBillingRestrictedAlert('maas-admin-billing-readonly-notice')
+    }
     if (priceRevisionsQuery.isLoading) {
       return <LoadingState message={t('Loading price revisions...')} />
     }
@@ -537,6 +627,9 @@ export function MaaSAdminPricingWatchdogPanel(
   }
 
   const renderMarginSummaryContent = () => {
+    if (!canRead) {
+      return renderBillingRestrictedAlert('maas-admin-margin-readonly-notice')
+    }
     if (marginSummaryQuery.isLoading) {
       return <LoadingState message={t('Loading margin summary...')} />
     }
@@ -636,6 +729,11 @@ export function MaaSAdminPricingWatchdogPanel(
   }
 
   const renderStuckPaymentsContent = () => {
+    if (!canRead) {
+      return renderBillingRestrictedAlert(
+        'maas-admin-stuck-payments-readonly-notice'
+      )
+    }
     if (stuckPaymentsQuery.isLoading) {
       return <LoadingState message={t('Loading stuck payments...')} />
     }
@@ -785,6 +883,7 @@ export function MaaSAdminPricingWatchdogPanel(
               type='button'
               size='sm'
               variant='outline'
+              disabled={!canRead}
               onClick={handleOpenAntiInversionDialog}
             >
               <ShieldAlert className='mr-1.5 size-4' aria-hidden='true' />
@@ -793,7 +892,7 @@ export function MaaSAdminPricingWatchdogPanel(
             <Button
               type='button'
               size='sm'
-              disabled={!props.canWrite}
+              disabled={!canWrite}
               onClick={() => setCreateDialogOpen(true)}
             >
               <Plus className='mr-1.5 size-4' aria-hidden='true' />
@@ -816,7 +915,7 @@ export function MaaSAdminPricingWatchdogPanel(
           <Button
             type='button'
             size='sm'
-            disabled={!props.canWrite}
+            disabled={!canWrite}
             onClick={handleOpenOrgDepositDialog}
           >
             <Plus className='mr-1.5 size-4' aria-hidden='true' />
@@ -850,7 +949,7 @@ export function MaaSAdminPricingWatchdogPanel(
                 type='button'
                 size='sm'
                 variant='outline'
-                disabled={!props.canWrite || reconcileMutation.isPending}
+                disabled={!canWrite || reconcileMutation.isPending}
                 onClick={() => reconcileMutation.mutate()}
               >
                 <RefreshCw className='mr-1.5 size-4' aria-hidden='true' />
@@ -956,7 +1055,7 @@ export function MaaSAdminPricingWatchdogPanel(
                 min={1}
                 step={1}
                 value={outboxEventIdText}
-                disabled={!props.canWrite}
+                disabled={!canWrite}
                 onChange={(event) => setOutboxEventIdText(event.target.value)}
                 placeholder={t('e.g. 42')}
               />
@@ -966,7 +1065,7 @@ export function MaaSAdminPricingWatchdogPanel(
               size='sm'
               variant='outline'
               disabled={
-                !props.canWrite ||
+                !canWrite ||
                 replayOutboxMutation.isPending ||
                 !outboxEventIdText.trim()
               }
@@ -1298,7 +1397,7 @@ export function MaaSAdminPricingWatchdogPanel(
           className='flex flex-col gap-4'
           onSubmit={(event) => {
             event.preventDefault()
-            if (!props.canWrite) return
+            if (!canWrite) return
             const trimmedOrg = depositOrgPublicId.trim()
             const trimmedKey = depositBusinessKey.trim()
             const parsedAmount = Number.parseInt(depositAmountQuota.trim(), 10)
@@ -1394,6 +1493,8 @@ export function MaaSAdminPricingWatchdogPanel(
           </div>
         </form>
       </Dialog>
+
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

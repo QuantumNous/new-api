@@ -50,6 +50,9 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
+		if maasUpstreamModel := strings.TrimSpace(c.GetString(MaaSUpstreamModelContextKey)); maasUpstreamModel != "" {
+			modelRequest.Model = maasUpstreamModel
+		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {
 			// Select a channel for the user
@@ -617,6 +620,10 @@ func getTaskOriginModelName(c *gin.Context) string {
 }
 
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	maasUpstreamModel := strings.TrimSpace(c.GetString(MaaSUpstreamModelContextKey))
+	if maasUpstreamModel != "" {
+		modelName = maasUpstreamModel
+	}
 	c.Set("original_model", modelName) // for retry
 	expectedPlugin := c.GetString("expected_task_plugin_key")
 	if channel == nil {
@@ -710,7 +717,11 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		common.SetContextKey(c, constant.ContextKeyChannelOrganization, *channel.OpenAIOrganization)
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelAutoBan, channel.GetAutoBan())
-	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
+	if maasUpstreamModel != "" {
+		common.SetContextKey(c, constant.ContextKeyChannelModelMapping, "")
+	} else {
+		common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
+	}
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
 	key, index, newAPIError := channel.GetNextEnabledKey()

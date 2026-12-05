@@ -51,6 +51,8 @@ const (
 	VerificationScopeMaaSOrgTransferOwnership = "maas.org.transfer_ownership"
 	VerificationScopeMaaSKeyCreate            = "maas.key.create"
 	VerificationScopeMaaSCatalogPublish       = "maas.catalog.publish"
+	VerificationScopeMaaSBillingDeposit       = "maas.billing.deposit"
+	VerificationScopeMaaSBillingPricePublish  = "maas.billing.price.publish"
 )
 
 // adminUserManageActions are the ManageUser actions that change a user's
@@ -141,6 +143,15 @@ type MaaSKeyCreateContext struct {
 
 type MaaSCatalogPublishContext struct {
 	RevisionID string `json:"revision_id"`
+}
+
+type MaaSBillingDepositContext struct {
+	OrganizationID string `json:"organization_id"`
+	AmountQuota    int64  `json:"amount_quota"`
+}
+
+type MaaSBillingPricePublishContext struct {
+	PriceRevisionID string `json:"price_revision_id"`
 }
 
 const (
@@ -319,6 +330,29 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
+	case VerificationScopeMaaSBillingDeposit:
+		var context MaaSBillingDepositContext
+		if len(fields) != 2 || fields["organization_id"] == nil || fields["amount_quota"] == nil ||
+			common.Unmarshal(fields["organization_id"], &context.OrganizationID) != nil ||
+			common.Unmarshal(fields["amount_quota"], &context.AmountQuota) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.OrganizationID = strings.TrimSpace(context.OrganizationID)
+		if context.OrganizationID == "" || context.AmountQuota <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeMaaSBillingPricePublish:
+		var context MaaSBillingPricePublishContext
+		if len(fields) != 1 || fields["price_revision_id"] == nil ||
+			common.Unmarshal(fields["price_revision_id"], &context.PriceRevisionID) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.PriceRevisionID = strings.TrimSpace(context.PriceRevisionID)
+		if context.PriceRevisionID == "" {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
@@ -391,7 +425,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-		VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish:
+		VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish,
+		VerificationScopeMaaSBillingDeposit, VerificationScopeMaaSBillingPricePublish:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -445,6 +480,12 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if scope == VerificationScopeMaaSCatalogPublish && !authz.Can(identity.UserID, state.Role, authz.MaaSCatalogPublish) {
 		return nil, ErrVerificationForbidden
 	}
+	if scope == VerificationScopeMaaSBillingDeposit && !authz.Can(identity.UserID, state.Role, authz.MaaSBillingWrite) {
+		return nil, ErrVerificationForbidden
+	}
+	if scope == VerificationScopeMaaSBillingPricePublish && !authz.Can(identity.UserID, state.Role, authz.MaaSBillingPublish) {
+		return nil, ErrVerificationForbidden
+	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
 		return nil, err
 	}
@@ -460,7 +501,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish:
+				VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish,
+		VerificationScopeMaaSBillingDeposit, VerificationScopeMaaSBillingPricePublish:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

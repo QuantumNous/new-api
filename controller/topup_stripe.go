@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
@@ -281,6 +282,16 @@ func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp
 
 // fulfillOrder is the shared logic for crediting quota after payment is confirmed.
 func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, customerId string, callerIp string) error {
+	if event.Data != nil && event.Data.Object != nil {
+		if meta, ok := event.Data.Object["metadata"].(map[string]any); ok {
+			if rawOrgID, ok := meta["maas_org_id"].(string); ok {
+				if maasOrgPublicID := strings.TrimSpace(rawOrgID); maasOrgPublicID != "" {
+					return fulfillMaaSStripeDeposit(ctx, event, maasOrgPublicID, referenceId, callerIp)
+				}
+			}
+		}
+	}
+
 	if len(referenceId) == 0 {
 		logger.LogWarn(ctx, common.LogText("Stripe order completion missing order number client_ip=%s", callerIp))
 		return nil
@@ -340,6 +351,126 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 	total, _ := strconv.ParseFloat(event.GetObjectValue("amount_total"), 64)
 	currency := strings.ToUpper(event.GetObjectValue("currency"))
 	logger.LogInfo(ctx, common.LogText("Stripe top-up succeeded trade_no=%s amount_total=%.2f currency=%s event_type=%s client_ip=%s", referenceId, total/100, currency, string(event.Type), callerIp))
+	return nil
+}
+
+func fulfillMaaSStripeDeposit(ctx context.Context, event stripe.Event, maasOrgPublicID string, referenceId string, callerIp string) error {
+	if model.DB == nil {
+		return errors.New("database not initialized")
+	}
+
+	eventID := strings.TrimSpace(event.ID)
+	if eventID == "" {
+		logger.LogWarn(ctx, common.LogText("Stripe MaaS org deposit missing event id org_public_id=%s client_ip=%s", maasOrgPublicID, callerIp))
+		return nil
+	}
+
+	sessionID := strings.TrimSpace(event.GetObjectValue("id"))
+	providerOrderID := strings.TrimSpace(referenceId)
+	if providerOrderID == "" {
+		providerOrderID = sessionID
+	}
+	businessKey := "stripe:" + eventID
+	if sessionID != "" && len("stripe:session:"+sessionID) <= 128 {
+		businessKey = "stripe:session:" + sessionID
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(event.GetObjectValue("currency")))
+	amountTotalRaw := strings.TrimSpace(event.GetObjectValue("amount_total"))
+	auditPayload := common.GetJsonString(map[string]any{
+		"maas_org_id":  maasOrgPublicID,
+		"session_id":   sessionID,
+		"reference_id": referenceId,
+		"amount_total": amountTotalRaw,
+		"currency":     currency,
+		"event_type":   string(event.Type),
+	})
+
+	ledgerSvc := maas.NewLedgerService(model.DB, nil)
+	recordRejected := func(orgID, amountQuota int64, sourceAmount, reason string) error {
+		if _, recErr := ledgerSvc.RecordRejectedPaymentEvent(ctx, maas.RecordRejectedPaymentEventInput{
+			Provider:        "stripe",
+			ProviderEventID: eventID,
+			ProviderOrderID: providerOrderID,
+			OrganizationID:  orgID,
+			EventType:       string(event.Type),
+			AmountQuota:     amountQuota,
+			Currency:        currency,
+			SourceAmount:    sourceAmount,
+			Payload:         auditPayload,
+			State:           maas.PaymentEventStateFailed,
+			ErrorMessage:    reason,
+		}); recErr != nil {
+			logger.LogError(ctx, common.LogText("Stripe MaaS org deposit failed to persist rejected payment event org_public_id=%s event_id=%s client_ip=%s error=%q", maasOrgPublicID, eventID, callerIp, recErr.Error()))
+			return recErr
+		}
+		return nil
+	}
+
+	var org maas.Organization
+	if err := model.DB.WithContext(ctx).
+		Where("public_id = ?", maasOrgPublicID).
+		First(&org).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			reason := fmt.Sprintf("organization %s not found", maasOrgPublicID)
+			logger.LogWarn(ctx, common.LogText("Stripe MaaS org deposit rejected: active organization not found org_public_id=%s event_id=%s client_ip=%s", maasOrgPublicID, eventID, callerIp))
+			return recordRejected(0, 0, amountTotalRaw, reason)
+		}
+		logger.LogError(ctx, common.LogText("Stripe MaaS org lookup failed org_public_id=%s event_id=%s client_ip=%s error=%q", maasOrgPublicID, eventID, callerIp, err.Error()))
+		return err
+	}
+	if org.Status != maas.StatusActive {
+		reason := fmt.Sprintf("organization %s is not active (status=%s)", maasOrgPublicID, org.Status)
+		logger.LogWarn(ctx, common.LogText("Stripe MaaS org deposit rejected: organization inactive org_public_id=%s org_id=%d status=%s event_id=%s client_ip=%s", maasOrgPublicID, org.ID, org.Status, eventID, callerIp))
+		return recordRejected(org.ID, 0, amountTotalRaw, reason)
+	}
+
+	if currency != "USD" {
+		reason := fmt.Sprintf("unsupported currency %q: only USD is supported", currency)
+		logger.LogWarn(ctx, common.LogText("Stripe MaaS org deposit rejected: unsupported currency=%q org_public_id=%s org_id=%d event_id=%s client_ip=%s", currency, maasOrgPublicID, org.ID, eventID, callerIp))
+		return recordRejected(org.ID, 0, amountTotalRaw, reason)
+	}
+
+	amountTotalCents, err := decimal.NewFromString(amountTotalRaw)
+	if err != nil || !amountTotalCents.IsPositive() {
+		reason := fmt.Sprintf("invalid amount_total %q", amountTotalRaw)
+		logger.LogWarn(ctx, common.LogText("Stripe MaaS org deposit rejected: invalid amount_total=%q org_public_id=%s org_id=%d event_id=%s client_ip=%s", amountTotalRaw, maasOrgPublicID, org.ID, eventID, callerIp))
+		return recordRejected(org.ID, 0, amountTotalRaw, reason)
+	}
+
+	sourceAmountDec := amountTotalCents.Div(decimal.NewFromInt(100))
+	sourceAmountStr := sourceAmountDec.StringFixed(2)
+	quotaDec := sourceAmountDec.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	quota, err := common.WalletQuotaFromDecimalStrict(quotaDec)
+	if err != nil || quota <= 0 {
+		reason := fmt.Sprintf("quota conversion failed for amount_total=%s: %v", amountTotalRaw, err)
+		logger.LogError(ctx, common.LogText("Stripe MaaS org deposit quota conversion failed org_public_id=%s org_id=%d event_id=%s amount_total=%s error=%v", maasOrgPublicID, org.ID, eventID, amountTotalRaw, err))
+		return recordRejected(org.ID, 0, sourceAmountStr, reason)
+	}
+
+	_, err = ledgerSvc.Deposit(ctx, maas.DepositInput{
+		OrganizationID:  org.ID,
+		BusinessKey:     businessKey,
+		AmountQuota:     int64(quota),
+		Currency:        currency,
+		SourceAmount:    sourceAmountStr,
+		ChargeRef:       providerOrderID,
+		Provider:        "stripe",
+		ProviderEventID: eventID,
+		ProviderOrderID: providerOrderID,
+		EventType:       string(event.Type),
+		Payload:         auditPayload,
+	})
+	if err != nil {
+		if errors.Is(err, maas.ErrBillingIntentMismatch) || errors.Is(err, maas.ErrInvalidInput) {
+			logger.LogWarn(ctx, common.LogText("Stripe MaaS org deposit rejected org_public_id=%s org_id=%d event_id=%s client_ip=%s error=%q", maasOrgPublicID, org.ID, eventID, callerIp, err.Error()))
+			return recordRejected(org.ID, int64(quota), sourceAmountStr, err.Error())
+		}
+		logger.LogError(ctx, common.LogText("Stripe MaaS org deposit failed org_public_id=%s org_id=%d event_id=%s client_ip=%s error=%q", maasOrgPublicID, org.ID, eventID, callerIp, err.Error()))
+		return err
+	}
+
+	logger.LogInfo(ctx, common.LogText("Stripe MaaS org deposit succeeded org_public_id=%s org_id=%d event_id=%s order_id=%s quota=%d source_amount=%s currency=%s client_ip=%s", maasOrgPublicID, org.ID, eventID, providerOrderID, quota, sourceAmountStr, currency, callerIp))
 	return nil
 }
 

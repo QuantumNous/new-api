@@ -112,15 +112,19 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			admin.POST("/model-revisions/:revision/publish", canPublish, adminH.publishRevision)
 
 			// P2: Admin Pricing, Watchdogs & Recovery
-			admin.POST("/organizations/:org/billing/deposits", canWrite, billingH.createOrgDeposit)
-			admin.GET("/price-revisions", canRead, billingH.listPriceRevisions)
-			admin.POST("/price-revisions", canWrite, billingH.createPriceRevision)
-			admin.POST("/price-revisions/:price_rev/publish", canPublish, billingH.publishPriceRevision)
-			admin.POST("/price-revisions/anti-inversion-check", canRead, billingH.checkAntiInversion)
-			admin.GET("/billing/margin-summary", canRead, billingH.getMarginSummary)
-			admin.POST("/billing/reconcile", canWrite, billingH.reconcileBilling)
-			admin.GET("/billing/stuck-payments", canRead, billingH.listStuckPayments)
-			admin.POST("/outbox/:event_id/replay", canWrite, billingH.replayOutboxEvent)
+			canBillingRead := RequirePlatformPermission(authz.MaaSBillingRead)
+			canBillingWrite := RequirePlatformPermission(authz.MaaSBillingWrite)
+			canBillingPublish := RequirePlatformPermission(authz.MaaSBillingPublish)
+
+			admin.POST("/organizations/:org/billing/deposits", canBillingWrite, billingH.createOrgDeposit)
+			admin.GET("/price-revisions", canBillingRead, billingH.listPriceRevisions)
+			admin.POST("/price-revisions", canBillingWrite, billingH.createPriceRevision)
+			admin.POST("/price-revisions/:price_rev/publish", canBillingPublish, billingH.publishPriceRevision)
+			admin.POST("/price-revisions/anti-inversion-check", canBillingRead, billingH.checkAntiInversion)
+			admin.GET("/billing/margin-summary", canBillingRead, billingH.getMarginSummary)
+			admin.POST("/billing/reconcile", canBillingWrite, billingH.reconcileBilling)
+			admin.GET("/billing/stuck-payments", canBillingRead, billingH.listStuckPayments)
+			admin.POST("/outbox/:event_id/replay", canBillingWrite, billingH.replayOutboxEvent)
 		}
 	}
 }

@@ -551,7 +551,7 @@ func (s *PricingService) EvaluateExpressionQuota(exprStr string, usage UsageEsti
 
 	// Mirror service.BuildTieredTokenParams semantics:
 	// - Inclusive (OpenAI): len = PromptTokens; subtract subcategories from p/c only when usedVars[var] is true,
-	//   folding unpriced cc12h at 2x into cc (if used) or p.
+	//   folding unpriced cc1h at 6/3.75x and cc12h at 2x into cc (if used) or p (cc is already disjoint from cc1h/cc12h).
 	// - Exclusive (Claude / disjoint probe matrix): len = PromptTokens + cr + cc + cc1h;
 	//   fold unpriced subcategories into p/c (and unpriced cc1h at 6/3.75x, cc12h at 2x into cc/p).
 	inputLen := p
@@ -602,7 +602,17 @@ func (s *PricingService) EvaluateExpressionQuota(exprStr string, usage UsageEsti
 		if usedVars["cr"] {
 			p -= cr
 		}
+		// PromptTokens already counts every cache write once; cc, cc1h, and cc12h are
+		// disjoint write buckets. Unpriced long-lived writes join cc at their multiplier
+		// (or add the extra multiplier weight directly to p when cc is also unpriced).
 		ccTokens := cc
+		if usedVars["cc1h"] {
+			p -= cc1h
+		} else {
+			ccTokens += cc1h
+			cc += cc1h * types.ClaudeCacheCreation1hMultiplier
+			cc1h = 0
+		}
 		if usedVars["cc12h"] {
 			p -= cc12h
 		} else {
@@ -615,9 +625,6 @@ func (s *PricingService) EvaluateExpressionQuota(exprStr string, usage UsageEsti
 		} else {
 			p += cc - ccTokens
 			cc = 0
-		}
-		if usedVars["cc1h"] {
-			p -= cc1h
 		}
 		if usedVars["img"] {
 			p -= img
@@ -949,7 +956,7 @@ func (s *PricingService) EstimateOperation(ctx context.Context, in EstimateInput
 	baseUsage := UsageEstimateInput{
 		PromptTokens:     in.EstimatedPromptTokens,
 		CacheReadTokens:  in.CacheReadTokens,
-		ContextLength:    in.EstimatedPromptTokens + in.CacheReadTokens,
+		ContextLength:    in.EstimatedPromptTokens,
 		ImageCount:       in.ImageCount,
 		Headers:          in.Headers,
 		Body:             in.Body,

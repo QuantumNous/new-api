@@ -3,14 +3,17 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,6 +24,14 @@ const (
 	MaaSAdmittedOperationKey = "maas_admitted_operation"
 	// MaaSOperationFinalizedKey marks whether a downstream handler has settled or released the admitted operation.
 	MaaSOperationFinalizedKey = "maas_operation_finalized"
+	// MaaSOperationStartedAtKey records when an admitted MaaS operation began downstream execution.
+	MaaSOperationStartedAtKey = "maas_operation_started_at"
+	// MaaSUpstreamModelContextKey stores the authoritative binding upstream model on the Gin context.
+	MaaSUpstreamModelContextKey = "maas_upstream_model"
+	// MaaSRequestHeadersContextKey stores sanitized request headers for settlement rule evaluation.
+	MaaSRequestHeadersContextKey = "maas_request_headers"
+	// MaaSRequestBodyContextKey stores the inspected request body for settlement rule evaluation.
+	MaaSRequestBodyContextKey = "maas_request_body"
 
 	maxMaaSAdmissionInspectBytes = 64 * 1024
 )
@@ -77,6 +88,35 @@ type maasLanguageAdmissionPayload struct {
 	MaxCompletionTokens *int64 `json:"max_completion_tokens"`
 	MaxOutputTokens     *int64 `json:"max_output_tokens"`
 	MaxTokens           *int64 `json:"max_tokens"`
+}
+
+// MaaSLanguageAdmissionByPath maps supported P2 language inference paths to their
+// MaaS operation type and delegates to MaaSLanguageAdmission. Non-MaaS requests
+// bypass immediately with zero overhead.
+func MaaSLanguageAdmissionByPath() gin.HandlerFunc {
+	chatHandler := MaaSLanguageAdmission(maas.OperationChat)
+	responsesHandler := MaaSLanguageAdmission(maas.OperationResponses)
+	return func(c *gin.Context) {
+		if _, ok := MaaSPrincipalFromContext(c); !ok {
+			c.Next()
+			return
+		}
+		path := ""
+		if c.Request != nil && c.Request.URL != nil {
+			path = c.Request.URL.Path
+		}
+		if path != "/" {
+			path = strings.TrimRight(path, "/")
+		}
+		switch path {
+		case "/v1/chat/completions", "/v1/messages":
+			chatHandler(c)
+		case "/v1/responses":
+			responsesHandler(c)
+		default:
+			c.Next()
+		}
+	}
 }
 
 // MaaSLanguageAdmission returns a thin host admission middleware for P2 language operations
@@ -225,12 +265,59 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 		if admitted.Operation.RootRequestID != "" {
 			c.Header("X-MaaS-Root-Request-ID", admitted.Operation.RootRequestID)
 		}
-		c.Set(MaaSAdmittedOperationKey, admitted)
-		c.Next()
+		if admitted.Replayed {
+			switch admitted.Operation.ExecutionState {
+			case maas.ExecStateAdmitted, maas.ExecStateDispatching, maas.ExecStateQueued, maas.ExecStateRunning, maas.ExecStateCancelRequested, "executing":
+				abortMaaSJSON(
+					c,
+					http.StatusConflict,
+					"operation_in_progress",
+					fmt.Sprintf("idempotent operation %s is still in progress (state: %s)", admitted.Operation.PublicID, admitted.Operation.ExecutionState),
+				)
+			default:
+				abortMaaSJSON(
+					c,
+					http.StatusConflict,
+					"idempotency_replay",
+					fmt.Sprintf("idempotent operation %s has already reached state %s and will not be re-executed", admitted.Operation.PublicID, admitted.Operation.ExecutionState),
+				)
+			}
+			return
+		}
 
-		if !c.GetBool(MaaSOperationFinalizedKey) && !admitted.Replayed {
-			status := c.Writer.Status()
-			if c.IsAborted() || status >= http.StatusInternalServerError {
+		service.GetChannelConstraints(c).AddPin(taskdto.ChannelPin{
+			ChannelId: admitted.Binding.ChannelID,
+			Source:    taskdto.PinSourceToken,
+			Rank:      taskdto.PinRankToken,
+			RetryMode: taskdto.PinRetrySingleAttempt,
+		})
+		if upstreamModel := strings.TrimSpace(admitted.Binding.UpstreamModel); upstreamModel != "" {
+			c.Set(MaaSUpstreamModelContextKey, upstreamModel)
+		}
+		c.Set(MaaSRequestHeadersContextKey, headers)
+		c.Set(MaaSRequestBodyContextKey, body)
+		c.Set(MaaSOperationStartedAtKey, time.Now())
+		c.Set(MaaSAdmittedOperationKey, admitted)
+
+		defer func() {
+			if c.GetBool(MaaSOperationFinalizedKey) {
+				return
+			}
+			panicked := recover()
+			status := 0
+			if c.Writer != nil {
+				status = c.Writer.Status()
+			}
+			if panicked != nil || c.IsAborted() || status >= http.StatusBadRequest {
+				errCode := "handler_aborted"
+				errMsg := "downstream handler aborted or failed before operation settlement"
+				if panicked != nil {
+					errCode = "handler_panic"
+					errMsg = "downstream handler panicked before operation settlement"
+					if status < http.StatusInternalServerError {
+						status = http.StatusInternalServerError
+					}
+				}
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 				defer cancel()
 				_ = admissionSvc.FailAndReleaseLanguageOperation(cleanupCtx, maas.FailLanguageInput{
@@ -238,11 +325,17 @@ func MaaSLanguageAdmission(operationType string) gin.HandlerFunc {
 					OperationID:    admitted.Operation.ID,
 					AttemptID:      admitted.Attempt.ID,
 					HTTPStatus:     status,
-					ErrorCode:      "handler_aborted",
-					ErrorMessage:   "downstream handler aborted or failed before operation settlement",
+					ErrorCode:      errCode,
+					ErrorMessage:   errMsg,
 					ReleaseReason:  "middleware_cleanup_guard",
 				})
+				c.Set(MaaSOperationFinalizedKey, true)
 			}
-		}
+			if panicked != nil {
+				panic(panicked)
+			}
+		}()
+
+		c.Next()
 	}
 }

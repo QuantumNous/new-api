@@ -49,6 +49,8 @@ export type SecurityProofScope =
   | 'maas.org.transfer_ownership'
   | 'maas.key.create'
   | 'maas.catalog.publish'
+  | 'maas.billing.deposit'
+  | 'maas.billing.price.publish'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -104,6 +106,14 @@ export type VerificationOperation =
       context: { revision_id: string }
     }
   | {
+      scope: 'maas.billing.deposit'
+      context: { organization_id: string; amount_quota: number }
+    }
+  | {
+      scope: 'maas.billing.price.publish'
+      context: { price_revision_id: string }
+    }
+  | {
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
@@ -115,6 +125,8 @@ export type VerificationOperation =
         | 'maas.org.transfer_ownership'
         | 'maas.key.create'
         | 'maas.catalog.publish'
+        | 'maas.billing.deposit'
+        | 'maas.billing.price.publish'
         | `admin.user.${string}`
       >
       context?: Record<string, never>

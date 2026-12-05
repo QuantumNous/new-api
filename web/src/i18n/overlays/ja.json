@@ -34,6 +34,7 @@
     "Billing Expression": "課金式",
     "Billing Operations": "課金操作履歴",
     "Billing account unavailable": "請求アカウントが利用できません",
+    "Billing administration requires maas.billing:read permission.": "請求管理には maas.billing:read 権限が必要です。",
     "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.": "アップストリームチャネル、モデル名、プロトコル、操作シナリオをこのリビジョンに紐付けます。",
     "Business Key": "ビジネスキー",
     "Business Reference": "ビジネス参照",
@@ -67,7 +68,9 @@
     "Confirm Revoke": "失効を確定",
     "Confirm Transfer": "移譲を確認",
     "Confirm your identity before creating a project key.": "プロジェクトキーを作成する前に本人確認を行ってください。",
+    "Confirm your identity before crediting quota to this organization.": "この組織にクォータを入金する前に本人確認を行ってください。",
     "Confirm your identity before publishing this model revision.": "このモデルリビジョンを公開する前に本人確認を行ってください。",
+    "Confirm your identity before publishing this price revision.": "この価格リビジョンを公開する前に本人確認を行ってください。",
     "Confirm your identity before transferring organization ownership.": "組織の所有権を移譲する前に本人確認を行ってください。",
     "Connect to New API model services with support for multiple task plugins": "HMaas ゲートウェイのモデルサービスに接続し、複数のタスクプラグインに対応",
     "Consecutive failures required to open the circuit.": "サーキットを開くまでの連続失敗回数。",
@@ -539,7 +542,9 @@
     "Verified At": "検証日時",
     "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.": "アカウント残高と複式仕訳の合計を突合し、乖離したアカウントを即時凍結します。",
     "Verify key creation": "キー作成の確認",
+    "Verify organization deposit": "組織への入金を検証",
     "Verify ownership transfer": "所有権移譲を確認",
+    "Verify price revision publication": "価格リビジョンの公開を検証",
     "Verify revision publication": "リビジョン公開を確認",
     "View Capability Schema": "機能スキーマを表示",
     "View MaaS model products, catalog models, revisions, bindings, and capability verifications.": "MaaS モデル製品、カタログモデル、リビジョン、バインディング、機能検証を閲覧します。",
@@ -573,6 +578,7 @@
     "e.g. v1": "例: v1",
     "{{count}} negative margin": "{{count}} 件の赤字",
     "{{count}} probe scenarios have cost exceeding sale price.": "{{count}} 件のテストシナリオで原価が販売価格を上回っています。",
-    "{{models}} models / {{scenarios}} scenarios": "{{models}} モデル / {{scenarios}} シナリオ"
+    "{{models}} models / {{scenarios}} scenarios": "{{models}} モデル / {{scenarios}} シナリオ",
+    "{{quota}} quota": "{{quota}} クォータ"
   }
 }

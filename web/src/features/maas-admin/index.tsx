@@ -117,7 +117,11 @@ import {
   validateJsonObject,
 } from './helpers'
 import { listAdminPriceRevisions, maasAdminP2QueryKeys } from './p2-api'
-import { MaaSAdminPricingWatchdogPanel } from './pricing-watchdog-panel'
+import {
+  MaaSAdminPricingWatchdogPanel,
+  type RequestOrgDepositProofFn,
+  type RequestPricePublishProofFn,
+} from './pricing-watchdog-panel'
 
 export type RequestPublishProofFn = (context: {
   revision_id: string
@@ -126,7 +130,12 @@ export type RequestPublishProofFn = (context: {
 export interface MaaSAdminWorkspaceProps {
   canWrite?: boolean
   canPublish?: boolean
+  canReadBilling?: boolean
+  canWriteBilling?: boolean
+  canPublishBilling?: boolean
   requestPublishProof?: RequestPublishProofFn
+  requestPricePublishProof?: RequestPricePublishProofFn
+  requestOrgDepositProof?: RequestOrgDepositProofFn
 }
 
 interface PublishConflictState {
@@ -204,6 +213,9 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
 
   const canWrite = props.canWrite ?? false
   const canPublish = props.canPublish ?? false
+  const canReadBilling = props.canReadBilling ?? false
+  const canWriteBilling = props.canWriteBilling ?? false
+  const canPublishBilling = props.canPublishBilling ?? false
 
   const [productsPage, setProductsPage] = React.useState(1)
   const [modelsPage, setModelsPage] = React.useState(1)
@@ -397,6 +409,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         { kind: 'sale', status: 'published', page: 1, size: 100 },
         signal
       ),
+    enabled: canReadBilling,
   })
 
   const publishedCostPricesQuery = useQuery({
@@ -411,6 +424,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         { kind: 'cost', status: 'published', page: 1, size: 100 },
         signal
       ),
+    enabled: canReadBilling,
   })
 
   const publishedSalePrices = React.useMemo(
@@ -1708,8 +1722,11 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
 
       {/* P2 Pricing Revisions, Anti-Inversion Gate & Commercial Watchdogs */}
       <MaaSAdminPricingWatchdogPanel
-        canWrite={canWrite}
-        canPublish={canPublish}
+        canRead={canReadBilling}
+        canWrite={canWriteBilling}
+        canPublish={canPublishBilling}
+        requestPricePublishProof={props.requestPricePublishProof}
+        requestOrgDepositProof={props.requestOrgDepositProof}
       />
 
       {/* A01 Create Product Dialog */}

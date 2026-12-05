@@ -34,6 +34,7 @@
     "Billing Expression": "Biểu thức tính phí",
     "Billing Operations": "Giao dịch thanh toán",
     "Billing account unavailable": "Tài khoản thanh toán không khả dụng",
+    "Billing administration requires maas.billing:read permission.": "Quản trị thanh toán yêu cầu quyền maas.billing:read.",
     "Bind an upstream channel, model name, protocol, and operation scenarios to this revision.": "Liên kết kênh thượng nguồn, tên mô hình, giao thức và kịch bản thao tác vào bản sửa đổi này.",
     "Business Key": "Khóa nghiệp vụ",
     "Business Reference": "Tham chiếu nghiệp vụ",
@@ -67,7 +68,9 @@
     "Confirm Revoke": "Xác nhận thu hồi",
     "Confirm Transfer": "Xác nhận chuyển giao",
     "Confirm your identity before creating a project key.": "Xác nhận danh tính của bạn trước khi tạo khóa dự án.",
+    "Confirm your identity before crediting quota to this organization.": "Xác minh danh tính của bạn trước khi nạp hạn mức cho tổ chức này.",
     "Confirm your identity before publishing this model revision.": "Xác nhận danh tính của bạn trước khi xuất bản phiên bản mô hình này.",
+    "Confirm your identity before publishing this price revision.": "Xác minh danh tính của bạn trước khi phát hành phiên bản giá này.",
     "Confirm your identity before transferring organization ownership.": "Xác nhận danh tính của bạn trước khi chuyển quyền sở hữu tổ chức.",
     "Connect to New API model services with support for multiple task plugins": "Kết nối dịch vụ mô hình qua HMaas, hỗ trợ nhiều plugin tác vụ",
     "Consecutive failures required to open the circuit.": "Số lỗi liên tiếp cần thiết để mở mạch ngắt.",
@@ -538,7 +541,9 @@
     "Verified At": "Thời gian xác minh",
     "Verify billing account balances against double-entry ledger totals and freeze drifted accounts.": "Kiểm tra số dư tài khoản với tổng sổ cái kép và đóng băng các tài khoản sai lệch.",
     "Verify key creation": "Xác minh tạo khóa",
+    "Verify organization deposit": "Xác minh nạp tiền tổ chức",
     "Verify ownership transfer": "Xác minh chuyển quyền sở hữu",
+    "Verify price revision publication": "Xác minh phát hành phiên bản giá",
     "Verify revision publication": "Xác minh xuất bản phiên bản",
     "View Capability Schema": "Xem lược đồ năng lực",
     "View MaaS model products, catalog models, revisions, bindings, and capability verifications.": "Xem sản phẩm mô hình MaaS, mô hình danh mục, phiên bản sửa đổi, liên kết điểm cuối và xác minh năng lực.",
@@ -569,6 +574,7 @@
     "e.g. v1": "VD: v1",
     "{{count}} negative margin": "{{count}} biên âm",
     "{{count}} probe scenarios have cost exceeding sale price.": "{{count}} kịch bản kiểm tra có giá vốn vượt giá bán.",
-    "{{models}} models / {{scenarios}} scenarios": "{{models}} mô hình / {{scenarios}} kịch bản"
+    "{{models}} models / {{scenarios}} scenarios": "{{models}} mô hình / {{scenarios}} kịch bản",
+    "{{quota}} quota": "{{quota}} hạn mức"
   }
 }
