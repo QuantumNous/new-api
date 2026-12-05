@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1455,7 +1456,7 @@ func TestMaaSControlRoutesHaveAccessTokenSessionRules(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, 61, len(registered), "expected exact 61 MaaS control-plane routes")
+	assert.Equal(t, 70, len(registered), "expected exact 70 MaaS control-plane routes")
 	for _, key := range middleware.AccessTokenRouteRuleKeys() {
 		if len(key) > 0 && (containsMaaSControlPath(key)) {
 			assert.True(t, registered[key], "declared MaaS rule %s has no registered route", key)
@@ -2896,4 +2897,340 @@ func TestMaaSP5AudioJobsCreateReplayAndRetrieve(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 		assert.Equal(t, "not_found", envResp.Code)
 	}
+}
+
+func TestMaaSP6StatementsVendorReconcileAndLegacyMigration(t *testing.T) {
+	env := setupHTTPAPITest(t)
+
+	_, rootToken, rootIdentity := env.createUserAndSession(t, "p6-root", common.RoleRootUser)
+	_, ownerToken, _ := env.createUserAndSession(t, "p6-owner", common.RoleCommonUser)
+	_, outsiderToken, _ := env.createUserAndSession(t, "p6-outsider", common.RoleCommonUser)
+
+	// Verify PATs are blocked from the two new session-only Step-Up scopes.
+	rootPAT := env.createScopedPAT(t, rootIdentity.UserID, "p6-root-pat", []string{
+		service.AccessTokenScopeOf(authz.MaaSBillingRead),
+		service.AccessTokenScopeOf(authz.MaaSBillingWrite),
+	})
+	for _, scope := range []string{
+		service.VerificationScopeMaaSBillingVendorApprove,
+		service.VerificationScopeMaaSBillingMigrate,
+	} {
+		tokScope, listed := service.AccessTokenVerificationScope(scope)
+		assert.True(t, listed, "scope %s must be listed in accessTokenVerificationScopes", scope)
+		assert.Empty(t, tokScope, "scope %s must remain session-only", scope)
+	}
+
+	// Create org and seed initial deposit + billing activity.
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
+		"name": "P6 Statements Org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org orgSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	// PAT cannot call P6 routes (session-only).
+	rec, _ = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/vendor-reconciliation/batches", rootPAT, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 1. Legacy Balance Migration (Step-Up MFA pre-checks + create + idempotent replay).
+	//    - Missing org returns 404 BEFORE consuming Step-Up proof.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/org_does_not_exist/billing/migrate-legacy-balance", rootToken, nil, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	//    - Invalid funding_source returns 400 BEFORE consuming Step-Up proof.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, nil, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"funding_source":    "invalid_source",
+		"responsible_party": "finance-ops",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	//    - Valid input without Step-Up proof returns 403 SECURITY_PROOF_REQUIRED.
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, nil, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"currency":          "USD",
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+		"reference_note":    "initial migration",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_REQUIRED")
+
+	//    - Valid Step-Up proof is PRESERVED when currency mismatches existing/default ("USD") account or note exceeds 4096 bytes.
+	migrateProof := issueProof(t, rootIdentity, service.VerificationScopeMaaSBillingMigrate, service.MaaSBillingMigrateContext{
+		OrganizationID: org.PublicID,
+		AmountQuota:    5_000_000,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, map[string]string{
+		"X-Security-Proof": migrateProof,
+	}, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"currency":          "EUR",
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+		"reference_note":    "wrong currency should not burn proof",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, map[string]string{
+		"X-Security-Proof": migrateProof,
+	}, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"currency":          "USD",
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+		"reference_note":    strings.Repeat("x", 4097),
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	//    - Same unburned Step-Up proof now migrates legacy balance (201).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, map[string]string{
+		"X-Security-Proof": migrateProof,
+	}, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"currency":          "USD",
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+		"reference_note":    "initial migration",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var migRes maas.LegacyBalanceMigrationResult
+	require.NoError(t, common.Unmarshal(envResp.Data, &migRes))
+	assert.Equal(t, int64(5_000_000), migRes.AmountQuota)
+	assert.Equal(t, int64(5_000_000), migRes.AvailableAfter)
+	assert.False(t, migRes.Replayed)
+
+	//    - Existing bizKey intent mismatch (different amount_quota) returns 409 BEFORE Step-Up proof check.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, nil, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      9_999_999,
+		"currency":          "USD",
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "billing_intent_mismatch", envResp.Code)
+
+	//    - Re-running with fresh proof replays idempotently (200, balance unchanged).
+	migrateProof2 := issueProof(t, rootIdentity, service.VerificationScopeMaaSBillingMigrate, service.MaaSBillingMigrateContext{
+		OrganizationID: org.PublicID,
+		AmountQuota:    5_000_000,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/migrate-legacy-balance", rootToken, map[string]string{
+		"X-Security-Proof": migrateProof2,
+	}, map[string]any{
+		"legacy_user_id":    1001,
+		"amount_quota":      5_000_000,
+		"currency":          "USD",
+		"funding_source":    maas.LegacyFundingSourcePaid,
+		"responsible_party": "finance-ops",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var migReplay maas.LegacyBalanceMigrationResult
+	require.NoError(t, common.Unmarshal(envResp.Data, &migReplay))
+	assert.True(t, migReplay.Replayed)
+	assert.Equal(t, migRes.BusinessKey, migReplay.BusinessKey)
+	assert.Equal(t, int64(5_000_000), migReplay.AvailableAfter)
+
+	// 2. Admin Monthly Statement Seal + Tenant List/Get/Download.
+	periodKey := time.Now().UTC().Format("2006-01")
+	watermark := time.Now().UTC().Unix()
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/statements/seal", rootToken, nil, map[string]any{
+		"period_key":          periodKey,
+		"currency":            "USD",
+		"business_timezone":   "UTC",
+		"cutoff_watermark_at": watermark,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var sealedStmt maas.MonthlyStatementView
+	require.NoError(t, common.Unmarshal(envResp.Data, &sealedStmt))
+	require.NotEmpty(t, sealedStmt.PublicID)
+	assert.Equal(t, maas.StatementStatusSealed, sealedStmt.Status)
+	assert.Equal(t, int64(5_000_000), sealedStmt.DepositsQuota)
+	assert.False(t, sealedStmt.Replayed)
+
+	//    - Sealing again with the same watermark replays idempotently (200).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/organizations/"+org.PublicID+"/billing/statements/seal", rootToken, nil, map[string]any{
+		"period_key":          periodKey,
+		"currency":            "USD",
+		"business_timezone":   "UTC",
+		"cutoff_watermark_at": watermark,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var replayedStmt maas.MonthlyStatementView
+	require.NoError(t, common.Unmarshal(envResp.Data, &replayedStmt))
+	assert.True(t, replayedStmt.Replayed)
+	assert.Equal(t, sealedStmt.PublicID, replayedStmt.PublicID)
+	assert.Equal(t, sealedStmt.ContentSHA256, replayedStmt.ContentSHA256)
+
+	//    - Non-member outsider gets 404 (anti-enumeration) from tenant statement endpoints.
+	rec, _ = env.doJSON(t, http.MethodGet, "/api/maas/v1/organizations/"+org.PublicID+"/billing/statements", outsiderToken, nil, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	//    - Org owner lists statements.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/organizations/"+org.PublicID+"/billing/statements?period_key="+periodKey, ownerToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var stmtPage PageResponse[maas.MonthlyStatementView]
+	require.NoError(t, common.Unmarshal(envResp.Data, &stmtPage))
+	require.Len(t, stmtPage.Items, 1)
+	assert.Equal(t, sealedStmt.PublicID, stmtPage.Items[0].PublicID)
+
+	//    - Org owner gets single statement.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/organizations/"+org.PublicID+"/billing/statements/"+sealedStmt.PublicID, ownerToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var fetchedStmt maas.MonthlyStatementView
+	require.NoError(t, common.Unmarshal(envResp.Data, &fetchedStmt))
+	assert.Equal(t, sealedStmt.PublicID, fetchedStmt.PublicID)
+	assert.Equal(t, sealedStmt.ContentSHA256, fetchedStmt.ContentSHA256)
+
+	//    - Org owner downloads immutable sealed JSON with exact security & ETag headers.
+	rec, _ = env.doJSON(t, http.MethodGet, "/api/maas/v1/organizations/"+org.PublicID+"/billing/statements/"+sealedStmt.PublicID+"/download", ownerToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "sandbox; default-src 'none'", rec.Header().Get("Content-Security-Policy"))
+	assert.Equal(t, fmt.Sprintf(`attachment; filename="%s.json"`, sealedStmt.PublicID), rec.Header().Get("Content-Disposition"))
+	assert.Equal(t, fmt.Sprintf(`"%s"`, sealedStmt.ContentSHA256), rec.Header().Get("ETag"))
+	assert.Equal(t, sealedStmt.CanonicalPayload, rec.Body.String())
+
+	// 3. Admin Vendor Procurement Reconciliation Batch Import, List, Get & Item Approval (Step-Up MFA).
+	importPayload := map[string]any{
+		"vendor_account":   "openai-prod-acct",
+		"period_key":       periodKey,
+		"import_batch_key": "batch-2026-11-01",
+		"currency":         "USD",
+		"source_currency":  "USD",
+		"evidence_ref":     "s3://finance-bills/openai-nov.csv",
+		"items": []map[string]any{
+			{
+				"line_key":            "line-001",
+				"match_mode":          maas.VendorMatchModeAttempt,
+				"provider_request_id": "req-unmatched-001",
+				"model_name":          "gpt-4o",
+				"vendor_currency":     "USD",
+				"vendor_amount_str":   "1.50",
+				"vendor_cost_quota":   750_000,
+			},
+		},
+	}
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/batches", rootToken, nil, importPayload)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var batchView maas.VendorReconciliationBatchView
+	require.NoError(t, common.Unmarshal(envResp.Data, &batchView))
+	require.NotEmpty(t, batchView.PublicID)
+	assert.Equal(t, 1, batchView.TotalItems)
+	assert.False(t, batchView.Replayed)
+
+	//    - Re-importing the same batch key replays idempotently (200).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/batches", rootToken, nil, importPayload)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var batchReplay maas.VendorReconciliationBatchView
+	require.NoError(t, common.Unmarshal(envResp.Data, &batchReplay))
+	assert.True(t, batchReplay.Replayed)
+	assert.Equal(t, batchView.PublicID, batchReplay.PublicID)
+
+	//    - List vendor batches.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/vendor-reconciliation/batches?vendor_account=openai-prod-acct", rootToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var batchList PageResponse[maas.VendorReconciliationBatchView]
+	require.NoError(t, common.Unmarshal(envResp.Data, &batchList))
+	require.Len(t, batchList.Items, 1)
+	assert.Equal(t, batchView.PublicID, batchList.Items[0].PublicID)
+
+	//    - Get vendor batch detail with items.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/vendor-reconciliation/batches/"+batchView.PublicID, rootToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var batchDetail vendorBatchDetailResponse
+	require.NoError(t, common.Unmarshal(envResp.Data, &batchDetail))
+	require.NotNil(t, batchDetail.Batch)
+	assert.Equal(t, batchView.PublicID, batchDetail.Batch.PublicID)
+	require.Len(t, batchDetail.Items, 1)
+	item := batchDetail.Items[0]
+
+	//    - Approve pre-check BEFORE Step-Up MFA: nonexistent item -> 404; wrong expected_version -> 409.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/items/vri_missing/approve", rootToken, nil, map[string]any{
+		"decision":         maas.VendorApprovalDecisionApprove,
+		"expected_version": 1,
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/items/"+item.PublicID+"/approve", rootToken, nil, map[string]any{
+		"decision":         maas.VendorApprovalDecisionApprove,
+		"expected_version": 99,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "version_conflict", envResp.Code)
+
+	//    - Oversized evidence_note (> 4096 bytes) returns 400 BEFORE Step-Up MFA check.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/items/"+item.PublicID+"/approve", rootToken, nil, map[string]any{
+		"decision":         maas.VendorApprovalDecisionApprove,
+		"expected_version": item.Version,
+		"evidence_note":    strings.Repeat("n", 4097),
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	//    - Missing Step-Up proof on valid pending item -> 403 SECURITY_PROOF_REQUIRED.
+	rec, _ = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/items/"+item.PublicID+"/approve", rootToken, nil, map[string]any{
+		"decision":         maas.VendorApprovalDecisionApprove,
+		"expected_version": item.Version,
+		"evidence_note":    "confirmed against vendor invoice",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_REQUIRED")
+
+	//    - Snapshot customer wallet balance & ledger count BEFORE vendor approval.
+	var acctBefore maas.BillingAccount
+	require.NoError(t, env.db.Where("organization_id = ?", org.ID).First(&acctBefore).Error)
+	var ledgerCountBefore int64
+	require.NoError(t, env.db.Model(&maas.LedgerEntry{}).Where("organization_id = ?", org.ID).Count(&ledgerCountBefore).Error)
+
+	//    - Approve with valid Step-Up MFA proof succeeds (200) and appends procurement adjustment ONLY.
+	approveProof := issueProof(t, rootIdentity, service.VerificationScopeMaaSBillingVendorApprove, service.MaaSBillingVendorApproveContext{
+		ItemID:   item.PublicID,
+		Decision: maas.VendorApprovalDecisionApprove,
+	})
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/items/"+item.PublicID+"/approve", rootToken, map[string]string{
+		"X-Security-Proof": approveProof,
+	}, map[string]any{
+		"decision":         maas.VendorApprovalDecisionApprove,
+		"expected_version": item.Version,
+		"evidence_note":    "confirmed against vendor invoice",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var approvedItem maas.VendorReconciliationItemView
+	require.NoError(t, common.Unmarshal(envResp.Data, &approvedItem))
+	assert.Equal(t, maas.VendorApprovalStatusApproved, approvedItem.ApprovalStatus)
+	assert.Greater(t, approvedItem.AdjustmentChargeRecordID, int64(0))
+	assert.False(t, approvedItem.Replayed)
+
+	//    - Verify ZERO customer billing account / ledger mutation.
+	var acctAfter maas.BillingAccount
+	require.NoError(t, env.db.Where("organization_id = ?", org.ID).First(&acctAfter).Error)
+	var ledgerCountAfter int64
+	require.NoError(t, env.db.Model(&maas.LedgerEntry{}).Where("organization_id = ?", org.ID).Count(&ledgerCountAfter).Error)
+	assert.Equal(t, acctBefore.AvailableQuota, acctAfter.AvailableQuota)
+	assert.Equal(t, ledgerCountBefore, ledgerCountAfter)
+
+	//    - Conflicting decision ("reject" after already approved) returns 409 BEFORE consuming proof.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/admin/vendor-reconciliation/items/"+item.PublicID+"/approve", rootToken, nil, map[string]any{
+		"decision": maas.VendorApprovalDecisionReject,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "conflict", envResp.Code)
 }

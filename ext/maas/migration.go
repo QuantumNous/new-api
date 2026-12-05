@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// AllModels returns pointers to all MaaS P1+P2+P3 GORM models in dependency order.
+// AllModels returns pointers to all MaaS P1–P6 GORM models in dependency order.
 func AllModels() []any {
 	return []any{
 		&Organization{},
@@ -38,10 +38,13 @@ func AllModels() []any {
 		&PaymentEvent{},
 		&Asset{},
 		&OperationAsset{},
+		&MonthlyStatement{},
+		&VendorReconciliationBatch{},
+		&VendorReconciliationItem{},
 	}
 }
 
-// AllTableNames returns the explicit maas_* table names for all MaaS P1+P2+P3 models.
+// AllTableNames returns the explicit maas_* table names for all MaaS P1–P6 models.
 func AllTableNames() []string {
 	return []string{
 		Organization{}.TableName(),
@@ -71,10 +74,13 @@ func AllTableNames() []string {
 		PaymentEvent{}.TableName(),
 		Asset{}.TableName(),
 		OperationAsset{}.TableName(),
+		MonthlyStatement{}.TableName(),
+		VendorReconciliationBatch{}.TableName(),
+		VendorReconciliationItem{}.TableName(),
 	}
 }
 
-// MigrateMaaS idempotently creates or updates all 27 MaaS tables and verifies they exist.
+// MigrateMaaS idempotently creates or updates all 30 MaaS tables and verifies they exist.
 // Intended to be executed serially by `new-api maas-migrate`, not on resident slave nodes.
 func MigrateMaaS(db *gorm.DB) error {
 	if db == nil {
@@ -86,7 +92,7 @@ func MigrateMaaS(db *gorm.DB) error {
 	return VerifyMaaSSchema(db)
 }
 
-// VerifyMaaSSchema performs a strictly read-only check that all 27 MaaS tables and critical P2/P3 columns exist.
+// VerifyMaaSSchema performs a strictly read-only check that all 30 MaaS tables and critical P2/P3/P6 columns exist.
 // It never issues any DDL and is safe to invoke on resident nodes when MAAS_AUTO_MIGRATE=false.
 func VerifyMaaSSchema(db *gorm.DB) error {
 	if db == nil {
@@ -116,6 +122,10 @@ func VerifyMaaSSchema(db *gorm.DB) error {
 		{&Asset{}, Asset{}.TableName(), "storage_key"},
 		{&Asset{}, Asset{}.TableName(), "delivery_state"},
 		{&OperationAsset{}, OperationAsset{}.TableName(), "asset_id"},
+		{&MonthlyStatement{}, MonthlyStatement{}.TableName(), "canonical_payload"},
+		{&MonthlyStatement{}, MonthlyStatement{}.TableName(), "content_sha256"},
+		{&VendorReconciliationBatch{}, VendorReconciliationBatch{}.TableName(), "import_batch_key"},
+		{&VendorReconciliationItem{}, VendorReconciliationItem{}.TableName(), "adjustment_charge_record_id"},
 	}
 	var missingCols []string
 	for _, req := range requiredColumns {

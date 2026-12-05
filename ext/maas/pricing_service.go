@@ -1281,7 +1281,7 @@ func (s *PricingService) GenerateMarginSummary(ctx context.Context, fromUnix, to
 		}
 	}
 
-	report.TotalMarginQuota = report.TotalSaleQuota - report.TotalCostQuota
+	report.TotalMarginQuota = report.TotalSaleQuota - report.TotalCostQuota - report.TotalAdjustmentQuota
 
 	for _, agg := range buckets {
 		if len(agg.bindingSet) > 0 {
@@ -1292,11 +1292,11 @@ func (s *PricingService) GenerateMarginSummary(ctx context.Context, fromUnix, to
 			slices.Sort(bindingIDs)
 			agg.item.BindingIDs = bindingIDs
 		}
-		agg.item.GrossMarginQuota = agg.item.SaleQuota - agg.item.CostQuota
+		agg.item.GrossMarginQuota = agg.item.SaleQuota - agg.item.CostQuota - agg.item.AdjustmentQuota
 		switch {
 		case agg.item.SaleQuota > 0:
 			agg.item.MarginRate = float64(agg.item.GrossMarginQuota) / float64(agg.item.SaleQuota)
-		case agg.item.CostQuota > 0:
+		case agg.item.GrossMarginQuota < 0:
 			agg.item.MarginRate = -1.0
 		default:
 			agg.item.MarginRate = 0

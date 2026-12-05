@@ -52,6 +52,8 @@ export type SecurityProofScope =
   | 'maas.billing.deposit'
   | 'maas.billing.price.publish'
   | 'maas.billing.operation.reconcile'
+  | 'maas.billing.vendor.approve'
+  | 'maas.billing.migrate'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -119,6 +121,14 @@ export type VerificationOperation =
       context: { operation_id: string; decision: string }
     }
   | {
+      scope: 'maas.billing.vendor.approve'
+      context: { item_id: string; decision: string }
+    }
+  | {
+      scope: 'maas.billing.migrate'
+      context: { organization_id: string; amount_quota: number }
+    }
+  | {
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
@@ -133,6 +143,8 @@ export type VerificationOperation =
         | 'maas.billing.deposit'
         | 'maas.billing.price.publish'
         | 'maas.billing.operation.reconcile'
+        | 'maas.billing.vendor.approve'
+        | 'maas.billing.migrate'
         | `admin.user.${string}`
       >
       context?: Record<string, never>

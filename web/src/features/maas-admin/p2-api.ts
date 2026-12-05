@@ -226,6 +226,164 @@ export interface ReconcileAdminOutcomeUnknownPayload {
   output_urls?: string[]
 }
 
+export interface SealAdminMonthlyStatementPayload {
+  period_key: string
+  currency?: string
+  business_timezone?: string
+  cutoff_watermark_at?: number
+}
+
+export interface AdminMonthlyStatement {
+  id: number
+  public_id: string
+  organization_id: number
+  period_key: string
+  currency: string
+  statement_version: number
+  business_timezone: string
+  period_start_at: number
+  period_end_at: number
+  cutoff_watermark_at: number
+  status: string
+  total_operations: number
+  gross_sales_quota: number
+  refunds_and_adjustments_quota: number
+  net_sales_quota: number
+  deposits_quota: number
+  opening_balance_quota: number
+  closing_balance_quota: number
+  canonical_payload: string
+  content_sha256: string
+  sealed_by_user_id: number
+  sealed_at: number
+  created_at: number
+  replayed: boolean
+}
+
+export interface AdminVendorBillLineInput {
+  line_key: string
+  match_mode?: string
+  provider_request_id?: string
+  provider_task_id?: string
+  model_name?: string
+  vendor_currency?: string
+  vendor_amount_str: string
+  vendor_cost_quota: number
+  evidence_note?: string
+}
+
+export interface ImportAdminVendorBatchPayload {
+  vendor_account: string
+  period_key: string
+  import_batch_key: string
+  currency?: string
+  source_currency?: string
+  evidence_ref?: string
+  items: AdminVendorBillLineInput[]
+}
+
+export interface AdminVendorReconciliationBatch {
+  id: number
+  public_id: string
+  vendor_account: string
+  period_key: string
+  import_batch_key: string
+  currency: string
+  source_currency: string
+  status: string
+  total_items: number
+  matched_items: number
+  unmatched_items: number
+  discrepancy_items: number
+  total_vendor_amount: number
+  total_internal_cost_quota: number
+  total_variance_quota: number
+  evidence_ref: string
+  imported_by_user_id: number
+  version: number
+  created_at: number
+  updated_at: number
+  replayed: boolean
+}
+
+export interface AdminVendorReconciliationItem {
+  id: number
+  public_id: string
+  batch_id: number
+  line_key: string
+  match_mode: string
+  provider_request_id: string
+  provider_task_id: string
+  operation_id: number
+  attempt_id: number
+  model_name: string
+  vendor_currency: string
+  vendor_amount_str: string
+  vendor_cost_quota: number
+  internal_cost_quota: number
+  variance_quota: number
+  match_status: string
+  approval_status: string
+  adjustment_charge_record_id: number
+  evidence_note: string
+  version: number
+  created_at: number
+  updated_at: number
+  replayed: boolean
+}
+
+export interface ListAdminVendorBatchesParams extends MaaSPageParams {
+  vendor_account?: string
+  period_key?: string
+  status?: string
+}
+
+export interface GetAdminVendorBatchParams extends MaaSPageParams {
+  match_status?: string
+  approval_status?: string
+}
+
+export interface AdminVendorBatchDetailResponse {
+  batch: AdminVendorReconciliationBatch
+  items: AdminVendorReconciliationItem[]
+  total: number
+  page: number
+  size: number
+}
+
+export type VendorApprovalDecision = 'approve' | 'reject'
+
+export interface ApproveAdminVendorItemPayload {
+  decision: VendorApprovalDecision
+  evidence_note?: string
+  expected_version: number
+}
+
+export type LegacyFundingSource = 'legacy_paid' | 'legacy_grant'
+
+export interface MigrateAdminLegacyBalancePayload {
+  legacy_user_id: number
+  amount_quota: number
+  currency?: string
+  funding_source: LegacyFundingSource
+  responsible_party: string
+  reference_note?: string
+}
+
+export interface AdminLegacyBalanceMigrationResult {
+  organization_id: number
+  legacy_user_id: number
+  funding_source: string
+  responsible_party: string
+  business_key: string
+  billing_operation_id: number
+  billing_op_public_id: string
+  amount_quota: number
+  currency: string
+  available_after: number
+  replayed: boolean
+}
+
 export const maasAdminP2QueryKeys = {
   priceRevisions: (params?: ListAdminPriceRevisionsParams) =>
     ['maas', 'admin', 'price-revisions', params ?? {}] as const,
@@ -235,6 +393,20 @@ export const maasAdminP2QueryKeys = {
     ['maas', 'admin', 'billing', 'stuck-payments', params ?? {}] as const,
   organizations: (params?: { q?: string; page?: number; size?: number }) =>
     ['maas', 'admin', 'organizations', params ?? {}] as const,
+  vendorBatches: (params?: ListAdminVendorBatchesParams) =>
+    ['maas', 'admin', 'vendor-reconciliation', 'batches', params ?? {}] as const,
+  vendorBatchDetail: (
+    batchPublicId: string,
+    params?: GetAdminVendorBatchParams
+  ) =>
+    [
+      'maas',
+      'admin',
+      'vendor-reconciliation',
+      'batch',
+      batchPublicId,
+      params ?? {},
+    ] as const,
 } as const
 
 function unwrapEnvelope<T>(payload: MaaSApiEnvelope<T>): T {
@@ -412,6 +584,109 @@ export async function reconcileAdminOutcomeUnknownOperation(
       }
   const res = await api.post<MaaSApiEnvelope<MaaSJob>>(
     `${MAAS_ADMIN_BASE}/operations/${encodeURIComponent(operationPublicId)}/reconcile-unknown`,
+    payload,
+    requestConfig
+  )
+  return unwrapEnvelope(res.data)
+}
+
+// POST /api/maas/v1/admin/organizations/:org/billing/statements/seal
+export async function sealAdminOrgStatement(
+  orgPublicId: string,
+  payload: SealAdminMonthlyStatementPayload,
+  signal?: AbortSignal
+): Promise<AdminMonthlyStatement> {
+  const res = await api.post<MaaSApiEnvelope<AdminMonthlyStatement>>(
+    `${MAAS_ADMIN_BASE}/organizations/${encodeURIComponent(orgPublicId)}/billing/statements/seal`,
+    payload,
+    { signal }
+  )
+  return unwrapEnvelope(res.data)
+}
+
+// POST /api/maas/v1/admin/vendor-reconciliation/batches
+export async function importAdminVendorBatch(
+  payload: ImportAdminVendorBatchPayload,
+  signal?: AbortSignal
+): Promise<AdminVendorReconciliationBatch> {
+  const res = await api.post<MaaSApiEnvelope<AdminVendorReconciliationBatch>>(
+    `${MAAS_ADMIN_BASE}/vendor-reconciliation/batches`,
+    payload,
+    { signal }
+  )
+  return unwrapEnvelope(res.data)
+}
+
+// GET /api/maas/v1/admin/vendor-reconciliation/batches
+export async function listAdminVendorBatches(
+  params?: ListAdminVendorBatchesParams,
+  signal?: AbortSignal
+): Promise<MaaSPageResult<AdminVendorReconciliationBatch>> {
+  const res = await api.get<
+    MaaSApiEnvelope<MaaSPageResult<AdminVendorReconciliationBatch>>
+  >(`${MAAS_ADMIN_BASE}/vendor-reconciliation/batches`, { params, signal })
+  return unwrapEnvelope(res.data)
+}
+
+// GET /api/maas/v1/admin/vendor-reconciliation/batches/:batch
+export async function getAdminVendorBatch(
+  batchPublicId: string,
+  params?: GetAdminVendorBatchParams,
+  signal?: AbortSignal
+): Promise<AdminVendorBatchDetailResponse> {
+  const res = await api.get<MaaSApiEnvelope<AdminVendorBatchDetailResponse>>(
+    `${MAAS_ADMIN_BASE}/vendor-reconciliation/batches/${encodeURIComponent(batchPublicId)}`,
+    { params, signal }
+  )
+  return unwrapEnvelope(res.data)
+}
+
+// POST /api/maas/v1/admin/vendor-reconciliation/items/:item/approve
+export async function approveAdminVendorItem(
+  itemPublicId: string,
+  payload: ApproveAdminVendorItemPayload,
+  proofToken?: string,
+  signal?: AbortSignal
+): Promise<AdminVendorReconciliationItem> {
+  const requestConfig = proofToken
+    ? {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        singleUseAuthorization: true,
+        signal,
+      }
+    : {
+        skipErrorHandler: true,
+        signal,
+      }
+  const res = await api.post<MaaSApiEnvelope<AdminVendorReconciliationItem>>(
+    `${MAAS_ADMIN_BASE}/vendor-reconciliation/items/${encodeURIComponent(itemPublicId)}/approve`,
+    payload,
+    requestConfig
+  )
+  return unwrapEnvelope(res.data)
+}
+
+// POST /api/maas/v1/admin/organizations/:org/billing/migrate-legacy-balance
+export async function migrateAdminLegacyBalance(
+  orgPublicId: string,
+  payload: MigrateAdminLegacyBalancePayload,
+  proofToken?: string,
+  signal?: AbortSignal
+): Promise<AdminLegacyBalanceMigrationResult> {
+  const requestConfig = proofToken
+    ? {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        singleUseAuthorization: true,
+        signal,
+      }
+    : {
+        skipErrorHandler: true,
+        signal,
+      }
+  const res = await api.post<MaaSApiEnvelope<AdminLegacyBalanceMigrationResult>>(
+    `${MAAS_ADMIN_BASE}/organizations/${encodeURIComponent(orgPublicId)}/billing/migrate-legacy-balance`,
     payload,
     requestConfig
   )

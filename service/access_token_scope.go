@@ -245,6 +245,8 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeMaaSBillingDeposit:            "",
 	VerificationScopeMaaSBillingPricePublish:       "",
 	VerificationScopeMaaSBillingOperationReconcile: "",
+	VerificationScopeMaaSBillingVendorApprove:      "",
+	VerificationScopeMaaSBillingMigrate:            "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

@@ -173,6 +173,39 @@ export interface MaaSModelQoSTelemetry {
   latency_p95_ms: number
 }
 
+export interface MonthlyStatementView {
+  id: number
+  public_id: string
+  organization_id: number
+  period_key: string
+  currency: string
+  statement_version: number
+  business_timezone: string
+  period_start_at: number
+  period_end_at: number
+  cutoff_watermark_at: number
+  status: string
+  total_operations: number
+  gross_sales_quota: number
+  refunds_and_adjustments_quota: number
+  net_sales_quota: number
+  deposits_quota: number
+  opening_balance_quota: number
+  closing_balance_quota: number
+  canonical_payload: string
+  content_sha256: string
+  sealed_by_user_id: number
+  sealed_at: number
+  created_at: number
+  replayed: boolean
+}
+
+export interface ListMonthlyStatementsParams extends MaaSPageParams {
+  period_key?: string
+  currency?: string
+  status?: string
+}
+
 export const maasBillingQueryKeys = {
   orgBillingRoot: (organizationId: string) =>
     ['maas', 'org', organizationId, 'billing'] as const,
@@ -193,6 +226,16 @@ export const maasBillingQueryKeys = {
       organizationId,
       'billing',
       'operations',
+      params ?? {},
+    ] as const,
+
+  statements: (organizationId: string, params?: Record<string, unknown>) =>
+    [
+      'maas',
+      'org',
+      organizationId,
+      'billing',
+      'statements',
       params ?? {},
     ] as const,
 
@@ -298,6 +341,42 @@ export async function listOrgBillingOperations(
     { params, signal }
   )
   return unwrapEnvelope(res.data)
+}
+
+/** GET /api/maas/v1/organizations/:org/billing/statements */
+export async function listOrgMonthlyStatements(
+  orgPublicId: string,
+  params?: ListMonthlyStatementsParams,
+  signal?: AbortSignal
+): Promise<MaaSPageResult<MonthlyStatementView>> {
+  const res = await api.get<
+    MaaSApiEnvelope<MaaSPageResult<MonthlyStatementView>>
+  >(
+    `${MAAS_CONTROL_BASE}/organizations/${encodeURIComponent(orgPublicId)}/billing/statements`,
+    { params, signal }
+  )
+  return unwrapEnvelope(res.data)
+}
+
+/** GET /api/maas/v1/organizations/:org/billing/statements/:statement/download */
+export async function downloadOrgMonthlyStatement(
+  orgPublicId: string,
+  statementPublicId: string,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const res = await api.get<Blob | string | Record<string, unknown>>(
+    `${MAAS_CONTROL_BASE}/organizations/${encodeURIComponent(orgPublicId)}/billing/statements/${encodeURIComponent(statementPublicId)}/download`,
+    {
+      responseType: 'blob',
+      signal,
+    }
+  )
+  if (res.data instanceof Blob) {
+    return res.data
+  }
+  const serialized =
+    typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2)
+  return new Blob([serialized], { type: 'application/json; charset=utf-8' })
 }
 
 /** GET /api/maas/v1/organizations/:org/projects/:project/operations */

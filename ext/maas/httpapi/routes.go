@@ -86,6 +86,7 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 	policyH := newPolicyHandler(db, maas.NewPolicyService(db))
 	adminH := newAdminHandler(maas.NewCatalogService(db), resolvedOpts.ChannelLister)
 	billingH := newBillingHandler(db, resolvedOpts.StripeCheckoutCreator)
+	p6H := newP6StatementsVendorHandler(db, billingH)
 
 	v1 := apiRouter.Group("/maas/v1")
 	v1.Use(
@@ -117,6 +118,9 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			orgs.GET("/:org/billing/ledger", billingH.listOrgBillingLedger)
 			orgs.GET("/:org/billing/operations", billingH.listOrgBillingOperations)
 			orgs.POST("/:org/billing/stripe-checkout", billingH.createOrgStripeCheckout)
+			orgs.GET("/:org/billing/statements", p6H.listOrgMonthlyStatements)
+			orgs.GET("/:org/billing/statements/:statement", p6H.getOrgMonthlyStatement)
+			orgs.GET("/:org/billing/statements/:statement/download", p6H.downloadOrgMonthlyStatement)
 			orgs.GET("/:org/projects/:project/operations", billingH.listProjectOperations)
 		}
 
@@ -199,6 +203,14 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			admin.GET("/billing/stuck-payments", canBillingRead, billingH.listStuckPayments)
 			admin.POST("/outbox/:event_id/replay", canBillingWrite, billingH.replayOutboxEvent)
 			admin.POST("/operations/:operation/reconcile-unknown", canBillingWrite, billingH.reconcileOutcomeUnknownOperation)
+
+			// P6: Monthly Statements, Vendor Procurement Reconciliation & Legacy Balance Migration
+			admin.POST("/organizations/:org/billing/statements/seal", canBillingWrite, p6H.sealOrgMonthlyStatement)
+			admin.POST("/vendor-reconciliation/batches", canBillingWrite, p6H.importVendorReconciliationBatch)
+			admin.GET("/vendor-reconciliation/batches", canBillingRead, p6H.listVendorReconciliationBatches)
+			admin.GET("/vendor-reconciliation/batches/:batch", canBillingRead, p6H.getVendorReconciliationBatch)
+			admin.POST("/vendor-reconciliation/items/:item/approve", canBillingWrite, p6H.approveVendorReconciliationItem)
+			admin.POST("/organizations/:org/billing/migrate-legacy-balance", canBillingWrite, p6H.migrateOrgLegacyBalance)
 		}
 	}
 }

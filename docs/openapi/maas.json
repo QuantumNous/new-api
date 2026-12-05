@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "new-api MaaS v5.0 P1+P2+P3+P4+P5 API Contract",
-    "version": "5.0.0-p5",
-    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3+P4+P5: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, P3 Private Media Assets & Standardized Async Jobs, P4 Video Async Jobs (video.generate), Cancel/Retry Lifecycle, ETag/304 Conditional Polling, Admin outcome_unknown Reconciliation, and P5 Audio Async Jobs (audio.synthesize, audio.transcribe) & Audio PriceUnit Support."
+    "title": "new-api MaaS v5.0 P1+P2+P3+P4+P5+P6 API Contract",
+    "version": "5.0.0-p6",
+    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3+P4+P5+P6: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, P3 Private Media Assets & Standardized Async Jobs, P4 Video Async Jobs (video.generate), Cancel/Retry Lifecycle, ETag/304 Conditional Polling, Admin outcome_unknown Reconciliation, P5 Audio Async Jobs (audio.synthesize, audio.transcribe) & Audio PriceUnit Support, and P6 Immutable Monthly Customer Statements, Vendor Procurement Reconciliation (attempt/summary matching & Step-Up MFA adjustment approval), and Idempotent Legacy User Balance Migration."
   },
   "servers": [
     {
@@ -51,6 +51,14 @@
     {
       "name": "P3-Jobs",
       "description": "Standardized asynchronous multimodal jobs (image.generate, image.edit, video.generate, audio.synthesize, audio.transcribe) backed by the operation ledger and linked assets, including ETag/304 polling, cancel, and retry."
+    },
+    {
+      "name": "P6-Statements",
+      "description": "Immutable monthly customer statements sealed from primary ledger and sale charge facts, with verifiable SHA-256 JSON downloads."
+    },
+    {
+      "name": "P6-VendorReconciliation",
+      "description": "Platform admin vendor procurement bill imports, attempt/summary matching, Step-Up MFA procurement adjustment approvals, and idempotent legacy balance migration (maas.billing:read|write)."
     }
   ],
   "paths": {
@@ -5646,6 +5654,740 @@
           }
         }
       }
+    },
+    "/api/maas/v1/organizations/{org}/billing/statements": {
+      "get": {
+        "tags": [
+          "P6-Statements"
+        ],
+        "operationId": "P6_listOrgMonthlyStatements",
+        "summary": "List sealed and superseded monthly statements for the organization (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "name": "period_key",
+            "in": "query",
+            "required": false,
+            "description": "Filter by billing period key (YYYY-MM).",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "description": "Filter by ISO currency code (e.g. USD).",
+            "schema": {
+              "type": "string",
+              "maxLength": 12
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Filter by statement lifecycle status.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sealed",
+                "superseded"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of monthly statements.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeMonthlyStatementPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/billing/statements/{statement}": {
+      "get": {
+        "tags": [
+          "P6-Statements"
+        ],
+        "operationId": "P6_getOrgMonthlyStatement",
+        "summary": "Retrieve a single immutable monthly statement snapshot for the organization (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/StatementPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Monthly statement snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeMonthlyStatement"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/billing/statements/{statement}/download": {
+      "get": {
+        "tags": [
+          "P6-Statements"
+        ],
+        "operationId": "P6_downloadOrgMonthlyStatement",
+        "summary": "Download the canonical JSON monthly statement attachment with SHA-256 ETag verification (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/StatementPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Canonical JSON monthly statement document attachment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanonicalStatementDocument"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Prevents MIME-sniffing of statement downloads.",
+                "schema": {
+                  "type": "string",
+                  "example": "nosniff"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename derived from sanitized statement public_id.",
+                "schema": {
+                  "type": "string",
+                  "example": "attachment; filename=\"stmt_01j9example.json\""
+                }
+              },
+              "ETag": {
+                "description": "Quoted SHA-256 hex digest of the canonical statement payload.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/organizations/{org}/billing/statements/seal": {
+      "post": {
+        "tags": [
+          "P6-Statements"
+        ],
+        "operationId": "P6_sealOrgMonthlyStatement",
+        "summary": "Idempotently seal an immutable monthly statement snapshot for an organization (maas.billing:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SealMonthlyStatementInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of an existing sealed monthly statement (replayed=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeMonthlyStatement"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Newly sealed immutable monthly statement (replayed=false).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeMonthlyStatement"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/vendor-reconciliation/batches": {
+      "post": {
+        "tags": [
+          "P6-VendorReconciliation"
+        ],
+        "operationId": "P6_importVendorReconciliationBatch",
+        "summary": "Idempotently import a vendor procurement bill batch and match lines against internal operation attempts and procurement cost records (maas.billing:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportVendorBillInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of an existing vendor reconciliation batch (replayed=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeVendorReconciliationBatch"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Newly imported vendor reconciliation batch (replayed=false).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeVendorReconciliationBatch"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "P6-VendorReconciliation"
+        ],
+        "operationId": "P6_listVendorReconciliationBatches",
+        "summary": "List imported vendor procurement reconciliation batches (maas.billing:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vendor_account",
+            "in": "query",
+            "required": false,
+            "description": "Filter by vendor account identifier.",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "period_key",
+            "in": "query",
+            "required": false,
+            "description": "Filter by billing period key (YYYY-MM).",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Filter by batch status.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "imported",
+                "matched",
+                "closed"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of vendor reconciliation batches.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeVendorReconciliationBatchPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/vendor-reconciliation/batches/{batch}": {
+      "get": {
+        "tags": [
+          "P6-VendorReconciliation"
+        ],
+        "operationId": "P6_getVendorReconciliationBatch",
+        "summary": "Retrieve a vendor reconciliation batch header together with its paginated reconciliation items (maas.billing:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/VendorBatchPathParam"
+          },
+          {
+            "name": "match_status",
+            "in": "query",
+            "required": false,
+            "description": "Filter batch items by match status.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "matched",
+                "unmatched",
+                "variance"
+              ]
+            }
+          },
+          {
+            "name": "approval_status",
+            "in": "query",
+            "required": false,
+            "description": "Filter batch items by approval status.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "rejected"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Vendor reconciliation batch summary and paginated items.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeVendorReconciliationBatchDetail"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/vendor-reconciliation/items/{item}/approve": {
+      "post": {
+        "tags": [
+          "P6-VendorReconciliation"
+        ],
+        "operationId": "P6_approveVendorReconciliationItem",
+        "summary": "Approve or reject a vendor reconciliation item; approved variances write a procurement-only adjustment charge record without mutating customer sale ledgers (maas.billing:write + Step-Up MFA X-Security-Proof scope maas.billing.vendor.approve).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/VendorItemPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/XSecurityProofHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveVendorItemInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated or idempotently replayed vendor reconciliation item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeVendorReconciliationItem"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/organizations/{org}/billing/migrate-legacy-balance": {
+      "post": {
+        "tags": [
+          "P6-VendorReconciliation"
+        ],
+        "operationId": "P6_migrateOrgLegacyBalance",
+        "summary": "Idempotently migrate a legacy user balance as an organization opening-balance entry with mandatory funding_source and responsible_party metadata (maas.billing:write + Step-Up MFA X-Security-Proof scope maas.billing.migrate).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/XSecurityProofHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrateLegacyBalanceInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of an existing legacy balance migration (replayed=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeLegacyBalanceMigrationResult"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Newly applied legacy balance migration (replayed=false).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeLegacyBalanceMigrationResult"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5666,7 +6408,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Security-Proof",
-        "description": "Single-use step-up security verification proof issued strictly to verified browser sessions (PATs are explicitly denied in service/access_token_scope.go). Required for:\n- T09 (`maas.org.transfer_ownership`): exact context `{\"organization_id\": \"<org_public_id>\", \"target_user_id\": <int>}`\n- K02 (`maas.key.create`): exact context `{\"project_id\": \"<prj_public_id>\", \"name\": \"<trimmed_name>\"}`\n- P2+ A07 (`maas.catalog.publish`): exact context `{\"revision_id\": \"<rev_public_id>\"}` (not required in P1 because A07 unconditionally returns 409 pricing_not_ready)"
+        "description": "Single-use step-up security verification proof issued strictly to verified browser sessions (PATs are explicitly denied in service/access_token_scope.go). Required for:\n- T09 (`maas.org.transfer_ownership`): exact context `{\"organization_id\": \"<org_public_id>\", \"target_user_id\": <int>}`\n- K02 (`maas.key.create`): exact context `{\"project_id\": \"<prj_public_id>\", \"name\": \"<trimmed_name>\"}`\n- P2+ A07 (`maas.catalog.publish`): exact context `{\"revision_id\": \"<rev_public_id>\"}` (not required in P1 because A07 unconditionally returns 409 pricing_not_ready)\n- P6 (`maas.billing.vendor.approve`): exact context `{\"item_id\": \"<vri_public_id>\", \"decision\": \"<approve|reject>\"}`\n- P6 (`maas.billing.migrate`): exact context `{\"organization_id\": \"<org_public_id>\", \"amount_quota\": <int>}`"
       }
     },
     "parameters": {
@@ -5885,6 +6627,39 @@
         "schema": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "StatementPathParam": {
+        "name": "statement",
+        "in": "path",
+        "required": true,
+        "description": "Opaque monthly statement public_id (stmt_...).",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      },
+      "VendorBatchPathParam": {
+        "name": "batch",
+        "in": "path",
+        "required": true,
+        "description": "Opaque vendor reconciliation batch public_id (vrb_...).",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      },
+      "VendorItemPathParam": {
+        "name": "item",
+        "in": "path",
+        "required": true,
+        "description": "Opaque vendor reconciliation item public_id (vri_...).",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
         }
       }
     },
@@ -12752,6 +13527,1088 @@
               "format": "uri"
             },
             "description": "Optional verified upstream output URLs to register as output assets when decision is confirm_succeeded_settle."
+          }
+        }
+      },
+      "SealMonthlyStatementInput": {
+        "type": "object",
+        "required": [
+          "period_key"
+        ],
+        "properties": {
+          "period_key": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}$",
+            "description": "Billing month key in YYYY-MM format."
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12,
+            "description": "ISO currency code (defaults to USD)."
+          },
+          "business_timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "IANA timezone name used to compute period bounds (defaults to UTC)."
+          },
+          "cutoff_watermark_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Optional Unix timestamp cutoff watermark for deterministic fact aggregation."
+          }
+        }
+      },
+      "MonthlyStatementView": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "organization_id",
+          "period_key",
+          "currency",
+          "statement_version",
+          "business_timezone",
+          "period_start_at",
+          "period_end_at",
+          "cutoff_watermark_at",
+          "status",
+          "total_operations",
+          "gross_sales_quota",
+          "refunds_and_adjustments_quota",
+          "net_sales_quota",
+          "deposits_quota",
+          "opening_balance_quota",
+          "closing_balance_quota",
+          "canonical_payload",
+          "content_sha256",
+          "sealed_by_user_id",
+          "sealed_at",
+          "created_at",
+          "replayed"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "example": "stmt_01j9example"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "period_key": {
+            "type": "string",
+            "example": "2026-11"
+          },
+          "currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "statement_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "business_timezone": {
+            "type": "string",
+            "example": "UTC"
+          },
+          "period_start_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "period_end_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cutoff_watermark_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "sealed",
+              "superseded"
+            ]
+          },
+          "total_operations": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gross_sales_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "refunds_and_adjustments_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "net_sales_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deposits_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "opening_balance_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "closing_balance_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "canonical_payload": {
+            "type": "string",
+            "description": "Canonical JSON document string (bounded to 65,535 bytes)."
+          },
+          "content_sha256": {
+            "type": "string",
+            "description": "Hex-encoded SHA-256 hash of canonical_payload."
+          },
+          "sealed_by_user_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sealed_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PageMonthlyStatement": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonthlyStatementView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "EnvelopeMonthlyStatement": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/MonthlyStatementView"
+          }
+        }
+      },
+      "EnvelopeMonthlyStatementPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageMonthlyStatement"
+          }
+        }
+      },
+      "CanonicalStatementSummary": {
+        "type": "object",
+        "required": [
+          "total_operations",
+          "gross_sales_quota",
+          "refunds_and_adjustments_quota",
+          "net_sales_quota",
+          "deposits_quota",
+          "opening_balance_quota",
+          "closing_balance_quota"
+        ],
+        "properties": {
+          "total_operations": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gross_sales_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "refunds_and_adjustments_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "net_sales_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deposits_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "opening_balance_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "closing_balance_quota": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CanonicalStatementProjectBreakdown": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "operation_count",
+          "gross_sales_quota"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gross_sales_quota": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CanonicalStatementLineItem": {
+        "type": "object",
+        "required": [
+          "kind",
+          "record_id",
+          "amount_quota",
+          "created_at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "amount_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CanonicalStatementDocument": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "organization_id",
+          "organization_name",
+          "period_key",
+          "currency",
+          "statement_version",
+          "business_timezone",
+          "period_start_at",
+          "period_end_at",
+          "cutoff_watermark_at",
+          "summary",
+          "project_breakdown",
+          "line_items",
+          "total_line_items",
+          "line_items_truncated"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "example": "maas.statement.v1"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "period_key": {
+            "type": "string",
+            "example": "2026-11"
+          },
+          "currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "statement_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "business_timezone": {
+            "type": "string",
+            "example": "UTC"
+          },
+          "period_start_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "period_end_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cutoff_watermark_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/CanonicalStatementSummary"
+          },
+          "project_breakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalStatementProjectBreakdown"
+            }
+          },
+          "line_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalStatementLineItem"
+            }
+          },
+          "total_line_items": {
+            "type": "integer"
+          },
+          "line_items_truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VendorBillLineInput": {
+        "type": "object",
+        "required": [
+          "line_key",
+          "vendor_cost_quota"
+        ],
+        "properties": {
+          "line_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "match_mode": {
+            "type": "string",
+            "enum": [
+              "attempt",
+              "summary"
+            ]
+          },
+          "provider_request_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "provider_task_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "model_name": {
+            "type": "string",
+            "maxLength": 191
+          },
+          "vendor_currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "vendor_amount_str": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "vendor_cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "evidence_note": {
+            "type": "string",
+            "maxLength": 65535
+          }
+        }
+      },
+      "ImportVendorBillInput": {
+        "type": "object",
+        "required": [
+          "vendor_account",
+          "period_key",
+          "import_batch_key",
+          "items"
+        ],
+        "properties": {
+          "vendor_account": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "period_key": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}$"
+          },
+          "import_batch_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "source_currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "evidence_ref": {
+            "type": "string",
+            "maxLength": 65535
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/VendorBillLineInput"
+            }
+          }
+        }
+      },
+      "VendorReconciliationBatchView": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "vendor_account",
+          "period_key",
+          "import_batch_key",
+          "currency",
+          "source_currency",
+          "status",
+          "total_items",
+          "matched_items",
+          "unmatched_items",
+          "discrepancy_items",
+          "total_vendor_amount",
+          "total_internal_cost_quota",
+          "total_variance_quota",
+          "evidence_ref",
+          "imported_by_user_id",
+          "version",
+          "created_at",
+          "updated_at",
+          "replayed"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "example": "vrb_01j9example"
+          },
+          "vendor_account": {
+            "type": "string"
+          },
+          "period_key": {
+            "type": "string",
+            "example": "2026-11"
+          },
+          "import_batch_key": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "source_currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "imported",
+              "matched",
+              "closed"
+            ]
+          },
+          "total_items": {
+            "type": "integer"
+          },
+          "matched_items": {
+            "type": "integer"
+          },
+          "unmatched_items": {
+            "type": "integer"
+          },
+          "discrepancy_items": {
+            "type": "integer"
+          },
+          "total_vendor_amount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_internal_cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_variance_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "imported_by_user_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PageVendorReconciliationBatch": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VendorReconciliationBatchView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "EnvelopeVendorReconciliationBatch": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/VendorReconciliationBatchView"
+          }
+        }
+      },
+      "EnvelopeVendorReconciliationBatchPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageVendorReconciliationBatch"
+          }
+        }
+      },
+      "VendorReconciliationItemView": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "batch_id",
+          "line_key",
+          "match_mode",
+          "provider_request_id",
+          "provider_task_id",
+          "operation_id",
+          "attempt_id",
+          "model_name",
+          "vendor_currency",
+          "vendor_amount_str",
+          "vendor_cost_quota",
+          "internal_cost_quota",
+          "variance_quota",
+          "match_status",
+          "approval_status",
+          "adjustment_charge_record_id",
+          "evidence_note",
+          "version",
+          "created_at",
+          "updated_at",
+          "replayed"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "example": "vri_01j9example"
+          },
+          "batch_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "line_key": {
+            "type": "string"
+          },
+          "match_mode": {
+            "type": "string",
+            "enum": [
+              "attempt",
+              "summary"
+            ]
+          },
+          "provider_request_id": {
+            "type": "string"
+          },
+          "provider_task_id": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempt_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "model_name": {
+            "type": "string"
+          },
+          "vendor_currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "vendor_amount_str": {
+            "type": "string"
+          },
+          "vendor_cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "internal_cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "variance_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "match_status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "unmatched",
+              "variance"
+            ]
+          },
+          "approval_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ]
+          },
+          "adjustment_charge_record_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "evidence_note": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VendorReconciliationBatchDetail": {
+        "type": "object",
+        "required": [
+          "batch",
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "batch": {
+            "$ref": "#/components/schemas/VendorReconciliationBatchView"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VendorReconciliationItemView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "EnvelopeVendorReconciliationBatchDetail": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/VendorReconciliationBatchDetail"
+          }
+        }
+      },
+      "ApproveVendorItemInput": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "evidence_note": {
+            "type": "string",
+            "maxLength": 65535
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optimistic lock version; if > 0, must match the item's current version."
+          }
+        }
+      },
+      "EnvelopeVendorReconciliationItem": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/VendorReconciliationItemView"
+          }
+        }
+      },
+      "MigrateLegacyBalanceInput": {
+        "type": "object",
+        "required": [
+          "legacy_user_id",
+          "amount_quota",
+          "funding_source",
+          "responsible_party"
+        ],
+        "properties": {
+          "legacy_user_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "amount_quota": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "funding_source": {
+            "type": "string",
+            "enum": [
+              "legacy_paid",
+              "legacy_grant"
+            ]
+          },
+          "responsible_party": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reference_note": {
+            "type": "string",
+            "maxLength": 65535
+          }
+        }
+      },
+      "LegacyBalanceMigrationResult": {
+        "type": "object",
+        "required": [
+          "organization_id",
+          "legacy_user_id",
+          "funding_source",
+          "responsible_party",
+          "business_key",
+          "billing_operation_id",
+          "billing_op_public_id",
+          "amount_quota",
+          "currency",
+          "available_after",
+          "replayed"
+        ],
+        "properties": {
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "legacy_user_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "funding_source": {
+            "type": "string",
+            "enum": [
+              "legacy_paid",
+              "legacy_grant"
+            ]
+          },
+          "responsible_party": {
+            "type": "string"
+          },
+          "business_key": {
+            "type": "string"
+          },
+          "billing_operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "billing_op_public_id": {
+            "type": "string"
+          },
+          "amount_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "available_after": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "EnvelopeLegacyBalanceMigrationResult": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/LegacyBalanceMigrationResult"
           }
         }
       }

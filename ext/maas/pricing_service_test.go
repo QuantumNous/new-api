@@ -673,6 +673,39 @@ func TestPricingService_GenerateMarginSummary(t *testing.T) {
 	// Invalid window rejected.
 	_, err = svc.GenerateMarginSummary(ctx, windowEnd, windowStart)
 	require.ErrorIs(t, err, ErrInvalidInput)
+
+	// Procurement adjustment (+80 vendor cost overrun on previously healthy model 20: sale=100, cost=40, adj=+80 => margin=-20)
+	// must reduce GrossMarginQuota and TotalMarginQuota and trigger a NegativeMarginItems alert.
+	require.NoError(t, db.Create(&ChargeRecord{
+		PublicID:        "chg_ok_proc_adj",
+		BusinessKey:     "vrec:adj:vri_overrun",
+		RecordType:      ChargeTypeAdjustment,
+		OrganizationID:  1,
+		ProjectID:       11,
+		OperationID:     opHealthy.ID,
+		PriceRevisionID: 0,
+		AmountQuota:     80,
+		CreatedAt:       testClockNow,
+	}).Error)
+
+	reportWithAdj, err := svc.GenerateMarginSummary(ctx, windowStart, windowEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(120), reportWithAdj.TotalSaleQuota)
+	assert.Equal(t, int64(80), reportWithAdj.TotalCostQuota)
+	assert.Equal(t, int64(80), reportWithAdj.TotalAdjustmentQuota)
+	assert.Equal(t, int64(-40), reportWithAdj.TotalMarginQuota) // 120 - 80 - 80
+	require.Len(t, reportWithAdj.NegativeMarginItems, 2)
+	var healthyAfterAdj MarginSummaryItem
+	for _, it := range reportWithAdj.NegativeMarginItems {
+		if it.CatalogModelID == 20 {
+			healthyAfterAdj = it
+		}
+	}
+	assert.Equal(t, int64(20), healthyAfterAdj.CatalogModelID)
+	assert.Equal(t, int64(80), healthyAfterAdj.AdjustmentQuota)
+	assert.Equal(t, int64(-20), healthyAfterAdj.GrossMarginQuota) // 100 - 40 - 80
+	assert.True(t, healthyAfterAdj.NegativeMargin)
+	assert.InDelta(t, -0.2, healthyAfterAdj.MarginRate, 1e-9)
 }
 
 func TestPricingService_TokenNormalizationAndExpandedProbeMatrix(t *testing.T) {

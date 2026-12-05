@@ -54,6 +54,8 @@ const (
 	VerificationScopeMaaSBillingDeposit            = "maas.billing.deposit"
 	VerificationScopeMaaSBillingPricePublish       = "maas.billing.price.publish"
 	VerificationScopeMaaSBillingOperationReconcile = "maas.billing.operation.reconcile"
+	VerificationScopeMaaSBillingVendorApprove      = "maas.billing.vendor.approve"
+	VerificationScopeMaaSBillingMigrate            = "maas.billing.migrate"
 )
 
 // adminUserManageActions are the ManageUser actions that change a user's
@@ -158,6 +160,16 @@ type MaaSBillingPricePublishContext struct {
 type MaaSBillingOperationReconcileContext struct {
 	OperationID string `json:"operation_id"`
 	Decision    string `json:"decision"`
+}
+
+type MaaSBillingVendorApproveContext struct {
+	ItemID   string `json:"item_id"`
+	Decision string `json:"decision"`
+}
+
+type MaaSBillingMigrateContext struct {
+	OrganizationID string `json:"organization_id"`
+	AmountQuota    int64  `json:"amount_quota"`
 }
 
 const (
@@ -372,6 +384,31 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
+	case VerificationScopeMaaSBillingVendorApprove:
+		var context MaaSBillingVendorApproveContext
+		if len(fields) != 2 || fields["item_id"] == nil || fields["decision"] == nil ||
+			common.Unmarshal(fields["item_id"], &context.ItemID) != nil ||
+			common.Unmarshal(fields["decision"], &context.Decision) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.ItemID = strings.TrimSpace(context.ItemID)
+		context.Decision = strings.TrimSpace(context.Decision)
+		if context.ItemID == "" || (context.Decision != "approve" && context.Decision != "reject") {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeMaaSBillingMigrate:
+		var context MaaSBillingMigrateContext
+		if len(fields) != 2 || fields["organization_id"] == nil || fields["amount_quota"] == nil ||
+			common.Unmarshal(fields["organization_id"], &context.OrganizationID) != nil ||
+			common.Unmarshal(fields["amount_quota"], &context.AmountQuota) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.OrganizationID = strings.TrimSpace(context.OrganizationID)
+		if context.OrganizationID == "" || context.AmountQuota <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
@@ -445,7 +482,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 		VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish,
-		VerificationScopeMaaSBillingDeposit, VerificationScopeMaaSBillingPricePublish, VerificationScopeMaaSBillingOperationReconcile:
+		VerificationScopeMaaSBillingDeposit, VerificationScopeMaaSBillingPricePublish, VerificationScopeMaaSBillingOperationReconcile,
+		VerificationScopeMaaSBillingVendorApprove, VerificationScopeMaaSBillingMigrate:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -508,6 +546,12 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if scope == VerificationScopeMaaSBillingOperationReconcile && !authz.Can(identity.UserID, state.Role, authz.MaaSBillingWrite) {
 		return nil, ErrVerificationForbidden
 	}
+	if scope == VerificationScopeMaaSBillingVendorApprove && !authz.Can(identity.UserID, state.Role, authz.MaaSBillingWrite) {
+		return nil, ErrVerificationForbidden
+	}
+	if scope == VerificationScopeMaaSBillingMigrate && !authz.Can(identity.UserID, state.Role, authz.MaaSBillingWrite) {
+		return nil, ErrVerificationForbidden
+	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
 		return nil, err
 	}
@@ -524,7 +568,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 				VerificationScopeMaaSOrgTransferOwnership, VerificationScopeMaaSKeyCreate, VerificationScopeMaaSCatalogPublish,
-				VerificationScopeMaaSBillingDeposit, VerificationScopeMaaSBillingPricePublish, VerificationScopeMaaSBillingOperationReconcile:
+				VerificationScopeMaaSBillingDeposit, VerificationScopeMaaSBillingPricePublish, VerificationScopeMaaSBillingOperationReconcile,
+				VerificationScopeMaaSBillingVendorApprove, VerificationScopeMaaSBillingMigrate:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

@@ -36,6 +36,8 @@ import type {
   AdminOrganizationItem,
   AdminPaymentEvent,
   AdminPriceRevision,
+  AdminVendorReconciliationBatch,
+  AdminVendorReconciliationItem,
   MarginSummaryReport,
 } from '../p2-api'
 
@@ -272,6 +274,56 @@ const sampleOrganizations: AdminOrganizationItem[] = [
   },
 ]
 
+const sampleVendorBatch: AdminVendorReconciliationBatch = {
+  id: 801,
+  public_id: 'vrb_2026_04_01',
+  vendor_account: 'openai-prod',
+  period_key: '2026-04',
+  import_batch_key: 'batch_2026_04_001',
+  currency: 'USD',
+  source_currency: 'USD',
+  status: 'pending_review',
+  total_items: 2,
+  matched_items: 1,
+  unmatched_items: 0,
+  discrepancy_items: 1,
+  total_vendor_amount: 1250000,
+  total_internal_cost_quota: 1000000,
+  total_variance_quota: 250000,
+  evidence_ref: 'INV-2026-04',
+  imported_by_user_id: 1,
+  version: 1,
+  created_at: 1700000000,
+  updated_at: 1700000000,
+  replayed: false,
+}
+
+const sampleVendorItem: AdminVendorReconciliationItem = {
+  id: 901,
+  public_id: 'vri_line_001',
+  batch_id: 801,
+  line_key: 'line_001',
+  match_mode: 'attempt',
+  provider_request_id: 'req_001',
+  provider_task_id: '',
+  operation_id: 42,
+  attempt_id: 7,
+  model_name: 'gpt-4o',
+  vendor_currency: 'USD',
+  vendor_amount_str: '2.50',
+  vendor_cost_quota: 1250000,
+  internal_cost_quota: 1000000,
+  variance_quota: 250000,
+  match_status: 'discrepancy',
+  approval_status: 'pending',
+  adjustment_charge_record_id: 0,
+  evidence_note: '',
+  version: 2,
+  created_at: 1700000000,
+  updated_at: 1700000000,
+  replayed: false,
+}
+
 function resolveP2DefaultGet(
   url: string,
   overrides?: {
@@ -280,6 +332,8 @@ function resolveP2DefaultGet(
     stuckPayments?: AdminPaymentEvent[]
     channels?: AdminChannelPickerItem[]
     organizations?: AdminOrganizationItem[]
+    vendorBatches?: AdminVendorReconciliationBatch[]
+    vendorItems?: AdminVendorReconciliationItem[]
   }
 ) {
   if (url === '/api/maas/v1/admin/channels') {
@@ -329,6 +383,30 @@ function resolveP2DefaultGet(
       },
     })
   }
+  if (url === '/api/maas/v1/admin/vendor-reconciliation/batches') {
+    const items = overrides?.vendorBatches ?? [sampleVendorBatch]
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: { items, total: items.length, page: 1, size: 20 },
+      },
+    })
+  }
+  if (url === '/api/maas/v1/admin/vendor-reconciliation/batches/vrb_2026_04_01') {
+    const items = overrides?.vendorItems ?? [sampleVendorItem]
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: {
+          batch: sampleVendorBatch,
+          items,
+          total: items.length,
+          page: 1,
+          size: 20,
+        },
+      },
+    })
+  }
   return null
 }
 
@@ -341,6 +419,8 @@ function setupDefaultGets(overrides?: {
   stuckPayments?: AdminPaymentEvent[]
   channels?: AdminChannelPickerItem[]
   organizations?: AdminOrganizationItem[]
+  vendorBatches?: AdminVendorReconciliationBatch[]
+  vendorItems?: AdminVendorReconciliationItem[]
 }) {
   const revisionsList = overrides?.revisions ?? [sampleRevision]
   mockedApi.get.mockImplementation((url: string) => {
@@ -2905,5 +2985,280 @@ describe('MaaSAdminWorkspace', () => {
       )
     })
     expect(mockedApi.post).not.toHaveBeenCalled()
+  })
+
+  test('seals a monthly statement using Organization Picker, period YYYY-MM, and UTC timezone', async () => {
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          id: 101,
+          public_id: 'stmt_2026_04_alpha',
+          organization_id: 1,
+          period_key: '2026-04',
+          currency: 'USD',
+          statement_version: 1,
+          business_timezone: 'UTC',
+          status: 'sealed',
+          replayed: false,
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Seal Monthly Statement/i })
+    )
+
+    const orgPicker = await screen.findByLabelText('Organization Picker')
+    await waitFor(() => {
+      expect(orgPicker).toHaveTextContent('Alpha Labs (org_alpha)')
+    })
+    fireEvent.change(orgPicker, { target: { value: 'org_alpha' } })
+    expect(screen.getByLabelText('Organization Public ID')).toHaveValue(
+      'org_alpha'
+    )
+
+    fireEvent.change(screen.getByLabelText('Period (YYYY-MM)'), {
+      target: { value: '2026-04' },
+    })
+    expect(screen.getByLabelText('Business Timezone')).toHaveValue('UTC')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Seal' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/organizations/org_alpha/billing/statements/seal',
+        {
+          period_key: '2026-04',
+          business_timezone: 'UTC',
+        },
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('imports vendor batch JSON and approves a batch item with Step-Up MFA scope maas.billing.vendor.approve', async () => {
+    mockedApi.post
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: sampleVendorBatch,
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            ...sampleVendorItem,
+            approval_status: 'approved',
+            version: 3,
+          },
+        },
+      })
+    mockRequestVerification.mockResolvedValueOnce({
+      proof_token: 'proof_vendor_approve_01',
+      expires_at: 1700003600,
+      method: '2fa',
+      scope: 'maas.billing.vendor.approve',
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
+    )
+
+    // Batches table renders sample batch
+    expect(await screen.findByText('vrb_2026_04_01')).toBeInTheDocument()
+
+    // Import Batch JSON dialog validates invalid JSON first, then submits valid JSON
+    fireEvent.click(screen.getByRole('button', { name: /Import Batch JSON/i }))
+    const jsonTextarea = await screen.findByLabelText('Batch Payload (JSON)')
+    fireEvent.change(jsonTextarea, { target: { value: '{not-valid-json' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Import Batch' }))
+    expect(
+      await screen.findByTestId('maas-vendor-import-error')
+    ).toBeInTheDocument()
+
+    const validPayload = {
+      vendor_account: 'openai-prod',
+      period_key: '2026-04',
+      import_batch_key: 'batch_2026_04_001',
+      items: [
+        {
+          line_key: 'line_001',
+          vendor_amount_str: '2.50',
+          vendor_cost_quota: 1250000,
+        },
+      ],
+    }
+    fireEvent.change(jsonTextarea, {
+      target: { value: JSON.stringify(validPayload) },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Import Batch' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/vendor-reconciliation/batches',
+        validPayload,
+        expect.any(Object)
+      )
+    })
+
+    // Inspect batch items and approve with Step-Up MFA
+    fireEvent.click(screen.getByRole('button', { name: /Inspect Items/i }))
+    expect(await screen.findByText('line_001')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Evidence Note (Optional)'), {
+      target: { value: 'Confirmed against vendor invoice' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await waitFor(() => {
+      expect(mockRequestVerification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'maas.billing.vendor.approve',
+          context: {
+            item_id: 'vri_line_001',
+            decision: 'approve',
+          },
+        })
+      )
+    })
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/vendor-reconciliation/items/vri_line_001/approve',
+        {
+          decision: 'approve',
+          expected_version: 2,
+          evidence_note: 'Confirmed against vendor invoice',
+        },
+        expect.objectContaining({
+          skipErrorHandler: true,
+          skipBusinessError: true,
+          singleUseAuthorization: true,
+          headers: { 'X-Security-Proof': 'proof_vendor_approve_01' },
+        })
+      )
+    })
+  })
+
+  test('migrates legacy balance with Step-Up MFA scope maas.billing.migrate and enforces canWriteBilling gate', async () => {
+    mockRequestVerification.mockResolvedValueOnce({
+      proof_token: 'proof_migrate_01',
+      expires_at: 1700003600,
+      method: '2fa',
+      scope: 'maas.billing.migrate',
+    })
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          organization_id: 2,
+          legacy_user_id: 1042,
+          funding_source: 'legacy_grant',
+          responsible_party: 'finance-ops',
+          business_key: 'legacy_migrate_1042',
+          billing_operation_id: 501,
+          billing_op_public_id: 'bop_mig_01',
+          amount_quota: 250000,
+          currency: 'USD',
+          available_after: 300000,
+          replayed: false,
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling={false} />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
+    )
+    expect(
+      await screen.findByRole('button', { name: /Migrate Legacy Balance/i })
+    ).toBeDisabled()
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Migrate Legacy Balance/i })
+    )
+    const orgPicker = await screen.findByLabelText('Organization Picker')
+    await waitFor(() => {
+      expect(orgPicker).toHaveTextContent('Beta Studio (org_beta)')
+    })
+    fireEvent.change(orgPicker, { target: { value: 'org_beta' } })
+    fireEvent.change(screen.getByLabelText('Legacy User ID'), {
+      target: { value: '1042' },
+    })
+    fireEvent.change(screen.getByLabelText('Amount (Quota)'), {
+      target: { value: '250000' },
+    })
+    fireEvent.change(screen.getByLabelText('Funding Source'), {
+      target: { value: 'legacy_grant' },
+    })
+    fireEvent.change(screen.getByLabelText('Responsible Party'), {
+      target: { value: 'finance-ops' },
+    })
+    fireEvent.change(screen.getByLabelText('Reference Note (Optional)'), {
+      target: { value: 'Ticket #402' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Migration' }))
+
+    await waitFor(() => {
+      expect(mockRequestVerification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'maas.billing.migrate',
+          context: {
+            organization_id: 'org_beta',
+            amount_quota: 250000,
+          },
+        })
+      )
+    })
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/organizations/org_beta/billing/migrate-legacy-balance',
+        {
+          legacy_user_id: 1042,
+          amount_quota: 250000,
+          funding_source: 'legacy_grant',
+          responsible_party: 'finance-ops',
+          reference_note: 'Ticket #402',
+        },
+        expect.objectContaining({
+          skipErrorHandler: true,
+          skipBusinessError: true,
+          singleUseAuthorization: true,
+          headers: { 'X-Security-Proof': 'proof_migrate_01' },
+        })
+      )
+    })
   })
 })

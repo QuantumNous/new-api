@@ -1769,6 +1769,13 @@ describe('MaaSTenantWorkspace', () => {
       '/api/maas/v1/organizations/org_alpha/billing/operations',
       expect.anything()
     )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/organizations/org_alpha/billing/statements',
+      expect.anything()
+    )
+    expect(
+      screen.queryByTestId('maas-monthly-statements-card')
+    ).not.toBeInTheDocument()
   })
 
   test('renders billing summary with currency, hides tenant deposit action, switches ledger/operations tabs, and handles CAS version_conflict on threshold update', async () => {
@@ -3967,5 +3974,204 @@ describe('MaaSTenantWorkspace', () => {
     expect(
       screen.getByRole('button', { name: 'Create Audio Job' })
     ).toBeEnabled()
+  })
+
+  test('renders monthly statements with currency, raw quota, copyable SHA-256 prefix, and triggers sealed JSON download', async () => {
+    const sealedStatement = {
+      id: 901,
+      public_id: 'stmt_2026_11_v1',
+      organization_id: 1,
+      period_key: '2026-11',
+      currency: 'USD',
+      statement_version: 1,
+      business_timezone: 'UTC',
+      period_start_at: 1793491200,
+      period_end_at: 1796083200,
+      cutoff_watermark_at: 1796083200,
+      status: 'sealed',
+      total_operations: 42,
+      gross_sales_quota: 2600000,
+      refunds_and_adjustments_quota: -100000,
+      net_sales_quota: 2500000,
+      deposits_quota: 10000000,
+      opening_balance_quota: 0,
+      closing_balance_quota: 7500000,
+      canonical_payload: '{"period_key":"2026-11"}',
+      content_sha256:
+        'a1b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef1234567890',
+      sealed_by_user_id: 1,
+      sealed_at: 1796083260,
+      created_at: 1796083260,
+      replayed: false,
+    }
+
+    const statementBlob = new Blob([sealedStatement.canonical_payload], {
+      type: 'application/json; charset=utf-8',
+    })
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              account: {
+                id: 11,
+                public_id: 'acct_alpha',
+                organization_id: 1,
+                currency: 'USD',
+                available_quota: 7500000,
+                reserved_quota: 0,
+                low_balance_threshold_quota: 100000,
+                next_entry_seq: 10,
+                status: 'active',
+                freeze_reason: '',
+                version: 1,
+                created_at: 1700000000,
+                updated_at: 1700000000,
+              },
+              low_balance_warning: false,
+            },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/statements') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [sealedStatement], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (
+        url ===
+        '/api/maas/v1/organizations/org_alpha/billing/statements/stmt_2026_11_v1/download'
+      ) {
+        return Promise.resolve({
+          data: statementBlob,
+        })
+      }
+      if (
+        url.endsWith('/billing/ledger') ||
+        url.endsWith('/billing/operations') ||
+        url.endsWith('/operations') ||
+        url.endsWith('/keys')
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    const originalCreateObjectURL = URL.createObjectURL
+    const originalRevokeObjectURL = URL.revokeObjectURL
+    const createObjectURLSpy = vi.fn(() => 'blob:statement-download')
+    const revokeObjectURLSpy = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURLSpy,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURLSpy,
+    })
+
+    let clickedDownloadFilename = ''
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloadFilename = this.download
+      })
+
+    try {
+      renderWorkspace({
+        initialOrganizationId: 'org_alpha',
+        initialProjectId: 'proj_one',
+      })
+
+      fireEvent.click(
+        await screen.findByRole('tab', { name: 'Billing & Operations' })
+      )
+
+      const statementsCard = await screen.findByTestId(
+        'maas-monthly-statements-card'
+      )
+      expect(await within(statementsCard).findByText('2026-11')).toBeInTheDocument()
+      expect(within(statementsCard).getByText('v1')).toBeInTheDocument()
+      expect(within(statementsCard).getByText('Sealed')).toBeInTheDocument()
+      expect(
+        within(statementsCard).getByText('2,500,000 quota')
+      ).toBeInTheDocument()
+      expect(
+        within(statementsCard).getByText('7,500,000 quota')
+      ).toBeInTheDocument()
+      expect(within(statementsCard).getByText('a1b2c3d4e5f6')).toBeInTheDocument()
+      expect(
+        within(statementsCard).getByRole('button', { name: 'Copy SHA-256' })
+      ).toBeInTheDocument()
+
+      fireEvent.click(
+        within(statementsCard).getByRole('button', { name: 'Download' })
+      )
+
+      await waitFor(() => {
+        expect(mockedApi.get).toHaveBeenCalledWith(
+          '/api/maas/v1/organizations/org_alpha/billing/statements/stmt_2026_11_v1/download',
+          expect.objectContaining({
+            responseType: 'blob',
+          })
+        )
+      })
+      await waitFor(() => {
+        expect(createObjectURLSpy).toHaveBeenCalledWith(statementBlob)
+      })
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+      expect(clickedDownloadFilename).toBe('stmt_2026_11_v1.json')
+      expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:statement-download')
+    } finally {
+      anchorClickSpy.mockRestore()
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: originalCreateObjectURL,
+      })
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: originalRevokeObjectURL,
+      })
+    }
   })
 })

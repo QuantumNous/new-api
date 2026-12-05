@@ -20,14 +20,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   DollarSign,
+  Eye,
+  FileCheck2,
+  FileSpreadsheet,
   Lock,
   Plus,
   RefreshCw,
   Rocket,
   RotateCcw,
   ShieldAlert,
+  Upload,
 } from 'lucide-react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -66,26 +71,37 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { TablePagination } from './edit-dialogs'
 import { isVersionConflictError, MAAS_ADMIN_PAGE_SIZE } from './helpers'
 import {
+  approveAdminVendorItem,
   checkAdminAntiInversion,
   createAdminOrgDeposit,
   createAdminPriceRevision,
   getAdminMarginSummary,
+  getAdminVendorBatch,
+  importAdminVendorBatch,
   listAdminOrganizations,
   listAdminPriceRevisions,
   listAdminStuckPayments,
+  listAdminVendorBatches,
   maasAdminP2QueryKeys,
+  migrateAdminLegacyBalance,
   publishAdminPriceRevision,
   reconcileAdminOutcomeUnknownOperation,
   replayAdminOutboxEvent,
   runAdminReconciliationWatchdog,
+  sealAdminOrgStatement,
   type AdminPaymentEvent,
   type AdminPriceRevision,
+  type AdminVendorReconciliationBatch,
+  type AdminVendorReconciliationItem,
   type AntiInversionReport,
   type CreateAdminPriceRevisionPayload,
+  type ImportAdminVendorBatchPayload,
+  type LegacyFundingSource,
   type OutcomeUnknownReconcileDecision,
   type PriceRevisionKind,
   type PriceRevisionTargetType,
   type ReconciliationResult,
+  type VendorApprovalDecision,
 } from './p2-api'
 
 export type RequestPricePublishProofFn = (context: {
@@ -128,6 +144,52 @@ function getPaymentStateVariant(
   if (state === 'failed' || state === 'reconciliation_required') return 'danger'
   return 'neutral'
 }
+
+function getVendorStatusVariant(
+  status: string
+): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (
+    status === 'reconciled' ||
+    status === 'matched' ||
+    status === 'approved' ||
+    status === 'closed'
+  ) {
+    return 'success'
+  }
+  if (status === 'pending' || status === 'imported' || status === 'pending_review') {
+    return 'warning'
+  }
+  if (
+    status === 'discrepancy' ||
+    status === 'variance' ||
+    status === 'unmatched' ||
+    status === 'rejected'
+  ) {
+    return 'danger'
+  }
+  return 'neutral'
+}
+
+const DEFAULT_VENDOR_BATCH_JSON = JSON.stringify(
+  {
+    vendor_account: 'openai-prod',
+    period_key: '2026-04',
+    import_batch_key: 'batch_2026_04_001',
+    currency: 'USD',
+    items: [
+      {
+        line_key: 'line_001',
+        match_mode: 'attempt',
+        provider_request_id: 'req_001',
+        model_name: 'gpt-4o',
+        vendor_amount_str: '1.25',
+        vendor_cost_quota: 625000,
+      },
+    ],
+  },
+  null,
+  2
+)
 
 export function MaaSAdminPricingWatchdogPanel(
   props: MaaSAdminPricingWatchdogPanelProps
@@ -193,6 +255,39 @@ export function MaaSAdminPricingWatchdogPanel(
   const [reconcileActualDuration, setReconcileActualDuration] =
     React.useState('')
 
+  // Seal Monthly Statement dialog state
+  const [sealStatementDialogOpen, setSealStatementDialogOpen] =
+    React.useState(false)
+  const [sealOrgPublicId, setSealOrgPublicId] = React.useState('')
+  const [sealPeriodKey, setSealPeriodKey] = React.useState('')
+  const [sealTimezone, setSealTimezone] = React.useState('UTC')
+
+  // Vendor Procurement Reconciliation state
+  const [vendorBatchPage, setVendorBatchPage] = React.useState(1)
+  const [importBatchDialogOpen, setImportBatchDialogOpen] =
+    React.useState(false)
+  const [importBatchJson, setImportBatchJson] = React.useState('')
+  const [importBatchError, setImportBatchError] = React.useState<string | null>(
+    null
+  )
+  const [inspectBatchPublicId, setInspectBatchPublicId] = React.useState<
+    string | null
+  >(null)
+  const [inspectItemsPage, setInspectItemsPage] = React.useState(1)
+  const [vendorApprovalNote, setVendorApprovalNote] = React.useState('')
+
+  // Migrate Legacy Balance dialog state
+  const [migrateBalanceDialogOpen, setMigrateBalanceDialogOpen] =
+    React.useState(false)
+  const [migrateOrgPublicId, setMigrateOrgPublicId] = React.useState('')
+  const [migrateLegacyUserId, setMigrateLegacyUserId] = React.useState('')
+  const [migrateAmountQuota, setMigrateAmountQuota] = React.useState('')
+  const [migrateFundingSource, setMigrateFundingSource] =
+    React.useState<LegacyFundingSource>('legacy_paid')
+  const [migrateResponsibleParty, setMigrateResponsibleParty] =
+    React.useState('')
+  const [migrateReferenceNote, setMigrateReferenceNote] = React.useState('')
+
   const priceListParams = React.useMemo(
     () => ({
       page: pricePage,
@@ -230,7 +325,49 @@ export function MaaSAdminPricingWatchdogPanel(
     queryKey: maasAdminP2QueryKeys.organizations({ page: 1, size: 100 }),
     queryFn: ({ signal }) =>
       listAdminOrganizations({ page: 1, size: 100 }, signal),
-    enabled: canRead && showOperations && orgDepositDialogOpen,
+    enabled:
+      canRead &&
+      showOperations &&
+      (orgDepositDialogOpen ||
+        sealStatementDialogOpen ||
+        migrateBalanceDialogOpen),
+  })
+
+  const vendorBatchesParams = React.useMemo(
+    () => ({
+      page: vendorBatchPage,
+      size: MAAS_ADMIN_PAGE_SIZE,
+    }),
+    [vendorBatchPage]
+  )
+
+  const vendorBatchesQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.vendorBatches(vendorBatchesParams),
+    queryFn: ({ signal }) =>
+      listAdminVendorBatches(vendorBatchesParams, signal),
+    enabled: canRead && showOperations,
+  })
+
+  const vendorBatchDetailParams = React.useMemo(
+    () => ({
+      page: inspectItemsPage,
+      size: MAAS_ADMIN_PAGE_SIZE,
+    }),
+    [inspectItemsPage]
+  )
+
+  const vendorBatchDetailQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.vendorBatchDetail(
+      inspectBatchPublicId ?? '',
+      vendorBatchDetailParams
+    ),
+    queryFn: ({ signal }) =>
+      getAdminVendorBatch(
+        inspectBatchPublicId ?? '',
+        vendorBatchDetailParams,
+        signal
+      ),
+    enabled: canRead && showOperations && Boolean(inspectBatchPublicId),
   })
 
   const organizationOptions = React.useMemo(
@@ -560,6 +697,206 @@ export function MaaSAdminPricingWatchdogPanel(
     setReconcileOpDialogOpen(true)
   }
 
+  const sealStatementMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      orgPublicId: string
+      period_key: string
+      business_timezone: string
+    }) =>
+      sealAdminOrgStatement(input.orgPublicId, {
+        period_key: input.period_key,
+        business_timezone: input.business_timezone,
+      }),
+    onSuccess: (stmt, input) => {
+      setSealStatementDialogOpen(false)
+      setSealOrgPublicId('')
+      setSealPeriodKey('')
+      setSealTimezone('UTC')
+      toast.success(
+        t('Monthly statement {{id}} sealed for {{period}}', {
+          id: stmt.public_id,
+          period: stmt.period_key,
+        })
+      )
+      void queryClient.invalidateQueries({
+        queryKey: maasBillingQueryKeys.orgBillingRoot(input.orgPublicId),
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to seal monthly statement'))
+    },
+  })
+
+  const handleOpenSealStatementDialog = () => {
+    setSealOrgPublicId('')
+    setSealPeriodKey('')
+    setSealTimezone('UTC')
+    setSealStatementDialogOpen(true)
+  }
+
+  const importVendorBatchMutation = useMutation({
+    retry: false,
+    mutationFn: (payload: ImportAdminVendorBatchPayload) =>
+      importAdminVendorBatch(payload),
+    onSuccess: (batch) => {
+      setImportBatchDialogOpen(false)
+      setImportBatchJson('')
+      setImportBatchError(null)
+      toast.success(
+        t('Vendor batch {{id}} imported ({{count}} items)', {
+          id: batch.public_id,
+          count: formatNumber(batch.total_items, locale),
+        })
+      )
+      void queryClient.invalidateQueries({
+        queryKey: ['maas', 'admin', 'vendor-reconciliation'],
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to import vendor batch'))
+    },
+  })
+
+  const handleOpenImportBatchDialog = () => {
+    setImportBatchJson(DEFAULT_VENDOR_BATCH_JSON)
+    setImportBatchError(null)
+    setImportBatchDialogOpen(true)
+  }
+
+  const approveVendorItemMutation = useMutation({
+    retry: false,
+    mutationFn: async (input: {
+      item: AdminVendorReconciliationItem
+      decision: VendorApprovalDecision
+      evidence_note?: string
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'maas.billing.vendor.approve',
+        context: {
+          item_id: input.item.public_id,
+          decision: input.decision,
+        },
+        title: t('Verify vendor reconciliation decision'),
+        description: t(
+          'Confirm your identity before applying this vendor reconciliation adjustment decision.'
+        ),
+      })
+      const proofToken = proof?.proof_token ?? null
+      if (!proofToken) {
+        return null
+      }
+      return approveAdminVendorItem(
+        input.item.public_id,
+        {
+          decision: input.decision,
+          expected_version: input.item.version,
+          ...(input.evidence_note ? { evidence_note: input.evidence_note } : {}),
+        },
+        proofToken
+      )
+    },
+    onSuccess: (updated) => {
+      if (!updated) return
+      setVendorApprovalNote('')
+      toast.success(
+        t('Vendor item {{id}} updated ({{status}})', {
+          id: updated.public_id,
+          status: updated.approval_status,
+        })
+      )
+      void queryClient.invalidateQueries({
+        queryKey: ['maas', 'admin', 'vendor-reconciliation'],
+      })
+    },
+    onError: (error) => {
+      if (isVersionConflictError(error)) {
+        void queryClient.invalidateQueries({
+          queryKey: ['maas', 'admin', 'vendor-reconciliation'],
+        })
+        toast.error(
+          t(
+            'Resource was modified by another request. Data has been refreshed; please retry.'
+          )
+        )
+        return
+      }
+      handleServerError(error, t('Failed to update vendor item approval'))
+    },
+  })
+
+  const migrateLegacyBalanceMutation = useMutation({
+    retry: false,
+    mutationFn: async (input: {
+      orgPublicId: string
+      legacy_user_id: number
+      amount_quota: number
+      funding_source: LegacyFundingSource
+      responsible_party: string
+      reference_note?: string
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'maas.billing.migrate',
+        context: {
+          organization_id: input.orgPublicId,
+          amount_quota: input.amount_quota,
+        },
+        title: t('Verify legacy balance migration'),
+        description: t(
+          'Confirm your identity before migrating legacy user balance into this organization.'
+        ),
+      })
+      const proofToken = proof?.proof_token ?? null
+      if (!proofToken) {
+        return null
+      }
+      return migrateAdminLegacyBalance(
+        input.orgPublicId,
+        {
+          legacy_user_id: input.legacy_user_id,
+          amount_quota: input.amount_quota,
+          funding_source: input.funding_source,
+          responsible_party: input.responsible_party,
+          ...(input.reference_note
+            ? { reference_note: input.reference_note }
+            : {}),
+        },
+        proofToken
+      )
+    },
+    onSuccess: (res, input) => {
+      if (!res) return
+      setMigrateBalanceDialogOpen(false)
+      setMigrateOrgPublicId('')
+      setMigrateLegacyUserId('')
+      setMigrateAmountQuota('')
+      setMigrateFundingSource('legacy_paid')
+      setMigrateResponsibleParty('')
+      setMigrateReferenceNote('')
+      toast.success(
+        t('Legacy balance migrated ({{opId}})', {
+          opId: res.billing_op_public_id,
+        })
+      )
+      void queryClient.invalidateQueries({
+        queryKey: maasBillingQueryKeys.orgBillingRoot(input.orgPublicId),
+      })
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to migrate legacy balance'))
+    },
+  })
+
+  const handleOpenMigrateBalanceDialog = () => {
+    setMigrateOrgPublicId('')
+    setMigrateLegacyUserId('')
+    setMigrateAmountQuota('')
+    setMigrateFundingSource('legacy_paid')
+    setMigrateResponsibleParty('')
+    setMigrateReferenceNote('')
+    setMigrateBalanceDialogOpen(true)
+  }
+
   const handleCloseAntiInversionDialog = () => {
     setAntiInversionDialogOpen(false)
     setSaleRevPublicId('')
@@ -723,6 +1060,207 @@ export function MaaSAdminPricingWatchdogPanel(
       },
     ],
     [locale, t]
+  )
+
+  const vendorBatchColumns = React.useMemo<
+    StaticDataTableColumn<AdminVendorReconciliationBatch>[]
+  >(
+    () => [
+      {
+        id: 'public_id',
+        header: t('Batch ID'),
+        cell: (row) => (
+          <div className='flex flex-col font-mono text-xs'>
+            <span>{row.public_id}</span>
+            <span className='text-muted-foreground'>{row.import_batch_key}</span>
+          </div>
+        ),
+      },
+      {
+        id: 'vendor_account',
+        header: t('Vendor Account'),
+        cell: (row) => (
+          <span className='text-sm font-medium'>{row.vendor_account}</span>
+        ),
+      },
+      {
+        id: 'period_key',
+        header: t('Period'),
+        cell: (row) => <span className='font-mono text-xs'>{row.period_key}</span>,
+      },
+      {
+        id: 'status',
+        header: t('Status'),
+        cell: (row) => (
+          <StatusBadge
+            label={row.status}
+            variant={getVendorStatusVariant(row.status)}
+            copyable={false}
+          />
+        ),
+      },
+      {
+        id: 'items',
+        header: t('Matched / Total'),
+        cell: (row) => (
+          <div className='flex flex-col font-mono text-xs'>
+            <span>
+              {formatNumber(row.matched_items, locale)} /{' '}
+              {formatNumber(row.total_items, locale)}
+            </span>
+            {row.discrepancy_items > 0 && (
+              <span className='text-destructive'>
+                {t('{{count}} discrepancies', {
+                  count: formatNumber(row.discrepancy_items, locale),
+                })}
+              </span>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: 'total_variance_quota',
+        header: t('Variance (Quota)'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.total_variance_quota, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: t('Actions'),
+        cell: (row) => (
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            onClick={() => {
+              setInspectBatchPublicId(row.public_id)
+              setInspectItemsPage(1)
+              setVendorApprovalNote('')
+            }}
+          >
+            <Eye className='mr-1 size-3.5' aria-hidden='true' />
+            {t('Inspect Items')}
+          </Button>
+        ),
+      },
+    ],
+    [locale, t]
+  )
+
+  const vendorItemColumns = React.useMemo<
+    StaticDataTableColumn<AdminVendorReconciliationItem>[]
+  >(
+    () => [
+      {
+        id: 'line_key',
+        header: t('Line Key'),
+        cell: (row) => (
+          <div className='flex flex-col font-mono text-xs'>
+            <span>{row.line_key}</span>
+            {row.model_name && (
+              <span className='text-muted-foreground'>{row.model_name}</span>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: 'vendor_cost_quota',
+        header: t('Vendor Cost'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.vendor_cost_quota, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'internal_cost_quota',
+        header: t('Internal Cost'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.internal_cost_quota, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'variance_quota',
+        header: t('Variance (Quota)'),
+        cell: (row) => (
+          <span className='font-mono text-xs'>
+            {formatNumber(row.variance_quota, locale)}
+          </span>
+        ),
+      },
+      {
+        id: 'match_status',
+        header: t('Match Status'),
+        cell: (row) => (
+          <StatusBadge
+            label={row.match_status}
+            variant={getVendorStatusVariant(row.match_status)}
+            copyable={false}
+          />
+        ),
+      },
+      {
+        id: 'approval_status',
+        header: t('Approval Status'),
+        cell: (row) => (
+          <StatusBadge
+            label={row.approval_status}
+            variant={getVendorStatusVariant(row.approval_status)}
+            copyable={false}
+          />
+        ),
+      },
+      {
+        id: 'actions',
+        header: t('Actions'),
+        cell: (row) => {
+          const disabled =
+            !canWrite ||
+            row.approval_status !== 'pending' ||
+            approveVendorItemMutation.isPending
+          const trimmedNote = vendorApprovalNote.trim()
+          return (
+            <div className='flex items-center gap-1.5'>
+              <Button
+                type='button'
+                size='sm'
+                disabled={disabled}
+                onClick={() =>
+                  approveVendorItemMutation.mutate({
+                    item: row,
+                    decision: 'approve',
+                    ...(trimmedNote ? { evidence_note: trimmedNote } : {}),
+                  })
+                }
+              >
+                {t('Approve')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={disabled}
+                onClick={() =>
+                  approveVendorItemMutation.mutate({
+                    item: row,
+                    decision: 'reject',
+                    ...(trimmedNote ? { evidence_note: trimmedNote } : {}),
+                  })
+                }
+              >
+                {t('Reject')}
+              </Button>
+            </div>
+          )
+        },
+      },
+    ],
+    [approveVendorItemMutation, canWrite, locale, t, vendorApprovalNote]
   )
 
   const renderBillingRestrictedAlert = (testId: string) => (
@@ -906,6 +1444,130 @@ export function MaaSAdminPricingWatchdogPanel(
           />
         }
       />
+    )
+  }
+
+  const renderVendorBatchesContent = () => {
+    if (!canRead) {
+      return renderBillingRestrictedAlert(
+        'maas-admin-vendor-recon-readonly-notice'
+      )
+    }
+    if (vendorBatchesQuery.isLoading) {
+      return (
+        <LoadingState message={t('Loading vendor reconciliation batches...')} />
+      )
+    }
+    if (vendorBatchesQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load vendor reconciliation batches')}
+          onRetry={() => void vendorBatchesQuery.refetch()}
+        />
+      )
+    }
+    const items = vendorBatchesQuery.data?.items ?? []
+    return (
+      <>
+        <StaticDataTable
+          columns={vendorBatchColumns}
+          data={items}
+          getRowKey={(row) => row.public_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[120px]'
+              title={t('No vendor reconciliation batches found')}
+            />
+          }
+        />
+        <TablePagination
+          page={vendorBatchPage}
+          pageSize={vendorBatchesQuery.data?.size || MAAS_ADMIN_PAGE_SIZE}
+          total={vendorBatchesQuery.data?.total ?? 0}
+          onPageChange={setVendorBatchPage}
+          testId='maas-vendor-batches-pagination'
+        />
+      </>
+    )
+  }
+
+  const renderVendorBatchDetailContent = () => {
+    if (vendorBatchDetailQuery.isLoading) {
+      return <LoadingState message={t('Loading batch items...')} />
+    }
+    if (vendorBatchDetailQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load batch items')}
+          onRetry={() => void vendorBatchDetailQuery.refetch()}
+        />
+      )
+    }
+    const detail = vendorBatchDetailQuery.data
+    if (!detail) return null
+    return (
+      <div className='flex flex-col gap-4'>
+        <div className='grid gap-3 rounded-md border p-3 text-xs sm:grid-cols-4'>
+          <div>
+            <div className='text-muted-foreground'>{t('Vendor Account')}</div>
+            <div className='mt-0.5 font-medium'>
+              {detail.batch.vendor_account}
+            </div>
+          </div>
+          <div>
+            <div className='text-muted-foreground'>{t('Period')}</div>
+            <div className='mt-0.5 font-mono'>{detail.batch.period_key}</div>
+          </div>
+          <div>
+            <div className='text-muted-foreground'>{t('Status')}</div>
+            <div className='mt-0.5'>
+              <StatusBadge
+                label={detail.batch.status}
+                variant={getVendorStatusVariant(detail.batch.status)}
+                copyable={false}
+              />
+            </div>
+          </div>
+          <div>
+            <div className='text-muted-foreground'>{t('Variance (Quota)')}</div>
+            <div className='mt-0.5 font-mono font-medium'>
+              {formatNumber(detail.batch.total_variance_quota, locale)}
+            </div>
+          </div>
+        </div>
+
+        <div className='flex flex-col gap-1.5'>
+          <Label htmlFor='maas-admin-vendor-approval-note'>
+            {t('Evidence Note (Optional)')}
+          </Label>
+          <Input
+            id='maas-admin-vendor-approval-note'
+            value={vendorApprovalNote}
+            disabled={!canWrite}
+            onChange={(event) => setVendorApprovalNote(event.target.value)}
+            placeholder={t('Optional justification for approve or reject...')}
+          />
+        </div>
+
+        <StaticDataTable
+          columns={vendorItemColumns}
+          data={detail.items ?? []}
+          getRowKey={(row) => row.public_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[100px]'
+              title={t('No reconciliation items found')}
+            />
+          }
+        />
+        <TablePagination
+          page={inspectItemsPage}
+          pageSize={detail.size || MAAS_ADMIN_PAGE_SIZE}
+          total={detail.total ?? 0}
+          onPageChange={setInspectItemsPage}
+          testId='maas-vendor-batch-items-pagination'
+        />
+      </div>
     )
   }
 
@@ -1249,7 +1911,79 @@ export function MaaSAdminPricingWatchdogPanel(
               {t('Reconcile Operation')}
             </Button>
           </div>
+
+          {/* Monthly Statement Sealing */}
+          <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-4'>
+            <div>
+              <h4 className='text-sm font-medium'>
+                {t('Monthly Statement Sealing')}
+              </h4>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Seal an immutable monthly billing statement snapshot for an organization and period.'
+                )}
+              </p>
+            </div>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={!canWrite}
+              onClick={handleOpenSealStatementDialog}
+            >
+              <FileCheck2 className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Seal Monthly Statement')}
+            </Button>
+          </div>
+
+          {/* Legacy Balance Migration */}
+          <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-4'>
+            <div>
+              <h4 className='text-sm font-medium'>
+                {t('Legacy Balance Migration')}
+              </h4>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Migrate a legacy user balance into a MaaS organization account with Step-Up MFA.'
+                )}
+              </p>
+            </div>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={!canWrite}
+              onClick={handleOpenMigrateBalanceDialog}
+            >
+              <ArrowRightLeft className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Migrate Legacy Balance')}
+            </Button>
+          </div>
         </div>
+        </TitledCard>
+      )}
+
+      {/* Vendor Procurement Reconciliation */}
+      {showOperations && (
+        <TitledCard
+          title={t('Vendor Procurement Reconciliation')}
+          description={t(
+            'Import vendor procurement bills, inspect variance items, and approve or reject adjustments with Step-Up MFA.'
+          )}
+          icon={<FileSpreadsheet className='size-5' aria-hidden='true' />}
+          action={
+            <Button
+              type='button'
+              size='sm'
+              disabled={!canWrite}
+              onClick={handleOpenImportBatchDialog}
+            >
+              <Upload className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Import Batch JSON')}
+            </Button>
+          }
+        >
+          {renderVendorBatchesContent()}
         </TitledCard>
       )}
 
@@ -1916,6 +2650,501 @@ export function MaaSAdminPricingWatchdogPanel(
                 }
               >
                 {t('Confirm Reconciliation')}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {/* Seal Monthly Statement Dialog */}
+      {showOperations && (
+        <Dialog
+          open={sealStatementDialogOpen}
+          onOpenChange={(open) => {
+            setSealStatementDialogOpen(open)
+            if (!open) {
+              setSealOrgPublicId('')
+              setSealPeriodKey('')
+              setSealTimezone('UTC')
+            }
+          }}
+          title={t('Seal Monthly Statement')}
+          description={t(
+            'Generate and seal an immutable monthly billing statement for an organization.'
+          )}
+        >
+          <form
+            className='flex flex-col gap-4'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!canWrite) return
+              const trimmedOrg = sealOrgPublicId.trim()
+              const trimmedPeriod = sealPeriodKey.trim()
+              const trimmedTz = sealTimezone.trim() || 'UTC'
+              if (!trimmedOrg || !/^\d{4}-\d{2}$/.test(trimmedPeriod)) {
+                return
+              }
+              sealStatementMutation.mutate({
+                orgPublicId: trimmedOrg,
+                period_key: trimmedPeriod,
+                business_timezone: trimmedTz,
+              })
+            }}
+          >
+            {canRead && (
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-seal-org-picker'>
+                  {t('Organization Picker')}
+                </Label>
+                <NativeSelect
+                  id='maas-admin-seal-org-picker'
+                  aria-label={t('Organization Picker')}
+                  className='w-full'
+                  value={
+                    organizationOptions.some(
+                      (org) => org.public_id === sealOrgPublicId
+                    )
+                      ? sealOrgPublicId
+                      : ''
+                  }
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setSealOrgPublicId(event.target.value)
+                    }
+                  }}
+                >
+                  <NativeSelectOption value=''>
+                    {organizationsQuery.isLoading
+                      ? t('Loading organizations...')
+                      : t('Select an organization')}
+                  </NativeSelectOption>
+                  {organizationOptions.map((org) => (
+                    <NativeSelectOption
+                      key={org.public_id}
+                      value={org.public_id}
+                    >
+                      {`${org.name} (${org.public_id})`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-seal-org-id'>
+                {t('Organization Public ID')}
+              </Label>
+              <Input
+                id='maas-admin-seal-org-id'
+                value={sealOrgPublicId}
+                onChange={(event) => setSealOrgPublicId(event.target.value)}
+                placeholder='org_...'
+                required
+              />
+            </div>
+            <div className='grid gap-3 sm:grid-cols-2'>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-seal-period'>
+                  {t('Period (YYYY-MM)')}
+                </Label>
+                <Input
+                  id='maas-admin-seal-period'
+                  value={sealPeriodKey}
+                  onChange={(event) => setSealPeriodKey(event.target.value)}
+                  placeholder='2026-04'
+                  required
+                />
+              </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-seal-timezone'>
+                  {t('Business Timezone')}
+                </Label>
+                <Input
+                  id='maas-admin-seal-timezone'
+                  value={sealTimezone}
+                  onChange={(event) => setSealTimezone(event.target.value)}
+                  placeholder='UTC'
+                  required
+                />
+              </div>
+            </div>
+            <div className='flex justify-end gap-2 pt-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => setSealStatementDialogOpen(false)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='submit'
+                disabled={
+                  !canWrite ||
+                  sealStatementMutation.isPending ||
+                  !sealOrgPublicId.trim() ||
+                  !/^\d{4}-\d{2}$/.test(sealPeriodKey.trim())
+                }
+              >
+                {t('Confirm Seal')}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {/* Import Vendor Batch JSON Dialog */}
+      {showOperations && (
+        <Dialog
+          open={importBatchDialogOpen}
+          onOpenChange={(open) => {
+            setImportBatchDialogOpen(open)
+            if (!open) {
+              setImportBatchJson('')
+              setImportBatchError(null)
+            }
+          }}
+          title={t('Import Batch JSON')}
+          description={t(
+            'Paste a vendor reconciliation batch JSON payload containing vendor_account, period_key, import_batch_key, and items.'
+          )}
+        >
+          <form
+            className='flex flex-col gap-4'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!canWrite) return
+              setImportBatchError(null)
+              let parsed: unknown
+              try {
+                parsed = JSON.parse(importBatchJson)
+              } catch {
+                setImportBatchError(t('Batch payload must be valid JSON'))
+                return
+              }
+              if (
+                !parsed ||
+                typeof parsed !== 'object' ||
+                Array.isArray(parsed)
+              ) {
+                setImportBatchError(
+                  t('Batch payload must be a JSON object with items')
+                )
+                return
+              }
+              const obj = parsed as Record<string, unknown>
+              if (
+                typeof obj.vendor_account !== 'string' ||
+                !obj.vendor_account.trim() ||
+                typeof obj.period_key !== 'string' ||
+                !obj.period_key.trim() ||
+                typeof obj.import_batch_key !== 'string' ||
+                !obj.import_batch_key.trim() ||
+                !Array.isArray(obj.items) ||
+                obj.items.length === 0
+              ) {
+                setImportBatchError(
+                  t(
+                    'Batch JSON must include vendor_account, period_key, import_batch_key, and a non-empty items array'
+                  )
+                )
+                return
+              }
+              importVendorBatchMutation.mutate(
+                parsed as ImportAdminVendorBatchPayload
+              )
+            }}
+          >
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-vendor-batch-json'>
+                {t('Batch Payload (JSON)')}
+              </Label>
+              <Textarea
+                id='maas-admin-vendor-batch-json'
+                className='min-h-[220px] font-mono text-xs'
+                value={importBatchJson}
+                onChange={(event) => {
+                  setImportBatchJson(event.target.value)
+                  if (importBatchError) setImportBatchError(null)
+                }}
+                required
+              />
+              {importBatchError && (
+                <p
+                  className='text-destructive text-xs'
+                  role='alert'
+                  data-testid='maas-vendor-import-error'
+                >
+                  {importBatchError}
+                </p>
+              )}
+            </div>
+            <div className='flex justify-end gap-2 pt-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => setImportBatchDialogOpen(false)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='submit'
+                disabled={
+                  !canWrite ||
+                  importVendorBatchMutation.isPending ||
+                  !importBatchJson.trim()
+                }
+              >
+                {t('Import Batch')}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {/* Inspect Vendor Batch Items Dialog */}
+      {showOperations && (
+        <Dialog
+          open={Boolean(inspectBatchPublicId)}
+          onOpenChange={(open) => {
+            if (!open) {
+              setInspectBatchPublicId(null)
+              setInspectItemsPage(1)
+              setVendorApprovalNote('')
+            }
+          }}
+          title={t('Vendor Batch Items')}
+          description={
+            inspectBatchPublicId
+              ? t('Inspect and approve or reject variance items for batch {{id}}.', {
+                  id: inspectBatchPublicId,
+                })
+              : undefined
+          }
+          contentClassName='sm:max-w-4xl'
+        >
+          {renderVendorBatchDetailContent()}
+        </Dialog>
+      )}
+
+      {/* Migrate Legacy Balance Dialog */}
+      {showOperations && (
+        <Dialog
+          open={migrateBalanceDialogOpen}
+          onOpenChange={(open) => {
+            setMigrateBalanceDialogOpen(open)
+            if (!open) {
+              setMigrateOrgPublicId('')
+              setMigrateLegacyUserId('')
+              setMigrateAmountQuota('')
+              setMigrateFundingSource('legacy_paid')
+              setMigrateResponsibleParty('')
+              setMigrateReferenceNote('')
+            }
+          }}
+          title={t('Migrate Legacy Balance')}
+          description={t(
+            'Transfer an idempotent opening balance from a legacy user account into a MaaS organization.'
+          )}
+        >
+          <form
+            className='flex flex-col gap-4'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!canWrite) return
+              const trimmedOrg = migrateOrgPublicId.trim()
+              const parsedLegacyUserId = Number.parseInt(
+                migrateLegacyUserId.trim(),
+                10
+              )
+              const parsedAmount = Number.parseInt(
+                migrateAmountQuota.trim(),
+                10
+              )
+              const trimmedParty = migrateResponsibleParty.trim()
+              const trimmedNote = migrateReferenceNote.trim()
+              if (
+                !trimmedOrg ||
+                !Number.isInteger(parsedLegacyUserId) ||
+                parsedLegacyUserId <= 0 ||
+                !Number.isInteger(parsedAmount) ||
+                parsedAmount <= 0 ||
+                !trimmedParty
+              ) {
+                return
+              }
+              migrateLegacyBalanceMutation.mutate({
+                orgPublicId: trimmedOrg,
+                legacy_user_id: parsedLegacyUserId,
+                amount_quota: parsedAmount,
+                funding_source: migrateFundingSource,
+                responsible_party: trimmedParty,
+                ...(trimmedNote ? { reference_note: trimmedNote } : {}),
+              })
+            }}
+          >
+            {canRead && (
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-migrate-org-picker'>
+                  {t('Organization Picker')}
+                </Label>
+                <NativeSelect
+                  id='maas-admin-migrate-org-picker'
+                  aria-label={t('Organization Picker')}
+                  className='w-full'
+                  value={
+                    organizationOptions.some(
+                      (org) => org.public_id === migrateOrgPublicId
+                    )
+                      ? migrateOrgPublicId
+                      : ''
+                  }
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setMigrateOrgPublicId(event.target.value)
+                    }
+                  }}
+                >
+                  <NativeSelectOption value=''>
+                    {organizationsQuery.isLoading
+                      ? t('Loading organizations...')
+                      : t('Select an organization')}
+                  </NativeSelectOption>
+                  {organizationOptions.map((org) => (
+                    <NativeSelectOption
+                      key={org.public_id}
+                      value={org.public_id}
+                    >
+                      {`${org.name} (${org.public_id})`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-migrate-org-id'>
+                {t('Organization Public ID')}
+              </Label>
+              <Input
+                id='maas-admin-migrate-org-id'
+                value={migrateOrgPublicId}
+                onChange={(event) => setMigrateOrgPublicId(event.target.value)}
+                placeholder='org_...'
+                required
+              />
+            </div>
+            <div className='grid gap-3 sm:grid-cols-2'>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-migrate-legacy-user-id'>
+                  {t('Legacy User ID')}
+                </Label>
+                <Input
+                  id='maas-admin-migrate-legacy-user-id'
+                  type='number'
+                  min={1}
+                  step={1}
+                  value={migrateLegacyUserId}
+                  onChange={(event) =>
+                    setMigrateLegacyUserId(event.target.value)
+                  }
+                  placeholder='1001'
+                  required
+                />
+              </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-migrate-amount'>
+                  {t('Amount (Quota)')}
+                </Label>
+                <Input
+                  id='maas-admin-migrate-amount'
+                  type='number'
+                  min={1}
+                  step={1}
+                  value={migrateAmountQuota}
+                  onChange={(event) =>
+                    setMigrateAmountQuota(event.target.value)
+                  }
+                  placeholder='500000'
+                  required
+                />
+              </div>
+            </div>
+            <div className='grid gap-3 sm:grid-cols-2'>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-migrate-funding-source'>
+                  {t('Funding Source')}
+                </Label>
+                <NativeSelect
+                  id='maas-admin-migrate-funding-source'
+                  aria-label={t('Funding Source')}
+                  className='w-full'
+                  value={migrateFundingSource}
+                  onChange={(event) =>
+                    setMigrateFundingSource(
+                      event.target.value as LegacyFundingSource
+                    )
+                  }
+                >
+                  <NativeSelectOption value='legacy_paid'>
+                    {t('Legacy Paid')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='legacy_grant'>
+                    {t('Legacy Grant')}
+                  </NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-migrate-responsible-party'>
+                  {t('Responsible Party')}
+                </Label>
+                <Input
+                  id='maas-admin-migrate-responsible-party'
+                  value={migrateResponsibleParty}
+                  onChange={(event) =>
+                    setMigrateResponsibleParty(event.target.value)
+                  }
+                  placeholder={t('e.g. finance-ops')}
+                  required
+                />
+              </div>
+            </div>
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-migrate-reference-note'>
+                {t('Reference Note (Optional)')}
+              </Label>
+              <Input
+                id='maas-admin-migrate-reference-note'
+                value={migrateReferenceNote}
+                onChange={(event) =>
+                  setMigrateReferenceNote(event.target.value)
+                }
+                placeholder={t('e.g. Migration ticket #402')}
+              />
+            </div>
+            <div className='flex justify-end gap-2 pt-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => setMigrateBalanceDialogOpen(false)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='submit'
+                disabled={
+                  !canWrite ||
+                  migrateLegacyBalanceMutation.isPending ||
+                  !migrateOrgPublicId.trim() ||
+                  !(
+                    Number.isInteger(Number(migrateLegacyUserId.trim())) &&
+                    Number(migrateLegacyUserId.trim()) > 0
+                  ) ||
+                  !(
+                    Number.isInteger(Number(migrateAmountQuota.trim())) &&
+                    Number(migrateAmountQuota.trim()) > 0
+                  ) ||
+                  !migrateResponsibleParty.trim()
+                }
+              >
+                {t('Confirm Migration')}
               </Button>
             </div>
           </form>

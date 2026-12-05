@@ -72,8 +72,8 @@ func TestMaaSMigrationFresh(t *testing.T) {
 	require.NoError(t, MigrateMaaS(db))
 	require.NoError(t, VerifyMaaSSchema(db))
 
-	require.Len(t, AllModels(), 27)
-	require.Len(t, AllTableNames(), 27)
+	require.Len(t, AllModels(), 30)
+	require.Len(t, AllTableNames(), 30)
 	for _, table := range AllTableNames() {
 		assert.True(t, strings.HasPrefix(table, "maas_"), "table %s must use maas_ prefix", table)
 		assert.True(t, db.Migrator().HasTable(table), "table %s must exist", table)
@@ -606,6 +606,9 @@ func TestMaaSVerifySchemaMissingP2Columns(t *testing.T) {
 		&PaymentEvent{},
 		&Asset{},
 		&OperationAsset{},
+		&MonthlyStatement{},
+		&VendorReconciliationBatch{},
+		&VendorReconciliationItem{},
 	))
 
 	err := VerifyMaaSSchema(db)
@@ -763,6 +766,161 @@ func TestMaaSMigrationP2ToP3Upgrade(t *testing.T) {
 		CreatedAt:   now,
 	}
 	require.NoError(t, db.Create(&link2).Error)
+}
+
+func TestMaaSMigrationP5ToP6Upgrade(t *testing.T) {
+	db := openTestDB(t)
+
+	// Step 1: Provision a P5-only schema (27 tables, without the 3 P6 tables).
+	p5Models := []any{
+		&Organization{},
+		&OrganizationMember{},
+		&Project{},
+		&ProjectMember{},
+		&ModelProduct{},
+		&CatalogModel{},
+		&ModelRevision{},
+		&EndpointBinding{},
+		&CapabilityVerification{},
+		&ProjectModelPolicy{},
+		&ProjectKey{},
+		&PriceRevision{},
+		&BillingAccount{},
+		&FundReservation{},
+		&BudgetPeriod{},
+		&BudgetHold{},
+		&BillingOperation{},
+		&LedgerEntry{},
+		&Operation{},
+		&OperationAttempt{},
+		&IdempotencyKey{},
+		&UsageEvent{},
+		&ChargeRecord{},
+		&OutboxEvent{},
+		&PaymentEvent{},
+		&Asset{},
+		&OperationAsset{},
+	}
+	require.NoError(t, db.AutoMigrate(p5Models...))
+
+	assert.False(t, db.Migrator().HasTable(MonthlyStatement{}.TableName()))
+	assert.False(t, db.Migrator().HasTable(VendorReconciliationBatch{}.TableName()))
+	assert.False(t, db.Migrator().HasTable(VendorReconciliationItem{}.TableName()))
+
+	// VerifyMaaSSchema must fail before P6 tables are migrated and must remain strictly read-only.
+	err := VerifyMaaSSchema(db)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maas_monthly_statements")
+	assert.Contains(t, err.Error(), "maas_vendor_reconciliation_batches")
+	assert.Contains(t, err.Error(), "maas_vendor_reconciliation_items")
+	assert.False(t, db.Migrator().HasTable(MonthlyStatement{}.TableName()))
+	assert.False(t, db.Migrator().HasTable(VendorReconciliationBatch{}.TableName()))
+	assert.False(t, db.Migrator().HasTable(VendorReconciliationItem{}.TableName()))
+
+	// Step 2: Populate representative P5 rows before upgrading.
+	const now int64 = 1_760_000_000
+	orgPubID, err := NewPublicID(PrefixOrganization)
+	require.NoError(t, err)
+	org := Organization{
+		PublicID:    orgPubID,
+		Name:        "P5 Org",
+		OwnerUserID: 5001,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, db.Create(&org).Error)
+
+	// Step 3: Upgrade P5 -> P6 via MigrateMaaS twice (upgrade + idempotency).
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+
+	assert.True(t, db.Migrator().HasTable(MonthlyStatement{}.TableName()))
+	assert.True(t, db.Migrator().HasTable(VendorReconciliationBatch{}.TableName()))
+	assert.True(t, db.Migrator().HasTable(VendorReconciliationItem{}.TableName()))
+
+	// Step 4: Verify P5 rows are preserved and P6 tables enforce defaults & composite uniqueness.
+	var loadedOrg Organization
+	require.NoError(t, db.First(&loadedOrg, org.ID).Error)
+	assert.Equal(t, org.PublicID, loadedOrg.PublicID)
+	assert.Equal(t, "P5 Org", loadedOrg.Name)
+
+	stmtPubID1, err := NewPublicID(PrefixStatement)
+	require.NoError(t, err)
+	stmt1 := MonthlyStatement{
+		PublicID:          stmtPubID1,
+		OrganizationID:    org.ID,
+		PeriodKey:         "2026-11",
+		Currency:          "usd",
+		StatementVersion:  1,
+		BusinessTimezone:  "UTC",
+		PeriodStartAt:     1_793_491_200,
+		PeriodEndAt:       1_796_083_200,
+		CutoffWatermarkAt: 1_796_083_200,
+		CanonicalPayload:  `{"schema_version":"v1"}`,
+		ContentSHA256:     SHA256Hex(`{"schema_version":"v1"}`),
+		SealedByUserID:    5001,
+		SealedAt:          now,
+		CreatedAt:         now,
+	}
+	require.NoError(t, db.Create(&stmt1).Error)
+	assert.Equal(t, "USD", stmt1.Currency)
+	assert.Equal(t, StatementStatusSealed, stmt1.Status)
+
+	stmtPubID2, err := NewPublicID(PrefixStatement)
+	require.NoError(t, err)
+	dupStmt := stmt1
+	dupStmt.ID = 0
+	dupStmt.PublicID = stmtPubID2
+	assert.Error(t, db.Create(&dupStmt).Error, "duplicate (organization_id, period_key, currency, statement_version) must fail")
+
+	batchPubID1, err := NewPublicID(PrefixVendorBatch)
+	require.NoError(t, err)
+	batch := VendorReconciliationBatch{
+		PublicID:         batchPubID1,
+		VendorAccount:    "openai-prod-1",
+		PeriodKey:        "2026-11",
+		ImportBatchKey:   "batch-2026-11-01",
+		ImportedByUserID: 5001,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	require.NoError(t, db.Create(&batch).Error)
+	assert.Equal(t, "USD", batch.Currency)
+	assert.Equal(t, "USD", batch.SourceCurrency)
+	assert.Equal(t, VendorBatchStatusImported, batch.Status)
+	assert.Equal(t, 1, batch.Version)
+
+	batchPubID2, err := NewPublicID(PrefixVendorBatch)
+	require.NoError(t, err)
+	dupBatch := batch
+	dupBatch.ID = 0
+	dupBatch.PublicID = batchPubID2
+	assert.Error(t, db.Create(&dupBatch).Error, "duplicate (vendor_account, period_key, import_batch_key) must fail")
+
+	itemPubID1, err := NewPublicID(PrefixVendorItem)
+	require.NoError(t, err)
+	item := VendorReconciliationItem{
+		PublicID:        itemPubID1,
+		BatchID:         batch.ID,
+		LineKey:         "line-001",
+		VendorAmountStr: "12.50",
+		VendorCostQuota: 6250000,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	require.NoError(t, db.Create(&item).Error)
+	assert.Equal(t, VendorMatchModeAttempt, item.MatchMode)
+	assert.Equal(t, VendorMatchStatusUnmatched, item.MatchStatus)
+	assert.Equal(t, VendorApprovalStatusPending, item.ApprovalStatus)
+	assert.Equal(t, 1, item.Version)
+
+	itemPubID2, err := NewPublicID(PrefixVendorItem)
+	require.NoError(t, err)
+	dupItem := item
+	dupItem.ID = 0
+	dupItem.PublicID = itemPubID2
+	assert.Error(t, db.Create(&dupItem).Error, "duplicate (batch_id, line_key) must fail")
 }
 
 func TestMaaSLogDBSameTargetGuard(t *testing.T) {

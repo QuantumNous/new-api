@@ -21,6 +21,8 @@ import {
   Activity,
   AlertTriangle,
   CreditCard,
+  Download,
+  FileText,
   Lock,
   SlidersHorizontal,
   Wallet,
@@ -63,15 +65,18 @@ import {
 } from '@/lib/server-error-message'
 
 import {
+  downloadOrgMonthlyStatement,
   getOrgBillingAccount,
   listOrgBillingOperations,
   listOrgLedgerEntries,
+  listOrgMonthlyStatements,
   listProjectOperations,
   maasBillingQueryKeys,
   updateOrgBillingAccount,
   type MaaSBillingOperation,
   type MaaSLedgerEntry,
   type MaaSProjectOperation,
+  type MonthlyStatementView,
 } from './billing-api'
 import { createOrgStripeCheckout } from './p3-api'
 import type { MaaSOrganization, MaaSProject, OrgRole } from './types'
@@ -132,6 +137,22 @@ function getBillingAccountStatusLabel(
 ): string {
   if (status === 'active') return t('Active')
   if (status === 'frozen') return t('Frozen')
+  return status
+}
+
+function getStatementStatusVariant(
+  status: string
+): 'success' | 'danger' | 'warning' | 'neutral' {
+  if (status === 'sealed') return 'success'
+  return 'neutral'
+}
+
+function getStatementStatusLabel(
+  status: string,
+  t: (key: string) => string
+): string {
+  if (status === 'sealed') return t('Sealed')
+  if (status === 'superseded') return t('Superseded')
   return status
 }
 
@@ -427,6 +448,10 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
     React.useState<BillingTableTab>('ledger')
   const [ledgerPage, setLedgerPage] = React.useState(1)
   const [billingOpsPage, setBillingOpsPage] = React.useState(1)
+  const [statementsPage, setStatementsPage] = React.useState(1)
+  const [downloadingStatementId, setDownloadingStatementId] = React.useState<
+    string | null
+  >(null)
   const [projectOpsPage, setProjectOpsPage] = React.useState(1)
   const [projectOpsExecState, setProjectOpsExecState] = React.useState('')
   const [projectOpsFundingState, setProjectOpsFundingState] = React.useState('')
@@ -444,6 +469,8 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
   React.useEffect(() => {
     setLedgerPage(1)
     setBillingOpsPage(1)
+    setStatementsPage(1)
+    setDownloadingStatementId(null)
     setThresholdDialogOpen(false)
     setStripeDialogOpen(false)
     setStripeFallbackUrl(null)
@@ -496,6 +523,20 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       Boolean(activeOrgId) &&
       canAccessOrgBilling &&
       activeBillingTab === 'operations',
+  })
+
+  const statementsQuery = useQuery({
+    queryKey: maasBillingQueryKeys.statements(activeOrgId ?? '', {
+      page: statementsPage,
+      size: TABLE_PAGE_SIZE,
+    }),
+    queryFn: ({ signal }) =>
+      listOrgMonthlyStatements(
+        activeOrgId as string,
+        { page: statementsPage, size: TABLE_PAGE_SIZE },
+        signal
+      ),
+    enabled: Boolean(activeOrgId) && canAccessOrgBilling,
   })
 
   const projectOpsParams = React.useMemo(
@@ -605,6 +646,57 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       )
     },
   })
+
+  const downloadStatementMutation = useMutation({
+    retry: false,
+    mutationFn: (input: {
+      organizationId: string
+      statementPublicId: string
+    }) =>
+      downloadOrgMonthlyStatement(
+        input.organizationId,
+        input.statementPublicId
+      ),
+    onMutate: (input) => {
+      setDownloadingStatementId(input.statementPublicId)
+    },
+    onSuccess: (blob, input) => {
+      if (
+        typeof document !== 'undefined' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+      ) {
+        const objectUrl = URL.createObjectURL(blob)
+        try {
+          const anchor = document.createElement('a')
+          anchor.href = objectUrl
+          anchor.download = `${input.statementPublicId}.json`
+          anchor.click()
+        } finally {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(objectUrl)
+          }
+        }
+      }
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to download monthly statement'))
+    },
+    onSettled: () => {
+      setDownloadingStatementId(null)
+    },
+  })
+
+  const handleDownloadStatement = React.useCallback(
+    (statementPublicId: string) => {
+      if (!activeOrgId || !canAccessOrgBilling) return
+      downloadStatementMutation.mutate({
+        organizationId: activeOrgId,
+        statementPublicId,
+      })
+    },
+    [activeOrgId, canAccessOrgBilling, downloadStatementMutation]
+  )
 
   const accountSummary = accountQuery.data ?? null
   const account = accountSummary?.account ?? null
@@ -856,6 +948,128 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
     [locale, t]
   )
 
+  const statementColumns = React.useMemo<
+    StaticDataTableColumn<MonthlyStatementView>[]
+  >(
+    () => [
+      {
+        id: 'period_key',
+        header: t('Period'),
+        cell: (row) => (
+          <span className='font-mono text-xs font-medium'>{row.period_key}</span>
+        ),
+      },
+      {
+        id: 'statement_version',
+        header: t('Version'),
+        cell: (row) => (
+          <div className='flex items-center gap-1.5'>
+            <span className='font-mono text-xs'>v{row.statement_version}</span>
+            <StatusBadge
+              label={getStatementStatusLabel(row.status, t)}
+              variant={getStatementStatusVariant(row.status)}
+              copyable={false}
+            />
+          </div>
+        ),
+      },
+      {
+        id: 'net_sales_quota',
+        header: t('Net Sales'),
+        cell: (row) => (
+          <div className='flex flex-col'>
+            <span className='font-mono text-xs font-medium'>
+              {formatBillingQuotaMonetary(
+                row.net_sales_quota,
+                row.currency,
+                locale
+              )}
+            </span>
+            <span className='text-muted-foreground font-mono text-[11px]'>
+              {t('{{quota}} quota', {
+                quota: formatNumber(row.net_sales_quota, locale),
+              })}
+            </span>
+          </div>
+        ),
+      },
+      {
+        id: 'closing_balance_quota',
+        header: t('Closing Balance'),
+        cell: (row) => (
+          <div className='flex flex-col'>
+            <span className='font-mono text-xs font-medium'>
+              {formatBillingQuotaMonetary(
+                row.closing_balance_quota,
+                row.currency,
+                locale
+              )}
+            </span>
+            <span className='text-muted-foreground font-mono text-[11px]'>
+              {t('{{quota}} quota', {
+                quota: formatNumber(row.closing_balance_quota, locale),
+              })}
+            </span>
+          </div>
+        ),
+      },
+      {
+        id: 'content_sha256',
+        header: t('SHA-256'),
+        cell: (row) => {
+          const shaPrefix = row.content_sha256
+            ? row.content_sha256.slice(0, 12)
+            : '-'
+          return (
+            <div className='flex items-center gap-1'>
+              <code
+                className='font-mono text-xs'
+                title={row.content_sha256 || undefined}
+              >
+                {shaPrefix}
+              </code>
+              {row.content_sha256 && (
+                <CopyButton
+                  value={row.content_sha256}
+                  size='icon'
+                  className='size-6'
+                  iconClassName='size-3.5'
+                  aria-label={t('Copy SHA-256')}
+                />
+              )}
+            </div>
+          )
+        },
+      },
+      {
+        id: 'sealed_at',
+        header: t('Sealed At'),
+        cell: (row) => (
+          <span className='text-muted-foreground text-xs'>
+            {formatTimestampToDate(row.sealed_at)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: t('Actions'),
+        cell: (row) => (
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            disabled={downloadingStatementId === row.public_id}
+            onClick={() => handleDownloadStatement(row.public_id)}
+          >
+            <Download className='mr-1.5 size-3.5' aria-hidden='true' />
+            {t('Download')}
+          </Button>
+        ),
+      },
+    ],
+    [downloadingStatementId, handleDownloadStatement, locale, t]
+  )
+
   if (!props.organization) {
     return null
   }
@@ -873,6 +1087,15 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
   )
   const showBillingOpsPagination =
     billingOpsTotal > billingOpsPageSize || billingOpsPage > 1
+
+  const statementsTotal = statementsQuery.data?.total ?? 0
+  const statementsPageSize = statementsQuery.data?.size || TABLE_PAGE_SIZE
+  const statementsTotalPages = Math.max(
+    1,
+    Math.ceil(statementsTotal / statementsPageSize)
+  )
+  const showStatementsPagination =
+    statementsTotal > statementsPageSize || statementsPage > 1
 
   const projectOpsTotal = projectOpsQuery.data?.total ?? 0
   const projectOpsPageSize = projectOpsQuery.data?.size || TABLE_PAGE_SIZE
@@ -1173,6 +1396,55 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
     )
   }
 
+  const renderStatementsContent = () => {
+    if (statementsQuery.isLoading) {
+      return <LoadingState message={t('Loading monthly statements...')} />
+    }
+    if (statementsQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load monthly statements')}
+          onRetry={() => void statementsQuery.refetch()}
+        />
+      )
+    }
+    return (
+      <div className='flex flex-col gap-3'>
+        <StaticDataTable
+          columns={statementColumns}
+          data={statementsQuery.data?.items ?? []}
+          getRowKey={(row) => row.public_id}
+          emptyContent={
+            <EmptyState
+              className='min-h-[140px]'
+              title={t('No monthly statements yet')}
+              description={t(
+                'Sealed monthly billing statements will appear here once generated.'
+              )}
+            />
+          }
+        />
+        {showStatementsPagination && (
+          <TablePaginationBar
+            page={statementsPage}
+            totalPages={statementsTotalPages}
+            total={statementsTotal}
+            locale={locale}
+            testId='maas-statements-pagination'
+            onPrevious={() =>
+              setStatementsPage((prev) => Math.max(1, prev - 1))
+            }
+            onNext={() =>
+              setStatementsPage((prev) =>
+                Math.min(statementsTotalPages, prev + 1)
+              )
+            }
+          />
+        )}
+      </div>
+    )
+  }
+
   const renderProjectOpsContent = () => {
     if (projectOpsQuery.isLoading) {
       return <LoadingState message={t('Loading project operations...')} />
@@ -1305,6 +1577,21 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       >
         {renderOrgBillingContent()}
       </TitledCard>
+
+      {/* Monthly Statements Card */}
+      {canAccessOrgBilling && (
+        <div data-testid='maas-monthly-statements-card'>
+          <TitledCard
+            title={t('Monthly Statements')}
+            description={t(
+              'Download immutable sealed monthly billing statements with SHA-256 verification.'
+            )}
+            icon={<FileText className='size-5' aria-hidden='true' />}
+          >
+            {renderStatementsContent()}
+          </TitledCard>
+        </div>
+      )}
 
       {/* Project Operations Card */}
       {props.project && (
