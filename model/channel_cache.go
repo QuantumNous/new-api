@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -28,6 +30,10 @@ var channelSyncLock sync.RWMutex
 // that read the database earlier never publishes over a later one.
 var channelCacheReloadLock sync.Mutex
 
+// channelCacheRefreshInFlight coalesces asynchronous cache refreshes requested
+// after a cache miss. InitChannelCache still serializes the actual reloads.
+var channelCacheRefreshInFlight atomic.Bool
+
 func InitChannelCache() {
 	channelCacheReloadLock.Lock()
 	defer channelCacheReloadLock.Unlock()
@@ -39,7 +45,10 @@ func InitChannelCache() {
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	var channels []*Channel
-	DB.Find(&channels)
+	if err := DB.Find(&channels).Error; err != nil {
+		common.SysError(common.LogText("failed to sync channels from database: %s", err.Error()))
+		return
+	}
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
@@ -49,7 +58,10 @@ func InitChannelCache() {
 		}
 	}
 	var abilities []*Ability
-	DB.Find(&abilities)
+	if err := DB.Find(&abilities).Error; err != nil {
+		common.SysError(common.LogText("failed to sync abilities from database: %s", err.Error()))
+		return
+	}
 	groups := make(map[string]bool)
 	for _, ability := range abilities {
 		groups[ability.Group] = true
@@ -64,6 +76,9 @@ func InitChannelCache() {
 		}
 		groups := strings.SplitSeq(channel.Group, ",")
 		for group := range groups {
+			if _, ok := newGroup2model2channels[group]; !ok {
+				newGroup2model2channels[group] = make(map[string][]int)
+			}
 			models := channel.GetModels()
 			for _, model := range models {
 				if _, ok := newGroup2model2channels[group][model]; !ok {
@@ -120,20 +135,26 @@ func SyncChannelCache(frequency int) {
 	}
 }
 
-func GetRandomSatisfiedChannel(
+func requestChannelCacheRefreshAsync() {
+	if !common.MemoryCacheEnabled {
+		return
+	}
+	if !channelCacheRefreshInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer channelCacheRefreshInFlight.Store(false)
+		InitChannelCache()
+	}()
+}
+
+func getRandomSatisfiedChannelFromCache(
 	group string,
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
-) (*Channel, error) {
-	// if memory cache is disabled, get channel directly from database
-	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
-	}
-
-	channelSyncLock.RLock()
-	defer channelSyncLock.RUnlock()
-
+) (*Channel, error, bool) {
+	// Caller must hold channelSyncLock.RLock.
 	// First, try to find channels with the exact model name.
 	channels, _ := filterCandidateIDs(group2model2channels[group][model], model, filters)
 
@@ -144,14 +165,14 @@ func GetRandomSatisfiedChannel(
 	}
 
 	if len(channels) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	if len(channels) == 1 {
 		if channel, ok := channelsIDM[channels[0]]; ok {
-			return channel, nil
+			return channel, nil, true
 		}
-		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
+		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0]), true
 	}
 
 	uniquePriorities := make(map[int]bool)
@@ -159,7 +180,7 @@ func GetRandomSatisfiedChannel(
 		if channel, ok := channelsIDM[channelId]; ok {
 			uniquePriorities[int(channel.GetPriority())] = true
 		} else {
-			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
+			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId), true
 		}
 	}
 	var sortedUniquePriorities []int
@@ -183,12 +204,12 @@ func GetRandomSatisfiedChannel(
 				targetChannels = append(targetChannels, channel)
 			}
 		} else {
-			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
+			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId), true
 		}
 	}
 
 	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+		return nil, fmt.Errorf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority), true
 	}
 
 	// smoothing factor and adjustment
@@ -215,11 +236,41 @@ func GetRandomSatisfiedChannel(
 	for _, channel := range targetChannels {
 		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
 		if randomWeight < 0 {
-			return channel, nil
+			return channel, nil, true
 		}
 	}
 	// return null if no channel is not found
-	return nil, errors.New("channel not found")
+	return nil, errors.New("channel not found"), true
+}
+
+func GetRandomSatisfiedChannel(
+	group string,
+	model string,
+	retry int,
+	filters []dto.ChannelFilter,
+) (*Channel, error) {
+	// if memory cache is disabled, get channel directly from database
+	if !common.MemoryCacheEnabled {
+		return GetChannel(group, model, retry, filters)
+	}
+
+	channelSyncLock.RLock()
+	channel, cacheErr, cacheHit := getRandomSatisfiedChannelFromCache(group, model, retry, filters)
+	channelSyncLock.RUnlock()
+	if cacheHit {
+		return channel, cacheErr
+	}
+
+	// A stale or empty cache must not become a false "no available channel".
+	// Fall back to the database and repair the cache asynchronously.
+	channel, err := GetChannel(group, model, retry, filters)
+	if err != nil {
+		return nil, err
+	}
+	if channel != nil && channel.Status == common.ChannelStatusEnabled {
+		requestChannelCacheRefreshAsync()
+	}
+	return channel, nil
 }
 
 func CacheGetChannel(id int) (*Channel, error) {
@@ -260,9 +311,38 @@ func CacheUpdateChannelStatus(id int, status int) {
 	}
 	channelSyncLock.Lock()
 	defer channelSyncLock.Unlock()
-	if channel, ok := channelsIDM[id]; ok {
+
+	channel, ok := channelsIDM[id]
+	if ok {
 		channel.Status = status
 	}
+
+	if status == common.ChannelStatusEnabled && ok {
+		// The disable path removes the channel from the index, but enabling it
+		// must restore the index immediately; otherwise it stays unavailable
+		// until the next full sync.
+		if group2model2channels == nil {
+			group2model2channels = make(map[string]map[string][]int)
+		}
+		for group := range strings.SplitSeq(channel.Group, ",") {
+			if group2model2channels[group] == nil {
+				group2model2channels[group] = make(map[string][]int)
+			}
+			for _, model := range channel.GetModels() {
+				ids := group2model2channels[group][model]
+				if slices.Contains(ids, id) {
+					continue
+				}
+				ids = append(ids, id)
+				sort.Slice(ids, func(i, j int) bool {
+					return channelsIDM[ids[i]].GetPriority() > channelsIDM[ids[j]].GetPriority()
+				})
+				group2model2channels[group][model] = ids
+			}
+		}
+		return
+	}
+
 	if status != common.ChannelStatusEnabled {
 		// delete the channel from group2model2channels
 		for group, model2channels := range group2model2channels {
