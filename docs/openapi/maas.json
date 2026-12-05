@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "new-api MaaS v5.0 P1 API Contract",
-    "version": "5.0.0-p1",
-    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1 (P0-04 / P1-10): Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), and Platform Catalog Governance (A01-A07). P2+ inference, billing, and production publication endpoints are intentionally excluded or gated (A07 returns 409 pricing_not_ready; callable is always false in P1)."
+    "title": "new-api MaaS v5.0 P1+P2 API Contract",
+    "version": "5.0.0-p2",
+    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), and P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, and Recovery Endpoints."
   },
   "servers": [
     {
@@ -31,6 +31,18 @@
     {
       "name": "P1-Admin",
       "description": "Platform model catalog governance (A01-A07). Guarded by Casbin maas.catalog:read|write|publish."
+    },
+    {
+      "name": "P2-Billing",
+      "description": "Prepaid organization billing accounts, deposits, double-entry ledger, billing operations, and pre-invocation cost estimates."
+    },
+    {
+      "name": "P2-Operations",
+      "description": "Customer operation inspection, project operation history, and customer-safe model QoS telemetry."
+    },
+    {
+      "name": "P2-Admin",
+      "description": "Platform admin dual-side price revisions, anti-inversion checks, margin summaries, reconciliation watchdog, stuck payment inspection, and outbox replay."
     }
   ],
   "paths": {
@@ -3087,20 +3099,24 @@
           "P1-Admin"
         ],
         "operationId": "A07_publishModelRevision",
-        "summary": "Publish a model revision to production (P1 hard gate: returns 409 pricing_not_ready after maas.catalog:publish check).",
-        "description": "In P1, this endpoint verifies platform permission `maas.catalog:publish` and unconditionally returns `409 pricing_not_ready`, leaving active_revision_id and revision lifecycle unchanged. In P2+, production publication additionally requires `X-Security-Proof` with scope `maas.catalog.publish` and exact context `{\"revision_id\": \"<revision>\"}` (session-only; PAT rejected).",
+        "summary": "Publish a validated model revision to production (Step-Up X-Security-Proof + pricing/anti-inversion publish gate).",
+        "description": "Verifies platform permission `maas.catalog:publish`, validates `expected_version` CAS, consumes a single-use browser-session security proof (`X-Security-Proof`) with scope `maas.catalog.publish` and exact context `{\"revision_id\": \"<revision>\"}` (PAT rejected), and enforces P2 pricing readiness and anti-inversion gates.",
         "security": [
           {
-            "SessionBearer": []
+            "SessionBearer": [],
+            "SecurityProofHeader": []
           }
         ],
         "parameters": [
           {
             "$ref": "#/components/parameters/RevisionPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/XSecurityProofHeader"
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -3124,6 +3140,1159 @@
           },
           "409": {
             "$ref": "#/components/responses/PricingNotReady"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          },
+          "200": {
+            "description": "Model revision published to production and activated on catalog model.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminModelRevision"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/maas/v1/estimates": {
+      "post": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "P2_estimateOperation",
+        "summary": "Estimate expected and worst-case (max_charge_quota) sale charges for a catalog model.",
+        "security": [
+          {},
+          {
+            "SessionBearer": []
+          },
+          {
+            "ProjectKeyBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EstimateInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sale price estimate including worst-case reservation ceiling.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOperationEstimate"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/operations/{operation}": {
+      "get": {
+        "tags": [
+          "P2-Operations"
+        ],
+        "operationId": "P2_getOperation",
+        "summary": "Get customer-safe operation detail (attempts, usage events, and sale charges) for a project-scoped caller.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OperationPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer-safe operation detail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOperationDetail"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/catalog/models/{id}/qos": {
+      "get": {
+        "tags": [
+          "P2-Operations"
+        ],
+        "operationId": "P2_getModelQoS",
+        "summary": "Get customer-safe availability, error rate, and TTFT/latency percentiles for a catalog model.",
+        "security": [
+          {},
+          {
+            "SessionBearer": []
+          },
+          {
+            "ProjectKeyBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogModelIdPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "name": "window_minutes",
+            "in": "query",
+            "required": false,
+            "description": "Rolling telemetry window in minutes (default 60, range 5-1440).",
+            "schema": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 1440,
+              "default": 60
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer-safe model QoS telemetry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeModelQoSTelemetry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/billing/account": {
+      "get": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "B01_getOrgBillingAccount",
+        "summary": "Get organization prepaid billing account summary and low-balance warning (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Organization billing account summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeBillingAccountSummary"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "B02_updateOrgBillingAccount",
+        "summary": "Update organization low-balance warning threshold using expected_version CAS (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBillingAccountInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated billing account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeBillingAccount"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/organizations/{org}/billing/deposits": {
+      "post": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "B03_createOrgDeposit",
+        "summary": "Create an idempotent prepaid deposit into an organization billing account (platform admin with MaaSCatalogWrite).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDepositInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Deposit billing operation applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeBillingOperation"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/billing/ledger": {
+      "get": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "B04_listOrgBillingLedger",
+        "summary": "List append-only double-entry ledger records for the organization (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated ledger entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeLedgerEntryPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/billing/operations": {
+      "get": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "B05_listOrgBillingOperations",
+        "summary": "List idempotent billing operations for the organization (owner/admin/billing).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated billing operations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeBillingOperationPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/organizations/{org}/projects/{project}/operations": {
+      "get": {
+        "tags": [
+          "P2-Operations"
+        ],
+        "operationId": "B06_listProjectOperations",
+        "summary": "List inference operations belonging to a project with optional model and state filters.",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          },
+          {
+            "name": "catalog_model_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "execution_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OperationExecutionState"
+            }
+          },
+          {
+            "name": "funding_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OperationFundingState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated project operations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOperationPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/price-revisions": {
+      "get": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A08_listPriceRevisions",
+        "summary": "List sale and cost price revisions with optional filters (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PriceKind"
+            }
+          },
+          {
+            "name": "target_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PriceTargetType"
+            }
+          },
+          {
+            "name": "target_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PriceStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated price revisions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopePriceRevisionPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A09_createPriceRevision",
+        "summary": "Create a draft sale or cost price revision validated against billingexpr (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePriceRevisionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft price revision created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopePriceRevision"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/price-revisions/{price_rev}/publish": {
+      "post": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A10_publishPriceRevision",
+        "summary": "Publish a draft price revision using expected_version CAS (maas.catalog:publish).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PriceRevPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPriceRevisionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Published immutable price revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopePriceRevision"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/price-revisions/anti-inversion-check": {
+      "post": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A11_checkAntiInversion",
+        "summary": "Evaluate sale vs. cost price revisions across boundary scenarios to detect price inversion (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AntiInversionCheckInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Anti-inversion evaluation report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAntiInversionReport"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/billing/margin-summary": {
+      "get": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A12_getMarginSummary",
+        "summary": "Generate gross margin summary across organizations and models for a time window (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "from_unix",
+            "in": "query",
+            "required": false,
+            "description": "Start Unix timestamp (seconds, inclusive; defaults to now - 86400).",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to_unix",
+            "in": "query",
+            "required": false,
+            "description": "End Unix timestamp (seconds, inclusive; defaults to now).",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Margin summary report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeMarginSummaryReport"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/billing/reconcile": {
+      "post": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A13_reconcileBilling",
+        "summary": "Run ledger balance reconciliation for one account or the full watchdog sweep (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileBillingInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reconciliation watchdog results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeReconciliationResultList"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/billing/stuck-payments": {
+      "get": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A14_listStuckPayments",
+        "summary": "List payment events stuck in received or reconciliation_required states (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "older_than_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stuck payment events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeStuckPaymentEventList"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/outbox/{event_id}/replay": {
+      "post": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A15_replayOutboxEvent",
+        "summary": "Re-queue a dead-letter outbox event for delivery retry (maas.catalog:write).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OutboxEventIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Outbox event re-queued to pending state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeOutboxEvent"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "503": {
             "$ref": "#/components/responses/MaaSUnavailable"
@@ -3297,6 +4466,39 @@
           "type": "string",
           "minLength": 1
         }
+      },
+      "OperationPathParam": {
+        "name": "operation",
+        "in": "path",
+        "required": true,
+        "description": "Operation public ID (e.g. op_...).",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      },
+      "PriceRevPathParam": {
+        "name": "price_rev",
+        "in": "path",
+        "required": true,
+        "description": "Price revision public ID (e.g. prv_...).",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      },
+      "OutboxEventIdPathParam": {
+        "name": "event_id",
+        "in": "path",
+        "required": true,
+        "description": "Positive numeric ID of the dead-letter outbox event.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
       }
     },
     "responses": {
@@ -3381,7 +4583,7 @@
         }
       },
       "PricingNotReady": {
-        "description": "P1 hard gate: production publication is blocked until P2 pricing and funding contracts are active.",
+        "description": "Publish gate conflict: pricing_not_ready, price_inversion, or version_conflict.",
         "content": {
           "application/json": {
             "schema": {
@@ -3616,7 +4818,15 @@
           "preview_revision_not_ready",
           "invocation_not_ready",
           "maas_unavailable",
-          "internal_error"
+          "internal_error",
+          "insufficient_funds",
+          "budget_exceeded",
+          "account_frozen",
+          "price_inversion",
+          "cost_exposure_exceeded",
+          "idempotency_conflict",
+          "billing_intent_mismatch",
+          "reconciliation_required"
         ]
       },
       "ErrorEnvelope": {
@@ -4921,6 +6131,12 @@
           "updated_at": {
             "type": "integer",
             "format": "int64"
+          },
+          "sale_price_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Bound sale PriceRevision ID (0 when unset)."
           }
         }
       },
@@ -4968,6 +6184,12 @@
             "type": "integer",
             "format": "int64",
             "minimum": 1
+          },
+          "sale_price_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional published sale PriceRevision ID to bind to this model revision."
           }
         }
       },
@@ -5046,6 +6268,23 @@
           "updated_at": {
             "type": "integer",
             "format": "int64"
+          },
+          "cost_price_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "subsidy_approved": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "max_cost_per_operation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -5148,6 +6387,26 @@
             "type": "integer",
             "format": "int64",
             "minimum": 1
+          },
+          "cost_price_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional published cost PriceRevision ID to bind to this endpoint binding."
+          },
+          "subsidy_approved": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Explicit subsidy bypass flag for anti-inversion checks (0=disallowed, 1=approved)."
+          },
+          "max_cost_per_operation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional worst-case upstream cost exposure ceiling per operation in quota units."
           }
         }
       },
@@ -5353,12 +6612,15 @@
       },
       "PublishModelRevisionInput": {
         "type": "object",
+        "required": [
+          "expected_version"
+        ],
         "properties": {
           "expected_version": {
             "type": "integer",
             "format": "int64",
             "minimum": 1,
-            "description": "Optional CAS version in P1; P1 unconditionally returns 409 pricing_not_ready after platform permission verification."
+            "description": "Required CAS version of the target model revision."
           }
         }
       },
@@ -6628,6 +7890,2317 @@
           },
           "data": {
             "$ref": "#/components/schemas/RevisionReadinessResult"
+          }
+        }
+      },
+      "PriceKind": {
+        "type": "string",
+        "enum": [
+          "sale",
+          "cost"
+        ]
+      },
+      "PriceTargetType": {
+        "type": "string",
+        "enum": [
+          "model_revision",
+          "endpoint_binding"
+        ]
+      },
+      "PriceStatus": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "published",
+          "deprecated"
+        ]
+      },
+      "RoundingMode": {
+        "type": "string",
+        "enum": [
+          "half_up",
+          "ceil"
+        ]
+      },
+      "BillingAccountStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "frozen"
+        ]
+      },
+      "BillingOperationType": {
+        "type": "string",
+        "enum": [
+          "deposit",
+          "reserve",
+          "capture",
+          "release",
+          "refund",
+          "chargeback",
+          "adjustment"
+        ]
+      },
+      "BillingOperationState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "applied",
+          "failed",
+          "reconciliation_required"
+        ]
+      },
+      "OperationExecutionState": {
+        "type": "string",
+        "enum": [
+          "admitted",
+          "dispatching",
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancel_requested",
+          "cancelled",
+          "outcome_unknown"
+        ]
+      },
+      "OperationDeliveryState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "transferring",
+          "ready",
+          "transfer_failed",
+          "expired"
+        ]
+      },
+      "OperationFundingState": {
+        "type": "string",
+        "enum": [
+          "reserved",
+          "settlement_pending",
+          "settled",
+          "release_pending",
+          "released",
+          "reconciliation_required"
+        ]
+      },
+      "AttemptSubmitState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "submitted",
+          "succeeded",
+          "failed",
+          "outcome_unknown"
+        ]
+      },
+      "UsageSource": {
+        "type": "string",
+        "enum": [
+          "upstream",
+          "stream",
+          "estimated",
+          "reconciled"
+        ]
+      },
+      "UsageCompleteness": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "partial",
+          "missing"
+        ]
+      },
+      "ChargeRecordType": {
+        "type": "string",
+        "enum": [
+          "sale",
+          "cost",
+          "adjustment"
+        ]
+      },
+      "ChargeConfidence": {
+        "type": "string",
+        "enum": [
+          "confirmed",
+          "estimated",
+          "provisional"
+        ]
+      },
+      "OutboxEventState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "processing",
+          "completed",
+          "dead_letter"
+        ]
+      },
+      "PaymentEventState": {
+        "type": "string",
+        "enum": [
+          "received",
+          "applied",
+          "failed",
+          "reconciliation_required"
+        ]
+      },
+      "EstimateInput": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "estimated_prompt_tokens"
+        ],
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Catalog model public_id or public_model_id."
+          },
+          "revision_id": {
+            "type": "string",
+            "description": "Optional specific model revision public_id."
+          },
+          "use_preview": {
+            "type": "boolean",
+            "default": false
+          },
+          "operation": {
+            "type": "string"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "estimated_prompt_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expected_completion_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "image_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "body": {
+            "type": "string",
+            "format": "byte"
+          },
+          "task_usage": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "OperationEstimate": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "revision_id",
+          "sale_price_revision_id",
+          "sale_price_revision_public_id",
+          "expression_version",
+          "currency",
+          "quota_per_unit",
+          "estimated_quota",
+          "max_charge_quota",
+          "estimated_tier",
+          "max_charge_tier",
+          "bounded_prompt_tokens",
+          "bounded_expected_output_tokens",
+          "bounded_max_output_tokens",
+          "clamped",
+          "assumptions"
+        ],
+        "properties": {
+          "model_id": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "string"
+          },
+          "sale_price_revision_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sale_price_revision_public_id": {
+            "type": "string"
+          },
+          "expression_version": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "quota_per_unit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "estimated_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_charge_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "estimated_tier": {
+            "type": "string"
+          },
+          "max_charge_tier": {
+            "type": "string"
+          },
+          "bounded_prompt_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bounded_expected_output_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bounded_max_output_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "clamped": {
+            "type": "boolean"
+          },
+          "assumptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ModelQoSTelemetry": {
+        "type": "object",
+        "description": "Customer-facing model availability and latency telemetry (strictly excludes upstream provider/channel/cost fields).",
+        "required": [
+          "catalog_model_id",
+          "window_seconds",
+          "total_requests",
+          "succeeded_count",
+          "failed_count",
+          "availability_rate",
+          "error_rate",
+          "ttft_p50_ms",
+          "ttft_p95_ms",
+          "latency_p50_ms",
+          "latency_p95_ms"
+        ],
+        "properties": {
+          "catalog_model_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "window_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "succeeded_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "availability_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "error_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "ttft_p50_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ttft_p95_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latency_p50_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latency_p95_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BillingAccount": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "organization_id",
+          "currency",
+          "available_quota",
+          "reserved_quota",
+          "low_balance_threshold_quota",
+          "next_entry_seq",
+          "status",
+          "freeze_reason",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "available_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reserved_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "low_balance_threshold_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next_entry_seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BillingAccountStatus"
+          },
+          "freeze_reason": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BillingAccountSummary": {
+        "type": "object",
+        "required": [
+          "account",
+          "low_balance_warning"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/BillingAccount"
+          },
+          "low_balance_warning": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UpdateBillingAccountInput": {
+        "type": "object",
+        "required": [
+          "low_balance_threshold_quota",
+          "expected_version"
+        ],
+        "properties": {
+          "low_balance_threshold_quota": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "CreateDepositInput": {
+        "type": "object",
+        "required": [
+          "business_key",
+          "amount_quota"
+        ],
+        "properties": {
+          "business_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "amount_quota": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "source_amount": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "charge_ref": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "metadata": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "provider_event_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "provider_order_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "event_type": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "payload": {
+            "type": "string"
+          }
+        }
+      },
+      "BillingOperation": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "business_key",
+          "organization_id",
+          "account_id",
+          "operation_id",
+          "type",
+          "intent_hash",
+          "charge_ref",
+          "requested_quota",
+          "applied_quota",
+          "uncovered_quota",
+          "currency",
+          "source_amount",
+          "metadata",
+          "state",
+          "error_message",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "business_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "account_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "$ref": "#/components/schemas/BillingOperationType"
+          },
+          "intent_hash": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "charge_ref": {
+            "type": "string"
+          },
+          "requested_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "applied_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uncovered_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "source_amount": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BillingOperationState"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "LedgerEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "billing_operation_id",
+          "organization_id",
+          "account_id",
+          "entry_seq",
+          "available_delta",
+          "reserved_delta",
+          "available_after",
+          "reserved_after",
+          "business_ref",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "billing_operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "account_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "entry_seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "available_delta": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reserved_delta": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "available_after": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reserved_after": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "business_ref": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Operation": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "root_request_id",
+          "request_id",
+          "parent_request_id",
+          "parent_operation_id",
+          "organization_id",
+          "project_id",
+          "project_key_id",
+          "actor_user_id",
+          "operation_type",
+          "scenario",
+          "requested_model",
+          "catalog_model_id",
+          "resolved_revision_id",
+          "sale_price_rev_id",
+          "payload_hash",
+          "max_charge_quota",
+          "admission_snapshot",
+          "execution_state",
+          "delivery_state",
+          "funding_state",
+          "latency_ms",
+          "ttft_ms",
+          "error_code",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "root_request_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "parent_request_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "parent_operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_key_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "actor_user_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "operation_type": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "scenario": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "requested_model": {
+            "type": "string",
+            "maxLength": 191
+          },
+          "catalog_model_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "resolved_revision_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sale_price_rev_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "payload_hash": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "max_charge_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "admission_snapshot": {
+            "type": "string"
+          },
+          "execution_state": {
+            "$ref": "#/components/schemas/OperationExecutionState"
+          },
+          "delivery_state": {
+            "$ref": "#/components/schemas/OperationDeliveryState"
+          },
+          "funding_state": {
+            "$ref": "#/components/schemas/OperationFundingState"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ttft_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CustomerAttemptView": {
+        "type": "object",
+        "description": "Customer-safe attempt view excluding internal binding_id, channel_id, credential_ref, and procurement cost.",
+        "required": [
+          "id",
+          "operation_id",
+          "attempt_no",
+          "retry_no",
+          "fallback_no",
+          "submit_state",
+          "http_status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempt_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "retry_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "fallback_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "submit_state": {
+            "$ref": "#/components/schemas/AttemptSubmitState"
+          },
+          "http_status": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UsageEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "operation_id",
+          "attempt_id",
+          "source",
+          "event_key",
+          "evidence_ref",
+          "normalized_usage",
+          "normalization_version",
+          "completeness",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempt_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "$ref": "#/components/schemas/UsageSource"
+          },
+          "event_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "normalized_usage": {
+            "type": "string"
+          },
+          "normalization_version": {
+            "type": "string"
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/UsageCompleteness"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ChargeRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "business_key",
+          "record_type",
+          "organization_id",
+          "project_id",
+          "operation_id",
+          "attempt_id",
+          "price_revision_id",
+          "usage_snapshot",
+          "price_snapshot",
+          "amount_quota",
+          "currency",
+          "confidence",
+          "correction_of_id",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "business_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "record_type": {
+            "$ref": "#/components/schemas/ChargeRecordType"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempt_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "price_revision_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "usage_snapshot": {
+            "type": "string"
+          },
+          "price_snapshot": {
+            "type": "string"
+          },
+          "amount_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ChargeConfidence"
+          },
+          "correction_of_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OperationDetail": {
+        "type": "object",
+        "required": [
+          "operation",
+          "attempts",
+          "usage_events",
+          "sale_charges"
+        ],
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/Operation"
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerAttemptView"
+            }
+          },
+          "usage_events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEvent"
+            }
+          },
+          "sale_charges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChargeRecord"
+            }
+          }
+        }
+      },
+      "PriceRevision": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "kind",
+          "target_type",
+          "target_id",
+          "revision",
+          "expression",
+          "expression_version",
+          "unit",
+          "currency",
+          "quota_per_unit",
+          "rounding_mode",
+          "min_charge_quota",
+          "max_cost_per_operation",
+          "source",
+          "evidence_ref",
+          "effective_from",
+          "status",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PriceKind"
+          },
+          "target_type": {
+            "$ref": "#/components/schemas/PriceTargetType"
+          },
+          "target_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "expression": {
+            "type": "string"
+          },
+          "expression_version": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "quota_per_unit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rounding_mode": {
+            "$ref": "#/components/schemas/RoundingMode"
+          },
+          "min_charge_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_cost_per_operation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "effective_from": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PriceStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreatePriceRevisionInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "target_type",
+          "target_id",
+          "revision",
+          "expression"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/PriceKind"
+          },
+          "target_type": {
+            "$ref": "#/components/schemas/PriceTargetType"
+          },
+          "target_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "expression": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expression_version": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "quota_per_unit": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "rounding_mode": {
+            "$ref": "#/components/schemas/RoundingMode"
+          },
+          "min_charge_quota": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_cost_per_operation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "effective_from": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PublishPriceRevisionInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AntiInversionCheckInput": {
+        "type": "object",
+        "required": [
+          "sale_price_revision_id",
+          "cost_price_revision_id"
+        ],
+        "properties": {
+          "sale_price_revision_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cost_price_revision_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "binding_id": {
+            "type": "string"
+          },
+          "subsidy_approved": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AntiInversionScenarioResult": {
+        "type": "object",
+        "required": [
+          "name",
+          "prompt_tokens",
+          "completion_tokens",
+          "sale_quota",
+          "cost_quota",
+          "margin_quota",
+          "sale_tier",
+          "cost_tier",
+          "inverted"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sale_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sale_tier": {
+            "type": "string"
+          },
+          "cost_tier": {
+            "type": "string"
+          },
+          "inverted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AntiInversionReport": {
+        "type": "object",
+        "required": [
+          "passed",
+          "subsidy_bypassed",
+          "sale_revision_id",
+          "cost_revision_id",
+          "scenarios"
+        ],
+        "properties": {
+          "passed": {
+            "type": "boolean"
+          },
+          "subsidy_bypassed": {
+            "type": "boolean"
+          },
+          "sale_revision_id": {
+            "type": "string"
+          },
+          "cost_revision_id": {
+            "type": "string"
+          },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AntiInversionScenarioResult"
+            }
+          },
+          "inversions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AntiInversionScenarioResult"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MarginSummaryItem": {
+        "type": "object",
+        "required": [
+          "organization_id",
+          "catalog_model_id",
+          "sale_quota",
+          "cost_quota",
+          "adjustment_quota",
+          "gross_margin_quota",
+          "margin_rate",
+          "negative_margin",
+          "record_count"
+        ],
+        "properties": {
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "catalog_model_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requested_model": {
+            "type": "string"
+          },
+          "binding_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "sale_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "adjustment_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gross_margin_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "margin_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "negative_margin": {
+            "type": "boolean"
+          },
+          "record_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "MarginSummaryReport": {
+        "type": "object",
+        "required": [
+          "from_unix",
+          "to_unix",
+          "total_sale_quota",
+          "total_cost_quota",
+          "total_adjustment_quota",
+          "total_margin_quota",
+          "items",
+          "negative_margin_items"
+        ],
+        "properties": {
+          "from_unix": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "to_unix": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_sale_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_cost_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_adjustment_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_margin_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarginSummaryItem"
+            }
+          },
+          "negative_margin_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarginSummaryItem"
+            }
+          }
+        }
+      },
+      "ReconcileBillingInput": {
+        "type": "object",
+        "properties": {
+          "account_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional billing account ID; when omitted or 0, runs the full reconciliation watchdog across all accounts."
+          }
+        }
+      },
+      "ReconciliationResult": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "organization_id",
+          "expected_available",
+          "actual_available",
+          "expected_reserved",
+          "actual_reserved",
+          "available_drift",
+          "reserved_drift",
+          "drifted",
+          "account_frozen",
+          "ledger_entry_count"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expected_available": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "actual_available": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expected_reserved": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "actual_reserved": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "available_drift": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reserved_drift": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "drifted": {
+            "type": "boolean"
+          },
+          "account_frozen": {
+            "type": "boolean"
+          },
+          "freeze_reason": {
+            "type": "string"
+          },
+          "ledger_entry_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ReconciliationResultList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReconciliationResult"
+            }
+          }
+        }
+      },
+      "PaymentEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider",
+          "provider_event_id",
+          "provider_order_id",
+          "organization_id",
+          "event_type",
+          "amount_quota",
+          "currency",
+          "source_amount",
+          "payload",
+          "state",
+          "billing_operation_id",
+          "error_message",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "provider_event_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "provider_order_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "event_type": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "amount_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "type": "string",
+            "maxLength": 12
+          },
+          "source_amount": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "payload": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PaymentEventState"
+          },
+          "billing_operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "StuckPaymentEventList": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentEvent"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OutboxEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "event_key",
+          "aggregate_type",
+          "aggregate_id",
+          "event_type",
+          "destination",
+          "payload",
+          "state",
+          "attempts",
+          "max_attempts",
+          "next_run_at",
+          "lease_version",
+          "last_error",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "event_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "aggregate_type": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "aggregate_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "event_type": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "destination": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "payload": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OutboxEventState"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "next_run_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lease_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PageLedgerEntry": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LedgerEntry"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageBillingOperation": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingOperation"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PageOperation": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Operation"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "PagePriceRevision": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PriceRevision"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "EnvelopeOperationEstimate": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/OperationEstimate"
+          }
+        }
+      },
+      "EnvelopeOperationDetail": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/OperationDetail"
+          }
+        }
+      },
+      "EnvelopeModelQoSTelemetry": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ModelQoSTelemetry"
+          }
+        }
+      },
+      "EnvelopeBillingAccountSummary": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/BillingAccountSummary"
+          }
+        }
+      },
+      "EnvelopeBillingAccount": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/BillingAccount"
+          }
+        }
+      },
+      "EnvelopeBillingOperation": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/BillingOperation"
+          }
+        }
+      },
+      "EnvelopeLedgerEntryPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageLedgerEntry"
+          }
+        }
+      },
+      "EnvelopeBillingOperationPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageBillingOperation"
+          }
+        }
+      },
+      "EnvelopeOperationPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageOperation"
+          }
+        }
+      },
+      "EnvelopePriceRevision": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PriceRevision"
+          }
+        }
+      },
+      "EnvelopePriceRevisionPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PagePriceRevision"
+          }
+        }
+      },
+      "EnvelopeAntiInversionReport": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AntiInversionReport"
+          }
+        }
+      },
+      "EnvelopeMarginSummaryReport": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/MarginSummaryReport"
+          }
+        }
+      },
+      "EnvelopeReconciliationResultList": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ReconciliationResultList"
+          }
+        }
+      },
+      "EnvelopeStuckPaymentEventList": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/StuckPaymentEventList"
+          }
+        }
+      },
+      "EnvelopeOutboxEvent": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/OutboxEvent"
           }
         }
       }
