@@ -7818,6 +7818,14 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "Plugin routes": "Plugin routes",
-    "{{on}} of {{total}} on": "{{on}} of {{total}} on"
+    "{{on}} of {{total}} on": "{{on}} of {{total}} on",
+    "Enable Model Router": "Enable Model Router",
+    "Send chat completions, Claude Messages and Responses requests on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "Send chat completions, Claude Messages and Responses requests on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.",
+    "Model Router Deployment": "Model Router Deployment",
+    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Name of the Model Router deployment in Azure. If empty, model-router is used",
+    "Models Routed via Model Router": "Models Routed via Model Router",
+    "All models on this channel": "All models on this channel",
+    "Add models to this channel first": "Add models to this channel first",
+    "Requests for the selected models use their normal model names and go to Model Router. Other models keep their own deployments. If none is selected, every model is routed": "Requests for the selected models use their normal model names and go to Model Router. Other models keep their own deployments. If none is selected, every model is routed"
   }
 }

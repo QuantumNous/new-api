@@ -7818,6 +7818,14 @@
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放",
     "Plugin routes": "外掛路由",
-    "{{on}} of {{total}} on": "已開啟 {{on}}/{{total}}"
+    "{{on}} of {{total}} on": "已開啟 {{on}}/{{total}}",
+    "Enable Model Router": "啟用模型路由器",
+    "Send chat completions, Claude Messages and Responses requests on this channel to the Azure Model Router deployment, which picks the underlying model. Billing uses the requested model.": "將此渠道的 Chat Completions、Claude Messages 和 Responses 請求傳送到 Azure 模型路由器部署，由其選擇實際使用的模型。計費依請求的模型進行。",
+    "Model Router Deployment": "模型路由器部署名稱",
+    "Name of the Model Router deployment in Azure. If empty, model-router is used": "Azure 中模型路由器部署的名稱，留空則使用 model-router",
+    "Models Routed via Model Router": "透過模型路由器路由的模型",
+    "All models on this channel": "此渠道的所有模型",
+    "Add models to this channel first": "請先為此渠道新增模型",
+    "Requests for the selected models use their normal model names and go to Model Router. Other models keep their own deployments. If none is selected, every model is routed": "所選模型的請求使用其一般模型名稱，並傳送到模型路由器。其他模型仍使用各自的部署。未選擇任何模型時，所有模型都會被路由"
   }
 }
