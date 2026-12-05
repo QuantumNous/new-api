@@ -222,6 +222,16 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 		// already yields 0 for a zero group ratio.
 		return nil
 	}
+	if snap.ZeroPricedExpression {
+		// The expression is structurally priced at zero, so there is nothing
+		// to reserve and nothing to settle. Opening a session here would gate
+		// the request on the user's balance and reject free traffic from users
+		// already in arrears, so keep the FreeModel decision made by the price
+		// helper. A zero estimate is not enough on its own: estimates run with
+		// completion tokens at zero, so a completion-priced expression would
+		// otherwise skip the balance check and be charged after settlement.
+		return nil
+	}
 
 	// The selected group is paid; clear a FreeModel flag frozen when the
 	// initial group was free so downstream state stays consistent.
