@@ -535,6 +535,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/fetch") {
 		modelRequest.Model = constant.DeepSeekFetchModel
 	}
+	if strings.HasPrefix(c.Request.URL.Path, "/v1/file_parse") {
+		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "mineru")
+	}
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") {

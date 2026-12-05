@@ -106,6 +106,14 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAI)
 		})
 
+		// 原样转发端点：不做协议转换，body 与响应逐字节透传
+		httpRouter.POST("/systemone", func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatSystemOne)
+		})
+		httpRouter.POST("/file_parse", func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatMinerU)
+		})
+
 		// response related routes
 		httpRouter.POST("/responses/compact", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIResponsesCompaction)

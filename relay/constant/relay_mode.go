@@ -52,11 +52,18 @@ const (
 
 	RelayModeToolsSearch
 	RelayModeToolsFetch
+
+	RelayModeSystemOne
+	RelayModeMinerU
 )
 
 func Path2RelayMode(path string) int {
 	relayMode := RelayModeUnknown
-	if strings.HasPrefix(path, "/v1/chat/completions") || strings.HasPrefix(path, "/pg/chat/completions") {
+	if strings.HasPrefix(path, "/v1/systemone") {
+		relayMode = RelayModeSystemOne
+	} else if strings.HasPrefix(path, "/v1/file_parse") {
+		relayMode = RelayModeMinerU
+	} else if strings.HasPrefix(path, "/v1/chat/completions") || strings.HasPrefix(path, "/pg/chat/completions") {
 		relayMode = RelayModeChatCompletions
 	} else if strings.HasPrefix(path, "/v1/completions") {
 		relayMode = RelayModeCompletions

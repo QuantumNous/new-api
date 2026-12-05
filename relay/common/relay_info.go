@@ -752,6 +752,14 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 	case types.RelayFormatDeepSeekTools:
 		info = genBaseRelayInfo(c, request)
 		info.RelayFormat = types.RelayFormatDeepSeekTools
+	case types.RelayFormatSystemOne:
+		info = genBaseRelayInfo(c, request)
+		info.RelayMode = relayconstant.RelayModeSystemOne
+		info.RelayFormat = types.RelayFormatSystemOne
+	case types.RelayFormatMinerU:
+		info = genBaseRelayInfo(c, request)
+		info.RelayMode = relayconstant.RelayModeMinerU
+		info.RelayFormat = types.RelayFormatMinerU
 	case types.RelayFormatTask:
 		info = genBaseRelayInfo(c, nil)
 		info.TaskRelayInfo = &TaskRelayInfo{}

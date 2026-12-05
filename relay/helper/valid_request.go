@@ -48,6 +48,10 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 		request, err = GetAndValidOpenAIImageRequest(c, relayMode)
 	case types.RelayFormatEmbedding:
 		request, err = GetAndValidateEmbeddingRequest(c, relayMode)
+	case types.RelayFormatSystemOne:
+		request, err = GetAndValidateSystemOneRequest(c)
+	case types.RelayFormatMinerU:
+		request, err = GetAndValidateRawPassthroughRequest(c)
 	case types.RelayFormatRerank:
 		request, err = GetAndValidateRerankRequest(c)
 	case types.RelayFormatOpenAIAudio:
@@ -430,6 +434,30 @@ func GetAndValidateGeminiBatchEmbeddingRequest(c *gin.Context) (*dto.GeminiBatch
 	err := common.UnmarshalBodyReusableNoCopy(c, request)
 	if err != nil {
 		return nil, err
+	}
+	return request, nil
+}
+
+// GetAndValidateRawPassthroughRequest 读取"原样转发"类端点的元信息。
+// 只提取渠道选择用的 model（表单或 JSON 均可），body 其余部分保持不动。
+func GetAndValidateRawPassthroughRequest(c *gin.Context) (*dto.RawPassthroughRequest, error) {
+	request := &dto.RawPassthroughRequest{}
+	if err := common.UnmarshalBodyReusable(c, request); err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
+// GetAndValidateSystemOneRequest 解析 /v1/systemone 的决策请求。
+// 这里只做基础结构解析；严格白名单与问题级校验在 relay.SystemOneHelper 中进行，
+// 以便返回与上游一致的 400/422 状态码。
+func GetAndValidateSystemOneRequest(c *gin.Context) (*dto.SystemOneRequest, error) {
+	request := &dto.SystemOneRequest{}
+	if err := common.UnmarshalBodyReusable(c, request); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(request.Model) == "" {
+		return nil, errors.New("model is required")
 	}
 	return request, nil
 }
