@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -576,6 +577,108 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 	}
 
 	return result.URL, nil
+}
+
+// CreateMaaSOrgStripeCheckoutSession creates a Stripe Checkout Session for a MaaS organization
+// deposit, tagging session metadata with {"maas_org_id": orgPublicID} so the Stripe webhook
+// credits the organization's MaaS ledger account on payment completion.
+func CreateMaaSOrgStripeCheckoutSession(ctx context.Context, orgPublicID, orgName string, actorUserID int, amountUSD float64, successURL, cancelURL string) (string, string, error) {
+	orgPublicID = strings.TrimSpace(orgPublicID)
+	minAmountUSD := 0.50
+	if setting.StripeMinTopUp > 0 && float64(setting.StripeMinTopUp) > minAmountUSD {
+		minAmountUSD = float64(setting.StripeMinTopUp)
+	}
+	if orgPublicID == "" || math.IsNaN(amountUSD) || math.IsInf(amountUSD, 0) || amountUSD < minAmountUSD {
+		return "", "", maas.ErrInvalidInput
+	}
+
+	centsDec := decimal.NewFromFloat(amountUSD).Mul(decimal.NewFromInt(100)).Round(0)
+	if centsDec.LessThan(decimal.NewFromInt(50)) || centsDec.GreaterThan(decimal.NewFromInt(100_000_000)) {
+		return "", "", maas.ErrInvalidInput
+	}
+	amountCents := centsDec.IntPart()
+
+	// Ensure the deposited USD amount converts safely to MaaS wallet quota.
+	sourceAmountDec := decimal.NewFromInt(amountCents).Div(decimal.NewFromInt(100))
+	quotaDec := sourceAmountDec.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	if quota, err := common.WalletQuotaFromDecimalStrict(quotaDec); err != nil || quota <= 0 {
+		return "", "", maas.ErrInvalidInput
+	}
+
+	successURL = strings.TrimSpace(successURL)
+	cancelURL = strings.TrimSpace(cancelURL)
+	if successURL != "" && common.ValidateRedirectURL(successURL) != nil {
+		return "", "", maas.ErrInvalidInput
+	}
+	if cancelURL != "" && common.ValidateRedirectURL(cancelURL) != nil {
+		return "", "", maas.ErrInvalidInput
+	}
+	if successURL == "" {
+		successURL = paymentReturnPath("/maas")
+	}
+	if cancelURL == "" {
+		cancelURL = paymentReturnPath("/maas")
+	}
+
+	stripeSecret := setting.StripeApiSecret
+	if !strings.HasPrefix(stripeSecret, "sk_") && !strings.HasPrefix(stripeSecret, "rk_") {
+		return "", "", fmt.Errorf("%w: stripe api key not configured", maas.ErrMaaSUnavailable)
+	}
+
+	reference := fmt.Sprintf("maas-org-%s-%d-%s", orgPublicID, time.Now().UnixMilli(), randstr.String(4))
+	referenceID := "maas_" + common.Sha1([]byte(reference))
+
+	productName := "MaaS Organization Credit"
+	if trimmedName := strings.TrimSpace(orgName); trimmedName != "" {
+		productName = fmt.Sprintf("MaaS Organization Credit (%s)", trimmedName)
+	}
+
+	params := &stripe.CheckoutSessionParams{
+		ClientReferenceID: stripe.String(referenceID),
+		SuccessURL:        stripe.String(successURL),
+		CancelURL:         stripe.String(cancelURL),
+		Mode:              stripe.String(string(stripe.CheckoutSessionModePayment)),
+		Metadata: map[string]string{
+			"maas_org_id": orgPublicID,
+		},
+		LineItems: []*stripe.CheckoutSessionLineItemParams{
+			{
+				PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{
+					Currency:   stripe.String("usd"),
+					UnitAmount: stripe.Int64(amountCents),
+					ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{
+						Name: stripe.String(productName),
+					},
+				},
+				Quantity: stripe.Int64(1),
+			},
+		},
+		AllowPromotionCodes: stripe.Bool(setting.StripePromotionCodesEnabled),
+	}
+
+	if actorUserID > 0 && model.DB != nil {
+		if user, err := model.GetUserById(actorUserID, false); err == nil && user != nil {
+			if user.StripeCustomer != "" {
+				params.Customer = stripe.String(user.StripeCustomer)
+			} else if user.Email != "" {
+				params.CustomerEmail = stripe.String(user.Email)
+				params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+			}
+		}
+	}
+
+	client := &session.Client{
+		B:   stripe.GetBackend(stripe.APIBackend),
+		Key: stripeSecret,
+	}
+	result, err := client.New(params)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Stripe failed to create MaaS org Checkout Session org_public_id=%s actor_user_id=%d amount_cents=%d error=%q", orgPublicID, actorUserID, amountCents, err.Error()))
+		return "", "", fmt.Errorf("%w: failed to create stripe checkout session", maas.ErrMaaSUnavailable)
+	}
+
+	logger.LogInfo(ctx, common.LogText("Stripe MaaS org Checkout Session created org_public_id=%s actor_user_id=%d session_id=%s amount_cents=%d", orgPublicID, actorUserID, result.ID, amountCents))
+	return result.URL, result.ID, nil
 }
 
 func GetChargedAmount(count float64, user model.User) float64 {

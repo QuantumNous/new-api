@@ -45,8 +45,15 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 	case "openai_image.generate", "openai_image.edit":
 		return []gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth(),
-			middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
+			middleware.ModelRequestRateLimit(), middleware.MaaSLanguageAdmissionByPath(),
+			skipWhenMaaSAdmitted(middleware.RouteTaskPluginEndpoint()),
+			skipWhenMaaSAdmitted(middleware.PrepareTaskPluginEndpoint()),
+			middleware.Distribute(),
 			func(c *gin.Context) {
+				if service.HasMaaSAdmittedOperation(c) {
+					controller.Relay(c, types.RelayFormatOpenAIImage)
+					return
+				}
 				controller.RelayTaskPluginEndpoint(c, func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIImage) })
 			},
 		}, nil

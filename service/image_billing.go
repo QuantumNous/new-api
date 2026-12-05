@@ -20,6 +20,23 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 	if count < 1 || count > dto.MaxImageN {
 		return types.NewErrorWithStatusCode(fmt.Errorf("image_count must be an integer between 1 and %d", dto.MaxImageN), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
+	if HasMaaSAdmittedOperation(c) {
+		if reservedCount := c.GetInt("maas_reserved_image_count"); reservedCount > 0 && count > reservedCount {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("outbound image count %d exceeds reserved MaaS image count %d", count, reservedCount),
+				types.ErrorCodeInvalidRequest,
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
+		info.ImageRequestCount = count
+		// Bypass legacy image pre-consume/wallet reservation for MaaS operations.
+		// Enable UsePrice + OtherRatios["n"] so adaptor.DoResponse -> info.UpdateImageCount
+		// captures the payload-derived upstream image count without touching legacy quota.
+		info.PriceData.UsePrice = true
+		info.PriceData.AddOtherRatio("n", float64(count))
+		return nil
+	}
 	info.ImageRequestCount = count
 	var quota int
 	var err error

@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "new-api MaaS v5.0 P1+P2 API Contract",
-    "version": "5.0.0-p2",
-    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), and P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, and Recovery Endpoints."
+    "title": "new-api MaaS v5.0 P1+P2+P3 API Contract",
+    "version": "5.0.0-p3",
+    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, and P3 Private Media Assets & Standardized Async Jobs."
   },
   "servers": [
     {
@@ -43,6 +43,14 @@
     {
       "name": "P2-Admin",
       "description": "Platform admin dual-side price revisions, anti-inversion checks, margin summaries, reconciliation watchdog, stuck payment inspection, and outbox replay."
+    },
+    {
+      "name": "P3-Assets",
+      "description": "Tenant-scoped private media assets, HMAC-signed upload/download transfer flows, and lifecycle management."
+    },
+    {
+      "name": "P3-Jobs",
+      "description": "Standardized asynchronous multimodal jobs backed by the operation ledger and linked assets."
     }
   ],
   "paths": {
@@ -4299,6 +4307,1051 @@
           }
         }
       }
+    },
+    "/api/maas/v1/organizations/{org}/billing/stripe-checkout": {
+      "post": {
+        "tags": [
+          "P2-Billing"
+        ],
+        "operationId": "B07_createOrgStripeCheckout",
+        "summary": "Create a Stripe Checkout session for a MaaS organization prepaid deposit (org owner/admin).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OrgPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStripeCheckoutInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stripe Checkout session created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeStripeCheckoutResult"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/organizations": {
+      "get": {
+        "tags": [
+          "P2-Admin"
+        ],
+        "operationId": "A16_listAdminOrganizations",
+        "summary": "List MaaS organizations with available billing balances for admin pickers (maas.billing:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "Items per page (default 50, max 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Optional case-insensitive substring filter matching organization name or public_id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of admin organization summaries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAdminOrganizationPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/api/maas/v1/admin/channels": {
+      "get": {
+        "tags": [
+          "P1-Admin"
+        ],
+        "operationId": "A17_listAdminChannels",
+        "summary": "List lightweight host channels for admin endpoint-binding pickers (maas.catalog:read).",
+        "security": [
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Optional search query filtering host channels.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum number of channels to return (default 100, capped at 500).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lightweight host channel picker list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeChannelPickerList"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets/upload-intents": {
+      "post": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_createAssetUploadIntent",
+        "summary": "Create a pending project-scoped asset record and issue a short-lived HMAC-signed upload URL/token.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAssetUploadIntentInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Upload intent created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeUploadIntentView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets/{asset}/upload": {
+      "put": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_putSignedAssetUpload",
+        "summary": "Upload raw binary asset content using a short-lived HMAC-signed upload token (no Bearer required).",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/AssetTokenQueryParam"
+          },
+          {
+            "$ref": "#/components/parameters/AssetTokenHeaderParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Asset bytes uploaded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAssetView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets/{asset}/complete": {
+      "post": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_completeAssetUpload",
+        "summary": "Finalize an uploaded asset with optional metadata and SHA-256 digest verification.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteAssetUploadInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Asset finalized and marked ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAssetView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets": {
+      "get": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_listAssets",
+        "summary": "List project-scoped private media assets with optional state filters and pagination.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AssetKind"
+            }
+          },
+          {
+            "name": "delivery_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AssetDeliveryState"
+            }
+          },
+          {
+            "name": "validation_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AssetValidationState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of project assets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAssetViewPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets/{asset}": {
+      "get": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_getAsset",
+        "summary": "Get metadata for a single project-scoped private media asset.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asset metadata view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeAssetView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_deleteAsset",
+        "summary": "Soft-delete a project-scoped private media asset and remove backing storage object.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asset deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeDeleteAssetResponse"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets/{asset}/download-url": {
+      "post": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_createAssetDownloadURL",
+        "summary": "Issue a short-lived HMAC-signed download URL and token for a ready project asset.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAssetDownloadURLInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed download URL and token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeDownloadURLView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/assets/{asset}/download": {
+      "get": {
+        "tags": [
+          "P3-Assets"
+        ],
+        "operationId": "P3_getSignedAssetDownload",
+        "summary": "Download raw binary asset content using a short-lived HMAC-signed download token (no Bearer required).",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AssetPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/AssetTokenQueryParam"
+          },
+          {
+            "$ref": "#/components/parameters/AssetTokenHeaderParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw binary asset stream.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Prevents MIME-sniffing of user-supplied media assets.",
+                "schema": {
+                  "type": "string",
+                  "example": "nosniff"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/jobs": {
+      "post": {
+        "tags": [
+          "P3-Jobs"
+        ],
+        "operationId": "P3_createJob",
+        "summary": "Admit and enqueue a standardized asynchronous multimodal job with idempotency protection.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Client-supplied idempotency key (may alternatively be provided in the request body as idempotency_key).",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateJobInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Async job created and funds reserved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Idempotent replay of an existing job (replayed=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "P3-Jobs"
+        ],
+        "operationId": "P3_listJobs",
+        "summary": "List standardized async jobs for the caller's project (or project key scope).",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/PageParam"
+          },
+          {
+            "$ref": "#/components/parameters/SizeParam"
+          },
+          {
+            "name": "operation_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MaaSOperation"
+            }
+          },
+          {
+            "name": "execution_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OperationExecutionState"
+            }
+          },
+          {
+            "name": "delivery_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OperationDeliveryState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobViewPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
+    },
+    "/maas/v1/jobs/{job}": {
+      "get": {
+        "tags": [
+          "P3-Jobs"
+        ],
+        "operationId": "P3_getJob",
+        "summary": "Get standardized async job status and linked input/output assets.",
+        "security": [
+          {
+            "ProjectKeyBearer": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogOrgScopeParam"
+          },
+          {
+            "$ref": "#/components/parameters/CatalogProjectScopeParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Job status and linked assets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopeJobView"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Control plane and private project views must never be cached by shared caches.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/MaaSUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4498,6 +5551,46 @@
           "type": "integer",
           "format": "int64",
           "minimum": 1
+        }
+      },
+      "AssetPathParam": {
+        "name": "asset",
+        "in": "path",
+        "required": true,
+        "description": "Asset public ID (ast_...).",
+        "schema": {
+          "type": "string",
+          "pattern": "^ast_[a-zA-Z0-9]+$"
+        }
+      },
+      "JobPathParam": {
+        "name": "job",
+        "in": "path",
+        "required": true,
+        "description": "Job / Operation public ID (op_...).",
+        "schema": {
+          "type": "string",
+          "pattern": "^op_[a-zA-Z0-9]+$"
+        }
+      },
+      "AssetTokenQueryParam": {
+        "name": "token",
+        "in": "query",
+        "required": false,
+        "description": "Short-lived HMAC-signed asset transfer token (may alternatively be passed via X-Asset-Token header).",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "AssetTokenHeaderParam": {
+        "name": "X-Asset-Token",
+        "in": "header",
+        "required": false,
+        "description": "Short-lived HMAC-signed asset transfer token (alternative to the token query parameter).",
+        "schema": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -6336,6 +7429,26 @@
           },
           "status": {
             "$ref": "#/components/schemas/BindingStatus"
+          },
+          "cost_price_revision_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional published cost PriceRevision ID to bind to this endpoint binding."
+          },
+          "subsidy_approved": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Explicit subsidy bypass flag for anti-inversion checks (0=disallowed, 1=approved; setting 1 requires maas.catalog:publish)."
+          },
+          "max_cost_per_operation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Optional worst-case upstream cost exposure ceiling per operation in quota units."
           }
         }
       },
@@ -10201,6 +11314,1034 @@
           },
           "data": {
             "$ref": "#/components/schemas/OutboxEvent"
+          }
+        }
+      },
+      "AssetKind": {
+        "type": "string",
+        "enum": [
+          "input",
+          "reference",
+          "mask",
+          "first_frame",
+          "last_frame",
+          "output",
+          "thumbnail",
+          "audio"
+        ]
+      },
+      "AssetSource": {
+        "type": "string",
+        "enum": [
+          "upload",
+          "upstream_transfer",
+          "generated"
+        ]
+      },
+      "AssetValidationState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "validated",
+          "rejected"
+        ]
+      },
+      "AssetDeliveryState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "transferring",
+          "ready",
+          "transfer_failed",
+          "expired",
+          "deleted"
+        ]
+      },
+      "AssetDownloadAudience": {
+        "type": "string",
+        "enum": [
+          "user",
+          "supplier"
+        ],
+        "default": "user"
+      },
+      "OperationAssetRole": {
+        "type": "string",
+        "enum": [
+          "input",
+          "reference",
+          "mask",
+          "output",
+          "thumbnail"
+        ]
+      },
+      "AssetView": {
+        "type": "object",
+        "required": [
+          "id",
+          "public_id",
+          "organization_id",
+          "project_id",
+          "owner_user_id",
+          "project_key_id",
+          "kind",
+          "source",
+          "storage_backend",
+          "mime_type",
+          "size_bytes",
+          "sha256",
+          "width",
+          "height",
+          "duration_ms",
+          "validation_state",
+          "delivery_state",
+          "expires_at",
+          "deleted_at",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": "string",
+            "example": "ast_01j9example"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "owner_user_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "project_key_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AssetKind"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AssetSource"
+          },
+          "storage_backend": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "validation_state": {
+            "$ref": "#/components/schemas/AssetValidationState"
+          },
+          "delivery_state": {
+            "$ref": "#/components/schemas/AssetDeliveryState"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deleted_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateAssetUploadIntentInput": {
+        "type": "object",
+        "required": [
+          "mime_type"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AssetKind"
+          },
+          "mime_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UploadIntentView": {
+        "type": "object",
+        "required": [
+          "asset",
+          "upload_token",
+          "upload_url",
+          "expires_at",
+          "max_bytes"
+        ],
+        "properties": {
+          "asset": {
+            "$ref": "#/components/schemas/AssetView"
+          },
+          "upload_token": {
+            "type": "string"
+          },
+          "upload_url": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "CompleteAssetUploadInput": {
+        "type": "object",
+        "properties": {
+          "mime_type": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CreateAssetDownloadURLInput": {
+        "type": "object",
+        "properties": {
+          "audience": {
+            "$ref": "#/components/schemas/AssetDownloadAudience"
+          }
+        }
+      },
+      "DownloadURLView": {
+        "type": "object",
+        "required": [
+          "asset_public_id",
+          "audience",
+          "token",
+          "url",
+          "expires_at"
+        ],
+        "properties": {
+          "asset_public_id": {
+            "type": "string",
+            "example": "ast_01j9example"
+          },
+          "audience": {
+            "$ref": "#/components/schemas/AssetDownloadAudience"
+          },
+          "token": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "DeleteAssetResponse": {
+        "type": "object",
+        "required": [
+          "deleted",
+          "public_id"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "example": true
+          },
+          "public_id": {
+            "type": "string",
+            "example": "ast_01j9example"
+          }
+        }
+      },
+      "OperationAssetView": {
+        "type": "object",
+        "required": [
+          "id",
+          "operation_id",
+          "asset_id",
+          "asset_public_id",
+          "role",
+          "position",
+          "attempt_id",
+          "kind",
+          "mime_type",
+          "size_bytes",
+          "delivery_state",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "asset_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "asset_public_id": {
+            "type": "string",
+            "example": "ast_01j9example"
+          },
+          "role": {
+            "$ref": "#/components/schemas/OperationAssetRole"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "attempt_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AssetKind"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "delivery_state": {
+            "$ref": "#/components/schemas/AssetDeliveryState"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PageAssetView": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "EnvelopeAssetView": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AssetView"
+          }
+        }
+      },
+      "EnvelopeAssetViewPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAssetView"
+          }
+        }
+      },
+      "EnvelopeUploadIntentView": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/UploadIntentView"
+          }
+        }
+      },
+      "EnvelopeDownloadURLView": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/DownloadURLView"
+          }
+        }
+      },
+      "EnvelopeDeleteAssetResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/DeleteAssetResponse"
+          }
+        }
+      },
+      "CreateJobInput": {
+        "type": "object",
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": true,
+        "description": "Standardized async job creation payload. Either model_id or model must be supplied, and idempotency_key must be supplied in either the Idempotency-Key header or request body. Additional operation-specific fields are preserved in the hashed payload.",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Target catalog model public ID or key."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional alias for model_id."
+          },
+          "operation": {
+            "$ref": "#/components/schemas/MaaSOperation"
+          },
+          "scenario": {
+            "type": "string",
+            "description": "Optional execution scenario (defaults to 'default')."
+          },
+          "image_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "n": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Optional alias for image_count."
+          },
+          "input_asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ready input asset public IDs (ast_...) scoped to the caller's organization and project."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "Idempotency key (may alternatively be sent via the Idempotency-Key header)."
+          },
+          "parent_request_id": {
+            "type": "string"
+          }
+        }
+      },
+      "JobView": {
+        "type": "object",
+        "required": [
+          "id",
+          "operation_id",
+          "organization_id",
+          "project_id",
+          "project_key_id",
+          "operation_type",
+          "scenario",
+          "requested_model",
+          "execution_state",
+          "delivery_state",
+          "funding_state",
+          "max_charge_quota",
+          "latency_ms",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "op_01j9example"
+          },
+          "operation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organization_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_key_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation_type": {
+            "$ref": "#/components/schemas/MaaSOperation"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "requested_model": {
+            "type": "string"
+          },
+          "execution_state": {
+            "$ref": "#/components/schemas/OperationExecutionState"
+          },
+          "delivery_state": {
+            "$ref": "#/components/schemas/OperationDeliveryState"
+          },
+          "funding_state": {
+            "$ref": "#/components/schemas/OperationFundingState"
+          },
+          "max_charge_quota": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationAssetView"
+            }
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PageJobView": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "EnvelopeJobView": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/JobView"
+          }
+        }
+      },
+      "EnvelopeJobViewPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageJobView"
+          }
+        }
+      },
+      "AdminOrganizationItem": {
+        "type": "object",
+        "required": [
+          "public_id",
+          "name",
+          "status",
+          "currency",
+          "available_quota"
+        ],
+        "properties": {
+          "public_id": {
+            "type": "string",
+            "example": "org_01j9example"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TenantStatus"
+          },
+          "currency": {
+            "type": "string",
+            "example": "USD"
+          },
+          "available_quota": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PageAdminOrganization": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminOrganizationItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          }
+        }
+      },
+      "EnvelopeAdminOrganizationPage": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdminOrganization"
+          }
+        }
+      },
+      "ChannelPickerItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "status",
+          "models"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ChannelPickerList": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelPickerItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "EnvelopeChannelPickerList": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ChannelPickerList"
+          }
+        }
+      },
+      "CreateStripeCheckoutInput": {
+        "type": "object",
+        "required": [
+          "amount_usd"
+        ],
+        "properties": {
+          "amount_usd": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "description": "Positive deposit amount in USD."
+          },
+          "success_url": {
+            "type": "string",
+            "description": "Optional redirect URL after successful Stripe Checkout."
+          },
+          "cancel_url": {
+            "type": "string",
+            "description": "Optional redirect URL if Stripe Checkout is cancelled."
+          }
+        }
+      },
+      "StripeCheckoutResult": {
+        "type": "object",
+        "required": [
+          "checkout_url",
+          "session_id"
+        ],
+        "properties": {
+          "checkout_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      },
+      "EnvelopeStripeCheckoutResult": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "message": {
+            "type": "string",
+            "example": ""
+          },
+          "code": {
+            "type": "string",
+            "description": "Optional machine-readable code."
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_01j9example"
+          },
+          "data": {
+            "$ref": "#/components/schemas/StripeCheckoutResult"
           }
         }
       }

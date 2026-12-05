@@ -20,6 +20,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   AlertTriangle,
+  CreditCard,
   Lock,
   SlidersHorizontal,
   Wallet,
@@ -72,6 +73,7 @@ import {
   type MaaSLedgerEntry,
   type MaaSProjectOperation,
 } from './billing-api'
+import { createOrgStripeCheckout } from './p3-api'
 import type { MaaSOrganization, MaaSProject, OrgRole } from './types'
 
 export interface MaaSBillingPanelProps {
@@ -93,6 +95,7 @@ type SelectedOperationDetail =
   | { kind: 'billing'; op: MaaSBillingOperation }
 
 const TABLE_PAGE_SIZE = 20
+const STRIPE_PRESET_AMOUNTS_USD = [10, 50, 100] as const
 
 const EXECUTION_STATE_OPTIONS = [
   'admitted',
@@ -416,6 +419,9 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
     props.orgRole === 'owner' ||
     props.orgRole === 'admin' ||
     props.orgRole === 'billing'
+  const canTopUpViaStripe =
+    props.orgRole === 'owner' || props.orgRole === 'admin'
+  const isOrgActive = props.organization?.status === 'active'
 
   const [activeBillingTab, setActiveBillingTab] =
     React.useState<BillingTableTab>('ledger')
@@ -429,11 +435,18 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
 
   const [thresholdDialogOpen, setThresholdDialogOpen] = React.useState(false)
   const [thresholdQuotaInput, setThresholdQuotaInput] = React.useState('')
+  const [stripeDialogOpen, setStripeDialogOpen] = React.useState(false)
+  const [stripeAmountInput, setStripeAmountInput] = React.useState('50')
+  const [stripeFallbackUrl, setStripeFallbackUrl] = React.useState<
+    string | null
+  >(null)
 
   React.useEffect(() => {
     setLedgerPage(1)
     setBillingOpsPage(1)
     setThresholdDialogOpen(false)
+    setStripeDialogOpen(false)
+    setStripeFallbackUrl(null)
     setSelectedOp(null)
   }, [activeOrgId])
 
@@ -553,6 +566,46 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
     },
   })
 
+  const stripeCheckoutMutation = useMutation({
+    retry: false,
+    mutationFn: (input: { organizationId: string; amount_usd: number }) => {
+      const currentUrl =
+        typeof window !== 'undefined' && window.location?.href
+          ? window.location.href
+          : undefined
+      return createOrgStripeCheckout(input.organizationId, {
+        amount_usd: input.amount_usd,
+        ...(currentUrl
+          ? { success_url: currentUrl, cancel_url: currentUrl }
+          : {}),
+      })
+    },
+    onSuccess: (result) => {
+      if (typeof window !== 'undefined' && result.checkout_url) {
+        const popup = window.open(
+          result.checkout_url,
+          '_blank',
+          'noopener,noreferrer'
+        )
+        if (!popup) {
+          setStripeFallbackUrl(result.checkout_url)
+          return
+        }
+      }
+      setStripeFallbackUrl(null)
+      setStripeDialogOpen(false)
+      toast.success(t('Redirecting to Stripe Checkout...'))
+    },
+    onError: (error) => {
+      handleServerError(
+        error,
+        t(
+          'Stripe checkout is not available right now. Please contact an administrator.'
+        )
+      )
+    },
+  })
+
   const accountSummary = accountQuery.data ?? null
   const account = accountSummary?.account ?? null
 
@@ -573,6 +626,23 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
       organizationId: activeOrgId,
       low_balance_threshold_quota: parsedThreshold,
       expected_version: account.version,
+    })
+  }
+
+  const parsedStripeAmount = Number.parseFloat(stripeAmountInput.trim())
+  const isStripeAmountValid =
+    Number.isFinite(parsedStripeAmount) && parsedStripeAmount > 0
+
+  const handleStripeCheckoutSubmit = (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault()
+    if (!activeOrgId || !canTopUpViaStripe || !isOrgActive) return
+    if (!isStripeAmountValid) return
+    setStripeFallbackUrl(null)
+    stripeCheckoutMutation.mutate({
+      organizationId: activeOrgId,
+      amount_usd: parsedStripeAmount,
     })
   }
 
@@ -1204,6 +1274,17 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
                 aria-label={t('Copy organization ID')}
               />
             </div>
+            {canTopUpViaStripe && (
+              <Button
+                type='button'
+                size='sm'
+                disabled={!isOrgActive}
+                onClick={() => setStripeDialogOpen(true)}
+              >
+                <CreditCard className='mr-1.5 size-3.5' aria-hidden='true' />
+                {t('Top Up via Stripe')}
+              </Button>
+            )}
             {canAccessOrgBilling && (
               <Button
                 type='button'
@@ -1677,6 +1758,102 @@ export function MaaSBillingPanel(props: MaaSBillingPanelProps) {
               disabled={updateThresholdMutation.isPending || !isThresholdValid}
             >
               {t('Save Threshold')}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Self-Serve Stripe Checkout Dialog */}
+      <Dialog
+        open={stripeDialogOpen}
+        onOpenChange={(open) => {
+          setStripeDialogOpen(open)
+          if (!open) {
+            setStripeFallbackUrl(null)
+          }
+        }}
+        title={t('Top Up via Stripe')}
+        description={t(
+          'Add prepaid balance to this organization using Stripe Checkout.'
+        )}
+      >
+        <form
+          className='flex flex-col gap-4'
+          data-testid='maas-stripe-checkout-form'
+          onSubmit={handleStripeCheckoutSubmit}
+        >
+          <div className='flex flex-col gap-2'>
+            <Label>{t('Preset Amounts')}</Label>
+            <div className='flex flex-wrap gap-2'>
+              {STRIPE_PRESET_AMOUNTS_USD.map((preset) => (
+                <Button
+                  key={preset}
+                  type='button'
+                  size='sm'
+                  variant={parsedStripeAmount === preset ? 'default' : 'outline'}
+                  onClick={() => setStripeAmountInput(String(preset))}
+                >
+                  ${preset}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-stripe-amount-usd'>{t('Amount (USD)')}</Label>
+            <Input
+              id='maas-stripe-amount-usd'
+              type='number'
+              min={1}
+              step='any'
+              value={stripeAmountInput}
+              onChange={(event) => setStripeAmountInput(event.target.value)}
+              required
+            />
+          </div>
+
+          {stripeFallbackUrl && (
+            <Alert data-testid='maas-stripe-popup-fallback'>
+              <AlertTriangle className='size-4' aria-hidden='true' />
+              <AlertTitle>{t('Popup blocked by browser')}</AlertTitle>
+              <AlertDescription className='flex flex-col gap-2'>
+                <span>
+                  {t(
+                    'Your browser blocked the Stripe Checkout window. Click the link below to continue.'
+                  )}
+                </span>
+                <a
+                  href={stripeFallbackUrl}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  className='text-primary font-medium underline underline-offset-4'
+                >
+                  {t('Open Stripe Checkout')}
+                </a>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => {
+                setStripeDialogOpen(false)
+                setStripeFallbackUrl(null)
+              }}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                stripeCheckoutMutation.isPending ||
+                !isStripeAmountValid ||
+                !isOrgActive
+              }
+            >
+              {t('Proceed to Checkout')}
             </Button>
           </div>
         </form>

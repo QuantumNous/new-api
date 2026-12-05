@@ -70,6 +70,7 @@ import {
   createAdminOrgDeposit,
   createAdminPriceRevision,
   getAdminMarginSummary,
+  listAdminOrganizations,
   listAdminPriceRevisions,
   listAdminStuckPayments,
   maasAdminP2QueryKeys,
@@ -94,7 +95,10 @@ export type RequestOrgDepositProofFn = (context: {
   amount_quota: number
 }) => Promise<string | null>
 
+export type PricingWatchdogSection = 'all' | 'pricing' | 'operations'
+
 export interface MaaSAdminPricingWatchdogPanelProps {
+  section?: PricingWatchdogSection
   canRead?: boolean
   canWrite?: boolean
   canPublish?: boolean
@@ -130,6 +134,10 @@ export function MaaSAdminPricingWatchdogPanel(
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const verification = useSecureVerification()
+
+  const section = props.section ?? 'all'
+  const showPricing = section === 'all' || section === 'pricing'
+  const showOperations = section === 'all' || section === 'operations'
 
   const canRead = props.canRead ?? false
   const canWrite = props.canWrite ?? false
@@ -185,13 +193,13 @@ export function MaaSAdminPricingWatchdogPanel(
   const priceRevisionsQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.priceRevisions(priceListParams),
     queryFn: ({ signal }) => listAdminPriceRevisions(priceListParams, signal),
-    enabled: canRead,
+    enabled: canRead && showPricing,
   })
 
   const marginSummaryQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.marginSummary(),
     queryFn: ({ signal }) => getAdminMarginSummary(undefined, signal),
-    enabled: canRead,
+    enabled: canRead && showOperations,
   })
 
   const stuckPaymentsQuery = useQuery({
@@ -203,8 +211,20 @@ export function MaaSAdminPricingWatchdogPanel(
         { older_than_seconds: STUCK_PAYMENT_THRESHOLD_SECONDS },
         signal
       ),
-    enabled: canRead,
+    enabled: canRead && showOperations,
   })
+
+  const organizationsQuery = useQuery({
+    queryKey: maasAdminP2QueryKeys.organizations({ page: 1, size: 100 }),
+    queryFn: ({ signal }) =>
+      listAdminOrganizations({ page: 1, size: 100 }, signal),
+    enabled: canRead && showOperations && orgDepositDialogOpen,
+  })
+
+  const organizationOptions = React.useMemo(
+    () => organizationsQuery.data?.items ?? [],
+    [organizationsQuery.data?.items]
+  )
 
   const publishedSaleRevisionsQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.priceRevisions({
@@ -225,7 +245,7 @@ export function MaaSAdminPricingWatchdogPanel(
         },
         signal
       ),
-    enabled: canRead,
+    enabled: canRead && showPricing,
   })
 
   const publishedCostRevisionsQuery = useQuery({
@@ -247,7 +267,7 @@ export function MaaSAdminPricingWatchdogPanel(
         },
         signal
       ),
-    enabled: canRead,
+    enabled: canRead && showPricing,
   })
 
   const priceRevisions = React.useMemo(
@@ -912,71 +932,74 @@ export function MaaSAdminPricingWatchdogPanel(
   return (
     <div className='flex flex-col gap-6'>
       {/* Price Revisions & Anti-Inversion Gate */}
-      <TitledCard
-        title={t('Price Revisions')}
-        description={t(
-          'Immutable sale and cost billing expressions with static anti-inversion checks.'
-        )}
-        icon={<DollarSign className='size-5' aria-hidden='true' />}
-        action={
-          <div className='flex flex-wrap items-center gap-2'>
-            <NativeSelect
-              id='maas-admin-price-kind-filter'
-              aria-label={t('Filter by Kind')}
-              value={kindFilter}
-              onChange={(event) => {
-                setKindFilter(event.target.value as KindFilter)
-                setPricePage(1)
-              }}
-            >
-              <NativeSelectOption value='all'>{t('All')}</NativeSelectOption>
-              <NativeSelectOption value='sale'>{t('Sale')}</NativeSelectOption>
-              <NativeSelectOption value='cost'>{t('Cost')}</NativeSelectOption>
-            </NativeSelect>
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={!canRead}
-              onClick={handleOpenAntiInversionDialog}
-            >
-              <ShieldAlert className='mr-1.5 size-4' aria-hidden='true' />
-              {t('Anti-Inversion Check')}
-            </Button>
+      {showPricing && (
+        <TitledCard
+          title={t('Price Revisions')}
+          description={t(
+            'Immutable sale and cost billing expressions with static anti-inversion checks.'
+          )}
+          icon={<DollarSign className='size-5' aria-hidden='true' />}
+          action={
+            <div className='flex flex-wrap items-center gap-2'>
+              <NativeSelect
+                id='maas-admin-price-kind-filter'
+                aria-label={t('Filter by Kind')}
+                value={kindFilter}
+                onChange={(event) => {
+                  setKindFilter(event.target.value as KindFilter)
+                  setPricePage(1)
+                }}
+              >
+                <NativeSelectOption value='all'>{t('All')}</NativeSelectOption>
+                <NativeSelectOption value='sale'>{t('Sale')}</NativeSelectOption>
+                <NativeSelectOption value='cost'>{t('Cost')}</NativeSelectOption>
+              </NativeSelect>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!canRead}
+                onClick={handleOpenAntiInversionDialog}
+              >
+                <ShieldAlert className='mr-1.5 size-4' aria-hidden='true' />
+                {t('Anti-Inversion Check')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                disabled={!canWrite}
+                onClick={() => setCreateDialogOpen(true)}
+              >
+                <Plus className='mr-1.5 size-4' aria-hidden='true' />
+                {t('Create Price Revision')}
+              </Button>
+            </div>
+          }
+        >
+          {renderPriceRevisionsContent()}
+        </TitledCard>
+      )}
+
+      {/* Commercial Watchdogs */}
+      {showOperations && (
+        <TitledCard
+          title={t('Commercial Watchdogs')}
+          description={t(
+            'Daily gross margin telemetry, ledger reconciliation, stuck payment alerts, and outbox replay.'
+          )}
+          icon={<Activity className='size-5' aria-hidden='true' />}
+          action={
             <Button
               type='button'
               size='sm'
               disabled={!canWrite}
-              onClick={() => setCreateDialogOpen(true)}
+              onClick={handleOpenOrgDepositDialog}
             >
               <Plus className='mr-1.5 size-4' aria-hidden='true' />
-              {t('Create Price Revision')}
+              {t('Record Org Deposit')}
             </Button>
-          </div>
-        }
-      >
-        {renderPriceRevisionsContent()}
-      </TitledCard>
-
-      {/* Commercial Watchdogs */}
-      <TitledCard
-        title={t('Commercial Watchdogs')}
-        description={t(
-          'Daily gross margin telemetry, ledger reconciliation, stuck payment alerts, and outbox replay.'
-        )}
-        icon={<Activity className='size-5' aria-hidden='true' />}
-        action={
-          <Button
-            type='button'
-            size='sm'
-            disabled={!canWrite}
-            onClick={handleOpenOrgDepositDialog}
-          >
-            <Plus className='mr-1.5 size-4' aria-hidden='true' />
-            {t('Record Org Deposit')}
-          </Button>
-        }
-      >
+          }
+        >
         <div className='flex flex-col gap-6'>
           {/* Daily Margin Summary (24h) */}
           <div className='flex flex-col gap-2'>
@@ -1129,11 +1152,13 @@ export function MaaSAdminPricingWatchdogPanel(
             </Button>
           </form>
         </div>
-      </TitledCard>
+        </TitledCard>
+      )}
 
       {/* Create Price Revision Dialog */}
-      <Dialog
-        open={createDialogOpen}
+      {showPricing && (
+        <Dialog
+          open={createDialogOpen}
         onOpenChange={(open) => {
           setCreateDialogOpen(open)
           if (!open) {
@@ -1338,11 +1363,13 @@ export function MaaSAdminPricingWatchdogPanel(
             </Button>
           </div>
         </form>
-      </Dialog>
+        </Dialog>
+      )}
 
       {/* Anti-Inversion Check Dialog */}
-      <Dialog
-        open={antiInversionDialogOpen}
+      {showPricing && (
+        <Dialog
+          open={antiInversionDialogOpen}
         onOpenChange={(open) => {
           if (open) {
             setAntiInversionDialogOpen(true)
@@ -1487,62 +1514,102 @@ export function MaaSAdminPricingWatchdogPanel(
             </Button>
           </div>
         </form>
-      </Dialog>
+        </Dialog>
+      )}
 
       {/* Admin Record Org Deposit Dialog */}
-      <Dialog
-        open={orgDepositDialogOpen}
-        onOpenChange={(open) => {
-          setOrgDepositDialogOpen(open)
-          if (!open) {
-            setDepositOrgPublicId('')
-            setDepositBusinessKey('')
-            setDepositAmountQuota('')
-            setDepositChargeRef('')
-          }
-        }}
-        title={t('Record Org Deposit')}
-        description={t(
-          'Credit quota to an organization billing account using an idempotent business key.'
-        )}
-      >
-        <form
-          className='flex flex-col gap-4'
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (!canWrite) return
-            const trimmedOrg = depositOrgPublicId.trim()
-            const trimmedKey = depositBusinessKey.trim()
-            const parsedAmount = Number.parseInt(depositAmountQuota.trim(), 10)
-            if (
-              !trimmedOrg ||
-              !trimmedKey ||
-              !Number.isFinite(parsedAmount) ||
-              parsedAmount <= 0
-            ) {
-              return
+      {showOperations && (
+        <Dialog
+          open={orgDepositDialogOpen}
+          onOpenChange={(open) => {
+            setOrgDepositDialogOpen(open)
+            if (!open) {
+              setDepositOrgPublicId('')
+              setDepositBusinessKey('')
+              setDepositAmountQuota('')
+              setDepositChargeRef('')
             }
-            const trimmedRef = depositChargeRef.trim()
-            createOrgDepositMutation.mutate({
-              orgPublicId: trimmedOrg,
-              business_key: trimmedKey,
-              amount_quota: parsedAmount,
-              ...(trimmedRef ? { charge_ref: trimmedRef } : {}),
-            })
           }}
+          title={t('Record Org Deposit')}
+          description={t(
+            'Credit quota to an organization billing account using an idempotent business key.'
+          )}
         >
-          <div className='flex flex-col gap-1.5'>
-            <Label htmlFor='maas-admin-deposit-org-id'>
-              {t('Organization Public ID')}
-            </Label>
-            <Input
-              id='maas-admin-deposit-org-id'
-              value={depositOrgPublicId}
-              onChange={(event) => setDepositOrgPublicId(event.target.value)}
-              placeholder='org_...'
-              required
-            />
-          </div>
+          <form
+            className='flex flex-col gap-4'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!canWrite) return
+              const trimmedOrg = depositOrgPublicId.trim()
+              const trimmedKey = depositBusinessKey.trim()
+              const parsedAmount = Number.parseInt(depositAmountQuota.trim(), 10)
+              if (
+                !trimmedOrg ||
+                !trimmedKey ||
+                !Number.isFinite(parsedAmount) ||
+                parsedAmount <= 0
+              ) {
+                return
+              }
+              const trimmedRef = depositChargeRef.trim()
+              createOrgDepositMutation.mutate({
+                orgPublicId: trimmedOrg,
+                business_key: trimmedKey,
+                amount_quota: parsedAmount,
+                ...(trimmedRef ? { charge_ref: trimmedRef } : {}),
+              })
+            }}
+          >
+            {canRead && (
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-admin-deposit-org-picker'>
+                  {t('Organization Picker')}
+                </Label>
+                <NativeSelect
+                  id='maas-admin-deposit-org-picker'
+                  aria-label={t('Organization Picker')}
+                  className='w-full'
+                  value={
+                    organizationOptions.some(
+                      (org) => org.public_id === depositOrgPublicId
+                    )
+                      ? depositOrgPublicId
+                      : ''
+                  }
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setDepositOrgPublicId(event.target.value)
+                    }
+                  }}
+                >
+                  <NativeSelectOption value=''>
+                    {organizationsQuery.isLoading
+                      ? t('Loading organizations...')
+                      : t('Select an organization')}
+                  </NativeSelectOption>
+                  {organizationOptions.map((org) => (
+                    <NativeSelectOption
+                      key={org.public_id}
+                      value={org.public_id}
+                    >
+                      {`${org.name} (${org.public_id})`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-deposit-org-id'>
+                {t('Organization Public ID')}
+              </Label>
+              <Input
+                id='maas-admin-deposit-org-id'
+                value={depositOrgPublicId}
+                onChange={(event) => setDepositOrgPublicId(event.target.value)}
+                placeholder='org_...'
+                required
+              />
+            </div>
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='maas-admin-deposit-business-key'>
               {t('Business Key')}
@@ -1605,7 +1672,8 @@ export function MaaSAdminPricingWatchdogPanel(
             </Button>
           </div>
         </form>
-      </Dialog>
+        </Dialog>
+      )}
 
       <SecureVerificationDialog {...verification.dialogProps} />
     </div>

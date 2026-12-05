@@ -42,6 +42,14 @@ func isLanguageOperation(operation string) bool {
 	return operation == OperationChat || operation == OperationResponses
 }
 
+func isImageOperation(operation string) bool {
+	return operation == OperationImageGenerate || operation == OperationImageEdit
+}
+
+func isDeliverySupportedOperation(operation string) bool {
+	return isLanguageOperation(operation) || isImageOperation(operation)
+}
+
 // Readiness check statuses.
 const (
 	ReadinessStatusReady    = "ready"
@@ -2105,7 +2113,7 @@ func (s *CatalogService) evaluateRevisionReadinessTx(ctx context.Context, tx *go
 	scenarioChecks := make([]ScenarioReadinessCheck, 0, len(declaredScenarios))
 	allRoutesReady := len(declaredScenarios) > 0
 	allEvidenceReady := len(declaredScenarios) > 0 && schemaReady
-	allLanguageDeliveryReady := len(declaredScenarios) > 0
+	allDeliverySupported := len(declaredScenarios) > 0
 
 	for _, sc := range declaredScenarios {
 		routeReady := false
@@ -2134,8 +2142,8 @@ func (s *CatalogService) evaluateRevisionReadinessTx(ctx context.Context, tx *go
 			allEvidenceReady = false
 			scReasons = append(scReasons, ReasonEvidenceNotReady)
 		}
-		if !isLanguageOperation(sc.Operation) {
-			allLanguageDeliveryReady = false
+		if !isDeliverySupportedOperation(sc.Operation) {
+			allDeliverySupported = false
 			scReasons = append(scReasons, ReasonDeliveryNotReady)
 		} else if !schemaReady || !routeReady {
 			scReasons = append(scReasons, ReasonDeliveryNotReady)
@@ -2163,7 +2171,7 @@ func (s *CatalogService) evaluateRevisionReadinessTx(ctx context.Context, tx *go
 	}
 
 	deliveryCheck := ReadinessCheckItem{Status: ReadinessStatusReady, Reasons: []string{}}
-	if !schemaReady || !allRoutesReady || !allLanguageDeliveryReady {
+	if !schemaReady || !allRoutesReady || !allDeliverySupported {
 		deliveryCheck = ReadinessCheckItem{Status: ReadinessStatusNotReady, Reasons: []string{ReasonDeliveryNotReady}}
 		reasonSet[ReasonDeliveryNotReady] = struct{}{}
 	}

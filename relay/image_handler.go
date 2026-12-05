@@ -232,6 +232,11 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		imageN = common.QuotaRound(count)
 	}
 
+	if service.HasMaaSAdmittedOperation(c) {
+		service.SettleMaaSAdmittedImageOperation(c, info, imageN)
+		return nil
+	}
+
 	if usage.(*dto.Usage).TotalTokens == 0 {
 		usage.(*dto.Usage).TotalTokens = 1
 	}

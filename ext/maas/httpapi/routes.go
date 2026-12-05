@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"context"
+	"sync"
+
 	"github.com/QuantumNous/new-api/ext/maas"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -8,14 +11,81 @@ import (
 	"gorm.io/gorm"
 )
 
+// ChannelPickerItem is a lightweight host channel summary returned to admin pickers.
+type ChannelPickerItem struct {
+	ID     int      `json:"id"`
+	Name   string   `json:"name"`
+	Type   int      `json:"type"`
+	Status int      `json:"status"`
+	Models []string `json:"models"`
+}
+
+// ChannelLister lists host channels for admin pickers without ext/maas importing model.
+type ChannelLister func(ctx context.Context, query string, limit int) ([]ChannelPickerItem, error)
+
+// StripeCheckoutInput carries the parameters required to start a Stripe Checkout session
+// for a MaaS organization deposit.
+type StripeCheckoutInput struct {
+	OrganizationPublicID string
+	OrganizationName     string
+	ActorUserID          int
+	AmountUSD            float64
+	SuccessURL           string
+	CancelURL            string
+}
+
+// StripeCheckoutResult is returned to the caller after creating a Stripe Checkout session.
+type StripeCheckoutResult struct {
+	CheckoutURL string `json:"checkout_url"`
+	SessionID   string `json:"session_id"`
+}
+
+// StripeCheckoutCreator creates a Stripe Checkout session for a MaaS organization.
+type StripeCheckoutCreator func(ctx context.Context, input StripeCheckoutInput) (*StripeCheckoutResult, error)
+
+// ControlRouteOptions injects optional host callbacks into MaaS control-plane routes.
+type ControlRouteOptions struct {
+	ChannelLister         ChannelLister
+	StripeCheckoutCreator StripeCheckoutCreator
+}
+
+var (
+	defaultControlRouteOptionsMu sync.RWMutex
+	defaultControlRouteOptions   ControlRouteOptions
+)
+
+// SetDefaultControlRouteOptions configures host callbacks used by RegisterMaaSControlRoutes
+// when the caller does not pass explicit ControlRouteOptions.
+func SetDefaultControlRouteOptions(opts ControlRouteOptions) {
+	defaultControlRouteOptionsMu.Lock()
+	defaultControlRouteOptions = opts
+	defaultControlRouteOptionsMu.Unlock()
+}
+
+func resolveControlRouteOptions(opts []ControlRouteOptions) ControlRouteOptions {
+	defaultControlRouteOptionsMu.RLock()
+	resolved := defaultControlRouteOptions
+	defaultControlRouteOptionsMu.RUnlock()
+	for _, opt := range opts {
+		if opt.ChannelLister != nil {
+			resolved.ChannelLister = opt.ChannelLister
+		}
+		if opt.StripeCheckoutCreator != nil {
+			resolved.StripeCheckoutCreator = opt.StripeCheckoutCreator
+		}
+	}
+	return resolved
+}
+
 // RegisterMaaSControlRoutes mounts all MaaS control-plane routes (T01–T17, K01–K05, M01–M03, A01–A07)
 // under apiRouter's /maas/v1 prefix (resulting in /api/maas/v1/...).
-func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn func() bool) {
+func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn func() bool, opts ...ControlRouteOptions) {
+	resolvedOpts := resolveControlRouteOptions(opts)
 	tenantH := newTenantHandler(maas.NewTenantService(db))
 	keyH := newKeyHandler(db, maas.NewKeyService(db))
 	policyH := newPolicyHandler(db, maas.NewPolicyService(db))
-	adminH := newAdminHandler(maas.NewCatalogService(db))
-	billingH := newBillingHandler(db)
+	adminH := newAdminHandler(maas.NewCatalogService(db), resolvedOpts.ChannelLister)
+	billingH := newBillingHandler(db, resolvedOpts.StripeCheckoutCreator)
 
 	v1 := apiRouter.Group("/maas/v1")
 	v1.Use(
@@ -46,6 +116,7 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			orgs.PATCH("/:org/billing/account", billingH.updateOrgBillingAccount)
 			orgs.GET("/:org/billing/ledger", billingH.listOrgBillingLedger)
 			orgs.GET("/:org/billing/operations", billingH.listOrgBillingOperations)
+			orgs.POST("/:org/billing/stripe-checkout", billingH.createOrgStripeCheckout)
 			orgs.GET("/:org/projects/:project/operations", billingH.listProjectOperations)
 		}
 
@@ -117,6 +188,8 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 			canBillingPublish := RequirePlatformPermission(authz.MaaSBillingPublish)
 
 			admin.POST("/organizations/:org/billing/deposits", canBillingWrite, billingH.createOrgDeposit)
+			admin.GET("/organizations", canBillingRead, billingH.listAdminOrganizations)
+			admin.GET("/channels", canRead, adminH.listChannels)
 			admin.GET("/price-revisions", canBillingRead, billingH.listPriceRevisions)
 			admin.POST("/price-revisions", canBillingWrite, billingH.createPriceRevision)
 			admin.POST("/price-revisions/:price_rev/publish", canBillingPublish, billingH.publishPriceRevision)
@@ -129,19 +202,49 @@ func RegisterMaaSControlRoutes(apiRouter *gin.RouterGroup, db *gorm.DB, readyFn 
 	}
 }
 
-// RegisterMaaSPublicRoutes mounts the MaaS public/dual-view catalog, estimate, operation, and QoS routes
-// under /maas/v1 and installs prefix-scoped JSON 404 handling for unmatched MaaS paths.
+// RegisterMaaSPublicRoutes mounts the MaaS public/dual-view catalog, estimate, operation, QoS,
+// asset, and job routes under /maas/v1 and installs prefix-scoped JSON 404 handling for unmatched MaaS paths.
 func RegisterMaaSPublicRoutes(router *gin.Engine, db *gorm.DB, readyFn func() bool) {
 	router.Use(MaaSPrefixNotFoundMiddleware())
 
 	catalogH := newCatalogHandler(maas.NewCatalogService(db))
-	billingH := newBillingHandler(db)
+	billingH := newBillingHandler(db, nil)
+	assetH := newAssetHandler(db)
+	jobH := newJobHandler(db)
 
 	v1 := router.Group("/maas/v1")
 	v1.Use(RequireMaaSReady(readyFn))
 	{
 		v1.POST("/estimates", middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db), billingH.estimateOperation)
 		v1.GET("/operations/:operation", middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db), billingH.getOperation)
+
+		assets := v1.Group("/assets")
+		assets.Use(middleware.GlobalAPIRateLimit())
+		{
+			// Signed HMAC token transfer endpoints (no Bearer required; token verifies scope/expiry/asset).
+			assets.PUT("/:asset/upload", assetH.putSignedUpload)
+			assets.GET("/:asset/download", assetH.getSignedDownload)
+
+			// Authenticated project-scoped asset control endpoints.
+			authedAssets := assets.Group("")
+			authedAssets.Use(ResolveCatalogPrincipal(db))
+			{
+				authedAssets.POST("/upload-intents", assetH.createUploadIntent)
+				authedAssets.POST("/:asset/complete", assetH.completeUpload)
+				authedAssets.GET("", assetH.listAssets)
+				authedAssets.GET("/:asset", assetH.getAsset)
+				authedAssets.POST("/:asset/download-url", assetH.createDownloadURL)
+				authedAssets.DELETE("/:asset", assetH.deleteAsset)
+			}
+		}
+
+		jobs := v1.Group("/jobs")
+		jobs.Use(middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db))
+		{
+			jobs.POST("", jobH.createJob)
+			jobs.GET("", jobH.listJobs)
+			jobs.GET("/:job", jobH.getJob)
+		}
 
 		catalog := v1.Group("/catalog")
 		catalog.Use(middleware.GlobalAPIRateLimit(), ResolveCatalogPrincipal(db))

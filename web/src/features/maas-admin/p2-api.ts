@@ -206,6 +206,14 @@ export interface CreateAdminOrgDepositPayload {
   metadata?: string
 }
 
+export interface AdminOrganizationItem {
+  public_id: string
+  name: string
+  status: string
+  currency: string
+  available_quota: number
+}
+
 export const maasAdminP2QueryKeys = {
   priceRevisions: (params?: ListAdminPriceRevisionsParams) =>
     ['maas', 'admin', 'price-revisions', params ?? {}] as const,
@@ -213,6 +221,8 @@ export const maasAdminP2QueryKeys = {
     ['maas', 'admin', 'billing', 'margin-summary', params ?? {}] as const,
   stuckPayments: (params?: { older_than_seconds?: number; limit?: number }) =>
     ['maas', 'admin', 'billing', 'stuck-payments', params ?? {}] as const,
+  organizations: (params?: { q?: string; page?: number; size?: number }) =>
+    ['maas', 'admin', 'organizations', params ?? {}] as const,
 } as const
 
 function unwrapEnvelope<T>(payload: MaaSApiEnvelope<T>): T {
@@ -356,5 +366,16 @@ export async function createAdminOrgDeposit(
     payload,
     requestConfig
   )
+  return unwrapEnvelope(res.data)
+}
+
+// GET /api/maas/v1/admin/organizations
+export async function listAdminOrganizations(
+  params?: { q?: string; page?: number; size?: number },
+  signal?: AbortSignal
+): Promise<MaaSPageResult<AdminOrganizationItem>> {
+  const res = await api.get<
+    MaaSApiEnvelope<MaaSPageResult<AdminOrganizationItem>>
+  >(`${MAAS_ADMIN_BASE}/organizations`, { params, signal })
   return unwrapEnvelope(res.data)
 }

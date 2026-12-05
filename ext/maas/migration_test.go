@@ -72,8 +72,8 @@ func TestMaaSMigrationFresh(t *testing.T) {
 	require.NoError(t, MigrateMaaS(db))
 	require.NoError(t, VerifyMaaSSchema(db))
 
-	require.Len(t, AllModels(), 25)
-	require.Len(t, AllTableNames(), 25)
+	require.Len(t, AllModels(), 27)
+	require.Len(t, AllTableNames(), 27)
 	for _, table := range AllTableNames() {
 		assert.True(t, strings.HasPrefix(table, "maas_"), "table %s must use maas_ prefix", table)
 		assert.True(t, db.Migrator().HasTable(table), "table %s must exist", table)
@@ -604,6 +604,8 @@ func TestMaaSVerifySchemaMissingP2Columns(t *testing.T) {
 		&ChargeRecord{},
 		&OutboxEvent{},
 		&PaymentEvent{},
+		&Asset{},
+		&OperationAsset{},
 	))
 
 	err := VerifyMaaSSchema(db)
@@ -622,6 +624,145 @@ func TestMaaSVerifySchemaMissingP2Columns(t *testing.T) {
 	// After MigrateMaaS adds the P2 columns, VerifyMaaSSchema must succeed.
 	require.NoError(t, MigrateMaaS(db))
 	require.NoError(t, VerifyMaaSSchema(db))
+}
+
+func TestMaaSMigrationP2ToP3Upgrade(t *testing.T) {
+	db := openTestDB(t)
+
+	// Step 1: Provision a P2-only schema (25 tables, without P3 maas_assets / maas_operation_assets).
+	p2Models := []any{
+		&Organization{},
+		&OrganizationMember{},
+		&Project{},
+		&ProjectMember{},
+		&ModelProduct{},
+		&CatalogModel{},
+		&ModelRevision{},
+		&EndpointBinding{},
+		&CapabilityVerification{},
+		&ProjectModelPolicy{},
+		&ProjectKey{},
+		&PriceRevision{},
+		&BillingAccount{},
+		&FundReservation{},
+		&BudgetPeriod{},
+		&BudgetHold{},
+		&BillingOperation{},
+		&LedgerEntry{},
+		&Operation{},
+		&OperationAttempt{},
+		&IdempotencyKey{},
+		&UsageEvent{},
+		&ChargeRecord{},
+		&OutboxEvent{},
+		&PaymentEvent{},
+	}
+	require.NoError(t, db.AutoMigrate(p2Models...))
+
+	assert.False(t, db.Migrator().HasTable(Asset{}.TableName()))
+	assert.False(t, db.Migrator().HasTable(OperationAsset{}.TableName()))
+
+	// VerifyMaaSSchema must fail before P3 tables are migrated and must remain read-only.
+	err := VerifyMaaSSchema(db)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maas_assets")
+	assert.Contains(t, err.Error(), "maas_operation_assets")
+	assert.False(t, db.Migrator().HasTable(Asset{}.TableName()))
+	assert.False(t, db.Migrator().HasTable(OperationAsset{}.TableName()))
+
+	// Step 2: Populate representative P2 rows before upgrading.
+	const now int64 = 1_750_000_000
+	orgPubID, err := NewPublicID(PrefixOrganization)
+	require.NoError(t, err)
+	org := Organization{
+		PublicID:    orgPubID,
+		Name:        "P2 Org",
+		OwnerUserID: 4001,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	require.NoError(t, db.Create(&org).Error)
+
+	opPubID, err := NewPublicID(opPublicIDPrefix)
+	require.NoError(t, err)
+	op := Operation{
+		PublicID:       opPubID,
+		RootRequestID:  "req_root_p2",
+		RequestID:      "req_p2",
+		OrganizationID: org.ID,
+		ProjectID:      1,
+		OperationType:  OperationImageGenerate,
+		Scenario:       DefaultScenario,
+		RequestedModel: "acme-image-v1",
+		PayloadHash:    SHA256Hex("p2-payload"),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	require.NoError(t, db.Create(&op).Error)
+
+	// Step 3: Upgrade P2 -> P3 via MigrateMaaS twice (upgrade + idempotency).
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, MigrateMaaS(db))
+	require.NoError(t, VerifyMaaSSchema(db))
+
+	assert.True(t, db.Migrator().HasTable(Asset{}.TableName()))
+	assert.True(t, db.Migrator().HasTable(OperationAsset{}.TableName()))
+
+	// Step 4: Verify P2 rows are preserved and P3 tables enforce defaults & composite uniqueness.
+	var loadedOp Operation
+	require.NoError(t, db.First(&loadedOp, op.ID).Error)
+	assert.Equal(t, op.PublicID, loadedOp.PublicID)
+
+	assetPubID, err := NewPublicID(PrefixAsset)
+	require.NoError(t, err)
+	asset := Asset{
+		PublicID:       assetPubID,
+		OrganizationID: org.ID,
+		ProjectID:      1,
+		OwnerUserID:    4001,
+		Kind:           AssetKindInput,
+		StorageBackend: AssetStorageBackendLocal,
+		StorageKey:     "org_1/proj_1/" + assetPubID,
+		MimeType:       "image/png",
+		SizeBytes:      1024,
+		SHA256:         SHA256Hex("img-bytes"),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	require.NoError(t, db.Create(&asset).Error)
+	assert.Equal(t, int64(1), asset.Version)
+	assert.Equal(t, AssetSourceUpload, asset.Source)
+	assert.Equal(t, AssetValidationPending, asset.ValidationState)
+	assert.Equal(t, DeliveryStatePending, asset.DeliveryState)
+
+	link := OperationAsset{
+		OperationID: op.ID,
+		AssetID:     asset.ID,
+		Role:        OperationAssetRoleInput,
+		Position:    0,
+		CreatedAt:   now,
+	}
+	require.NoError(t, db.Create(&link).Error)
+
+	// Duplicate (operation_id, asset_id, role, position) must fail.
+	dupLink := OperationAsset{
+		OperationID: op.ID,
+		AssetID:     asset.ID,
+		Role:        OperationAssetRoleInput,
+		Position:    0,
+		CreatedAt:   now,
+	}
+	assert.Error(t, db.Create(&dupLink).Error, "duplicate (operation_id, asset_id, role, position) must fail")
+
+	// Different position succeeds.
+	link2 := OperationAsset{
+		OperationID: op.ID,
+		AssetID:     asset.ID,
+		Role:        OperationAssetRoleInput,
+		Position:    1,
+		CreatedAt:   now,
+	}
+	require.NoError(t, db.Create(&link2).Error)
 }
 
 func TestMaaSLogDBSameTargetGuard(t *testing.T) {

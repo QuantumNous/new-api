@@ -24,6 +24,7 @@ import {
   canPublishMaaSBilling,
   canPublishMaaSCatalog,
   canReadMaaSBilling,
+  canReadMaaSCatalog,
   canWriteMaaSBilling,
   canWriteMaaSCatalog,
 } from '@/lib/admin-permissions'
@@ -34,6 +35,7 @@ function MaaSAdminRoute() {
   return (
     <Main className='overflow-y-auto p-4 sm:p-6'>
       <MaaSAdminWorkspace
+        canRead={canReadMaaSCatalog(user)}
         canWrite={canWriteMaaSCatalog(user)}
         canPublish={canPublishMaaSCatalog(user)}
         canReadBilling={canReadMaaSBilling(user)}

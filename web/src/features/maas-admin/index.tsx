@@ -29,6 +29,7 @@ import {
   GitBranch,
   History,
   Link2,
+  Lock,
   Pencil,
   Plus,
   Rocket,
@@ -55,6 +56,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from '@/components/ui/native-select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { TitledCard } from '@/components/ui/titled-card'
 import {
@@ -80,6 +82,7 @@ import {
   createAdminRevisionBinding,
   getAdminRevisionReadiness,
   listAdminCatalogModels,
+  listAdminChannels,
   listAdminModelProducts,
   listAdminModelRevisions,
   listAdminRevisionBindings,
@@ -128,6 +131,7 @@ export type RequestPublishProofFn = (context: {
 }) => Promise<string | null>
 
 export interface MaaSAdminWorkspaceProps {
+  canRead?: boolean
   canWrite?: boolean
   canPublish?: boolean
   canReadBilling?: boolean
@@ -137,6 +141,8 @@ export interface MaaSAdminWorkspaceProps {
   requestPricePublishProof?: RequestPricePublishProofFn
   requestOrgDepositProof?: RequestOrgDepositProofFn
 }
+
+type AdminWorkspaceTab = 'catalog' | 'pricing' | 'operations'
 
 interface PublishConflictState {
   revisionId: string
@@ -257,12 +263,19 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
   const queryClient = useQueryClient()
   const verification = useSecureVerification()
 
+  const canRead = props.canRead ?? false
   const canWrite = props.canWrite ?? false
   const canPublish = props.canPublish ?? false
   const canReadBilling = props.canReadBilling ?? false
   const canWriteBilling = props.canWriteBilling ?? false
   const canPublishBilling = props.canPublishBilling ?? false
 
+  let defaultTab: AdminWorkspaceTab = 'catalog'
+  if (!canRead && canReadBilling) {
+    defaultTab = 'pricing'
+  }
+  const [activeTab, setActiveTab] =
+    React.useState<AdminWorkspaceTab>(defaultTab)
   const [productsPage, setProductsPage] = React.useState(1)
   const [modelsPage, setModelsPage] = React.useState(1)
 
@@ -366,6 +379,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         { page: productsPage, size: MAAS_ADMIN_PAGE_SIZE },
         signal
       ),
+    enabled: canRead,
   })
 
   const productOptionsQuery = useQuery({
@@ -375,7 +389,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     }),
     queryFn: ({ signal }) =>
       listAdminModelProducts({ page: 1, size: 100 }, signal),
-    enabled: canWrite,
+    enabled: canRead && canWrite,
   })
 
   const modelsQuery = useQuery({
@@ -388,6 +402,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
         { page: modelsPage, size: MAAS_ADMIN_PAGE_SIZE },
         signal
       ),
+    enabled: canRead,
   })
 
   const products = React.useMemo(
@@ -442,7 +457,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     queryKey: maasQueryKeys.adminModelRevisions(selectedModelId ?? ''),
     queryFn: ({ signal }) =>
       listAdminModelRevisions(selectedModelId as string, undefined, signal),
-    enabled: Boolean(selectedModelId),
+    enabled: canRead && Boolean(selectedModelId),
   })
 
   const revisions = React.useMemo(
@@ -464,7 +479,7 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     queryKey: maasQueryKeys.adminRevisionBindings(selectedRevisionId ?? ''),
     queryFn: ({ signal }) =>
       listAdminRevisionBindings(selectedRevisionId as string, signal),
-    enabled: Boolean(selectedRevisionId),
+    enabled: canRead && Boolean(selectedRevisionId),
   })
 
   const bindings = React.useMemo(
@@ -481,8 +496,19 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     queryKey: maasQueryKeys.adminRevisionReadiness(selectedRevisionId ?? ''),
     queryFn: ({ signal }) =>
       getAdminRevisionReadiness(selectedRevisionId as string, signal),
-    enabled: Boolean(selectedRevisionId),
+    enabled: canRead && Boolean(selectedRevisionId),
   })
+
+  const channelsQuery = useQuery({
+    queryKey: ['maas', 'admin', 'channels', { limit: 100 }] as const,
+    queryFn: ({ signal }) => listAdminChannels({ limit: 100 }, signal),
+    enabled: canRead && createBindingDialogOpen,
+  })
+
+  const channelOptions = React.useMemo(
+    () => channelsQuery.data?.items ?? [],
+    [channelsQuery.data?.items]
+  )
 
   const publishedSalePricesQuery = useQuery({
     queryKey: maasAdminP2QueryKeys.priceRevisions({
@@ -1490,22 +1516,6 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     [canWrite, handleOpenAttestDialog, locale, selectedBindingId, t]
   )
 
-  if (productsQuery.isLoading || modelsQuery.isLoading) {
-    return <LoadingState message={t('Loading catalog governance...')} />
-  }
-
-  if (productsQuery.isError || modelsQuery.isError) {
-    return (
-      <ErrorState
-        title={t('Failed to load catalog governance')}
-        onRetry={() => {
-          void productsQuery.refetch()
-          void modelsQuery.refetch()
-        }}
-      />
-    )
-  }
-
   const readinessEntries: Array<[string, ReadinessCheckItem]> =
     readinessQuery.data?.checks
       ? Object.entries(readinessQuery.data.checks)
@@ -1683,174 +1693,241 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
     )
   }
 
-  return (
-    <div className='flex flex-col gap-6'>
-      {/* Model Products (A01) */}
-      <TitledCard
-        title={t('Model Products')}
-        description={t('Developer product families managed by platform admins.')}
-        icon={<Boxes className='size-5' aria-hidden='true' />}
-        action={
-          <Button
-            type='button'
-            size='sm'
-            disabled={!canWrite}
-            onClick={() => setCreateProductDialogOpen(true)}
-          >
-            <Plus className='mr-1.5 size-4' aria-hidden='true' />
-            {t('Create Product')}
-          </Button>
-        }
-      >
-        <StaticDataTable
-          columns={productColumns}
-          data={products}
-          getRowKey={(row) => row.public_id}
-          emptyContent={
-            <EmptyState
-              className='min-h-[120px]'
-              title={t('No model products yet')}
-            />
-          }
+  const renderCatalogTabContent = () => {
+    if (!canRead) {
+      return (
+        <Alert data-testid='maas-admin-catalog-readonly-notice'>
+          <Lock className='size-4' aria-hidden='true' />
+          <AlertTitle>{t('Restricted Access')}</AlertTitle>
+          <AlertDescription>
+            {t('Catalog administration requires maas.catalog:read permission.')}
+          </AlertDescription>
+        </Alert>
+      )
+    }
+    if (productsQuery.isLoading || modelsQuery.isLoading) {
+      return <LoadingState message={t('Loading catalog governance...')} />
+    }
+    if (productsQuery.isError || modelsQuery.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load catalog governance')}
+          onRetry={() => {
+            void productsQuery.refetch()
+            void modelsQuery.refetch()
+          }}
         />
-        <TablePagination
-          page={productsPage}
-          pageSize={productsQuery.data?.size || MAAS_ADMIN_PAGE_SIZE}
-          total={productsQuery.data?.total ?? 0}
-          onPageChange={setProductsPage}
-          testId='maas-products-pagination'
-        />
-      </TitledCard>
-
-      {/* Catalog Models (A02) */}
-      <TitledCard
-        title={t('Catalog Models')}
-        description={t('Strict public model identities and preview pointers.')}
-        icon={<GitBranch className='size-5' aria-hidden='true' />}
-        action={
-          <Button
-            type='button'
-            size='sm'
-            disabled={!canWrite || productOptions.length === 0}
-            onClick={handleOpenCreateModelDialog}
-          >
-            <Plus className='mr-1.5 size-4' aria-hidden='true' />
-            {t('Create Catalog Model')}
-          </Button>
-        }
-      >
-        <StaticDataTable
-          columns={modelColumns}
-          data={models}
-          getRowKey={(row) => row.public_id}
-          emptyContent={
-            <EmptyState
-              className='min-h-[120px]'
-              title={t('No catalog models yet')}
-            />
-          }
-        />
-        <TablePagination
-          page={modelsPage}
-          pageSize={modelsQuery.data?.size || MAAS_ADMIN_PAGE_SIZE}
-          total={modelsQuery.data?.total ?? 0}
-          onPageChange={setModelsPage}
-          testId='maas-models-pagination'
-        />
-      </TitledCard>
-
-      {/* Revisions (A03 / A07) */}
-      {selectedModelId && (
+      )
+    }
+    return (
+      <>
+        {/* Model Products (A01) */}
         <TitledCard
-          title={t('Model Revisions')}
+          title={t('Model Products')}
           description={t(
-            'Draft validation, capability contract hashes, and release governance.'
+            'Developer product families managed by platform admins.'
           )}
-          icon={<ClipboardCheck className='size-5' aria-hidden='true' />}
+          icon={<Boxes className='size-5' aria-hidden='true' />}
           action={
             <Button
               type='button'
               size='sm'
               disabled={!canWrite}
-              onClick={handleOpenCreateRevisionDialog}
+              onClick={() => setCreateProductDialogOpen(true)}
             >
               <Plus className='mr-1.5 size-4' aria-hidden='true' />
-              {t('Create Revision')}
+              {t('Create Product')}
             </Button>
           }
         >
-          {publishConflict && (
-            <Alert
-              variant='destructive'
-              className='mb-4'
-              data-testid='maas-publish-conflict-alert'
-            >
-              <AlertTriangle className='size-4' aria-hidden='true' />
-              <AlertTitle>
-                {publishConflict.status
-                  ? `${publishConflict.status} ${publishConflict.code ?? ''}`.trim()
-                  : (publishConflict.code ?? t('Publish blocked'))}
-              </AlertTitle>
-              <AlertDescription>{publishConflict.message}</AlertDescription>
-            </Alert>
-          )}
-
-          {renderRevisionsContent()}
+          <StaticDataTable
+            columns={productColumns}
+            data={products}
+            getRowKey={(row) => row.public_id}
+            emptyContent={
+              <EmptyState
+                className='min-h-[120px]'
+                title={t('No model products yet')}
+              />
+            }
+          />
+          <TablePagination
+            page={productsPage}
+            pageSize={productsQuery.data?.size || MAAS_ADMIN_PAGE_SIZE}
+            total={productsQuery.data?.total ?? 0}
+            onPageChange={setProductsPage}
+            testId='maas-products-pagination'
+          />
         </TitledCard>
-      )}
 
-      {/* A06 Readiness & A04/A05 Endpoint Bindings */}
-      {selectedRevisionId && (
-        <div className='grid gap-6 lg:grid-cols-2'>
+        {/* Catalog Models (A02) */}
+        <TitledCard
+          title={t('Catalog Models')}
+          description={t('Strict public model identities and preview pointers.')}
+          icon={<GitBranch className='size-5' aria-hidden='true' />}
+          action={
+            <Button
+              type='button'
+              size='sm'
+              disabled={!canWrite || productOptions.length === 0}
+              onClick={handleOpenCreateModelDialog}
+            >
+              <Plus className='mr-1.5 size-4' aria-hidden='true' />
+              {t('Create Catalog Model')}
+            </Button>
+          }
+        >
+          <StaticDataTable
+            columns={modelColumns}
+            data={models}
+            getRowKey={(row) => row.public_id}
+            emptyContent={
+              <EmptyState
+                className='min-h-[120px]'
+                title={t('No catalog models yet')}
+              />
+            }
+          />
+          <TablePagination
+            page={modelsPage}
+            pageSize={modelsQuery.data?.size || MAAS_ADMIN_PAGE_SIZE}
+            total={modelsQuery.data?.total ?? 0}
+            onPageChange={setModelsPage}
+            testId='maas-models-pagination'
+          />
+        </TitledCard>
+
+        {/* Revisions (A03 / A07) */}
+        {selectedModelId && (
           <TitledCard
-            title={t('Publication Readiness')}
+            title={t('Model Revisions')}
             description={t(
-              'Per-gate checks for schema, route, evidence, pricing, funding, and delivery.'
+              'Draft validation, capability contract hashes, and release governance.'
             )}
             icon={<ClipboardCheck className='size-5' aria-hidden='true' />}
-          >
-            {renderReadinessContent()}
-          </TitledCard>
-
-          <TitledCard
-            title={t('Endpoint Bindings')}
-            description={t(
-              'Upstream channel bindings and manual attestation records.'
-            )}
-            icon={<Link2 className='size-5' aria-hidden='true' />}
             action={
               <Button
                 type='button'
                 size='sm'
                 disabled={!canWrite}
-                onClick={handleOpenCreateBindingDialog}
+                onClick={handleOpenCreateRevisionDialog}
               >
                 <Plus className='mr-1.5 size-4' aria-hidden='true' />
-                {t('Add Endpoint Binding')}
+                {t('Create Revision')}
               </Button>
             }
           >
-            {renderBindingsContent()}
+            {publishConflict && (
+              <Alert
+                variant='destructive'
+                className='mb-4'
+                data-testid='maas-publish-conflict-alert'
+              >
+                <AlertTriangle className='size-4' aria-hidden='true' />
+                <AlertTitle>
+                  {publishConflict.status
+                    ? `${publishConflict.status} ${publishConflict.code ?? ''}`.trim()
+                    : (publishConflict.code ?? t('Publish blocked'))}
+                </AlertTitle>
+                <AlertDescription>{publishConflict.message}</AlertDescription>
+              </Alert>
+            )}
+
+            {renderRevisionsContent()}
           </TitledCard>
-        </div>
-      )}
+        )}
 
-      {/* A05 Verification History Panel */}
-      {selectedBinding && (
-        <BindingVerificationsPanel
-          binding={selectedBinding}
-          onClose={() => setSelectedBindingId(null)}
-        />
-      )}
+        {/* A06 Readiness & A04/A05 Endpoint Bindings */}
+        {selectedRevisionId && (
+          <div className='grid gap-6 lg:grid-cols-2'>
+            <TitledCard
+              title={t('Publication Readiness')}
+              description={t(
+                'Per-gate checks for schema, route, evidence, pricing, funding, and delivery.'
+              )}
+              icon={<ClipboardCheck className='size-5' aria-hidden='true' />}
+            >
+              {renderReadinessContent()}
+            </TitledCard>
 
-      {/* P2 Pricing Revisions, Anti-Inversion Gate & Commercial Watchdogs */}
-      <MaaSAdminPricingWatchdogPanel
-        canRead={canReadBilling}
-        canWrite={canWriteBilling}
-        canPublish={canPublishBilling}
-        requestPricePublishProof={props.requestPricePublishProof}
-        requestOrgDepositProof={props.requestOrgDepositProof}
-      />
+            <TitledCard
+              title={t('Endpoint Bindings')}
+              description={t(
+                'Upstream channel bindings and manual attestation records.'
+              )}
+              icon={<Link2 className='size-5' aria-hidden='true' />}
+              action={
+                <Button
+                  type='button'
+                  size='sm'
+                  disabled={!canWrite}
+                  onClick={handleOpenCreateBindingDialog}
+                >
+                  <Plus className='mr-1.5 size-4' aria-hidden='true' />
+                  {t('Add Endpoint Binding')}
+                </Button>
+              }
+            >
+              {renderBindingsContent()}
+            </TitledCard>
+          </div>
+        )}
+
+        {/* A05 Verification History Panel */}
+        {selectedBinding && (
+          <BindingVerificationsPanel
+            binding={selectedBinding}
+            onClose={() => setSelectedBindingId(null)}
+          />
+        )}
+      </>
+    )
+  }
+
+  return (
+    <div className='flex flex-col gap-6'>
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as AdminWorkspaceTab)}
+      >
+        <TabsList>
+          <TabsTrigger value='catalog'>{t('Catalog & Bindings')}</TabsTrigger>
+          <TabsTrigger value='pricing'>
+            {t('Pricing & Anti-Inversion')}
+          </TabsTrigger>
+          <TabsTrigger value='operations'>
+            {t('Deposits & Operations')}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value='catalog' className='flex flex-col gap-6 pt-4'>
+          {renderCatalogTabContent()}
+        </TabsContent>
+
+        <TabsContent value='pricing' className='pt-4'>
+          {/* P2 Pricing Revisions & Anti-Inversion Gate */}
+          <MaaSAdminPricingWatchdogPanel
+            section='pricing'
+            canRead={canReadBilling}
+            canWrite={canWriteBilling}
+            canPublish={canPublishBilling}
+            requestPricePublishProof={props.requestPricePublishProof}
+            requestOrgDepositProof={props.requestOrgDepositProof}
+          />
+        </TabsContent>
+
+        <TabsContent value='operations' className='pt-4'>
+          {/* P2 Deposits, Margin Summary, Reconciliation, Stuck Payments & Outbox Replay */}
+          <MaaSAdminPricingWatchdogPanel
+            section='operations'
+            canRead={canReadBilling}
+            canWrite={canWriteBilling}
+            canPublish={canPublishBilling}
+            requestPricePublishProof={props.requestPricePublishProof}
+            requestOrgDepositProof={props.requestOrgDepositProof}
+          />
+        </TabsContent>
+      </Tabs>
 
       {/* A01 Create Product Dialog */}
       <Dialog
@@ -2258,6 +2335,41 @@ export function MaaSAdminWorkspace(props: MaaSAdminWorkspaceProps) {
             })
           }}
         >
+          {canRead && (
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='maas-admin-binding-channel-picker'>
+                {t('Channel Picker')}
+              </Label>
+              <NativeSelect
+                id='maas-admin-binding-channel-picker'
+                aria-label={t('Channel Picker')}
+                className='w-full'
+                value={
+                  channelOptions.some(
+                    (ch) => String(ch.id) === bindingChannelId
+                  )
+                    ? bindingChannelId
+                    : ''
+                }
+                onChange={(event) => {
+                  if (event.target.value) {
+                    setBindingChannelId(event.target.value)
+                  }
+                }}
+              >
+                <NativeSelectOption value=''>
+                  {channelsQuery.isLoading
+                    ? t('Loading channels...')
+                    : t('Select a channel')}
+                </NativeSelectOption>
+                {channelOptions.map((ch) => (
+                  <NativeSelectOption key={ch.id} value={String(ch.id)}>
+                    {`#${ch.id} — ${ch.name}`}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='maas-admin-binding-channel-id'>
               {t('Channel ID')}

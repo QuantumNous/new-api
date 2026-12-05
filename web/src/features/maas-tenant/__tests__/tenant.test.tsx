@@ -1051,8 +1051,14 @@ describe('MaaSTenantWorkspace', () => {
       initialProjectId: 'proj_one',
     })
 
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Model Policies' })
+    )
     const addPolicyBtn = await screen.findByRole('button', {
       name: /Add Model Policy/i,
+    })
+    await waitFor(() => {
+      expect(policyFetchCount).toBeGreaterThan(0)
     })
     const initialFetches = policyFetchCount
     fireEvent.click(addPolicyBtn)
@@ -1187,6 +1193,11 @@ describe('MaaSTenantWorkspace', () => {
       initialProjectId: 'proj_one',
     })
 
+    // Switch to Model Policies tab
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Model Policies' })
+    )
+
     // Table shows public_model_id instead of raw model_id
     expect(await screen.findByText('gpt-4o-preview')).toBeInTheDocument()
 
@@ -1218,8 +1229,13 @@ describe('MaaSTenantWorkspace', () => {
       )
     })
 
+    // Switch back to Overview tab for K02 cancel test
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+
     // K02 cancel resets keyName and expirationMode
-    fireEvent.click(screen.getByRole('button', { name: /Create Project Key/i }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Create Project Key/i })
+    )
     fireEvent.change(await screen.findByLabelText('Key Name'), {
       target: { value: 'Temporary Name' },
     })
@@ -1436,6 +1452,9 @@ describe('MaaSTenantWorkspace', () => {
       requestTransferOwnershipProof: transferProofSpy,
     })
 
+    // Switch to Members tab
+    fireEvent.click(await screen.findByRole('tab', { name: 'Members' }))
+
     // Add organization member (T06)
     const addOrgMemberBtn = await screen.findByRole('button', {
       name: /Add Organization Member/i,
@@ -1556,12 +1575,11 @@ describe('MaaSTenantWorkspace', () => {
       initialProjectId: 'proj_one',
     })
 
-    // Key scopes summary & pagination controls are visible
+    // Key scopes summary & pagination controls are visible on Overview tab
     expect(
       await screen.findByText('1 models / 1 scenarios')
     ).toBeInTheDocument()
     expect(screen.getByTestId('maas-keys-pagination')).toBeInTheDocument()
-    expect(screen.getByTestId('maas-policies-pagination')).toBeInTheDocument()
 
     // Create key dialog shows non-blocking hint when 0 scopes are selected
     fireEvent.click(screen.getByRole('button', { name: /Create Project Key/i }))
@@ -1593,6 +1611,12 @@ describe('MaaSTenantWorkspace', () => {
         expect.any(Object)
       )
     })
+
+    // Switch to Model Policies tab for policy pagination & limits validation
+    fireEvent.click(screen.getByRole('tab', { name: 'Model Policies' }))
+    expect(
+      await screen.findByTestId('maas-policies-pagination')
+    ).toBeInTheDocument()
 
     // Policy limits JSON validation & submission (M02)
     fireEvent.click(screen.getByRole('button', { name: /Edit Policy/i }))
@@ -1720,6 +1744,10 @@ describe('MaaSTenantWorkspace', () => {
       initialOrganizationId: 'org_alpha',
       initialProjectId: 'proj_viewer',
     })
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Billing & Operations' })
+    )
 
     expect(
       await screen.findByTestId('maas-billing-readonly-notice')
@@ -1912,6 +1940,10 @@ describe('MaaSTenantWorkspace', () => {
       initialProjectId: 'proj_one',
     })
 
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Billing & Operations' })
+    )
+
     const availableQuotaEl = await screen.findByTestId(
       'maas-billing-available-quota'
     )
@@ -2082,6 +2114,8 @@ describe('MaaSTenantWorkspace', () => {
     const workspaceOrgId = await screen.findByTestId('maas-org-public-id')
     expect(workspaceOrgId).toHaveTextContent('org_alpha')
 
+    fireEvent.click(screen.getByRole('tab', { name: 'Billing & Operations' }))
+
     const billingOrgId = await screen.findByTestId('maas-billing-org-public-id')
     expect(billingOrgId).toHaveTextContent('org_alpha')
 
@@ -2218,6 +2252,10 @@ describe('MaaSTenantWorkspace', () => {
       initialOrganizationId: 'org_alpha',
       initialProjectId: 'proj_one',
     })
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Billing & Operations' })
+    )
 
     expect(await screen.findByText('op_failed_99')).toBeInTheDocument()
     expect(screen.getByText('Image Generation')).toBeInTheDocument()
@@ -2453,5 +2491,679 @@ describe('MaaSTenantWorkspace', () => {
         screen.queryByLabelText('Organization Name')
       ).not.toBeInTheDocument()
     })
+  })
+
+  test('renders tabbed workspace navigation and switches across overview, policies, billing, assets, and members tabs', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              account: {
+                id: 10,
+                public_id: 'ba_org_alpha',
+                organization_id: 1,
+                currency: 'USD',
+                available_quota: 50000,
+                reserved_quota: 0,
+                low_balance_threshold_quota: 10000,
+                next_entry_seq: 1,
+                status: 'active',
+                freeze_reason: '',
+                version: 1,
+                created_at: 1700000000,
+                updated_at: 1700000000,
+              },
+              low_balance_warning: false,
+            },
+          },
+        })
+      }
+      if (
+        url.endsWith('/keys') ||
+        url.endsWith('/model-policies') ||
+        url.endsWith('/members') ||
+        url.endsWith('/ledger') ||
+        url.endsWith('/operations') ||
+        url === '/maas/v1/assets' ||
+        url === '/maas/v1/jobs'
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    // Overview tab is active by default
+    expect(await screen.findByTestId('maas-workspace-tabs')).toBeInTheDocument()
+    expect(await screen.findByText('Project Keys')).toBeInTheDocument()
+
+    // Switch to Model Policies tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Model Policies' }))
+    expect(await screen.findByText('Project Model Policies')).toBeInTheDocument()
+
+    // Switch to Billing & Operations tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Billing & Operations' }))
+    expect(await screen.findByText('Organization Billing')).toBeInTheDocument()
+
+    // Switch to Assets & Image Jobs tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Assets & Image Jobs' }))
+    expect(await screen.findByText('Assets Library')).toBeInTheDocument()
+    expect(screen.getByText('Image Jobs')).toBeInTheDocument()
+
+    // Switch to Members tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Members' }))
+    expect(
+      await screen.findByRole('button', { name: /Add Organization Member/i })
+    ).toBeInTheDocument()
+  })
+
+  test('opens self-serve Stripe Checkout dialog with preset chips and redirects to checkout_url', async () => {
+    const windowOpenSpy = vi
+      .spyOn(window, 'open')
+      .mockImplementation(() => null)
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/billing/account') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              account: {
+                id: 10,
+                public_id: 'ba_org_alpha',
+                organization_id: 1,
+                currency: 'USD',
+                available_quota: 50000,
+                reserved_quota: 0,
+                low_balance_threshold_quota: 10000,
+                next_entry_seq: 1,
+                status: 'active',
+                freeze_reason: '',
+                version: 1,
+                created_at: 1700000000,
+                updated_at: 1700000000,
+              },
+              low_balance_warning: false,
+            },
+          },
+        })
+      }
+      if (
+        url.endsWith('/keys') ||
+        url.endsWith('/ledger') ||
+        url.endsWith('/operations')
+      ) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          checkout_url: 'https://checkout.stripe.com/c/pay/cs_test_123',
+          session_id: 'cs_test_123',
+        },
+      },
+    })
+
+    try {
+      renderWorkspace({
+        initialOrganizationId: 'org_alpha',
+        initialProjectId: 'proj_one',
+      })
+
+      fireEvent.click(
+        await screen.findByRole('tab', { name: 'Billing & Operations' })
+      )
+
+      const topUpBtn = await screen.findByRole('button', {
+        name: /Top Up via Stripe/i,
+      })
+      expect(topUpBtn).toBeEnabled()
+      fireEvent.click(topUpBtn)
+
+      expect(
+        await screen.findByTestId('maas-stripe-checkout-form')
+      ).toBeInTheDocument()
+
+      // Click $100 preset chip
+      fireEvent.click(screen.getByRole('button', { name: '$100' }))
+      expect(
+        (screen.getByLabelText('Amount (USD)') as HTMLInputElement).value
+      ).toBe('100')
+
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Proceed to Checkout' })
+      )
+
+      await waitFor(() => {
+        expect(mockedApi.post).toHaveBeenCalledWith(
+          '/api/maas/v1/organizations/org_alpha/billing/stripe-checkout',
+          expect.objectContaining({
+            amount_usd: 100,
+          }),
+          expect.any(Object)
+        )
+      })
+
+      await waitFor(() => {
+        expect(windowOpenSpy).toHaveBeenCalledWith(
+          'https://checkout.stripe.com/c/pay/cs_test_123',
+          '_blank',
+          'noopener,noreferrer'
+        )
+      })
+
+      // When window.open returns null (popup blocked), dialog stays open with clickable fallback link
+      const fallback = await screen.findByTestId('maas-stripe-popup-fallback')
+      expect(fallback).toBeInTheDocument()
+      const fallbackLink = screen.getByRole('link', {
+        name: 'Open Stripe Checkout',
+      })
+      expect(fallbackLink).toHaveAttribute(
+        'href',
+        'https://checkout.stripe.com/c/pay/cs_test_123'
+      )
+      expect(fallbackLink).toHaveAttribute('target', '_blank')
+      expect(fallbackLink).toHaveAttribute('rel', 'noopener noreferrer')
+    } finally {
+      windowOpenSpy.mockRestore()
+    }
+  })
+
+  test('uploads via plain fetch (no axios PUT), loads dedicated ready input assets, handles 409 delete conflict, and creates image jobs with Idempotency-Key', async () => {
+    const windowOpenSpy = vi
+      .spyOn(window, 'open')
+      .mockImplementation(() => null)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            id: 2,
+            public_id: 'ast_new_02',
+            delivery_state: 'transferring',
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    )
+
+    const readyAsset = {
+      id: 1,
+      public_id: 'ast_ready_01',
+      organization_id: 1,
+      project_id: 101,
+      owner_user_id: 10,
+      project_key_id: 0,
+      kind: 'input',
+      source: 'upload',
+      storage_backend: 'local',
+      mime_type: 'image/png',
+      size_bytes: 2048,
+      sha256: 'abc',
+      width: 512,
+      height: 512,
+      duration_ms: 0,
+      validation_state: 'validated',
+      delivery_state: 'ready',
+      expires_at: 1800000000,
+      deleted_at: 0,
+      version: 1,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    }
+
+    const existingJob = {
+      id: 'op_job_01',
+      operation_id: 77,
+      organization_id: 1,
+      project_id: 101,
+      project_key_id: 0,
+      operation_type: 'image.generate',
+      scenario: 'default',
+      requested_model: 'gpt-image-1',
+      execution_state: 'succeeded',
+      delivery_state: 'ready',
+      funding_state: 'settled',
+      max_charge_quota: 4000,
+      latency_ms: 1200,
+      version: 2,
+      assets: [
+        {
+          id: 9,
+          operation_id: 77,
+          asset_id: 2,
+          asset_public_id: 'ast_out_01',
+          role: 'output',
+          position: 0,
+          attempt_id: 1,
+          kind: 'output',
+          mime_type: 'image/png',
+          size_bytes: 4096,
+          delivery_state: 'ready',
+          created_at: 1700000050,
+        },
+      ],
+      created_at: 1700000000,
+      updated_at: 1700000050,
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/maas/v1/assets') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [readyAsset], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [existingJob], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/keys')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockImplementation((url: string) => {
+      if (url === '/maas/v1/assets/upload-intents') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              asset: { ...readyAsset, public_id: 'ast_new_02', delivery_state: 'pending' },
+              upload_token: 'tok_up_02',
+              upload_url: '/maas/v1/assets/ast_new_02/upload?token=tok_up_02',
+              expires_at: 1800000300,
+              max_bytes: 10485760,
+            },
+          },
+        })
+      }
+      if (url === '/maas/v1/assets/ast_new_02/complete') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { ...readyAsset, public_id: 'ast_new_02' },
+          },
+        })
+      }
+      if (url === '/maas/v1/assets/ast_ready_01/download-url') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              asset_public_id: 'ast_ready_01',
+              audience: 'user',
+              token: 'tok_dl_01',
+              url: '/maas/v1/assets/ast_ready_01/download?token=tok_dl_01',
+              expires_at: 1800000300,
+            },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { ...existingJob, id: 'op_job_02', execution_state: 'queued' },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected POST ${url}`))
+    })
+
+    mockedApi.delete.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          success: false,
+          code: 'conflict',
+          message: 'asset is referenced by an active operation',
+        },
+      },
+    })
+
+    try {
+      renderWorkspace({
+        initialOrganizationId: 'org_alpha',
+        initialProjectId: 'proj_one',
+      })
+
+      fireEvent.click(
+        await screen.findByRole('tab', { name: 'Assets & Image Jobs' })
+      )
+
+      // Assets & Jobs tables load with project scope query params, plus dedicated ready input assets query (size: 100)
+      expect(
+        (await screen.findAllByText('ast_ready_01')).length
+      ).toBeGreaterThanOrEqual(1)
+      expect(await screen.findByText('op_job_01')).toBeInTheDocument()
+      expect(screen.getByText('ast_out_01')).toBeInTheDocument()
+      expect(mockedApi.get).toHaveBeenCalledWith(
+        '/maas/v1/assets',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            organization_id: 'org_alpha',
+            project_id: 'proj_one',
+            page: 1,
+            size: 20,
+          }),
+        })
+      )
+      expect(mockedApi.get).toHaveBeenCalledWith(
+        '/maas/v1/assets',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            organization_id: 'org_alpha',
+            project_id: 'proj_one',
+            page: 1,
+            size: 100,
+            delivery_state: 'ready',
+          }),
+        })
+      )
+
+      // 0-byte files are rejected client-side before calling upload-intents
+      const emptyFile = new File([], 'empty.png', { type: 'image/png' })
+      const fileInput = screen.getByTestId('maas-asset-file-input')
+      fireEvent.change(fileInput, { target: { files: [emptyFile] } })
+      expect(mockedApi.post).not.toHaveBeenCalledWith(
+        '/maas/v1/assets/upload-intents',
+        expect.anything(),
+        expect.anything()
+      )
+
+      // Upload flow: intent -> plain fetch PUT signed URL (no axios api.put) -> complete
+      const file = new File(['png-bytes'], 'sample.png', { type: 'image/png' })
+      fireEvent.change(fileInput, { target: { files: [file] } })
+
+      await waitFor(() => {
+        expect(mockedApi.post).toHaveBeenCalledWith(
+          '/maas/v1/assets/upload-intents',
+          expect.objectContaining({ kind: 'input', mime_type: 'image/png' }),
+          expect.objectContaining({
+            params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          })
+        )
+      })
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledWith(
+          '/maas/v1/assets/ast_new_02/upload?token=tok_up_02',
+          expect.objectContaining({
+            method: 'PUT',
+            body: file,
+            headers: { 'Content-Type': 'image/png' },
+            credentials: 'omit',
+          })
+        )
+      })
+      expect(mockedApi.put).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(mockedApi.post).toHaveBeenCalledWith(
+          '/maas/v1/assets/ast_new_02/complete',
+          { mime_type: 'image/png' },
+          expect.objectContaining({
+            params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          })
+        )
+      })
+
+      // Signed download action
+      fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+      await waitFor(() => {
+        expect(windowOpenSpy).toHaveBeenCalledWith(
+          '/maas/v1/assets/ast_ready_01/download?token=tok_dl_01',
+          '_blank',
+          'noopener,noreferrer'
+        )
+      })
+
+      // Delete asset via ConfirmDialog + 409 conflict handling
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Confirm Delete' })
+      )
+      await waitFor(() => {
+        expect(mockedApi.delete).toHaveBeenCalledWith(
+          '/maas/v1/assets/ast_ready_01',
+          expect.objectContaining({
+            params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          })
+        )
+      })
+
+      // Create Image Job with selected ready input asset and fresh Idempotency-Key
+      fireEvent.change(screen.getByLabelText('Operation'), {
+        target: { value: 'image.edit' },
+      })
+      fireEvent.change(screen.getByLabelText('Model ID'), {
+        target: { value: 'gpt-image-1' },
+      })
+      fireEvent.change(screen.getByLabelText('Image Count'), {
+        target: { value: '2' },
+      })
+      fireEvent.change(screen.getByLabelText('Prompt'), {
+        target: { value: 'Add dramatic studio lighting' },
+      })
+      const inputAssetCheckbox = screen.getByRole('checkbox', {
+        name: /ast_ready_01/i,
+      })
+      fireEvent.click(inputAssetCheckbox)
+      fireEvent.click(screen.getByRole('button', { name: 'Create Image Job' }))
+
+      await waitFor(() => {
+        expect(mockedApi.post).toHaveBeenCalledWith(
+          '/maas/v1/jobs',
+          {
+            operation: 'image.edit',
+            model_id: 'gpt-image-1',
+            image_count: 2,
+            input_asset_ids: ['ast_ready_01'],
+            prompt: 'Add dramatic studio lighting',
+          },
+          expect.objectContaining({
+            params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+            headers: expect.objectContaining({
+              'Idempotency-Key': expect.stringMatching(/^job_/),
+            }),
+          })
+        )
+      })
+    } finally {
+      windowOpenSpy.mockRestore()
+      fetchSpy.mockRestore()
+    }
+  })
+
+  test('gates assets and jobs queries when project is suspended and disables mutation controls when can_invoke is false', async () => {
+    const suspendedProject: MaaSProject = {
+      ...projectOne,
+      public_id: 'proj_suspended',
+      name: 'Suspended Project',
+      status: 'suspended',
+    }
+    const suspendedProjectDetail: MaaSProjectDetail = {
+      organization: orgAlpha,
+      project: suspendedProject,
+      org_role: 'owner',
+      project_role: 'admin',
+      permissions: {
+        can_view: true,
+        can_manage: true,
+        can_manage_keys: true,
+        can_invoke: false,
+      },
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [suspendedProject], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_suspended') {
+        return Promise.resolve({
+          data: { success: true, data: suspendedProjectDetail },
+        })
+      }
+      if (url.endsWith('/keys')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_suspended',
+    })
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Assets & Image Jobs' })
+    )
+
+    expect(
+      await screen.findByTestId('maas-assets-jobs-inactive-notice')
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Upload Asset/i })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Create Image Job' })
+    ).toBeDisabled()
+
+    const calledUrls = mockedApi.get.mock.calls.map((call) => call[0])
+    expect(calledUrls).not.toContain('/maas/v1/assets')
+    expect(calledUrls).not.toContain('/maas/v1/jobs')
   })
 })

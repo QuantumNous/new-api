@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +39,7 @@ type testEnvelope struct {
 	Data      json.RawMessage `json:"data"`
 }
 
-func setupHTTPAPITest(t *testing.T) *testEnv {
+func setupHTTPAPITest(t *testing.T, opts ...ControlRouteOptions) *testEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -86,7 +87,7 @@ func setupHTTPAPITest(t *testing.T) *testEnv {
 	engine := gin.New()
 	engine.Use(middleware.RequestId())
 	apiGroup := engine.Group("/api")
-	RegisterMaaSControlRoutes(apiGroup, db, ready.Load)
+	RegisterMaaSControlRoutes(apiGroup, db, ready.Load, opts...)
 	RegisterMaaSPublicRoutes(engine, db, ready.Load)
 	// Simulate host SPA fallback mounted after MaaS routes.
 	engine.NoRoute(func(c *gin.Context) {
@@ -1454,7 +1455,7 @@ func TestMaaSControlRoutesHaveAccessTokenSessionRules(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, 57, len(registered), "expected exact 57 MaaS control-plane routes")
+	assert.Equal(t, 60, len(registered), "expected exact 60 MaaS control-plane routes")
 	for _, key := range middleware.AccessTokenRouteRuleKeys() {
 		if len(key) > 0 && (containsMaaSControlPath(key)) {
 			assert.True(t, registered[key], "declared MaaS rule %s has no registered route", key)
@@ -1926,4 +1927,407 @@ func TestMaaSBatch2P1Guardrails(t *testing.T) {
 
 func containsMaaSControlPath(ruleKey string) bool {
 	return len(ruleKey) > 0 && (bytes.Contains([]byte(ruleKey), []byte(" /api/maas/v1/")) || bytes.HasSuffix([]byte(ruleKey), []byte(" /api/maas/v1")))
+}
+
+func TestMaaSP3AssetsJobsAndOptionCEndpoints(t *testing.T) {
+	t.Setenv("MAAS_ASSET_STORAGE_DIR", t.TempDir())
+
+	var capturedChannelQuery string
+	var capturedChannelLimit int
+	var capturedStripeInput StripeCheckoutInput
+
+	env := setupHTTPAPITest(t, ControlRouteOptions{
+		ChannelLister: func(_ context.Context, query string, limit int) ([]ChannelPickerItem, error) {
+			capturedChannelQuery = query
+			capturedChannelLimit = limit
+			return []ChannelPickerItem{
+				{ID: 7, Name: "openai-image-prod", Type: 1, Status: 1, Models: []string{"gpt-image-1", "dall-e-3"}},
+			}, nil
+		},
+		StripeCheckoutCreator: func(_ context.Context, input StripeCheckoutInput) (*StripeCheckoutResult, error) {
+			capturedStripeInput = input
+			return &StripeCheckoutResult{
+				CheckoutURL: "https://checkout.stripe.com/c/pay/cs_test_maas_123",
+				SessionID:   "cs_test_maas_123",
+			}, nil
+		},
+	})
+
+	_, rootToken, _ := env.createUserAndSession(t, "p3-root", common.RoleRootUser)
+	ownerUser, ownerToken, ownerIdentity := env.createUserAndSession(t, "p3-owner", common.RoleCommonUser)
+	billingUser, billingToken, _ := env.createUserAndSession(t, "p3-billing", common.RoleCommonUser)
+
+	// Create organization, project, and add billing member.
+	tenantSvc := maas.NewTenantService(env.db)
+	orgDetail, err := tenantSvc.CreateOrganization(t.Context(), ownerUser.Id, maas.CreateOrganizationInput{Name: "P3 Media Org"})
+	require.NoError(t, err)
+	org := orgDetail.Organization
+	_, err = tenantSvc.AddOrganizationMember(t.Context(), ownerUser.Id, org.PublicID, maas.AddOrganizationMemberInput{
+		UserID: billingUser.Id,
+		Role:   maas.OrgRoleBilling,
+	})
+	require.NoError(t, err)
+	projDetail, err := tenantSvc.CreateProject(t.Context(), ownerUser.Id, org.PublicID, maas.CreateProjectInput{Name: "P3 Image Studio"})
+	require.NoError(t, err)
+	proj := projDetail.Project
+
+	// Fund organization ledger account so image job admission succeeds.
+	ledgerSvc := maas.NewLedgerService(env.db, nil)
+	_, err = ledgerSvc.Deposit(t.Context(), maas.DepositInput{
+		OrganizationID: org.ID,
+		BusinessKey:    "p3-httpapi-seed-deposit",
+		AmountQuota:    500_000,
+		Currency:       "USD",
+		SourceAmount:   "1.00",
+	})
+	require.NoError(t, err)
+
+	// --- Option C: GET /api/maas/v1/admin/organizations ---
+	rec, envResp := env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/organizations?q=media&page=1&size=50", ownerToken, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/organizations?q=media&page=1&size=50", rootToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var orgPage PageResponse[AdminOrganizationItem]
+	require.NoError(t, common.Unmarshal(envResp.Data, &orgPage))
+	require.Equal(t, int64(1), orgPage.Total)
+	require.Len(t, orgPage.Items, 1)
+	assert.Equal(t, org.PublicID, orgPage.Items[0].PublicID)
+	assert.Equal(t, "P3 Media Org", orgPage.Items[0].Name)
+	assert.Equal(t, maas.StatusActive, orgPage.Items[0].Status)
+	assert.Equal(t, "USD", orgPage.Items[0].Currency)
+	assert.Equal(t, int64(500_000), orgPage.Items[0].AvailableQuota)
+
+	// --- Option C: GET /api/maas/v1/admin/channels ---
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/channels?q=image&limit=25", ownerToken, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodGet, "/api/maas/v1/admin/channels?q=image&limit=25", rootToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "image", capturedChannelQuery)
+	assert.Equal(t, 25, capturedChannelLimit)
+	var chanResp struct {
+		Items []ChannelPickerItem `json:"items"`
+		Total int64               `json:"total"`
+	}
+	require.NoError(t, common.Unmarshal(envResp.Data, &chanResp))
+	require.Equal(t, int64(1), chanResp.Total)
+	require.Len(t, chanResp.Items, 1)
+	assert.Equal(t, 7, chanResp.Items[0].ID)
+	assert.Equal(t, []string{"gpt-image-1", "dall-e-3"}, chanResp.Items[0].Models)
+
+	// --- Option C: POST /api/maas/v1/organizations/:org/billing/stripe-checkout ---
+	// Billing role is read-only and must be forbidden from starting checkout.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/billing/stripe-checkout", billingToken, nil, map[string]any{
+		"amount_usd": 25.5,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "forbidden", envResp.Code)
+
+	// Invalid amount rejected with 400.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/billing/stripe-checkout", ownerToken, nil, map[string]any{
+		"amount_usd": 0,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	// Owner succeeds and receives checkout_url + session_id.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/billing/stripe-checkout", ownerToken, nil, map[string]any{
+		"amount_usd":  49.99,
+		"success_url": "https://console.example.com/maas?ok=1",
+		"cancel_url":  "https://console.example.com/maas?cancel=1",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var checkoutRes StripeCheckoutResult
+	require.NoError(t, common.Unmarshal(envResp.Data, &checkoutRes))
+	assert.Equal(t, "https://checkout.stripe.com/c/pay/cs_test_maas_123", checkoutRes.CheckoutURL)
+	assert.Equal(t, "cs_test_maas_123", checkoutRes.SessionID)
+	assert.Equal(t, org.PublicID, capturedStripeInput.OrganizationPublicID)
+	assert.Equal(t, ownerUser.Id, capturedStripeInput.ActorUserID)
+	assert.InDelta(t, 49.99, capturedStripeInput.AmountUSD, 0.0001)
+
+	// Publish an image.generate catalog model + binding + sale/cost pricing + project keys.
+	catSvc := maas.NewCatalogService(env.db)
+	prod, err := catSvc.CreateProduct(t.Context(), maas.CreateProductInput{
+		ProductKey:   "p3-image-prod",
+		Name:         "P3 Image Product",
+		DeveloperKey: "openai",
+		Status:       maas.CatalogStatusActive,
+	})
+	require.NoError(t, err)
+	mdl, err := catSvc.CreateCatalogModel(t.Context(), maas.CreateCatalogModelInput{
+		PublicModelID: "p3-image-gen-1",
+		ProductID:     prod.ID,
+		Visibility:    maas.VisibilityPublic,
+		Status:        maas.CatalogStatusActive,
+	})
+	require.NoError(t, err)
+	imgSchema := `{"modalities":["image"],"operations":[{"operation":"image.generate","scenario":"image_generation","input_modalities":["text"],"output_modalities":["image"]}]}`
+	rev, err := catSvc.CreateRevision(t.Context(), mdl.PublicID, maas.CreateRevisionInput{
+		Revision:         "2026-12-05",
+		CapabilitySchema: imgSchema,
+		SchemaVersion:    1,
+	})
+	require.NoError(t, err)
+
+	pricingSvc := maas.NewPricingService(env.db, nil)
+	salePrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:         maas.PriceKindSale,
+		TargetType:   maas.PriceTargetModelRevision,
+		TargetID:     rev.ID,
+		Revision:     "sale-v1",
+		Currency:     "USD",
+		Unit:         "task",
+		RoundingMode: maas.RoundingModeCeil,
+		Expression:   `tier("base", image_count * 0.04)`,
+	})
+	require.NoError(t, err)
+	salePrice, err = pricingSvc.PublishPriceRevision(t.Context(), salePrice.PublicID, salePrice.Version)
+	require.NoError(t, err)
+
+	rev, err = catSvc.UpdateOrValidateRevision(t.Context(), rev.PublicID, maas.UpdateRevisionInput{
+		SalePriceRevisionID: &salePrice.ID,
+		Validate:            true,
+		ExpectedVersion:     rev.Version,
+	})
+	require.NoError(t, err)
+
+	binding, err := catSvc.CreateBinding(t.Context(), rev.PublicID, maas.CreateBindingInput{
+		OperationScenarios: []maas.OperationScenario{{Operation: maas.OperationImageGenerate, Scenario: "image_generation"}},
+		ChannelID:          7,
+		UpstreamModel:      "gpt-image-1",
+		Protocol:           "openai_image",
+		Status:             maas.CatalogStatusActive,
+	})
+	require.NoError(t, err)
+	costPrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:         maas.PriceKindCost,
+		TargetType:   maas.PriceTargetEndpointBinding,
+		TargetID:     binding.ID,
+		Revision:     "cost-v1",
+		Currency:     "USD",
+		Unit:         "task",
+		RoundingMode: maas.RoundingModeCeil,
+		Expression:   `tier("base", image_count * 0.02)`,
+	})
+	require.NoError(t, err)
+	costPrice, err = pricingSvc.PublishPriceRevision(t.Context(), costPrice.PublicID, costPrice.Version)
+	require.NoError(t, err)
+	binding, err = catSvc.UpdateBinding(t.Context(), binding.PublicID, maas.UpdateBindingInput{
+		CostPriceRevisionID: &costPrice.ID,
+		ExpectedVersion:     binding.Version,
+	})
+	require.NoError(t, err)
+	nowUnix := time.Now().Unix()
+	require.NoError(t, env.db.Create(&maas.CapabilityVerification{
+		BindingID:         binding.ID,
+		Operation:         maas.OperationImageGenerate,
+		Scenario:          "image_generation",
+		EvidenceKind:      maas.EvidenceKindContractTest,
+		EvidenceRef:       "p3-httpapi-contract-test",
+		ContractHash:      rev.SchemaHash,
+		ConfigFingerprint: binding.ConfigFingerprint,
+		Result:            maas.VerificationResultPassed,
+		VerifiedAt:        nowUnix - 5,
+		ExpiresAt:         nowUnix + 3600,
+		CreatedAt:         nowUnix,
+	}).Error)
+	_, err = catSvc.PublishRevisionWithCAS(t.Context(), rev.PublicID, rev.Version)
+	require.NoError(t, err)
+
+	// Enable the image model in the project's model policy (fail-closed by default).
+	rec, _ = env.doJSON(t, http.MethodPut, "/api/maas/v1/projects/"+proj.PublicID+"/model-policies/"+mdl.PublicID, ownerToken, nil, map[string]any{
+		"status":              maas.StatusActive,
+		"operation_scenarios": []map[string]string{{"operation": maas.OperationImageGenerate, "scenario": "image_generation"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Create two project keys (key1 and key2) in the same project.
+	createKey := func(name string) maas.CreateProjectKeyResult {
+		proof := issueProof(t, ownerIdentity, service.VerificationScopeMaaSKeyCreate, service.MaaSKeyCreateContext{
+			ProjectID: proj.PublicID,
+			Name:      name,
+		})
+		r, e := env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+			"X-Security-Proof": proof,
+		}, map[string]any{
+			"name": name,
+			"scopes": []map[string]any{
+				{
+					"model_id":            mdl.PublicID,
+					"operation_scenarios": []map[string]string{{"operation": maas.OperationImageGenerate, "scenario": "image_generation"}},
+				},
+			},
+		})
+		require.Equal(t, http.StatusCreated, r.Code)
+		var out maas.CreateProjectKeyResult
+		require.NoError(t, common.Unmarshal(e.Data, &out))
+		return out
+	}
+	key1 := createKey("p3-key-1")
+	key2 := createKey("p3-key-2")
+
+	// --- P3 Assets: upload-intent -> signed PUT -> complete -> list/get -> download-url -> signed GET -> delete ---
+	// Unauthenticated upload-intent rejected with 401.
+	rec, _ = env.doJSON(t, http.MethodPost, "/maas/v1/assets/upload-intents", "", nil, map[string]any{
+		"kind":      maas.AssetKindInput,
+		"mime_type": "image/png",
+	})
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/assets/upload-intents", key1.RawKey, nil, map[string]any{
+		"kind":       maas.AssetKindInput,
+		"mime_type":  "image/png",
+		"size_bytes": 11,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, cacheControlPrivateNoStore, rec.Header().Get("Cache-Control"))
+	var intent maas.UploadIntentView
+	require.NoError(t, common.Unmarshal(envResp.Data, &intent))
+	require.NotEmpty(t, intent.Asset.PublicID)
+	require.NotEmpty(t, intent.UploadToken)
+	assert.Contains(t, intent.UploadURL, "/maas/v1/assets/"+intent.Asset.PublicID+"/upload?token=")
+
+	// Signed upload without token fails 401.
+	putReq := httptest.NewRequest(http.MethodPut, "/maas/v1/assets/"+intent.Asset.PublicID+"/upload", bytes.NewReader([]byte("hello-image")))
+	putRec := httptest.NewRecorder()
+	env.engine.ServeHTTP(putRec, putReq)
+	assert.Equal(t, http.StatusUnauthorized, putRec.Code)
+
+	// Signed upload with token (no Bearer header!) succeeds.
+	putReq = httptest.NewRequest(http.MethodPut, intent.UploadURL, bytes.NewReader([]byte("hello-image")))
+	putReq.Header.Set("Content-Type", "image/png")
+	putRec = httptest.NewRecorder()
+	env.engine.ServeHTTP(putRec, putReq)
+	require.Equal(t, http.StatusOK, putRec.Code)
+
+	// Complete upload.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/assets/"+intent.Asset.PublicID+"/complete", key1.RawKey, nil, map[string]any{
+		"width":  512,
+		"height": 512,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var completedAsset maas.AssetView
+	require.NoError(t, common.Unmarshal(envResp.Data, &completedAsset))
+	assert.Equal(t, maas.DeliveryStateReady, completedAsset.DeliveryState)
+	assert.Equal(t, maas.AssetValidationValidated, completedAsset.ValidationState)
+	assert.Equal(t, int64(11), completedAsset.SizeBytes)
+
+	// List & Get assets.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/assets?page=1&size=10", key1.RawKey, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var assetPage maas.PageResponse[maas.AssetView]
+	require.NoError(t, common.Unmarshal(envResp.Data, &assetPage))
+	require.Equal(t, int64(1), assetPage.Total)
+	assert.Equal(t, intent.Asset.PublicID, assetPage.Items[0].PublicID)
+
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/assets/"+intent.Asset.PublicID, key1.RawKey, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Issue download URL and fetch bytes via signed GET (no Bearer header!).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/assets/"+intent.Asset.PublicID+"/download-url", key1.RawKey, nil, map[string]any{
+		"audience": maas.AssetDownloadAudienceUser,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var dlView maas.DownloadURLView
+	require.NoError(t, common.Unmarshal(envResp.Data, &dlView))
+	assert.Contains(t, dlView.URL, "/maas/v1/assets/"+intent.Asset.PublicID+"/download?token=")
+
+	dlReq := httptest.NewRequest(http.MethodGet, dlView.URL, nil)
+	dlRec := httptest.NewRecorder()
+	env.engine.ServeHTTP(dlRec, dlReq)
+	require.Equal(t, http.StatusOK, dlRec.Code)
+	assert.Equal(t, cacheControlPrivateNoStore, dlRec.Header().Get("Cache-Control"))
+	assert.Equal(t, "nosniff", dlRec.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "hello-image", dlRec.Body.String())
+
+	// Delete asset.
+	rec, _ = env.doJSON(t, http.MethodDelete, "/maas/v1/assets/"+intent.Asset.PublicID, key1.RawKey, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec, _ = env.doJSON(t, http.MethodGet, "/maas/v1/assets/"+intent.Asset.PublicID, key1.RawKey, nil, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// --- P3 Jobs: POST /maas/v1/jobs, GET /maas/v1/jobs, GET /maas/v1/jobs/:job ---
+	// Missing Idempotency-Key fails 400.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, nil, map[string]any{
+		"model_id":    "p3-image-gen-1",
+		"operation":   maas.OperationImageGenerate,
+		"scenario":    "image_generation",
+		"image_count": 2,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	// Negative n and negative image_count fail 400 invalid_input.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p3-job-neg-n",
+	}, map[string]any{
+		"model_id":  "p3-image-gen-1",
+		"operation": maas.OperationImageGenerate,
+		"scenario":  "image_generation",
+		"n":         -1,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p3-job-neg-count",
+	}, map[string]any{
+		"model_id":    "p3-image-gen-1",
+		"operation":   maas.OperationImageGenerate,
+		"scenario":    "image_generation",
+		"image_count": -2,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	// Valid async job creation with Idempotency-Key header returns 201.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p3-job-idem-1",
+	}, map[string]any{
+		"model_id":    "p3-image-gen-1",
+		"operation":   maas.OperationImageGenerate,
+		"scenario":    "image_generation",
+		"image_count": 2,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, cacheControlPrivateNoStore, rec.Header().Get("Cache-Control"))
+	var createdJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &createdJob))
+	require.NotEmpty(t, createdJob.ID)
+	assert.Equal(t, maas.OperationImageGenerate, createdJob.OperationType)
+	assert.False(t, createdJob.Replayed)
+
+	// Replaying same Idempotency-Key returns 200 with Replayed=true and same ID.
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p3-job-idem-1",
+	}, map[string]any{
+		"model_id":    "p3-image-gen-1",
+		"operation":   maas.OperationImageGenerate,
+		"scenario":    "image_generation",
+		"image_count": 2,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var replayedJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &replayedJob))
+	assert.Equal(t, createdJob.ID, replayedJob.ID)
+	assert.True(t, replayedJob.Replayed)
+
+	// List jobs for key1.
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs?page=1&size=10", key1.RawKey, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var jobsPage maas.PageResponse[maas.JobView]
+	require.NoError(t, common.Unmarshal(envResp.Data, &jobsPage))
+	require.Equal(t, int64(1), jobsPage.Total)
+	assert.Equal(t, createdJob.ID, jobsPage.Items[0].ID)
+
+	// Get job succeeds for key1, returns 404 for key2 (project-key isolation).
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+createdJob.ID, key1.RawKey, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+createdJob.ID, key2.RawKey, nil, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "not_found", envResp.Code)
 }

@@ -175,13 +175,13 @@ func TestPricingService_EvaluateExpressionQuota(t *testing.T) {
 	_, svc := setupPricingTestEnv(t)
 
 	tests := []struct {
-		name         string
-		expr         string
-		usage        UsageEstimateInput
-		wantQuota    int64
-		wantTier     string
-		wantClamped  bool
-		wantErrIs    error
+		name        string
+		expr        string
+		usage       UsageEstimateInput
+		wantQuota   int64
+		wantTier    string
+		wantClamped bool
+		wantErrIs   error
 	}{
 		{
 			name: "flat_token_half_up",
@@ -824,4 +824,80 @@ func TestPricingService_TokenNormalizationAndExpandedProbeMatrix(t *testing.T) {
 	require.NotNil(t, report)
 	assert.False(t, report.Passed)
 	assert.NotEmpty(t, report.Inversions)
+}
+
+func TestPricingService_ValidateAntiInversion_ImageAndTaskProbes(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	// 1. PriceUnitImage: inverted when cost per image > sale per image.
+	saleImg := &PriceRevision{
+		PublicID:     "prc_sale_img_low",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitImage,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("image", fixed(0.04)) * image_count`,
+	}
+	costImg := &PriceRevision{
+		PublicID:     "prc_cost_img_high",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitImage,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `tier("image", fixed(0.06)) * image_count`,
+	}
+	report, err := svc.ValidateAntiInversion(ctx, saleImg, costImg, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, report)
+	assert.False(t, report.Passed)
+
+	// Verify image_count probes {1, 2, 4, 10} were all evaluated.
+	seenProbes := make(map[string]AntiInversionScenarioResult)
+	for _, sc := range report.Scenarios {
+		seenProbes[sc.Name] = sc
+	}
+	for _, name := range []string{"image_count_1", "image_count_2", "image_count_4", "image_count_10"} {
+		sc, ok := seenProbes[name]
+		require.True(t, ok, "expected probe scenario %s", name)
+		assert.True(t, sc.Inverted)
+	}
+	assert.Equal(t, int64(200_000), seenProbes["image_count_10"].SaleQuota)
+	assert.Equal(t, int64(300_000), seenProbes["image_count_10"].CostQuota)
+
+	// 2. PriceUnitTask with u("image_count"): inverted when cost > sale, passes when sale >= cost.
+	saleTaskLow := &PriceRevision{
+		PublicID:     "prc_sale_task_low",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitTask,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `u("image_count") * 0.03`,
+	}
+	costTaskHigh := &PriceRevision{
+		PublicID:     "prc_cost_task_high",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitTask,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `u("image_count") * 0.05`,
+	}
+	report, err = svc.ValidateAntiInversion(ctx, saleTaskLow, costTaskHigh, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, report)
+	assert.False(t, report.Passed)
+
+	saleTaskHealthy := &PriceRevision{
+		PublicID:     "prc_sale_task_ok",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitTask,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		Expression:   `u("image_count") * 0.08`,
+	}
+	report, err = svc.ValidateAntiInversion(ctx, saleTaskHealthy, costTaskHigh, nil)
+	require.NoError(t, err)
+	require.NotNil(t, report)
+	assert.True(t, report.Passed)
+	assert.Empty(t, report.Inversions)
 }

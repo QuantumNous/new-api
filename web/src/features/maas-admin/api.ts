@@ -165,6 +165,19 @@ export interface AdminRevisionReadiness {
   not_ready_reasons: string[]
 }
 
+export interface AdminChannelPickerItem {
+  id: number
+  name: string
+  type: number
+  status: number
+  models: string[]
+}
+
+export interface AdminChannelListResponse {
+  items: AdminChannelPickerItem[]
+  total: number
+}
+
 function unwrapEnvelope<T>(payload: MaaSApiEnvelope<T>): T {
   const checked = requireServerSuccess(payload)
   return checked.data as T
@@ -482,6 +495,21 @@ export async function publishAdminModelRevision(
     `${MAAS_ADMIN_BASE}/model-revisions/${encodeURIComponent(revisionId)}/publish`,
     payload,
     requestConfig
+  )
+  return unwrapEnvelope(res.data)
+}
+
+// ============================================================================
+// Option C: Admin Channel Picker
+// ============================================================================
+
+export async function listAdminChannels(
+  params?: { q?: string; limit?: number },
+  signal?: AbortSignal
+): Promise<AdminChannelListResponse> {
+  const res = await api.get<MaaSApiEnvelope<AdminChannelListResponse>>(
+    `${MAAS_ADMIN_BASE}/channels`,
+    { params, signal }
   )
   return unwrapEnvelope(res.data)
 }

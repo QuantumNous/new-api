@@ -25,6 +25,7 @@ import { api } from '@/lib/api'
 import type {
   AdminCapabilityVerification,
   AdminCatalogModel,
+  AdminChannelPickerItem,
   AdminEndpointBinding,
   AdminModelProduct,
   AdminModelRevision,
@@ -32,6 +33,7 @@ import type {
 } from '../api'
 import { MaaSAdminWorkspace } from '../index'
 import type {
+  AdminOrganizationItem,
   AdminPaymentEvent,
   AdminPriceRevision,
   MarginSummaryReport,
@@ -217,14 +219,68 @@ const sampleStuckPayment: AdminPaymentEvent = {
   updated_at: 1700000000,
 }
 
+const sampleChannels: AdminChannelPickerItem[] = [
+  {
+    id: 5,
+    name: 'OpenAI Primary',
+    type: 1,
+    status: 1,
+    models: ['gpt-4o', 'gpt-4o-mini'],
+  },
+  {
+    id: 12,
+    name: 'Image Relay Pool',
+    type: 1,
+    status: 1,
+    models: ['gpt-image-1'],
+  },
+]
+
+const sampleOrganizations: AdminOrganizationItem[] = [
+  {
+    public_id: 'org_alpha',
+    name: 'Alpha Labs',
+    status: 'active',
+    currency: 'USD',
+    available_quota: 250000,
+  },
+  {
+    public_id: 'org_beta',
+    name: 'Beta Studio',
+    status: 'active',
+    currency: 'USD',
+    available_quota: 50000,
+  },
+]
+
 function resolveP2DefaultGet(
   url: string,
   overrides?: {
     priceRevisions?: AdminPriceRevision[]
     marginSummary?: MarginSummaryReport
     stuckPayments?: AdminPaymentEvent[]
+    channels?: AdminChannelPickerItem[]
+    organizations?: AdminOrganizationItem[]
   }
 ) {
+  if (url === '/api/maas/v1/admin/channels') {
+    const items = overrides?.channels ?? sampleChannels
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: { items, total: items.length },
+      },
+    })
+  }
+  if (url === '/api/maas/v1/admin/organizations') {
+    const items = overrides?.organizations ?? sampleOrganizations
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: { items, total: items.length, page: 1, size: 100 },
+      },
+    })
+  }
   if (url === '/api/maas/v1/admin/price-revisions') {
     const items = overrides?.priceRevisions ?? [
       sampleSalePriceRevision,
@@ -264,6 +320,8 @@ function setupDefaultGets(overrides?: {
   priceRevisions?: AdminPriceRevision[]
   marginSummary?: MarginSummaryReport
   stuckPayments?: AdminPaymentEvent[]
+  channels?: AdminChannelPickerItem[]
+  organizations?: AdminOrganizationItem[]
 }) {
   const revisionsList = overrides?.revisions ?? [sampleRevision]
   mockedApi.get.mockImplementation((url: string) => {
@@ -352,7 +410,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace />
+        <MaaSAdminWorkspace canRead />
       </QueryClientProvider>
     )
 
@@ -383,6 +441,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -447,6 +506,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -525,6 +585,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -580,6 +641,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           requestPublishProof={requestPublishProof}
@@ -631,6 +693,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           requestPublishProof={requestPublishProof}
@@ -674,6 +737,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -764,6 +828,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -818,6 +883,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -925,6 +991,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1001,6 +1068,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1072,6 +1140,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1129,6 +1198,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1163,6 +1233,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1272,6 +1343,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1358,6 +1430,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1465,6 +1538,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1592,6 +1666,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1600,6 +1675,10 @@ describe('MaaSAdminWorkspace', () => {
           requestPricePublishProof={pricePublishProofSpy}
         />
       </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Pricing & Anti-Inversion/i })
     )
 
     expect(await screen.findByText('prc_sale_v1')).toBeInTheDocument()
@@ -1784,6 +1863,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1792,6 +1872,10 @@ describe('MaaSAdminWorkspace', () => {
           requestPricePublishProof={pricePublishProofSpy}
         />
       </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
     )
 
     // Negative margin alert
@@ -1944,6 +2028,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -1957,8 +2042,6 @@ describe('MaaSAdminWorkspace', () => {
     expect(screen.getByText('rev_v1')).toBeInTheDocument()
     expect(await screen.findByText('#200')).toBeInTheDocument()
     expect(screen.getByText('bnd_01')).toBeInTheDocument()
-    expect(await screen.findByText('#501')).toBeInTheDocument()
-    expect(screen.getByText('prc_sale_v1')).toBeInTheDocument()
 
     // Validated revision: Edit Pricing keeps capability_schema read-only and sends ONLY sale_price_revision_id + expected_version (clearing to 0)
     fireEvent.click(
@@ -2018,9 +2101,17 @@ describe('MaaSAdminWorkspace', () => {
       expect(screen.queryByLabelText('Developer Key')).not.toBeInTheDocument()
     })
 
-    // Admin Record Org Deposit dialog
+    // Verify numeric DB ID in Pricing tab
     fireEvent.click(
-      screen.getByRole('button', { name: /Record Org Deposit/i })
+      screen.getByRole('tab', { name: /Pricing & Anti-Inversion/i })
+    )
+    expect(await screen.findByText('#501')).toBeInTheDocument()
+    expect(screen.getByText('prc_sale_v1')).toBeInTheDocument()
+
+    // Admin Record Org Deposit dialog in Operations tab
+    fireEvent.click(screen.getByRole('tab', { name: /Deposits & Operations/i }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Record Org Deposit/i })
     )
     fireEvent.change(await screen.findByLabelText('Organization Public ID'), {
       target: { value: 'org_alpha' },
@@ -2062,17 +2153,29 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace canRead canWrite canPublish />
       </QueryClientProvider>
     )
 
     expect(await screen.findByText('OpenAI GPT')).toBeInTheDocument()
+
+    fireEvent.click(
+      screen.getByRole('tab', { name: /Pricing & Anti-Inversion/i })
+    )
     expect(
-      screen.getByTestId('maas-admin-billing-readonly-notice')
+      await screen.findByTestId('maas-admin-billing-readonly-notice')
     ).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: /Create Price Revision/i })
     ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: /Anti-Inversion Check/i })
+    ).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('tab', { name: /Deposits & Operations/i }))
+    expect(
+      await screen.findByTestId('maas-admin-margin-readonly-notice')
+    ).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: /Record Org Deposit/i })
     ).toBeDisabled()
@@ -2080,9 +2183,6 @@ describe('MaaSAdminWorkspace', () => {
       screen.getByRole('button', {
         name: /Run Ledger Reconciliation Watchdog/i,
       })
-    ).toBeDisabled()
-    expect(
-      screen.getByRole('button', { name: /Anti-Inversion Check/i })
     ).toBeDisabled()
 
     expect(mockedApi.get).not.toHaveBeenCalledWith(
@@ -2095,6 +2195,10 @@ describe('MaaSAdminWorkspace', () => {
     )
     expect(mockedApi.get).not.toHaveBeenCalledWith(
       '/api/maas/v1/admin/billing/stuck-payments',
+      expect.anything()
+    )
+    expect(mockedApi.get).not.toHaveBeenCalledWith(
+      '/api/maas/v1/admin/organizations',
       expect.anything()
     )
   })
@@ -2157,7 +2261,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish={false} canReadBilling />
+        <MaaSAdminWorkspace canRead canWrite canPublish={false} canReadBilling />
       </QueryClientProvider>
     )
 
@@ -2269,7 +2373,7 @@ describe('MaaSAdminWorkspace', () => {
     const queryClient = createTestQueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <MaaSAdminWorkspace canWrite canPublish />
+        <MaaSAdminWorkspace canRead canWrite canPublish />
       </QueryClientProvider>
     )
 
@@ -2355,6 +2459,7 @@ describe('MaaSAdminWorkspace', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MaaSAdminWorkspace
+          canRead
           canWrite
           canPublish
           canReadBilling
@@ -2399,8 +2504,11 @@ describe('MaaSAdminWorkspace', () => {
       )
     })
 
-    // 2. Filter price table to 'sale' only — Anti-Inversion dropdowns still show both published sale & cost filtered by target_type
-    fireEvent.change(screen.getByLabelText('Filter by Kind'), {
+    // 2. Switch to Pricing tab and filter price table to 'sale' only — Anti-Inversion dropdowns still show both published sale & cost filtered by target_type
+    fireEvent.click(
+      screen.getByRole('tab', { name: /Pricing & Anti-Inversion/i })
+    )
+    fireEvent.change(await screen.findByLabelText('Filter by Kind'), {
       target: { value: 'sale' },
     })
     fireEvent.click(
@@ -2428,5 +2536,199 @@ describe('MaaSAdminWorkspace', () => {
     expect(
       await screen.findByLabelText('Sale Price Revision Public ID')
     ).toHaveValue('prc_sale_pub')
+  })
+
+  test('loads Channel Picker in Add Endpoint Binding dialog, populates Channel ID, and preserves manual fallback', async () => {
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...sampleBinding,
+          id: 210,
+          public_id: 'bnd_picker_01',
+          channel_id: 12,
+          upstream_model: 'gpt-image-1',
+        },
+      },
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canRead canWrite canPublish />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Add Endpoint Binding/i })
+    )
+
+    const channelPicker = await screen.findByLabelText('Channel Picker')
+    await waitFor(() => {
+      expect(channelPicker).toHaveTextContent('#5 — OpenAI Primary')
+      expect(channelPicker).toHaveTextContent('#12 — Image Relay Pool')
+    })
+
+    fireEvent.change(channelPicker, { target: { value: '12' } })
+    const channelIdInput = screen.getByLabelText('Channel ID')
+    expect(channelIdInput).toHaveValue(12)
+
+    // Manual numeric input fallback overrides picker value cleanly
+    fireEvent.change(channelIdInput, { target: { value: '99' } })
+    expect(channelIdInput).toHaveValue(99)
+    expect(channelPicker).toHaveValue('')
+
+    // Re-select from picker and submit
+    fireEvent.change(channelPicker, { target: { value: '12' } })
+    fireEvent.change(screen.getByLabelText('Upstream Model'), {
+      target: { value: 'gpt-image-1' },
+    })
+
+    const submitBindingBtn = screen
+      .getAllByRole('button', { name: /Add Endpoint Binding/i })
+      .at(-1)
+    fireEvent.click(submitBindingBtn as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/model-revisions/rev_v1/bindings',
+        expect.objectContaining({
+          channel_id: 12,
+          upstream_model: 'gpt-image-1',
+        }),
+        expect.any(Object)
+      )
+    })
+  })
+
+  test('loads Organization Picker in Record Org Deposit dialog, fills org public ID, and preserves manual fallback', async () => {
+    mockedApi.post.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          id: 95,
+          public_id: 'bop_picker_dep_1',
+          business_key: 'dep_picker_01',
+          state: 'applied',
+        },
+      },
+    })
+    const orgDepositProofSpy = vi.fn().mockResolvedValue('proof_org_picker_01')
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace
+          canRead
+          canWrite
+          canPublish
+          canReadBilling
+          canWriteBilling
+          canPublishBilling
+          requestOrgDepositProof={orgDepositProofSpy}
+        />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: /Deposits & Operations/i })
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Record Org Deposit/i })
+    )
+
+    const orgPicker = await screen.findByLabelText('Organization Picker')
+    await waitFor(() => {
+      expect(orgPicker).toHaveTextContent('Alpha Labs (org_alpha)')
+      expect(orgPicker).toHaveTextContent('Beta Studio (org_beta)')
+    })
+
+    fireEvent.change(orgPicker, { target: { value: 'org_beta' } })
+    const orgIdInput = screen.getByLabelText('Organization Public ID')
+    expect(orgIdInput).toHaveValue('org_beta')
+
+    // Manual org_... input fallback still works
+    fireEvent.change(orgIdInput, { target: { value: 'org_custom_99' } })
+    expect(orgIdInput).toHaveValue('org_custom_99')
+    expect(orgPicker).toHaveValue('')
+
+    fireEvent.change(screen.getByLabelText('Business Key'), {
+      target: { value: 'dep_picker_01' },
+    })
+    fireEvent.change(screen.getByLabelText('Amount (Quota)'), {
+      target: { value: '120000' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Deposit' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/maas/v1/admin/organizations/org_custom_99/billing/deposits',
+        {
+          business_key: 'dep_picker_01',
+          amount_quota: 120000,
+        },
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'proof_org_picker_01' },
+          singleUseAuthorization: true,
+        })
+      )
+    })
+  })
+
+  test('defaults canRead to false (fail-closed) and lets billing-only admins land on pricing without calling catalog endpoints', async () => {
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canReadBilling canWriteBilling />
+      </QueryClientProvider>
+    )
+
+    // Billing-only admin lands directly on the Pricing tab
+    expect(await screen.findByText('prc_sale_v1')).toBeInTheDocument()
+
+    // Catalog endpoints must NOT be called when canRead is omitted/false
+    const calledUrls = mockedApi.get.mock.calls.map((call) => call[0])
+    expect(calledUrls).not.toContain('/api/maas/v1/admin/model-products')
+    expect(calledUrls).not.toContain('/api/maas/v1/admin/catalog-models')
+    expect(calledUrls).not.toContain('/api/maas/v1/admin/channels')
+
+    // Switching to Catalog tab shows Restricted Access notice inside the tab
+    fireEvent.click(
+      screen.getByRole('tab', { name: /Catalog & Bindings/i })
+    )
+    expect(
+      await screen.findByTestId('maas-admin-catalog-readonly-notice')
+    ).toBeInTheDocument()
+  })
+
+  test('renders catalog error state inside the catalog tab while keeping billing tabs accessible', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      const p2Result = resolveP2DefaultGet(url)
+      if (p2Result) return p2Result
+      if (
+        url === '/api/maas/v1/admin/model-products' ||
+        url === '/api/maas/v1/admin/catalog-models'
+      ) {
+        return Promise.reject(new Error('Catalog 500'))
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MaaSAdminWorkspace canRead canReadBilling />
+      </QueryClientProvider>
+    )
+
+    expect(
+      await screen.findByText('Failed to load catalog governance')
+    ).toBeInTheDocument()
+
+    // Tabs shell remains visible so admin can still navigate to Pricing
+    fireEvent.click(
+      screen.getByRole('tab', { name: /Pricing & Anti-Inversion/i })
+    )
+    expect(await screen.findByText('prc_sale_v1')).toBeInTheDocument()
   })
 })

@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// AllModels returns pointers to all MaaS P1+P2 GORM models in dependency order.
+// AllModels returns pointers to all MaaS P1+P2+P3 GORM models in dependency order.
 func AllModels() []any {
 	return []any{
 		&Organization{},
@@ -36,10 +36,12 @@ func AllModels() []any {
 		&ChargeRecord{},
 		&OutboxEvent{},
 		&PaymentEvent{},
+		&Asset{},
+		&OperationAsset{},
 	}
 }
 
-// AllTableNames returns the explicit maas_* table names for all MaaS P1+P2 models.
+// AllTableNames returns the explicit maas_* table names for all MaaS P1+P2+P3 models.
 func AllTableNames() []string {
 	return []string{
 		Organization{}.TableName(),
@@ -67,10 +69,12 @@ func AllTableNames() []string {
 		ChargeRecord{}.TableName(),
 		OutboxEvent{}.TableName(),
 		PaymentEvent{}.TableName(),
+		Asset{}.TableName(),
+		OperationAsset{}.TableName(),
 	}
 }
 
-// MigrateMaaS idempotently creates or updates all 25 MaaS tables and verifies they exist.
+// MigrateMaaS idempotently creates or updates all 27 MaaS tables and verifies they exist.
 // Intended to be executed serially by `new-api maas-migrate`, not on resident slave nodes.
 func MigrateMaaS(db *gorm.DB) error {
 	if db == nil {
@@ -82,7 +86,7 @@ func MigrateMaaS(db *gorm.DB) error {
 	return VerifyMaaSSchema(db)
 }
 
-// VerifyMaaSSchema performs a strictly read-only check that all 25 MaaS tables and critical P2 columns exist.
+// VerifyMaaSSchema performs a strictly read-only check that all 27 MaaS tables and critical P2/P3 columns exist.
 // It never issues any DDL and is safe to invoke on resident nodes when MAAS_AUTO_MIGRATE=false.
 func VerifyMaaSSchema(db *gorm.DB) error {
 	if db == nil {
@@ -109,6 +113,9 @@ func VerifyMaaSSchema(db *gorm.DB) error {
 		{&EndpointBinding{}, EndpointBinding{}.TableName(), "cost_price_revision_id"},
 		{&EndpointBinding{}, EndpointBinding{}.TableName(), "subsidy_approved"},
 		{&EndpointBinding{}, EndpointBinding{}.TableName(), "max_cost_per_operation"},
+		{&Asset{}, Asset{}.TableName(), "storage_key"},
+		{&Asset{}, Asset{}.TableName(), "delivery_state"},
+		{&OperationAsset{}, OperationAsset{}.TableName(), "asset_id"},
 	}
 	var missingCols []string
 	for _, req := range requiredColumns {

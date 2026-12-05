@@ -20,6 +20,11 @@ import (
 const (
 	PrefixPriceRevision = "prc_"
 
+	// PriceRevision unit identifiers.
+	PriceUnitToken = "token"
+	PriceUnitImage = "image"
+	PriceUnitTask  = "task"
+
 	// DefaultQuotaPerUnit matches common.QuotaPerUnit ($0.002 / 1K tokens = 500,000 quota per USD).
 	DefaultQuotaPerUnit int64 = 500_000
 
@@ -764,58 +769,70 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 		return nil, fmt.Errorf("cost price revision validation failed: %w", err)
 	}
 
+	saleUsedVars := billingexpr.UsedVars(saleRev.Expression)
+	costUsedVars := billingexpr.UsedVars(costRev.Expression)
+	saleUsageKeys := billingexpr.UsedUsageKeys(saleRev.Expression)
+	costUsageKeys := billingexpr.UsedUsageKeys(costRev.Expression)
+	isTaskExpr := saleUnit == PriceUnitTask ||
+		costUnit == PriceUnitTask ||
+		len(saleUsageKeys) > 0 ||
+		len(costUsageKeys) > 0
+	probeImageOrTask := isTaskExpr ||
+		saleUnit == PriceUnitImage ||
+		costUnit == PriceUnitImage ||
+		saleUsedVars["image_count"] ||
+		costUsedVars["image_count"]
+
+	imageProbeCounts := []int{1, 2, 4, 10}
+	totalScenarios := 0
+	if !isTaskExpr {
+		totalScenarios += len(antiInversionProbeMatrix)
+	}
+	if probeImageOrTask {
+		totalScenarios += len(imageProbeCounts)
+	}
+
 	report := &AntiInversionReport{
 		Passed:         true,
 		SaleRevisionID: saleRev.PublicID,
 		CostRevisionID: costRev.PublicID,
-		Scenarios:      make([]AntiInversionScenarioResult, 0, len(antiInversionProbeMatrix)),
+		Scenarios:      make([]AntiInversionScenarioResult, 0, totalScenarios),
 	}
 
-	for _, sc := range antiInversionProbeMatrix {
-		probeUsage := UsageEstimateInput{
-			PromptTokens:           sc.promptTokens,
-			CompletionTokens:       sc.completionTokens,
-			CacheReadTokens:        sc.cacheReadTokens,
-			CacheCreationTokens:    sc.cacheCreationTokens,
-			CacheCreation1h:        sc.cacheCreation1h,
-			CacheCreation12h:       sc.cacheCreation12h,
-			ImageInputTokens:       sc.imageInputTokens,
-			AudioInputTokens:       sc.audioInputTokens,
-			AudioOutputTokens:      sc.audioOutputTokens,
-			ContextLength:          sc.contextLength,
-			ExclusiveSubcategories: true,
-		}
-		saleUsage := probeUsage
+	evaluateProbe := func(name string, promptTokens, completionTokens, cacheReadTokens int64, baseUsage UsageEstimateInput) error {
+		saleUsage := baseUsage
+		saleUsage.TaskUsageBilling = saleUnit == PriceUnitTask
 		saleUsage.QuotaPerUnit = saleQPU
 		saleUsage.RoundingMode = saleRev.RoundingMode
 		saleUsage.MinChargeQuota = saleRev.MinChargeQuota
 		saleRes, err := s.EvaluateExpressionQuota(saleRev.Expression, saleUsage)
 		if err != nil {
-			return nil, fmt.Errorf("sale evaluation failed on scenario %s: %w", sc.name, err)
+			return fmt.Errorf("sale evaluation failed on scenario %s: %w", name, err)
 		}
 		if saleRes.Clamped {
-			return nil, fmt.Errorf("%w: sale price magnitude anomaly (quota saturated on scenario %s)", ErrInvalidInput, sc.name)
+			return fmt.Errorf("%w: sale price magnitude anomaly (quota saturated on scenario %s)", ErrInvalidInput, name)
 		}
 
-		costUsage := probeUsage
+		costUsage := baseUsage
+		costUsage.TaskUsageBilling = costUnit == PriceUnitTask
 		costUsage.QuotaPerUnit = costQPU
 		costUsage.RoundingMode = costRev.RoundingMode
 		costUsage.MinChargeQuota = costRev.MinChargeQuota
 		costRes, err := s.EvaluateExpressionQuota(costRev.Expression, costUsage)
 		if err != nil {
-			return nil, fmt.Errorf("cost evaluation failed on scenario %s: %w", sc.name, err)
+			return fmt.Errorf("cost evaluation failed on scenario %s: %w", name, err)
 		}
 		if costRes.Clamped {
-			return nil, fmt.Errorf("%w: cost price magnitude anomaly (quota saturated on scenario %s)", ErrInvalidInput, sc.name)
+			return fmt.Errorf("%w: cost price magnitude anomaly (quota saturated on scenario %s)", ErrInvalidInput, name)
 		}
 
 		margin := saleRes.Quota - costRes.Quota
 		inverted := costRes.Quota > saleRes.Quota
 		item := AntiInversionScenarioResult{
-			Name:             sc.name,
-			PromptTokens:     sc.promptTokens,
-			CompletionTokens: sc.completionTokens,
-			CacheReadTokens:  sc.cacheReadTokens,
+			Name:             name,
+			PromptTokens:     promptTokens,
+			CompletionTokens: completionTokens,
+			CacheReadTokens:  cacheReadTokens,
 			SaleQuota:        saleRes.Quota,
 			CostQuota:        costRes.Quota,
 			MarginQuota:      margin,
@@ -826,6 +843,50 @@ func (s *PricingService) ValidateAntiInversion(_ context.Context, saleRev *Price
 		report.Scenarios = append(report.Scenarios, item)
 		if inverted {
 			report.Inversions = append(report.Inversions, item)
+		}
+		return nil
+	}
+
+	if !isTaskExpr {
+		for _, sc := range antiInversionProbeMatrix {
+			probeUsage := UsageEstimateInput{
+				PromptTokens:           sc.promptTokens,
+				CompletionTokens:       sc.completionTokens,
+				CacheReadTokens:        sc.cacheReadTokens,
+				CacheCreationTokens:    sc.cacheCreationTokens,
+				CacheCreation1h:        sc.cacheCreation1h,
+				CacheCreation12h:       sc.cacheCreation12h,
+				ImageInputTokens:       sc.imageInputTokens,
+				AudioInputTokens:       sc.audioInputTokens,
+				AudioOutputTokens:      sc.audioOutputTokens,
+				ContextLength:          sc.contextLength,
+				ExclusiveSubcategories: true,
+			}
+			if err := evaluateProbe(sc.name, sc.promptTokens, sc.completionTokens, sc.cacheReadTokens, probeUsage); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if probeImageOrTask {
+		for _, n := range imageProbeCounts {
+			imgCount := n
+			taskUsage := map[string]any{
+				"image_count": float64(n),
+			}
+			for key := range saleUsageKeys {
+				taskUsage[key] = float64(n)
+			}
+			for key := range costUsageKeys {
+				taskUsage[key] = float64(n)
+			}
+			probeUsage := UsageEstimateInput{
+				ImageCount: &imgCount,
+				TaskUsage:  taskUsage,
+			}
+			if err := evaluateProbe(fmt.Sprintf("image_count_%d", n), 0, 0, 0, probeUsage); err != nil {
+				return nil, err
+			}
 		}
 	}
 

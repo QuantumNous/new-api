@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,24 +26,26 @@ const (
 )
 
 type billingHandler struct {
-	db         *gorm.DB
-	ledgerSvc  *maas.LedgerService
-	pricingSvc *maas.PricingService
-	opSvc      *maas.OperationService
-	outboxSvc  *maas.OutboxService
-	qosSvc     *maas.QoSService
-	catalogSvc *maas.CatalogService
+	db                    *gorm.DB
+	ledgerSvc             *maas.LedgerService
+	pricingSvc            *maas.PricingService
+	opSvc                 *maas.OperationService
+	outboxSvc             *maas.OutboxService
+	qosSvc                *maas.QoSService
+	catalogSvc            *maas.CatalogService
+	stripeCheckoutCreator StripeCheckoutCreator
 }
 
-func newBillingHandler(db *gorm.DB) *billingHandler {
+func newBillingHandler(db *gorm.DB, stripeCheckoutCreator StripeCheckoutCreator) *billingHandler {
 	return &billingHandler{
-		db:         db,
-		ledgerSvc:  maas.NewLedgerService(db, nil),
-		pricingSvc: maas.NewPricingService(db, nil),
-		opSvc:      maas.NewOperationService(db),
-		outboxSvc:  maas.NewOutboxService(db),
-		qosSvc:     maas.NewQoSService(db),
-		catalogSvc: maas.NewCatalogService(db),
+		db:                    db,
+		ledgerSvc:             maas.NewLedgerService(db, nil),
+		pricingSvc:            maas.NewPricingService(db, nil),
+		opSvc:                 maas.NewOperationService(db),
+		outboxSvc:             maas.NewOutboxService(db),
+		qosSvc:                maas.NewQoSService(db),
+		catalogSvc:            maas.NewCatalogService(db),
+		stripeCheckoutCreator: stripeCheckoutCreator,
 	}
 }
 
@@ -768,4 +771,142 @@ func (h *billingHandler) replayOutboxEvent(c *gin.Context) {
 		return
 	}
 	writeSuccess(c, http.StatusOK, evt)
+}
+
+// AdminOrganizationItem is a lightweight organization + balance summary for admin pickers.
+type AdminOrganizationItem struct {
+	PublicID       string `json:"public_id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	Currency       string `json:"currency"`
+	AvailableQuota int64  `json:"available_quota"`
+}
+
+type createStripeCheckoutRequest struct {
+	AmountUSD  float64 `json:"amount_usd"`
+	SuccessURL string  `json:"success_url,omitempty"`
+	CancelURL  string  `json:"cancel_url,omitempty"`
+}
+
+// GET /api/maas/v1/admin/organizations
+func (h *billingHandler) listAdminOrganizations(c *gin.Context) {
+	if h.db == nil {
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+	pageReq, err := parsePageQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if strings.TrimSpace(c.Query("size")) == "" {
+		pageReq.Size = 50
+	}
+	page, size, offset := maas.NormalizePage(pageReq)
+
+	ctxDB := h.db.WithContext(c.Request.Context())
+	query := ctxDB.Model(&maas.Organization{})
+	if q := strings.TrimSpace(c.Query("q")); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		query = query.Where("LOWER(name) LIKE ? OR LOWER(public_id) LIKE ?", like, like)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+
+	var orgs []maas.Organization
+	if err := query.Order("id DESC").Offset(offset).Limit(size).Find(&orgs).Error; err != nil {
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+
+	acctByOrg := make(map[int64]maas.BillingAccount, len(orgs))
+	if len(orgs) > 0 {
+		orgIDs := make([]int64, 0, len(orgs))
+		for _, org := range orgs {
+			orgIDs = append(orgIDs, org.ID)
+		}
+		var accts []maas.BillingAccount
+		if err := ctxDB.Where("organization_id IN ?", orgIDs).Find(&accts).Error; err != nil {
+			writeError(c, maas.ErrMaaSUnavailable)
+			return
+		}
+		for _, acct := range accts {
+			acctByOrg[acct.OrganizationID] = acct
+		}
+	}
+
+	items := make([]AdminOrganizationItem, 0, len(orgs))
+	for _, org := range orgs {
+		currency := "USD"
+		var availableQuota int64
+		if acct, ok := acctByOrg[org.ID]; ok {
+			if strings.TrimSpace(acct.Currency) != "" {
+				currency = acct.Currency
+			}
+			availableQuota = acct.AvailableQuota
+		}
+		items = append(items, AdminOrganizationItem{
+			PublicID:       org.PublicID,
+			Name:           org.Name,
+			Status:         org.Status,
+			Currency:       currency,
+			AvailableQuota: availableQuota,
+		})
+	}
+
+	writeSuccess(c, http.StatusOK, PageResponse[AdminOrganizationItem]{
+		Items: items,
+		Total: total,
+		Page:  page,
+		Size:  size,
+	})
+}
+
+// POST /api/maas/v1/organizations/:org/billing/stripe-checkout
+func (h *billingHandler) createOrgStripeCheckout(c *gin.Context) {
+	org, orgRole, err := h.resolveOrgForBilling(c.Request.Context(), actorUserIDFromContext(c), c.Param("org"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if orgRole != maas.OrgRoleOwner && orgRole != maas.OrgRoleAdmin {
+		writeError(c, maas.ErrForbidden)
+		return
+	}
+	if org.Status != maas.StatusActive {
+		writeError(c, maas.ErrForbidden)
+		return
+	}
+
+	var req createStripeCheckoutRequest
+	if err := decodeJSONBody(c, &req); err != nil {
+		writeError(c, err)
+		return
+	}
+	if math.IsNaN(req.AmountUSD) || math.IsInf(req.AmountUSD, 0) || req.AmountUSD <= 0 {
+		writeError(c, maas.ErrInvalidInput)
+		return
+	}
+	if h.stripeCheckoutCreator == nil {
+		writeError(c, maas.ErrMaaSUnavailable)
+		return
+	}
+
+	res, err := h.stripeCheckoutCreator(c.Request.Context(), StripeCheckoutInput{
+		OrganizationPublicID: org.PublicID,
+		OrganizationName:     org.Name,
+		ActorUserID:          actorUserIDFromContext(c),
+		AmountUSD:            req.AmountUSD,
+		SuccessURL:           strings.TrimSpace(req.SuccessURL),
+		CancelURL:            strings.TrimSpace(req.CancelURL),
+	})
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeSuccess(c, http.StatusOK, res)
 }

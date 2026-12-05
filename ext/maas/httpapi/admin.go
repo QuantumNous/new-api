@@ -14,11 +14,15 @@ import (
 )
 
 type adminHandler struct {
-	svc *maas.CatalogService
+	svc           *maas.CatalogService
+	channelLister ChannelLister
 }
 
-func newAdminHandler(svc *maas.CatalogService) *adminHandler {
-	return &adminHandler{svc: svc}
+func newAdminHandler(svc *maas.CatalogService, channelLister ChannelLister) *adminHandler {
+	return &adminHandler{
+		svc:           svc,
+		channelLister: channelLister,
+	}
 }
 
 // --- A01: Model Products ---
@@ -523,4 +527,36 @@ func (h *adminHandler) publishRevision(c *gin.Context) {
 		return
 	}
 	writeSuccess(c, http.StatusOK, updated)
+}
+
+// GET /api/maas/v1/admin/channels
+func (h *adminHandler) listChannels(c *gin.Context) {
+	limit := 100
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v <= 0 {
+			writeError(c, maas.ErrInvalidInput)
+			return
+		}
+		limit = min(v, 500)
+	}
+	if h.channelLister == nil {
+		writeSuccess(c, http.StatusOK, map[string]any{
+			"items": []ChannelPickerItem{},
+			"total": int64(0),
+		})
+		return
+	}
+	items, err := h.channelLister(c.Request.Context(), strings.TrimSpace(c.Query("q")), limit)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if items == nil {
+		items = []ChannelPickerItem{}
+	}
+	writeSuccess(c, http.StatusOK, map[string]any{
+		"items": items,
+		"total": int64(len(items)),
+	})
 }

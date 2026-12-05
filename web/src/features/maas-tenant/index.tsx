@@ -55,6 +55,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from '@/components/ui/native-select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { TitledCard } from '@/components/ui/titled-card'
 import {
@@ -82,6 +83,7 @@ import {
   updateProjectKey,
   upsertProjectModelPolicy,
 } from './api'
+import { MaaSAssetsJobsPanel } from './assets-jobs-panel'
 import { MaaSBillingPanel } from './billing-panel'
 import { useMaaSTenant } from './context'
 import {
@@ -122,6 +124,7 @@ export interface MaaSTenantWorkspaceProps {
 
 type KeyExpirationOption = 'default_90d' | 'never'
 type EditKeyExpirationOption = 'keep' | 'default_90d' | 'never'
+type WorkspaceTab = 'overview' | 'policies' | 'billing' | 'assets' | 'members'
 
 const TABLE_PAGE_SIZE = 20
 const KEY_SCOPE_POLICIES_PAGE_SIZE = 100
@@ -343,6 +346,8 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
   const [editProjectStatus, setEditProjectStatus] =
     React.useState<TenantStatus>('active')
 
+  const [activeWorkspaceTab, setActiveWorkspaceTab] =
+    React.useState<WorkspaceTab>('overview')
   const [keysPage, setKeysPage] = React.useState(1)
   const [policiesPage, setPoliciesPage] = React.useState(1)
 
@@ -402,6 +407,17 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
     tenant.projectDetail?.permissions.can_manage_keys ??
       tenant.project?.permissions?.can_manage_keys
   )
+  const canInvoke = Boolean(
+    tenant.projectDetail?.permissions.can_invoke ??
+      tenant.project?.permissions?.can_invoke
+  )
+  const orgActive =
+    (tenant.organizationDetail?.organization.status ??
+      tenant.organization?.status) === 'active'
+  const projectActive =
+    (tenant.projectDetail?.project.status ?? tenant.project?.status) ===
+    'active'
+  const isActive = orgActive && projectActive
 
   const keysQuery = useQuery({
     queryKey: maasQueryKeys.projectKeys(activeOrgId, activeProjectId ?? '', {
@@ -429,7 +445,7 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         { page: policiesPage, size: TABLE_PAGE_SIZE },
         signal
       ),
-    enabled: Boolean(activeProjectId),
+    enabled: Boolean(activeProjectId) && activeWorkspaceTab === 'policies',
   })
 
   const keyScopePoliciesQuery = useQuery({
@@ -1638,70 +1654,116 @@ export function MaaSTenantWorkspace(props: MaaSTenantWorkspaceProps) {
         )}
       </TitledCard>
 
-      {/* Project Keys Panel */}
-      {tenant.project && (
-        <TitledCard
-          title={t('Project Keys')}
-          description={t(
-            'Isolated sk-maas_ service credentials scoped to this project.'
-          )}
-          icon={<KeyRound className='size-5' aria-hidden='true' />}
-          action={
-            <Button
-              type='button'
-              size='sm'
-              disabled={!canManageKeys}
-              onClick={() => setCreateDialogOpen(true)}
+      {/* Tabbed Workspace Sections */}
+      <Tabs
+        value={activeWorkspaceTab}
+        onValueChange={(value) => setActiveWorkspaceTab(value as WorkspaceTab)}
+        data-testid='maas-workspace-tabs'
+      >
+        <TabsList className='flex-wrap'>
+          <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
+          <TabsTrigger value='policies'>{t('Model Policies')}</TabsTrigger>
+          <TabsTrigger value='billing'>{t('Billing & Operations')}</TabsTrigger>
+          <TabsTrigger value='assets'>{t('Assets & Image Jobs')}</TabsTrigger>
+          <TabsTrigger value='members'>{t('Members')}</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value='overview' className='pt-4'>
+          {tenant.project ? (
+            <TitledCard
+              title={t('Project Keys')}
+              description={t(
+                'Isolated sk-maas_ service credentials scoped to this project.'
+              )}
+              icon={<KeyRound className='size-5' aria-hidden='true' />}
+              action={
+                <Button
+                  type='button'
+                  size='sm'
+                  disabled={!canManageKeys}
+                  onClick={() => setCreateDialogOpen(true)}
+                >
+                  <Plus className='mr-1.5 size-4' aria-hidden='true' />
+                  {t('Create Project Key')}
+                </Button>
+              }
             >
-              <Plus className='mr-1.5 size-4' aria-hidden='true' />
-              {t('Create Project Key')}
-            </Button>
-          }
-        >
-          {renderKeysContent()}
-        </TitledCard>
-      )}
-
-      {/* Project Model Policies Panel */}
-      {tenant.project && (
-        <TitledCard
-          title={t('Project Model Policies')}
-          description={t(
-            'Declared model and operation scenario policies for this project.'
+              {renderKeysContent()}
+            </TitledCard>
+          ) : (
+            <EmptyState
+              bordered
+              icon={KeyRound}
+              title={t('No project selected')}
+              description={t(
+                'Select or create a project to manage isolated service keys.'
+              )}
+            />
           )}
-          icon={<ShieldCheck className='size-5' aria-hidden='true' />}
-          action={
-            <Button
-              type='button'
-              size='sm'
-              disabled={!canManageProject}
-              onClick={() => handleOpenPolicyDialog(null)}
+        </TabsContent>
+
+        <TabsContent value='policies' className='pt-4'>
+          {tenant.project ? (
+            <TitledCard
+              title={t('Project Model Policies')}
+              description={t(
+                'Declared model and operation scenario policies for this project.'
+              )}
+              icon={<ShieldCheck className='size-5' aria-hidden='true' />}
+              action={
+                <Button
+                  type='button'
+                  size='sm'
+                  disabled={!canManageProject}
+                  onClick={() => handleOpenPolicyDialog(null)}
+                >
+                  <Plus className='mr-1.5 size-4' aria-hidden='true' />
+                  {t('Add Model Policy')}
+                </Button>
+              }
             >
-              <Plus className='mr-1.5 size-4' aria-hidden='true' />
-              {t('Add Model Policy')}
-            </Button>
-          }
-        >
-          {renderPoliciesContent()}
-        </TitledCard>
-      )}
+              {renderPoliciesContent()}
+            </TitledCard>
+          ) : (
+            <EmptyState
+              bordered
+              icon={ShieldCheck}
+              title={t('No project selected')}
+              description={t(
+                'Select or create a project to configure model policies.'
+              )}
+            />
+          )}
+        </TabsContent>
 
-      {/* Organization Billing, Ledger & Project Operations Panel */}
-      <MaaSBillingPanel
-        organization={tenant.organization}
-        project={tenant.project}
-        orgRole={orgRole}
-      />
+        <TabsContent value='billing' className='pt-4'>
+          <MaaSBillingPanel
+            organization={tenant.organization}
+            project={tenant.project}
+            orgRole={orgRole}
+          />
+        </TabsContent>
 
-      {/* Organization & Project Members Panel (T05-T09, T14-T17) */}
-      <MaaSMembersPanel
-        organization={tenant.organization}
-        project={tenant.project}
-        canManageOrg={canManageOrg}
-        canManageProject={canManageProject}
-        canTransferOwnership={canTransferOwnership}
-        requestTransferOwnershipProof={props.requestTransferOwnershipProof}
-      />
+        <TabsContent value='assets' className='pt-4'>
+          <MaaSAssetsJobsPanel
+            organization={tenant.organization}
+            project={tenant.project}
+            canInvoke={canInvoke}
+            isActive={isActive}
+          />
+        </TabsContent>
+
+        <TabsContent value='members' className='pt-4'>
+          <MaaSMembersPanel
+            organization={tenant.organization}
+            project={tenant.project}
+            canManageOrg={canManageOrg}
+            canManageProject={canManageProject}
+            canTransferOwnership={canTransferOwnership}
+            requestTransferOwnershipProof={props.requestTransferOwnershipProof}
+          />
+        </TabsContent>
+      </Tabs>
 
       {/* Create Organization Dialog (T02) */}
       {createOrgDialog}

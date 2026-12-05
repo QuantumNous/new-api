@@ -251,6 +251,70 @@ func SettleMaaSAdmittedOperation(c *gin.Context, relayInfo *relaycommon.RelayInf
 	}
 }
 
+// SettleMaaSAdmittedImageOperation settles an admitted P3 MaaS image operation
+// using the payload-derived actual image count without mutating legacy quota tables.
+func SettleMaaSAdmittedImageOperation(c *gin.Context, relayInfo *relaycommon.RelayInfo, actualImageCount int) {
+	admitted, ok := maasAdmittedOperation(c)
+	if !ok {
+		return
+	}
+
+	if relayInfo != nil {
+		if relayInfo.BillingImageCount != nil {
+			actualImageCount = *relayInfo.BillingImageCount
+		} else if actualImageCount <= 0 {
+			if count, hasN := relayInfo.PriceData.OtherRatios()["n"]; hasN && relayInfo.PriceData.UsePrice && count >= 1 && count <= dto.MaxImageN {
+				actualImageCount = common.QuotaRound(count)
+			} else {
+				actualImageCount = relayInfo.RequestedImageCount()
+			}
+		}
+	}
+
+	var (
+		reqHeaders map[string]string
+		reqBody    []byte
+	)
+	if c != nil {
+		if val, exists := c.Get(maasRequestHeadersContextKey); exists {
+			if h, ok := val.(map[string]string); ok {
+				reqHeaders = h
+			}
+		}
+		if val, exists := c.Get(maasRequestBodyContextKey); exists {
+			if b, ok := val.([]byte); ok {
+				reqBody = b
+			}
+		}
+	}
+
+	latencyMs, _ := maasOperationTimings(c, relayInfo)
+	httpStatus := http.StatusOK
+	if c != nil && c.Writer != nil && c.Writer.Status() > 0 {
+		httpStatus = c.Writer.Status()
+	}
+
+	ctx, cancel := maasOperationContext(c)
+	defer cancel()
+
+	_, err := maas.NewJobService(model.DB, nil).SettleImageOperation(ctx, maas.SettleImageInput{
+		OrganizationID:   admitted.Operation.OrganizationID,
+		OperationID:      admitted.Operation.ID,
+		AttemptID:        admitted.Attempt.ID,
+		HTTPStatus:       httpStatus,
+		LatencyMs:        latencyMs,
+		ActualImageCount: actualImageCount,
+		Headers:          reqHeaders,
+		Body:             reqBody,
+	})
+	if c != nil {
+		c.Set(maasOperationFinalizedKey, true)
+	}
+	if err != nil {
+		common.SysError(common.LogText("failed to settle MaaS image operation %d: %v", admitted.Operation.ID, err))
+	}
+}
+
 // FailAndReleaseMaaSAdmittedOperation records a failed P2 MaaS language operation
 // and releases its fund reservation without touching legacy quota tables.
 func FailAndReleaseMaaSAdmittedOperation(c *gin.Context, relayInfo *relaycommon.RelayInfo, apiErr *types.NewAPIError) {
