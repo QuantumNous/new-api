@@ -59,6 +59,12 @@
 | --- | --- | --- | --- |
 | 15 | 用户 12-03 定：平台支持给 Azure 类账号配 `base_url`，只收 `https://<name>.azure-api.net/cloud/v1/messages` 这种形态 | Azure（`type` 3）的供应商渠道多一种形态：上 key 时带 `base_url`（Azure API Management 地址，去首尾空白和末尾一个 `/` 后须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`，大小写敏感，否则整个请求拒绝，`message` 以 `invalid_base_url` 开头），存进 `channels.base_url`；这时 `settings.azure_resource` 不必填，带了也丢弃。不带 `base_url` 的 Azure 行与之前完全一样（`azure_resource` 必填，`base_url` 为空）。`PUT` 可以把 APIM 行的 `base_url` 改成另一个合法地址（不带或 `null` = 不改；不合格或清空回 `invalid_base_url`；管理员改地址要渠道敏感写权限），但两种形态不能互转：资源名形态的行带非空 `base_url` 回 `credential_immutable`；key 本身和 `type` 仍不能改。网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量。其余类型照旧：传了也忽略，`base_url` 恒为空。号商与管理员的 key 列表、详情多返回 `base_url`。网关要读 Azure 行的 `base_url`：非空时用 `Ocp-Apim-Subscription-Key` 头把请求发到这个地址。不加列、不迁移（`base_url` 是原版就有的列） | 第 2、7 节 |
 
+## 变更记录（12-05，Azure APIM 形态默认关闭）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 16 | 用户 12-05 定：平台只收能确认是官方资源的 key。APIM 是号商自己的网关，后端由号商在策略里指定，平台和网关都验证不了；先关掉，功能不下 | 新增环境变量 `VENDOR_AZURE_APIM_ENABLED`，默认 `false`。关着时：上 key 带 `base_url` 整个请求拒绝，`message` 以 `azure_apim_disabled` 开头；已有 APIM key 的 `PUT` 把地址改成另一个合法地址同样拒绝（地址不变、改别的字段照常）；格式不对、清空、给资源名形态加地址仍回原来的错误。`GET /api/status` 多一个 `vendor_azure_apim_enabled`，前端据此隐藏上 key 表单的 Base URL 栏、把编辑页的地址改成只读。表结构、`base_url` 列、第 15 条的校验规则都不变；设为 `true` 即恢复第 15 条的行为。网关侧有自己的开关 `pool_store.azure_apim_enabled`（默认 `false`）：关着时库里已有的 APIM key 按不支持的形态处理，不调度 | 第三部分上 key、改 key |
+
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
 | 对象 | 谁做 | 怎么做 | 幂等 |
@@ -638,6 +644,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 整个请求拒绝的情况：类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES`（默认 `33,3,41,14`；报错里列出允许的类型）、Azure 的 `base_url` 不合格（12-03，`message` 以 `invalid_base_url` 开头，见下）、settings 不合格（例如 `aws_api_type` 不是 `invoke_model` / `mantle`，报错以 `invalid_format:` 开头）、模型不在映射表、额度为负、GCP 批量不是 JSON 数组、加密或指纹密钥没配置、超过上限。
 - 其余逐把处理：合格的建成，不合格的进 `rejected`。`reason` 只有四种：`invalid_format`（格式不对）、`unsupported_type`（凭证合法但不是我们收的种类：GCP 的 `type` 不是 `service_account`、Anthropic 管理 key）、`credential_unavailable`（第 4.1 节的重复）、`quota_group_mismatch`（12-02：这把 key 与请求指定的配额组不符，见下）。任何报错和原因里都不出现凭证的片段。
 - 12-02：`channel.quota_group_id` 可选，`> 0` 时把建成的 key 放进这个组。组不是这家的（或不存在）时整个请求拒绝，`message` 以 `quota_group_not_found` 开头。每把 key 要与组相符，否则进 `rejected`（`quota_group_mismatch`）：云类型相同；AWS 的 `aws_api_type` 相同；组 `region = '*'`，或等于 key 的区域（AWS 明文末段、GCP `vertex_region`；Azure、Anthropic 没有区域，只能进 `*` 组）。建成的 key 同时写 `pool_region`。
+- 12-05：`VENDOR_AZURE_APIM_ENABLED` 不为 `true` 时（默认），Azure 带合法 `base_url` 的请求整个拒绝，`message` 以 `azure_apim_disabled` 开头（变更记录第 16 条）；下一条说的是开关打开时的行为。
 - 12-03：`channel.base_url` 可选，只对 Azure（`type` 3）生效，其余类型传了也忽略、存空串。Azure 先去首尾空白和末尾一个 `/`，为空 = 没填（普通形态，`settings.azure_resource` 必填）；非空时须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`（大小写敏感；不收 `http`、其它域名、端口、userinfo、query、其它路径、大写主机名），否则整个请求拒绝，`message` 为 `invalid_base_url: base_url must look like https://<name>.azure-api.net/cloud/v1/messages`；匹配时存进 `channels.base_url`，`settings.azure_resource` 不必填、带了也丢弃，`api_version` 照旧校验。一个请求里的多把 key 共用同一个 `base_url`。
 - 额度字段 `tpm_limit`（或 `declared_tpm`）、`tpm_start`、`rpm_limit`、`daily_usd_limit` 可选，非负；`daily_usd_limit` 小于 `1e12`（numeric(18,6) 能存的范围；配额组同此规则）。分别存进 `declared_tpm`、`declared_tpm_start`、`declared_rpm`、`daily_usd_limit` 列。
 

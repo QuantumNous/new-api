@@ -78,6 +78,22 @@ var azureAPIMBaseURLPattern = regexp.MustCompile(`^https://[a-z0-9][a-z0-9-]{1,6
 
 var errInvalidBaseURL = errors.New("invalid_base_url: base_url must look like https://<name>.azure-api.net/cloud/v1/messages")
 
+// vendorAzureAPIMEnabledEnv turns the APIM form of an Azure key on. Off by
+// default (12-05): an APIM instance is the supplier's own gateway and what it
+// forwards to is set in the supplier's policies, so the platform cannot tell
+// that the key reaches an official resource. Off, an upload with a base_url
+// and a move of an APIM key to another address are refused
+// (errAzureAPIMDisabled); keys already stored keep their address and every
+// other edit, and the gateway decides on its own whether to call them. The
+// form itself (validation, storage, the contract) stays.
+const vendorAzureAPIMEnabledEnv = "VENDOR_AZURE_APIM_ENABLED"
+
+var errAzureAPIMDisabled = errors.New("azure_apim_disabled: Azure keys with a Base URL (Azure APIM) are not accepted; upload the key with its Azure resource name instead")
+
+func vendorAzureAPIMEnabled() bool {
+	return common.GetEnvOrDefaultBool(vendorAzureAPIMEnabledEnv, false)
+}
+
 // normalizeSupplierBaseURL trims spaces and one trailing slash; empty means
 // no base URL.
 func normalizeSupplierBaseURL(raw string) string {
@@ -95,6 +111,9 @@ func supplierBaseURL(channelType int, raw string) (string, error) {
 	baseURL := normalizeSupplierBaseURL(raw)
 	if baseURL != "" && !azureAPIMBaseURLPattern.MatchString(baseURL) {
 		return "", errInvalidBaseURL
+	}
+	if baseURL != "" && !vendorAzureAPIMEnabled() {
+		return "", errAzureAPIMDisabled
 	}
 	return baseURL, nil
 }
@@ -130,6 +149,8 @@ func supplierBaseURLUpdate(channelType int, stored string, sent string, sentOK b
 		return stored, false, nil
 	case sent == "" || !azureAPIMBaseURLPattern.MatchString(sent):
 		return "", false, errInvalidBaseURL
+	case !vendorAzureAPIMEnabled():
+		return "", false, errAzureAPIMDisabled
 	default:
 		return sent, true, nil
 	}

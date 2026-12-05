@@ -50,6 +50,18 @@ const baseValues: AddKeysFormValues = {
   vertexRegion: '',
 }
 
+/**
+ * `/api/status` as the dialogs read it: the Azure APIM switch on or off, both
+ * in the cached snapshot (first render) and in the response.
+ */
+function mockStatus(apimEnabled: boolean) {
+  const status = { vendor_azure_apim_enabled: apimEnabled }
+  window.localStorage.setItem('status', JSON.stringify(status))
+  vi.spyOn(api, 'get').mockImplementation(async (url: string) => ({
+    data: { success: true, data: url === '/api/status' ? status : [] },
+  }))
+}
+
 function renderDialog() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -264,13 +276,48 @@ describe('add keys dialog, Azure', () => {
   const APIM_URL = 'https://my-apim.azure-api.net/cloud/v1/messages'
 
   beforeEach(() => {
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: [] },
-    })
+    mockStatus(true)
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it('has no Base URL field when Azure APIM is off and still takes a resource name', async () => {
+    vi.restoreAllMocks()
+    mockStatus(false)
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    expect(screen.queryByLabelText('Base URL')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Azure APIM/)).not.toBeInTheDocument()
+    const resource = screen.getByLabelText('Azure resource name')
+    expect(resource).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
+
+    await user.type(resource, 'my-res')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    const channel = sentChannel(post)
+    expect(channel).not.toHaveProperty('base_url')
+    expect(JSON.parse(channel.settings as string)).toEqual({
+      azure_resource: 'my-res',
+    })
+  })
+
+  it('has no Base URL field when the status does not say (old backend)', async () => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    renderDialog()
+    await chooseAzureWithKey()
+
+    expect(screen.queryByLabelText('Base URL')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Azure resource name')).toBeEnabled()
   })
 
   async function chooseAzureWithKey() {
