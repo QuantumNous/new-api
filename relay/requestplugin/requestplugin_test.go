@@ -2143,3 +2143,109 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
 }
+
+func TestReleaseReplyAndShiftMarksEdges(t *testing.T) {
+	t.Run("mixed ascii cjk and surrogate pairs", func(t *testing.T) {
+		// "hi 😀中文 secret!"
+		// UTF-16 units: h(0) i(1) ' '(2) 😀(3,4) 中(5) 文(6) ' '(7) s(8)..t(13) !(14)
+		text := "hi 😀中文 secret!"
+		released, held, units, applied := releaseReply(
+			jsplugin.ReplyOutput{Index: 0, Text: text, Final: true},
+			jsplugin.ReplyResult{
+				Action: "continue",
+				Masks: []jsplugin.ReplyMask{
+					{Index: 0, Start: 8, End: 14, Category: "pii"},
+					// Split right inside 😀 surrogate pair (round start down to 3, end up to 5)
+					{Index: 0, Start: 4, End: 4, Category: "emoji"},
+					// Overlapping with [8,14) to verify merge
+					{Index: 0, Start: 10, End: 12, Category: "dup"},
+					// Different output index ignored
+					{Index: 1, Start: 0, End: 2, Category: "other"},
+				},
+			},
+		)
+		assert.Equal(t, "hi ***中文 ***!", released)
+		assert.Equal(t, "", held)
+		assert.Equal(t, jsplugin.UTF16Len(text), units)
+		assert.Len(t, applied, 2)
+	})
+
+	t.Run("hold boundary extends past spanning mask", func(t *testing.T) {
+		text := "abc secret xyz"
+		released, held, units, applied := releaseReply(
+			jsplugin.ReplyOutput{Index: 0, Text: text, Final: false},
+			jsplugin.ReplyResult{
+				Action: "continue",
+				Hold:   6, // cut=8 falls inside [4,10) -> extended to 10
+				Masks:  []jsplugin.ReplyMask{{Index: 0, Start: 4, End: 10, Category: "pii"}},
+			},
+		)
+		assert.Equal(t, "abc ***", released)
+		assert.Equal(t, " xyz", held)
+		assert.Equal(t, 10, units)
+		assert.Len(t, applied, 1)
+	})
+
+	t.Run("shiftMarks sorted and unsorted", func(t *testing.T) {
+		// "😀abc secret end"
+		// bytes: 😀=[0,4), a=4, b=5, c=6, ' '=7, secret=[8,14), ' '=14, end=[15,18)
+		// UTF-16: 😀=[0,2), a=2, b=3, c=4, ' '=5, secret=[6,12), ' '=12, end=[13,16)
+		text := "😀abc secret end"
+		masks := []jsplugin.ReplyMask{
+			{Start: 0, End: 2},  // [0,4) -> "***" (delta -1)
+			{Start: 6, End: 12}, // [8,14) -> "***" (delta -3)
+		}
+		// Marks: at start 0, inside first mask 2, at stop 4, between 7, at start 8, inside second 11, at stop 14, after 16
+		sortedMarks := []int{0, 2, 4, 7, 8, 11, 14, 16}
+		wantSorted := []int{0, 3, 3, 6, 7, 10, 10, 12}
+		assert.Equal(t, wantSorted, shiftMarks(sortedMarks, text, masks))
+
+		unsortedMarks := []int{16, 2, 11, 0, 14}
+		wantUnsorted := []int{12, 3, 10, 0, 10}
+		assert.Equal(t, wantUnsorted, shiftMarks(unsortedMarks, text, masks))
+
+		assert.Nil(t, shiftMarks(nil, text, masks))
+		assert.Equal(t, []int{}, shiftMarks([]int{}, text, masks))
+	})
+}
+
+func BenchmarkReleaseReplyAndShiftMarks(b *testing.B) {
+	const maskCount = 512 // within maxReplyMasks (1024)
+	const seg = "normal text 😀中文 [SECRET] trailing pad here; "
+	segUnits := jsplugin.UTF16Len(seg)
+	secretOffset := jsplugin.UTF16Len("normal text 😀中文 ")
+	secretLen := jsplugin.UTF16Len("[SECRET]")
+
+	var sb strings.Builder
+	sb.Grow(len(seg) * maskCount)
+	masks := make([]jsplugin.ReplyMask, maskCount)
+	marks := make([]int, maskCount)
+	for i := range maskCount {
+		marks[i] = sb.Len() + len("normal text 😀中文 [SEC")
+		sb.WriteString(seg)
+		base := i * segUnits
+		masks[i] = jsplugin.ReplyMask{
+			Index:    0,
+			Start:    base + secretOffset,
+			End:      base + secretOffset + secretLen,
+			Category: "pii",
+		}
+	}
+	text := sb.String()
+	output := jsplugin.ReplyOutput{Index: 0, Text: text, Final: true}
+	result := jsplugin.ReplyResult{Action: "continue", Masks: masks}
+
+	b.Run("releaseReply_512masks", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			_, _, _, _ = releaseReply(output, result)
+		}
+	})
+
+	b.Run("shiftMarks_512masks_512marks", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			_ = shiftMarks(marks, text, masks)
+		}
+	})
+}
