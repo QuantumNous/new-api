@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -155,6 +156,34 @@ func GetEpayClient() *epay.Client {
 		return nil
 	}
 	return withUrl
+}
+
+// The SDK's PurchaseArgs has no cid field. Sign the full checkout form once,
+// including the configured channel only for the selected payment method.
+func newEpayOrder(client *epay.Client, method, tradeNo, name string, amount float64, notifyURL, returnURL *url.URL) (string, map[string]string, error) {
+	params := map[string]string{
+		"type":         method,
+		"out_trade_no": tradeNo,
+		"name":         name,
+		"money":        strconv.FormatFloat(amount, 'f', 2, 64),
+		"device":       string(epay.PC),
+		"notify_url":   notifyURL.String(),
+		"return_url":   returnURL.String(),
+	}
+	if cid := operation_setting.EpayChannelID(method); cid != "" {
+		params["cid"] = cid
+	}
+	signed, err := client.SignParams(params)
+	if err != nil {
+		return "", nil, err
+	}
+	purchasePath := epay.PurchaseUrl
+	if signed["sign_type"] == epay.SignTypeRSA {
+		purchasePath = epay.PurchaseRSAUrl
+	}
+	checkoutURL := *client.BaseUrl
+	checkoutURL.Path = path.Join(checkoutURL.Path, purchasePath)
+	return checkoutURL.String(), signed, nil
 }
 
 func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) bool {
@@ -345,15 +374,7 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
 	}
-	uri, params, err := client.Purchase(&epay.PurchaseArgs{
-		Type:           req.PaymentMethod,
-		ServiceTradeNo: tradeNo,
-		Name:           fmt.Sprintf("TUC%d", req.Amount),
-		Money:          strconv.FormatFloat(payMoney, 'f', 2, 64),
-		Device:         epay.PC,
-		NotifyUrl:      notifyUrl,
-		ReturnUrl:      returnUrl,
-	})
+	uri, params, err := newEpayOrder(client, req.PaymentMethod, tradeNo, fmt.Sprintf("TUC%d", req.Amount), payMoney, notifyUrl, returnUrl)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to start payment user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))

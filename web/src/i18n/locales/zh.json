@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} 运行失败：{{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} 将停止处理请求，包括添加了它的渠道。",
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
+    "{{on}} of {{total}} on": "已开启 {{on}}/{{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
     "{{percent}}% OFF": "优惠 {{percent}}%",
     "{{percent}}% used": "已用 {{percent}}%",
@@ -470,6 +471,7 @@
     "AK/SK mode: use AccessKey|SecretAccessKey|Region": "AK/SK 模式：使用 AccessKey|SecretAccessKey|Region",
     "Ali": "阿里百炼",
     "Alipay": "支付宝",
+    "Alipay channel ID (optional)": "支付宝渠道 ID（可选）",
     "All": "全部",
     "All API tokens": "全部 API 密钥",
     "All balances updated": "所有余额已更新",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "插件登录失败：{{error}}",
     "Plugin metadata": "插件元数据",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "插件元数据包含未知字段“{{field}}”。如果插件来自官方市场，可能需要更高版本的 new-api。请尝试更新 new-api 后重新安装插件。",
+    "Plugin routes": "插件路由",
     "Plugin sandbox": "插件沙盒",
     "Plugin saved, activation required": "插件已保存，待激活",
     "Plugin setting updated": "插件设置已更新",
@@ -7688,6 +7691,7 @@
     "WeChat ID is empty!": "微信 ID 为空！",
     "WeChat login QR code": "微信登录二维码",
     "WeChat Pay": "微信支付",
+    "WeChat Pay channel ID (optional)": "微信渠道 ID（可选）",
     "WeChat sign in": "微信登录",
     "Week": "本周",
     "Weekday": "星期",
@@ -7816,8 +7820,6 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放",
-    "Plugin routes": "插件路由",
-    "{{on}} of {{total}} on": "已开启 {{on}}/{{total}}"
+    "Zoom": "缩放"
   }
 }

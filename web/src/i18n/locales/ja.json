@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} が失敗しました：{{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} はリクエストの処理を停止します。追加したチャネルでも同様です。",
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
+    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
     "{{percent}}% OFF": "{{percent}}% オフ",
     "{{percent}}% used": "{{percent}}% 使用済み",
@@ -470,6 +471,7 @@
     "AK/SK mode: use AccessKey|SecretAccessKey|Region": "AK/SKモード: AccessKey | SecretAccessKey | Regionを使用",
     "Ali": "アリババ百炼",
     "Alipay": "Alipay",
+    "Alipay channel ID (optional)": "Alipay チャネル ID（任意）",
     "All": "すべて",
     "All API tokens": "すべての API キー",
     "All balances updated": "すべての残高を更新しました",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "プラグインのログインに失敗しました：{{error}}",
     "Plugin metadata": "プラグインメタデータ",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "プラグインのメタデータに不明なフィールド「{{field}}」が含まれています。公式マーケットプレイスから入手したプラグインの場合、より新しいバージョンの new-api が必要な可能性があります。new-api を更新してから、プラグインを再インストールしてください。",
+    "Plugin routes": "プラグインルート",
     "Plugin sandbox": "プラグインサンドボックス",
     "Plugin saved, activation required": "プラグインを保存しました。有効化が必要です",
     "Plugin setting updated": "プラグイン設定を更新しました",
@@ -7688,6 +7691,7 @@
     "WeChat ID is empty!": "WeChat ID が空です！",
     "WeChat login QR code": "WeChatログインQRコード",
     "WeChat Pay": "WeChat Pay",
+    "WeChat Pay channel ID (optional)": "WeChat Pay チャネル ID（任意）",
     "WeChat sign in": "WeChatでサインイン",
     "Week": "週",
     "Weekday": "曜日",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム",
-    "Plugin routes": "プラグインルート",
-    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン"
+    "Zoom": "ズーム"
   }
 }
