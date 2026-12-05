@@ -122,6 +122,8 @@ func GetRandomSatisfiedChannel(
 	retry int,
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
+	retry = max(retry, 0)
+
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
 		return GetChannel(group, model, retry, filters)
@@ -149,8 +151,6 @@ func GetRandomSatisfiedChannel(
 		}
 		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
 	}
-
-	retry = max(retry, 0)
 
 	// Cached lists are maintained in descending priority order. Walk once to
 	// validate every channel ID and locate the retry-th distinct priority band
