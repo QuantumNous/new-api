@@ -293,6 +293,7 @@ func TestGetRandomSatisfiedChannelPrioritySelection(t *testing.T) {
 		wantID  int
 		wantErr string
 	}{
+		{name: "sorted negative retry clamps to top tier", model: "sorted", retry: -1, wantID: 1},
 		{name: "sorted retry 0 picks weighted non-zero in top tier", model: "sorted", retry: 0, wantID: 1},
 		{name: "sorted retry 1 picks second tier", model: "sorted", retry: 1, wantID: 3},
 		{name: "sorted retry 2 picks lowest tier", model: "sorted", retry: 2, wantID: 4},
