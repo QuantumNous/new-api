@@ -588,3 +588,174 @@ func mustStreamChunks(t *testing.T, state *ResponsesToChatStreamState, event *dt
 	require.NoError(t, err)
 	return chunks
 }
+
+func TestResponsesStreamEventToChatChunksToolArgumentEdges(t *testing.T) {
+	tests := []struct {
+		name          string
+		pendingDeltas []string
+		addedArgs     []byte
+		streamDeltas  []string
+		doneArgs      []byte
+		wantArgs      string
+		wantUsage     string
+	}{
+		{
+			name:         "in-order deltas matching done snapshot",
+			streamDeltas: []string{`{"path":`, `"a.go",`, `"body":"hi"}`},
+			doneArgs:     []byte(`"{\"path\":\"a.go\",\"body\":\"hi\"}"`),
+			wantArgs:     `{"path":"a.go","body":"hi"}`,
+			wantUsage:    `write_file{"path":"a.go","body":"hi"}`,
+		},
+		{
+			name:         "done snapshot appends unsent tail",
+			streamDeltas: []string{`{"path":`, `"a.go"`},
+			doneArgs:     []byte(`"{\"path\":\"a.go\",\"body\":\"hi\"}"`),
+			wantArgs:     `{"path":"a.go","body":"hi"}`,
+			wantUsage:    `write_file{"path":"a.go","body":"hi"}`,
+		},
+		{
+			name:         "shorter done snapshot emits no duplicate bytes",
+			streamDeltas: []string{`{"path":"a.go"}`},
+			doneArgs:     []byte(`"{\"path\":"`),
+			wantArgs:     `{"path":"a.go"}`,
+			wantUsage:    `write_file{"path":"a.go"}`,
+		},
+		{
+			name:          "multi-delta pending args drained before streaming tail",
+			pendingDeltas: []string{`{"a":`, `1,`},
+			streamDeltas:  []string{`"b":2}`},
+			doneArgs:      []byte(`"{\"a\":1,\"b\":2}"`),
+			wantArgs:      `{"a":1,"b":2}`,
+			wantUsage:     `{"a":1,write_file"b":2}`,
+		},
+		{
+			name:          "added snapshot replaces pending deltas",
+			pendingDeltas: []string{`{"old":`, `true}`},
+			addedArgs:     []byte(`"{\"new\":1}"`),
+			wantArgs:      `{"new":1}`,
+			wantUsage:     `{"new":1}write_file`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestResponsesStreamState()
+			outputIndex := 0
+			var got strings.Builder
+			collect := func(ev *dto.ResponsesStreamResponse) {
+				for _, chunk := range mustStreamChunks(t, state, ev) {
+					for _, choice := range chunk.Choices {
+						for _, call := range choice.Delta.ToolCalls {
+							got.WriteString(call.Function.Arguments)
+						}
+					}
+				}
+			}
+
+			collect(&dto.ResponsesStreamResponse{Type: responsesEventCreated})
+			for _, d := range tc.pendingDeltas {
+				collect(&dto.ResponsesStreamResponse{
+					Type:        responsesEventFunctionArgsDelta,
+					OutputIndex: &outputIndex,
+					ItemID:      "fc_1",
+					Delta:       d,
+				})
+			}
+			collect(&dto.ResponsesStreamResponse{
+				Type:        responsesEventOutputItemAdded,
+				OutputIndex: &outputIndex,
+				ItemID:      "fc_1",
+				Item: &dto.ResponsesOutput{
+					Type:      responsesOutputTypeFunctionCall,
+					ID:        "fc_1",
+					CallId:    "call_1",
+					Name:      "write_file",
+					Arguments: tc.addedArgs,
+				},
+			})
+			for _, d := range tc.streamDeltas {
+				collect(&dto.ResponsesStreamResponse{
+					Type:        responsesEventFunctionArgsDelta,
+					OutputIndex: &outputIndex,
+					ItemID:      "fc_1",
+					Delta:       d,
+				})
+			}
+			if tc.doneArgs != nil {
+				collect(&dto.ResponsesStreamResponse{
+					Type:        responsesEventOutputItemDone,
+					OutputIndex: &outputIndex,
+					ItemID:      "fc_1",
+					Item: &dto.ResponsesOutput{
+						Type:      responsesOutputTypeFunctionCall,
+						ID:        "fc_1",
+						CallId:    "call_1",
+						Name:      "write_file",
+						Arguments: tc.doneArgs,
+					},
+				})
+			}
+
+			assert.Equal(t, tc.wantArgs, got.String())
+			assert.Empty(t, state.pendingArgsByOutputIndex)
+			assert.Empty(t, state.pendingArgsByItemID)
+			assert.Equal(t, tc.wantUsage, state.UsageText())
+		})
+	}
+}
+
+func BenchmarkResponsesStreamToolArguments(b *testing.B) {
+	const chunks = 4000
+	delta := "0123456789abcdef" // 16 bytes -> 64 KiB total per tool call
+	outputIndex := 0
+	added := &dto.ResponsesStreamResponse{
+		Type:        responsesEventOutputItemAdded,
+		OutputIndex: &outputIndex,
+		ItemID:      "fc_1",
+		Item: &dto.ResponsesOutput{
+			Type:   responsesOutputTypeFunctionCall,
+			ID:     "fc_1",
+			CallId: "call_1",
+			Name:   "write_file",
+		},
+	}
+	deltaEv := &dto.ResponsesStreamResponse{
+		Type:        responsesEventFunctionArgsDelta,
+		OutputIndex: &outputIndex,
+		ItemID:      "fc_1",
+		Delta:       delta,
+	}
+
+	b.Run("in_order_4000x16B", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			state := NewResponsesToChatStreamState("gpt-test", false)
+			_, _ = ResponsesStreamEventToChatChunks(added, state)
+			for range chunks {
+				_, _ = ResponsesStreamEventToChatChunks(deltaEv, state)
+			}
+		}
+	})
+
+	b.Run("out_of_order_pending_4000x16B", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			state := NewResponsesToChatStreamState("gpt-test", false)
+			for range chunks {
+				_, _ = ResponsesStreamEventToChatChunks(deltaEv, state)
+			}
+			_, _ = ResponsesStreamEventToChatChunks(added, state)
+		}
+	})
+
+	b.Run("buffered_acc_pending_4000x16B", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			acc := NewResponsesBufferedAccumulator()
+			for range chunks {
+				acc.ProcessEvent(deltaEv)
+			}
+			acc.ProcessEvent(added)
+		}
+	})
+}
