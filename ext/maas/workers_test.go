@@ -606,6 +606,204 @@ func TestRunOutboxTick_AsyncImageJobExecutionLifecycle(t *testing.T) {
 	})
 }
 
+func TestRunOutboxTick_AsyncAudioJobExecution(t *testing.T) {
+	t.Cleanup(func() { SetDefaultAudioJobExecutor(nil) })
+
+	t.Run("success_executes_tts_and_settles_actual_usage", func(t *testing.T) {
+		// Sale: $0.00002/char (10 quota/char); Cost: $0.00001/char (5 quota/char).
+		fx := setupAudioJobTestFixture(t, OperationAudioSynthesize, `u("characters") * 0.00002`, `u("characters") * 0.00001`, 1_000_000)
+		ctx := context.Background()
+
+		var capturedReq AudioJobExecutionRequest
+		SetDefaultAudioJobExecutor(func(_ context.Context, req AudioJobExecutionRequest) (*AudioJobExecutionResult, error) {
+			capturedReq = req
+			return &AudioJobExecutionResult{
+				ProviderRequestID: "prov-audio-async-1",
+				HTTPStatus:        200,
+				LatencyMs:         210,
+				ActualCharacters:  600,
+				OutputAudioBytes:  48_000,
+			}, nil
+		})
+
+		admitted, err := fx.jobSvc.AdmitAudioOperation(ctx, AdmitAudioInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationAudioSynthesize,
+			PayloadHash:     SHA256Hex("async-audio-ok"),
+			IdempotencyKey:  "async-audio-exec-ok",
+			InputCharacters: 1_000,
+			Voice:           "alloy",
+			Format:          "mp3",
+			Body:            []byte(`{"input":"hello world"}`),
+			Async:           true,
+		})
+		require.NoError(t, err)
+
+		// Initially reserved 10,000 quota (1,000 chars * 10 quota/char).
+		acctBefore, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(10_000), acctBefore.ReservedQuota)
+
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+		assert.Equal(t, admitted.Operation.ID, capturedReq.OperationID)
+		assert.Equal(t, admitted.Attempt.ID, capturedReq.AttemptID)
+		assert.Equal(t, "gpt-audio-v1", capturedReq.UpstreamModel)
+		assert.Equal(t, int64(1_000), capturedReq.InputCharacters)
+		assert.Equal(t, "alloy", capturedReq.Voice)
+		assert.Equal(t, "mp3", capturedReq.Format)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, admitted.Operation.ID).Error)
+		assert.Equal(t, ExecStateSucceeded, op.ExecutionState)
+		assert.Equal(t, FundingStateSettled, op.FundingState)
+		assert.Equal(t, DeliveryStateReady, op.DeliveryState)
+
+		var evt OutboxEvent
+		require.NoError(t, fx.db.Where("event_type = ? AND aggregate_id = ?", OutboxEventTypeAudioJobExecute, admitted.Operation.ID).First(&evt).Error)
+		assert.Equal(t, OutboxStateCompleted, evt.State)
+
+		// Settled for 600 chars = 6,000 quota; 4,000 released back to available.
+		acctAfter, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acctAfter.ReservedQuota)
+		assert.Equal(t, int64(994_000), acctAfter.AvailableQuota)
+	})
+
+	t.Run("nil_executor_fails_and_releases_without_stranding_funds", func(t *testing.T) {
+		fx := setupAudioJobTestFixture(t, OperationAudioSynthesize, `u("characters") * 0.00002`, `u("characters") * 0.00001`, 1_000_000)
+		ctx := context.Background()
+		SetDefaultAudioJobExecutor(nil)
+
+		admitted, err := fx.jobSvc.AdmitAudioOperation(ctx, AdmitAudioInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationAudioSynthesize,
+			PayloadHash:     SHA256Hex("async-audio-nil"),
+			IdempotencyKey:  "async-audio-exec-nil",
+			InputCharacters: 500,
+			Async:           true,
+		})
+		require.NoError(t, err)
+
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, admitted.Operation.ID).Error)
+		assert.Equal(t, ExecStateFailed, op.ExecutionState)
+		assert.Equal(t, FundingStateReleased, op.FundingState)
+
+		var evt OutboxEvent
+		require.NoError(t, fx.db.Where("event_type = ? AND aggregate_id = ?", OutboxEventTypeAudioJobExecute, admitted.Operation.ID).First(&evt).Error)
+		assert.Equal(t, OutboxStateCompleted, evt.State)
+
+		acct, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acct.ReservedQuota)
+		assert.Equal(t, int64(1_000_000), acct.AvailableQuota)
+	})
+
+	t.Run("retryable_error_backs_off_then_dead_letters_and_releases_funds", func(t *testing.T) {
+		fx := setupAudioJobTestFixture(t, OperationAudioTranscribe, `u("audio_seconds") * 0.0002`, `u("audio_seconds") * 0.0001`, 1_000_000)
+		ctx := context.Background()
+
+		SetDefaultAudioJobExecutor(func(_ context.Context, _ AudioJobExecutionRequest) (*AudioJobExecutionResult, error) {
+			return nil, fmt.Errorf("%w: upstream 503", ErrMaaSUnavailable)
+		})
+
+		admitted, err := fx.jobSvc.AdmitAudioOperation(ctx, AdmitAudioInput{
+			Principal:            fx.principal,
+			ModelID:              fx.model.PublicModelID,
+			Operation:            OperationAudioTranscribe,
+			PayloadHash:          SHA256Hex("async-audio-retry"),
+			IdempotencyKey:       "async-audio-exec-retry",
+			AudioDurationSeconds: 30,
+			Async:                true,
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, fx.db.Model(&OutboxEvent{}).
+			Where("event_type = ? AND aggregate_id = ?", OutboxEventTypeAudioJobExecute, admitted.Operation.ID).
+			Update("max_attempts", 2).Error)
+
+		// Attempt 1: retryable error -> stays pending with backoff, funds still reserved.
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 0, processed)
+
+		var evt OutboxEvent
+		require.NoError(t, fx.db.Where("event_type = ? AND aggregate_id = ?", OutboxEventTypeAudioJobExecute, admitted.Operation.ID).First(&evt).Error)
+		assert.Equal(t, OutboxStatePending, evt.State)
+		assert.Equal(t, 1, evt.Attempts)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, admitted.Operation.ID).Error)
+		assert.Equal(t, ExecStateDispatching, op.ExecutionState)
+
+		// Attempt 2: exhausted -> dead-letter + release funds.
+		require.NoError(t, fx.db.Model(&OutboxEvent{}).Where("id = ?", evt.ID).Update("next_run_at", time.Now().Unix()-1).Error)
+
+		processed, err = RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 0, processed)
+
+		require.NoError(t, fx.db.First(&evt, evt.ID).Error)
+		assert.Equal(t, OutboxStateDeadLetter, evt.State)
+		assert.Equal(t, 2, evt.Attempts)
+
+		require.NoError(t, fx.db.First(&op, admitted.Operation.ID).Error)
+		assert.Equal(t, ExecStateFailed, op.ExecutionState)
+		assert.Equal(t, FundingStateReleased, op.FundingState)
+
+		acct, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acct.ReservedQuota)
+		assert.Equal(t, int64(1_000_000), acct.AvailableQuota)
+	})
+
+	t.Run("permanent_error_fails_and_releases_immediately", func(t *testing.T) {
+		fx := setupAudioJobTestFixture(t, OperationAudioSynthesize, `u("characters") * 0.00002`, `u("characters") * 0.00001`, 1_000_000)
+		ctx := context.Background()
+
+		SetDefaultAudioJobExecutor(func(_ context.Context, _ AudioJobExecutionRequest) (*AudioJobExecutionResult, error) {
+			return nil, fmt.Errorf("%w: invalid voice parameter", ErrInvalidInput)
+		})
+
+		admitted, err := fx.jobSvc.AdmitAudioOperation(ctx, AdmitAudioInput{
+			Principal:       fx.principal,
+			ModelID:         fx.model.PublicModelID,
+			Operation:       OperationAudioSynthesize,
+			PayloadHash:     SHA256Hex("async-audio-perm-err"),
+			IdempotencyKey:  "async-audio-exec-perm-err",
+			InputCharacters: 500,
+			Async:           true,
+		})
+		require.NoError(t, err)
+
+		processed, err := RunOutboxTick(ctx, fx.db, 20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, processed)
+
+		var op Operation
+		require.NoError(t, fx.db.First(&op, admitted.Operation.ID).Error)
+		assert.Equal(t, ExecStateFailed, op.ExecutionState)
+		assert.Equal(t, FundingStateReleased, op.FundingState)
+
+		var evt OutboxEvent
+		require.NoError(t, fx.db.Where("event_type = ? AND aggregate_id = ?", OutboxEventTypeAudioJobExecute, admitted.Operation.ID).First(&evt).Error)
+		assert.Equal(t, OutboxStateCompleted, evt.State)
+
+		acct, err := fx.ledgerSvc.EnsureAccount(ctx, fx.org.ID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), acct.ReservedQuota)
+		assert.Equal(t, int64(1_000_000), acct.AvailableQuota)
+	})
+}
+
 const videoGenWorkerSchema = `{
   "modalities": ["text", "video"],
   "operations": [

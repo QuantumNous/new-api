@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "new-api MaaS v5.0 P1+P2+P3+P4 API Contract",
-    "version": "5.0.0-p4",
-    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3+P4: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, P3 Private Media Assets & Standardized Async Jobs, and P4 Video Async Jobs (video.generate), Cancel/Retry Lifecycle, ETag/304 Conditional Polling, and Admin outcome_unknown Reconciliation."
+    "title": "new-api MaaS v5.0 P1+P2+P3+P4+P5 API Contract",
+    "version": "5.0.0-p5",
+    "description": "Authoritative OpenAPI 3.0.3 contract for MaaS v5.0 P1+P2+P3+P4+P5: Organizations & Projects (T01-T17), Isolated Project Service Keys (K01-K05), Project Model Policies & Dynamic Access (M01-M03), Public/Project Catalog (C01-C04), Platform Catalog Governance (A01-A07), P2 Prepaid Ledger, Dual-Side Pricing & Anti-Inversion, Operation Ledger, QoS Telemetry, Recovery Endpoints, Option C Admin Pickers & Stripe Checkout, P3 Private Media Assets & Standardized Async Jobs, P4 Video Async Jobs (video.generate), Cancel/Retry Lifecycle, ETag/304 Conditional Polling, Admin outcome_unknown Reconciliation, and P5 Audio Async Jobs (audio.synthesize, audio.transcribe) & Audio PriceUnit Support."
   },
   "servers": [
     {
@@ -50,7 +50,7 @@
     },
     {
       "name": "P3-Jobs",
-      "description": "Standardized asynchronous multimodal jobs (image.generate, image.edit, video.generate) backed by the operation ledger and linked assets, including ETag/304 polling, cancel, and retry."
+      "description": "Standardized asynchronous multimodal jobs (image.generate, image.edit, video.generate, audio.synthesize, audio.transcribe) backed by the operation ledger and linked assets, including ETag/304 polling, cancel, and retry."
     }
   ],
   "paths": {
@@ -5177,7 +5177,7 @@
           "P3-Jobs"
         ],
         "operationId": "P3_createJob",
-        "summary": "Admit and enqueue a standardized asynchronous multimodal job (image.generate, image.edit, video.generate) with idempotency protection.",
+        "summary": "Admit and enqueue a standardized asynchronous multimodal job (image.generate, image.edit, video.generate, audio.synthesize, audio.transcribe) with idempotency protection.",
         "security": [
           {
             "ProjectKeyBearer": []
@@ -9322,6 +9322,17 @@
           "deprecated"
         ]
       },
+      "PriceUnit": {
+        "type": "string",
+        "enum": [
+          "token",
+          "image",
+          "video",
+          "audio",
+          "task"
+        ],
+        "description": "Billing unit identifier for a PriceRevision."
+      },
       "RoundingMode": {
         "type": "string",
         "enum": [
@@ -10397,8 +10408,7 @@
             "maxLength": 16
           },
           "unit": {
-            "type": "string",
-            "maxLength": 24
+            "$ref": "#/components/schemas/PriceUnit"
           },
           "currency": {
             "type": "string",
@@ -10483,9 +10493,7 @@
             "maxLength": 16
           },
           "unit": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 24
+            "$ref": "#/components/schemas/PriceUnit"
           },
           "currency": {
             "type": "string",
@@ -12172,7 +12180,7 @@
           "operation"
         ],
         "additionalProperties": true,
-        "description": "Standardized async job creation payload supporting image.generate, image.edit, and video.generate. Either model_id or model must be supplied, and idempotency_key must be supplied in either the Idempotency-Key header or request body. For video.generate jobs, duration_seconds (or seconds) bounds billable duration in seconds (1..300, or -1 for vendor-chosen duration which reserves 300s). Additional operation-specific fields are preserved in the hashed payload.",
+        "description": "Standardized async job creation payload supporting image.generate, image.edit, video.generate, audio.synthesize, and audio.transcribe. The total JSON request body must not exceed 56 KiB (57,344 bytes). Either model_id or model must be supplied, and idempotency_key must be supplied in either the Idempotency-Key header or request body. For video.generate jobs, duration_seconds (or seconds) bounds billable duration in seconds (1..300, or -1 for vendor-chosen duration which reserves 300s). For audio.synthesize jobs, input_characters (1..100000) bounds billable UTF-8 character count (inline text must also fit within the 56 KiB request body cap), with optional voice and format. For audio.transcribe jobs, audio_duration_seconds (or duration_seconds/seconds, 0..7200) and audio_bytes (0..26214400) bound billable audio duration/size, with optional transcript format (json, text, srt, vtt). Additional operation-specific fields are preserved in the hashed payload.",
         "properties": {
           "model_id": {
             "type": "string",
@@ -12206,15 +12214,44 @@
             "type": "integer",
             "format": "int32",
             "minimum": -1,
-            "maximum": 300,
-            "description": "Requested video duration in seconds for video.generate jobs (1..300, or -1 for vendor-chosen duration which reserves the 300s upper bound)."
+            "maximum": 7200,
+            "description": "Requested duration in seconds: 1..300 (or -1 for vendor-chosen duration which reserves the 300s upper bound) for video.generate jobs; 0..7200 fallback alias for audio_duration_seconds on audio.transcribe jobs."
           },
           "seconds": {
             "type": "integer",
             "format": "int32",
             "minimum": -1,
-            "maximum": 300,
-            "description": "Optional alias for duration_seconds."
+            "maximum": 7200,
+            "description": "Optional alias for duration_seconds (and fallback alias for audio_duration_seconds on audio.transcribe jobs)."
+          },
+          "input_characters": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "Billable input text length in UTF-8 characters for audio.synthesize jobs (1..100000 required for audio.synthesize; total JSON request body must not exceed 56 KiB)."
+          },
+          "audio_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 7200,
+            "description": "Audio duration in seconds for audio.transcribe jobs (0..7200; when omitted or 0, estimated from audio_bytes or input_asset_ids metadata)."
+          },
+          "audio_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 26214400,
+            "description": "Audio payload size in bytes for audio.transcribe jobs (0..26214400, i.e., 25 MiB)."
+          },
+          "voice": {
+            "type": "string",
+            "description": "Optional voice identifier for audio.synthesize jobs."
+          },
+          "format": {
+            "type": "string",
+            "description": "Optional output format identifier: audio format (for example mp3, wav, opus, flac) for audio.synthesize jobs, or transcript format (json, text, srt, vtt) for audio.transcribe jobs."
           },
           "input_asset_ids": {
             "type": "array",

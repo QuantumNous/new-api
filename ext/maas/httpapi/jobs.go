@@ -27,17 +27,22 @@ func newJobHandler(db *gorm.DB) *jobHandler {
 }
 
 type createJobRequest struct {
-	ModelID         string   `json:"model_id"`
-	Model           string   `json:"model,omitempty"`
-	Operation       string   `json:"operation"`
-	Scenario        string   `json:"scenario,omitempty"`
-	ImageCount      int      `json:"image_count,omitempty"`
-	N               int      `json:"n,omitempty"`
-	DurationSeconds *int     `json:"duration_seconds,omitempty"`
-	Seconds         *int     `json:"seconds,omitempty"`
-	InputAssetIDs   []string `json:"input_asset_ids,omitempty"`
-	IdempotencyKey  string   `json:"idempotency_key,omitempty"`
-	ParentRequestID string   `json:"parent_request_id,omitempty"`
+	ModelID              string   `json:"model_id"`
+	Model                string   `json:"model,omitempty"`
+	Operation            string   `json:"operation"`
+	Scenario             string   `json:"scenario,omitempty"`
+	ImageCount           int      `json:"image_count,omitempty"`
+	N                    int      `json:"n,omitempty"`
+	DurationSeconds      *int     `json:"duration_seconds,omitempty"`
+	Seconds              *int     `json:"seconds,omitempty"`
+	InputCharacters      *int64   `json:"input_characters,omitempty"`
+	AudioDurationSeconds *int64   `json:"audio_duration_seconds,omitempty"`
+	AudioBytes           *int64   `json:"audio_bytes,omitempty"`
+	Voice                string   `json:"voice,omitempty"`
+	Format               string   `json:"format,omitempty"`
+	InputAssetIDs        []string `json:"input_asset_ids,omitempty"`
+	IdempotencyKey       string   `json:"idempotency_key,omitempty"`
+	ParentRequestID      string   `json:"parent_request_id,omitempty"`
 }
 
 type cancelJobRequest struct {
@@ -80,6 +85,106 @@ func (h *jobHandler) createJob(c *gin.Context) {
 	if modelID == "" {
 		modelID = strings.TrimSpace(req.Model)
 	}
+	operation := strings.TrimSpace(req.Operation)
+	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if idempotencyKey == "" {
+		idempotencyKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+
+	reqID := requestIDFromContext(c)
+	headers := map[string]string{}
+	if ct := strings.TrimSpace(c.GetHeader("Content-Type")); ct != "" {
+		headers["Content-Type"] = ct
+	}
+	if idempotencyKey != "" {
+		headers["Idempotency-Key"] = idempotencyKey
+	}
+
+	if operation == maas.OperationAudioSynthesize || operation == maas.OperationAudioTranscribe {
+		if idempotencyKey == "" {
+			writeError(c, maas.ErrInvalidInput)
+			return
+		}
+		var inputCharacters int64
+		if req.InputCharacters != nil {
+			if *req.InputCharacters < 0 || *req.InputCharacters > maas.MaxTTSInputCharacters {
+				writeError(c, maas.ErrInvalidInput)
+				return
+			}
+			inputCharacters = *req.InputCharacters
+		}
+		var audioDurationSeconds int64
+		switch {
+		case req.AudioDurationSeconds != nil:
+			if *req.AudioDurationSeconds < 0 || *req.AudioDurationSeconds > maas.MaxASRAudioDurationSeconds {
+				writeError(c, maas.ErrInvalidInput)
+				return
+			}
+			audioDurationSeconds = *req.AudioDurationSeconds
+		case req.DurationSeconds != nil:
+			if *req.DurationSeconds < 0 || int64(*req.DurationSeconds) > maas.MaxASRAudioDurationSeconds {
+				writeError(c, maas.ErrInvalidInput)
+				return
+			}
+			audioDurationSeconds = int64(*req.DurationSeconds)
+		case req.Seconds != nil:
+			if *req.Seconds < 0 || int64(*req.Seconds) > maas.MaxASRAudioDurationSeconds {
+				writeError(c, maas.ErrInvalidInput)
+				return
+			}
+			audioDurationSeconds = int64(*req.Seconds)
+		}
+		var audioBytes int64
+		if req.AudioBytes != nil {
+			if *req.AudioBytes < 0 || *req.AudioBytes > maas.MaxASRAudioBytes {
+				writeError(c, maas.ErrInvalidInput)
+				return
+			}
+			audioBytes = *req.AudioBytes
+		}
+
+		admitted, err := h.jobSvc.AdmitAudioOperation(c.Request.Context(), maas.AdmitAudioInput{
+			Principal:            *principal,
+			ModelID:              modelID,
+			Operation:            operation,
+			Scenario:             strings.TrimSpace(req.Scenario),
+			RequestID:            reqID,
+			RootRequestID:        reqID,
+			ParentRequestID:      strings.TrimSpace(req.ParentRequestID),
+			PayloadHash:          maas.SHA256Hex(string(rawBody)),
+			IdempotencyKey:       idempotencyKey,
+			InputCharacters:      inputCharacters,
+			AudioDurationSeconds: audioDurationSeconds,
+			AudioBytes:           audioBytes,
+			Voice:                strings.TrimSpace(req.Voice),
+			Format:               strings.TrimSpace(req.Format),
+			InputAssetIDs:        req.InputAssetIDs,
+			Headers:              headers,
+			Body:                 rawBody,
+			Async:                true,
+		})
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		var projectKeyID int64
+		if principal.IsProjectKey() {
+			projectKeyID = principal.ProjectKeyID
+		}
+		job, err := h.jobSvc.GetJob(c.Request.Context(), principal.OrganizationID, principal.ProjectID, projectKeyID, admitted.Operation.PublicID)
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		job.Replayed = admitted.Replayed
+		status := http.StatusCreated
+		if job.Replayed {
+			status = http.StatusOK
+		}
+		writeSuccess(c, status, job)
+		return
+	}
+
 	if req.ImageCount < 0 || req.N < 0 {
 		writeError(c, maas.ErrInvalidInput)
 		return
@@ -102,24 +207,11 @@ func (h *jobHandler) createJob(c *gin.Context) {
 	} else if req.Seconds != nil {
 		durationSeconds = *req.Seconds
 	}
-	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-	if idempotencyKey == "" {
-		idempotencyKey = strings.TrimSpace(req.IdempotencyKey)
-	}
-
-	reqID := requestIDFromContext(c)
-	headers := map[string]string{}
-	if ct := strings.TrimSpace(c.GetHeader("Content-Type")); ct != "" {
-		headers["Content-Type"] = ct
-	}
-	if idempotencyKey != "" {
-		headers["Idempotency-Key"] = idempotencyKey
-	}
 
 	job, err := h.jobSvc.CreateJob(c.Request.Context(), maas.CreateJobInput{
 		Principal:       *principal,
 		ModelID:         modelID,
-		Operation:       strings.TrimSpace(req.Operation),
+		Operation:       operation,
 		Scenario:        strings.TrimSpace(req.Scenario),
 		RequestID:       reqID,
 		RootRequestID:   reqID,

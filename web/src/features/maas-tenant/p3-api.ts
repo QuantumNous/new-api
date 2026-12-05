@@ -130,6 +130,8 @@ export type MaaSJobOperation =
   | 'image.generate'
   | 'image.edit'
   | 'video.generate'
+  | 'audio.synthesize'
+  | 'audio.transcribe'
 
 export type MaaSImageJobOperation = MaaSJobOperation
 
@@ -144,8 +146,13 @@ export interface CreateJobPayload {
   scenario?: string
   image_count?: number
   duration_seconds?: number
+  input_characters?: number
+  audio_duration_seconds?: number
+  audio_bytes?: number
+  voice?: string
+  format?: string
   input_asset_ids?: string[]
-  prompt: string
+  prompt?: string
   idempotency_key?: string
 }
 
@@ -425,7 +432,7 @@ export async function deleteAsset(
 }
 
 // ============================================================================
-// P3/P4: Image & Video Generation Jobs (/maas/v1/jobs*)
+// P3/P4/P5: Media Generation & Audio Jobs (/maas/v1/jobs*)
 // ============================================================================
 
 /** POST /maas/v1/jobs */

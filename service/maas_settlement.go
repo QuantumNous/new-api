@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	maasAdmittedOperationContextKey = "maas_admitted_operation"
-	maasOperationFinalizedKey       = "maas_operation_finalized"
-	maasOperationStartedAtKey       = "maas_operation_started_at"
-	maasRequestHeadersContextKey    = "maas_request_headers"
-	maasRequestBodyContextKey       = "maas_request_body"
+	maasAdmittedOperationContextKey     = "maas_admitted_operation"
+	maasOperationFinalizedKey           = "maas_operation_finalized"
+	maasOperationStartedAtKey           = "maas_operation_started_at"
+	maasRequestHeadersContextKey        = "maas_request_headers"
+	maasRequestBodyContextKey           = "maas_request_body"
+	maasReservedAudioCharsContextKey    = "maas_reserved_audio_chars"
+	maasReservedAudioDurationContextKey = "maas_reserved_audio_duration_seconds"
 )
 
 func maasAdmittedOperation(c *gin.Context) (*maas.AdmittedLanguageOperation, bool) {
@@ -220,6 +222,45 @@ func SettleMaaSAdmittedOperation(c *gin.Context, relayInfo *relaycommon.RelayInf
 
 	ctx, cancel := maasOperationContext(c)
 	defer cancel()
+
+	if admitted.Operation.OperationType == maas.OperationAudioSynthesize || admitted.Operation.OperationType == maas.OperationAudioTranscribe {
+		var actualCharacters int64
+		var actualDurationSeconds int64
+		if c != nil {
+			if val, exists := c.Get(maasReservedAudioCharsContextKey); exists {
+				if chars, ok := val.(int64); ok && chars > 0 {
+					actualCharacters = min(chars, maas.MaxTTSInputCharacters)
+				}
+			}
+			if admitted.Operation.OperationType == maas.OperationAudioTranscribe {
+				if dur := c.GetInt64(maasReservedAudioDurationContextKey); dur > 0 {
+					actualDurationSeconds = min(dur, maas.MaxASRAudioDurationSeconds)
+				}
+			}
+		}
+		_, err := maas.NewJobService(model.DB, nil).SettleAudioOperation(ctx, maas.SettleAudioInput{
+			OrganizationID:        admitted.Operation.OrganizationID,
+			OperationID:           admitted.Operation.ID,
+			AttemptID:             admitted.Attempt.ID,
+			HTTPStatus:            httpStatus,
+			LatencyMs:             latencyMs,
+			ActualCharacters:      actualCharacters,
+			ActualDurationSeconds: actualDurationSeconds,
+			PromptTokens:          promptTokens,
+			CompletionTokens:      completionTokens,
+			AudioInputTokens:      audioInputTokens,
+			AudioOutputTokens:     audioOutputTokens,
+			Headers:               reqHeaders,
+			Body:                  reqBody,
+		})
+		if c != nil {
+			c.Set(maasOperationFinalizedKey, true)
+		}
+		if err != nil {
+			common.SysError(common.LogText("failed to settle MaaS audio operation %d: %v", admitted.Operation.ID, err))
+		}
+		return
+	}
 
 	_, err := maas.NewAdmissionService(model.DB, nil).SettleLanguageOperation(ctx, maas.SettleLanguageInput{
 		OrganizationID:      admitted.Operation.OrganizationID,

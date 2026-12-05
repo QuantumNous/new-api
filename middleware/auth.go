@@ -820,7 +820,7 @@ func handleMaaSProjectKeyAuth(c *gin.Context, entry credextract.EntryPoint, opts
 		switch c.Request.Method {
 		case http.MethodPost:
 			switch trimmedPath {
-			case "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations", "/v1/images/edits", "/v1/videos":
+			case "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations", "/v1/images/edits", "/v1/videos", "/v1/audio/speech", "/v1/audio/transcriptions":
 				c.Set(MaaSPrincipalContextKey, principal)
 				common.SetContextKey(c, constant.ContextKeyUserId, principal.ActorUserID)
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")

@@ -2648,3 +2648,252 @@ func TestMaaSP4VideoJobsCancelRetryCacheAndAdminReconcile(t *testing.T) {
 	assert.Equal(t, retriedJob.ID, replayedRetry.ID)
 	assert.True(t, replayedRetry.Replayed)
 }
+
+func TestMaaSP5AudioJobsCreateReplayAndRetrieve(t *testing.T) {
+	env := setupHTTPAPITest(t)
+
+	_, ownerToken, ownerIdentity := env.createUserAndSession(t, "p5-owner", common.RoleCommonUser)
+
+	// Create org, project, and fund org account.
+	rec, envResp := env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations", ownerToken, nil, map[string]any{
+		"name": "P5 Audio Org",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var org orgSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &org))
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/api/maas/v1/organizations/"+org.PublicID+"/projects", ownerToken, nil, map[string]any{
+		"name": "P5 Audio Project",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var proj projectSummary
+	require.NoError(t, common.Unmarshal(envResp.Data, &proj))
+
+	ledgerSvc := maas.NewLedgerService(env.db, nil)
+	_, err := ledgerSvc.Deposit(t.Context(), maas.DepositInput{
+		BusinessKey:    "p5-httpapi-deposit-1",
+		OrganizationID: org.ID,
+		AmountQuota:    20_000_000,
+		Currency:       "USD",
+	})
+	require.NoError(t, err)
+
+	// Setup published audio catalog model supporting both audio.synthesize & audio.transcribe.
+	catSvc := maas.NewCatalogService(env.db)
+	pricingSvc := maas.NewPricingService(env.db, nil)
+
+	prod, err := catSvc.CreateProduct(t.Context(), maas.CreateProductInput{
+		ProductKey:   "p5-audio-prod",
+		Name:         "P5 Audio Suite",
+		DeveloperKey: "acme",
+	})
+	require.NoError(t, err)
+	mdl, err := catSvc.CreateCatalogModel(t.Context(), maas.CreateCatalogModelInput{
+		ProductID:     prod.ID,
+		PublicModelID: "p5-audio-1",
+		Visibility:    maas.VisibilityPublic,
+	})
+	require.NoError(t, err)
+	rev, err := catSvc.CreateRevision(t.Context(), mdl.PublicID, maas.CreateRevisionInput{
+		Revision: "v1",
+		CapabilitySchema: `{
+			"modalities":["text","audio"],
+			"operations":[
+				{"operation":"audio.synthesize","scenario":"default","input_modalities":["text"],"output_modalities":["audio"]},
+				{"operation":"audio.transcribe","scenario":"default","input_modalities":["audio"],"output_modalities":["text"]}
+			]
+		}`,
+		SchemaVersion: 1,
+	})
+	require.NoError(t, err)
+	salePrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:         maas.PriceKindSale,
+		TargetType:   maas.PriceTargetModelRevision,
+		TargetID:     rev.ID,
+		Revision:     "sale-v1",
+		Currency:     "USD",
+		Unit:         maas.PriceUnitAudio,
+		RoundingMode: maas.RoundingModeCeil,
+		Expression:   `u("characters") * 0.000015 + u("audio_seconds") * 0.0001`,
+	})
+	require.NoError(t, err)
+	salePrice, err = pricingSvc.PublishPriceRevision(t.Context(), salePrice.PublicID, salePrice.Version)
+	require.NoError(t, err)
+	rev, err = catSvc.UpdateOrValidateRevision(t.Context(), rev.PublicID, maas.UpdateRevisionInput{
+		SalePriceRevisionID: &salePrice.ID,
+		Validate:            true,
+		ExpectedVersion:     rev.Version,
+	})
+	require.NoError(t, err)
+	binding, err := catSvc.CreateBinding(t.Context(), rev.PublicID, maas.CreateBindingInput{
+		ChannelID:     31,
+		UpstreamModel: "gpt-4o-audio",
+		OperationScenarios: []maas.OperationScenario{
+			{Operation: maas.OperationAudioSynthesize, Scenario: maas.DefaultScenario},
+			{Operation: maas.OperationAudioTranscribe, Scenario: maas.DefaultScenario},
+		},
+		Protocol: "openai_audio",
+		Status:   maas.CatalogStatusActive,
+	})
+	require.NoError(t, err)
+	costPrice, err := pricingSvc.CreatePriceRevision(t.Context(), maas.CreatePriceRevisionInput{
+		Kind:         maas.PriceKindCost,
+		TargetType:   maas.PriceTargetEndpointBinding,
+		TargetID:     binding.ID,
+		Revision:     "cost-v1",
+		Currency:     "USD",
+		Unit:         maas.PriceUnitAudio,
+		RoundingMode: maas.RoundingModeCeil,
+		Expression:   `u("characters") * 0.000005 + u("audio_seconds") * 0.00005`,
+	})
+	require.NoError(t, err)
+	costPrice, err = pricingSvc.PublishPriceRevision(t.Context(), costPrice.PublicID, costPrice.Version)
+	require.NoError(t, err)
+	binding, err = catSvc.UpdateBinding(t.Context(), binding.PublicID, maas.UpdateBindingInput{
+		CostPriceRevisionID: &costPrice.ID,
+		ExpectedVersion:     binding.Version,
+	})
+	require.NoError(t, err)
+	nowUnix := time.Now().Unix()
+	for _, op := range []string{maas.OperationAudioSynthesize, maas.OperationAudioTranscribe} {
+		require.NoError(t, env.db.Create(&maas.CapabilityVerification{
+			BindingID:         binding.ID,
+			Operation:         op,
+			Scenario:          maas.DefaultScenario,
+			EvidenceKind:      maas.EvidenceKindContractTest,
+			EvidenceRef:       "p5-httpapi-contract-test-" + op,
+			ContractHash:      rev.SchemaHash,
+			ConfigFingerprint: binding.ConfigFingerprint,
+			Result:            maas.VerificationResultPassed,
+			VerifiedAt:        nowUnix - 5,
+			ExpiresAt:         nowUnix + 3600,
+			CreatedAt:         nowUnix,
+		}).Error)
+	}
+	_, err = catSvc.PublishRevisionWithCAS(t.Context(), rev.PublicID, rev.Version)
+	require.NoError(t, err)
+
+	rec, _ = env.doJSON(t, http.MethodPut, "/api/maas/v1/projects/"+proj.PublicID+"/model-policies/"+mdl.PublicID, ownerToken, nil, map[string]any{
+		"status": maas.StatusActive,
+		"operation_scenarios": []map[string]string{
+			{"operation": maas.OperationAudioSynthesize, "scenario": maas.DefaultScenario},
+			{"operation": maas.OperationAudioTranscribe, "scenario": maas.DefaultScenario},
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	createKey := func(name string) maas.CreateProjectKeyResult {
+		proof := issueProof(t, ownerIdentity, service.VerificationScopeMaaSKeyCreate, service.MaaSKeyCreateContext{
+			ProjectID: proj.PublicID,
+			Name:      name,
+		})
+		r, e := env.doJSON(t, http.MethodPost, "/api/maas/v1/projects/"+proj.PublicID+"/keys", ownerToken, map[string]string{
+			"X-Security-Proof": proof,
+		}, map[string]any{
+			"name": name,
+			"scopes": []map[string]any{
+				{
+					"model_id": mdl.PublicID,
+					"operation_scenarios": []map[string]string{
+						{"operation": maas.OperationAudioSynthesize, "scenario": maas.DefaultScenario},
+						{"operation": maas.OperationAudioTranscribe, "scenario": maas.DefaultScenario},
+					},
+				},
+			},
+		})
+		require.Equal(t, http.StatusCreated, r.Code)
+		var out maas.CreateProjectKeyResult
+		require.NoError(t, common.Unmarshal(e.Data, &out))
+		return out
+	}
+	key1 := createKey("p5-key-1")
+	key2 := createKey("p5-key-2")
+
+	// 1. audio.synthesize: reject out-of-bounds input_characters (400), accept valid (201), replay (200).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p5-tts-bad-chars",
+	}, map[string]any{
+		"model_id":         "p5-audio-1",
+		"operation":        maas.OperationAudioSynthesize,
+		"input_characters": maas.MaxTTSInputCharacters + 1,
+		"voice":            "alloy",
+		"format":           "mp3",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p5-tts-job-1",
+	}, map[string]any{
+		"model_id":         "p5-audio-1",
+		"operation":        maas.OperationAudioSynthesize,
+		"input_characters": 1200,
+		"voice":            "alloy",
+		"format":           "mp3",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var ttsJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &ttsJob))
+	require.NotEmpty(t, ttsJob.ID)
+	assert.Equal(t, maas.OperationAudioSynthesize, ttsJob.OperationType)
+	assert.False(t, ttsJob.Replayed)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p5-tts-job-1",
+	}, map[string]any{
+		"model_id":         "p5-audio-1",
+		"operation":        maas.OperationAudioSynthesize,
+		"input_characters": 1200,
+		"voice":            "alloy",
+		"format":           "mp3",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var ttsReplay maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &ttsReplay))
+	assert.Equal(t, ttsJob.ID, ttsReplay.ID)
+	assert.True(t, ttsReplay.Replayed)
+
+	// 2. audio.transcribe: reject out-of-bounds duration (400), accept valid (201).
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p5-asr-bad-dur",
+	}, map[string]any{
+		"model_id":               "p5-audio-1",
+		"operation":              maas.OperationAudioTranscribe,
+		"audio_duration_seconds": maas.MaxASRAudioDurationSeconds + 1,
+		"format":                 "json",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, "invalid_input", envResp.Code)
+
+	rec, envResp = env.doJSON(t, http.MethodPost, "/maas/v1/jobs", key1.RawKey, map[string]string{
+		"Idempotency-Key": "p5-asr-job-1",
+	}, map[string]any{
+		"model_id":               "p5-audio-1",
+		"operation":              maas.OperationAudioTranscribe,
+		"audio_duration_seconds": 90,
+		"audio_bytes":            1_440_000,
+		"format":                 "json",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var asrJob maas.JobView
+	require.NoError(t, common.Unmarshal(envResp.Data, &asrJob))
+	require.NotEmpty(t, asrJob.ID)
+	assert.Equal(t, maas.OperationAudioTranscribe, asrJob.OperationType)
+	assert.False(t, asrJob.Replayed)
+
+	// 3. GET /maas/v1/jobs/:job succeeds for key1 (with ETag/poll headers) and returns 404 for key2.
+	for _, job := range []maas.JobView{ttsJob, asrJob} {
+		rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+job.ID, key1.RawKey, nil, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.NotEmpty(t, rec.Header().Get("ETag"))
+		assert.Equal(t, "3", rec.Header().Get("X-MaaS-Poll-After"))
+		var fetched maas.JobView
+		require.NoError(t, common.Unmarshal(envResp.Data, &fetched))
+		assert.Equal(t, job.ID, fetched.ID)
+		assert.Equal(t, job.OperationType, fetched.OperationType)
+
+		rec, envResp = env.doJSON(t, http.MethodGet, "/maas/v1/jobs/"+job.ID, key2.RawKey, nil, nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.Equal(t, "not_found", envResp.Code)
+	}
+}

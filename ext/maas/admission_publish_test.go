@@ -315,7 +315,7 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 	_, err = catalogSvc.PublishRevisionWithCAS(ctx, inactiveRev.PublicID, inactiveRev.Version)
 	require.ErrorIs(t, err, ErrCatalogConflict)
 
-	// 4. P5-gated audio revision still reports delivery_not_ready and cannot publish in P4.
+	// 4. P5 unlocked audio revision reports delivery=ready and can publish.
 	audioSchema := `{"modalities":["text","audio"],"operations":[{"operation":"audio.synthesize","scenario":"default","input_modalities":["text"],"output_modalities":["audio"]}]}`
 	mediaModel, err := catalogSvc.CreateCatalogModel(ctx, CreateCatalogModelInput{
 		PublicModelID: "acme/audio-p5",
@@ -350,7 +350,8 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 		TargetType: PriceTargetModelRevision,
 		TargetID:   mediaRev.ID,
 		Revision:   "sale-v1",
-		Expression: `tier("base", p * 4 + c * 16)`,
+		Unit:       PriceUnitAudio,
+		Expression: `u("characters") * 0.000015`,
 	})
 	require.NoError(t, err)
 	mediaSaleRev, err = pricingSvc.PublishPriceRevision(ctx, mediaSaleRev.PublicID, mediaSaleRev.Version)
@@ -360,7 +361,8 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 		TargetType: PriceTargetEndpointBinding,
 		TargetID:   mediaBinding.ID,
 		Revision:   "cost-v1",
-		Expression: `tier("base", p * 2 + c * 8)`,
+		Unit:       PriceUnitAudio,
+		Expression: `u("characters") * 0.000010`,
 	})
 	require.NoError(t, err)
 	mediaCostRev, err = pricingSvc.PublishPriceRevision(ctx, mediaCostRev.PublicID, mediaCostRev.Version)
@@ -379,12 +381,18 @@ func TestPublishRevision_ReadinessAndAntiInversionGate(t *testing.T) {
 
 	mediaReadiness, err := catalogSvc.GetRevisionReadiness(ctx, mediaRev.PublicID, fixedTime.Unix())
 	require.NoError(t, err)
-	assert.Equal(t, ReadinessStatusNotReady, mediaReadiness.Checks["delivery"].Status)
-	assert.Contains(t, mediaReadiness.NotReadyReasons, ReasonDeliveryNotReady)
-	assert.False(t, mediaReadiness.Callable)
+	assert.Equal(t, ReadinessStatusReady, mediaReadiness.Checks["delivery"].Status)
+	assert.Empty(t, mediaReadiness.NotReadyReasons)
+	assert.False(t, mediaReadiness.Callable) // Not yet published.
 
-	_, err = catalogSvc.PublishRevisionWithCAS(ctx, mediaRev.PublicID, mediaRev.Version)
-	require.ErrorIs(t, err, ErrConflict)
+	publishedMediaRev, err := catalogSvc.PublishRevisionWithCAS(ctx, mediaRev.PublicID, mediaRev.Version)
+	require.NoError(t, err)
+	assert.Equal(t, RevisionLifecyclePublished, publishedMediaRev.Lifecycle)
+
+	publishedMediaReadiness, err := catalogSvc.GetRevisionReadiness(ctx, publishedMediaRev.PublicID, fixedTime.Unix())
+	require.NoError(t, err)
+	assert.Equal(t, ReadinessStatusReady, publishedMediaReadiness.Checks["delivery"].Status)
+	assert.True(t, publishedMediaReadiness.Callable)
 }
 
 func TestAdmissionService_EndToEndLanguageLifecycle(t *testing.T) {

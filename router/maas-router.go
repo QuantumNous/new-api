@@ -19,6 +19,7 @@ func init() {
 	})
 	maas.SetDefaultImageJobExecutor(service.ExecuteMaaSImageJob)
 	maas.SetDefaultVideoJobExecutors(service.SubmitMaaSVideoJob, service.PollMaaSVideoJob, service.CancelMaaSVideoJob)
+	maas.SetDefaultAudioJobExecutor(service.ExecuteMaaSAudioJob)
 	maas.SetDefaultJobStatusCacheStore(service.NewRedisJobStatusCacheStore())
 }
 

@@ -92,7 +92,22 @@ const INPUT_ASSETS_PAGE_SIZE = 100
 const MAX_IMAGE_COUNT = 10
 const MAX_VIDEO_DURATION_SECONDS = 300
 const DEFAULT_VIDEO_DURATION_SECONDS = '5'
+const MAX_TTS_INPUT_CHARACTERS = 100_000
+const MAX_TTS_INPUT_UTF8_BYTES = 54_000
+const MAX_ASR_AUDIO_DURATION_SECONDS = 7200
 const MIN_JOB_POLL_INTERVAL_MS = 1000
+
+const UTF8_ENCODER = new TextEncoder()
+const AUDIO_COMPATIBLE_MIME_TYPES = new Set([
+  'application/ogg',
+  'video/webm',
+  'video/mp4',
+  'video/x-matroska',
+])
+
+const TTS_VOICES = ['alloy', 'nova', 'shimmer', 'echo', 'fable', 'onyx'] as const
+const TTS_OUTPUT_FORMATS = ['mp3', 'wav', 'opus', 'flac'] as const
+const ASR_OUTPUT_FORMATS = ['json', 'text', 'srt', 'vtt'] as const
 
 const ACTIVE_CANCELLABLE_STATES = new Set([
   'admitted',
@@ -240,7 +255,60 @@ function getOperationLabel(
   if (operation === 'image.generate') return t('Image Generation')
   if (operation === 'image.edit') return t('Image Edit')
   if (operation === 'video.generate') return t('Video Generation')
+  if (operation === 'audio.synthesize') return t('Audio Synthesis')
+  if (operation === 'audio.transcribe') return t('Audio Transcription')
   return operation
+}
+
+function getJobCreatedToast(
+  operation: MaaSJobOperation,
+  t: (key: string) => string
+): string {
+  if (operation === 'video.generate') return t('Video job created')
+  if (operation === 'audio.synthesize' || operation === 'audio.transcribe') {
+    return t('Audio job created')
+  }
+  return t('Image job created')
+}
+
+function getJobCreateFailedToast(
+  operation: MaaSJobOperation,
+  t: (key: string) => string
+): string {
+  if (operation === 'video.generate') return t('Failed to create video job')
+  if (operation === 'audio.synthesize' || operation === 'audio.transcribe') {
+    return t('Failed to create audio job')
+  }
+  return t('Failed to create image job')
+}
+
+function getJobSubmitLabel(
+  operation: MaaSJobOperation,
+  t: (key: string) => string
+): string {
+  if (operation === 'video.generate') return t('Create Video Job')
+  if (operation === 'audio.synthesize' || operation === 'audio.transcribe') {
+    return t('Create Audio Job')
+  }
+  return t('Create Image Job')
+}
+
+function getModelPlaceholder(
+  operation: MaaSJobOperation,
+  t: (key: string) => string
+): string {
+  if (operation === 'video.generate') return t('e.g. sora-2')
+  if (operation === 'audio.synthesize') return t('e.g. tts-1')
+  if (operation === 'audio.transcribe') return t('e.g. whisper-1')
+  return t('e.g. gpt-image-1')
+}
+
+function isAudioAsset(asset: MaaSAsset): boolean {
+  const normalizedMime = asset.mime_type.split(';', 1)[0].trim().toLowerCase()
+  return (
+    (normalizedMime.startsWith('audio/') && normalizedMime.length > 6) ||
+    AUDIO_COMPATIBLE_MIME_TYPES.has(normalizedMime)
+  )
 }
 
 function formatBytes(bytes: number, locale: string | undefined): string {
@@ -337,6 +405,10 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
   const [jobDurationSeconds, setJobDurationSeconds] = React.useState(
     DEFAULT_VIDEO_DURATION_SECONDS
   )
+  const [audioVoice, setAudioVoice] = React.useState('alloy')
+  const [ttsFormat, setTtsFormat] = React.useState('mp3')
+  const [asrFormat, setAsrFormat] = React.useState('json')
+  const [asrDurationSeconds, setAsrDurationSeconds] = React.useState('')
   const [jobPrompt, setJobPrompt] = React.useState('')
   const [selectedInputAssetIds, setSelectedInputAssetIds] = React.useState<
     string[]
@@ -498,8 +570,12 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
       scenario?: MaaSVideoJobScenario
       image_count?: number
       duration_seconds?: number
+      input_characters?: number
+      audio_duration_seconds?: number
+      voice?: string
+      format?: string
       input_asset_ids: string[]
-      prompt: string
+      prompt?: string
     }) =>
       createJob(input.scope, {
         operation: input.operation,
@@ -511,19 +587,24 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
         ...(input.duration_seconds !== undefined
           ? { duration_seconds: input.duration_seconds }
           : {}),
+        ...(input.input_characters !== undefined
+          ? { input_characters: input.input_characters }
+          : {}),
+        ...(input.audio_duration_seconds !== undefined
+          ? { audio_duration_seconds: input.audio_duration_seconds }
+          : {}),
+        ...(input.voice ? { voice: input.voice } : {}),
+        ...(input.format ? { format: input.format } : {}),
         ...(input.input_asset_ids.length > 0
           ? { input_asset_ids: input.input_asset_ids }
           : {}),
-        prompt: input.prompt,
+        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
       }),
     onSuccess: (_job, input) => {
       setJobPrompt('')
+      setAsrDurationSeconds('')
       setSelectedInputAssetIds([])
-      toast.success(
-        input.operation === 'video.generate'
-          ? t('Video job created')
-          : t('Image job created')
-      )
+      toast.success(getJobCreatedToast(input.operation, t))
       void queryClient.invalidateQueries({
         queryKey: maasP3QueryKeys.jobsRoot(
           input.scope.organization_id ?? null,
@@ -532,12 +613,7 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
       })
     },
     onError: (error, input) => {
-      handleServerError(
-        error,
-        input.operation === 'video.generate'
-          ? t('Failed to create video job')
-          : t('Failed to create image job')
-      )
+      handleServerError(error, getJobCreateFailedToast(input.operation, t))
     },
   })
 
@@ -623,6 +699,9 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
   )
 
   const isVideoOperation = jobOperation === 'video.generate'
+  const isTtsOperation = jobOperation === 'audio.synthesize'
+  const isAsrOperation = jobOperation === 'audio.transcribe'
+
   const parsedImageCount = Number.parseInt(jobImageCount.trim(), 10)
   const isImageCountValid =
     Number.isFinite(parsedImageCount) &&
@@ -635,16 +714,57 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
     parsedDurationSeconds >= 1 &&
     parsedDurationSeconds <= MAX_VIDEO_DURATION_SECONDS
 
-  const isJobParamsValid = isVideoOperation
-    ? isDurationSecondsValid
-    : isImageCountValid
+  const trimmedPrompt = jobPrompt.trim()
+  const ttsInputCharacters = [...trimmedPrompt].length
+  const ttsInputUtf8Bytes = isTtsOperation
+    ? UTF8_ENCODER.encode(trimmedPrompt).length
+    : 0
+  const isTtsValid =
+    ttsInputCharacters >= 1 &&
+    ttsInputCharacters <= MAX_TTS_INPUT_CHARACTERS &&
+    ttsInputUtf8Bytes <= MAX_TTS_INPUT_UTF8_BYTES &&
+    audioVoice.trim().length > 0 &&
+    ttsFormat.trim().length > 0
+
+  const trimmedAsrDuration = asrDurationSeconds.trim()
+  const parsedAsrDurationSeconds =
+    trimmedAsrDuration === ''
+      ? undefined
+      : Number.parseInt(trimmedAsrDuration, 10)
+  const isAsrDurationValid =
+    trimmedAsrDuration === '' ||
+    (/^\d+$/.test(trimmedAsrDuration) &&
+      parsedAsrDurationSeconds !== undefined &&
+      Number.isFinite(parsedAsrDurationSeconds) &&
+      parsedAsrDurationSeconds >= 1 &&
+      parsedAsrDurationSeconds <= MAX_ASR_AUDIO_DURATION_SECONDS)
+  const isAsrValid =
+    isAsrDurationValid &&
+    asrFormat.trim().length > 0 &&
+    selectedInputAssetIds.length > 0
+
+  const selectableInputAssets = React.useMemo(
+    () => (isAsrOperation ? readyAssets.filter(isAudioAsset) : readyAssets),
+    [isAsrOperation, readyAssets]
+  )
+
+  let isJobFormValid = false
+  if (jobModelId.trim().length > 0) {
+    if (isVideoOperation) {
+      isJobFormValid = isDurationSecondsValid && trimmedPrompt.length > 0
+    } else if (isTtsOperation) {
+      isJobFormValid = isTtsValid
+    } else if (isAsrOperation) {
+      isJobFormValid = isAsrValid
+    } else {
+      isJobFormValid = isImageCountValid && trimmedPrompt.length > 0
+    }
+  }
 
   const handleCreateJobSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!scope || !canMutate) return
+    if (!scope || !canMutate || !isJobFormValid) return
     const trimmedModelId = jobModelId.trim()
-    const trimmedPrompt = jobPrompt.trim()
-    if (!trimmedModelId || !trimmedPrompt || !isJobParamsValid) return
     if (isVideoOperation) {
       createJobMutation.mutate({
         scope,
@@ -654,6 +774,32 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
         duration_seconds: parsedDurationSeconds,
         input_asset_ids: selectedInputAssetIds,
         prompt: trimmedPrompt,
+      })
+      return
+    }
+    if (isTtsOperation) {
+      createJobMutation.mutate({
+        scope,
+        operation: 'audio.synthesize',
+        model_id: trimmedModelId,
+        input_characters: ttsInputCharacters,
+        voice: audioVoice.trim(),
+        format: ttsFormat.trim(),
+        input_asset_ids: [],
+        prompt: trimmedPrompt,
+      })
+      return
+    }
+    if (isAsrOperation) {
+      createJobMutation.mutate({
+        scope,
+        operation: 'audio.transcribe',
+        model_id: trimmedModelId,
+        ...(parsedAsrDurationSeconds !== undefined
+          ? { audio_duration_seconds: parsedAsrDurationSeconds }
+          : {}),
+        format: asrFormat.trim(),
+        input_asset_ids: selectedInputAssetIds,
       })
       return
     }
@@ -939,7 +1085,7 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
         icon={FolderOpen}
         title={t('No project selected')}
         description={t(
-          'Select an organization and project to manage media assets and image jobs.'
+          'Select an organization and project to manage media assets and jobs.'
         )}
       />
     )
@@ -978,7 +1124,7 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
               className='min-h-[140px]'
               title={t('No assets yet')}
               description={t(
-                'Upload input or reference media files to use with image jobs.'
+                'Upload input, reference, or audio media files to use with media jobs.'
               )}
             />
           }
@@ -1002,12 +1148,12 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
 
   const renderJobsTable = () => {
     if (jobsQuery.isLoading) {
-      return <LoadingState message={t('Loading image jobs...')} />
+      return <LoadingState message={t('Loading media jobs...')} />
     }
     if (jobsQuery.isError) {
       return (
         <ErrorState
-          title={t('Failed to load image jobs')}
+          title={t('Failed to load media jobs')}
           onRetry={() => void jobsQuery.refetch()}
         />
       )
@@ -1021,9 +1167,9 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
           emptyContent={
             <EmptyState
               className='min-h-[140px]'
-              title={t('No image jobs yet')}
+              title={t('No media jobs yet')}
               description={t(
-                'Submit an image generation or edit job above to track execution and outputs.'
+                'Submit an image, video, or audio job above to track execution and outputs.'
               )}
             />
           }
@@ -1045,6 +1191,151 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
     )
   }
 
+  const renderOperationFields = () => {
+    if (isVideoOperation) {
+      return (
+        <>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-job-scenario'>{t('Scenario')}</Label>
+            <NativeSelect
+              id='maas-job-scenario'
+              aria-label={t('Scenario')}
+              className='w-full'
+              value={jobScenario}
+              onChange={(event) =>
+                setJobScenario(event.target.value as MaaSVideoJobScenario)
+              }
+            >
+              <NativeSelectOption value='text_to_video'>
+                {t('Text to Video')} (text_to_video)
+              </NativeSelectOption>
+              <NativeSelectOption value='image_to_video'>
+                {t('Image to Video')} (image_to_video)
+              </NativeSelectOption>
+              <NativeSelectOption value='default'>
+                {t('Default')} (default)
+              </NativeSelectOption>
+            </NativeSelect>
+          </div>
+
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-job-duration-seconds'>
+              {t('Duration (Seconds)')}
+            </Label>
+            <Input
+              id='maas-job-duration-seconds'
+              type='number'
+              min={1}
+              max={MAX_VIDEO_DURATION_SECONDS}
+              step={1}
+              value={jobDurationSeconds}
+              onChange={(event) => setJobDurationSeconds(event.target.value)}
+              required
+            />
+          </div>
+        </>
+      )
+    }
+
+    if (isTtsOperation) {
+      return (
+        <>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-job-audio-voice'>{t('Voice')}</Label>
+            <NativeSelect
+              id='maas-job-audio-voice'
+              aria-label={t('Voice')}
+              className='w-full'
+              value={audioVoice}
+              onChange={(event) => setAudioVoice(event.target.value)}
+            >
+              {TTS_VOICES.map((voice) => (
+                <NativeSelectOption key={voice} value={voice}>
+                  {voice}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-job-audio-format'>{t('Output Format')}</Label>
+            <NativeSelect
+              id='maas-job-audio-format'
+              aria-label={t('Output Format')}
+              className='w-full'
+              value={ttsFormat}
+              onChange={(event) => setTtsFormat(event.target.value)}
+            >
+              {TTS_OUTPUT_FORMATS.map((fmt) => (
+                <NativeSelectOption key={fmt} value={fmt}>
+                  {fmt}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        </>
+      )
+    }
+
+    if (isAsrOperation) {
+      return (
+        <>
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-job-audio-duration'>
+              {t('Audio Duration (Seconds)')}
+            </Label>
+            <Input
+              id='maas-job-audio-duration'
+              type='number'
+              min={1}
+              max={MAX_ASR_AUDIO_DURATION_SECONDS}
+              step={1}
+              value={asrDurationSeconds}
+              onChange={(event) => setAsrDurationSeconds(event.target.value)}
+              placeholder={t('Optional (1-7200)')}
+            />
+          </div>
+
+          <div className='flex flex-col gap-1.5'>
+            <Label htmlFor='maas-job-audio-format'>{t('Output Format')}</Label>
+            <NativeSelect
+              id='maas-job-audio-format'
+              aria-label={t('Output Format')}
+              className='w-full'
+              value={asrFormat}
+              onChange={(event) => setAsrFormat(event.target.value)}
+            >
+              {ASR_OUTPUT_FORMATS.map((fmt) => (
+                <NativeSelectOption key={fmt} value={fmt}>
+                  {fmt}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        </>
+      )
+    }
+
+    return (
+      <div className='flex flex-col gap-1.5'>
+        <Label htmlFor='maas-job-image-count'>{t('Image Count')}</Label>
+        <Input
+          id='maas-job-image-count'
+          type='number'
+          min={1}
+          max={MAX_IMAGE_COUNT}
+          step={1}
+          value={jobImageCount}
+          onChange={(event) => setJobImageCount(event.target.value)}
+          required
+        />
+      </div>
+    )
+  }
+
+  const useFourColumnGrid =
+    isVideoOperation || isTtsOperation || isAsrOperation
+
   return (
     <div className='flex flex-col gap-6'>
       {!isActive && (
@@ -1053,7 +1344,7 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
           <AlertTitle>{t('Restricted Access')}</AlertTitle>
           <AlertDescription>
             {t(
-              'Project or organization is not active. Assets and image jobs are unavailable.'
+              'Project or organization is not active. Assets and media jobs are unavailable.'
             )}
           </AlertDescription>
         </Alert>
@@ -1110,11 +1401,11 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
         {renderAssetsTable()}
       </TitledCard>
 
-      {/* Image Jobs Card */}
+      {/* Media Jobs Card */}
       <TitledCard
-        title={t('Image Jobs')}
+        title={t('Media Jobs')}
         description={t(
-          'Create asynchronous image generation or edit jobs and inspect execution, funding, and output assets.'
+          'Create asynchronous image, video, or audio jobs and inspect execution, funding, and output assets.'
         )}
         icon={<ImageIcon className='size-5' aria-hidden='true' />}
         action={
@@ -1138,7 +1429,7 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
           >
             <div
               className={
-                isVideoOperation
+                useFourColumnGrid
                   ? 'grid gap-4 sm:grid-cols-2 lg:grid-cols-4'
                   : 'grid gap-4 sm:grid-cols-3'
               }
@@ -1150,9 +1441,10 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
                   aria-label={t('Operation')}
                   className='w-full'
                   value={jobOperation}
-                  onChange={(event) =>
+                  onChange={(event) => {
                     setJobOperation(event.target.value as MaaSJobOperation)
-                  }
+                    setSelectedInputAssetIds([])
+                  }}
                 >
                   <NativeSelectOption value='image.generate'>
                     {t('Image Generation')} (image.generate)
@@ -1163,6 +1455,12 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
                   <NativeSelectOption value='video.generate'>
                     {t('Video Generation')} (video.generate)
                   </NativeSelectOption>
+                  <NativeSelectOption value='audio.synthesize'>
+                    {t('Audio Synthesis')} (audio.synthesize)
+                  </NativeSelectOption>
+                  <NativeSelectOption value='audio.transcribe'>
+                    {t('Audio Transcription')} (audio.transcribe)
+                  </NativeSelectOption>
                 </NativeSelect>
               </div>
 
@@ -1172,135 +1470,110 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
                   id='maas-job-model-id'
                   value={jobModelId}
                   onChange={(event) => setJobModelId(event.target.value)}
-                  placeholder={
-                    isVideoOperation ? t('e.g. sora-2') : t('e.g. gpt-image-1')
-                  }
+                  placeholder={getModelPlaceholder(jobOperation, t)}
                   required
                 />
               </div>
 
-              {isVideoOperation ? (
-                <>
-                  <div className='flex flex-col gap-1.5'>
-                    <Label htmlFor='maas-job-scenario'>{t('Scenario')}</Label>
-                    <NativeSelect
-                      id='maas-job-scenario'
-                      aria-label={t('Scenario')}
-                      className='w-full'
-                      value={jobScenario}
-                      onChange={(event) =>
-                        setJobScenario(
-                          event.target.value as MaaSVideoJobScenario
-                        )
-                      }
-                    >
-                      <NativeSelectOption value='text_to_video'>
-                        {t('Text to Video')} (text_to_video)
-                      </NativeSelectOption>
-                      <NativeSelectOption value='image_to_video'>
-                        {t('Image to Video')} (image_to_video)
-                      </NativeSelectOption>
-                      <NativeSelectOption value='default'>
-                        {t('Default')} (default)
-                      </NativeSelectOption>
-                    </NativeSelect>
-                  </div>
+              {renderOperationFields()}
+            </div>
 
-                  <div className='flex flex-col gap-1.5'>
-                    <Label htmlFor='maas-job-duration-seconds'>
-                      {t('Duration (Seconds)')}
-                    </Label>
-                    <Input
-                      id='maas-job-duration-seconds'
-                      type='number'
-                      min={1}
-                      max={MAX_VIDEO_DURATION_SECONDS}
-                      step={1}
-                      value={jobDurationSeconds}
-                      onChange={(event) =>
-                        setJobDurationSeconds(event.target.value)
-                      }
-                      required
-                    />
-                  </div>
-                </>
-              ) : (
-                <div className='flex flex-col gap-1.5'>
-                  <Label htmlFor='maas-job-image-count'>
-                    {t('Image Count')}
-                  </Label>
-                  <Input
-                    id='maas-job-image-count'
-                    type='number'
-                    min={1}
-                    max={MAX_IMAGE_COUNT}
-                    step={1}
-                    value={jobImageCount}
-                    onChange={(event) => setJobImageCount(event.target.value)}
-                    required
-                  />
+            {isTtsOperation && (
+              <div className='flex flex-col gap-1.5'>
+                <div className='flex items-center justify-between gap-2'>
+                  <Label htmlFor='maas-job-prompt'>{t('Text Input')}</Label>
+                  <span
+                    className='text-muted-foreground font-mono text-xs'
+                    data-testid='maas-tts-character-count'
+                  >
+                    {t('{{count}} characters', {
+                      count: formatNumber(ttsInputCharacters, locale),
+                    })}
+                  </span>
                 </div>
-              )}
-            </div>
+                <Textarea
+                  id='maas-job-prompt'
+                  rows={3}
+                  value={jobPrompt}
+                  onChange={(event) => setJobPrompt(event.target.value)}
+                  placeholder={t('Enter text to synthesize into speech...')}
+                  aria-invalid={
+                    ttsInputCharacters > MAX_TTS_INPUT_CHARACTERS ||
+                    ttsInputUtf8Bytes > MAX_TTS_INPUT_UTF8_BYTES
+                  }
+                  required
+                />
+              </div>
+            )}
 
-            <div className='flex flex-col gap-1.5'>
-              <Label htmlFor='maas-job-prompt'>{t('Prompt')}</Label>
-              <Textarea
-                id='maas-job-prompt'
-                rows={3}
-                value={jobPrompt}
-                onChange={(event) => setJobPrompt(event.target.value)}
-                placeholder={
-                  isVideoOperation
-                    ? t('Describe the video to generate...')
-                    : t('Describe the image to generate or edit...')
-                }
-                required
-              />
-            </div>
+            {!isTtsOperation && !isAsrOperation && (
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='maas-job-prompt'>{t('Prompt')}</Label>
+                <Textarea
+                  id='maas-job-prompt'
+                  rows={3}
+                  value={jobPrompt}
+                  onChange={(event) => setJobPrompt(event.target.value)}
+                  placeholder={
+                    isVideoOperation
+                      ? t('Describe the video to generate...')
+                      : t('Describe the image to generate or edit...')
+                  }
+                  required
+                />
+              </div>
+            )}
 
-            <div className='flex flex-col gap-2'>
-              <Label>{t('Input Assets (Optional)')}</Label>
-              {readyAssets.length === 0 ? (
-                <p className='text-muted-foreground rounded-md border px-3 py-2 text-xs'>
-                  {t('No ready assets available in this project.')}
-                </p>
-              ) : (
-                <div
-                  className='flex max-h-36 flex-wrap gap-3 overflow-y-auto rounded-md border p-3'
-                  data-testid='maas-job-input-assets'
-                >
-                  {readyAssets.map((asset) => {
-                    const inputId = `maas-job-input-asset-${asset.public_id}`
-                    const checked = selectedInputAssetIds.includes(
-                      asset.public_id
-                    )
-                    return (
-                      <label
-                        key={asset.public_id}
-                        htmlFor={inputId}
-                        className='inline-flex cursor-pointer items-center gap-1.5 text-xs'
-                      >
-                        <Checkbox
-                          id={inputId}
-                          checked={checked}
-                          onCheckedChange={(next) =>
-                            handleToggleInputAsset(
-                              asset.public_id,
-                              Boolean(next)
-                            )
-                          }
-                        />
-                        <code className='font-mono'>{asset.public_id}</code>
-                        <span className='text-muted-foreground'>
-                          ({asset.mime_type})
-                        </span>
-                      </label>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+            {!isTtsOperation && (
+              <div className='flex flex-col gap-2'>
+                <Label>
+                  {isAsrOperation
+                    ? t('Audio Input Assets')
+                    : t('Input Assets (Optional)')}
+                </Label>
+                {selectableInputAssets.length === 0 ? (
+                  <p className='text-muted-foreground rounded-md border px-3 py-2 text-xs'>
+                    {isAsrOperation
+                      ? t('No ready audio assets available in this project.')
+                      : t('No ready assets available in this project.')}
+                  </p>
+                ) : (
+                  <div
+                    className='flex max-h-36 flex-wrap gap-3 overflow-y-auto rounded-md border p-3'
+                    data-testid='maas-job-input-assets'
+                  >
+                    {selectableInputAssets.map((asset) => {
+                      const inputId = `maas-job-input-asset-${asset.public_id}`
+                      const checked = selectedInputAssetIds.includes(
+                        asset.public_id
+                      )
+                      return (
+                        <label
+                          key={asset.public_id}
+                          htmlFor={inputId}
+                          className='inline-flex cursor-pointer items-center gap-1.5 text-xs'
+                        >
+                          <Checkbox
+                            id={inputId}
+                            checked={checked}
+                            onCheckedChange={(next) =>
+                              handleToggleInputAsset(
+                                asset.public_id,
+                                Boolean(next)
+                              )
+                            }
+                          />
+                          <code className='font-mono'>{asset.public_id}</code>
+                          <span className='text-muted-foreground'>
+                            ({asset.mime_type})
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className='flex justify-end'>
               <Button
@@ -1309,14 +1582,10 @@ export function MaaSAssetsJobsPanel(props: MaaSAssetsJobsPanelProps) {
                 disabled={
                   !canMutate ||
                   createJobMutation.isPending ||
-                  !jobModelId.trim() ||
-                  !jobPrompt.trim() ||
-                  !isJobParamsValid
+                  !isJobFormValid
                 }
               >
-                {isVideoOperation
-                  ? t('Create Video Job')
-                  : t('Create Image Job')}
+                {getJobSubmitLabel(jobOperation, t)}
               </Button>
             </div>
           </form>

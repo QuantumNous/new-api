@@ -2585,7 +2585,7 @@ describe('MaaSTenantWorkspace', () => {
     // Switch to Assets & Image Jobs tab
     fireEvent.click(screen.getByRole('tab', { name: 'Assets & Image Jobs' }))
     expect(await screen.findByText('Assets Library')).toBeInTheDocument()
-    expect(screen.getByText('Image Jobs')).toBeInTheDocument()
+    expect(screen.getByText('Media Jobs')).toBeInTheDocument()
 
     // Switch to Members tab
     fireEvent.click(screen.getByRole('tab', { name: 'Members' }))
@@ -3536,5 +3536,436 @@ describe('MaaSTenantWorkspace', () => {
         })
       )
     })
+  })
+
+  test('supports audio.synthesize (TTS) and audio.transcribe (ASR) job creation with UTF-8 character counting and ready audio asset filtering', async () => {
+    const readyImageAsset = {
+      id: 301,
+      public_id: 'ast_img_01',
+      organization_id: 1,
+      project_id: 101,
+      owner_user_id: 10,
+      project_key_id: 0,
+      kind: 'input',
+      source: 'user_upload',
+      storage_backend: 'local',
+      mime_type: 'image/png',
+      size_bytes: 2048,
+      sha256: 'img_sha',
+      width: 512,
+      height: 512,
+      duration_ms: 0,
+      validation_state: 'valid',
+      delivery_state: 'ready',
+      expires_at: 1800000000,
+      deleted_at: 0,
+      version: 1,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    }
+
+    const readyAudioAsset = {
+      ...readyImageAsset,
+      id: 302,
+      public_id: 'ast_audio_01',
+      kind: 'audio',
+      mime_type: 'audio/mpeg',
+      size_bytes: 64000,
+      sha256: 'audio_sha',
+      width: 0,
+      height: 0,
+      duration_ms: 45000,
+    }
+
+    const ttsJob = {
+      id: 'op_tts_01',
+      operation_id: 301,
+      organization_id: 1,
+      project_id: 101,
+      project_key_id: 0,
+      operation_type: 'audio.synthesize',
+      scenario: 'default',
+      requested_model: 'tts-1',
+      execution_state: 'succeeded',
+      delivery_state: 'ready',
+      funding_state: 'settled',
+      max_charge_quota: 600,
+      latency_ms: 420,
+      poll_after_seconds: 0,
+      retry_no: 0,
+      version: 1,
+      assets: [],
+      created_at: 1700000200,
+      updated_at: 1700000200,
+    }
+
+    const asrJob = {
+      ...ttsJob,
+      id: 'op_asr_01',
+      operation_id: 302,
+      operation_type: 'audio.transcribe',
+      requested_model: 'whisper-1',
+    }
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/maas/v1/assets') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [readyImageAsset, readyAudioAsset],
+              total: 2,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              items: [ttsJob, asrJob],
+              total: 2,
+              page: 1,
+              size: 20,
+            },
+          },
+        })
+      }
+      if (url.endsWith('/keys')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    mockedApi.post.mockImplementation((url: string) => {
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { ...ttsJob, id: 'op_audio_created', execution_state: 'queued' },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected POST ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Assets & Image Jobs' })
+    )
+
+    expect(await screen.findByText('Media Jobs')).toBeInTheDocument()
+    expect(await screen.findByText('op_tts_01')).toBeInTheDocument()
+    expect(screen.getByText('op_asr_01')).toBeInTheDocument()
+    expect(screen.getByText('Audio Synthesis')).toBeInTheDocument()
+    expect(screen.getByText('Audio Transcription')).toBeInTheDocument()
+
+    // 1. Switch to audio.synthesize (TTS)
+    fireEvent.change(screen.getByLabelText('Operation'), {
+      target: { value: 'audio.synthesize' },
+    })
+    expect(screen.queryByLabelText('Image Count')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('maas-job-input-assets')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Model ID'), {
+      target: { value: 'tts-1' },
+    })
+    fireEvent.change(screen.getByLabelText('Voice'), {
+      target: { value: 'nova' },
+    })
+    fireEvent.change(screen.getByLabelText('Output Format'), {
+      target: { value: 'wav' },
+    })
+    // '你好世界 🌍' has 6 Unicode runes (7 UTF-16 code units)
+    fireEvent.change(screen.getByLabelText('Text Input'), {
+      target: { value: '你好世界 🌍' },
+    })
+    expect(screen.getByTestId('maas-tts-character-count')).toHaveTextContent(
+      '6 characters'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Audio Job' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/jobs',
+        {
+          operation: 'audio.synthesize',
+          model_id: 'tts-1',
+          input_characters: 6,
+          voice: 'nova',
+          format: 'wav',
+          prompt: '你好世界 🌍',
+        },
+        expect.objectContaining({
+          params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          headers: expect.objectContaining({
+            'Idempotency-Key': expect.stringMatching(/^job_/),
+          }),
+        })
+      )
+    })
+
+    // 2. Switch to audio.transcribe (ASR)
+    fireEvent.change(screen.getByLabelText('Operation'), {
+      target: { value: 'audio.transcribe' },
+    })
+    expect(screen.queryByLabelText('Voice')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Text Input')).not.toBeInTheDocument()
+
+    // Only ready audio assets are shown in the Audio Input Assets picker
+    const inputAssetsContainer = screen.getByTestId('maas-job-input-assets')
+    expect(
+      within(inputAssetsContainer).getByRole('checkbox', {
+        name: /ast_audio_01/i,
+      })
+    ).toBeInTheDocument()
+    expect(
+      within(inputAssetsContainer).queryByRole('checkbox', {
+        name: /ast_img_01/i,
+      })
+    ).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Model ID'), {
+      target: { value: 'whisper-1' },
+    })
+    fireEvent.change(screen.getByLabelText('Audio Duration (Seconds)'), {
+      target: { value: '45' },
+    })
+    fireEvent.change(screen.getByLabelText('Output Format'), {
+      target: { value: 'srt' },
+    })
+    fireEvent.click(
+      within(inputAssetsContainer).getByRole('checkbox', {
+        name: /ast_audio_01/i,
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Create Audio Job' }))
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/maas/v1/jobs',
+        {
+          operation: 'audio.transcribe',
+          model_id: 'whisper-1',
+          audio_duration_seconds: 45,
+          format: 'srt',
+          input_asset_ids: ['ast_audio_01'],
+        },
+        expect.objectContaining({
+          params: { organization_id: 'org_alpha', project_id: 'proj_one' },
+          headers: expect.objectContaining({
+            'Idempotency-Key': expect.stringMatching(/^job_/),
+          }),
+        })
+      )
+    })
+  })
+
+  test('enforces TTS 54000-byte UTF-8 cap, requires an ASR audio asset, and filters ASR assets by audio-compatible MIME types case-insensitively', async () => {
+    const baseAsset = {
+      id: 400,
+      public_id: 'ast_base',
+      organization_id: 1,
+      project_id: 101,
+      owner_user_id: 10,
+      project_key_id: 0,
+      kind: 'input',
+      source: 'user_upload',
+      storage_backend: 'local',
+      mime_type: 'image/png',
+      size_bytes: 2048,
+      sha256: 'sha_base',
+      width: 0,
+      height: 0,
+      duration_ms: 0,
+      validation_state: 'valid',
+      delivery_state: 'ready',
+      expires_at: 1800000000,
+      deleted_at: 0,
+      version: 1,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    }
+
+    const assets = [
+      { ...baseAsset, id: 401, public_id: 'ast_upper_audio', kind: 'input', mime_type: 'AUDIO/MPEG' },
+      { ...baseAsset, id: 402, public_id: 'ast_app_ogg', kind: 'input', mime_type: 'APPLICATION/OGG; codecs=opus' },
+      { ...baseAsset, id: 403, public_id: 'ast_video_webm', kind: 'input', mime_type: 'video/webm' },
+      { ...baseAsset, id: 404, public_id: 'ast_video_mp4', kind: 'input', mime_type: 'Video/MP4' },
+      { ...baseAsset, id: 405, public_id: 'ast_video_mkv', kind: 'input', mime_type: 'video/x-matroska' },
+      { ...baseAsset, id: 406, public_id: 'ast_bad_audio_kind', kind: 'audio', mime_type: 'image/png' },
+      { ...baseAsset, id: 407, public_id: 'ast_video_mov', kind: 'input', mime_type: 'video/quicktime' },
+    ]
+
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/maas/v1/organizations') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [orgAlpha], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha') {
+        return Promise.resolve({
+          data: { success: true, data: orgAlphaDetail },
+        })
+      }
+      if (url === '/api/maas/v1/organizations/org_alpha/projects') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [projectOne], total: 1, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/api/maas/v1/projects/proj_one') {
+        return Promise.resolve({
+          data: { success: true, data: projectOneDetail },
+        })
+      }
+      if (url === '/maas/v1/assets') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: assets, total: assets.length, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url === '/maas/v1/jobs') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      if (url.endsWith('/keys')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: { items: [], total: 0, page: 1, size: 20 },
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    renderWorkspace({
+      initialOrganizationId: 'org_alpha',
+      initialProjectId: 'proj_one',
+    })
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Assets & Image Jobs' })
+    )
+    expect(await screen.findByText('Media Jobs')).toBeInTheDocument()
+
+    // 1. TTS 54_000-byte UTF-8 cap (18_001 CJK chars = 54_003 UTF-8 bytes > 54_000, despite <= 100_000 runes)
+    fireEvent.change(screen.getByLabelText('Operation'), {
+      target: { value: 'audio.synthesize' },
+    })
+    fireEvent.change(screen.getByLabelText('Model ID'), {
+      target: { value: 'tts-1' },
+    })
+    const ttsTextarea = screen.getByLabelText('Text Input')
+    const submitBtn = screen.getByRole('button', { name: 'Create Audio Job' })
+
+    fireEvent.change(ttsTextarea, {
+      target: { value: '你'.repeat(18_001) },
+    })
+    expect(ttsTextarea).toHaveAttribute('aria-invalid', 'true')
+    expect(submitBtn).toBeDisabled()
+
+    // 18_000 CJK chars = exactly 54_000 UTF-8 bytes -> valid
+    fireEvent.change(ttsTextarea, {
+      target: { value: '你'.repeat(18_000) },
+    })
+    expect(ttsTextarea).toHaveAttribute('aria-invalid', 'false')
+    expect(submitBtn).toBeEnabled()
+
+    // 2. ASR requires >= 1 audio asset even when duration is filled, and filters MIME types accurately
+    fireEvent.change(screen.getByLabelText('Operation'), {
+      target: { value: 'audio.transcribe' },
+    })
+    fireEvent.change(screen.getByLabelText('Model ID'), {
+      target: { value: 'whisper-1' },
+    })
+    fireEvent.change(screen.getByLabelText('Audio Duration (Seconds)'), {
+      target: { value: '45' },
+    })
+    expect(
+      screen.getByRole('button', { name: 'Create Audio Job' })
+    ).toBeDisabled()
+
+    const inputAssetsContainer = screen.getByTestId('maas-job-input-assets')
+    for (const acceptedId of [
+      'ast_upper_audio',
+      'ast_app_ogg',
+      'ast_video_webm',
+      'ast_video_mp4',
+      'ast_video_mkv',
+    ]) {
+      expect(
+        within(inputAssetsContainer).getByRole('checkbox', {
+          name: new RegExp(acceptedId, 'i'),
+        })
+      ).toBeInTheDocument()
+    }
+    for (const rejectedId of ['ast_bad_audio_kind', 'ast_video_mov']) {
+      expect(
+        within(inputAssetsContainer).queryByRole('checkbox', {
+          name: new RegExp(rejectedId, 'i'),
+        })
+      ).not.toBeInTheDocument()
+    }
+
+    fireEvent.click(
+      within(inputAssetsContainer).getByRole('checkbox', {
+        name: /ast_video_webm/i,
+      })
+    )
+    expect(
+      screen.getByRole('button', { name: 'Create Audio Job' })
+    ).toBeEnabled()
   })
 })

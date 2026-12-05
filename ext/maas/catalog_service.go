@@ -50,8 +50,12 @@ func isVideoOperation(operation string) bool {
 	return operation == OperationVideoGenerate
 }
 
+func isAudioOperation(operation string) bool {
+	return operation == OperationAudioSynthesize || operation == OperationAudioTranscribe
+}
+
 func isDeliverySupportedOperation(operation string) bool {
-	return isLanguageOperation(operation) || isImageOperation(operation) || isVideoOperation(operation)
+	return isLanguageOperation(operation) || isImageOperation(operation) || isVideoOperation(operation) || isAudioOperation(operation)
 }
 
 // Readiness check statuses.

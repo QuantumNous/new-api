@@ -1004,3 +1004,174 @@ func TestPricingService_PriceUnitVideoConsistencyAndBoundaryProbes(t *testing.T)
 	require.NotEmpty(t, inv1sReport.Inversions)
 	assert.Equal(t, "video_seconds_1", inv1sReport.Inversions[0].Name)
 }
+
+func TestPricingService_PriceUnitAudioAntiInversionProbes(t *testing.T) {
+	_, svc := setupPricingTestEnv(t)
+	ctx := context.Background()
+
+	// 1. PriceUnitAudio must reject fixed() (token-scale factor).
+	_, err := svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   401,
+		Revision:   "audio-fixed-bad",
+		Unit:       PriceUnitAudio,
+		Expression: `fixed(0.02)`,
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	// 2. Healthy TTS characters pricing passes and evaluates all audio_characters_* and audio_seconds_* probes.
+	ttsSale := &PriceRevision{
+		PublicID:     "prc_audio_tts_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("characters") * 0.000015`,
+	}
+	ttsCost := &PriceRevision{
+		PublicID:     "prc_audio_tts_cost",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("characters") * 0.000010`,
+	}
+	report, err := svc.ValidateAntiInversion(ctx, ttsSale, ttsCost, nil)
+	require.NoError(t, err)
+	assert.True(t, report.Passed)
+	assert.Empty(t, report.Inversions)
+
+	probesByName := make(map[string]AntiInversionScenarioResult, len(report.Scenarios))
+	for _, sc := range report.Scenarios {
+		probesByName[sc.Name] = sc
+	}
+	for _, name := range []string{
+		"audio_characters_100",
+		"audio_characters_1000",
+		"audio_characters_50000",
+		"audio_seconds_1",
+		"audio_seconds_60",
+		"audio_seconds_600",
+	} {
+		_, ok := probesByName[name]
+		require.True(t, ok, "expected audio probe %s", name)
+	}
+	// 50,000 chars * $0.000015 = $0.75 * 500,000 = 375,000 quota
+	assert.Equal(t, int64(375_000), probesByName["audio_characters_50000"].SaleQuota)
+	assert.Equal(t, int64(250_000), probesByName["audio_characters_50000"].CostQuota)
+
+	// 3. Inverted TTS pricing at 50,000 chars tier is caught with ErrPriceInversion.
+	ttsTieredSale := &PriceRevision{
+		PublicID:     "prc_audio_tts_tiered_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("characters") <= 10000 ? u("characters") * 0.000015 : u("characters") * 0.000008`,
+	}
+	invCharsReport, err := svc.ValidateAntiInversion(ctx, ttsTieredSale, ttsCost, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, invCharsReport)
+	assert.False(t, invCharsReport.Passed)
+	require.NotEmpty(t, invCharsReport.Inversions)
+	assert.Equal(t, "audio_characters_50000", invCharsReport.Inversions[0].Name)
+
+	// 4. Inverted ASR audio_seconds pricing is caught at audio_seconds_600.
+	asrSale := &PriceRevision{
+		PublicID:     "prc_audio_asr_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("audio_seconds") <= 120 ? u("audio_seconds") * 0.0002 : u("audio_seconds") * 0.00005`,
+	}
+	asrCost := &PriceRevision{
+		PublicID:     "prc_audio_asr_cost",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `u("audio_seconds") * 0.0001`,
+	}
+	invSecReport, err := svc.ValidateAntiInversion(ctx, asrSale, asrCost, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, invSecReport)
+	assert.False(t, invSecReport.Passed)
+	require.NotEmpty(t, invSecReport.Inversions)
+	assert.Equal(t, "audio_seconds_600", invSecReport.Inversions[0].Name)
+
+	// 5. Token-billed PriceUnitAudio (no u(...)) evaluates at $/1M-token scale (TaskUsageBilling=false),
+	// runs the full antiInversionProbeMatrix (including audio_input_heavy / audio_output_heavy),
+	// and enforces $/1M-token magnitude checks.
+	tokenAudioSale := &PriceRevision{
+		PublicID:     "prc_audio_tok_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `tier("base", p * 2 + c * 8 + ai * 30 + ao * 60)`,
+	}
+	tokenAudioCost := &PriceRevision{
+		PublicID:     "prc_audio_tok_cost",
+		Kind:         PriceKindCost,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `tier("base", p * 1 + c * 4 + ai * 15 + ao * 30)`,
+	}
+	tokReport, err := svc.ValidateAntiInversion(ctx, tokenAudioSale, tokenAudioCost, nil)
+	require.NoError(t, err)
+	assert.True(t, tokReport.Passed)
+	assert.Empty(t, tokReport.Inversions)
+
+	tokProbes := make(map[string]AntiInversionScenarioResult, len(tokReport.Scenarios))
+	for _, sc := range tokReport.Scenarios {
+		tokProbes[sc.Name] = sc
+	}
+	// audio_input_heavy: p=2000, c=1000, ai=20000 -> sale = (4000 + 8000 + 600000) / 1M * 500k = 306,000 quota.
+	aiProbe, ok := tokProbes["audio_input_heavy"]
+	require.True(t, ok, "expected audio_input_heavy in token-billed PriceUnitAudio probe matrix")
+	assert.Equal(t, int64(306_000), aiProbe.SaleQuota)
+	assert.Equal(t, int64(153_000), aiProbe.CostQuota)
+	// audio_output_heavy: p=2000, c=1000, ao=10000 -> sale = (4000 + 8000 + 600000) / 1M * 500k = 306,000 quota.
+	aoProbe, ok := tokProbes["audio_output_heavy"]
+	require.True(t, ok, "expected audio_output_heavy in token-billed PriceUnitAudio probe matrix")
+	assert.Equal(t, int64(306_000), aoProbe.SaleQuota)
+	assert.Equal(t, int64(153_000), aoProbe.CostQuota)
+
+	// 6. Token-billed PriceUnitAudio catches inversion on audio_output_heavy.
+	tokenAudioInvertedSale := &PriceRevision{
+		PublicID:     "prc_audio_tok_inv_sale",
+		Kind:         PriceKindSale,
+		Unit:         PriceUnitAudio,
+		Currency:     "USD",
+		QuotaPerUnit: DefaultQuotaPerUnit,
+		RoundingMode: RoundingModeHalfUp,
+		Expression:   `tier("base", p * 2 + c * 8 + ai * 30 + ao * 20)`,
+	}
+	tokInvReport, err := svc.ValidateAntiInversion(ctx, tokenAudioInvertedSale, tokenAudioCost, nil)
+	require.ErrorIs(t, err, ErrPriceInversion)
+	require.NotNil(t, tokInvReport)
+	assert.False(t, tokInvReport.Passed)
+	require.NotEmpty(t, tokInvReport.Inversions)
+	assert.Equal(t, "audio_output_heavy", tokInvReport.Inversions[0].Name)
+
+	// 7. Token-billed PriceUnitAudio rejects $/token magnitude mistakes (e.g. ai * 5000).
+	_, err = svc.CreatePriceRevision(ctx, CreatePriceRevisionInput{
+		Kind:       PriceKindSale,
+		TargetType: PriceTargetModelRevision,
+		TargetID:   402,
+		Revision:   "audio-tok-magnitude-bad",
+		Unit:       PriceUnitAudio,
+		Expression: `tier("base", p * 2 + ai * 5000)`,
+	})
+	require.ErrorIs(t, err, ErrInvalidInput)
+}

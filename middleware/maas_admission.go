@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
@@ -41,8 +44,13 @@ const (
 	MaaSEstimatedPromptTokensKey = "maas_estimated_prompt_tokens"
 	// MaaSReservedImageCountContextKey stores the reserved image count (int) on the Gin context.
 	MaaSReservedImageCountContextKey = "maas_reserved_image_count"
+	// MaaSReservedAudioCharsContextKey stores the reserved audio input character count (int64) on the Gin context.
+	MaaSReservedAudioCharsContextKey = "maas_reserved_audio_chars"
+	// MaaSReservedAudioDurationContextKey stores the reserved audio duration in seconds (int64) on the Gin context.
+	MaaSReservedAudioDurationContextKey = "maas_reserved_audio_duration_seconds"
 
 	maxMaaSAdmissionInspectBytes = 64 * 1024
+	maxMaaSAudioHeaderInspect    = 4096
 )
 
 // MarkMaaSOperationFinalized marks the current request's admitted MaaS operation as
@@ -107,14 +115,23 @@ type maasImageAdmissionPayload struct {
 	} `json:"parameters"`
 }
 
-// MaaSLanguageAdmissionByPath maps supported P2 language and P3 image inference paths
-// to their MaaS operation type and delegates to MaaSLanguageAdmission / MaaSImageAdmission.
+type maasAudioSynthesizePayload struct {
+	Model          string `json:"model"`
+	Input          string `json:"input"`
+	Voice          string `json:"voice"`
+	ResponseFormat string `json:"response_format"`
+}
+
+// MaaSLanguageAdmissionByPath maps supported P2 language, P3 image, and P5 audio inference paths
+// to their MaaS operation type and delegates to MaaSLanguageAdmission / MaaSImageAdmission / MaaSAudioAdmission.
 // Non-MaaS requests bypass immediately with zero overhead.
 func MaaSLanguageAdmissionByPath() gin.HandlerFunc {
 	chatHandler := MaaSLanguageAdmission(maas.OperationChat)
 	responsesHandler := MaaSLanguageAdmission(maas.OperationResponses)
 	imageGenerateHandler := MaaSImageAdmission(maas.OperationImageGenerate)
 	imageEditHandler := MaaSImageAdmission(maas.OperationImageEdit)
+	audioSynthesizeHandler := MaaSAudioAdmission(maas.OperationAudioSynthesize)
+	audioTranscribeHandler := MaaSAudioAdmission(maas.OperationAudioTranscribe)
 	return func(c *gin.Context) {
 		if _, ok := MaaSPrincipalFromContext(c); !ok {
 			c.Next()
@@ -136,6 +153,10 @@ func MaaSLanguageAdmissionByPath() gin.HandlerFunc {
 			imageGenerateHandler(c)
 		case "/v1/images/edits":
 			imageEditHandler(c)
+		case "/v1/audio/speech":
+			audioSynthesizeHandler(c)
+		case "/v1/audio/transcriptions":
+			audioTranscribeHandler(c)
 		default:
 			c.Next()
 		}
@@ -1057,5 +1078,416 @@ func MaaSVideoRetrieve() gin.HandlerFunc {
 			resp["assets"] = job.Assets
 		}
 		c.AbortWithStatusJSON(http.StatusOK, resp)
+	}
+}
+
+// extractAudioDurationSeconds derives a bounded ASR audio duration (in seconds) from
+// WAV/RIFF header metadata (fmt ByteRate and data chunk size) with a deterministic
+// fileSize/16000 fallback, clamped strictly to 1..maas.MaxASRAudioDurationSeconds.
+func extractAudioDurationSeconds(header []byte, fileSize int64) int64 {
+	if len(header) >= 44 && bytes.Equal(header[0:4], []byte("RIFF")) && bytes.Equal(header[8:12], []byte("WAVE")) {
+		var byteRate uint64
+		var dataSize uint64
+		offset := 12
+		for offset+8 <= len(header) {
+			chunkID := header[offset : offset+4]
+			chunkSize := uint64(binary.LittleEndian.Uint32(header[offset+4 : offset+8]))
+			dataStart := offset + 8
+			if bytes.Equal(chunkID, []byte("fmt ")) && chunkSize >= 16 && dataStart+16 <= len(header) {
+				byteRate = uint64(binary.LittleEndian.Uint32(header[dataStart+8 : dataStart+12]))
+			} else if bytes.Equal(chunkID, []byte("data")) {
+				dataSize = chunkSize
+				if byteRate > 0 {
+					break
+				}
+			}
+			padded := chunkSize + (chunkSize & 1)
+			if padded > uint64(len(header)-dataStart) {
+				break
+			}
+			offset = dataStart + int(padded)
+		}
+		if byteRate > 0 && dataSize > 0 {
+			sec := dataSize / byteRate
+			if dataSize%byteRate != 0 {
+				sec++
+			}
+			if sec >= uint64(maas.MaxASRAudioDurationSeconds) {
+				return maas.MaxASRAudioDurationSeconds
+			}
+			return max(int64(sec), int64(1))
+		}
+	}
+	if fileSize <= 0 {
+		return 1
+	}
+	estimated := max(fileSize/16000, int64(1))
+	return min(estimated, maas.MaxASRAudioDurationSeconds)
+}
+
+// MaaSAudioAdmission returns a thin host admission middleware for P5 audio operations
+// (audio.synthesize / audio.transcribe). Supports JSON (/v1/audio/speech) and
+// multipart/form-data (/v1/audio/transcriptions) without destructively consuming
+// BodyStorage. Non-MaaS requests bypass immediately with zero overhead.
+func MaaSAudioAdmission(operationType string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		principal, ok := MaaSPrincipalFromContext(c)
+		if !ok {
+			c.Next()
+			return
+		}
+
+		if operationType != maas.OperationAudioSynthesize && operationType != maas.OperationAudioTranscribe {
+			abortMaaSJSON(c, http.StatusServiceUnavailable, "invocation_not_ready", "unsupported audio operation")
+			return
+		}
+
+		var (
+			body                 []byte
+			payloadHash          string
+			modelID              string
+			inputCharacters      int64
+			audioDurationSeconds int64
+			audioBytes           int64
+			voice                string
+			format               string
+		)
+
+		if c.Request == nil || c.Request.Body == nil {
+			abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "request body is required")
+			return
+		}
+
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+			return
+		}
+		if _, err := storage.Seek(0, io.SeekStart); err != nil {
+			abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+			return
+		}
+		hasher := sha256.New()
+		if _, err := io.Copy(hasher, storage); err != nil {
+			_, _ = storage.Seek(0, io.SeekStart)
+			c.Request.Body = io.NopCloser(storage)
+			abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+			return
+		}
+		payloadHash = hex.EncodeToString(hasher.Sum(nil))
+		if _, err := storage.Seek(0, io.SeekStart); err != nil {
+			abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+			return
+		}
+		c.Request.Body = io.NopCloser(storage)
+
+		switch operationType {
+		case maas.OperationAudioSynthesize:
+			body, err = io.ReadAll(io.LimitReader(storage, maxMaaSAdmissionInspectBytes))
+			_, _ = storage.Seek(0, io.SeekStart)
+			c.Request.Body = io.NopCloser(storage)
+			if err != nil {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read request body")
+				return
+			}
+			bodySize := storage.Size()
+			if bodySize <= maxMaaSAdmissionInspectBytes {
+				if len(bytes.TrimSpace(body)) == 0 {
+					abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid JSON request body")
+					return
+				}
+				var payload maasAudioSynthesizePayload
+				if err := common.Unmarshal(body, &payload); err != nil {
+					abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid JSON request body")
+					return
+				}
+				modelID = strings.TrimSpace(payload.Model)
+				voice = strings.TrimSpace(payload.Voice)
+				format = strings.TrimSpace(payload.ResponseFormat)
+				inputCharacters = int64(utf8.RuneCountInString(payload.Input))
+			} else {
+				fields, fieldErr := common.ReadBodyJSONFields(storage, "model", "input", "voice", "response_format", "speed")
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				if fieldErr != nil || len(fields) != 5 {
+					abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid JSON request body")
+					return
+				}
+				modelID = strings.TrimSpace(fields[0].String())
+				inputCharacters = int64(utf8.RuneCountInString(fields[1].String()))
+				voice = strings.TrimSpace(fields[2].String())
+				format = strings.TrimSpace(fields[3].String())
+
+				meta := make(map[string]any, 4)
+				if modelID != "" {
+					meta["model"] = modelID
+				}
+				if voice != "" {
+					meta["voice"] = voice
+				}
+				if format != "" {
+					meta["response_format"] = format
+				}
+				if fields[4].Exists() {
+					if speedVal := fields[4].Value(); speedVal != nil {
+						meta["speed"] = speedVal
+					}
+				}
+				if compact, encErr := common.Marshal(meta); encErr == nil {
+					body = compact
+				} else {
+					body = nil
+				}
+			}
+			if inputCharacters < 1 || inputCharacters > maas.MaxTTSInputCharacters {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", fmt.Sprintf("input must contain between 1 and %d characters", maas.MaxTTSInputCharacters))
+				return
+			}
+
+		case maas.OperationAudioTranscribe:
+			contentType := strings.ToLower(c.Request.Header.Get("Content-Type"))
+			if !strings.Contains(contentType, "multipart/form-data") {
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "multipart/form-data request body is required")
+				return
+			}
+			form, formErr := common.ParseMultipartFormReusable(c)
+			if formErr != nil {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "invalid multipart form request body")
+				return
+			}
+			defer form.RemoveAll()
+
+			if vals := form.Value["model"]; len(vals) > 0 {
+				modelID = strings.TrimSpace(vals[0])
+			}
+			if vals := form.Value["response_format"]; len(vals) > 0 {
+				format = strings.TrimSpace(vals[0])
+			}
+
+			files := form.File["file"]
+			if len(files) == 0 {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "audio file is required")
+				return
+			}
+			fh := files[0]
+			if fh.Size <= 0 || fh.Size > maas.MaxASRAudioBytes {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", fmt.Sprintf("audio file size must be between 1 and %d bytes", maas.MaxASRAudioBytes))
+				return
+			}
+			f, openErr := fh.Open()
+			if openErr != nil {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to open uploaded audio file")
+				return
+			}
+			var headerBuf [maxMaaSAudioHeaderInspect]byte
+			n, readErr := io.ReadFull(f, headerBuf[:])
+			_ = f.Close()
+			if readErr != nil && !errors.Is(readErr, io.ErrUnexpectedEOF) && !errors.Is(readErr, io.EOF) {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", "failed to read uploaded audio file")
+				return
+			}
+			mimeType := strings.TrimSpace(fh.Header.Get("Content-Type"))
+			if sanityErr := maas.ValidateAudioHeaderSanity(mimeType, headerBuf[:min(n, 64)]); sanityErr != nil {
+				_, _ = storage.Seek(0, io.SeekStart)
+				c.Request.Body = io.NopCloser(storage)
+				abortMaaSJSON(c, http.StatusBadRequest, "invalid_input", sanityErr.Error())
+				return
+			}
+			audioBytes = fh.Size
+			audioDurationSeconds = extractAudioDurationSeconds(headerBuf[:n], fh.Size)
+
+			if len(form.Value) > 0 {
+				formMap := make(map[string]any, len(form.Value))
+				for k, vals := range form.Value {
+					if len(vals) == 1 {
+						formMap[k] = vals[0]
+					} else if len(vals) > 1 {
+						formMap[k] = vals
+					}
+				}
+				if encoded, encErr := common.Marshal(formMap); encErr == nil && len(encoded) <= maxMaaSAdmissionInspectBytes {
+					body = encoded
+				}
+			}
+			_, _ = storage.Seek(0, io.SeekStart)
+			c.Request.Body = io.NopCloser(storage)
+		}
+
+		if modelID == "" {
+			modelID = strings.TrimSpace(c.GetString("original_model"))
+		}
+		if modelID == "" {
+			modelID = strings.TrimSpace(c.Param("model"))
+		}
+
+		requestID := strings.TrimSpace(c.GetHeader("X-Request-ID"))
+		if requestID == "" {
+			requestID = strings.TrimSpace(c.GetString(common.RequestIdKey))
+		}
+		rootRequestID := strings.TrimSpace(c.GetHeader("X-MaaS-Root-Request-ID"))
+		if rootRequestID == "" {
+			rootRequestID = requestID
+		}
+		parentRequestID := strings.TrimSpace(c.GetHeader("X-MaaS-Parent-Request-ID"))
+		idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+		scenario := strings.TrimSpace(c.GetHeader("X-MaaS-Scenario"))
+
+		var headers map[string]string
+		if c.Request != nil && len(c.Request.Header) > 0 {
+			headers = make(map[string]string, len(c.Request.Header))
+			for k, vals := range c.Request.Header {
+				if len(vals) == 0 {
+					continue
+				}
+				lower := strings.ToLower(k)
+				if lower == "authorization" || lower == "cookie" || lower == "x-api-key" || lower == "x-goog-api-key" {
+					continue
+				}
+				headers[k] = vals[0]
+			}
+		}
+
+		if payloadHash == "" {
+			payloadHash = maas.SHA256Hex("")
+		}
+
+		jobSvc := maas.NewJobService(model.DB, nil)
+		admitted, err := jobSvc.AdmitAudioOperation(
+			c.Request.Context(),
+			maas.AdmitAudioInput{
+				Principal:            *principal,
+				ModelID:              modelID,
+				Operation:            operationType,
+				Scenario:             scenario,
+				RequestID:            requestID,
+				RootRequestID:        rootRequestID,
+				ParentRequestID:      parentRequestID,
+				PayloadHash:          payloadHash,
+				IdempotencyKey:       idempotencyKey,
+				InputCharacters:      inputCharacters,
+				AudioDurationSeconds: audioDurationSeconds,
+				AudioBytes:           audioBytes,
+				Voice:                voice,
+				Format:               format,
+				Headers:              headers,
+				Body:                 body,
+				Async:                false,
+			},
+		)
+		if err != nil {
+			status := maas.HTTPStatus(err)
+			code := maas.ErrorCode(err)
+			msg := err.Error()
+			if status == http.StatusServiceUnavailable {
+				msg = "MaaS service is temporarily unavailable"
+			} else if status >= http.StatusInternalServerError {
+				msg = "internal server error"
+			}
+			abortMaaSJSON(c, status, code, msg)
+			return
+		}
+
+		if admitted.Operation.PublicID != "" {
+			c.Header("X-MaaS-Operation-ID", admitted.Operation.PublicID)
+		}
+		if admitted.Operation.RootRequestID != "" {
+			c.Header("X-MaaS-Root-Request-ID", admitted.Operation.RootRequestID)
+		}
+		if admitted.Replayed {
+			switch admitted.Operation.ExecutionState {
+			case maas.ExecStateAdmitted, maas.ExecStateDispatching, maas.ExecStateQueued, maas.ExecStateRunning, maas.ExecStateCancelRequested, "executing":
+				abortMaaSJSON(
+					c,
+					http.StatusConflict,
+					"operation_in_progress",
+					fmt.Sprintf("idempotent operation %s is still in progress (state: %s)", admitted.Operation.PublicID, admitted.Operation.ExecutionState),
+				)
+			default:
+				abortMaaSJSON(
+					c,
+					http.StatusConflict,
+					"idempotency_replay",
+					fmt.Sprintf("idempotent operation %s has already reached state %s and will not be re-executed", admitted.Operation.PublicID, admitted.Operation.ExecutionState),
+				)
+			}
+			return
+		}
+
+		service.GetChannelConstraints(c).AddPin(taskdto.ChannelPin{
+			ChannelId: admitted.Binding.ChannelID,
+			Source:    taskdto.PinSourceToken,
+			Rank:      taskdto.PinRankToken,
+			RetryMode: taskdto.PinRetrySingleAttempt,
+		})
+		if upstreamModel := strings.TrimSpace(admitted.Binding.UpstreamModel); upstreamModel != "" {
+			c.Set(MaaSUpstreamModelContextKey, upstreamModel)
+		}
+		c.Set(MaaSRequestHeadersContextKey, headers)
+		c.Set(MaaSRequestBodyContextKey, body)
+		c.Set(MaaSReservedAudioCharsContextKey, inputCharacters)
+		c.Set(MaaSReservedAudioDurationContextKey, audioDurationSeconds)
+		c.Set(MaaSOperationStartedAtKey, time.Now())
+		c.Set(MaaSAdmittedOperationKey, admitted)
+
+		admissionSvc := maas.NewAdmissionService(model.DB, nil)
+		defer func() {
+			if c.GetBool(MaaSOperationFinalizedKey) {
+				return
+			}
+			panicked := recover()
+			status := 0
+			if c.Writer != nil {
+				status = c.Writer.Status()
+			}
+			clientDisconnected := c.Request != nil && c.Request.Context().Err() != nil
+			if panicked != nil || c.IsAborted() || status >= http.StatusBadRequest || clientDisconnected {
+				errCode := "handler_aborted"
+				errMsg := "downstream handler aborted or failed before operation settlement"
+				if panicked != nil {
+					errCode = "handler_panic"
+					errMsg = "downstream handler panicked before operation settlement"
+					if status < http.StatusInternalServerError {
+						status = http.StatusInternalServerError
+					}
+				} else if clientDisconnected && !c.IsAborted() && status < http.StatusBadRequest {
+					errCode = "client_disconnected"
+					errMsg = "client disconnected before operation settlement"
+					if status == 0 {
+						status = 499
+					}
+				}
+				cleanupBase := context.Background()
+				if c.Request != nil {
+					cleanupBase = context.WithoutCancel(c.Request.Context())
+				}
+				cleanupCtx, cancel := context.WithTimeout(cleanupBase, 5*time.Second)
+				defer cancel()
+				_ = admissionSvc.FailAndReleaseLanguageOperation(cleanupCtx, maas.FailLanguageInput{
+					OrganizationID: admitted.Operation.OrganizationID,
+					OperationID:    admitted.Operation.ID,
+					AttemptID:      admitted.Attempt.ID,
+					HTTPStatus:     status,
+					ErrorCode:      errCode,
+					ErrorMessage:   errMsg,
+					ReleaseReason:  "middleware_cleanup_guard",
+				})
+				c.Set(MaaSOperationFinalizedKey, true)
+			}
+			if panicked != nil {
+				panic(panicked)
+			}
+		}()
+
+		c.Next()
 	}
 }

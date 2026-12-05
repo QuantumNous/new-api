@@ -21,6 +21,9 @@ const (
 	// OutboxEventTypeImageJobExecute identifies transactional outbox events that execute
 	// admitted async P3 image jobs against upstream channels.
 	OutboxEventTypeImageJobExecute = "maas.job.image.execute"
+	// OutboxEventTypeAudioJobExecute identifies transactional outbox events that execute
+	// admitted async P5 audio jobs (TTS/ASR) against upstream channels.
+	OutboxEventTypeAudioJobExecute = "maas.job.audio.execute"
 	outboxDestinationInternal      = "internal"
 
 	// workerOutboxLease grants enough time for external asset transfers and upstream image generation.
@@ -200,6 +203,61 @@ func getDefaultImageJobExecutor() ImageJobExecutor {
 	return defaultImageJobExecutor
 }
 
+// AudioJobExecutionRequest carries the outbox payload for executing an async P5 audio job.
+type AudioJobExecutionRequest struct {
+	OperationID          int64    `json:"operation_id"`
+	AttemptID            int64    `json:"attempt_id"`
+	OrganizationID       int64    `json:"organization_id"`
+	ProjectID            int64    `json:"project_id"`
+	BindingID            int64    `json:"binding_id"`
+	ChannelID            int      `json:"channel_id"`
+	UpstreamModel        string   `json:"upstream_model"`
+	Operation            string   `json:"operation"`
+	Scenario             string   `json:"scenario"`
+	InputCharacters      int64    `json:"input_characters,omitempty"`
+	AudioDurationSeconds int64    `json:"audio_duration_seconds,omitempty"`
+	Voice                string   `json:"voice,omitempty"`
+	Format               string   `json:"format,omitempty"`
+	InputAssetIDs        []string `json:"input_asset_ids,omitempty"`
+	RequestBody          string   `json:"request_body,omitempty"`
+}
+
+// AudioJobExecutionResult carries the upstream execution outcome used to settle an async P5 audio job.
+type AudioJobExecutionResult struct {
+	ProviderRequestID     string `json:"provider_request_id,omitempty"`
+	HTTPStatus            int    `json:"http_status"`
+	LatencyMs             int64  `json:"latency_ms"`
+	ActualCharacters      int64  `json:"actual_characters,omitempty"`
+	ActualDurationSeconds int64  `json:"actual_duration_seconds,omitempty"`
+	PromptTokens          int64  `json:"prompt_tokens,omitempty"`
+	CompletionTokens      int64  `json:"completion_tokens,omitempty"`
+	AudioInputTokens      int64  `json:"audio_input_tokens,omitempty"`
+	AudioOutputTokens     int64  `json:"audio_output_tokens,omitempty"`
+	OutputAudioBytes      int64  `json:"output_audio_bytes,omitempty"`
+	PartialOutput         bool   `json:"partial_output,omitempty"`
+}
+
+// AudioJobExecutor executes an admitted async P5 audio job against an upstream channel.
+type AudioJobExecutor func(ctx context.Context, req AudioJobExecutionRequest) (*AudioJobExecutionResult, error)
+
+var (
+	audioJobExecutorMu      sync.RWMutex
+	defaultAudioJobExecutor AudioJobExecutor
+)
+
+// SetDefaultAudioJobExecutor registers the process-wide executor for async maas.job.audio.execute outbox events.
+func SetDefaultAudioJobExecutor(fn AudioJobExecutor) {
+	audioJobExecutorMu.Lock()
+	defer audioJobExecutorMu.Unlock()
+	defaultAudioJobExecutor = fn
+}
+
+func getDefaultAudioJobExecutor() AudioJobExecutor {
+	audioJobExecutorMu.RLock()
+	defer audioJobExecutorMu.RUnlock()
+	return defaultAudioJobExecutor
+}
+
 type assetTransferOutboxPayload struct {
 	OrganizationID int64  `json:"organization_id"`
 	ProjectID      int64  `json:"project_id"`
@@ -299,6 +357,16 @@ func RunOutboxTick(ctx context.Context, db *gorm.DB, limit int) (int, error) {
 		}
 		if evt.Destination == outboxDestinationInternal && evt.EventType == OutboxEventTypeImageJobExecute {
 			handled, handleErr := handleImageJobExecuteOutboxEvent(ctx, db, outboxSvc, evt)
+			if handleErr != nil {
+				errs = append(errs, handleErr)
+			}
+			if handled {
+				processed++
+			}
+			continue
+		}
+		if evt.Destination == outboxDestinationInternal && evt.EventType == OutboxEventTypeAudioJobExecute {
+			handled, handleErr := handleAudioJobExecuteOutboxEvent(ctx, db, outboxSvc, evt)
 			if handleErr != nil {
 				errs = append(errs, handleErr)
 			}
@@ -462,6 +530,140 @@ func handleImageJobExecuteOutboxEvent(ctx context.Context, db *gorm.DB, outboxSv
 		return false, fmt.Errorf("complete outbox event %d: %w", evt.ID, completeErr)
 	}
 	InvalidateJobStatusCache(ctx, op.OrganizationID, op.ProjectID, op.PublicID)
+	return true, nil
+}
+
+func handleAudioJobExecuteOutboxEvent(ctx context.Context, db *gorm.DB, outboxSvc *OutboxService, evt OutboxEvent) (bool, error) {
+	var req AudioJobExecutionRequest
+	if err := common.UnmarshalJsonStr(evt.Payload, &req); err != nil || req.OperationID <= 0 || req.AttemptID <= 0 || req.OrganizationID <= 0 {
+		reason := "invalid audio job execute payload: missing operation_id, attempt_id, or organization_id"
+		if err != nil {
+			reason = fmt.Sprintf("invalid audio job execute payload: %v", err)
+		}
+		if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, reason, 0); failErr != nil {
+			return false, fmt.Errorf("fail outbox event %d: %w", evt.ID, failErr)
+		}
+		return false, nil
+	}
+
+	var op Operation
+	if err := db.WithContext(ctx).Where("id = ? AND organization_id = ?", req.OperationID, req.OrganizationID).First(&op).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if completeErr := outboxSvc.MarkOutboxCompleted(ctx, evt.ID, evt.LeaseVersion); completeErr != nil {
+				return false, fmt.Errorf("complete outbox event %d: %w", evt.ID, completeErr)
+			}
+			return true, nil
+		}
+		if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, fmt.Sprintf("load operation %d: %v", req.OperationID, err), 0); failErr != nil {
+			return false, fmt.Errorf("fail outbox event %d: %w", evt.ID, failErr)
+		}
+		return false, nil
+	}
+	if slices.Contains(validTerminalExecStates, op.ExecutionState) {
+		if completeErr := outboxSvc.MarkOutboxCompleted(ctx, evt.ID, evt.LeaseVersion); completeErr != nil {
+			return false, fmt.Errorf("complete outbox event %d: %w", evt.ID, completeErr)
+		}
+		return true, nil
+	}
+
+	admissionSvc := NewAdmissionService(db, nil)
+	executor := getDefaultAudioJobExecutor()
+	if executor == nil {
+		if failOpErr := admissionSvc.FailAndReleaseLanguageOperation(ctx, FailLanguageInput{
+			OrganizationID: req.OrganizationID,
+			OperationID:    req.OperationID,
+			AttemptID:      req.AttemptID,
+			SubmitState:    AttemptSubmitFailed,
+			ErrorCode:      ErrorCode(ErrMaaSUnavailable),
+			ErrorMessage:   "audio job executor is not configured",
+			ReleaseReason:  "audio_job_executor_unconfigured",
+		}); failOpErr != nil && !errors.Is(failOpErr, ErrConflict) && !errors.Is(failOpErr, ErrNotFound) {
+			if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, failOpErr.Error(), 0); failErr != nil {
+				return false, fmt.Errorf("fail outbox event %d: %w", evt.ID, failErr)
+			}
+			return false, fmt.Errorf("fail and release audio operation %d without executor: %w", req.OperationID, failOpErr)
+		}
+		InvalidateJobStatusCache(ctx, op.OrganizationID, op.ProjectID, op.PublicID)
+		if completeErr := outboxSvc.MarkOutboxCompleted(ctx, evt.ID, evt.LeaseVersion); completeErr != nil {
+			return false, fmt.Errorf("complete outbox event %d: %w", evt.ID, completeErr)
+		}
+		return true, nil
+	}
+
+	res, execErr := executor(ctx, req)
+	if execErr == nil && res == nil {
+		execErr = fmt.Errorf("%w: audio job executor returned nil result", ErrInvalidInput)
+	}
+	if execErr == nil {
+		jobSvc := NewJobService(db, nil)
+		_, settleErr := jobSvc.SettleAudioOperation(ctx, SettleAudioInput{
+			OrganizationID:        req.OrganizationID,
+			OperationID:           req.OperationID,
+			AttemptID:             req.AttemptID,
+			ProviderRequestID:     res.ProviderRequestID,
+			HTTPStatus:            res.HTTPStatus,
+			LatencyMs:             res.LatencyMs,
+			ActualCharacters:      res.ActualCharacters,
+			ActualDurationSeconds: res.ActualDurationSeconds,
+			PromptTokens:          res.PromptTokens,
+			CompletionTokens:      res.CompletionTokens,
+			AudioInputTokens:      res.AudioInputTokens,
+			AudioOutputTokens:     res.AudioOutputTokens,
+			OutputAudioBytes:      res.OutputAudioBytes,
+			PartialOutput:         res.PartialOutput,
+			Body:                  []byte(req.RequestBody),
+		})
+		if settleErr != nil && !errors.Is(settleErr, ErrConflict) {
+			if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, settleErr.Error(), 0); failErr != nil {
+				return false, fmt.Errorf("fail outbox event %d: %w", evt.ID, failErr)
+			}
+			return false, fmt.Errorf("settle audio operation %d: %w", req.OperationID, settleErr)
+		}
+		if completeErr := outboxSvc.MarkOutboxCompleted(ctx, evt.ID, evt.LeaseVersion); completeErr != nil {
+			return false, fmt.Errorf("complete outbox event %d: %w", evt.ID, completeErr)
+		}
+		return true, nil
+	}
+
+	retryable := errors.Is(execErr, ErrMaaSUnavailable)
+	exhausted := evt.MaxAttempts > 0 && evt.Attempts >= evt.MaxAttempts
+	if retryable && !exhausted {
+		if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, execErr.Error(), 0); failErr != nil {
+			return false, fmt.Errorf("fail outbox event %d: %w", evt.ID, failErr)
+		}
+		return false, nil
+	}
+
+	releaseReason := "audio_job_execution_failed"
+	if retryable && exhausted {
+		releaseReason = "audio_job_retries_exhausted"
+	}
+	if failOpErr := admissionSvc.FailAndReleaseLanguageOperation(ctx, FailLanguageInput{
+		OrganizationID: req.OrganizationID,
+		OperationID:    req.OperationID,
+		AttemptID:      req.AttemptID,
+		SubmitState:    AttemptSubmitFailed,
+		ErrorCode:      ErrorCode(execErr),
+		ErrorMessage:   execErr.Error(),
+		ReleaseReason:  releaseReason,
+	}); failOpErr != nil && !errors.Is(failOpErr, ErrConflict) && !errors.Is(failOpErr, ErrNotFound) {
+		if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, failOpErr.Error(), 0); failErr != nil {
+			return false, fmt.Errorf("fail outbox event %d: %w", evt.ID, failErr)
+		}
+		return false, fmt.Errorf("fail and release audio operation %d: %w", req.OperationID, failOpErr)
+	}
+	InvalidateJobStatusCache(ctx, op.OrganizationID, op.ProjectID, op.PublicID)
+
+	if retryable && exhausted {
+		if failErr := outboxSvc.MarkOutboxFailed(ctx, evt.ID, evt.LeaseVersion, execErr.Error(), 0); failErr != nil {
+			return false, fmt.Errorf("dead-letter outbox event %d: %w", evt.ID, failErr)
+		}
+		return false, nil
+	}
+
+	if completeErr := outboxSvc.MarkOutboxCompleted(ctx, evt.ID, evt.LeaseVersion); completeErr != nil {
+		return false, fmt.Errorf("complete outbox event %d: %w", evt.ID, completeErr)
+	}
 	return true, nil
 }
 
