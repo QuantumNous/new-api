@@ -63,7 +63,7 @@
 
 | # | 依据 | 改了什么 | 本文位置 |
 | --- | --- | --- | --- |
-| 16 | 用户 12-05 定：平台只收能确认是官方资源的 key。APIM 是号商自己的网关，后端由号商在策略里指定，平台和网关都验证不了；先关掉，功能不下 | 新增环境变量 `VENDOR_AZURE_APIM_ENABLED`，默认 `false`。关着时：上 key 带 `base_url` 整个请求拒绝，`message` 以 `azure_apim_disabled` 开头；已有 APIM key 的 `PUT` 把地址改成另一个合法地址同样拒绝（地址不变、改别的字段照常）；格式不对、清空、给资源名形态加地址仍回原来的错误。`GET /api/status` 多一个 `vendor_azure_apim_enabled`，前端据此隐藏上 key 表单的 Base URL 栏、把编辑页的地址改成只读。表结构、`base_url` 列、第 15 条的校验规则都不变；设为 `true` 即恢复第 15 条的行为。网关侧有自己的开关 `pool_store.azure_apim_enabled`（默认 `false`）：关着时库里已有的 APIM key 按不支持的形态处理，不调度 | 第三部分上 key、改 key |
+| 16 | 用户 12-05 定：平台只收能确认是官方资源的 key。APIM 是号商自己的网关，后端由号商在策略里指定，平台和网关都验证不了；先关掉，功能不下 | 新增环境变量 `VENDOR_AZURE_APIM_ENABLED`，默认 `false`。关着时：上 key 带 `base_url` 整个请求拒绝，`message` 以 `azure_apim_disabled` 开头；已有 APIM key 的 `PUT` 把地址改成另一个合法地址同样拒绝（地址不变、改别的字段照常）；格式不对、清空、给资源名形态加地址仍回原来的错误。`GET /api/status` 多一个 `vendor_azure_apim_enabled`，前端据此隐藏上 key 表单的 Base URL 栏、把编辑页的地址改成只读。表结构、`base_url` 列、第 15 条的校验规则都不变；设为 `true` 即恢复第 15 条的行为。网关侧有自己的开关 `pool_store.azure_apim_enabled`（默认 `false`）：关着时库里已有的 APIM key 不调度、不过准入，`key_stats` 写 `pending` + `apim_disabled`（之前是 `active` / `dead` 的也改成这个）；打开后这些 key 重新过准入 | 第三部分上 key、改 key |
 
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
@@ -333,7 +333,7 @@ CREATE TABLE IF NOT EXISTS key_stats (
 
 | `state` | 含义 | `state_reason` |
 | --- | --- | --- |
-| `pending` | 待验证（还没进过准入，或这把 key 还没有 `key_stats` 行） | 空 |
+| `pending` | 待验证（还没进过准入，或这把 key 还没有 `key_stats` 行） | 空；`quota_group_mismatch`（进了配额组但不能按组调度）；`apim_disabled`（12-05：Azure APIM 形态被网关的 `pool_store.azure_apim_enabled` 关掉，不调度、不过准入，开关打开后重新过准入） |
 | `active` | 生效 | 空 |
 | `cooling` | 冷却，到 `cooldown_until` 自动恢复 | `rate_limited`（限流）、`daily_limit`（每日额度，长冷却）、`upstream_errors`（连续上游错误） |
 | `dead` | 已死亡 | `banned`（被封）、`unauthorized`（凭证无效）、`billing`（欠费）、`model_unavailable`（没开通模型）、`admission_failed`（准入没过）、`cooling_exhausted`（多次冷却后仍不可用）、`unsupported_type`（不支持的形态） |
