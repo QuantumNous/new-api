@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -130,6 +131,69 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 			canonical, ok := usage.BillingUsage.CanonicalUsage()
 			require.True(t, ok)
 			assert.Equal(t, tc.wantOutput, canonical.CompletionTokens, "settlement must bill the delivered output")
+		})
+	}
+}
+
+// A stream that closes cleanly before message_stop is truncated even though the
+// read did not fail. The client must get an error event, and the output that
+// did arrive must still be billed.
+func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	start := `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":{"input_tokens":1000,"output_tokens":1}}}`
+	text := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`
+	messageStop := `{"type":"message_stop"}`
+
+	for _, tc := range []struct {
+		name      string
+		events    []string
+		wantError bool
+	}{
+		{name: "clean eof before message_stop", events: []string{start, text}, wantError: true},
+		{name: "message_stop completes the stream", events: []string{start, text, messageStop}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				IsStream:    true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+			}
+			info.SetEstimatePromptTokens(1200)
+
+			var body strings.Builder
+			for _, event := range tc.events {
+				body.WriteString("data: " + event + "\n\n")
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(body.String())),
+			}
+
+			usage, apiErr := ClaudeStreamHandler(c, resp, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+
+			out := recorder.Body.String()
+			if tc.wantError {
+				assert.True(t, info.StreamStatus.ResponseFailed())
+				assert.Contains(t, out, "event: error\n")
+				assert.Contains(t, out, `"api_error"`)
+				assert.NotContains(t, out, "event: message_stop\n")
+				assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+				return
+			}
+			assert.False(t, info.StreamStatus.ResponseFailed())
+			assert.Contains(t, out, "event: message_stop\n")
+			assert.NotContains(t, out, "event: error\n")
 		})
 	}
 }
