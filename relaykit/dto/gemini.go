@@ -330,11 +330,34 @@ type GeminiPartCodeExecutionResult struct {
 	Output  string `json:"output,omitempty"`
 }
 
+// GeminiFileData represents a URI-referenced media file attached to a Gemini content part.
 type GeminiFileData struct {
 	MimeType string `json:"mimeType,omitempty"`
 	FileUri  string `json:"fileUri,omitempty"`
 }
 
+// UnmarshalJSON accepts both camelCase and snake_case spellings of file data fields.
+func (d *GeminiFileData) UnmarshalJSON(data []byte) error {
+	type Alias GeminiFileData
+	var aux struct {
+		Alias
+		MimeTypeSnake string `json:"mime_type"`
+		FileUriSnake  string `json:"file_uri"`
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*d = GeminiFileData(aux.Alias)
+	if aux.MimeTypeSnake != "" {
+		d.MimeType = aux.MimeTypeSnake
+	}
+	if aux.FileUriSnake != "" {
+		d.FileUri = aux.FileUriSnake
+	}
+	return nil
+}
+
+// GeminiPart represents a single content part in a Gemini request or response.
 type GeminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
@@ -343,22 +366,31 @@ type GeminiPart struct {
 	ThoughtSignature json.RawMessage         `json:"thoughtSignature,omitempty"`
 	FunctionResponse *GeminiFunctionResponse `json:"functionResponse,omitempty"`
 	// Optional. Media resolution for the input media.
-	MediaResolution     json.RawMessage                `json:"mediaResolution,omitempty"`
-	MediaProcessing     json.RawMessage                `json:"mediaProcessing,omitempty"`
+	MediaResolution json.RawMessage `json:"mediaResolution,omitempty"`
+	MediaProcessing json.RawMessage `json:"mediaProcessing,omitempty"`
+	// Server-executed tool traces (e.g. MEDIA_PROCESSING) that clients replay in multi-turn history.
+	ToolCall            json.RawMessage                `json:"toolCall,omitempty"`
+	ToolResponse        json.RawMessage                `json:"toolResponse,omitempty"`
 	VideoMetadata       json.RawMessage                `json:"videoMetadata,omitempty"`
 	FileData            *GeminiFileData                `json:"fileData,omitempty"`
 	ExecutableCode      *GeminiPartExecutableCode      `json:"executableCode,omitempty"`
 	CodeExecutionResult *GeminiPartCodeExecutionResult `json:"codeExecutionResult,omitempty"`
 }
 
-// UnmarshalJSON accepts snake_case aliases for inline data and media processing.
+// UnmarshalJSON accepts both camelCase and snake_case spellings of media and server tool fields.
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Alias to avoid recursion during unmarshalling
 	type Alias GeminiPart
 	var aux struct {
 		Alias
-		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
-		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
+		InlineDataSnake       *GeminiInlineData `json:"inline_data,omitempty"`
+		FileDataSnake         *GeminiFileData   `json:"file_data,omitempty"`
+		MediaProcessingSnake  json.RawMessage   `json:"media_processing,omitempty"`
+		MediaResolutionSnake  json.RawMessage   `json:"media_resolution,omitempty"`
+		VideoMetadataSnake    json.RawMessage   `json:"video_metadata,omitempty"`
+		ThoughtSignatureSnake json.RawMessage   `json:"thought_signature,omitempty"`
+		ToolCallSnake         json.RawMessage   `json:"tool_call,omitempty"`
+		ToolResponseSnake     json.RawMessage   `json:"tool_response,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -368,18 +400,35 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Assign fields from alias
 	*p = GeminiPart(aux.Alias)
 
-	// Prioritize snake_case for InlineData if present
+	// Prioritize non-null snake_case aliases when present
 	if aux.InlineDataSnake != nil {
 		p.InlineData = aux.InlineDataSnake
-	} else if aux.InlineData != nil { // Fallback to camelCase from Alias
-		p.InlineData = aux.InlineData
 	}
-	if aux.MediaProcessingSnake != nil {
-		p.MediaProcessing = aux.MediaProcessingSnake
+	if aux.FileDataSnake != nil {
+		p.FileData = aux.FileDataSnake
 	}
-	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
+	p.MediaProcessing = mergeRawJSON(p.MediaProcessing, aux.MediaProcessingSnake)
+	p.MediaResolution = mergeRawJSON(p.MediaResolution, aux.MediaResolutionSnake)
+	p.VideoMetadata = mergeRawJSON(p.VideoMetadata, aux.VideoMetadataSnake)
+	p.ThoughtSignature = mergeRawJSON(p.ThoughtSignature, aux.ThoughtSignatureSnake)
+	p.ToolCall = mergeRawJSON(p.ToolCall, aux.ToolCallSnake)
+	p.ToolResponse = mergeRawJSON(p.ToolResponse, aux.ToolResponseSnake)
 
 	return nil
+}
+
+func mergeRawJSON(base, override json.RawMessage) json.RawMessage {
+	if isNonNullRawJSON(override) {
+		return override
+	}
+	if isNonNullRawJSON(base) {
+		return base
+	}
+	return nil
+}
+
+func isNonNullRawJSON(raw json.RawMessage) bool {
+	return len(raw) > 0 && kitutil.GetJsonType(raw) != "null"
 }
 
 type GeminiChatContent struct {
