@@ -790,6 +790,27 @@ type supplierKeyView struct {
 	QuotaGroupId          int     `json:"quota_group_id"`
 	QuotaGroupName        string  `json:"quota_group_name"`
 	PoolRegion            string  `json:"pool_region"`
+	// The upstream's own words (contract section 7, 12-07): StateDetail is
+	// the failure behind the current cooling or dead state, LastError* the
+	// latest failure, ModelBlocks the models paused on the key now. Empty
+	// before deploy SQL 02e.
+	StateDetail        string              `json:"state_detail"`
+	LastErrorAt        *int64              `json:"last_error_at"`
+	LastErrorSource    string              `json:"last_error_source"`
+	LastErrorStatus    int64               `json:"last_error_status"`
+	LastErrorMessage   string              `json:"last_error_message"`
+	LastErrorRequestId string              `json:"last_error_request_id"`
+	ModelBlocks        []keyModelBlockView `json:"model_blocks"`
+}
+
+// keyModelBlockView is a model paused on a key; times are unix seconds.
+type keyModelBlockView struct {
+	Model   string `json:"model"`
+	Since   *int64 `json:"since"`
+	Until   int64  `json:"until"`
+	Reason  string `json:"reason"`
+	Status  int    `json:"status"`
+	Message string `json:"message"`
 }
 
 func unixOrNil(t *time.Time) *int64 {
@@ -841,6 +862,7 @@ func newSupplierKeyView(channel *model.Channel, stat *model.KeyStat, now int64) 
 		TPMLimit:   channel.DeclaredTPM,
 		PoolRegion: channel.PoolRegion,
 	}
+	view.ModelBlocks = make([]keyModelBlockView, 0)
 	view.QuotaGroupId = channel.QuotaGroupId
 	view.TPMStart, view.RPMLimit, view.DailyUSDLimit = channel.DeclaredTPMStart, channel.DeclaredRPM, channel.DailyUSDLimit
 	if channel.Remark != nil {
@@ -871,6 +893,28 @@ func newSupplierKeyView(channel *model.Channel, stat *model.KeyStat, now int64) 
 			view.UsdTotal = *stat.ListCostUsd
 		}
 		view.LastUsedAt = unixOrNil(stat.LastUsedAt)
+		// The detail explains the gateway's state; a key New API shows
+		// otherwise (removed, standby) does not carry it.
+		if stat.StateDetail != nil && stat.State != nil && *stat.State == view.PoolStatus {
+			view.StateDetail = *stat.StateDetail
+		}
+		view.LastErrorAt = unixOrNil(stat.LastErrorAt)
+		view.LastErrorStatus = int64OrZero(stat.LastErrorStatus)
+		if stat.LastErrorSource != nil {
+			view.LastErrorSource = *stat.LastErrorSource
+		}
+		if stat.LastErrorMessage != nil {
+			view.LastErrorMessage = *stat.LastErrorMessage
+		}
+		if stat.LastErrorRequestId != nil {
+			view.LastErrorRequestId = *stat.LastErrorRequestId
+		}
+		if stat.ModelBlocks != nil {
+			for _, block := range model.ActiveKeyModelBlocks(*stat.ModelBlocks, time.Unix(now, 0)) {
+				view.ModelBlocks = append(view.ModelBlocks, keyModelBlockView{Model: block.Model, Since: unixOrNil(&block.Since),
+					Until: block.Until.Unix(), Reason: block.Reason, Status: block.Status, Message: block.Message})
+			}
+		}
 	}
 	if channel.PoolRemovedAt > 0 {
 		if view.EndedAt == nil {

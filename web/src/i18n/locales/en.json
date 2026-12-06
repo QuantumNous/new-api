@@ -8101,6 +8101,24 @@
     "Hourly stats cover at most {{max}} days; {{days}} days are selected. Shorten the range or switch to daily.": "Hourly stats cover at most {{max}} days; {{days}} days are selected. Shorten the range or switch to daily.",
     "Daily stats cover at most {{max}} days; {{days}} days are selected. Shorten the range.": "Daily stats cover at most {{max}} days; {{days}} days are selected. Shorten the range.",
     "Daily stats run from 00:00 to 24:00. Switch to hourly or turn off exact hours.": "Daily stats run from 00:00 to 24:00. Switch to hourly or turn off exact hours.",
-    "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.": "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days."
+    "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.": "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.",
+    "Upstream returned an error": "Upstream returned an error",
+    "Upstream stream interrupted": "Upstream stream interrupted",
+    "Timed out by the service layer": "Timed out by the service layer",
+    "Canceled by the service layer": "Canceled by the service layer",
+    "Could not connect to the upstream": "Could not connect to the upstream",
+    "Error source": "Error source",
+    "Upstream request ID": "Upstream request ID",
+    "Copy upstream request ID": "Copy upstream request ID",
+    "Error message": "Error message",
+    "Error summary": "Error summary",
+    "Admission test": "Admission test",
+    "Requests and admission tests": "Requests and admission tests",
+    "Requests only": "Requests only",
+    "Admission tests only": "Admission tests only",
+    "Requests or admission tests": "Requests or admission tests",
+    "Last error": "Last error",
+    "Last error of {{name}}": "Last error of {{name}}",
+    "{{model}} paused until {{time}}": "{{model}} paused until {{time}}"
   }
 }

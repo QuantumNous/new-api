@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,49 @@ type KeyStat struct {
 	// key_stats table created before reads them as missing.
 	LastMinRequests *int64 `gorm:"column:last_min_requests"`
 	EffectiveTPM    *int64 `gorm:"column:effective_tpm"`
+	// The upstream's own words (deploy SQL 02e): the failure that caused the
+	// current state, the latest failure, and the models paused on the key
+	// (jsonb, read as its text). A table without them reads them as missing.
+	StateDetail        *string    `gorm:"column:state_detail"`
+	LastErrorAt        *time.Time `gorm:"column:last_error_at"`
+	LastErrorSource    *string    `gorm:"column:last_error_source"`
+	LastErrorStatus    *int64     `gorm:"column:last_error_status"`
+	LastErrorMessage   *string    `gorm:"column:last_error_message"`
+	LastErrorRequestId *string    `gorm:"column:last_error_request_id"`
+	ModelBlocks        *string    `gorm:"column:model_blocks"`
+}
+
+// KeyModelBlock is one model the gateway paused on a key
+// (key_stats.model_blocks, contract section 5).
+type KeyModelBlock struct {
+	Model   string    `json:"model"`
+	Since   time.Time `json:"since"`
+	Until   time.Time `json:"until"`
+	Reason  string    `json:"reason"`
+	Status  int       `json:"status"`
+	Message string    `json:"message"`
+}
+
+// ActiveKeyModelBlocks parses key_stats.model_blocks ({model: {since, until,
+// reason, status, message}}) and keeps the entries whose until is after now,
+// ordered by model. The gateway deletes an entry when the model next succeeds
+// on the key but never one that ran out, so the expired ones are dropped
+// here. Text that is not such an object reads as no blocks.
+func ActiveKeyModelBlocks(raw string, now time.Time) []KeyModelBlock {
+	blocks := make([]KeyModelBlock, 0)
+	var entries map[string]KeyModelBlock
+	if strings.TrimSpace(raw) == "" || common.UnmarshalJsonStr(raw, &entries) != nil {
+		return blocks
+	}
+	for model, entry := range entries {
+		if !entry.Until.After(now) {
+			continue
+		}
+		entry.Model = model
+		blocks = append(blocks, entry)
+	}
+	slices.SortFunc(blocks, func(a, b KeyModelBlock) int { return strings.Compare(a.Model, b.Model) })
+	return blocks
 }
 
 var keyStatColumns = []string{"channel_id", "state", "state_reason", "active_at", "ended_at", "cooldown_until", "cooldown_count",
@@ -74,8 +118,10 @@ var keyStatColumns = []string{"channel_id", "state", "state_reason", "active_at"
 	"cache_read_tokens", "cache_write_tokens", "list_cost_usd", "last_used_at"}
 
 // keyStatAlignedColumns are read only when the table has them (deploy SQL 02
-// adds them to an older table).
-var keyStatAlignedColumns = []string{"last_min_requests", "effective_tpm"}
+// adds the first two to an older table, 02e the rest).
+var keyStatAlignedColumns = []string{"last_min_requests", "effective_tpm",
+	"state_detail", "last_error_at", "last_error_source", "last_error_status", "last_error_message",
+	"last_error_request_id", "model_blocks"}
 
 // KeyStatsTableExists reports whether the gateway has created key_stats.
 func KeyStatsTableExists() bool {

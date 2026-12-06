@@ -50,6 +50,14 @@ type poolRequestLogView struct {
 	CacheWriteTokens int64   `json:"cache_write_tokens"`
 	ListCostUsd      float64 `json:"list_cost_usd"`
 	FinishReason     string  `json:"finish_reason"`
+	// Kind is request or admit (an admission test); ErrorSource,
+	// ErrorMessage and UpstreamRequestId describe a failed attempt in the
+	// upstream's own words (contract section 5.2). Empty before deploy SQL
+	// 02e, when every row is a request.
+	Kind              string `json:"kind"`
+	ErrorSource       string `json:"error_source"`
+	ErrorMessage      string `json:"error_message"`
+	UpstreamRequestId string `json:"upstream_request_id"`
 }
 
 // poolLogQuery is the parsed query of the four logs routes.
@@ -122,6 +130,12 @@ func parsePoolLogQuery(c *gin.Context, supplierID int64, now time.Time) (poolLog
 		filter.Type = kind
 	default:
 		return query, poolLogQueryError("invalid_parameter: type must be all, success or error")
+	}
+	switch kind := c.Query("kind"); kind {
+	case "", model.PoolRequestLogKindRequest, model.PoolRequestLogKindAdmit:
+		filter.Kind = kind
+	default:
+		return query, poolLogQueryError("invalid_parameter: kind must be request or admit")
 	}
 
 	// Timestamps are unix seconds; empty or 0 is not given.
@@ -268,6 +282,11 @@ func poolRequestLogViews(rows []model.PoolRequestLog, supplierID int64) ([]poolR
 			InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
 			CacheReadTokens: row.CacheReadTokens, CacheWriteTokens: row.CacheWriteTokens,
 			ListCostUsd: row.ListCostUsd, FinishReason: row.FinishReason,
+			Kind: row.Kind, ErrorSource: row.ErrorSource, ErrorMessage: row.ErrorMessage,
+			UpstreamRequestId: row.UpstreamRequestId,
+		}
+		if views[i].Kind == "" {
+			views[i].Kind = model.PoolRequestLogKindRequest
 		}
 		if supplierNames != nil {
 			name := supplierNames[row.SupplierId]

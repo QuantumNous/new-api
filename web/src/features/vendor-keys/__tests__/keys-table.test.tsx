@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import dayjs from 'dayjs'
 import { describe, expect, it, vi } from 'vitest'
 
 import { VendorKeysTable } from '../components/vendor-keys-table'
@@ -116,5 +117,91 @@ describe('vendor keys table', () => {
     )
     expect(screen.getByRole('button', { name: 'Edit gone' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Remove gone' })).toBeDisabled()
+  })
+
+  it('shows the upstream words behind a dead key on hover of its status', () => {
+    renderTable([
+      vendorKey({
+        name: 'banned',
+        pool_status: 'dead',
+        pool_reason: 'banned',
+        state_detail: '{"message":"This organization has been disabled."}',
+      }),
+    ])
+    expect(
+      within(rowOf('banned')).getByText(/This organization has been disabled/)
+    ).toBeInTheDocument()
+  })
+
+  it('tags each model paused on a key with its local end time and the upstream words on hover', async () => {
+    const until = 1_765_272_854
+    renderTable([
+      vendorKey({
+        name: 'paused',
+        model_blocks: [
+          {
+            model: 'claude-opus-5',
+            since: 1_765_000_000,
+            until,
+            reason: 'model_legacy',
+            status: 400,
+            message: 'model claude-opus-5 is suspended for this organization',
+          },
+        ],
+      }),
+      vendorKey({ id: 2, name: 'free', model_blocks: [] }),
+    ])
+    const tag = within(rowOf('paused')).getByText(
+      `claude-opus-5 paused until ${dayjs.unix(until).format('MM-DD HH:mm')}`
+    )
+    expect(within(rowOf('free')).queryByTestId('key-model-blocks')).toBeNull()
+
+    await userEvent.setup().hover(tag)
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content as HTMLElement
+    })
+    expect(tooltip).toHaveTextContent(
+      'model claude-opus-5 is suspended for this organization'
+    )
+  })
+
+  it('opens the last error of a key with its source, status, upstream request ID and message', async () => {
+    renderTable([
+      vendorKey({
+        name: 'failing',
+        last_error_at: 1_765_000_000,
+        last_error_source: 'network',
+        last_error_status: 0,
+        last_error_message: '连接上游失败：connection refused',
+        last_error_request_id: '',
+      }),
+      vendorKey({ id: 2, name: 'healthy' }),
+    ])
+    expect(
+      within(rowOf('healthy')).queryByRole('button', {
+        name: 'Last error of healthy',
+      })
+    ).toBeNull()
+    const trigger = within(rowOf('failing')).getByRole('button', {
+      name: 'Last error of failing',
+    })
+    expect(trigger).toHaveTextContent('Could not connect to the upstream')
+
+    await userEvent.setup().click(trigger)
+    const dialog = await screen.findByRole('dialog')
+    expect(
+      within(dialog).getByText('Error source').nextSibling
+    ).toHaveTextContent('Could not connect to the upstream')
+    expect(
+      within(dialog).getByText('Upstream status').nextSibling
+    ).toHaveTextContent('-')
+    expect(
+      within(dialog).getByText('Upstream request ID').nextSibling
+    ).toHaveTextContent('-')
+    expect(within(dialog).getByTestId('upstream-error-text')).toHaveTextContent(
+      '连接上游失败：connection refused'
+    )
   })
 })

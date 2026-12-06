@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { PaginationState } from '@tanstack/react-table'
+import type { PaginationState, VisibilityState } from '@tanstack/react-table'
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -65,6 +65,16 @@ const NUMERIC_COLUMNS = new Set([
   'cache_write_tokens',
   'list_cost_usd',
 ])
+
+/**
+ * Columns hidden until the user shows them (View). The admin page has the
+ * supplier column, so its error summary starts hidden to keep the default
+ * columns within a 1920px screen; the message is still in each row's details.
+ */
+const HIDDEN_BY_DEFAULT: Record<PoolLogScope, VisibilityState> = {
+  vendor: {},
+  admin: { error_message: false },
+}
 
 // Same tint as failed rows on the classic usage log page.
 const failedRowTint = 'bg-rose-50/40 dark:bg-rose-950/20'
@@ -181,6 +191,7 @@ export function PoolLogsTable(props: {
     data: logs,
     columns,
     columnVisibilityStorageKey: `pool-request-logs:${scope}:column-visibility`,
+    initialColumnVisibility: HIDDEN_BY_DEFAULT[scope],
     pagination,
     onPaginationChange: setPagination,
     enableRowSelection: false,

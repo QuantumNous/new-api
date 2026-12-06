@@ -21,6 +21,8 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { DetailRow } from '@/features/usage-logs/components/dialogs/log-detail-layout'
+import { ErrorSourceLabel } from '@/features/vendor-keys/components/key-error-details'
+import { UpstreamErrorText } from '@/features/vendor-keys/components/upstream-error-text'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
@@ -88,6 +90,35 @@ export function PoolLogDetails(props: { log: PoolRequestLog }) {
       />
       <DetailRow label={t('Error type')} mono value={log.error_type || dash} />
       <DetailRow
+        label={t('Error source')}
+        value={
+          log.error_source ? (
+            <ErrorSourceLabel source={log.error_source} />
+          ) : (
+            dash
+          )
+        }
+      />
+      <DetailRow
+        label={t('Upstream request ID')}
+        mono
+        value={
+          log.upstream_request_id ? (
+            <span className='inline-flex items-center gap-1'>
+              {log.upstream_request_id}
+              <CopyButton
+                value={log.upstream_request_id}
+                className='size-5'
+                iconClassName='size-3'
+                aria-label={t('Copy upstream request ID')}
+              />
+            </span>
+          ) : (
+            dash
+          )
+        }
+      />
+      <DetailRow
         label={t('Finish reason')}
         mono
         value={log.finish_reason || dash}
@@ -107,6 +138,14 @@ export function PoolLogDetails(props: { log: PoolRequestLog }) {
           </>
         }
       />
+      {log.error_message && (
+        <div className='sm:col-span-2'>
+          <DetailRow
+            label={t('Error message')}
+            value={<UpstreamErrorText message={log.error_message} />}
+          />
+        </div>
+      )}
     </div>
   )
 }

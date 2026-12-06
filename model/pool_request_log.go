@@ -20,6 +20,17 @@ const (
 	PoolRequestOutcomeOK = "ok"
 )
 
+// Pool request log kinds (pool_request_logs.kind, deploy SQL 02e): a real
+// request, or one admission test of a key.
+const (
+	PoolRequestLogKindRequest = "request"
+	PoolRequestLogKindAdmit   = "admit"
+)
+
+// poolRequestLogKindColumn came with deploy SQL 02e, together with
+// error_source, error_message and upstream_request_id.
+const poolRequestLogKindColumn = "kind"
+
 // PoolRequestLog is one pool_request_logs row.
 type PoolRequestLog struct {
 	Id               int64     `gorm:"column:id"`
@@ -44,6 +55,12 @@ type PoolRequestLog struct {
 	CacheWriteTokens int64     `gorm:"column:cache_write_tokens"`
 	ListCostUsd      float64   `gorm:"column:list_cost_usd"`
 	FinishReason     string    `gorm:"column:finish_reason"`
+	// Kind, ErrorSource, ErrorMessage and UpstreamRequestId came with deploy
+	// SQL 02e; a table without them reads them as empty.
+	Kind              string `gorm:"column:kind"`
+	ErrorSource       string `gorm:"column:error_source"`
+	ErrorMessage      string `gorm:"column:error_message"`
+	UpstreamRequestId string `gorm:"column:upstream_request_id"`
 }
 
 // PoolRequestLogFilter selects pool_request_logs rows. Zero values do not
@@ -57,6 +74,9 @@ type PoolRequestLogFilter struct {
 	Type         string // all (or empty), success (outcome ok), error (any other outcome)
 	Outcome      string
 	RequestId    string
+	// Kind is request or admit; empty, or a table without the kind column
+	// (before deploy SQL 02e), does not filter.
+	Kind string
 	// Start and End bound created_at (inclusive); zero values leave that side open.
 	Start, End time.Time
 }
@@ -75,9 +95,18 @@ func PoolRequestLogsTableExists() bool {
 	return DB.Migrator().HasTable(poolRequestLogsTable)
 }
 
+// withKnownColumns drops the conditions on columns the table does not have
+// yet: Kind before deploy SQL 02e.
+func (filter PoolRequestLogFilter) withKnownColumns() PoolRequestLogFilter {
+	if filter.Kind != "" && !DB.Migrator().HasColumn(poolRequestLogsTable, poolRequestLogKindColumn) {
+		filter.Kind = ""
+	}
+	return filter
+}
+
 // scope builds the query of the filter; withTime false ignores Start and End.
 // Times are passed in UTC so SQLite, which stores them as text, compares them
-// in order.
+// in order. The filter has been through withKnownColumns.
 func (filter PoolRequestLogFilter) scope(withTime bool) *gorm.DB {
 	query := DB.Table(poolRequestLogsTable)
 	if filter.SupplierId > 0 {
@@ -104,6 +133,9 @@ func (filter PoolRequestLogFilter) scope(withTime bool) *gorm.DB {
 	if filter.RequestId != "" {
 		query = query.Where("request_id = ?", filter.RequestId)
 	}
+	if filter.Kind != "" {
+		query = query.Where("kind = ?", filter.Kind)
+	}
 	if withTime {
 		if !filter.Start.IsZero() {
 			query = query.Where("created_at >= ?", filter.Start.UTC())
@@ -117,12 +149,15 @@ func (filter PoolRequestLogFilter) scope(withTime bool) *gorm.DB {
 
 // ListPoolRequestLogs returns one page of the filter's rows, newest first
 // (created_at DESC, id DESC), and the number of rows. Before deploy SQL 02c
-// creates the table the page is empty and the total 0.
+// creates the table the page is empty and the total 0; before deploy SQL 02e
+// adds its columns they read as empty (Scan leaves a field the result has no
+// column for as it is).
 func ListPoolRequestLogs(filter PoolRequestLogFilter, offset, limit int) ([]PoolRequestLog, int64, error) {
 	rows := make([]PoolRequestLog, 0)
 	if !PoolRequestLogsTableExists() {
 		return rows, 0, nil
 	}
+	filter = filter.withKnownColumns()
 	var total int64
 	if err := filter.scope(true).Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -146,6 +181,7 @@ func StatPoolRequestLogs(filter PoolRequestLogFilter, now time.Time) (PoolReques
 	if !PoolRequestLogsTableExists() {
 		return stat, nil
 	}
+	filter = filter.withKnownColumns()
 	var total struct {
 		ListCostUsd float64
 		Requests    int64

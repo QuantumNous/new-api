@@ -34,6 +34,7 @@ import { formatCompactNumber, formatNumber } from '@/lib/format'
 import { CHANNEL_STATUS, channelTypeLabelKey, poolStatusOf } from '../constants'
 import { formatUSD, formatUnixTime } from '../lib/format'
 import type { VendorKey } from '../types'
+import { KeyLastError, KeyModelBlocks } from './key-error-details'
 import { PoolStatusBadge } from './pool-status-badge'
 
 type EditableTableProps = {
@@ -189,13 +190,22 @@ export function VendorKeysTable<K extends VendorKey>(
         id: 'pool_status',
         header: t('Pool Status'),
         cell: (key) => (
-          <PoolStatusBadge
-            poolStatus={key.pool_status}
-            poolReason={key.pool_reason}
-            coolingUntil={key.cooling_until}
-            disabled={key.status !== CHANNEL_STATUS.ENABLED}
-          />
+          <div className='flex flex-col gap-1'>
+            <PoolStatusBadge
+              poolStatus={key.pool_status}
+              poolReason={key.pool_reason}
+              coolingUntil={key.cooling_until}
+              disabled={key.status !== CHANNEL_STATUS.ENABLED}
+              stateDetail={key.state_detail}
+            />
+            <KeyModelBlocks blocks={key.model_blocks} />
+          </div>
         ),
+      },
+      {
+        id: 'last_error',
+        header: t('Last error'),
+        cell: (key) => <KeyLastError keyItem={key} />,
       },
       {
         id: 'quota_group',

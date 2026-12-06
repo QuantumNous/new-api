@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Pool request logs: GET /api/supplier/logs[/stat] for vendors and
@@ -20,31 +21,35 @@ import (
 // pool_request_logs (contract section 5.2, deploy SQL 02c).
 
 type poolLogItem struct {
-	ID               int64   `json:"id"`
-	CreatedAt        int64   `json:"created_at"`
-	RequestID        string  `json:"request_id"`
-	Attempt          int     `json:"attempt"`
-	ChannelID        int64   `json:"channel_id"`
-	ChannelName      string  `json:"channel_name"`
-	SupplierID       int64   `json:"supplier_id"`
-	SupplierName     *string `json:"supplier_name"`
-	QuotaGroupID     int64   `json:"quota_group_id"`
-	QuotaGroupName   string  `json:"quota_group_name"`
-	Pool             string  `json:"pool"`
-	Model            string  `json:"model"`
-	UpstreamModel    string  `json:"upstream_model"`
-	Stream           bool    `json:"stream"`
-	Outcome          string  `json:"outcome"`
-	ErrorType        string  `json:"error_type"`
-	UpstreamStatus   int     `json:"upstream_status"`
-	LatencyMs        int     `json:"latency_ms"`
-	TtftMs           int     `json:"ttft_ms"`
-	InputTokens      int64   `json:"input_tokens"`
-	OutputTokens     int64   `json:"output_tokens"`
-	CacheReadTokens  int64   `json:"cache_read_tokens"`
-	CacheWriteTokens int64   `json:"cache_write_tokens"`
-	ListCostUsd      float64 `json:"list_cost_usd"`
-	FinishReason     string  `json:"finish_reason"`
+	ID                int64   `json:"id"`
+	CreatedAt         int64   `json:"created_at"`
+	RequestID         string  `json:"request_id"`
+	Attempt           int     `json:"attempt"`
+	ChannelID         int64   `json:"channel_id"`
+	ChannelName       string  `json:"channel_name"`
+	SupplierID        int64   `json:"supplier_id"`
+	SupplierName      *string `json:"supplier_name"`
+	QuotaGroupID      int64   `json:"quota_group_id"`
+	QuotaGroupName    string  `json:"quota_group_name"`
+	Pool              string  `json:"pool"`
+	Model             string  `json:"model"`
+	UpstreamModel     string  `json:"upstream_model"`
+	Stream            bool    `json:"stream"`
+	Outcome           string  `json:"outcome"`
+	ErrorType         string  `json:"error_type"`
+	UpstreamStatus    int     `json:"upstream_status"`
+	LatencyMs         int     `json:"latency_ms"`
+	TtftMs            int     `json:"ttft_ms"`
+	InputTokens       int64   `json:"input_tokens"`
+	OutputTokens      int64   `json:"output_tokens"`
+	CacheReadTokens   int64   `json:"cache_read_tokens"`
+	CacheWriteTokens  int64   `json:"cache_write_tokens"`
+	ListCostUsd       float64 `json:"list_cost_usd"`
+	FinishReason      string  `json:"finish_reason"`
+	Kind              string  `json:"kind"`
+	ErrorSource       string  `json:"error_source"`
+	ErrorMessage      string  `json:"error_message"`
+	UpstreamRequestID string  `json:"upstream_request_id"`
 }
 
 type poolLogPage struct {
@@ -456,4 +461,220 @@ func TestPoolRequestLogsSQLMatchesContract(t *testing.T) {
 	for _, item := range []string{"'pool_request_logs exists, owner'", "'gw on pool_request_logs INSERT/SELECT/DELETE'", "'gw on pool_request_logs_id_seq USAGE'"} {
 		assert.Contains(t, verify, item)
 	}
+}
+
+// applyUpstreamErrorDetailSQL runs deploy SQL 02e on one connection (it sets
+// lock_timeout and opens its own transactions). SQLite has no ADD COLUMN IF
+// NOT EXISTS, lock_timeout or casts, so there it runs once, translated;
+// PostgreSQL runs the file as written.
+func applyUpstreamErrorDetailSQL(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile("../deploy/vendor-iso/sql/02e_upstream_error_detail.sql")
+	require.NoError(t, err)
+	sqlite := common.UsingMainDatabase(common.DatabaseTypeSQLite)
+	require.NoError(t, model.DB.Connection(func(conn *gorm.DB) error {
+		for _, statement := range sqlStatements(string(raw)) {
+			if sqlite {
+				if trimmed := strings.TrimSpace(statement); strings.HasPrefix(trimmed, "SET ") || strings.HasPrefix(trimmed, "RESET ") {
+					continue
+				}
+				statement = strings.NewReplacer("ADD COLUMN IF NOT EXISTS", "ADD COLUMN", "::jsonb", "", "timestamptz", "TIMESTAMP").Replace(statement)
+			}
+			if err := conn.Exec(statement).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+}
+
+// TestPoolUpstreamErrorDetail covers the 12-07 columns (contract section
+// 5.4, deploy SQL 02e): the logs and key views carry the upstream's own
+// words, a table without the columns still reads, and vendors stay confined
+// to their own supplier.
+func TestPoolUpstreamErrorDetail(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile("../deploy/vendor-iso/sql/" + name)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	t.Run("deploy SQL 02e is the contract's and 90 checks it", func(t *testing.T) {
+		assert.Equal(t, sqlStatements(contractSQLBlock(t, "-- 02e")), sqlStatements(read("02e_upstream_error_detail.sql")))
+		verify := read("90_verify.sql")
+		assert.Contains(t, verify, "'pool_request_logs 02e columns', 'error_message,error_source,kind,upstream_request_id'")
+		assert.Contains(t, verify, "'last_error_at,last_error_message,last_error_request_id,last_error_source,last_error_status,model_blocks,state_detail'")
+	})
+
+	f := setupVendorChannelTest(t)
+	a1 := f.addVendorChannels(t, f.vendorAToken, "single", "test-key-e1|us-east-1", "")[0]
+	b1 := f.addVendorChannels(t, f.vendorBToken, "single", "test-key-e2|us-east-1", "")[0]
+	sA, sB := f.supplierA.Id, f.supplierB.Id
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Both tables as deployed before 02e: the contract's DDL without the 12-07 columns.
+	createPoolRequestLogsTable(t)
+	for _, column := range []string{"kind", "error_source", "error_message", "upstream_request_id"} {
+		require.NoError(t, model.DB.Exec("ALTER TABLE pool_request_logs DROP COLUMN "+column).Error)
+	}
+	createKeyStatsTable(t)
+	for _, column := range []string{"state_detail", "last_error_at", "last_error_source", "last_error_status",
+		"last_error_message", "last_error_request_id", "model_blocks"} {
+		require.NoError(t, model.DB.Exec("ALTER TABLE key_stats DROP COLUMN "+column).Error)
+	}
+	require.NoError(t, model.DB.Exec(`INSERT INTO key_stats (channel_id, state, state_reason) VALUES (?, 'dead', 'banned')`, a1).Error)
+	insertPoolLog(t, poolLogRow{createdAt: now.Add(-time.Hour), requestID: "req-old-table", channelID: a1, supplierID: sA,
+		model: "claude-x", outcome: "upstream", errorType: "server_error", upstreamStatus: 503})
+
+	t.Run("before deploy SQL 02e the logs read and the kind filter is ignored", func(t *testing.T) {
+		for _, query := range []string{"", "kind=admit", "kind=request"} {
+			page, _ := f.poolLogs(t, vendorLogsPath, f.vendorAToken, query)
+			require.Equal(t, []string{"req-old-table"}, poolLogRequestIDs(page), query)
+			item := page.Items[0]
+			assert.Equal(t, "request", item.Kind, "every row was a request before admission tests were logged")
+			assert.Empty(t, item.ErrorSource)
+			assert.Empty(t, item.ErrorMessage)
+			assert.Empty(t, item.UpstreamRequestID)
+			assert.Equal(t, int64(1), f.poolLogStat(t, vendorLogsPath, f.vendorAToken, query).Requests, query)
+		}
+		views, _ := f.listKeys(t, f.vendorAToken, "")
+		assert.Equal(t, "dead", views[a1].PoolStatus, "key_stats without the 02e columns still lists")
+		assert.Equal(t, "banned", views[a1].PoolReason)
+	})
+
+	applyUpstreamErrorDetailSQL(t)
+	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		applyUpstreamErrorDetailSQL(t) // 02e can be run again
+	}
+	insertDetail := func(requestID string, channelID, supplierID int, kind, source, message, upstreamID string) {
+		insertPoolLog(t, poolLogRow{createdAt: now.Add(-time.Minute), requestID: requestID, channelID: channelID,
+			supplierID: supplierID, model: "claude-x", outcome: "upstream", upstreamStatus: 400})
+		require.NoError(t, model.DB.Exec(`UPDATE pool_request_logs SET kind = ?, error_source = ?, error_message = ?,
+			upstream_request_id = ? WHERE request_id = ?`, kind, source, message, upstreamID, requestID).Error)
+	}
+	upstreamBody := `{"type":"error","error":{"type":"invalid_request_error","message":"model: claude-x is suspended"},"request_id":"req_011"}`
+	insertDetail("req-detail", a1, sA, "request", "upstream", upstreamBody, "req_011")
+	insertDetail("req-admit", a1, sA, "admit", "timeout", "业务层超时断开：发出请求后 15000 ms 内未收到首个 token（未收到上游响应头）", "")
+	insertDetail("req-b-admit", b1, sB, "admit", "network", "连接上游失败：connection refused", "")
+
+	t.Run("the logs carry kind, error source, the upstream's words and its request id", func(t *testing.T) {
+		page, _ := f.poolLogs(t, vendorLogsPath, f.vendorAToken, "request_id=req-detail")
+		require.Len(t, page.Items, 1)
+		item := page.Items[0]
+		assert.Equal(t, "request", item.Kind)
+		assert.Equal(t, "upstream", item.ErrorSource)
+		assert.Equal(t, upstreamBody, item.ErrorMessage)
+		assert.Equal(t, "req_011", item.UpstreamRequestID)
+		page, _ = f.poolLogs(t, vendorLogsPath, f.vendorAToken, "request_id=req-old-table")
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, "request", page.Items[0].Kind, "rows written before 02e read as requests")
+	})
+
+	t.Run("kind filters, and a vendor never sees another supplier's admission tests", func(t *testing.T) {
+		cases := []struct {
+			path, token, query string
+			want               []string
+		}{
+			{vendorLogsPath, f.vendorAToken, "kind=admit", []string{"req-admit"}},
+			{vendorLogsPath, f.vendorAToken, "kind=request", []string{"req-detail", "req-old-table"}},
+			{vendorLogsPath, f.vendorAToken, "", []string{"req-detail", "req-admit", "req-old-table"}},
+			{vendorLogsPath, f.vendorAToken, "kind=admit&channel_id=" + strconv.Itoa(b1), []string{}},
+			{vendorLogsPath, f.vendorAToken, "kind=admit&supplier_id=" + strconv.Itoa(sB), []string{"req-admit"}},
+			{vendorLogsPath, f.vendorBToken, "kind=admit", []string{"req-b-admit"}},
+			{adminLogsPath, f.adminToken, "kind=admit", []string{"req-admit", "req-b-admit"}},
+			{adminLogsPath, f.adminToken, "kind=admit&supplier_id=" + strconv.Itoa(sB), []string{"req-b-admit"}},
+		}
+		for _, tc := range cases {
+			page, body := f.poolLogs(t, tc.path, tc.token, tc.query)
+			assert.ElementsMatch(t, tc.want, poolLogRequestIDs(page), "%s?%s", tc.path, tc.query)
+			if tc.token == f.vendorAToken {
+				assert.NotContains(t, body, "connection refused", "%s?%s", tc.path, tc.query)
+			}
+		}
+		assert.Equal(t, int64(1), f.poolLogStat(t, vendorLogsPath, f.vendorAToken, "kind=admit").Requests)
+		_, response := f.call(t, http.MethodGet, vendorLogsPath+"?kind=test", f.vendorAToken, "")
+		assert.False(t, response.Success)
+		assert.Contains(t, response.Message, "invalid_parameter")
+	})
+
+	t.Run("key views carry the state detail, the latest error and the models paused now", func(t *testing.T) {
+		require.NoError(t, model.DB.Exec("DELETE FROM key_stats").Error)
+		blocks := `{"claude-opus":{"since":"` + now.Add(-time.Hour).Format(time.RFC3339) + `","until":"` +
+			now.Add(time.Hour).Format(time.RFC3339) + `","reason":"model_legacy","status":400,"message":"suspended until later"},` +
+			`"claude-old":{"since":"` + now.Add(-3*time.Hour).Format(time.RFC3339) + `","until":"` +
+			now.Add(-time.Minute).Format(time.RFC3339) + `","reason":"repeated_400","status":400,"message":"expired"}}`
+		require.NoError(t, model.DB.Exec(`INSERT INTO key_stats (channel_id, state, state_reason, state_detail, last_error_at,
+			last_error_source, last_error_status, last_error_message, last_error_request_id, model_blocks)
+			VALUES (?, 'dead', 'banned', ?, ?, 'upstream', 403, ?, 'req_403', ?)`,
+			a1, `{"message":"This organization has been disabled."}`, now.Add(-2*time.Minute), `{"message":"This organization has been disabled."}`, blocks).Error)
+		require.NoError(t, model.DB.Exec(`INSERT INTO key_stats (channel_id, state, state_detail, model_blocks) VALUES (?, 'cooling', 'b-detail', '{}')`, b1).Error)
+
+		type detailView struct {
+			ID                 int    `json:"id"`
+			StateDetail        string `json:"state_detail"`
+			LastErrorAt        *int64 `json:"last_error_at"`
+			LastErrorSource    string `json:"last_error_source"`
+			LastErrorStatus    int64  `json:"last_error_status"`
+			LastErrorMessage   string `json:"last_error_message"`
+			LastErrorRequestID string `json:"last_error_request_id"`
+			ModelBlocks        []struct {
+				Model   string `json:"model"`
+				Since   *int64 `json:"since"`
+				Until   int64  `json:"until"`
+				Reason  string `json:"reason"`
+				Status  int    `json:"status"`
+				Message string `json:"message"`
+			} `json:"model_blocks"`
+		}
+		items := func(path, token string) (map[int]detailView, string) {
+			recorder, response := f.call(t, http.MethodGet, path, token, "")
+			require.True(t, response.Success, recorder.Body.String())
+			var page struct {
+				Items []detailView `json:"items"`
+			}
+			require.NoError(t, common.Unmarshal(response.Data, &page))
+			byID := map[int]detailView{}
+			for _, item := range page.Items {
+				byID[item.ID] = item
+			}
+			return byID, recorder.Body.String()
+		}
+		for _, call := range []struct{ path, token string }{
+			{"/api/channel/?p=1&page_size=100", f.vendorAToken},
+			{"/api/pool/keys?p=1&page_size=100", f.adminToken},
+		} {
+			views, body := items(call.path, call.token)
+			got, ok := views[a1]
+			require.True(t, ok, call.path)
+			assert.Equal(t, `{"message":"This organization has been disabled."}`, got.StateDetail, call.path)
+			require.NotNil(t, got.LastErrorAt, call.path)
+			assert.Equal(t, now.Add(-2*time.Minute).Unix(), *got.LastErrorAt, call.path)
+			assert.Equal(t, "upstream", got.LastErrorSource, call.path)
+			assert.Equal(t, int64(403), got.LastErrorStatus, call.path)
+			assert.Equal(t, "req_403", got.LastErrorRequestID, call.path)
+			require.Len(t, got.ModelBlocks, 1, "%s: the expired entry is dropped", call.path)
+			block := got.ModelBlocks[0]
+			assert.Equal(t, "claude-opus", block.Model)
+			assert.Equal(t, now.Add(time.Hour).Unix(), block.Until)
+			require.NotNil(t, block.Since)
+			assert.Equal(t, now.Add(-time.Hour).Unix(), *block.Since)
+			assert.Equal(t, "model_legacy", block.Reason)
+			assert.Equal(t, 400, block.Status)
+			assert.Equal(t, "suspended until later", block.Message)
+			assert.NotContains(t, body, "expired")
+			if call.token == f.vendorAToken {
+				assert.NotContains(t, views, b1)
+				assert.NotContains(t, body, "b-detail", "a vendor never sees another supplier's key")
+			} else {
+				assert.Equal(t, "b-detail", views[b1].StateDetail)
+				assert.NotNil(t, views[b1].ModelBlocks)
+				assert.Empty(t, views[b1].ModelBlocks)
+			}
+		}
+
+		_, response := f.call(t, http.MethodDelete, "/api/channel/"+strconv.Itoa(a1), f.vendorAToken, "")
+		require.True(t, response.Success, response.Message)
+		views, _ := items("/api/channel/?p=1&page_size=100", f.vendorAToken)
+		assert.Empty(t, views[a1].StateDetail, "a removed key does not carry the detail of the gateway's dead state")
+		assert.Equal(t, "req_403", views[a1].LastErrorRequestID, "the latest error stays")
+	})
 }

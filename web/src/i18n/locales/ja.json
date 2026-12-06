@@ -8101,6 +8101,24 @@
     "Hourly stats cover at most {{max}} days; {{days}} days are selected. Shorten the range or switch to daily.": "Hourly stats cover at most {{max}} days; {{days}} days are selected. Shorten the range or switch to daily.",
     "Daily stats cover at most {{max}} days; {{days}} days are selected. Shorten the range.": "Daily stats cover at most {{max}} days; {{days}} days are selected. Shorten the range.",
     "Daily stats run from 00:00 to 24:00. Switch to hourly or turn off exact hours.": "Daily stats run from 00:00 to 24:00. Switch to hourly or turn off exact hours.",
-    "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.": "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days."
+    "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.": "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.",
+    "Upstream returned an error": "上流がエラーを返しました",
+    "Upstream stream interrupted": "上流のストリームが中断されました",
+    "Timed out by the service layer": "サービス層でタイムアウトしました",
+    "Canceled by the service layer": "サービス層でキャンセルされました",
+    "Could not connect to the upstream": "上流に接続できませんでした",
+    "Error source": "エラーの発生元",
+    "Upstream request ID": "上流リクエスト ID",
+    "Copy upstream request ID": "上流リクエスト ID をコピー",
+    "Error message": "エラー原文",
+    "Error summary": "エラー概要",
+    "Admission test": "受け入れテスト",
+    "Requests and admission tests": "リクエストと受け入れテスト",
+    "Requests only": "リクエストのみ",
+    "Admission tests only": "受け入れテストのみ",
+    "Requests or admission tests": "リクエスト / 受け入れテスト",
+    "Last error": "直近のエラー",
+    "Last error of {{name}}": "{{name}} の直近のエラー",
+    "{{model}} paused until {{time}}": "{{model}} は {{time}} まで一時停止"
   }
 }

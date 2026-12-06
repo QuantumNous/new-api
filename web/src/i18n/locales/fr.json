@@ -8101,6 +8101,24 @@
     "Hourly stats cover at most {{max}} days; {{days}} days are selected. Shorten the range or switch to daily.": "Hourly stats cover at most {{max}} days; {{days}} days are selected. Shorten the range or switch to daily.",
     "Daily stats cover at most {{max}} days; {{days}} days are selected. Shorten the range.": "Daily stats cover at most {{max}} days; {{days}} days are selected. Shorten the range.",
     "Daily stats run from 00:00 to 24:00. Switch to hourly or turn off exact hours.": "Daily stats run from 00:00 to 24:00. Switch to hourly or turn off exact hours.",
-    "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.": "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days."
+    "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.": "The time range is out of bounds: hourly stats cover at most 31 days and daily stats at most 366 days.",
+    "Upstream returned an error": "L'amont a renvoyé une erreur",
+    "Upstream stream interrupted": "Flux amont interrompu",
+    "Timed out by the service layer": "Délai dépassé côté couche de service",
+    "Canceled by the service layer": "Annulé par la couche de service",
+    "Could not connect to the upstream": "Connexion à l'amont impossible",
+    "Error source": "Origine de l'erreur",
+    "Upstream request ID": "ID de requête amont",
+    "Copy upstream request ID": "Copier l'ID de requête amont",
+    "Error message": "Message d'erreur",
+    "Error summary": "Résumé de l'erreur",
+    "Admission test": "Test d'admission",
+    "Requests and admission tests": "Requêtes et tests d'admission",
+    "Requests only": "Requêtes uniquement",
+    "Admission tests only": "Tests d'admission uniquement",
+    "Requests or admission tests": "Requêtes ou tests d'admission",
+    "Last error": "Dernière erreur",
+    "Last error of {{name}}": "Dernière erreur de {{name}}",
+    "{{model}} paused until {{time}}": "{{model}} en pause jusqu'au {{time}}"
   }
 }

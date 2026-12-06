@@ -20,6 +20,11 @@ import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge, textColorMap } from '@/components/status-badge'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { ModelBadge } from '@/features/usage-logs/components/model-badge'
 import {
   StreamTpsCell,
@@ -29,11 +34,16 @@ import {
   getFirstResponseTimeColor,
   getResponseTimeColor,
 } from '@/features/usage-logs/lib/format'
+import { summarizeErrorMessage } from '@/features/vendor-keys/lib/upstream-error'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { getOutcomeConfig, POOL_LOG_OUTCOME_OK } from '../constants'
+import {
+  getOutcomeConfig,
+  POOL_LOG_KIND_ADMIT,
+  POOL_LOG_OUTCOME_OK,
+} from '../constants'
 import { formatListCostUSD } from '../lib/format'
 import { findHorizontalScroller } from '../lib/scroller'
 import { usePoolLogsView } from '../lib/view-state'
@@ -75,6 +85,62 @@ export function OutcomeBadge(props: { outcome: string }) {
       copyable={false}
       className='!text-xs [&_span]:!text-xs'
     />
+  )
+}
+
+/** The outcome, and an Admission test tag on a key's admission test. */
+export function OutcomeCell(props: { log: PoolRequestLog }) {
+  const { t } = useTranslation()
+  if (props.log.kind !== POOL_LOG_KIND_ADMIT) {
+    return <OutcomeBadge outcome={props.log.outcome} />
+  }
+  return (
+    <div className='flex flex-col items-start gap-0.5'>
+      <OutcomeBadge outcome={props.log.outcome} />
+      <StatusBadge
+        label={t('Admission test')}
+        variant='blue'
+        size='sm'
+        copyable={false}
+        showDot={false}
+        className='!text-xs [&_span]:!text-xs'
+        data-testid='pool-log-admit-tag'
+      />
+    </div>
+  )
+}
+
+/** The first characters of the error message, the whole of it on hover. */
+export function ErrorSummaryCell(props: { log: PoolRequestLog }) {
+  const { compact } = usePoolLogsView()
+  const message = props.log.error_message
+  if (!message) {
+    return <span className='text-muted-foreground/60 text-xs'>-</span>
+  }
+  const summary = summarizeErrorMessage(message)
+  const text = (
+    <span
+      className={cn(
+        'block text-xs break-all text-red-600 dark:text-red-400',
+        // Compact rows are one line tall.
+        compact ? 'truncate' : 'line-clamp-3'
+      )}
+    >
+      {summary}
+    </span>
+  )
+  if (summary === message) return text
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className='cursor-help' />}>
+        {text}
+      </TooltipTrigger>
+      <TooltipContent className='max-w-md'>
+        <p className='max-h-80 overflow-hidden font-mono text-xs break-all whitespace-pre-wrap'>
+          {message}
+        </p>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
