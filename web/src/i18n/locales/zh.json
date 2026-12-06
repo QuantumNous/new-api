@@ -7896,6 +7896,7 @@
     "The Base URL must have this format:": "API 地址格式应为：",
     "Not needed with a Base URL": "填了 API 地址就不用填",
     "After the address changes, the key is verified again and takes no traffic until it passes.": "修改地址后这把 Key 会重新验证，验证通过前不接流量。",
+    "Azure APIM keys are no longer accepted, so the address cannot be changed.": "平台已不再接收 Azure APIM 形态的 Key，地址不能修改。",
     "Batch upload (one key per line)": "批量上传（一行一把 Key）",
     "Bedrock InvokeModel (default)": "Bedrock InvokeModel（默认）",
     "Bedrock Mantle": "Bedrock Mantle",

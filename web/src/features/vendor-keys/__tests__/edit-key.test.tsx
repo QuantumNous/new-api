@@ -19,13 +19,25 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
 import { EditKeyDialog } from '../components/edit-key-dialog'
 import type { VendorKey } from '../types'
 import { vendorKey } from './fixtures'
+
+/**
+ * `/api/status` as the dialogs read it: the Azure APIM switch on or off, both
+ * in the cached snapshot (first render) and in the response.
+ */
+function mockStatus(apimEnabled: boolean) {
+  const status = { vendor_azure_apim_enabled: apimEnabled }
+  window.localStorage.setItem('status', JSON.stringify(status))
+  vi.spyOn(api, 'get').mockImplementation(async (url: string) => ({
+    data: { success: true, data: url === '/api/status' ? status : [] },
+  }))
+}
 
 function renderEdit(overrides: Partial<VendorKey> = {}) {
   const client = new QueryClient({
@@ -108,6 +120,41 @@ describe('edit key dialog', () => {
         .spyOn(api, 'put')
         .mockResolvedValue({ data: { success: true, data: {} } })
     }
+
+    beforeEach(() => {
+      vi.restoreAllMocks()
+      mockStatus(true)
+    })
+
+    afterEach(() => {
+      window.localStorage.clear()
+    })
+
+    it('shows the address read only and never sends it when Azure APIM is off', async () => {
+      vi.restoreAllMocks()
+      mockStatus(false)
+      const put = mockPut()
+      renderEdit(apimKey)
+      const user = userEvent.setup()
+
+      const input = screen.getByLabelText('Base URL')
+      expect(input).toHaveValue(baseUrl)
+      expect(input).toHaveAttribute('readonly')
+      expect(input).toHaveAttribute('aria-invalid', 'false')
+      expect(screen.getByText(/no longer accepted/)).toBeInTheDocument()
+      expect(screen.queryByText(/verified again/)).not.toBeInTheDocument()
+      await user.type(input, 'x')
+      expect(input).toHaveValue(baseUrl)
+
+      const name = screen.getByLabelText('Name')
+      await user.clear(name)
+      await user.type(name, 'renamed')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+
+      expect(put).toHaveBeenCalledTimes(1)
+      expect(put.mock.calls[0][1]).toMatchObject({ id: 9, name: 'renamed' })
+      expect(put.mock.calls[0][1]).not.toHaveProperty('base_url')
+    })
 
     it('sends the new normalized base_url when it changed', async () => {
       const put = mockPut()

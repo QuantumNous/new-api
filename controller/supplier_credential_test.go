@@ -233,6 +233,7 @@ func TestSupplierLimitUpdates(t *testing.T) {
 }
 
 func TestSupplierBaseURL(t *testing.T) {
+	t.Setenv(vendorAzureAPIMEnabledEnv, "true")
 	const apim = "https://my-apim-1.azure-api.net/cloud/v1/messages"
 	for raw, want := range map[string]string{
 		"":                 "",
@@ -283,6 +284,7 @@ func TestSupplierBaseURL(t *testing.T) {
 // other fields must not write back an address another edit just changed),
 // a new valid address is written, every other key is written empty.
 func TestSupplierBaseURLUpdate(t *testing.T) {
+	t.Setenv(vendorAzureAPIMEnabledEnv, "true")
 	const apim = "https://my-apim-1.azure-api.net/cloud/v1/messages"
 	const moved = "https://other-apim.azure-api.net/cloud/v1/messages"
 	azure, aws := constant.ChannelTypeAzure, constant.ChannelTypeAws
@@ -317,4 +319,56 @@ func TestSupplierBaseURLUpdate(t *testing.T) {
 		assert.Equal(t, c.want, got, c.name)
 		assert.Equal(t, c.write, write, c.name)
 	}
+}
+
+// 12-05: the APIM form of an Azure key is off unless VENDOR_AZURE_APIM_ENABLED
+// is true. Off, a base URL is refused on upload and an APIM key cannot move
+// to another address; what is refused for another reason keeps that reason,
+// and a stored APIM key keeps its address through other edits.
+func TestSupplierAzureAPIMDisabledByDefault(t *testing.T) {
+	const apim = "https://my-apim-1.azure-api.net/cloud/v1/messages"
+	const moved = "https://other-apim.azure-api.net/cloud/v1/messages"
+	azure := constant.ChannelTypeAzure
+	for _, value := range []string{"", "false", "0", "not-a-bool"} {
+		t.Setenv(vendorAzureAPIMEnabledEnv, value)
+		assert.False(t, vendorAzureAPIMEnabled(), "%q", value)
+
+		_, err := supplierBaseURL(azure, apim)
+		require.Error(t, err, value)
+		assert.True(t, strings.HasPrefix(err.Error(), "azure_apim_disabled"), "%q: %v", value, err)
+
+		got, err := supplierBaseURL(azure, "  ")
+		require.NoError(t, err, "no base URL is the resource form, still accepted")
+		assert.Empty(t, got)
+		_, err = supplierBaseURL(azure, "https://evil.example")
+		require.Error(t, err)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_base_url"), "an invalid address keeps its own error: %v", err)
+		got, err = supplierBaseURL(constant.ChannelTypeAws, apim)
+		require.NoError(t, err, "other types ignore the field as before")
+		assert.Empty(t, got)
+
+		_, _, err = supplierBaseURLUpdate(azure, apim, moved, true)
+		require.Error(t, err)
+		assert.True(t, strings.HasPrefix(err.Error(), "azure_apim_disabled"), "moving an APIM key: %v", err)
+		for _, c := range []struct {
+			sent   string
+			sentOK bool
+		}{{"", false}, {apim, true}} {
+			kept, write, err := supplierBaseURLUpdate(azure, apim, c.sent, c.sentOK)
+			require.NoError(t, err, "a stored APIM key can still be edited")
+			assert.Equal(t, apim, kept)
+			assert.False(t, write)
+		}
+		_, _, err = supplierBaseURLUpdate(azure, apim, "", true)
+		require.Error(t, err)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_base_url"), "clearing keeps its own error: %v", err)
+		_, _, err = supplierBaseURLUpdate(azure, "", apim, true)
+		require.Error(t, err)
+		assert.True(t, strings.HasPrefix(err.Error(), "credential_immutable"), "a resource key still cannot take an address: %v", err)
+	}
+	t.Setenv(vendorAzureAPIMEnabledEnv, "true")
+	assert.True(t, vendorAzureAPIMEnabled())
+	got, err := supplierBaseURL(azure, apim)
+	require.NoError(t, err)
+	assert.Equal(t, apim, got)
 }

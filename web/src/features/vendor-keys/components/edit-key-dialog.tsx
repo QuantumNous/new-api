@@ -35,6 +35,7 @@ import {
   ERROR_MESSAGES,
   SUCCESS_MESSAGES,
 } from '../constants'
+import { useAzureApimEnabled } from '../hooks/use-azure-apim-enabled'
 import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
 import {
   buildKeyUpdate,
@@ -99,8 +100,12 @@ function EditKeyForm(props: EditKeyFormProps) {
     (group) => group.cloud_type === props.vendorKey.cloud_type
   )
   const invalid = invalidLimitFields(values)
+  const apimEnabled = useAzureApimEnabled()
   // The value the key was uploaded with; '' means it has no Base URL field.
-  const originalBaseUrl = props.vendorKey.base_url ?? ''
+  const storedBaseUrl = props.vendorKey.base_url ?? ''
+  // With Azure APIM off the address is shown read only and never sent: the
+  // backend refuses moving the key, and every other field stays editable.
+  const originalBaseUrl = apimEnabled ? storedBaseUrl : ''
   const badBaseUrl = invalidEditBaseUrl(values, originalBaseUrl)
 
   const set = <K extends keyof EditKeyFormValues>(
@@ -139,7 +144,7 @@ function EditKeyForm(props: EditKeyFormProps) {
           )}
         </AlertDescription>
       </Alert>
-      {originalBaseUrl && (
+      {storedBaseUrl && (
         <div className='grid gap-2'>
           <Label htmlFor='edit-key-base-url'>{t('Base URL')}</Label>
           <Input
@@ -148,6 +153,7 @@ function EditKeyForm(props: EditKeyFormProps) {
             placeholder={AZURE_BASE_URL_PLACEHOLDER}
             autoComplete='off'
             spellCheck={false}
+            readOnly={!apimEnabled}
             aria-invalid={badBaseUrl}
             aria-describedby={
               badBaseUrl ? 'edit-key-base-url-error' : 'edit-key-base-url-hint'
@@ -159,9 +165,13 @@ function EditKeyForm(props: EditKeyFormProps) {
             id='edit-key-base-url-hint'
             className='text-muted-foreground text-xs'
           >
-            {t(
-              'After the address changes, the key is verified again and takes no traffic until it passes.'
-            )}
+            {apimEnabled
+              ? t(
+                  'After the address changes, the key is verified again and takes no traffic until it passes.'
+                )
+              : t(
+                  'Azure APIM keys are no longer accepted, so the address cannot be changed.'
+                )}
           </p>
           {badBaseUrl && (
             <p
