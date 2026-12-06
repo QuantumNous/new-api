@@ -256,72 +256,115 @@ func TestSupplierKeyEgress(t *testing.T) {
 		assert.Equal(t, before, after, "nothing is created")
 	})
 
-	t.Run("an external supplier's key takes none", func(t *testing.T) {
-		var before int64
-		require.NoError(t, countChannels(&before))
+	t.Run("a key of an external supplier takes one too", func(t *testing.T) {
 		withEgress := awsKey("test-key-ext-egress|us-east-1")
 		withEgress["supplier_id"], withEgress["egress"] = f.supplierA.Id, testEgress
-		response, _, _ := f.upload(t, f.rootToken, "single", withEgress)
-		assertRefusedEgress(t, response, "egress_not_allowed", "admin, external supplier")
-		// Not allowed is settled before the form.
-		withEgress["egress"] = "not a url"
-		response, _, _ = f.upload(t, f.rootToken, "single", withEgress)
-		assertRefusedEgress(t, response, "egress_not_allowed", "admin, external supplier, invalid")
-		var after int64
-		require.NoError(t, countChannels(&after))
-		assert.Equal(t, before, after)
+		id := f.uploadOne(t, f.rootToken, withEgress)
+		assert.Equal(t, testEgress, storedEgress(t, id))
+		assert.Empty(t, loadChannel(t, id).GetSetting().Proxy, "the original proxy setting stays empty")
 
-		// An empty one is no proxy.
-		empty := awsKey("test-key-ext-empty|us-east-1")
-		empty["supplier_id"], empty["egress"] = f.supplierA.Id, "  "
-		id := f.uploadOne(t, f.rootToken, empty)
-		assert.Equal(t, "", loadChannel(t, id).PoolEgress)
+		// Several keys may share one proxy; an admin may name a private one.
+		shared := awsKey("test-key-ext-egress-2|us-east-1")
+		shared["supplier_id"], shared["egress"] = f.supplierA.Id, testEgress
+		assert.Equal(t, testEgress, storedEgress(t, f.uploadOne(t, f.rootToken, shared)))
+		private := awsKey("test-key-ext-egress-3|us-east-1")
+		private["supplier_id"], private["egress"] = f.supplierA.Id, "http://10.0.0.7:3128"
+		assert.Equal(t, "http://10.0.0.7:3128", storedEgress(t, f.uploadOne(t, f.rootToken, private)))
 
-		assertRefusedEgress(t, f.put(t, f.rootToken, id, `"egress":"`+testEgress+`"`), "egress_not_allowed", "admin edits an external key")
-		assert.Equal(t, "", loadChannel(t, id).PoolEgress)
-		response = f.put(t, f.rootToken, id, `"name":"ext-renamed","egress":""`)
-		require.True(t, response.Success, response.Message)
-		views := f.adminKeyViews(t)
-		assert.Equal(t, "", views[id]["egress_host"])
-		assert.Equal(t, false, views[id]["has_egress"])
-		assert.Equal(t, false, views[id]["supplier_is_internal"])
-	})
-
-	t.Run("the vendor routes refuse the field and never show it", func(t *testing.T) {
 		var before int64
 		require.NoError(t, countChannels(&before))
-		withEgress := awsKey("test-key-vendor-egress|us-east-1")
-		withEgress["egress"] = testEgress
-		response, _, _ := f.upload(t, f.vendorAToken, "single", withEgress)
-		assertRefusedEgress(t, response, "egress_not_allowed", "vendor upload")
+		withEgress["key"], withEgress["egress"] = "test-key-ext-bad|us-east-1", "not a url"
+		response, _, _ := f.upload(t, f.rootToken, "single", withEgress)
+		assertRefusedEgress(t, response, "invalid_egress", "admin, external supplier, invalid")
 		var after int64
 		require.NoError(t, countChannels(&after))
 		assert.Equal(t, before, after)
 
-		id := f.uploadOne(t, f.vendorAToken, awsKey("test-key-vendor-plain|us-east-1"))
-		assertRefusedEgress(t, f.put(t, f.vendorAToken, id, `"egress":"`+testEgress+`"`), "egress_not_allowed", "vendor edit")
-		assert.Equal(t, "", loadChannel(t, id).PoolEgress)
+		// An empty one is no proxy; one may be added later, and cleared.
+		empty := awsKey("test-key-ext-empty|us-east-1")
+		empty["supplier_id"], empty["egress"] = f.supplierA.Id, "  "
+		none := f.uploadOne(t, f.rootToken, empty)
+		assert.Equal(t, "", loadChannel(t, none).PoolEgress)
+		response = f.put(t, f.rootToken, none, `"egress":"`+testEgress+`"`)
+		require.True(t, response.Success, response.Message)
+		assert.Equal(t, testEgress, storedEgress(t, none))
+		views := f.adminKeyViews(t)
+		assert.Equal(t, testEgressHost, views[none]["egress_host"])
+		assert.Equal(t, true, views[none]["has_egress"])
+		assert.Equal(t, false, views[none]["supplier_is_internal"])
+		response = f.put(t, f.rootToken, none, `"name":"ext-renamed","egress":""`)
+		require.True(t, response.Success, response.Message)
+		views = f.adminKeyViews(t)
+		assert.Equal(t, "", views[none]["egress_host"])
+		assert.Equal(t, false, views[none]["has_egress"])
+	})
 
-		// A row that has one some other way: the vendor sees nothing of it.
-		encrypted, err := common.EncryptPoolKey(testEgress)
-		require.NoError(t, err)
-		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", id).UpdateColumn("pool_egress", encrypted).Error)
+	t.Run("a vendor sets the proxy of its own keys", func(t *testing.T) {
+		withEgress := awsKey("test-key-vendor-egress|us-east-1")
+		withEgress["egress"] = " " + testEgress + "/ "
+		response, data, body := f.upload(t, f.vendorAToken, "single", withEgress)
+		require.True(t, response.Success, body)
+		require.Len(t, data.IDs, 1, body)
+		assertNoEgress(t, body)
+		id := data.IDs[0]
+		assert.Equal(t, testEgress, storedEgress(t, id))
+		assert.NotContains(t, loadChannel(t, id).PoolEgress, "proxy.example", "the column holds ciphertext only")
+
+		// The vendor sees where its key leaves from, never the credentials.
 		for _, path := range []string{"/api/channel/?p=1&page_size=100", "/api/channel/" + strconv.Itoa(id), "/api/channel/search?keyword=upload"} {
 			recorder, _ := f.call(t, http.MethodGet, path, f.vendorAToken, "")
 			require.Equal(t, http.StatusOK, recorder.Code, path)
 			assertNoEgress(t, recorder.Body.String())
-			for _, field := range []string{"egress_host", "has_egress", "supplier_is_internal", "proxy.example"} {
-				assert.NotContains(t, recorder.Body.String(), field, path)
-			}
+			assert.Contains(t, recorder.Body.String(), `"egress_host":"`+testEgressHost+`"`, path)
+			assert.Contains(t, recorder.Body.String(), `"has_egress":true`, path)
+			assert.NotContains(t, recorder.Body.String(), "supplier_is_internal", path)
 		}
-		// An edit that does not send the field leaves the column alone.
+
+		// A vendor edit needs no further permission: keep, replace, clear.
+		ciphertext := loadChannel(t, id).PoolEgress
 		response = f.put(t, f.vendorAToken, id, `"name":"vendor-renamed"`)
 		require.True(t, response.Success, response.Message)
-		assert.Equal(t, encrypted, loadChannel(t, id).PoolEgress)
-		// The admin view shows what is stored; the gateway is what ignores
-		// the column of an external supplier's key.
-		views := f.adminKeyViews(t)
-		assert.Equal(t, false, views[id]["supplier_is_internal"])
+		assert.Equal(t, ciphertext, loadChannel(t, id).PoolEgress, "an edit without the field keeps it")
+		rev := poolRevOf(t, id)
+		response = f.put(t, f.vendorAToken, id, `"egress":"`+testEgressMoved+`"`)
+		require.True(t, response.Success, response.Message)
+		assertNoEgress(t, string(response.Data))
+		assert.Equal(t, testEgressMoved, storedEgress(t, id))
+		assert.Greater(t, poolRevOf(t, id), rev, "the gateway sees the row change")
+		response = f.put(t, f.vendorAToken, id, `"egress":""`)
+		require.True(t, response.Success, response.Message)
+		assert.Equal(t, "", loadChannel(t, id).PoolEgress)
+
+		// A batch writes the same proxy to every key.
+		batch := awsKey("test-key-vendor-batch-a|us-east-1\ntest-key-vendor-batch-b|us-east-1")
+		batch["egress"] = testEgress
+		response, data, body = f.upload(t, f.vendorAToken, "batch", batch)
+		require.True(t, response.Success, body)
+		require.Len(t, data.IDs, 2, body)
+		for _, batchID := range data.IDs {
+			assert.Equal(t, testEgress, storedEgress(t, batchID))
+		}
+
+		// Malformed, or pointing into a private network: the whole request is refused.
+		var before int64
+		require.NoError(t, countChannels(&before))
+		for _, egress := range []string{"proxy.example:8080", "ftp://proxy.example", "http://proxy.example:8080/path",
+			"http://egress-user:egress-pass@10.0.0.7:3128", "http://127.0.0.1:8080", "http://localhost:3128", "http://jump.internal:3128"} {
+			bad := awsKey("test-key-vendor-bad-egress|us-east-1")
+			bad["egress"] = egress
+			response, _, _ := f.upload(t, f.vendorAToken, "single", bad)
+			assertRefusedEgress(t, response, "invalid_egress", egress)
+			assertRefusedEgress(t, f.put(t, f.vendorAToken, id, `"egress":"`+egress+`"`), "invalid_egress", "edit: "+egress)
+		}
+		var after int64
+		require.NoError(t, countChannels(&after))
+		assert.Equal(t, before, after, "nothing is created")
+		assert.Equal(t, "", loadChannel(t, id).PoolEgress, "a refused edit writes nothing")
+
+		// Another vendor's key is out of reach as before.
+		response = f.put(t, f.vendorBToken, id, `"egress":"`+testEgress+`"`)
+		assert.False(t, response.Success)
+		assert.Equal(t, "", loadChannel(t, id).PoolEgress)
 	})
 
 	t.Run("an edit keeps, replaces or clears the proxy", func(t *testing.T) {

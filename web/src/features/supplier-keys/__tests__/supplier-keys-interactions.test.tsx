@@ -154,15 +154,13 @@ function setup(initialKeys: SupplierKey[] = defaultKeys()) {
 
 /** Names of the keys in the key table, in order. */
 function listedKeyNames(): string[] {
-  const table = screen
-    .getAllByRole('table')
-    .find((item) =>
-      within(item).queryByRole('columnheader', { name: 'Pool Status' })
-        ? within(item).queryByRole('columnheader', {
-            name: 'Tokens (in / out)',
-          })
-        : false
-    )
+  const table = screen.getAllByRole('table').find((item) =>
+    within(item).queryByRole('columnheader', { name: 'Pool Status' })
+      ? within(item).queryByRole('columnheader', {
+          name: 'Tokens (in / out)',
+        })
+      : false
+  )
   if (!table) throw new Error('no key table')
   return within(table)
     .getAllByRole('row')

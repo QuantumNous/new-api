@@ -43,7 +43,7 @@ export type AddKeysFormValues = Partial<KeyLimitFormValues> & {
   vertexRegion: string
   /** Admin uploads only; a vendor's keys go to its own supplier. */
   supplierId?: number
-  /** Admin uploads only: the egress proxy of keys of an internal supplier. */
+  /** The egress proxy URL of the keys, optional. */
   egress?: string
 }
 

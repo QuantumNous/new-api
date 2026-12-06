@@ -16,12 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  keepPreviousData,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 
 import { listPoolSuppliers, listSupplierKeys } from '../api'
 import {
@@ -48,12 +43,4 @@ export function usePoolSuppliersQuery() {
     queryKey: POOL_SUPPLIERS_QUERY_KEY,
     queryFn: listPoolSuppliers,
   })
-}
-
-export function useInvalidatePoolSuppliers() {
-  const queryClient = useQueryClient()
-  return useCallback(
-    () => queryClient.invalidateQueries({ queryKey: POOL_SUPPLIERS_QUERY_KEY }),
-    [queryClient]
-  )
 }

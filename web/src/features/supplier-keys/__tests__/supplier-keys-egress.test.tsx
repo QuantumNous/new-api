@@ -27,9 +27,9 @@ import { api } from '@/lib/api'
 import { SupplierKeys } from '../index'
 import type { SupplierKey } from '../types'
 
-// Internal suppliers and the egress proxy of their keys: the admin adds keys
-// for any supplier, enters a proxy URL only for an internal one, and sees of
-// it only the host. Every proxy URL here is made up.
+// The egress proxy of a key: the admin adds keys for any supplier, may enter
+// a proxy URL for any of them, and sees of it only the host. Every proxy URL
+// here is made up.
 
 const EGRESS = 'http://user:password@proxy.example:8080'
 
@@ -72,6 +72,10 @@ const KEYS: SupplierKey[] = [
     pool_reason: 'egress_invalid',
   }),
   key(24, 'vendor-key', 2),
+  key(25, 'vendor-with', 2, {
+    has_egress: true,
+    egress_host: 'socks5://proxy-b.example:1080',
+  }),
 ]
 
 function setup() {
@@ -133,7 +137,7 @@ afterEach(() => {
 })
 
 describe('supplier keys egress column', () => {
-  it('shows the proxy host, and warns for an internal key without one', async () => {
+  it('shows the proxy host of any key, and warns where the gateway finds none', async () => {
     setup()
     await screen.findByText('ours-with')
 
@@ -149,8 +153,20 @@ describe('supplier keys egress column', () => {
     expect(
       within(rowOf('ours-broken')).getByText('Egress proxy unreadable')
     ).toBeInTheDocument()
+    // A key without one leaves through the default egress: nothing to warn of.
     const vendorRow = within(rowOf('vendor-key'))
     expect(vendorRow.queryByText('No egress proxy')).not.toBeInTheDocument()
+    expect(
+      within(rowOf('vendor-with')).getByText('socks5://proxy-b.example:1080')
+    ).toBeInTheDocument()
+  })
+
+  it('has no supplier-wide egress entry', async () => {
+    setup()
+    await screen.findByText('ours-with')
+    expect(
+      screen.queryByRole('button', { name: 'Supplier egress' })
+    ).not.toBeInTheDocument()
   })
 
   it('explains the two egress reasons of the gateway', async () => {
@@ -191,19 +207,17 @@ describe('supplier keys, Add Key', () => {
     await user.paste('AK1|SK1|us-east-1')
     const submit = dialog.getByRole('button', { name: 'Submit' })
     expect(submit).toBeDisabled()
-    expect(dialog.queryByLabelText('Egress proxy URL')).not.toBeInTheDocument()
 
     await user.selectOptions(dialog.getByLabelText('Supplier'), '2')
     expect(submit).toBeEnabled()
     expect(post).not.toHaveBeenCalled()
   })
 
-  it('uploads for an external supplier with no egress field', async () => {
+  it('uploads for an external supplier without a proxy', async () => {
     const { user, post } = setup()
     const dialog = await openAddKey(user)
-
     await user.selectOptions(dialog.getByLabelText('Supplier'), '2')
-    expect(dialog.queryByLabelText('Egress proxy URL')).not.toBeInTheDocument()
+    expect(dialog.getByLabelText('Egress proxy URL')).toHaveValue('')
     await user.click(dialog.getByLabelText('Key'))
     await user.paste('AK1|SK1|us-east-1')
     await user.click(dialog.getByRole('button', { name: 'Submit' }))
@@ -211,6 +225,21 @@ describe('supplier keys, Add Key', () => {
     const channel = sentChannel(post)
     expect(channel.supplier_id).toBe(2)
     expect(channel).not.toHaveProperty('egress')
+  })
+
+  it('takes an egress proxy URL for an external supplier too', async () => {
+    const { user, post } = setup()
+    const dialog = await openAddKey(user)
+    await user.selectOptions(dialog.getByLabelText('Supplier'), '2')
+    await user.click(dialog.getByLabelText('Egress proxy URL'))
+    await user.paste(EGRESS)
+    await user.click(dialog.getByLabelText('Key'))
+    await user.paste('AK1|SK1|us-east-1')
+    await user.click(dialog.getByRole('button', { name: 'Submit' }))
+
+    const channel = sentChannel(post)
+    expect(channel.supplier_id).toBe(2)
+    expect(channel.egress).toBe(EGRESS)
   })
 
   it('takes an egress proxy URL for an internal supplier, masked', async () => {
@@ -273,21 +302,6 @@ describe('supplier keys, Add Key', () => {
     }
     expect(post).not.toHaveBeenCalled()
   })
-
-  it('drops a typed proxy when the supplier turns external', async () => {
-    const { user, post } = setup()
-    const dialog = await openAddKey(user)
-
-    await user.selectOptions(dialog.getByLabelText('Supplier'), '1')
-    await user.click(dialog.getByLabelText('Egress proxy URL'))
-    await user.paste(EGRESS)
-    await user.selectOptions(dialog.getByLabelText('Supplier'), '2')
-    await user.click(dialog.getByLabelText('Key'))
-    await user.paste('AK1|SK1|us-east-1')
-    await user.click(dialog.getByRole('button', { name: 'Submit' }))
-
-    expect(sentChannel(post)).not.toHaveProperty('egress')
-  })
 })
 
 describe('supplier keys, egress proxy in Edit limits', () => {
@@ -326,9 +340,13 @@ describe('supplier keys, egress proxy in Edit limits', () => {
     const { user, put } = setup()
     const dialog = await openEdit(user, 'ours-without')
 
+    expect(dialog.getByText(/No egress proxy of its own\./)).toBeInTheDocument()
+    // Nothing to remove yet.
     expect(
-      dialog.getByText(/No egress proxy is set, so the key is not used\./)
-    ).toBeInTheDocument()
+      dialog.queryByRole('checkbox', {
+        name: 'Remove the egress proxy of this key',
+      })
+    ).not.toBeInTheDocument()
     await user.click(dialog.getByLabelText('Egress proxy URL'))
     await user.paste(EGRESS)
     await user.click(dialog.getByRole('button', { name: 'Save' }))
@@ -350,10 +368,48 @@ describe('supplier keys, egress proxy in Edit limits', () => {
     expect(put).not.toHaveBeenCalled()
   })
 
-  it('has no egress field for a key of an external supplier', async () => {
-    const { user } = setup()
+  it('sets a proxy on a key of an external supplier', async () => {
+    const { user, put } = setup()
     const dialog = await openEdit(user, 'vendor-key')
+    await user.click(dialog.getByLabelText('Egress proxy URL'))
+    await user.paste(EGRESS)
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
 
-    expect(dialog.queryByLabelText('Egress proxy URL')).not.toBeInTheDocument()
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const update = sentUpdate(put)
+    expect(update.id).toBe(24)
+    expect(update.egress).toBe(EGRESS)
+  })
+
+  it('removes the proxy of a key that has one', async () => {
+    const { user, put } = setup()
+    const dialog = await openEdit(user, 'vendor-with')
+    const egress = dialog.getByLabelText('Egress proxy URL')
+    await user.click(egress)
+    await user.paste('not a url')
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+
+    await user.click(
+      dialog.getByRole('checkbox', {
+        name: 'Remove the egress proxy of this key',
+      })
+    )
+    // What was typed no longer counts.
+    expect(egress).toBeDisabled()
+    expect(egress).toHaveValue('')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const update = sentUpdate(put)
+    expect(update.id).toBe(25)
+    expect(update.egress).toBe('')
+  })
+
+  it('says so when the stored proxy cannot be read', async () => {
+    const { user } = setup()
+    const dialog = await openEdit(user, 'ours-broken')
+    expect(
+      dialog.getByText(/The stored egress proxy cannot be read\./)
+    ).toBeInTheDocument()
   })
 })

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -461,7 +461,7 @@ describe('add keys dialog, Vercel', () => {
     expect(VENDOR_CHANNEL_TYPE.VERCEL).toBe(1001)
   })
 
-  it('offers a vendor no supplier and no egress proxy field', async () => {
+  it('offers a vendor no supplier, and sends no proxy when none is entered', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: { id: 5, ids: [5] } },
     })
@@ -469,7 +469,7 @@ describe('add keys dialog, Vercel', () => {
     const user = userEvent.setup()
 
     expect(screen.queryByLabelText('Supplier')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Egress proxy URL')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Egress proxy URL')).toHaveValue('')
     await user.click(screen.getByLabelText('Key'))
     await user.paste('AK1|SK1|us-east-1')
     await user.click(screen.getByRole('button', { name: 'Submit' }))
@@ -477,5 +477,51 @@ describe('add keys dialog, Vercel', () => {
     const body = post.mock.calls[0][1] as { channel: Record<string, unknown> }
     expect(body.channel).not.toHaveProperty('egress')
     expect(body.channel).not.toHaveProperty('supplier_id')
+  })
+
+  it('lets a vendor enter an egress proxy URL, masked, and clears it once sent', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { id: 5, ids: [5] } },
+    })
+    renderDialog()
+    const user = userEvent.setup()
+
+    const egress = screen.getByLabelText('Egress proxy URL')
+    expect(egress).toHaveAttribute('type', 'password')
+    await user.click(egress)
+    await user.paste(' socks5://user:password@proxy.example:1080 ')
+    await user.click(screen.getByLabelText('Key'))
+    await user.paste('AK1|SK1|us-east-1')
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    const body = post.mock.calls[0][1] as { channel: Record<string, unknown> }
+    expect(body.channel.egress).toBe(
+      'socks5://user:password@proxy.example:1080'
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Egress proxy URL')).toHaveValue('')
+    )
+  })
+
+  it('blocks an egress proxy URL the backend would refuse', async () => {
+    const post = vi.spyOn(api, 'post')
+    renderDialog()
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText('Key'))
+    await user.paste('AK1|SK1|us-east-1')
+    const egress = screen.getByLabelText('Egress proxy URL')
+    for (const bad of [
+      'proxy.example:8080',
+      '1.2.3.4:8080:user:password',
+      'ftp://proxy.example',
+      'http://proxy.example:8080/path',
+    ]) {
+      await user.clear(egress)
+      await user.click(egress)
+      await user.paste(bad)
+      expect(egress).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
+    }
+    expect(post).not.toHaveBeenCalled()
   })
 })

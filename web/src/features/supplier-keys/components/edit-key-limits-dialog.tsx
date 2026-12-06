@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { EgressField } from '@/features/vendor-keys/components/egress-field'
 import { invalidEgress } from '@/features/vendor-keys/lib/add-keys'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
@@ -99,7 +100,8 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
   )
   // Never prefilled: the stored proxy URL is not sent to the browser.
   const [egress, setEgress] = useState('')
-  const badEgress = invalidEgress(egress)
+  const [clearEgress, setClearEgress] = useState(false)
+  const badEgress = !clearEgress && invalidEgress(egress)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const groupsQuery = useQuotaGroupsQuery(key.supplier_id)
@@ -120,8 +122,11 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
     setError('')
     try {
       const update = buildKeyLimitsUpdate(key.id, values)
-      // Sent only when a new one was entered, so the stored one stays.
-      if (key.supplier_is_internal && egress.trim()) {
+      // Sent only when it is removed or a new one was entered, so the
+      // stored one stays otherwise.
+      if (clearEgress) {
+        update.egress = ''
+      } else if (egress.trim()) {
         update.egress = egress.trim()
       }
       await updateSupplierKeyLimits(update)
@@ -209,50 +214,17 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
           )}
         </p>
       </div>
-      {key.supplier_is_internal && (
-        <div className='grid gap-2'>
-          <Label htmlFor='key-limits-egress'>{t('Egress proxy URL')}</Label>
-          <Input
-            id='key-limits-egress'
-            type='password'
-            autoComplete='new-password'
-            spellCheck={false}
-            aria-invalid={badEgress}
-            aria-describedby={
-              badEgress ? 'key-limits-egress-error' : 'key-limits-egress-hint'
-            }
-            value={egress}
-            onChange={(event) => setEgress(event.target.value)}
-          />
-          <p
-            id='key-limits-egress-hint'
-            className='text-muted-foreground text-xs'
-          >
-            {key.egress_host ? (
-              <>
-                {t('Current egress:')}{' '}
-                <span className='font-mono'>{key.egress_host}</span>.
-              </>
-            ) : (
-              t('No egress proxy is set, so the key is not used.')
-            )}{' '}
-            {t(
-              'Leave empty to keep it. With a new proxy the key is verified again and takes no traffic until it passes.'
-            )}
-          </p>
-          {badEgress && (
-            <p
-              id='key-limits-egress-error'
-              className='text-destructive text-xs'
-              role='alert'
-            >
-              {t(
-                'Enter an http, https, socks5 or socks5h proxy URL with no path, for example http://user:password@host:8080'
-              )}
-            </p>
-          )}
-        </div>
-      )}
+      <EgressField
+        idPrefix='key-limits'
+        value={egress}
+        onChange={setEgress}
+        stored={{
+          hasEgress: key.has_egress === true,
+          host: key.egress_host ?? '',
+        }}
+        clear={clearEgress}
+        onClearChange={setClearEgress}
+      />
       {error && (
         <Alert variant='destructive'>
           <AlertDescription>{error}</AlertDescription>

@@ -23,11 +23,7 @@ export type SupplierKey = VendorKey & {
   supplier_id: number
   supplier_code: string
   supplier_name: string
-  /** Only a key of an internal supplier is used through an egress proxy. */
   supplier_is_internal?: boolean
-  has_egress?: boolean
-  /** scheme://host:port of the egress proxy; the URL itself is never sent. */
-  egress_host?: string
 }
 
 export type PoolStatusCounts = Partial<Record<PoolStatus, number>>
@@ -69,12 +65,8 @@ export type Supplier = {
   code: string
   name: string
   status: number
-  /** Our own accounts: no vendor acts for it, its keys carry an egress proxy. */
+  /** Our own accounts: no vendor acts for it. */
   is_internal?: boolean
-  /** How many egress proxies root set for this external supplier. */
-  egress_count?: number
-  /** Scheme, host and port of each; the full URLs never leave the server. */
-  egress_hosts?: string[]
 }
 
 /** The fields the Edit limits dialog sends with PUT /api/channel/. */
@@ -85,7 +77,7 @@ export type SupplierKeyLimitsUpdate = {
   rpm_limit: number
   daily_usd_limit: number
   quota_group_id: number
-  /** A new egress proxy URL; left out, the stored one stays. */
+  /** A new egress proxy URL, or '' to remove it; left out, it stays. */
   egress?: string
 }
 

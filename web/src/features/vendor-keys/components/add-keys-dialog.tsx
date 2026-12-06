@@ -54,6 +54,7 @@ import { invalidLimitFields } from '../lib/edit-key'
 import { cloudTypeOf } from '../lib/quota-groups'
 import type { AddKeysResult } from '../types'
 import { AddKeysResultPanel } from './add-keys-result'
+import { EgressField } from './egress-field'
 import { KeyLimitFields } from './key-limit-fields'
 
 const INITIAL_VALUES: AddKeysFormValues = {
@@ -93,8 +94,7 @@ type AddKeysQuotaGroup = {
 
 /**
  * What turns the dialog into the admin one: the supplier is chosen, its
- * quota groups come from the caller, and keys of an internal supplier take
- * an egress proxy URL. A vendor's dialog has none of it.
+ * quota groups come from the caller. A vendor's dialog has none of it.
  */
 export type AddKeysAdminOptions = {
   suppliers: AddKeysSupplier[]
@@ -129,8 +129,7 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     (item) => item.id === values.supplierId
   )
   const missingSupplier = admin !== undefined && !supplier
-  const takesEgress = supplier?.isInternal === true
-  const egress = takesEgress ? (values.egress ?? '').trim() : ''
+  const egress = (values.egress ?? '').trim()
   const badEgress = invalidEgress(egress)
   const typeConfig = VENDOR_CHANNEL_TYPES.find(
     (item) => item.value === values.type
@@ -167,7 +166,6 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
 
   const submit = async () => {
     if (!canSubmit) return
-    // Only keys of an internal supplier carry an egress proxy.
     const request = buildAddKeysRequest({ ...values, egress })
     setSubmitting(true)
     try {
@@ -217,7 +215,6 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
                   ...current,
                   supplierId,
                   quotaGroupId: 0,
-                  egress: '',
                 }))
                 admin.onSupplierChange(supplierId)
               }}
@@ -232,42 +229,6 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-          </div>
-        )}
-        {takesEgress && (
-          <div className='grid gap-2'>
-            <Label htmlFor='vendor-key-egress'>{t('Egress proxy URL')}</Label>
-            <Input
-              id='vendor-key-egress'
-              type='password'
-              autoComplete='new-password'
-              spellCheck={false}
-              aria-invalid={badEgress}
-              aria-describedby={
-                badEgress ? 'vendor-key-egress-error' : 'vendor-key-egress-hint'
-              }
-              value={values.egress ?? ''}
-              onChange={(event) => set('egress', event.target.value)}
-            />
-            <p
-              id='vendor-key-egress-hint'
-              className='text-muted-foreground text-xs'
-            >
-              {t(
-                'Keys of an internal supplier are used only through this proxy; without one they are not used. It is stored encrypted and never shown again.'
-              )}
-            </p>
-            {badEgress && (
-              <p
-                id='vendor-key-egress-error'
-                className='text-destructive text-xs'
-                role='alert'
-              >
-                {t(
-                  'Enter an http, https, socks5 or socks5h proxy URL with no path, for example http://user:password@host:8080'
-                )}
-              </p>
-            )}
           </div>
         )}
         <div className='grid gap-2'>
@@ -351,6 +312,11 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
             {t('Comma separated. No model redirect is needed.')}
           </p>
         </div>
+        <EgressField
+          idPrefix='vendor-key'
+          value={values.egress ?? ''}
+          onChange={(value) => set('egress', value)}
+        />
         <KeyLimitFields
           idPrefix='vendor-key'
           values={values}

@@ -34,28 +34,14 @@ type Supplier struct {
 	Name      string `json:"name" gorm:"type:varchar(128);not null;default:''"`
 	TargetTPM int64  `json:"target_tpm" gorm:"type:bigint;not null;default:0"`
 	Status    int    `json:"status" gorm:"type:int;not null;default:1"`
-	// IsInternal marks a supplier of our own accounts. Only its keys may
-	// carry an egress proxy (channels.pool_egress), which the gateway then
-	// requires; no vendor account can act for it. It is set when the
-	// supplier is created and never changes.
-	IsInternal bool `json:"is_internal" gorm:"not null;default:false"`
-	// PoolEgress is the egress proxy list of an external supplier, set by
-	// root only: the encrypted (enc:v1:) JSON array of at most
-	// MaxSupplierEgress proxy URLs. The gateway pins each key of the supplier
-	// to one of them by consistent hashing; empty means the keys leave
-	// through the egress of the gateway's pool. It never leaves the server:
-	// EgressCount and EgressHosts are all an admin sees.
-	PoolEgress string `json:"-" gorm:"column:pool_egress;type:text;not null;default:''"`
-	// EgressCount and EgressHosts describe PoolEgress in a response: how
-	// many proxies, and the scheme, host and port of each. Not columns.
-	EgressCount int      `json:"egress_count" gorm:"-"`
-	EgressHosts []string `json:"egress_hosts" gorm:"-"`
-	CreatedAt   int64    `json:"created_at" gorm:"type:bigint;autoCreateTime"`
-	UpdatedAt   int64    `json:"updated_at" gorm:"type:bigint;autoUpdateTime"`
+	// IsInternal marks a supplier of our own accounts: the gateway serves
+	// its keys from the pools marked internal only, and no vendor account
+	// can act for it. It is set when the supplier is created and never
+	// changes.
+	IsInternal bool  `json:"is_internal" gorm:"not null;default:false"`
+	CreatedAt  int64 `json:"created_at" gorm:"type:bigint;autoCreateTime"`
+	UpdatedAt  int64 `json:"updated_at" gorm:"type:bigint;autoUpdateTime"`
 }
-
-// MaxSupplierEgress is the most egress proxies one supplier may have.
-const MaxSupplierEgress = 50
 
 // PoolModelMap maps one of our model names to the upstream model of a cloud
 // type in a region; region "*" is the fallback for every region the map does

@@ -337,7 +337,7 @@ func TestSupplierEgress(t *testing.T) {
 		{"root path dropped", "http://proxy.example:8080/", "http://proxy.example:8080"},
 		{"ipv6", "http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"},
 	} {
-		got, err := supplierEgress(test.raw)
+		got, err := supplierEgress(test.raw, false)
 		require.NoError(t, err, test.name)
 		assert.Equal(t, test.want, got, test.name)
 	}
@@ -360,12 +360,44 @@ func TestSupplierEgress(t *testing.T) {
 		{"two urls", "http://a.example:1,http://b.example:2/x"},
 		{"too long", "http://" + strings.Repeat("a", maxSupplierEgressBytes) + ".example"},
 	} {
-		got, err := supplierEgress(test.raw)
+		got, err := supplierEgress(test.raw, false)
 		require.Error(t, err, test.name)
 		assert.True(t, strings.HasPrefix(err.Error(), "invalid_egress"), "%s: %v", test.name, err)
 		assert.Empty(t, got, test.name)
 		assert.NotContains(t, err.Error(), "proxy.example", "the refusal does not repeat the URL: %s", test.name)
 	}
+}
+
+// A vendor's proxy must be a public address; an admin may name a private one.
+func TestSupplierEgressOfAVendorIsPublic(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:8080", "http://10.1.2.3:3128", "socks5://192.168.1.9:1080", "http://172.16.0.1:3128",
+		"http://169.254.169.254", "http://0.0.0.0:80", "http://[::1]:8080", "http://[fd00::1]:8080", "http://[fe80::1]:8080",
+		"http://localhost:8080", "http://LOCALHOST.:8080", "http://jump:3128", "http://proxy.local:3128",
+		"http://redis.default.svc.cluster.local:6379", "http://metadata.google.internal", "http://user:pass@10.0.0.7:3128",
+	} {
+		got, err := supplierEgress(raw, true)
+		require.Error(t, err, raw)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_egress"), "%s: %v", raw, err)
+		assert.Empty(t, got, raw)
+		assert.NotContains(t, err.Error(), "pass", "the refusal does not repeat the URL: %s", raw)
+
+		got, err = supplierEgress(raw, false)
+		require.NoError(t, err, "an admin may name a private address: %s", raw)
+		assert.NotEmpty(t, got, raw)
+	}
+	for _, raw := range []string{
+		"http://user:pass@proxy.example:8080", "socks5h://203.0.113.7:1080", "https://gw.proxy-vendor.com:22225",
+		"http://[2001:db8::1]:8080", "http://user-country-us-session-abc123:pass@pr.proxy-vendor.com:7777",
+	} {
+		got, err := supplierEgress(raw, true)
+		require.NoError(t, err, raw)
+		assert.Equal(t, raw, got)
+	}
+	// What is malformed is refused as malformed, whoever sends it.
+	_, err := supplierEgress("ftp://10.0.0.1", true)
+	require.Error(t, err)
+	assert.Equal(t, errInvalidEgress, err)
 }
 
 func TestSupplierEgressHost(t *testing.T) {

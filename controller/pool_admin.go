@@ -3,13 +3,10 @@ package controller
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -145,7 +142,7 @@ func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
 	// URL differ. A value that would be refused anyway is left to
 	// updateSupplierChannel.
 	if value, ok := requestData["egress"]; ok && value != nil {
-		if egress, err := supplierEgress(input.Egress); err == nil {
+		if egress, err := supplierEgress(input.Egress, false); err == nil {
 			if stored, readable := storedSupplierEgress(&origin); !readable || stored != egress {
 				return "egress", true
 			}
@@ -229,125 +226,12 @@ func ListPoolSuppliers(c *gin.Context) {
 		supplierDatabaseError(c, "list suppliers", err)
 		return
 	}
-	for i := range suppliers {
-		describeSupplierEgress(&suppliers[i])
-	}
 	common.ApiSuccess(c, suppliers)
 }
 
-var (
-	errSupplierEgressInternal = errors.New("egress_not_allowed: the keys of an internal supplier carry their own egress proxy")
-	errTooManySupplierEgress  = fmt.Errorf("too_many_egress: a supplier has at most %d egress proxies", model.MaxSupplierEgress)
-)
-
-// storedSupplierEgressList decrypts the egress proxy list of a supplier; ok
-// is false when it has one that cannot be read.
-func storedSupplierEgressList(supplier *model.Supplier) (list []string, ok bool) {
-	if supplier.PoolEgress == "" {
-		return nil, true
-	}
-	plain, err := common.DecryptPoolKey(supplier.PoolEgress)
-	if err != nil {
-		return nil, false
-	}
-	if err := common.Unmarshal([]byte(plain), &list); err != nil {
-		return nil, false
-	}
-	return list, true
-}
-
-// describeSupplierEgress fills what a response may say of a supplier's
-// egress proxies: their number, and the scheme, host and port of each, never
-// the credentials. An unreadable list counts as none.
-func describeSupplierEgress(supplier *model.Supplier) {
-	supplier.EgressCount, supplier.EgressHosts = 0, []string{}
-	list, ok := storedSupplierEgressList(supplier)
-	if !ok {
-		return
-	}
-	for _, egress := range list {
-		if parsed, err := url.Parse(egress); err == nil && parsed.Host != "" {
-			supplier.EgressHosts = append(supplier.EgressHosts, parsed.Scheme+"://"+parsed.Host)
-		}
-	}
-	supplier.EgressCount = len(list)
-}
-
-// SetPoolSupplierEgress replaces the egress proxy list of an external
-// supplier; an empty list clears it. Root only (the route carries RootAuth):
-// whoever sets a proxy sees every request and key that goes through it. The
-// gateway pins each key of the supplier to one proxy of the list by
-// consistent hashing, so a change moves only the keys of the proxies that
-// were added or removed, and those go through admission again. Each URL
-// follows the rules of a key's egress proxy (supplierEgress); repeated ones
-// are stored once; at most model.MaxSupplierEgress.
-func SetPoolSupplierEgress(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	var request struct {
-		Egress *[]string `json:"egress"`
-	}
-	if err := c.ShouldBindJSON(&request); err != nil || request.Egress == nil {
-		common.ApiError(c, errors.New("egress must be a list of proxy URLs; an empty list clears it"))
-		return
-	}
-	supplier, err := model.GetSupplierByID(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			common.ApiError(c, err)
-			return
-		}
-		supplierDatabaseError(c, "load supplier", err)
-		return
-	}
-	if supplier.IsInternal {
-		common.ApiError(c, errSupplierEgressInternal)
-		return
-	}
-	list := make([]string, 0, len(*request.Egress))
-	for _, raw := range *request.Egress {
-		egress, err := supplierEgress(raw)
-		if err != nil || egress == "" {
-			common.ApiError(c, errInvalidEgress)
-			return
-		}
-		if !slices.Contains(list, egress) {
-			list = append(list, egress)
-		}
-		// Checked as the list grows, so an oversized request stops early.
-		if len(list) > model.MaxSupplierEgress {
-			common.ApiError(c, errTooManySupplierEgress)
-			return
-		}
-	}
-	stored := ""
-	if len(list) > 0 {
-		plain, err := common.Marshal(list)
-		if err != nil {
-			supplierDatabaseError(c, "encode supplier egress", err)
-			return
-		}
-		if stored, err = common.EncryptPoolKey(string(plain)); err != nil {
-			supplierDatabaseError(c, "encrypt supplier egress", err)
-			return
-		}
-	}
-	if err := model.DB.Model(&model.Supplier{}).Where("id = ?", id).Update("pool_egress", stored).Error; err != nil {
-		supplierDatabaseError(c, "update supplier egress", err)
-		return
-	}
-	supplier.PoolEgress = stored
-	describeSupplierEgress(supplier)
-	common.ApiSuccess(c, supplier)
-}
-
 // errSupplierInternalImmutable refuses a change of suppliers.is_internal: an
-// external supplier turned internal would have every key stopped for want of
-// an egress proxy, and an internal one turned external would leave proxies
-// the gateway no longer reads.
+// supplier's keys are served by the gateway pools of its kind only, so a
+// change would take every one of its keys out of its pool.
 var errSupplierInternalImmutable = errors.New("is_internal is set when the supplier is created and cannot be changed")
 
 // CreatePoolSupplier creates a supplier. Only root may create an internal
@@ -378,7 +262,6 @@ func CreatePoolSupplier(c *gin.Context) {
 		supplierDatabaseError(c, "create supplier", err)
 		return
 	}
-	describeSupplierEgress(&supplier)
 	common.ApiSuccess(c, supplier)
 }
 
@@ -446,7 +329,6 @@ func UpdatePoolSupplier(c *gin.Context) {
 		supplierDatabaseError(c, "load supplier", err)
 		return
 	}
-	describeSupplierEgress(supplier)
 	common.ApiSuccess(c, supplier)
 }
 

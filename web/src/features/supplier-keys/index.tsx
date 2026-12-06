@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Network, Plus, RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,8 +25,6 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AddKeysDialog } from '@/features/vendor-keys/components/add-keys-dialog'
 import { useDebounce } from '@/hooks/use-debounce'
-import { ROLE } from '@/lib/roles'
-import { useAuthStore } from '@/stores/auth-store'
 
 import { DeleteQuotaGroupDialog } from './components/delete-quota-group-dialog'
 import { EditKeyLimitsDialog } from './components/edit-key-limits-dialog'
@@ -36,7 +34,6 @@ import {
 } from './components/quota-group-dialog'
 import { QuotaGroupKeysDialog } from './components/quota-group-keys-dialog'
 import { QuotaGroupsPanel } from './components/quota-groups-panel'
-import { SupplierEgressDialog } from './components/supplier-egress-dialog'
 import { SupplierKeysFiltersBar } from './components/supplier-keys-filters'
 import { SupplierKeysPagination } from './components/supplier-keys-pagination'
 import { SupplierKeysSummaryPanel } from './components/supplier-keys-summary'
@@ -47,7 +44,6 @@ import {
   useQuotaGroupsQuery,
 } from './hooks/use-quota-groups'
 import {
-  useInvalidatePoolSuppliers,
   usePoolSuppliersQuery,
   useSupplierKeysQuery,
 } from './hooks/use-supplier-keys'
@@ -62,10 +58,9 @@ const INITIAL_FILTERS: FilterState = { includeRemoved: false }
 
 /**
  * Admin view of every supplier's keys and quota groups. An admin adds keys
- * for any supplier, changes a key's limits, quota group and (for an internal
- * supplier's key) egress proxy, and manages the groups here; enabling and
- * removing keys still go through the Channels page. Root also sets the egress
- * proxy list of an external supplier.
+ * for any supplier, changes a key's limits, quota group and egress proxy, and
+ * manages the groups here; enabling and removing keys still go through the
+ * Channels page.
  */
 export function SupplierKeys() {
   const { t } = useTranslation()
@@ -82,12 +77,6 @@ export function SupplierKeys() {
   const [keysGroup, setKeysGroup] = useState<QuotaGroup | null>(null)
   const [adding, setAdding] = useState(false)
   const [addingSupplierId, setAddingSupplierId] = useState(0)
-  const [editingEgress, setEditingEgress] = useState(false)
-  // Only root sets a supplier's egress proxies; the backend checks again.
-  const isRoot = useAuthStore(
-    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
-  )
-  const invalidateSuppliers = useInvalidatePoolSuppliers()
   const keyword = useDebounce(keywordInput, 300)
   const filters = useMemo<SupplierKeysFilters>(
     () => ({ ...filterState, keyword }),
@@ -134,12 +123,6 @@ export function SupplierKeys() {
             />
             {t('Refresh')}
           </Button>
-          {isRoot && (
-            <Button variant='outline' onClick={() => setEditingEgress(true)}>
-              <Network className='size-4' />
-              {t('Supplier egress')}
-            </Button>
-          )}
           <Button onClick={() => setAdding(true)}>
             <Plus className='size-4' />
             {t('Add Key')}
@@ -223,15 +206,6 @@ export function SupplierKeys() {
           quotaGroups:
             addingSupplierId > 0 ? (addingGroupsQuery.data ?? []) : [],
           onSupplierChange: setAddingSupplierId,
-        }}
-      />
-      <SupplierEgressDialog
-        open={editingEgress}
-        suppliers={suppliers}
-        onOpenChange={setEditingEgress}
-        onSaved={() => {
-          void invalidateSuppliers()
-          void invalidate()
         }}
       />
       <EditKeyLimitsDialog

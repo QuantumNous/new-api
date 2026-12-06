@@ -12,17 +12,13 @@ import (
 
 // adminSupplierKeyView is a supplier key as an admin sees it in
 // GET /api/pool/keys: the vendor's supplierKeyView (which never carries the
-// key) plus the supplier it belongs to and, for a key of an internal
-// supplier, whether it has an egress proxy and that proxy's scheme, host and
-// port. The proxy URL itself is never returned.
+// key) plus the supplier it belongs to.
 type adminSupplierKeyView struct {
 	supplierKeyView
 	SupplierId       int    `json:"supplier_id"`
 	SupplierCode     string `json:"supplier_code"`
 	SupplierName     string `json:"supplier_name"`
 	SupplierInternal bool   `json:"supplier_is_internal"`
-	HasEgress        bool   `json:"has_egress"`
-	EgressHost       string `json:"egress_host"`
 }
 
 // poolKeySupplierSummary is one supplier's row of the keys summary.
@@ -138,8 +134,7 @@ func AdminListPoolKeys(c *gin.Context) {
 	for i, view := range views {
 		supplier := supplierByID[channels[i].SupplierId]
 		items[i] = adminSupplierKeyView{supplierKeyView: view, SupplierId: channels[i].SupplierId,
-			SupplierCode: supplier.Code, SupplierName: supplier.Name, SupplierInternal: supplier.IsInternal,
-			HasEgress: channels[i].PoolEgress != "", EgressHost: supplierEgressHost(channels[i])}
+			SupplierCode: supplier.Code, SupplierName: supplier.Name, SupplierInternal: supplier.IsInternal}
 	}
 	summary, err := buildPoolKeysSummary(scope, supplierByID)
 	if err != nil {
