@@ -404,8 +404,16 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	if aux.InlineDataSnake != nil {
 		p.InlineData = aux.InlineDataSnake
 	}
-	if aux.FileDataSnake != nil {
-		p.FileData = aux.FileDataSnake
+	if aux.FileDataSnake != nil && (aux.FileDataSnake.MimeType != "" || aux.FileDataSnake.FileUri != "") {
+		if p.FileData == nil {
+			p.FileData = &GeminiFileData{}
+		}
+		if aux.FileDataSnake.MimeType != "" {
+			p.FileData.MimeType = aux.FileDataSnake.MimeType
+		}
+		if aux.FileDataSnake.FileUri != "" {
+			p.FileData.FileUri = aux.FileDataSnake.FileUri
+		}
 	}
 	p.MediaProcessing = mergeRawJSON(p.MediaProcessing, aux.MediaProcessingSnake)
 	p.MediaResolution = mergeRawJSON(p.MediaResolution, aux.MediaResolutionSnake)

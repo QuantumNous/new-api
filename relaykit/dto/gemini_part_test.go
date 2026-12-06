@@ -196,6 +196,36 @@ func TestGeminiPartNullAndMixedFieldEdgeCases(t *testing.T) {
 		assert.Equal(t, "video/webm", part.FileData.MimeType)
 	})
 
+	t.Run("partial or null file_data merges without erasing camelCase fileData", func(t *testing.T) {
+		const nullOverride = `{
+			"fileData": {"fileUri": "gs://a.mp4", "mimeType": "video/mp4"},
+			"file_data": {"file_uri": null}
+		}`
+		var preserved GeminiPart
+		require.NoError(t, kitutil.Unmarshal([]byte(nullOverride), &preserved))
+		require.NotNil(t, preserved.FileData)
+		assert.Equal(t, "gs://a.mp4", preserved.FileData.FileUri)
+		assert.Equal(t, "video/mp4", preserved.FileData.MimeType)
+
+		const partialOverride = `{
+			"fileData": {"fileUri": "gs://a.mp4", "mimeType": "video/mp4"},
+			"file_data": {"mime_type": "video/webm"}
+		}`
+		var merged GeminiPart
+		require.NoError(t, kitutil.Unmarshal([]byte(partialOverride), &merged))
+		require.NotNil(t, merged.FileData)
+		assert.Equal(t, "gs://a.mp4", merged.FileData.FileUri)
+		assert.Equal(t, "video/webm", merged.FileData.MimeType)
+
+		const standaloneEmpty = `{"text": "hi", "file_data": {"file_uri": null, "mime_type": null}}`
+		var emptyPart GeminiPart
+		require.NoError(t, kitutil.Unmarshal([]byte(standaloneEmpty), &emptyPart))
+		assert.Nil(t, emptyPart.FileData)
+		encoded, err := kitutil.Marshal(&emptyPart)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"text": "hi"}`, string(encoded))
+	})
+
 	t.Run("file data mixed fields and empty snake_case fallback", func(t *testing.T) {
 		var mixed GeminiFileData
 		require.NoError(t, kitutil.Unmarshal([]byte(`{"fileUri": "gs://a.mp4", "mime_type": "video/mp4", "file_uri": ""}`), &mixed))
