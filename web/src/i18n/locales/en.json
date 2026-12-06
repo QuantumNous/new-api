@@ -7896,6 +7896,7 @@
     "The Base URL must have this format:": "The Base URL must have this format:",
     "Not needed with a Base URL": "Not needed with a Base URL",
     "After the address changes, the key is verified again and takes no traffic until it passes.": "After the address changes, the key is verified again and takes no traffic until it passes.",
+    "Azure APIM keys are no longer accepted, so the address cannot be changed.": "Azure APIM keys are no longer accepted, so the address cannot be changed.",
     "Batch upload (one key per line)": "Batch upload (one key per line)",
     "Bedrock InvokeModel (default)": "Bedrock InvokeModel (default)",
     "Bedrock Mantle": "Bedrock Mantle",

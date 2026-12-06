@@ -47,6 +47,7 @@ func assertInvalidBaseURL(t *testing.T, response vendorResponse, what string) {
 
 func TestVendorAzureBaseURL(t *testing.T) {
 	f := setupVendorChannelTest(t)
+	t.Setenv("VENDOR_AZURE_APIM_ENABLED", "true")
 
 	t.Run("an Azure key with an APIM base URL needs no azure_resource and drops one sent", func(t *testing.T) {
 		id := f.uploadOne(t, f.vendorAToken, azureKey("test-key-apim-1", map[string]any{"base_url": apimBaseURL,
@@ -318,6 +319,7 @@ func countChannels(count *int64) error {
 // every other key has it written empty.
 func TestVendorAzureBaseURLUpdateColumns(t *testing.T) {
 	f := setupVendorChannelTest(t)
+	t.Setenv("VENDOR_AZURE_APIM_ENABLED", "true")
 	apim := f.uploadOne(t, f.vendorAToken, azureKey("test-key-cols-apim", map[string]any{"base_url": apimBaseURL}))
 	resource := f.uploadOne(t, f.vendorAToken, azureKey("test-key-cols-res", map[string]any{"settings": `{"azure_resource":"res-1"}`}))
 	aws := f.uploadOne(t, f.vendorAToken, awsKey("test-key-cols-aws|us-east-1"))
@@ -354,6 +356,7 @@ func TestVendorAzureBaseURLUpdateColumns(t *testing.T) {
 // APIM key and ” for every other key.
 func TestGatewayFullReadCarriesBaseURL(t *testing.T) {
 	f := setupVendorChannelTest(t)
+	t.Setenv("VENDOR_AZURE_APIM_ENABLED", "true")
 	apim := f.uploadOne(t, f.vendorAToken, azureKey("test-key-read-apim", map[string]any{"base_url": apimBaseURL}))
 	resource := f.uploadOne(t, f.vendorAToken, azureKey("test-key-read-res", map[string]any{"settings": `{"azure_resource":"res-1"}`}))
 	aws := f.uploadOne(t, f.vendorAToken, awsKey("test-key-read-aws|us-east-1"))
@@ -375,4 +378,37 @@ func TestGatewayFullReadCarriesBaseURL(t *testing.T) {
 	assert.Contains(t, got, resource)
 	assert.Equal(t, "", got[resource], "a NULL base_url reads as ''")
 	assert.Equal(t, "", got[aws])
+}
+
+// 12-05: with VENDOR_AZURE_APIM_ENABLED unset the APIM form is off. An upload
+// with a base URL is refused and stores nothing; the resource form works; a
+// key stored while the form was on keeps its address through other edits but
+// cannot move to another one.
+func TestVendorAzureAPIMDisabledByDefault(t *testing.T) {
+	f := setupVendorChannelTest(t)
+	t.Setenv("VENDOR_AZURE_APIM_ENABLED", "true")
+	apim := f.uploadOne(t, f.vendorAToken, azureKey("test-key-off-apim", map[string]any{"base_url": apimBaseURL}))
+	t.Setenv("VENDOR_AZURE_APIM_ENABLED", "")
+
+	var before int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Count(&before).Error)
+	response, _, _ := f.upload(t, f.vendorAToken, "single", azureKey("test-key-off-new", map[string]any{"base_url": apimBaseURL}))
+	assert.False(t, response.Success)
+	assert.True(t, strings.HasPrefix(response.Message, "azure_apim_disabled"), response.Message)
+	var after int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Count(&after).Error)
+	assert.Equal(t, before, after, "a refused upload stores nothing")
+
+	resource := f.uploadOne(t, f.vendorAToken, azureKey("test-key-off-res", map[string]any{"settings": `{"azure_resource":"res-1"}`}))
+	assert.Empty(t, storedBaseURL(t, resource))
+
+	response = f.put(t, f.vendorAToken, apim, `"name":"apim-renamed"`)
+	require.True(t, response.Success, response.Message)
+	assert.Equal(t, apimBaseURL, storedBaseURL(t, apim), "other edits leave the address alone")
+	assert.Equal(t, "apim-renamed", loadChannel(t, apim).Name)
+
+	response = f.put(t, f.vendorAToken, apim, `"base_url":"https://other-apim.azure-api.net/cloud/v1/messages"`)
+	assert.False(t, response.Success)
+	assert.True(t, strings.HasPrefix(response.Message, "azure_apim_disabled"), response.Message)
+	assert.Equal(t, apimBaseURL, storedBaseURL(t, apim))
 }

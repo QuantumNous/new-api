@@ -38,6 +38,7 @@ import {
   VENDOR_CHANNEL_TYPES,
   VENDOR_OFFERED_CHANNEL_TYPES,
 } from '../constants'
+import { useAzureApimEnabled } from '../hooks/use-azure-apim-enabled'
 import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
 import {
   type AddKeysFormValues,
@@ -111,7 +112,11 @@ type AddKeysDialogProps = {
 
 export function AddKeysDialog(props: AddKeysDialogProps) {
   const { t } = useTranslation()
-  const [values, setValues] = useState<AddKeysFormValues>(INITIAL_VALUES)
+  const apimEnabled = useAzureApimEnabled()
+  const [formValues, setValues] = useState<AddKeysFormValues>(INITIAL_VALUES)
+  // With Azure APIM off the Base URL field is not shown, so nothing typed
+  // into it earlier may be validated or sent.
+  const values = apimEnabled ? formValues : { ...formValues, azureBaseUrl: '' }
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<AddKeysResult | null>(null)
   const admin = props.admin
@@ -283,7 +288,11 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
             ))}
           </NativeSelect>
         </div>
-        <TypeSettingsFields values={values} onChange={set} />
+        <TypeSettingsFields
+          values={values}
+          apimEnabled={apimEnabled}
+          onChange={set}
+        />
         <div className='flex items-center gap-2'>
           <Switch
             id='vendor-key-batch'
@@ -381,6 +390,8 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
 
 type TypeSettingsFieldsProps = {
   values: AddKeysFormValues
+  /** Show the Base URL field of an Azure key (Azure APIM). */
+  apimEnabled: boolean
   onChange: <K extends keyof AddKeysFormValues>(
     field: K,
     value: AddKeysFormValues[K]
@@ -416,43 +427,45 @@ function TypeSettingsFields(props: TypeSettingsFieldsProps) {
     const badBaseUrl = invalidAzureBaseUrl(props.values)
     return (
       <div className='grid gap-4 sm:grid-cols-2'>
-        <div className='grid gap-2 sm:col-span-2'>
-          <Label htmlFor='vendor-key-azure-base-url'>{t('Base URL')}</Label>
-          <Input
-            id='vendor-key-azure-base-url'
-            placeholder={AZURE_BASE_URL_PLACEHOLDER}
-            autoComplete='off'
-            spellCheck={false}
-            aria-invalid={badBaseUrl}
-            aria-describedby={
-              badBaseUrl
-                ? 'vendor-key-azure-base-url-error'
-                : 'vendor-key-azure-base-url-hint'
-            }
-            value={props.values.azureBaseUrl}
-            onChange={(event) =>
-              props.onChange('azureBaseUrl', event.target.value)
-            }
-          />
-          <p
-            id='vendor-key-azure-base-url-hint'
-            className='text-muted-foreground text-xs'
-          >
-            {t(
-              'Optional. With a Base URL the key connects through Azure APIM and needs no resource name. Only this address format is supported.'
-            )}
-          </p>
-          {badBaseUrl && (
+        {props.apimEnabled && (
+          <div className='grid gap-2 sm:col-span-2'>
+            <Label htmlFor='vendor-key-azure-base-url'>{t('Base URL')}</Label>
+            <Input
+              id='vendor-key-azure-base-url'
+              placeholder={AZURE_BASE_URL_PLACEHOLDER}
+              autoComplete='off'
+              spellCheck={false}
+              aria-invalid={badBaseUrl}
+              aria-describedby={
+                badBaseUrl
+                  ? 'vendor-key-azure-base-url-error'
+                  : 'vendor-key-azure-base-url-hint'
+              }
+              value={props.values.azureBaseUrl}
+              onChange={(event) =>
+                props.onChange('azureBaseUrl', event.target.value)
+              }
+            />
             <p
-              id='vendor-key-azure-base-url-error'
-              className='text-destructive text-xs'
-              role='alert'
+              id='vendor-key-azure-base-url-hint'
+              className='text-muted-foreground text-xs'
             >
-              {t('The Base URL must have this format:')}{' '}
-              {AZURE_BASE_URL_PLACEHOLDER}
+              {t(
+                'Optional. With a Base URL the key connects through Azure APIM and needs no resource name. Only this address format is supported.'
+              )}
             </p>
-          )}
-        </div>
+            {badBaseUrl && (
+              <p
+                id='vendor-key-azure-base-url-error'
+                className='text-destructive text-xs'
+                role='alert'
+              >
+                {t('The Base URL must have this format:')}{' '}
+                {AZURE_BASE_URL_PLACEHOLDER}
+              </p>
+            )}
+          </div>
+        )}
         <div className='grid gap-2'>
           <Label htmlFor='vendor-key-azure-resource'>
             {t('Azure resource name')}
