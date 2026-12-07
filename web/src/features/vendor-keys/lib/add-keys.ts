@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  AZURE_RESOURCE_PATTERN,
   KEY_REJECTION_LABEL_KEYS,
   MAX_KEYS_PER_UPLOAD,
   VENDOR_CHANNEL_TYPE,
@@ -98,6 +99,17 @@ export function missingAzureTarget(values: AddKeysFormValues): boolean {
     azureBaseUrlOf(values) === '' &&
     !values.azureResource.trim()
   )
+}
+
+/**
+ * A resource name was entered but is not one the backend takes (for example
+ * the full address, or upper-case letters). With a Base URL it is not used.
+ */
+export function invalidAzureResource(values: AddKeysFormValues): boolean {
+  if (values.type !== VENDOR_CHANNEL_TYPE.AZURE) return false
+  if (azureBaseUrlOf(values) !== '') return false
+  const resource = values.azureResource.trim()
+  return resource !== '' && !AZURE_RESOURCE_PATTERN.test(resource)
 }
 
 /** The settings JSON of the channel type, only the fields that apply. */
