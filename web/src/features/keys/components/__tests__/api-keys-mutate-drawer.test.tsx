@@ -134,9 +134,8 @@ async function renderCreateDrawer(): Promise<void> {
   )
   await waitFor(
     () => {
-      const saveButton = findButton('Create', false)
-      expect(saveButton).toBeEnabled()
-      expect(findButton('Save changes', false)).toBeNull()
+      expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled()
+      expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
     },
     { timeout: 1500 }
   )
