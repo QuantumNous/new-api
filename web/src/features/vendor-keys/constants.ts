@@ -47,6 +47,7 @@ export const CHANNEL_STATUS = { ENABLED: 1, DISABLED: 2 } as const
 
 export const VENDOR_CHANNEL_TYPE = {
   AZURE: 3,
+  OPENROUTER: 20,
   ANTHROPIC: 14,
   AWS: 33,
   VERTEX: 41,
@@ -86,6 +87,11 @@ export const VENDOR_CHANNEL_TYPES: {
     labelKey: 'Vercel AI Gateway',
     keyHintKey: 'Vercel AI Gateway API key',
   },
+  {
+    value: VENDOR_CHANNEL_TYPE.OPENROUTER,
+    labelKey: 'OpenRouter',
+    keyHintKey: 'Starts with sk-or-',
+  },
 ]
 
 /**
@@ -96,8 +102,29 @@ export const VENDOR_CHANNEL_TYPES: {
  * exist still show with their label.
  */
 export const VENDOR_OFFERED_CHANNEL_TYPES = VENDOR_CHANNEL_TYPES.filter(
-  (item) => item.value !== VENDOR_CHANNEL_TYPE.VERCEL
+  (item) =>
+    item.value !== VENDOR_CHANNEL_TYPE.VERCEL &&
+    item.value !== VENDOR_CHANNEL_TYPE.OPENROUTER
 )
+
+/**
+ * The types only a key of an internal supplier (our own account) may have
+ * (12-07): the backend accepts them for an internal supplier whatever
+ * VENDOR_ALLOWED_CHANNEL_TYPES says, and refuses them to vendors.
+ */
+export const INTERNAL_ONLY_CHANNEL_TYPES: number[] = [
+  VENDOR_CHANNEL_TYPE.OPENROUTER,
+]
+
+/** The types the Add Key dialog offers for a supplier, internal or not. */
+export function offeredChannelTypes(internal: boolean) {
+  if (!internal) return VENDOR_OFFERED_CHANNEL_TYPES
+  return VENDOR_CHANNEL_TYPES.filter(
+    (item) =>
+      VENDOR_OFFERED_CHANNEL_TYPES.includes(item) ||
+      INTERNAL_ONLY_CHANNEL_TYPES.includes(item.value)
+  )
+}
 
 export function channelTypeLabelKey(type: number): string {
   return (
@@ -179,4 +206,5 @@ export const QUOTA_GROUP_CLOUD_LABEL_KEYS: Record<string, string> = {
   gcp: 'Google Vertex AI',
   anthropic: 'Anthropic',
   vercel: 'Vercel AI Gateway',
+  openrouter: 'OpenRouter',
 }

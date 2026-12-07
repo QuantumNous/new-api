@@ -173,7 +173,7 @@ func VendorAddChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	createSupplierChannels(c, vendorSupplierID(c), request, true)
+	createSupplierChannels(c, vendorSupplierID(c), false, request, true)
 }
 
 func VendorUpdateChannel(c *gin.Context) {

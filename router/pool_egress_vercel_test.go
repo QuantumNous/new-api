@@ -563,3 +563,68 @@ func TestVercelSupplierKeys(t *testing.T) {
 		assert.Equal(t, 1, loadChannel(t, f.platformID).Type)
 	})
 }
+
+// An OpenRouter key is ours only (12-07): a key of an internal supplier is
+// accepted whatever VENDOR_ALLOWED_CHANNEL_TYPES says; a vendor's, or an
+// admin's for an external supplier, is refused until 20 is allowed.
+func TestOpenRouterSupplierKeys(t *testing.T) {
+	f := setupVendorChannelTest(t)
+	openRouterKey := func(key string, fields map[string]any) map[string]any {
+		channel := map[string]any{"type": constant.ChannelTypeOpenRouter, "key": key, "models": "claude-o"}
+		for name, value := range fields {
+			channel[name] = value
+		}
+		return channel
+	}
+	_, response := f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken,
+		`{"model":"claude-o","cloud_type":"openrouter","upstream_model":"anthropic/claude-o"}`)
+	require.True(t, response.Success, response.Message)
+	var entry model.PoolModelMap
+	require.NoError(t, common.Unmarshal(response.Data, &entry))
+	assert.Equal(t, model.PoolCloudOpenRouter, entry.CloudType)
+	assert.Equal(t, model.PoolModelMapAnyRegion, entry.Region)
+
+	t.Run("a key of an internal supplier is accepted", func(t *testing.T) {
+		id := f.uploadOne(t, f.rootToken, openRouterKey(" sk-or-v1-test-key-internal-0001\n", map[string]any{
+			"egress": testEgress, "base_url": "https://evil.example", "settings": `{"azure_resource":"evil"}`}))
+		stored := loadChannel(t, id)
+		assert.Equal(t, constant.ChannelTypeOpenRouter, stored.Type)
+		assert.Equal(t, f.internal.Id, stored.SupplierId)
+		assert.Equal(t, "sk-or-v1-test-key-internal-0001", storedPlainKey(t, id))
+		assert.Equal(t, "", storedBaseURL(t, id), "the address is the gateway's")
+		assert.Contains(t, []string{"", "{}"}, stored.OtherSettings, "OpenRouter has no settings")
+		assert.Equal(t, "", stored.PoolRegion, "OpenRouter has no region")
+		assert.Equal(t, testEgress, storedEgress(t, id))
+		assert.Equal(t, float64(constant.ChannelTypeOpenRouter), f.adminKeyViews(t)[id]["type"])
+
+		response, data, _ := f.upload(t, f.rootToken, "single", openRouterKey("test-key-not-openrouter-0001", nil))
+		_ = response
+		assert.Nil(t, data.ID, "a key without the sk-or- prefix is not created")
+	})
+
+	t.Run("a vendor cannot upload one", func(t *testing.T) {
+		response, _, _ := f.upload(t, f.vendorAToken, "single", openRouterKey("sk-or-v1-test-key-vendor-0001", nil))
+		assert.False(t, response.Success)
+		assert.Contains(t, response.Message, "not allowed")
+		assert.NotContains(t, response.Message, ",20", "the type is not named as allowed to a vendor")
+	})
+
+	t.Run("an admin cannot upload one for an external supplier", func(t *testing.T) {
+		response, _, _ := f.upload(t, f.rootToken, "single",
+			openRouterKey("sk-or-v1-test-key-external-0001", map[string]any{"supplier_id": f.supplierA.Id}))
+		assert.False(t, response.Success)
+		assert.Contains(t, response.Message, "not allowed")
+	})
+
+	t.Run("VENDOR_ALLOWED_CHANNEL_TYPES opens it to vendors", func(t *testing.T) {
+		t.Setenv("VENDOR_ALLOWED_CHANNEL_TYPES", "33,3,41,14,20")
+		id := f.uploadOne(t, f.vendorAToken, openRouterKey("sk-or-v1-test-key-vendor-0002", nil))
+		assert.Equal(t, f.supplierA.Id, loadChannel(t, id).SupplierId)
+	})
+
+	t.Run("no response carries the key", func(t *testing.T) {
+		recorder, _ := f.call(t, http.MethodGet, "/api/pool/keys?p=1&page_size=100", f.rootToken, "")
+		require.Equal(t, http.StatusOK, recorder.Code)
+		assert.NotContains(t, recorder.Body.String(), "sk-or-v1-test-key")
+	})
+}

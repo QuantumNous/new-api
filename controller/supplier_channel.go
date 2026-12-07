@@ -332,11 +332,24 @@ func vendorAllowedChannelTypes() []int {
 // background, which would send a supplier key upstream.
 var vendorDeniedChannelTypes = []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeCodex}
 
+// internalChannelTypes are the types a key of an internal supplier (our own
+// account) may have besides the allowed ones: they are held back from vendors,
+// not from us.
+var internalChannelTypes = []int{constant.ChannelTypeOpenRouter}
+
 // checkVendorChannelType refuses a type a supplier channel may not have, and
-// names the ones it may.
-func checkVendorChannelType(channelType int) error {
+// names the ones it may. internal says the supplier is an internal one.
+func checkVendorChannelType(channelType int, internal bool) error {
+	types := vendorAllowedChannelTypes()
+	if internal {
+		for _, internalType := range internalChannelTypes {
+			if !slices.Contains(types, internalType) {
+				types = append(types, internalType)
+			}
+		}
+	}
 	allowed := make([]string, 0)
-	for _, allowedType := range vendorAllowedChannelTypes() {
+	for _, allowedType := range types {
 		if poolCloudType(allowedType) != "" && !slices.Contains(vendorDeniedChannelTypes, allowedType) {
 			allowed = append(allowed, strconv.Itoa(allowedType))
 		}
@@ -522,7 +535,8 @@ type supplierKeyRejection struct {
 // key field (splitSupplierKeys). Each key is checked and created on its own;
 // one that fails goes to rejected with its reason and the others are still
 // created. mapped requires every model to be in pool_model_map (vendors).
-func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddChannelRequest, mapped bool) {
+// internal says the supplier is an internal one, which may hold more types.
+func createSupplierChannels(c *gin.Context, supplierID int, internal bool, request supplierAddChannelRequest, mapped bool) {
 	if !model.PoolRevSupported() {
 		common.ApiError(c, model.ErrPoolRevUnsupported)
 		return
@@ -532,7 +546,7 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := checkVendorChannelType(input.Type); err != nil {
+	if err := checkVendorChannelType(input.Type, internal); err != nil {
 		common.ApiError(c, err)
 		return
 	}

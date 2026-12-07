@@ -36,7 +36,8 @@ import {
   MAX_KEYS_PER_UPLOAD,
   VENDOR_CHANNEL_TYPE,
   VENDOR_CHANNEL_TYPES,
-  VENDOR_OFFERED_CHANNEL_TYPES,
+  INTERNAL_ONLY_CHANNEL_TYPES,
+  offeredChannelTypes,
 } from '../constants'
 import { useAzureApimEnabled } from '../hooks/use-azure-apim-enabled'
 import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
@@ -129,6 +130,8 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     (item) => item.id === values.supplierId
   )
   const missingSupplier = admin !== undefined && !supplier
+  // A vendor's dialog has no supplier, and is never an internal one.
+  const offeredTypes = offeredChannelTypes(supplier?.isInternal === true)
   const egress = (values.egress ?? '').trim()
   const badEgress = invalidEgress(egress)
   const typeConfig = VENDOR_CHANNEL_TYPES.find(
@@ -211,10 +214,19 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
               value={String(values.supplierId ?? 0)}
               onChange={(event) => {
                 const supplierId = Number(event.target.value)
+                const internal =
+                  admin.suppliers.find((item) => item.id === supplierId)
+                    ?.isInternal === true
                 setValues((current) => ({
                   ...current,
                   supplierId,
                   quotaGroupId: 0,
+                  // A type of ours only does not stay chosen for a vendor.
+                  type:
+                    !internal &&
+                    INTERNAL_ONLY_CHANNEL_TYPES.includes(current.type)
+                      ? INITIAL_VALUES.type
+                      : current.type,
                 }))
                 admin.onSupplierChange(supplierId)
               }}
@@ -242,7 +254,7 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
               set('quotaGroupId', 0)
             }}
           >
-            {VENDOR_OFFERED_CHANNEL_TYPES.map((item) => (
+            {offeredTypes.map((item) => (
               <NativeSelectOption key={item.value} value={String(item.value)}>
                 {t(item.labelKey)}
               </NativeSelectOption>

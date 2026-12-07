@@ -87,6 +87,7 @@ export type QuotaGroupCloudType =
   | 'gcp'
   | 'anthropic'
   | 'vercel'
+  | 'openrouter'
 
 export type QuotaGroupLimit = {
   model: string

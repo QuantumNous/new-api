@@ -59,6 +59,12 @@
 | --- | --- | --- | --- |
 | 15 | 用户 12-03 定：平台支持给 Azure 类账号配 `base_url`，只收 `https://<name>.azure-api.net/cloud/v1/messages` 这种形态 | Azure（`type` 3）的供应商渠道多一种形态：上 key 时带 `base_url`（Azure API Management 地址，去首尾空白和末尾一个 `/` 后须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`，大小写敏感，否则整个请求拒绝，`message` 以 `invalid_base_url` 开头），存进 `channels.base_url`；这时 `settings.azure_resource` 不必填，带了也丢弃。不带 `base_url` 的 Azure 行与之前完全一样（`azure_resource` 必填，`base_url` 为空）。`PUT` 可以把 APIM 行的 `base_url` 改成另一个合法地址（不带或 `null` = 不改；不合格或清空回 `invalid_base_url`；管理员改地址要渠道敏感写权限），但两种形态不能互转：资源名形态的行带非空 `base_url` 回 `credential_immutable`；key 本身和 `type` 仍不能改。网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量。其余类型照旧：传了也忽略，`base_url` 恒为空。号商与管理员的 key 列表、详情多返回 `base_url`。网关要读 Azure 行的 `base_url`：非空时用 `Ocp-Apim-Subscription-Key` 头把请求发到这个地址。不加列、不迁移（`base_url` 是原版就有的列） | 第 2、7 节 |
 
+## 变更记录（12-07，号池支持 OpenRouter 的 key，只给内部供应商）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 20 | 用户 12-07 定：先做能力，默认对供应商关闭，我们自己的内部账号可用 | 供应商渠道多一种类型：`20`（New API 原有的 `ChannelTypeOpenRouter`），云类型 `openrouter`。明文是一段以 `sk-or-` 开头、不含空白的 API key；没有 `settings`、没有区域（`pool_region = ''`，模型映射用 `region = '*'` 的行，`upstream_model` 写 OpenRouter 的模型标识，如 `anthropic/claude-opus-4.5`），`base_url` 恒为空（地址由网关写死）。`pool_model_map.cloud_type`、`quota_groups.cloud_type` 多一个合法值 `openrouter`。**谁能上**：内部供应商（`suppliers.is_internal = true`）的 key 一律接受，不看 `VENDOR_ALLOWED_CHANNEL_TYPES`；外部供应商的 key（号商自己上，或管理员替外部供应商上）整个请求拒绝，和其它不允许的类型同一个报错。`20` 不在 `VENDOR_ALLOWED_CHANNEL_TYPES` 的代码默认值里，部署清单也不加。要对号商放开：两个 Deployment 的这个变量加 `20`，网关的 `pool_store.openrouter_vendor_enabled` 改成 `true`，「添加 Key」的类型下拉放开。**为什么先不给号商**：OpenRouter 是聚合商，账号的主人能在后台挂私有端点（挂在同一个模型名下、对这个账号优先）和自带 key，请求实际去哪由账号设置和请求参数共同决定；网关在请求里写死 `provider.only: ["anthropic"]`、`allow_fallbacks: false`，但这一条还没有用真实账号验证过。**网关的配合**：`type = 20` 的行按 OpenRouter 形态解析，请求发到 `https://openrouter.ai/api/v1/messages`（Anthropic Messages 格式，`Authorization: Bearer`）；外部供应商的这类 key 在开关关着时只同步，不准入、不调度，`key_stats` 留在待验证、不写原因。不加列、不迁移。平台渠道（`supplier_id = 0`）的类型 `20` 是原版功能，不受影响 | 第 2、5、7 节 |
+
 ## 变更记录（12-07，每把 key 可以配一个出口代理；12-04，Vercel 类型先不放开）
 
 | # | 依据 | 改了什么 | 本文位置 |
@@ -119,7 +125,7 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 | --- | --- | --- |
 | `id` | bigint | key 的编号，等于 `key_stats.channel_id`。**同一个 `id` 的 key 本身永远不变**（New API 拒绝改凭证，第 7 节），换凭证 = 旧行下线 + 新行；Azure 行的地址（`base_url`）可能变（12-03，见下） |
 | `supplier_id` | bigint | 所属供应商，`suppliers.id`；`> 0` |
-| `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`），`1001` = Vercel AI Gateway（`cloud_type=vercel`，12-03）。不会变 |
+| `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`），`1001` = Vercel AI Gateway（`cloud_type=vercel`，12-03），`20` = OpenRouter（`cloud_type=openrouter`，12-07，只有内部供应商的 key 可能是这个类型，变更记录第 20 条）。不会变 |
 | `key` | text | **密文**，格式见第 4 节。明文格式见下面「明文格式」表。不会变 |
 | `status` | bigint | `1` 启用；`2` 禁用（号商或管理员手动停用，或已下线）；供应商渠道不会出现 `3` |
 | `models` | text | 逗号分隔的我们的模型名；号商上的 key 每个名字在 `pool_model_map` 里都有该 `cloud_type` 的启用行（任一 `region`） |
@@ -148,6 +154,7 @@ Azure 行的 `base_url` 网关要读（12-03，见上表）；其余类型的 `b
 | `41` GCP，`vertex_key_type=api_key` | API key | 非空、无空白、不是 JSON |
 | `14` Anthropic | API key | 以 `sk-ant-` 开头、无空白；`sk-ant-admin` 开头的管理 key 拒绝 |
 | `1001` Vercel AI Gateway（12-03） | API key | 非空、无空白；不按前缀校验 |
+| `20` OpenRouter（12-07） | API key | 以 `sk-or-` 开头、无空白 |
 
 New API 存的明文去掉了首尾空白。
 
@@ -303,7 +310,7 @@ CREATE UNIQUE INDEX idx_suppliers_code ON suppliers (code);
 CREATE TABLE pool_model_map (
     id             BIGSERIAL PRIMARY KEY,
     model          VARCHAR(255) NOT NULL,             -- 我们的模型名（channels.models 里的名字）
-    cloud_type     VARCHAR(16)  NOT NULL,             -- aws / azure / gcp / anthropic / vercel
+    cloud_type     VARCHAR(16)  NOT NULL,             -- aws / azure / gcp / anthropic / vercel / openrouter
     region         VARCHAR(64)  NOT NULL DEFAULT '*', -- 区域或区域组（us-east-1、europe-west4、eastus、eu…）；'*' = 兜底
     upstream_model VARCHAR(255) NOT NULL,             -- 该云、该区域上的模型或部署名
     enabled        BOOLEAN      NOT NULL DEFAULT true,
@@ -419,7 +426,7 @@ CREATE TABLE quota_groups (
     id                  BIGSERIAL     PRIMARY KEY,
     supplier_id         BIGINT        NOT NULL,                -- = suppliers.id；号商只看得到、只改得了本家的组
     name                VARCHAR(64)   NOT NULL,                -- 同一家内唯一（网关不用）
-    cloud_type          VARCHAR(16)   NOT NULL,                -- aws / azure / gcp / anthropic / vercel
+    cloud_type          VARCHAR(16)   NOT NULL,                -- aws / azure / gcp / anthropic / vercel / openrouter
     region              VARCHAR(64)   NOT NULL DEFAULT '*',    -- '*' = 不限区域；否则组内 key 都是这个区域
     aws_api_type        VARCHAR(16)   NOT NULL DEFAULT '',     -- aws 组：invoke_model / mantle（恒有值）；其它云 ''
     account_fingerprint VARCHAR(64)   NOT NULL DEFAULT '',     -- 账号标识的 HMAC（New API 本期不写，空串 = 未知）；网关用它识别同账号
@@ -658,7 +665,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 
 - `single` 取一把；`batch` 和 `multi_to_single` 都拆成一把一条：GCP 服务账号按 JSON 数组拆（每个元素一把，元素可以是对象或 JSON 字符串），其余按换行拆；空行、空元素跳过。不会建原版的多 key 渠道。
 - 一次最多 `VENDOR_MAX_KEYS_PER_REQUEST` 把（默认 500，按跳过空项后的数量算），超过时整个请求拒绝。
-- 整个请求拒绝的情况：类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES`（默认 `33,3,41,14`；报错里列出允许的类型）、Azure 的 `base_url` 不合格（12-03，`message` 以 `invalid_base_url` 开头，见下）、settings 不合格（例如 `aws_api_type` 不是 `invoke_model` / `mantle`，报错以 `invalid_format:` 开头）、模型不在映射表、额度为负、GCP 批量不是 JSON 数组、加密或指纹密钥没配置、超过上限。
+- 整个请求拒绝的情况：类型不在 `VENDOR_ALLOWED_CHANNEL_TYPES`（默认 `33,3,41,14`；报错里列出允许的类型。12-07：内部供应商的 key 另外允许 `20` OpenRouter，不看这个变量）、Azure 的 `base_url` 不合格（12-03，`message` 以 `invalid_base_url` 开头，见下）、settings 不合格（例如 `aws_api_type` 不是 `invoke_model` / `mantle`，报错以 `invalid_format:` 开头）、模型不在映射表、额度为负、GCP 批量不是 JSON 数组、加密或指纹密钥没配置、超过上限。
 - 其余逐把处理：合格的建成，不合格的进 `rejected`。`reason` 只有四种：`invalid_format`（格式不对）、`unsupported_type`（凭证合法但不是我们收的种类：GCP 的 `type` 不是 `service_account`、Anthropic 管理 key）、`credential_unavailable`（第 4.1 节的重复）、`quota_group_mismatch`（12-02：这把 key 与请求指定的配额组不符，见下）。任何报错和原因里都不出现凭证的片段。
 - 12-02：`channel.quota_group_id` 可选，`> 0` 时把建成的 key 放进这个组。组不是这家的（或不存在）时整个请求拒绝，`message` 以 `quota_group_not_found` 开头。每把 key 要与组相符，否则进 `rejected`（`quota_group_mismatch`）：云类型相同；AWS 的 `aws_api_type` 相同；组 `region = '*'`，或等于 key 的区域（AWS 明文末段、GCP `vertex_region`；Azure、Anthropic 没有区域，只能进 `*` 组）。建成的 key 同时写 `pool_region`。
 - 12-05：`VENDOR_AZURE_APIM_ENABLED` 不为 `true` 时（默认），Azure 带合法 `base_url` 的请求整个拒绝，`message` 以 `azure_apim_disabled` 开头（变更记录第 16 条）；下一条说的是开关打开时的行为。
@@ -680,7 +687,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | 字段 | 来源 |
 | --- | --- |
 | `id`、`name`、`remark`、`type`、`status`、`models`、`tag`、`settings` | `channels` |
-| `cloud_type` | `channels.type`：`33`→`aws`，`3`→`azure`，`41`→`gcp`，`14`→`anthropic`，`1001`→`vercel` |
+| `cloud_type` | `channels.type`：`33`→`aws`，`3`→`azure`，`41`→`gcp`，`14`→`anthropic`，`1001`→`vercel`，`20`→`openrouter` |
 | `aws_api_type` | 仅 AWS：`settings.aws_api_type`，没有时为 `invoke_model`；其它类型不返回这个字段 |
 | `pool_status` | `pool_removed_at > 0` → `removed`；否则 `pool_standby = true` → `standby`；否则 `key_stats.state`，无行或表外取值为 `pending` |
 | `pool_reason` | `key_stats.state_reason`，原样透传；下线且网关尚未写 `removed` 时为 `removed` |
@@ -848,4 +855,5 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 12-03 号池请求日志（变更记录第 12 条）：`router/pool_request_logs_test.go` 在 SQLite 和 PG 16 一次性容器上都通过，表用的是从本文第 5.2 节读出的 DDL 原文（SQLite 上把 `bigserial PRIMARY KEY` 换成 `INTEGER PRIMARY KEY AUTOINCREMENT`、`timestamptz` 换成 `TIMESTAMP`）。覆盖：表不存在时列表空、统计全 0；号商只看到本家（别家的 `channel_id` 查不到，`supplier_id` 参数忽略，关联名字只在本家找）；管理员看全部、`supplier_id` 过滤、`supplier_name` 只在管理员接口出现；`channel_id`、`model_name`（`model` 或 `upstream_model`）、`quota_group_id`（含 `0`）、`type`、`outcome`、`request_id` 逐个与组合；时间范围默认 24 小时、两端都含、31 天上限；`created_at DESC, id DESC`；`page_size` 默认 20、上限 100；统计的求和、计数与最近 60 秒的 `rpm`、`tpm`（忽略时间范围、其它筛选照常）；未登录 401、没权限 403。`TestPoolRequestLogsSQLMatchesContract` 保证 `sql/02c` 与第 5.2 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`，只建最小的 `channels`、`suppliers`）：跑 03 后 90 的三项新核对为 `missing`；跑 02c（重复两遍，第二遍只有 already exists NOTICE）后三项一致，没有重跑 03；`SET ROLE gateway_pool` 后用 `INSERT ... SELECT FROM unnest(...)` 写两行、`SELECT`、按第 5.2 节的 `ctid IN (SELECT ... LIMIT 5000)` 删掉 30 天前的那行都成功。
 - 12-03 号池消耗统计（变更记录第 14 条）：`router/pool_usage_hourly_test.go` 在 SQLite 和 PG 16 一次性容器上都通过（PG 上另以会话时区 `Asia/Kolkata`（+05:30）重跑一遍，结果相同），表用的是从本文第 5.3 节读出的 DDL 原文（SQLite 上把 `timestamptz` 换成 `TIMESTAMP`、`now()` 换成 `CURRENT_TIMESTAMP`）。汇总任务：两张表任一不存在时跳过、不写 `options`；首次从 now − 30 天（取整到整点）跑到当前小时 + 1，按天分批，汇总表逐行与 Go 里按同一规则算的期望值一致（`supplier_id`、`quota_group_id` 取最新一行，`cloud_type`、`region` 来自 `channels`，渠道不在了为空）；水位 = `to − 3h`、`LastRunAt` = 本轮时间；重跑结果不变；回看 3 小时内的晚到数据被收进、更早的不收，把水位拨回 10 小时（模拟停机）后收进；水位早于 30 天时从 30 天起；30 天前的明细永不进表；`source = 1` 的行不被覆盖；某批失败时整批回滚（删掉的行还在）、水位与 `LastRunAt` 不动，下一轮从同一水位补上；PG 上另一个连接持有 advisory 锁时本轮跳过、不写 `options`。接口：号商只见本家（别家的 `channel_ids` 查不到、`supplier_id` 参数忽略）；管理员看全部、`supplier_id` 过滤，`supplier_name`、`health`（`lag_seconds`、`zero_cost_hours`）只在管理员接口出现；`hour` / `day` 两种粒度、`dim=key|group|all`、`split_model` 的每一行与按汇总表算的期望值逐行一致，`totals` 与直接对 `pool_request_logs`（加 `source = 1` 的行）求和一致；UTC 15:30 归入北京时间前一天、UTC 16:30 归入当天；`group_totals`、`totals` 与行求和一致，`success_rate`；`source` 四种取值；`in_progress`；`include_zero` 的零行位置、计数与分页（`page_size` 取 1–4 逐页拼起来与一页全取相同），平台渠道不出现；`model`、`quota_group_id`（含 0）、`cloud_type`、`region`、`channel_ids` 筛选；`page_size` 默认 50、上限 200；整点、北京时间 0 点、31 / 366 天上限、`tz`、`dim`、布尔值、`channel_ids` 个数等校验；导出的表头（三种 `dim`、`split_model`）、BOM、行数、顺序、逐格内容、结束时间写次日 `00:00`、文件名（按天；按小时含 `T2400`；RFC 5987 编码；管理员不填 `supplier_id` 为 `all`）、公式前缀；未登录 401、没权限 403。`TestPoolUsageHourlySQLMatchesContract` 保证 `sql/02d` 与第 5.3 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`）：以 `newapi_app` 跑 02d 两遍（第二遍只有 already exists NOTICE），90 的新核对项 `pool_usage_hourly exists, owner` 为 `newapi_app`。
 - 12-03 Azure APIM `base_url`（变更记录第 15 条）：`router/vendor_azure_base_url_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierBaseURL` 在 SQLite 上通过（本条未在 PG 上跑）。覆盖：Azure 带合法 `base_url` 不带 `azure_resource` 建成、带了 `azure_resource`（含不合格的）丢弃；首尾空白与末尾 `/` 规范化；`http`、其它域名、`.azure-api.net.evil.com`、其它路径、query、fragment、端口、userinfo、大写主机名、多级子域、单字符名整个请求拒绝（`invalid_base_url`，批量也一把不建）；Azure 不带 `base_url`（含空串、只有 `/`）仍要 `azure_resource`；AWS、Anthropic 带了也存空串（`PUT` 也不写）；`PUT` 不带 `base_url` 或带 `null` 保留、带相同值（含空白和末尾 `/`）通过、带另一个合法地址改成新值且 `pool_rev` 增加；带空串 / 只有 `/` / 不合格值回 `invalid_base_url`，给资源名形态的 Azure key 加回 `credential_immutable`，号商与管理员都一样，被拒时不写；`key`、`type`、`azure_resource` 仍不能改；管理员建 APIM key 与 `PUT`（没有渠道敏感写权限的管理员改成另一个合法地址被拒、原样回存与会被拒的值不看权限，root 改成功）；`PUT` 响应与之后的 `GET` 返回新地址；号商列表、详情、`PUT` 响应和管理员 `GET /api/pool/keys` 都带 `base_url`。
+- 12-07 OpenRouter（变更记录第 20 条）：`router/pool_egress_vercel_test.go` 的 `TestOpenRouterSupplierKeys`、`controller/supplier_credential_test.go` 的 key 格式用例在 SQLite 上通过；没有在 PostgreSQL、MySQL 上跑，也没有用真实的 OpenRouter key 验证过。
 - 12-03 内部供应商、Vercel，12-07 每把 key 的出口代理（变更记录第 17、18 条）：`router/pool_egress_vercel_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierEgress`、`TestSupplierEgressOfAVendorIsPublic` 在 SQLite 上通过；`router/` 的号池用例（`Vendor|Pool|Quota|Gateway|InternalSuppliers|SupplierKeyEgress|Vercel`）在 PG 16 一次性容器上通过。MySQL 未跑。覆盖：迁移给 `internal` 打标记且可重复执行；只有 root 能建内部供应商、`is_internal` 不能改、号商绑不上内部供应商；内部和外部供应商的 key 带链接建、批量、改、清空，多把 key 用同一个链接；号商给自己的 key 填、换、清空，填内网地址被拒；管理员没有敏感写权限改不了链接；任何响应都没有链接、口令和密文；Vercel 类型上 key、模型映射、配额组，平台渠道用 `1001` 被拒。

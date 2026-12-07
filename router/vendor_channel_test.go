@@ -902,7 +902,7 @@ func TestVendorChannelIsolation(t *testing.T) {
 		assert.True(t, entry.Enabled)
 		_, response = f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken, `{"model":"claude-z","cloud_type":"azure","upstream_model":"again"}`)
 		assert.False(t, response.Success)
-		_, response = f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken, `{"model":"claude-z","cloud_type":"openrouter","upstream_model":"x"}`)
+		_, response = f.call(t, http.MethodPost, "/api/pool/model_map", f.rootToken, `{"model":"claude-z","cloud_type":"some-cloud","upstream_model":"x"}`)
 		assert.False(t, response.Success)
 		_, response = f.call(t, http.MethodPut, "/api/pool/model_map/"+strconv.Itoa(entry.Id), f.rootToken, `{"enabled":false}`)
 		require.True(t, response.Success)
