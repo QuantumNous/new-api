@@ -47,3 +47,7 @@ func init() {
 }
 
 var ChannelName = "voyage"
+
+// wrapperName identifies this gateway in the X-Voyage-Wrapper header, as
+// "<name>/<version>"; the version is common.Version.
+const wrapperName = "new-api"

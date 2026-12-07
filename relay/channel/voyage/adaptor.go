@@ -5,17 +5,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
 
 type Adaptor struct {
+	// bodyModel is the model of the request body that DoRequest sends, so
+	// X-Voyage-Model always equals it, whatever a param override did to the body.
+	bodyModel string
 }
 
 var errEmbeddingsAndRerankOnly = errors.New("Voyage AI channels serve embeddings and rerank only")
@@ -71,8 +77,59 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	return nil
 }
 
+// SignUpstreamRequest sets the Voyage headers after the header overrides, so a
+// channel override or a client passthrough rule cannot make X-Voyage-Model
+// differ from the body's model.
+func (a *Adaptor) SignUpstreamRequest(c *gin.Context, info *relaycommon.RelayInfo, method string, target *url.URL, header http.Header) error {
+	if a.bodyModel == "" {
+		return errors.New("Voyage request body has no model for the X-Voyage-Model header")
+	}
+	header.Set("X-Voyage-Model", a.bodyModel)
+	header.Set("X-Voyage-Wrapper", wrapperName+"/"+common.Version)
+	return nil
+}
+
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
+	model, err := requestBodyModel(requestBody)
+	if err != nil {
+		return nil, err
+	}
+	a.bodyModel = model
 	return channel.DoApiRequest(a, c, info, requestBody)
+}
+
+// requestBodyModel reads the top-level "model" of an outbound JSON body without
+// consuming it. Voyage requires the X-Voyage-Model header to equal it.
+func requestBodyModel(body io.Reader) (string, error) {
+	var values []ojson.Result
+	switch b := body.(type) {
+	case common.ReplayableBody:
+		reader, err := b.NewReader()
+		if err != nil {
+			return "", err
+		}
+		defer reader.Close()
+		if readerAt, ok := reader.(io.ReaderAt); ok {
+			values, err = ojson.GetManyReaderAt(readerAt, b.Size(), "model")
+			if err != nil {
+				return "", err
+			}
+			break
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return "", err
+		}
+		values = ojson.GetManyBytes(data, "model")
+	case interface{ Bytes() []byte }:
+		values = ojson.GetManyBytes(b.Bytes(), "model")
+	default:
+		return "", fmt.Errorf("Voyage request body of type %T cannot be inspected for its model", body)
+	}
+	if values[0].Type != ojson.String || values[0].String() == "" {
+		return "", errors.New("Voyage request body has no model for the X-Voyage-Model header")
+	}
+	return values[0].String(), nil
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
