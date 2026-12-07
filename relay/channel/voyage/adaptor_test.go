@@ -1,6 +1,7 @@
 package voyage
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -229,4 +230,67 @@ func TestUsageNormalization(t *testing.T) {
 	saturated, err := multimodalUsage(&usageResponse{TextTokens: &huge, ImagePixels: &huge, VideoPixels: &huge})
 	require.NoError(t, err)
 	assert.Equal(t, 1<<31-1, saturated.PromptTokens)
+}
+
+func TestRequestsCarryVoyageHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var received http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.Header.Clone()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+
+	replayable := func(t *testing.T, body string) io.Reader {
+		reader, closer, err := relaycommon.NewOutboundJSONBody([]byte(body))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = closer.Close() })
+		return reader
+	}
+	for _, tc := range []struct {
+		name      string
+		mode      int
+		model     string
+		body      func(t *testing.T) io.Reader
+		wantModel string
+	}{
+		{"replayable body", constant.RelayModeEmbeddings, "voyage-4", func(t *testing.T) io.Reader {
+			return replayable(t, `{"model":"voyage-4","input":["a"]}`)
+		}, "voyage-4"},
+		{"buffer body of the channel test", constant.RelayModeRerank, "rerank-3", func(*testing.T) io.Reader {
+			return bytes.NewBufferString(`{"model":"rerank-3","query":"q","documents":["a"]}`)
+		}, "rerank-3"},
+		{"model changed after conversion", constant.RelayModeEmbeddings, "voyage-4", func(t *testing.T) io.Reader {
+			return replayable(t, `{"input":["a"],"model":"voyage-4-lite"}`)
+		}, "voyage-4-lite"},
+		{"body without model", constant.RelayModeEmbeddings, "voyage-4", func(t *testing.T) io.Reader {
+			return replayable(t, `{"input":["a"]}`)
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received = nil
+			info := &relaycommon.RelayInfo{
+				RelayMode:   tc.mode,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: upstream.URL, UpstreamModelName: tc.model, ApiKey: "test-key"},
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil)
+			c.Request.Header.Set("Content-Type", "application/json")
+			info.HeadersOverride = map[string]any{"X-Voyage-Model": "overridden", "X-Voyage-Wrapper": "overridden"}
+
+			_, err := (&Adaptor{}).DoRequest(c, info, tc.body(t))
+
+			if tc.wantModel == "" {
+				require.Error(t, err)
+				assert.Nil(t, received, "nothing is sent without a model")
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, received)
+			assert.Equal(t, tc.wantModel, received.Get("X-Voyage-Model"))
+			assert.Equal(t, "new-api/"+common.Version, received.Get("X-Voyage-Wrapper"))
+			assert.Equal(t, "Bearer test-key", received.Get("Authorization"))
+			assert.NotContains(t, received.Get("User-Agent"), "voyageai", "the SDK identity is not ours to send")
+		})
+	}
 }
