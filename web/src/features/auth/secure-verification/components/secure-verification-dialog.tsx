@@ -51,6 +51,11 @@ const methodLabels: Record<VerificationMethod, string> = {
   session: 'Login session',
 }
 
+// Each method is a pill: an outline marks a method that can be selected and a
+// filled background marks the selected one, so no method reads as plain text.
+const methodPillClassName =
+  'h-8 flex-none rounded-full border-border px-3.5 after:hidden data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:shadow-none dark:data-active:border-primary dark:data-active:bg-primary dark:data-active:text-primary-foreground'
+
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   const { t } = useTranslation()
   const inputId = useId()
@@ -170,12 +175,13 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
             </div>
           ) : (
             <Tabs value={input.method} onValueChange={selectMethod}>
-              <TabsList>
+              <TabsList className='h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0'>
                 {ready.requirements.methods.map((option) => (
                   <TabsTrigger
                     key={option.method}
                     value={option.method}
                     disabled={!option.available || verifying}
+                    className={methodPillClassName}
                   >
                     {t(methodLabels[option.method])}
                   </TabsTrigger>
