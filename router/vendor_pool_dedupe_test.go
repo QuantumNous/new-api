@@ -34,8 +34,10 @@ type uploadResult struct {
 		ChannelID  int `json:"channel_id"`
 	} `json:"results"`
 	Rejected []struct {
-		InputIndex int    `json:"input_index"`
-		Reason     string `json:"reason"`
+		InputIndex        int    `json:"input_index"`
+		Reason            string `json:"reason"`
+		ExistingChannelID int    `json:"existing_channel_id"`
+		ExistingName      string `json:"existing_name"`
 	} `json:"rejected"`
 }
 
@@ -114,14 +116,22 @@ func TestVendorKeyFirstComeAndStandby(t *testing.T) {
 		require.Len(t, data.Rejected, 1)
 		assert.Equal(t, 0, data.Rejected[0].InputIndex)
 		assert.Equal(t, "credential_unavailable", data.Rejected[0].Reason)
+		// The rejection names the supplier's own key that holds the credential.
+		assert.Equal(t, a1, data.Rejected[0].ExistingChannelID)
+		assert.Equal(t, "upload", data.Rejected[0].ExistingName)
 
-		response, data, body = f.upload(t, f.vendorAToken, "batch", awsKey("test-key-new|us-east-1\ntest-key-new|us-east-1"))
+		renamed := awsKey("test-key-new|us-east-1\ntest-key-new|us-east-1")
+		renamed["name"] = "second-name"
+		response, data, body = f.upload(t, f.vendorAToken, "batch", renamed)
 		require.True(t, response.Success, body)
 		require.Len(t, data.IDs, 1)
 		require.NotNil(t, data.ID)
 		require.Len(t, data.Rejected, 1)
 		assert.Equal(t, 1, data.Rejected[0].InputIndex)
 		assert.Equal(t, "credential_unavailable", data.Rejected[0].Reason)
+		// A duplicate inside one batch points at the key the batch just made.
+		assert.Equal(t, *data.ID, data.Rejected[0].ExistingChannelID)
+		assert.Equal(t, "second-name", data.Rejected[0].ExistingName)
 	})
 
 	var b1, c1 int
@@ -132,6 +142,13 @@ func TestVendorKeyFirstComeAndStandby(t *testing.T) {
 		assert.Equal(t, fingerprint, stored.KeyFingerprint)
 		c1 = f.uploadOne(t, vendorCToken, awsKey("test-key-dup|us-east-1"))
 		assert.True(t, loadChannel(t, c1).PoolStandby)
+
+		// A standby supplier uploading it again is pointed at its own key,
+		// never at the holder's.
+		_, data, body := f.upload(t, f.vendorBToken, "single", awsKey("test-key-dup|us-east-1"))
+		require.Len(t, data.Rejected, 1, body)
+		assert.Equal(t, b1, data.Rejected[0].ExistingChannelID)
+		assert.NotContains(t, body, `"existing_channel_id":`+strconv.Itoa(a1)+`,`)
 		assert.Equal(t, []int{a1}, fingerprintHolders(t, fingerprint))
 
 		views, _ := f.listKeys(t, f.vendorBToken, "")
@@ -178,6 +195,15 @@ func TestVendorKeyFirstComeAndStandby(t *testing.T) {
 		assert.Equal(t, []int{c1}, fingerprintHolders(t, fingerprint))
 		views, _ = f.listKeys(t, f.vendorAToken, "&pool_status=removed")
 		assert.Contains(t, views, a2)
+
+		// A removed key is not a duplicate: the next upload is created, and
+		// only then does a repeat name the new key.
+		a4 := f.uploadOne(t, f.vendorAToken, awsKey("test-key-dup|us-east-1"))
+		_, data, body := f.upload(t, f.vendorAToken, "single", awsKey("test-key-dup|us-east-1"))
+		require.Len(t, data.Rejected, 1, body)
+		assert.Equal(t, a4, data.Rejected[0].ExistingChannelID)
+		_, response = f.call(t, http.MethodDelete, "/api/channel/"+strconv.Itoa(a4), f.vendorAToken, "")
+		require.True(t, response.Success)
 	})
 
 	t.Run("a key is never replaced in place; remove it and upload the new one", func(t *testing.T) {

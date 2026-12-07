@@ -106,6 +106,14 @@ export function VendorKeys() {
     setSelectedIds(new Set())
   }
 
+  // Shows one key by id: the search matches the id, every other filter is
+  // dropped so the key cannot be hidden by one.
+  const locateKey = (channelId: number) => {
+    setTab('keys')
+    setFilterState({})
+    changeKeyword(String(channelId))
+  }
+
   const setSelectedStatus = (status: number) => {
     statusMutation.mutate(
       { ids: [...selectedIds], status },
@@ -252,6 +260,7 @@ export function VendorKeys() {
         open={addOpen}
         onOpenChange={setAddOpen}
         onAdded={() => void invalidate()}
+        onLocate={locateKey}
       />
       <EditKeyDialog
         vendorKey={editing}
