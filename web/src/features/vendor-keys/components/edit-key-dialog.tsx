@@ -36,7 +36,10 @@ import {
   SUCCESS_MESSAGES,
 } from '../constants'
 import { useAzureApimEnabled } from '../hooks/use-azure-apim-enabled'
-import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
+import {
+  usePoolModelChoice,
+  useVendorQuotaGroupsQuery,
+} from '../hooks/use-vendor-keys'
 import { invalidEgress } from '../lib/add-keys'
 import {
   buildKeyUpdate,
@@ -114,6 +117,12 @@ function EditKeyForm(props: EditKeyFormProps) {
   // backend refuses moving the key, and every other field stays editable.
   const originalBaseUrl = apimEnabled ? storedBaseUrl : ''
   const badBaseUrl = invalidEditBaseUrl(values, originalBaseUrl)
+  // The backend refuses the edit for a model it has not mapped.
+  const { unavailable: unavailableModels } = usePoolModelChoice(
+    values.models,
+    props.vendorKey.cloud_type,
+    false
+  )
 
   const set = <K extends keyof EditKeyFormValues>(
     field: K,
@@ -121,7 +130,7 @@ function EditKeyForm(props: EditKeyFormProps) {
   ) => setValues((current) => ({ ...current, [field]: value }))
 
   const save = async () => {
-    if (badBaseUrl || badEgress) return
+    if (badBaseUrl || badEgress || unavailableModels.length > 0) return
     setSaving(true)
     try {
       const update = buildKeyUpdate(props.vendorKey.id, values, originalBaseUrl)
@@ -274,7 +283,8 @@ function EditKeyForm(props: EditKeyFormProps) {
             invalid.length > 0 ||
             badBaseUrl ||
             badEgress ||
-            !values.models.trim()
+            !values.models.trim() ||
+            unavailableModels.length > 0
           }
         >
           {saving ? t('Saving...') : t('Save')}

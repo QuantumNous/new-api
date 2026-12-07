@@ -7911,6 +7911,7 @@
     "Edit Key": "编辑 Key",
     "Enable selected": "启用所选",
     "Entry #{{index}}": "第 {{index}} 条",
+    "Enter only the resource name: 2 to 63 lower-case letters, digits or hyphens, not starting with a hyphen. Not the full address.": "只填资源名：2～63 位小写字母、数字或连字符，不能以连字符开头。不要填完整地址。",
     "Failed to add keys": "添加 Key 失败",
     "Failed to load keys": "加载 Key 失败",
     "Failed to remove key": "下线 Key 失败",

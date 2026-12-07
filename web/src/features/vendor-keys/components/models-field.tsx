@@ -22,8 +22,8 @@ import { useTranslation } from 'react-i18next'
 import { MultiSelect } from '@/components/multi-select'
 import { Label } from '@/components/ui/label'
 
-import { usePoolModelsQuery } from '../hooks/use-vendor-keys'
-import { joinModels, splitModels, unavailableModels } from '../lib/models'
+import { usePoolModelChoice } from '../hooks/use-vendor-keys'
+import { joinModels } from '../lib/models'
 
 type ModelsFieldProps = {
   id: string
@@ -40,24 +40,20 @@ type ModelsFieldProps = {
  * The models of a key, picked from the ones the platform has mapped for the
  * cloud type of the key. A name can still be typed or a comma separated list
  * pasted: the list may fail to load, and the backend checks every name
- * anyway. A vendor is told at once which chosen names it would refuse.
+ * anyway. A vendor is told at once which chosen names it would refuse; the
+ * dialogs do not submit while there is one (usePoolModelChoice).
  */
 export function ModelsField(props: ModelsFieldProps) {
   const { t } = useTranslation()
-  const query = usePoolModelsQuery(props.admin === true)
-  const loaded = query.data !== undefined && !query.isError
-  const available = useMemo(
-    () => query.data?.[props.cloudType] ?? [],
-    [query.data, props.cloudType]
+  const { available, selected, unavailable } = usePoolModelChoice(
+    props.value,
+    props.cloudType,
+    props.admin === true
   )
   const options = useMemo(
     () => available.map((name) => ({ label: name, value: name })),
     [available]
   )
-  const selected = useMemo(() => splitModels(props.value), [props.value])
-  // An admin upload is not checked against the model map.
-  const unavailable =
-    loaded && !props.admin ? unavailableModels(selected, available) : []
 
   return (
     <div className='grid gap-2'>

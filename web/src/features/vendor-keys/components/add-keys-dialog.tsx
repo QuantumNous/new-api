@@ -40,13 +40,17 @@ import {
   offeredChannelTypes,
 } from '../constants'
 import { useAzureApimEnabled } from '../hooks/use-azure-apim-enabled'
-import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
+import {
+  usePoolModelChoice,
+  useVendorQuotaGroupsQuery,
+} from '../hooks/use-vendor-keys'
 import {
   type AddKeysFormValues,
   buildAddKeysRequest,
   countUploadKeys,
   exceedsUploadLimit,
   invalidAzureBaseUrl,
+  invalidAzureResource,
   invalidEgress,
   missingAzureTarget,
 } from '../lib/add-keys'
@@ -147,6 +151,13 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
   const tooMany = exceedsUploadLimit(values)
   const missingAzure = missingAzureTarget(values)
   const badAzureBaseUrl = invalidAzureBaseUrl(values)
+  const badAzureResource = invalidAzureResource(values)
+  // The backend refuses the whole upload for a model it has not mapped.
+  const { unavailable: unavailableModels } = usePoolModelChoice(
+    values.models,
+    cloudType,
+    admin !== undefined
+  )
   const invalidLimits = invalidLimitFields(values)
   const canSubmit =
     !submitting &&
@@ -155,6 +166,8 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
     values.models.trim() !== '' &&
     !tooMany &&
     !missingAzure &&
+    !badAzureResource &&
+    unavailableModels.length === 0 &&
     !badAzureBaseUrl &&
     !missingSupplier &&
     !badEgress
@@ -416,6 +429,7 @@ function TypeSettingsFields(props: TypeSettingsFieldsProps) {
     // Same normalized value as submit and validation: ' / ' means no address.
     const hasBaseUrl = normalizeAzureBaseUrl(props.values.azureBaseUrl) !== ''
     const badBaseUrl = invalidAzureBaseUrl(props.values)
+    const badResource = invalidAzureResource(props.values)
     return (
       <div className='grid gap-4 sm:grid-cols-2'>
         {props.apimEnabled && (
@@ -466,10 +480,27 @@ function TypeSettingsFields(props: TypeSettingsFieldsProps) {
             disabled={hasBaseUrl}
             placeholder={hasBaseUrl ? t('Not needed with a Base URL') : ''}
             value={hasBaseUrl ? '' : props.values.azureResource}
+            autoComplete='off'
+            spellCheck={false}
+            aria-invalid={badResource}
+            aria-describedby={
+              badResource ? 'vendor-key-azure-resource-error' : undefined
+            }
             onChange={(event) =>
               props.onChange('azureResource', event.target.value)
             }
           />
+          {badResource && (
+            <p
+              id='vendor-key-azure-resource-error'
+              className='text-destructive text-xs'
+              role='alert'
+            >
+              {t(
+                'Enter only the resource name: 2 to 63 lower-case letters, digits or hyphens, not starting with a hyphen. Not the full address.'
+              )}
+            </p>
+          )}
         </div>
         <div className='grid gap-2'>
           <Label htmlFor='vendor-key-azure-version'>{t('API version')}</Label>
