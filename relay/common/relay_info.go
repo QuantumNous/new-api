@@ -82,16 +82,21 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
-	TokenId           int
-	TokenKey          string
-	TokenGroup        string
-	UserId            int
-	UsingGroup        string // 使用的分组，当auto跨分组重试时，会变动
-	UserGroup         string // 用户所在分组
-	TokenUnlimited    bool
-	StartTime         time.Time
-	FirstResponseTime time.Time
-	isFirstResponse   bool
+	TokenId                int
+	TokenKey               string
+	TokenGroup             string
+	ExplicitTokenGroup     string // 令牌显式配置的分组，为空表示跟随用户分组
+	UserId                 int
+	UsingGroup             string // 使用的分组，当auto跨分组重试时，会变动
+	UserGroup              string // 用户所在分组
+	OriginalUserGroup      string // 进入计费前的原始用户分组快照
+	OriginalUsingGroup     string // 进入计费前的原始使用分组快照
+	WalletBaselineResolved bool   // 已完成钱包基线解析，避免重复查库及并发过期竞态
+	WalletBaselineGroup    string // 已解析的钱包基线分组（空表示无需切换）
+	TokenUnlimited         bool
+	StartTime              time.Time
+	FirstResponseTime      time.Time
+	isFirstResponse        bool
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	IsGeminiBatchEmbedding bool
@@ -608,7 +613,8 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	//channelId := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	//paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 
-	tokenGroup := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	rawTokenGroup := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	tokenGroup := rawTokenGroup
 	// 当令牌分组为空时，表示使用用户分组
 	if tokenGroup == "" {
 		tokenGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
@@ -638,19 +644,23 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		Request:         request,
 		ReasoningEffort: reasoningEffort,
 
-		RequestId:  reqId,
-		UserId:     common.GetContextKeyInt(c, constant.ContextKeyUserId),
-		UsingGroup: common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
-		UserGroup:  common.GetContextKeyString(c, constant.ContextKeyUserGroup),
-		UserQuota:  common.GetContextKeyInt(c, constant.ContextKeyUserQuota),
-		UserEmail:  common.GetContextKeyString(c, constant.ContextKeyUserEmail),
+		RequestId:              reqId,
+		UserId:                 common.GetContextKeyInt(c, constant.ContextKeyUserId),
+		UsingGroup:             common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+		UserGroup:              common.GetContextKeyString(c, constant.ContextKeyUserGroup),
+		OriginalUserGroup:      common.GetContextKeyString(c, constant.ContextKeyUserGroup),
+		OriginalUsingGroup:     common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+		WalletBaselineResolved: common.GetContextKeyBool(c, constant.ContextKeyWalletBaselineResolved),
+		UserQuota:              common.GetContextKeyInt(c, constant.ContextKeyUserQuota),
+		UserEmail:              common.GetContextKeyString(c, constant.ContextKeyUserEmail),
 
 		OriginModelName: originModelName,
 
-		TokenId:        common.GetContextKeyInt(c, constant.ContextKeyTokenId),
-		TokenKey:       common.GetContextKeyString(c, constant.ContextKeyTokenKey),
-		TokenUnlimited: common.GetContextKeyBool(c, constant.ContextKeyTokenUnlimited),
-		TokenGroup:     tokenGroup,
+		TokenId:            common.GetContextKeyInt(c, constant.ContextKeyTokenId),
+		TokenKey:           common.GetContextKeyString(c, constant.ContextKeyTokenKey),
+		TokenUnlimited:     common.GetContextKeyBool(c, constant.ContextKeyTokenUnlimited),
+		TokenGroup:         tokenGroup,
+		ExplicitTokenGroup: rawTokenGroup,
 
 		isFirstResponse: true,
 		RelayMode:       relayconstant.Path2RelayMode(c.Request.URL.Path),
