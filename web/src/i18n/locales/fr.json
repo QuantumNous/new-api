@@ -7911,6 +7911,7 @@
     "Edit Key": "Edit Key",
     "Enable selected": "Enable selected",
     "Entry #{{index}}": "Entry #{{index}}",
+    "Enter only the resource name: 2 to 63 lower-case letters, digits or hyphens, not starting with a hyphen. Not the full address.": "Enter only the resource name: 2 to 63 lower-case letters, digits or hyphens, not starting with a hyphen. Not the full address.",
     "Failed to add keys": "Failed to add keys",
     "Failed to load keys": "Failed to load keys",
     "Failed to remove key": "Failed to remove key",

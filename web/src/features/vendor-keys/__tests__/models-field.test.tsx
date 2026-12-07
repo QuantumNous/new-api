@@ -20,7 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 // the cloud type of the key. Each test picks as a user would and checks the
 // request that goes out.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -174,6 +174,43 @@ describe('models of a key', () => {
     expect(
       await screen.findByText('Not available for this type: claude-gone')
     ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it('edit: can be saved again once the refused model is taken off', async () => {
+    mockGet()
+    const put = mockWrite('put')
+    renderEdit('claude-opus-5-5,claude-gone')
+    const user = userEvent.setup()
+    await screen.findByText('Not available for this type: claude-gone')
+
+    // The chip's remove button has no name of its own: find it by its chip.
+    const chip = screen
+      .getByText('claude-gone')
+      .closest('[data-slot=combobox-chip]') as HTMLElement
+    await user.click(within(chip).getByRole('button'))
+
+    await waitFor(() =>
+      expect(screen.queryByText(/Not available for this type/)).toBeNull()
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0][1]).toMatchObject({ models: 'claude-opus-5-5' })
+  })
+
+  it('add: does not submit a model the platform does not offer for the type', async () => {
+    mockGet({ aws: ['claude-opus-5-5'] })
+    const post = mockWrite('post')
+    renderAdd()
+    const user = userEvent.setup()
+
+    await user.type(screen.getByLabelText('Key'), 'AK1|SK1|us-east-1')
+
+    expect(
+      await screen.findByText('Not available for this type: claude-sonnet-5-5')
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
+    expect(post).not.toHaveBeenCalled()
   })
 
   it('still takes a typed name when the list cannot be loaded', async () => {

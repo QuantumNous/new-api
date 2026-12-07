@@ -41,6 +41,12 @@ export const DEFAULT_VENDOR_MODELS = 'claude-opus-5-5,claude-sonnet-5-5'
 export const AZURE_BASE_URL_PATTERN =
   /^https:\/\/[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net\/cloud\/v1\/messages$/
 
+/**
+ * An Azure resource name, as the backend checks it: 2 to 63 lower-case
+ * letters, digits or hyphens, not starting with a hyphen. Never an address.
+ */
+export const AZURE_RESOURCE_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/
+
 export const AZURE_BASE_URL_PLACEHOLDER =
   'https://<name>.azure-api.net/cloud/v1/messages'
 

@@ -342,6 +342,46 @@ describe('add keys dialog, Azure', () => {
     return body.channel
   }
 
+  it.each([
+    'My-Res',
+    'my-res.services.ai.azure.com',
+    'https://my-res.services.ai.azure.com',
+    'my_res',
+    '-my-res',
+    'a',
+  ])('refuses the resource name %j before it is sent', async (name) => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    const resource = screen.getByLabelText('Azure resource name')
+    await user.click(resource)
+    await user.paste(name)
+
+    expect(resource).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/Enter only the resource name/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('takes a resource name of lower-case letters, digits and hyphens', async () => {
+    const post = mockPost()
+    renderDialog()
+    const user = await chooseAzureWithKey()
+
+    const resource = screen.getByLabelText('Azure resource name')
+    await user.click(resource)
+    await user.paste('  my-res-01  ')
+
+    expect(resource).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.queryByText(/Enter only the resource name/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+    expect(JSON.parse(sentChannel(post).settings as string)).toEqual({
+      azure_resource: 'my-res-01',
+    })
+  })
+
   it('sends a valid Base URL and no resource name', async () => {
     const post = mockPost()
     renderDialog()

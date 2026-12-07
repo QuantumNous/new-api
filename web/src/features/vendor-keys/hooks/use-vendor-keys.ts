@@ -22,6 +22,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -44,6 +45,7 @@ import {
   VENDOR_QUOTA_GROUPS_QUERY_KEY,
   VENDOR_SUMMARY_QUERY_KEY,
 } from '../constants'
+import { splitModels, unavailableModels } from '../lib/models'
 import type { VendorKeysFilters } from '../types'
 
 /** The backend caps page_size at 100. */
@@ -77,16 +79,40 @@ export function useVendorQuotaGroupsQuery(enabled = true) {
 
 /**
  * The models a key may declare, by cloud type. An admin has no supplier and
- * reads the model map instead. The list changes rarely, so it is kept for
- * five minutes.
+ * reads the model map instead. Read again whenever a dialog opens: the forms
+ * refuse a model that is not in it, so a stale list must not hold a vendor up.
  */
 export function usePoolModelsQuery(admin: boolean, enabled = true) {
   return useQuery({
     queryKey: [...VENDOR_POOL_MODELS_QUERY_KEY, admin ? 'admin' : 'vendor'],
     queryFn: admin ? listAdminPoolModels : listVendorPoolModels,
-    staleTime: 5 * 60 * 1000,
     enabled,
   })
+}
+
+/**
+ * The models offered for a cloud type, and those among the chosen ones
+ * (comma separated) the backend would refuse. Nothing is refused while the
+ * list is not loaded, or for an admin: an admin upload is not checked
+ * against the model map.
+ */
+export function usePoolModelChoice(
+  models: string,
+  cloudType: string,
+  admin: boolean
+): { available: string[]; selected: string[]; unavailable: string[] } {
+  const query = usePoolModelsQuery(admin)
+  const loaded = query.data !== undefined && !query.isError
+  const available = useMemo(
+    () => query.data?.[cloudType] ?? [],
+    [query.data, cloudType]
+  )
+  const selected = useMemo(() => splitModels(models), [models])
+  const unavailable = useMemo(
+    () => (loaded && !admin ? unavailableModels(selected, available) : []),
+    [loaded, admin, selected, available]
+  )
+  return { available, selected, unavailable }
 }
 
 /** Every key of the vendor, page after page; for picking group members. */
