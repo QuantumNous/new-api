@@ -55,6 +55,9 @@ const (
 	PoolCloudGCP       = "gcp"
 	PoolCloudAnthropic = "anthropic"
 	PoolCloudVercel    = "vercel"
+	// PoolCloudOpenRouter is an OpenRouter API key; the upstream model of its
+	// pool_model_map rows is an OpenRouter model slug.
+	PoolCloudOpenRouter = "openrouter"
 )
 
 // poolCloudTypes maps the channel types of supplier keys to their cloud type.
@@ -67,6 +70,7 @@ var poolCloudTypes = []struct {
 	{constant.ChannelTypeVertexAi, PoolCloudGCP},
 	{constant.ChannelTypeAnthropic, PoolCloudAnthropic},
 	{constant.ChannelTypeVercelAIGateway, PoolCloudVercel},
+	{constant.ChannelTypeOpenRouter, PoolCloudOpenRouter},
 }
 
 // PoolCloudType is the cloud type of a supplier key's channel type, or "".

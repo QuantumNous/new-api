@@ -242,6 +242,37 @@ describe('supplier keys, Add Key', () => {
     expect(channel.egress).toBe(EGRESS)
   })
 
+  it('offers OpenRouter for an internal supplier only', async () => {
+    const { user, post } = setup()
+    const dialog = await openAddKey(user)
+    expect(
+      dialog.queryByRole('option', { name: 'OpenRouter' })
+    ).not.toBeInTheDocument()
+
+    await user.selectOptions(dialog.getByLabelText('Supplier'), '2')
+    expect(
+      dialog.queryByRole('option', { name: 'OpenRouter' })
+    ).not.toBeInTheDocument()
+
+    await user.selectOptions(dialog.getByLabelText('Supplier'), '1')
+    await user.selectOptions(dialog.getByLabelText('Type'), 'OpenRouter')
+    expect(dialog.getByLabelText('Type')).toHaveValue('20')
+
+    // Switching to an external supplier drops the type that is ours only.
+    await user.selectOptions(dialog.getByLabelText('Supplier'), '2')
+    expect(dialog.getByLabelText('Type')).toHaveValue('33')
+
+    await user.selectOptions(dialog.getByLabelText('Supplier'), '1')
+    await user.selectOptions(dialog.getByLabelText('Type'), 'OpenRouter')
+    await user.click(dialog.getByLabelText('Key'))
+    await user.paste('sk-or-v1-test-key-0123456789')
+    await user.click(dialog.getByRole('button', { name: 'Submit' }))
+
+    const channel = sentChannel(post)
+    expect(channel.supplier_id).toBe(1)
+    expect(channel.type).toBe(20)
+  })
+
   it('takes an egress proxy URL for an internal supplier, masked', async () => {
     const { user, post } = setup()
     const dialog = await openAddKey(user)

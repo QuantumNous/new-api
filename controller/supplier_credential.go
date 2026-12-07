@@ -23,11 +23,12 @@ import (
 
 // Cloud types of supplier channels, as the gateway and pool_model_map name them.
 const (
-	poolCloudAWS       = model.PoolCloudAWS
-	poolCloudAzure     = model.PoolCloudAzure
-	poolCloudGCP       = model.PoolCloudGCP
-	poolCloudAnthropic = model.PoolCloudAnthropic
-	poolCloudVercel    = model.PoolCloudVercel
+	poolCloudAWS        = model.PoolCloudAWS
+	poolCloudAzure      = model.PoolCloudAzure
+	poolCloudGCP        = model.PoolCloudGCP
+	poolCloudAnthropic  = model.PoolCloudAnthropic
+	poolCloudVercel     = model.PoolCloudVercel
+	poolCloudOpenRouter = model.PoolCloudOpenRouter
 )
 
 func poolCloudType(channelType int) string {
@@ -36,7 +37,7 @@ func poolCloudType(channelType int) string {
 
 func validPoolCloudType(cloudType string) bool {
 	switch cloudType {
-	case poolCloudAWS, poolCloudAzure, poolCloudGCP, poolCloudAnthropic, poolCloudVercel:
+	case poolCloudAWS, poolCloudAzure, poolCloudGCP, poolCloudAnthropic, poolCloudVercel, poolCloudOpenRouter:
 		return true
 	default:
 		return false
@@ -59,6 +60,13 @@ const (
 // add a key of that type until the gateway takes them
 // (pool_store.vercel_enabled). To open it, add 1001 to this variable in both
 // Deployments and to VENDOR_OFFERED_CHANNEL_TYPES of the web app.
+//
+// OpenRouter (20) is not in the default list either (12-07): OpenRouter is an
+// aggregator, and the owner of the account decides in its dashboard where a
+// request may go, so a vendor's key of it is not accepted. A key of an
+// internal supplier (our own account) is always accepted, whatever this
+// variable says (internalChannelTypes). To open it to vendors, add 20 here
+// and set pool_store.openrouter_vendor_enabled in the gateway.
 const vendorAllowedChannelTypesEnv = "VENDOR_ALLOWED_CHANNEL_TYPES"
 
 var defaultVendorChannelTypes = []int{constant.ChannelTypeAws, constant.ChannelTypeAzure, constant.ChannelTypeVertexAi, constant.ChannelTypeAnthropic}
@@ -89,6 +97,9 @@ var (
 )
 
 const anthropicKeyPrefix = "sk-ant-"
+
+// openRouterKeyPrefix starts every OpenRouter API key.
+const openRouterKeyPrefix = "sk-or-"
 
 // anthropicAdminKeyPrefix marks an Anthropic admin key, which cannot call
 // the model API.
@@ -192,6 +203,10 @@ func checkSupplierKey(channelType int, settings supplierSettings, key string) (s
 	case constant.ChannelTypeAzure:
 	case constant.ChannelTypeVercelAIGateway:
 		// One token without spaces (checked above); no prefix is required.
+	case constant.ChannelTypeOpenRouter:
+		if !strings.HasPrefix(key, openRouterKeyPrefix) || len(key) <= len(openRouterKeyPrefix)+8 {
+			return supplierKeyForm{}, keyRejectInvalidFormat
+		}
 	default:
 		return supplierKeyForm{}, keyRejectUnsupportedType
 	}

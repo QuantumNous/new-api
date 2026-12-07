@@ -69,7 +69,7 @@ func AdminAddChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	createSupplierChannels(c, supplier.Id, request, false)
+	createSupplierChannels(c, supplier.Id, supplier.IsInternal, request, false)
 }
 
 // AdminUpdateChannel is UpdateChannel for admins; a supplier channel is
@@ -436,7 +436,7 @@ func CreatePoolModelMap(c *gin.Context) {
 		entry.Region = strings.TrimSpace(*input.Region)
 	}
 	if !validPoolModelName(entry.Model) || !validPoolCloudType(entry.CloudType) || entry.UpstreamModel == "" || len(entry.UpstreamModel) > 255 {
-		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws, azure, gcp, anthropic or vercel"))
+		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws, azure, gcp, anthropic, vercel or openrouter"))
 		return
 	}
 	if !validPoolModelMapRegion(entry.Region) {

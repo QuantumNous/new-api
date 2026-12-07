@@ -461,6 +461,15 @@ describe('add keys dialog, Vercel', () => {
     expect(VENDOR_CHANNEL_TYPE.VERCEL).toBe(1001)
   })
 
+  it('does not offer OpenRouter to a vendor', () => {
+    renderDialog()
+
+    expect(
+      screen.queryByRole('option', { name: 'OpenRouter' })
+    ).not.toBeInTheDocument()
+    expect(VENDOR_CHANNEL_TYPE.OPENROUTER).toBe(20)
+  })
+
   it('offers a vendor no supplier, and sends no proxy when none is entered', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: { id: 5, ids: [5] } },
