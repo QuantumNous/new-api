@@ -26,6 +26,7 @@ import {
 } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { EgressHost } from '@/features/vendor-keys/components/egress-host'
 import {
   KeyLastError,
   KeyModelBlocks,
@@ -50,9 +51,10 @@ type SupplierKeysTableProps = {
 }
 
 /**
- * Every supplier's keys with what the gateway reports of them. Limits and
- * quota group are the only things an admin changes here; enabling, removing
- * and adding keys stay on the Channels page and with the vendor.
+ * Every supplier's keys with what the gateway reports of them. Limits, quota
+ * group and the egress proxy of a key are what an admin changes
+ * here; enabling and removing keys stay on the Channels page and with the
+ * vendor.
  */
 export function SupplierKeysTable(props: SupplierKeysTableProps) {
   const { t, i18n } = useTranslation()
@@ -141,6 +143,11 @@ export function SupplierKeysTable(props: SupplierKeysTableProps) {
         id: 'last_error',
         header: t('Last error'),
         cell: (key) => <KeyLastError keyItem={key} />,
+      },
+      {
+        id: 'egress',
+        header: t('Egress'),
+        cell: (key) => <EgressHost vendorKey={key} />,
       },
       {
         id: 'quota_group',

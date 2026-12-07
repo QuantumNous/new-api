@@ -34,6 +34,7 @@ import { formatCompactNumber, formatNumber } from '@/lib/format'
 import { CHANNEL_STATUS, channelTypeLabelKey, poolStatusOf } from '../constants'
 import { formatUSD, formatUnixTime } from '../lib/format'
 import type { VendorKey } from '../types'
+import { EgressHost } from './egress-host'
 import { KeyLastError, KeyModelBlocks } from './key-error-details'
 import { PoolStatusBadge } from './pool-status-badge'
 
@@ -211,6 +212,11 @@ export function VendorKeysTable<K extends VendorKey>(
         id: 'quota_group',
         header: t('Quota Group'),
         cell: (key) => <span>{key.quota_group_name || '-'}</span>,
+      },
+      {
+        id: 'egress',
+        header: t('Egress'),
+        cell: (key) => <EgressHost vendorKey={key} />,
       },
       {
         id: 'last_minute',

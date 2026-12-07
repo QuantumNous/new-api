@@ -4,7 +4,7 @@
 --   12-02 晚放宽网关账号授权：全部表读写 + 默认权限，见契约「变更记录」第 11 条；
 --   12-03 加 pool_request_logs 三项，见契约「变更记录」第 12 条、第 5.2 节；要求 02c 已跑；
 --   12-03 加 pool_usage_hourly 一项，见契约「变更记录」第 14 条、第 5.3 节；要求 02d 已跑；
---   12-07 加上游报错原文的两项（两张表的新列），见契约「变更记录」第 17 条；要求 02e 已跑）。
+--   12-07 加上游报错原文的两项（两张表的新列），见契约「变更记录」第 20 条；要求 02e 已跑）。
 
 SELECT 'db owner' AS item, 'newapi_app' AS expected, pg_get_userbyid(datdba)::text AS actual
   FROM pg_database WHERE datname = 'newapi'
@@ -108,7 +108,7 @@ SELECT 'pool_usage_hourly exists, owner', 'newapi_app',
        coalesce(max(tableowner::text), 'missing')
   FROM pg_tables WHERE schemaname = 'public' AND tablename = 'pool_usage_hourly'
 UNION ALL
--- 12-07 上游报错原文（契约「变更记录」第 17 条）：02e 给两张表补的列；没跑 02e 时为空或缺几项。
+-- 12-07 上游报错原文（契约「变更记录」第 20 条）：02e 给两张表补的列；没跑 02e 时为空或缺几项。
 SELECT 'pool_request_logs 02e columns', 'error_message,error_source,kind,upstream_request_id',
        coalesce(string_agg(column_name::text, ',' ORDER BY column_name), '')
   FROM information_schema.columns

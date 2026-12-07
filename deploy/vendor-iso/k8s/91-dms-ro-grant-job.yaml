@@ -1,0 +1,90 @@
+# 供应商平台隔离区：一次性 Job，以 newapi_app 身份跑 sql/04_dms_ro_grants.sql（给 DMS 只读账号 dms_ro 授权）。
+# 为什么用 Job：授权必须以表的 owner newapi_app 执行（ALTER DEFAULT PRIVILEGES 只对执行者以后建的表生效）。
+#   newapi_app 的连接串已经在 Secret vendor-newapi 的 SQL_DSN 里，Job 直接读它，密码不经过人手、不进命令行参数、不进日志。
+# 标签 app=vendor-psql：沿用 40-networkpolicy.yaml 对 psql Pod 的放行（PG:5432 和 DNS），别处不通。
+# ${psql_image} 同 90-psql-pod.yaml：lightspeed-registry-vpc.us-east-1.cr.aliyuncs.com/vendor-iso/postgres@<PSQL_DIGEST>。
+#
+# 用法（隔离区集群，KUBECONFIG=~/.kube/vendor-iso.kubeconfig，先确认 kube-public/vendor-iso-cluster-marker）：
+#   kubectl -n vendor-platform create configmap dms-ro-grant-sql --from-file=run.sql=deploy/vendor-iso/sql/04_dms_ro_grants.sql
+#   sed "s#\${psql_image}#$PSQL_IMAGE#" deploy/vendor-iso/k8s/91-dms-ro-grant-job.yaml | kubectl apply -f -
+#   kubectl -n vendor-platform wait job/dms-ro-grant --for=condition=complete --timeout=300s
+#   kubectl -n vendor-platform logs job/dms-ro-grant        # 期望：current_user = newapi_app，12 条「列级」，1 条「行级策略 channels」，没有 ERROR
+#   kubectl -n vendor-platform delete job/dms-ro-grant configmap/dms-ro-grant-sql
+# 回滚：ConfigMap 换成 sql/94_dms_ro_revoke.sql，同样跑一次。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dms-ro-grant
+  namespace: vendor-platform
+  labels:
+    app.kubernetes.io/part-of: vendor-iso
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: vendor-psql
+        app.kubernetes.io/part-of: vendor-iso
+      annotations:
+        k8s.aliyun.com/eci-with-eip: "false"
+        k8s.aliyun.com/acr-instance-ids: "cri-osnpqvv6y9x9qrqw"
+        k8s.aliyun.com/eci-vswitch: "vsw-0xi2pijvf6nh70kzi2quj"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+      containers:
+        - name: psql
+          image: ${psql_image}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: SQL_FILE
+              value: /sql/run.sql
+            - name: SQL_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: vendor-newapi
+                  key: SQL_DSN
+          # SQL_DSN 形如 postgres://newapi_app:<密码>@<host>:5432/newapi?sslmode=…（MANUAL A1 生成）。
+          # 用 shell 内建的参数展开拆成 PG* 环境变量交给 psql：psql 不认环境变量里的 URI，直接传 URI 又会进命令行参数。
+          # A1 的密码只含字母、数字、- 和 _，URL 编码后不变；万一有百分号编码就停下，不解码。
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              dsn="${SQL_DSN#postgres://}"; dsn="${dsn#postgresql://}"
+              userinfo="${dsn%%@*}"; rest="${dsn#*@}"
+              export PGUSER="${userinfo%%:*}"; export PGPASSWORD="${userinfo#*:}"
+              hostport="${rest%%/*}"; export PGHOST="${hostport%%:*}"
+              case "$hostport" in *:*) export PGPORT="${hostport##*:}";; *) export PGPORT=5432;; esac
+              dbq="${rest#*/}"; export PGDATABASE="${dbq%%\?*}"
+              case "$dbq" in *sslmode=require*) export PGSSLMODE=require;; *sslmode=disable*) export PGSSLMODE=disable;; esac
+              case "$PGPASSWORD$PGUSER" in *%*) echo "SQL_DSN 里有百分号编码，本脚本不解码，停止" >&2; exit 2;; esac
+              unset SQL_DSN dsn userinfo
+              echo "连接：user=$PGUSER host=$PGHOST port=$PGPORT db=$PGDATABASE sslmode=${PGSSLMODE:-默认}"
+              psql -v ON_ERROR_STOP=1 -X -c 'select current_user' -f "$SQL_FILE"
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 250m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: sql
+          configMap:
+            name: dms-ro-grant-sql

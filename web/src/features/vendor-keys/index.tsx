@@ -17,12 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Plus, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useDebounce } from '@/hooks/use-debounce'
 
 import { AddKeysDialog } from './components/add-keys-dialog'
 import { BulkStatusBar } from './components/bulk-status-bar'
@@ -35,6 +36,7 @@ import {
 import { QuotaGroupKeysDialog } from './components/quota-group-keys-dialog'
 import { QuotaGroupsTable } from './components/quota-groups-table'
 import { RemoveKeyDialog } from './components/remove-key-dialog'
+import { VendorKeysFiltersBar } from './components/vendor-keys-filters'
 import { VendorKeysTable } from './components/vendor-keys-table'
 import { VendorSummaryCards } from './components/vendor-summary-cards'
 import { CHANNEL_STATUS } from './constants'
@@ -47,14 +49,27 @@ import {
   useVendorSummaryQuery,
   VENDOR_KEYS_PAGE_SIZE,
 } from './hooks/use-vendor-keys'
-import type { VendorKey, VendorQuotaGroup } from './types'
+import type { VendorKey, VendorKeysFilters, VendorQuotaGroup } from './types'
 
 type MyKeysTab = 'keys' | 'groups'
+
+type FilterState = Omit<VendorKeysFilters, 'keyword'>
 
 export function VendorKeys() {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
-  const keysQuery = useVendorKeysQuery(page)
+  const [filterState, setFilterState] = useState<FilterState>({})
+  const [keywordInput, setKeywordInput] = useState('')
+  const keyword = useDebounce(keywordInput, 300).trim()
+  const filters = useMemo<VendorKeysFilters>(
+    () => ({ ...filterState, keyword: keyword || undefined }),
+    [filterState, keyword]
+  )
+  const filtered =
+    filters.poolStatus !== undefined ||
+    filters.enabled !== undefined ||
+    filters.keyword !== undefined
+  const keysQuery = useVendorKeysQuery(page, filters)
   const summaryQuery = useVendorSummaryQuery()
   const invalidate = useInvalidateVendorKeys()
   const statusMutation = useSetVendorKeysStatus()
@@ -76,6 +91,20 @@ export function VendorKeys() {
   const pendingIds = new Set(
     statusMutation.isPending ? (statusMutation.variables?.ids ?? []) : []
   )
+
+  // A changed filter starts from page 1 and drops the selection: a batch
+  // action must not reach keys the list no longer shows.
+  const changeFilters = (next: Partial<FilterState>) => {
+    setFilterState((current) => ({ ...current, ...next }))
+    setPage(1)
+    setSelectedIds(new Set())
+  }
+
+  const changeKeyword = (value: string) => {
+    setKeywordInput(value)
+    setPage(1)
+    setSelectedIds(new Set())
+  }
 
   const setSelectedStatus = (status: number) => {
     statusMutation.mutate(
@@ -151,6 +180,12 @@ export function VendorKeys() {
                   summary={summaryQuery.data}
                   isLoading={summaryQuery.isLoading}
                 />
+                <VendorKeysFiltersBar
+                  filters={filterState}
+                  keywordInput={keywordInput}
+                  onFiltersChange={changeFilters}
+                  onKeywordInputChange={changeKeyword}
+                />
                 <BulkStatusBar
                   count={selectedIds.size}
                   pending={statusMutation.isPending}
@@ -161,6 +196,9 @@ export function VendorKeys() {
                 <VendorKeysTable
                   keys={keys}
                   isLoading={keysQuery.isLoading}
+                  emptyText={
+                    filtered ? t('No keys match the filters') : undefined
+                  }
                   selectedIds={selectedIds}
                   onSelectedIdsChange={setSelectedIds}
                   statusPendingIds={pendingIds}

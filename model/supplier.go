@@ -17,7 +17,9 @@ import (
 // contract between the two.
 
 // InternalSupplierCode is the built-in supplier our own accounts belong to.
-// Startup migration makes sure it exists.
+// Startup migration makes sure it exists and is marked internal. It is only
+// the default owner of an admin upload; what a supplier may do is decided by
+// Supplier.IsInternal, never by this code.
 const InternalSupplierCode = "internal"
 
 const (
@@ -32,8 +34,13 @@ type Supplier struct {
 	Name      string `json:"name" gorm:"type:varchar(128);not null;default:''"`
 	TargetTPM int64  `json:"target_tpm" gorm:"type:bigint;not null;default:0"`
 	Status    int    `json:"status" gorm:"type:int;not null;default:1"`
-	CreatedAt int64  `json:"created_at" gorm:"type:bigint;autoCreateTime"`
-	UpdatedAt int64  `json:"updated_at" gorm:"type:bigint;autoUpdateTime"`
+	// IsInternal marks a supplier of our own accounts: the gateway serves
+	// its keys from the pools marked internal only, and no vendor account
+	// can act for it. It is set when the supplier is created and never
+	// changes.
+	IsInternal bool  `json:"is_internal" gorm:"not null;default:false"`
+	CreatedAt  int64 `json:"created_at" gorm:"type:bigint;autoCreateTime"`
+	UpdatedAt  int64 `json:"updated_at" gorm:"type:bigint;autoUpdateTime"`
 }
 
 // PoolModelMap maps one of our model names to the upstream model of a cloud
@@ -212,10 +219,15 @@ END`, disabled)
 	}
 }
 
-// EnsureInternalSupplier creates the internal supplier if it is missing.
+// EnsureInternalSupplier creates the internal supplier if it is missing, and
+// marks the one of a database older than suppliers.is_internal.
 func EnsureInternalSupplier(db *gorm.DB) error {
-	return db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "code"}}, DoNothing: true}).
-		Create(&Supplier{Code: InternalSupplierCode, Name: "Internal", Status: SupplierStatusEnabled}).Error
+	if err := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "code"}}, DoNothing: true}).
+		Create(&Supplier{Code: InternalSupplierCode, Name: "Internal", Status: SupplierStatusEnabled, IsInternal: true}).Error; err != nil {
+		return err
+	}
+	return db.Model(&Supplier{}).Where("code = ? AND is_internal = ?", InternalSupplierCode, false).
+		UpdateColumn("is_internal", true).Error
 }
 
 func GetSupplierByID(id int) (*Supplier, error) {

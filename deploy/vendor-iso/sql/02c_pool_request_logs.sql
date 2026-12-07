@@ -9,7 +9,7 @@
 -- 可重复执行：表和索引都是 IF NOT EXISTS；已建好的表由下面的 ADD COLUMN IF NOT EXISTS 补上 log_id（12-03 晚，审查发现重试会重复写）。
 --   建表语句含 12-07 的 kind、error_source、error_message、upstream_request_id 四列（新库）；12-07 之前建好的表跑 02e 补列。
 -- 来源：docs/vendor-pool-pg-contract.md 第 5.2 节 pool_request_logs 的 DDL 原文（12-03，见契约「变更记录」第 12 条；
---   12-07 加列，第 17 条）。契约改了以契约为准，这里同步更新。
+--   12-07 加列，第 20 条）。契约改了以契约为准，这里同步更新。
 -- 不写的东西（硬约束）：key 值或任何凭据片段、prompt / 回复、调用方身份。上游错误原文 12-07 起写进 error_message，
 --   内容审核拦截类除外（契约第 5.4 节）。保留 30 天由网关删。
 

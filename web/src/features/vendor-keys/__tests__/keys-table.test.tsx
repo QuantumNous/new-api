@@ -46,6 +46,31 @@ function rowOf(name: string): HTMLElement {
 }
 
 describe('vendor keys table', () => {
+  it('shows where a key leaves from: its proxy host, a warning, or the default', () => {
+    renderTable([
+      vendorKey({
+        id: 1,
+        name: 'own',
+        has_egress: true,
+        egress_host: 'http://proxy.example:8080',
+      }),
+      vendorKey({ id: 2, name: 'default' }),
+      vendorKey({ id: 3, name: 'broken', has_egress: true }),
+    ])
+    expect(
+      screen.getByRole('columnheader', { name: 'Egress' })
+    ).toBeInTheDocument()
+    expect(
+      within(rowOf('own')).getByText('http://proxy.example:8080')
+    ).toBeInTheDocument()
+    expect(
+      within(rowOf('default')).queryByText('No egress proxy')
+    ).not.toBeInTheDocument()
+    expect(
+      within(rowOf('broken')).getByText('Egress proxy unreadable')
+    ).toBeInTheDocument()
+  })
+
   it('shows an empty pool status as pending', () => {
     renderTable([vendorKey({ name: 'fresh', pool_status: '' })])
     expect(

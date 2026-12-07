@@ -4,7 +4,7 @@
 -- 时机：01 之后、03 之前。可重复执行：表已存在时 CREATE 跳过，后面的 ALTER 只补缺的列。
 --   建表语句含 12-07 的上游原文七列（state_detail、last_error_*、model_blocks，新库）；12-07 之前建好的表跑 02e 补列。
 -- 来源：docs/vendor-pool-pg-contract.md 第 5 节的 DDL 原文（12-01 晚对齐网关版，见契约「变更记录」第 2、5、6 条；
---   12-07 加列，第 17 条）。契约改了以契约为准，这里同步更新。
+--   12-07 加列，第 20 条）。契约改了以契约为准，这里同步更新。
 -- 上游错误原文只放在 state_detail、last_error_message、model_blocks 的 message 里（内容审核拦截类除外，契约第 5.4 节）；
 --   state_reason 仍只放分类。不放凭证、prompt、回复、调用方身份。
 

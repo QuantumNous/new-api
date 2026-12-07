@@ -9,7 +9,7 @@
 -- 锁：PG 11 起加带常量默认值的列只改表元数据、不重写表，但要短暂拿排他锁；网关一直在写这两张表，所以先设 lock_timeout，
 --   等不到锁就报错退出、不堵网关写入。报错就整段重跑一遍。
 -- 可重复执行：全部是 ADD COLUMN IF NOT EXISTS。不加索引（按 kind、error_source 筛选都带 supplier_id / channel_id 和时间范围）。
--- 来源：docs/vendor-pool-pg-contract.md 第 5、5.2 节（12-07，见契约「变更记录」第 17 条）的工单 SQL 原文。
+-- 来源：docs/vendor-pool-pg-contract.md 第 5、5.2 节（12-07，见契约「变更记录」第 20 条）的工单 SQL 原文。
 --   契约改了以契约为准，这里同步更新。
 -- 原文里不放凭证、prompt、回复、调用方身份；内容审核拦截类不放上游原文（上游会回显用户输入）。
 

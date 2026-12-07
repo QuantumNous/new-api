@@ -7923,6 +7923,8 @@
     "Key removed": "Key 已下线",
     "Key updated": "Key 已更新",
     "My Keys": "我的 Key",
+    "Enabled or disabled": "启用与禁用",
+    "No keys match the filters": "没有符合筛选条件的 Key",
     "No keys yet. Add your first key.": "还没有 Key，先添加一把。",
     "One key per line, at most {{max}} keys at a time.": "一行一把，一次最多 {{max}} 把。",
     "Page {{page}} of {{count}} · {{total}} keys": "第 {{page}} / {{count}} 页 · 共 {{total}} 把",
@@ -8119,6 +8121,23 @@
     "Requests or admission tests": "请求 / 准入测试",
     "Last error": "最近一次出错",
     "Last error of {{name}}": "{{name}} 最近一次出错",
-    "{{model}} paused until {{time}}": "{{model}} 暂停至 {{time}}"
+    "{{model}} paused until {{time}}": "{{model}} 暂停至 {{time}}",
+    "Vercel AI Gateway": "Vercel AI Gateway",
+    "Vercel AI Gateway API key": "Vercel AI Gateway API key",
+    "No egress proxy is set, so the key is not used": "这把 Key 没有可用的出口代理，不会被调度",
+    "The egress proxy cannot be read or is not valid, so the key is not used": "出口代理链接读不出来或格式不对，这把 Key 不会被调度",
+    "Choose a supplier": "选择号商",
+    "Internal": "内部",
+    "Egress proxy URL": "出口代理链接",
+    "Enter an http, https, socks5 or socks5h proxy URL with no path, for example http://user:password@host:8080": "请填 http、https、socks5 或 socks5h 的代理链接，不带路径，例如 http://user:password@host:8080",
+    "Egress": "出口",
+    "Egress proxy unreadable": "出口代理读不出来",
+    "No egress proxy": "没配出口代理",
+    "Current egress:": "当前出口：",
+    "Leave empty to keep it. With a new proxy the key is verified again and takes no traffic until it passes.": "留空表示不改。换了出口代理后这把 Key 会重新验证，验证通过前不接流量。",
+    "Optional. With a proxy, the requests of the key leave through it only; without one they leave through the default egress of the platform. Several keys may share one. It is stored encrypted and never shown again.": "选填。填了以后，这把 Key 的请求只从这个出口代理发出；不填则走平台默认的出口。多把 Key 可以填同一个。链接加密保存，之后不再显示。",
+    "The stored egress proxy cannot be read.": "已保存的出口代理读不出来。",
+    "No egress proxy of its own.": "没有单独配置出口代理。",
+    "Remove the egress proxy of this key": "移除这把 Key 的出口代理"
   }
 }

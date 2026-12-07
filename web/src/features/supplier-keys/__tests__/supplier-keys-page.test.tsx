@@ -156,7 +156,7 @@ describe('admin supplier keys page', () => {
     )
   })
 
-  it('offers only Edit limits: no enable switch, select, edit, remove or add', async () => {
+  it('offers only Edit limits per key: no enable switch, select, edit or remove', async () => {
     mockApi()
     renderPage()
     await screen.findByText('aws-1')
@@ -168,7 +168,9 @@ describe('admin supplier keys page', () => {
       screen.queryByRole('button', { name: /^Edit (?!limits of )/ })
     ).toBeNull()
     expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Add Key' })).toBeNull()
+    // Adding keys is a page action, not a row one.
+    expect(within(table).queryByRole('button', { name: 'Add Key' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Add Key' })).toBeEnabled()
     // The Actions column holds Edit limits and nothing else.
     expect(
       within(table).getByRole('columnheader', { name: 'Actions' })

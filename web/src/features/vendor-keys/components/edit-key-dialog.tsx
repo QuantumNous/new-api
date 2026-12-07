@@ -37,6 +37,7 @@ import {
 } from '../constants'
 import { useAzureApimEnabled } from '../hooks/use-azure-apim-enabled'
 import { useVendorQuotaGroupsQuery } from '../hooks/use-vendor-keys'
+import { invalidEgress } from '../lib/add-keys'
 import {
   buildKeyUpdate,
   type EditKeyFormValues,
@@ -45,6 +46,7 @@ import {
   invalidLimitFields,
 } from '../lib/edit-key'
 import type { VendorKey } from '../types'
+import { EgressField } from './egress-field'
 import { KeyLimitFields } from './key-limit-fields'
 
 type EditKeyDialogProps = {
@@ -94,6 +96,10 @@ function EditKeyForm(props: EditKeyFormProps) {
   const [values, setValues] = useState<EditKeyFormValues>(() =>
     editFormValuesOf(props.vendorKey)
   )
+  // Never prefilled: the stored proxy URL is not sent to the browser.
+  const [egress, setEgress] = useState('')
+  const [clearEgress, setClearEgress] = useState(false)
+  const badEgress = !clearEgress && invalidEgress(egress)
   const [saving, setSaving] = useState(false)
   const groupsQuery = useVendorQuotaGroupsQuery()
   const groups = (groupsQuery.data ?? []).filter(
@@ -114,12 +120,18 @@ function EditKeyForm(props: EditKeyFormProps) {
   ) => setValues((current) => ({ ...current, [field]: value }))
 
   const save = async () => {
-    if (badBaseUrl) return
+    if (badBaseUrl || badEgress) return
     setSaving(true)
     try {
-      await updateVendorKey(
-        buildKeyUpdate(props.vendorKey.id, values, originalBaseUrl)
-      )
+      const update = buildKeyUpdate(props.vendorKey.id, values, originalBaseUrl)
+      // Sent only when it is removed or a new one was entered, so the
+      // stored one stays otherwise.
+      if (clearEgress) {
+        update.egress = ''
+      } else if (egress.trim()) {
+        update.egress = egress.trim()
+      }
+      await updateVendorKey(update)
       toast.success(t(SUCCESS_MESSAGES.KEY_UPDATED))
       props.onSaved()
     } catch (error) {
@@ -201,6 +213,17 @@ function EditKeyForm(props: EditKeyFormProps) {
           onChange={(event) => set('models', event.target.value)}
         />
       </div>
+      <EgressField
+        idPrefix='edit-key'
+        value={egress}
+        onChange={setEgress}
+        stored={{
+          hasEgress: props.vendorKey.has_egress === true,
+          host: props.vendorKey.egress_host ?? '',
+        }}
+        clear={clearEgress}
+        onClearChange={setClearEgress}
+      />
       <KeyLimitFields
         idPrefix='edit-key'
         values={values}
@@ -248,7 +271,11 @@ function EditKeyForm(props: EditKeyFormProps) {
         <Button
           type='submit'
           disabled={
-            saving || invalid.length > 0 || badBaseUrl || !values.models.trim()
+            saving ||
+            invalid.length > 0 ||
+            badBaseUrl ||
+            badEgress ||
+            !values.models.trim()
           }
         >
           {saving ? t('Saving...') : t('Save')}

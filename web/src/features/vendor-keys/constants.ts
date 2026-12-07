@@ -50,9 +50,11 @@ export const VENDOR_CHANNEL_TYPE = {
   ANTHROPIC: 14,
   AWS: 33,
   VERTEX: 41,
+  /** Our own type, outside the upstream numbering. */
+  VERCEL: 1001,
 } as const
 
-/** The backend default allow list (defaultVendorChannelTypes). */
+/** Every supplier channel type the app knows; the dialog offers VENDOR_OFFERED_CHANNEL_TYPES. */
 export const VENDOR_CHANNEL_TYPES: {
   value: number
   labelKey: string
@@ -79,7 +81,23 @@ export const VENDOR_CHANNEL_TYPES: {
     keyHintKey:
       'Service account JSON (batch: a JSON array), or a Vertex API key',
   },
+  {
+    value: VENDOR_CHANNEL_TYPE.VERCEL,
+    labelKey: 'Vercel AI Gateway',
+    keyHintKey: 'Vercel AI Gateway API key',
+  },
 ]
+
+/**
+ * The types the Add Key dialog offers. Vercel AI Gateway is held back
+ * (12-04): the backend refuses it (VENDOR_ALLOWED_CHANNEL_TYPES has no 1001)
+ * and the gateway does not use such keys yet. To open it, drop this filter
+ * together with the two backend switches. Keys of the type that already
+ * exist still show with their label.
+ */
+export const VENDOR_OFFERED_CHANNEL_TYPES = VENDOR_CHANNEL_TYPES.filter(
+  (item) => item.value !== VENDOR_CHANNEL_TYPE.VERCEL
+)
 
 export function channelTypeLabelKey(type: number): string {
   return (
@@ -103,6 +121,16 @@ export const POOL_STATUS_CONFIG: Record<
 /** An empty pool_status means no stats yet, shown as pending. */
 export function poolStatusOf(value: string): PoolStatus {
   return value in POOL_STATUS_CONFIG ? (value as PoolStatus) : 'pending'
+}
+
+/**
+ * Pool reasons (key_stats.state_reason) that need explaining, as i18n keys;
+ * every other reason shows as the gateway wrote it.
+ */
+export const POOL_REASON_LABEL_KEYS: Record<string, string> = {
+  egress_missing: 'No egress proxy is set, so the key is not used',
+  egress_invalid:
+    'The egress proxy cannot be read or is not valid, so the key is not used',
 }
 
 /** Rejection reasons of one key in an upload, as i18n keys. */
@@ -150,4 +178,5 @@ export const QUOTA_GROUP_CLOUD_LABEL_KEYS: Record<string, string> = {
   azure: 'Azure',
   gcp: 'Google Vertex AI',
   anthropic: 'Anthropic',
+  vercel: 'Vercel AI Gateway',
 }

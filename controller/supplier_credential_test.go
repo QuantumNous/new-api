@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,6 +145,9 @@ func TestCheckSupplierKeyFormats(t *testing.T) {
 		{"gcp api key", constant.ChannelTypeVertexAi, apiKey, " test-gcp-api-key\n", "", "test-gcp-api-key"},
 		{"gcp api key json", constant.ChannelTypeVertexAi, apiKey, `{"type":"service_account"}`, keyRejectInvalidFormat, ""},
 		{"gcp api key with space", constant.ChannelTypeVertexAi, apiKey, "test gcp", keyRejectInvalidFormat, ""},
+		{"vercel", constant.ChannelTypeVercelAIGateway, supplierSettings{}, " test-vercel-key\n", "", "test-vercel-key"},
+		{"vercel with space", constant.ChannelTypeVercelAIGateway, supplierSettings{}, "test vercel", keyRejectInvalidFormat, ""},
+		{"vercel two lines", constant.ChannelTypeVercelAIGateway, supplierSettings{}, "test-a\ntest-b", keyRejectInvalidFormat, ""},
 		{"empty", constant.ChannelTypeAzure, supplierSettings{}, "  ", keyRejectInvalidFormat, ""},
 		{"too long", constant.ChannelTypeAzure, supplierSettings{}, strings.Repeat("k", maxSupplierKeyBytes+1), keyRejectInvalidFormat, ""},
 		{"other type", constant.ChannelTypeOpenAI, supplierSettings{}, "test-key", keyRejectUnsupportedType, ""},
@@ -319,6 +324,94 @@ func TestSupplierBaseURLUpdate(t *testing.T) {
 		assert.Equal(t, c.want, got, c.name)
 		assert.Equal(t, c.write, write, c.name)
 	}
+}
+
+func TestSupplierEgress(t *testing.T) {
+	for _, test := range []struct{ name, raw, want string }{
+		{"none", "", ""},
+		{"blank", " \t\n", ""},
+		{"http with credentials", "  http://user:pass@proxy.example:8080\n", "http://user:pass@proxy.example:8080"},
+		{"https", "https://proxy.example", "https://proxy.example"},
+		{"socks5", "socks5://user:pass@proxy.example:1080", "socks5://user:pass@proxy.example:1080"},
+		{"socks5h", "socks5h://proxy.example:1080", "socks5h://proxy.example:1080"},
+		{"root path dropped", "http://proxy.example:8080/", "http://proxy.example:8080"},
+		{"ipv6", "http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"},
+	} {
+		got, err := supplierEgress(test.raw, false)
+		require.NoError(t, err, test.name)
+		assert.Equal(t, test.want, got, test.name)
+	}
+	for _, test := range []struct{ name, raw string }{
+		{"no scheme", "proxy.example:8080"},
+		{"host only", "proxy.example"},
+		{"other scheme", "ftp://proxy.example:21"},
+		{"socks4", "socks4://proxy.example:1080"},
+		{"upper case scheme of another kind", "WS://proxy.example"},
+		{"no host", "http://"},
+		{"port only", "http://:8080"},
+		{"credentials only", "http://user:pass@"},
+		{"path", "http://proxy.example:8080/path"},
+		{"query", "http://proxy.example:8080?a=1"},
+		{"empty query", "http://proxy.example:8080?"},
+		{"fragment", "http://proxy.example:8080#frag"},
+		{"opaque", "http:proxy.example:8080"},
+		{"space inside", "http://proxy .example:8080"},
+		{"bad port", "http://proxy.example:port"},
+		{"two urls", "http://a.example:1,http://b.example:2/x"},
+		{"too long", "http://" + strings.Repeat("a", maxSupplierEgressBytes) + ".example"},
+	} {
+		got, err := supplierEgress(test.raw, false)
+		require.Error(t, err, test.name)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_egress"), "%s: %v", test.name, err)
+		assert.Empty(t, got, test.name)
+		assert.NotContains(t, err.Error(), "proxy.example", "the refusal does not repeat the URL: %s", test.name)
+	}
+}
+
+// A vendor's proxy must be a public address; an admin may name a private one.
+func TestSupplierEgressOfAVendorIsPublic(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:8080", "http://10.1.2.3:3128", "socks5://192.168.1.9:1080", "http://172.16.0.1:3128",
+		"http://169.254.169.254", "http://0.0.0.0:80", "http://[::1]:8080", "http://[fd00::1]:8080", "http://[fe80::1]:8080",
+		"http://localhost:8080", "http://LOCALHOST.:8080", "http://jump:3128", "http://proxy.local:3128",
+		"http://redis.default.svc.cluster.local:6379", "http://metadata.google.internal", "http://user:pass@10.0.0.7:3128",
+	} {
+		got, err := supplierEgress(raw, true)
+		require.Error(t, err, raw)
+		assert.True(t, strings.HasPrefix(err.Error(), "invalid_egress"), "%s: %v", raw, err)
+		assert.Empty(t, got, raw)
+		assert.NotContains(t, err.Error(), "pass", "the refusal does not repeat the URL: %s", raw)
+
+		got, err = supplierEgress(raw, false)
+		require.NoError(t, err, "an admin may name a private address: %s", raw)
+		assert.NotEmpty(t, got, raw)
+	}
+	for _, raw := range []string{
+		"http://user:pass@proxy.example:8080", "socks5h://203.0.113.7:1080", "https://gw.proxy-vendor.com:22225",
+		"http://[2001:db8::1]:8080", "http://user-country-us-session-abc123:pass@pr.proxy-vendor.com:7777",
+	} {
+		got, err := supplierEgress(raw, true)
+		require.NoError(t, err, raw)
+		assert.Equal(t, raw, got)
+	}
+	// What is malformed is refused as malformed, whoever sends it.
+	_, err := supplierEgress("ftp://10.0.0.1", true)
+	require.Error(t, err)
+	assert.Equal(t, errInvalidEgress, err)
+}
+
+func TestSupplierEgressHost(t *testing.T) {
+	encryptionKey := make([]byte, 32)
+	_, err := rand.Read(encryptionKey)
+	require.NoError(t, err)
+	t.Setenv(common.PoolKeyEncryptionKeyEnv, base64.StdEncoding.EncodeToString(encryptionKey))
+	encrypted, err := common.EncryptPoolKey("socks5://user:pass@proxy.example:1080")
+	require.NoError(t, err)
+	assert.Equal(t, "socks5://proxy.example:1080", supplierEgressHost(&model.Channel{PoolEgress: encrypted}))
+	assert.Equal(t, "", supplierEgressHost(&model.Channel{}))
+	assert.Equal(t, "", supplierEgressHost(&model.Channel{PoolEgress: "enc:v1:not-a-ciphertext"}), "an unreadable one shows as none")
+	_, readable := storedSupplierEgress(&model.Channel{PoolEgress: "enc:v1:not-a-ciphertext"})
+	assert.False(t, readable)
 }
 
 // 12-05: the APIM form of an Azure key is off unless VENDOR_AZURE_APIM_ENABLED

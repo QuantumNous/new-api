@@ -57,6 +57,7 @@ export function SupplierKeysFiltersBar(props: SupplierKeysFiltersBarProps) {
         {props.suppliers.map((supplier) => (
           <NativeSelectOption key={supplier.id} value={String(supplier.id)}>
             {supplierLabel(supplier.code, supplier.name)}
+            {supplier.is_internal ? ` · ${t('Internal')}` : ''}
           </NativeSelectOption>
         ))}
       </NativeSelect>

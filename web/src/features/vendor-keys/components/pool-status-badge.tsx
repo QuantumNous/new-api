@@ -25,7 +25,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
-import { POOL_STATUS_CONFIG, poolStatusOf } from '../constants'
+import {
+  POOL_REASON_LABEL_KEYS,
+  POOL_STATUS_CONFIG,
+  poolStatusOf,
+} from '../constants'
 import { formatUnixTime } from '../lib/format'
 import { summarizeErrorMessage } from '../lib/upstream-error'
 
@@ -72,11 +76,14 @@ export function PoolStatusBadge(props: PoolStatusBadgeProps) {
       data-pool-status={status}
     />
   )
+  const reasonLabelKey = POOL_REASON_LABEL_KEYS[props.poolReason]
   const details = [
     disabled
       ? t('Gateway status: {{status}}', { status: t(config.labelKey) })
       : '',
-    props.poolReason,
+    reasonLabelKey
+      ? `${t(reasonLabelKey)} (${props.poolReason})`
+      : props.poolReason,
     coolingUntil ? t('Cooling until {{time}}', { time: coolingUntil }) : '',
   ].filter(Boolean)
   const stateDetail = summarizeErrorMessage(

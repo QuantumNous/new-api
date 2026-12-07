@@ -3,7 +3,9 @@ package controller
 import (
 	"errors"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -27,7 +29,10 @@ import (
 // them through the same code here, so every one is built from
 // supplierChannelInput alone, carries an encrypted key, and keeps proxy,
 // overrides and mappings empty. Only an Azure key may carry a base URL: the
-// address of its Azure API Management endpoint (supplierBaseURL).
+// address of its Azure API Management endpoint (supplierBaseURL). Any key may
+// carry one egress proxy of its own (supplierEgress), kept encrypted in
+// pool_egress, never in setting: setting.proxy, the proxy of an ordinary
+// channel, is stored in the clear and is not read by the gateway.
 
 var errVendorDatabase = common.NewMessage("Database error, please contact the administrator")
 
@@ -69,6 +74,106 @@ type supplierChannelInput struct {
 	// BaseURL is the APIM endpoint of an Azure key (supplierBaseURL); other
 	// types ignore it. A PUT may change it, not clear or add it.
 	BaseURL string `json:"base_url"`
+	// Egress is the egress proxy URL of the key (supplierEgress), optional:
+	// the gateway sends the key's requests through it, and through the
+	// egress of its pool when there is none. Several keys may share one. A
+	// PUT without the field keeps the stored one, and an empty one clears it.
+	Egress string `json:"egress"`
+}
+
+// maxSupplierEgressBytes bounds an egress proxy URL so its ciphertext fits
+// channels.pool_egress.
+const maxSupplierEgressBytes = 1024
+
+var errInvalidEgress = errors.New("invalid_egress: egress must be an http, https, socks5 or socks5h proxy URL with a host and no path, query or fragment")
+
+// errEgressNotPublic refuses a vendor's proxy that points into a private
+// network: the gateway would dial it from inside ours.
+var errEgressNotPublic = errors.New("invalid_egress: egress must be a public address")
+
+// supplierEgress checks the egress proxy URL of a key and returns the form
+// that is stored: empty for none. The rules are the gateway's ParseProxyURL
+// (internal/platform/config/route_policy.go), which checks the stored value
+// again: an http, https, socks5 or socks5h URL with a host, no path beyond
+// "/", and no query, fragment or opaque part. They are also those of a
+// channel's own proxy setting (common.ParseProxyURLStrict).
+//
+// vendor is true on the vendor routes: a vendor's proxy must be a public
+// address (egressHostIsPublic). An admin may name a private one, such as a
+// jump host of ours.
+func supplierEgress(raw string, vendor bool) (string, error) {
+	egress := strings.TrimSpace(raw)
+	if egress == "" {
+		return "", nil
+	}
+	if len(egress) > maxSupplierEgressBytes {
+		return "", errInvalidEgress
+	}
+	parsed, err := url.Parse(egress)
+	if err != nil {
+		return "", errInvalidEgress
+	}
+	switch parsed.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return "", errInvalidEgress
+	}
+	if parsed.Hostname() == "" || (parsed.Path != "" && parsed.Path != "/") ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Opaque != "" {
+		return "", errInvalidEgress
+	}
+	if vendor && !egressHostIsPublic(parsed.Hostname()) {
+		return "", errEgressNotPublic
+	}
+	parsed.Path, parsed.RawPath = "", ""
+	return parsed.String(), nil
+}
+
+// egressHostIsPublic refuses the hosts that plainly name a private network:
+// an IP address that is loopback, private, link-local or unspecified, and
+// the names localhost, *.localhost, *.local, *.internal and those without a
+// dot. A public name that resolves to a private address is not caught here:
+// the name is resolved by the gateway, when it dials.
+func egressHostIsPublic(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip := net.ParseIP(host); ip != nil {
+		return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast())
+	}
+	if !strings.Contains(host, ".") || host == "localhost" {
+		return false
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal"} {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return true
+}
+
+// storedSupplierEgress decrypts the egress proxy of a stored channel; ok is
+// false when it has one that cannot be read.
+func storedSupplierEgress(channel *model.Channel) (egress string, ok bool) {
+	if channel.PoolEgress == "" {
+		return "", true
+	}
+	egress, err := common.DecryptPoolKey(channel.PoolEgress)
+	return egress, err == nil
+}
+
+// supplierEgressHost is all a response says of a key's egress proxy: its
+// scheme, host and port, never the credentials. An unreadable one shows as
+// empty.
+func supplierEgressHost(channel *model.Channel) string {
+	egress, ok := storedSupplierEgress(channel)
+	if !ok || egress == "" {
+		return ""
+	}
+	parsed, err := url.Parse(egress)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 // azureAPIMBaseURLPattern is the only base URL an Azure key may carry: an
@@ -445,6 +550,11 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		common.ApiError(c, err)
 		return
 	}
+	egress, err := supplierEgress(input.Egress, mapped)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	settings, err := parseSupplierSettings(input.Type, input.Settings, baseURL)
 	if err != nil {
 		common.ApiError(c, err)
@@ -524,6 +634,14 @@ func createSupplierChannels(c *gin.Context, supplierID int, request supplierAddC
 		}
 		if baseURL != "" {
 			channel.BaseURL = &baseURL
+		}
+		if egress != "" {
+			// Every key of a batch goes through the same proxy; each row
+			// gets its own ciphertext.
+			if channel.PoolEgress, err = common.EncryptPoolKey(egress); err != nil {
+				supplierDatabaseError(c, "encrypt egress", err)
+				return
+			}
 		}
 		applySupplierLimits(&channel, limits)
 		if err := model.InsertSupplierChannel(&channel); err != nil {
@@ -645,6 +763,26 @@ func updateSupplierChannel(c *gin.Context, scope *gorm.DB, rawBody []byte, mappe
 	}
 	if writeBaseURL {
 		updates["base_url"] = baseURL
+	}
+	// The egress proxy is not reset like setting: an edit that does not send
+	// it keeps the stored one. An empty one clears it, and the key then
+	// leaves through the egress of its pool.
+	if value, ok := requestData["egress"]; ok && value != nil {
+		egress, err := supplierEgress(input.Egress, mapped)
+		if err != nil {
+			common.ApiError(c, err)
+			return nil, false
+		}
+		if stored, readable := storedSupplierEgress(&origin); !readable || stored != egress {
+			encrypted := ""
+			if egress != "" {
+				if encrypted, err = common.EncryptPoolKey(egress); err != nil {
+					supplierDatabaseError(c, "encrypt egress", err)
+					return nil, false
+				}
+			}
+			updates["pool_egress"] = encrypted
+		}
 	}
 	if _, ok := requestData["name"]; ok {
 		updates["name"] = input.Name
@@ -801,6 +939,12 @@ type supplierKeyView struct {
 	LastErrorMessage   string              `json:"last_error_message"`
 	LastErrorRequestId string              `json:"last_error_request_id"`
 	ModelBlocks        []keyModelBlockView `json:"model_blocks"`
+	// HasEgress and EgressHost describe the key's own egress proxy: whether
+	// it has one, and that proxy's scheme, host and port. The URL itself,
+	// with its credentials, is never returned. A stored one that cannot be
+	// read has HasEgress true and EgressHost empty.
+	HasEgress  bool   `json:"has_egress"`
+	EgressHost string `json:"egress_host"`
 }
 
 // keyModelBlockView is a model paused on a key; times are unix seconds.
@@ -861,6 +1005,8 @@ func newSupplierKeyView(channel *model.Channel, stat *model.KeyStat, now int64) 
 		CreatedAt:  channel.CreatedTime,
 		TPMLimit:   channel.DeclaredTPM,
 		PoolRegion: channel.PoolRegion,
+		HasEgress:  channel.PoolEgress != "",
+		EgressHost: supplierEgressHost(channel),
 	}
 	view.ModelBlocks = make([]keyModelBlockView, 0)
 	view.QuotaGroupId = channel.QuotaGroupId

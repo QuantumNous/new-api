@@ -54,6 +54,7 @@ const (
 	PoolCloudAzure     = "azure"
 	PoolCloudGCP       = "gcp"
 	PoolCloudAnthropic = "anthropic"
+	PoolCloudVercel    = "vercel"
 )
 
 // poolCloudTypes maps the channel types of supplier keys to their cloud type.
@@ -65,6 +66,7 @@ var poolCloudTypes = []struct {
 	{constant.ChannelTypeAzure, PoolCloudAzure},
 	{constant.ChannelTypeVertexAi, PoolCloudGCP},
 	{constant.ChannelTypeAnthropic, PoolCloudAnthropic},
+	{constant.ChannelTypeVercelAIGateway, PoolCloudVercel},
 }
 
 // PoolCloudType is the cloud type of a supplier key's channel type, or "".

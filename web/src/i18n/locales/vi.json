@@ -7923,6 +7923,8 @@
     "Key removed": "Key removed",
     "Key updated": "Key updated",
     "My Keys": "My Keys",
+    "Enabled or disabled": "Enabled or disabled",
+    "No keys match the filters": "No keys match the filters",
     "No keys yet. Add your first key.": "No keys yet. Add your first key.",
     "One key per line, at most {{max}} keys at a time.": "One key per line, at most {{max}} keys at a time.",
     "Page {{page}} of {{count}} · {{total}} keys": "Page {{page}} of {{count}} · {{total}} keys",
@@ -8119,6 +8121,23 @@
     "Requests or admission tests": "Yêu cầu / kiểm tra tiếp nhận",
     "Last error": "Lỗi gần nhất",
     "Last error of {{name}}": "Lỗi gần nhất của {{name}}",
-    "{{model}} paused until {{time}}": "{{model}} tạm dừng đến {{time}}"
+    "{{model}} paused until {{time}}": "{{model}} tạm dừng đến {{time}}",
+    "Vercel AI Gateway": "Vercel AI Gateway",
+    "Vercel AI Gateway API key": "Khóa API Vercel AI Gateway",
+    "No egress proxy is set, so the key is not used": "Chưa đặt proxy đầu ra nên khóa không được sử dụng",
+    "The egress proxy cannot be read or is not valid, so the key is not used": "Không đọc được proxy đầu ra hoặc proxy không hợp lệ nên khóa không được sử dụng",
+    "Choose a supplier": "Chọn nhà cung cấp",
+    "Internal": "Nội bộ",
+    "Egress proxy URL": "URL proxy đầu ra",
+    "Enter an http, https, socks5 or socks5h proxy URL with no path, for example http://user:password@host:8080": "Nhập URL proxy http, https, socks5 hoặc socks5h không có đường dẫn, ví dụ http://user:password@host:8080",
+    "Egress": "Đầu ra",
+    "Egress proxy unreadable": "Không đọc được proxy đầu ra",
+    "No egress proxy": "Chưa có proxy đầu ra",
+    "Current egress:": "Đầu ra hiện tại:",
+    "Leave empty to keep it. With a new proxy the key is verified again and takes no traffic until it passes.": "Để trống để giữ nguyên. Với proxy mới, khóa được xác minh lại và không nhận lưu lượng cho đến khi đạt.",
+    "Optional. With a proxy, the requests of the key leave through it only; without one they leave through the default egress of the platform. Several keys may share one. It is stored encrypted and never shown again.": "Không bắt buộc. Khi có proxy, các yêu cầu của khóa chỉ đi ra qua proxy đó; nếu không, chúng đi ra qua đầu ra mặc định của nền tảng. Nhiều khóa có thể dùng chung một proxy. URL được lưu mã hóa và không hiển thị lại.",
+    "The stored egress proxy cannot be read.": "Không đọc được proxy đầu ra đã lưu.",
+    "No egress proxy of its own.": "Không có proxy đầu ra riêng.",
+    "Remove the egress proxy of this key": "Xóa proxy đầu ra của khóa này"
   }
 }
