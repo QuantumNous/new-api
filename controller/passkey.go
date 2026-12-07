@@ -23,6 +23,8 @@ import (
 type passkeyFinishRequest struct {
 	FlowToken  string          `json:"flow_token"`
 	Credential json.RawMessage `json:"credential"`
+	// Name is the display name chosen at registration; other flows ignore it.
+	Name string `json:"name"`
 }
 
 type passkeyVerifyBeginRequest struct {
@@ -59,13 +61,10 @@ func PasskeyRegisterBegin(c *gin.Context) {
 		return
 	}
 
-	credential, err := model.GetPasskeyByUserID(user.Id)
-	if err != nil && !errors.Is(err, model.ErrPasskeyNotFound) {
+	credentials, err := model.ListPasskeysByUserID(user.Id)
+	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
-	}
-	if errors.Is(err, model.ErrPasskeyNotFound) {
-		credential = nil
 	}
 
 	wa, err := passkeysvc.BuildWebAuthn(c.Request)
@@ -74,13 +73,16 @@ func PasskeyRegisterBegin(c *gin.Context) {
 		return
 	}
 
-	waUser := passkeysvc.NewWebAuthnUser(user, credential)
+	waUser := passkeysvc.NewWebAuthnUser(user, credentials)
 	selection := wa.Config.AuthenticatorSelection
 	selection.UserVerification = protocol.VerificationRequired
 	options := []webauthnlib.RegistrationOption{webauthnlib.WithAuthenticatorSelection(selection)}
-	if credential != nil {
-		descriptor := credential.ToWebAuthnCredential().Descriptor()
-		options = append(options, webauthnlib.WithExclusions([]protocol.CredentialDescriptor{descriptor}))
+	if len(credentials) > 0 {
+		exclusions := make([]protocol.CredentialDescriptor, len(credentials))
+		for i := range credentials {
+			exclusions[i] = credentials[i].ToWebAuthnCredential().Descriptor()
+		}
+		options = append(options, webauthnlib.WithExclusions(exclusions))
 	}
 
 	creation, sessionData, err := wa.BeginRegistration(waUser, options...)
@@ -137,13 +139,15 @@ func PasskeyRegisterFinish(c *gin.Context) {
 		return
 	}
 
-	credentialRecord, err := model.GetPasskeyByUserID(user.Id)
-	if err != nil && !errors.Is(err, model.ErrPasskeyNotFound) {
+	name, err := model.NormalizePasskeyName(request.Name)
+	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	if errors.Is(err, model.ErrPasskeyNotFound) {
-		credentialRecord = nil
+	existing, err := model.ListPasskeysByUserID(user.Id)
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
 	}
 
 	identity, ok := middleware.GetStepUpIdentity(c)
@@ -175,7 +179,7 @@ func PasskeyRegisterFinish(c *gin.Context) {
 		return
 	}
 
-	waUser := passkeysvc.NewWebAuthnUser(user, credentialRecord)
+	waUser := passkeysvc.NewWebAuthnUser(user, existing)
 	credential, err := wa.CreateCredential(waUser, *sessionData, parsedCredential)
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -189,6 +193,7 @@ func PasskeyRegisterFinish(c *gin.Context) {
 	}
 
 	passkeyCredential.RPID = &sessionData.RelyingPartyID
+	passkeyCredential.Name = name
 	if err := model.RegisterPasskeyForSession(identity, passkeyCredential); err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -199,7 +204,7 @@ func PasskeyRegisterFinish(c *gin.Context) {
 		return
 	}
 
-	recordUserSecurityAudit(c, user.Id, "user.passkey_register", nil)
+	recordUserSecurityAudit(c, user.Id, "user.passkey_register", map[string]any{"passkey_id": passkeyCredential.ID})
 	common.ApiSuccessT(c, "Passkey registered successfully", authRotationData(bundle))
 }
 
@@ -210,7 +215,17 @@ func PasskeyDelete(c *gin.Context) {
 		return
 	}
 
-	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopePasskeyDelete}) == nil {
+	passkeyID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || passkeyID <= 0 {
+		common.ApiErrorT(c, "Invalid Passkey ID")
+		return
+	}
+	proofContext, err := common.Marshal(service.PasskeyDeleteContext{PasskeyID: passkeyID})
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopePasskeyDelete, Context: proofContext}) == nil {
 		return
 	}
 
@@ -219,7 +234,7 @@ func PasskeyDelete(c *gin.Context) {
 		common.ApiErrorT(c, "The current sign-in method does not support security verification")
 		return
 	}
-	if err := model.DeletePasskeyForSession(identity); err != nil {
+	if err := model.DeletePasskeyForSession(identity, passkeyID); err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -229,7 +244,7 @@ func PasskeyDelete(c *gin.Context) {
 		return
 	}
 
-	recordUserSecurityAudit(c, user.Id, "user.passkey_delete", nil)
+	recordUserSecurityAudit(c, user.Id, "user.passkey_delete", map[string]any{"passkey_id": passkeyID})
 	common.ApiSuccessT(c, "Passkey removed successfully", authRotationData(bundle))
 }
 
@@ -240,31 +255,38 @@ func PasskeyStatus(c *gin.Context) {
 		return
 	}
 
-	credential, err := model.GetPasskeyByUserID(user.Id)
-	if errors.Is(err, model.ErrPasskeyNotFound) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "",
-			"data": gin.H{
-				"enabled": false,
-			},
-		})
-		return
-	}
+	credentials, err := model.ListPasskeysByUserID(user.Id)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
 
-	data := gin.H{
-		"enabled":      true,
-		"last_used_at": credential.LastUsedAt,
+	items := make([]gin.H, len(credentials))
+	var lastUsedAt *time.Time
+	for i := range credentials {
+		credential := &credentials[i]
+		if credential.LastUsedAt != nil && (lastUsedAt == nil || credential.LastUsedAt.After(*lastUsedAt)) {
+			lastUsedAt = credential.LastUsedAt
+		}
+		items[i] = gin.H{
+			"id":              credential.ID,
+			"name":            credential.Name,
+			"created_at":      credential.CreatedAt,
+			"last_used_at":    credential.LastUsedAt,
+			"backup_eligible": credential.BackupEligible,
+			"backup_state":    credential.BackupState,
+			"clone_warning":   credential.CloneWarning,
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    data,
+		"data": gin.H{
+			"enabled":      len(credentials) > 0,
+			"last_used_at": lastUsedAt,
+			"passkeys":     items,
+		},
 	})
 }
 
@@ -283,7 +305,7 @@ func PasskeyLoginBegin(c *gin.Context) {
 			return
 		}
 	}
-	wa, rpIDs, err := passkeysvc.BuildLoginWebAuthn(c.Request, request.RPID, "")
+	wa, rpIDs, err := passkeysvc.BuildLoginWebAuthn(c.Request, request.RPID, nil)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -385,7 +407,7 @@ func PasskeyLoginFinish(c *gin.Context) {
 			}
 		}
 
-		return passkeysvc.NewWebAuthnUser(user, credential), nil
+		return passkeysvc.NewWebAuthnUser(user, []model.PasskeyCredential{*credential}), nil
 	}
 
 	waUser, credential, err := wa.ValidatePasskeyLogin(handler, *sessionData, parsedCredential)
@@ -442,16 +464,11 @@ func AdminResetPasskey(c *gin.Context) {
 		return
 	}
 
-	if _, err := model.GetPasskeyByUserID(user.Id); err != nil {
+	if err := model.DeletePasskeyByUserIDWithAuthVersion(user.Id); err != nil {
 		if errors.Is(err, model.ErrPasskeyNotFound) {
 			common.ApiErrorT(c, "No Passkey is registered.")
 			return
 		}
-		writeSecurityOperationError(c, err)
-		return
-	}
-
-	if err := model.DeletePasskeyByUserIDWithAuthVersion(user.Id); err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -499,23 +516,23 @@ func PasskeyVerifyBegin(c *gin.Context) {
 		return
 	}
 
-	credential, err := model.GetPasskeyByUserID(user.Id)
+	credentials, err := model.ListPasskeysByUserID(user.Id)
 	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if len(credentials) == 0 {
 		common.ApiErrorT(c, "No Passkey is registered.")
 		return
 	}
 
-	credentialRPID := ""
-	if credential.RPID != nil {
-		credentialRPID = *credential.RPID
-	}
-	wa, rpIDs, err := passkeysvc.BuildLoginWebAuthn(c.Request, request.RPID, credentialRPID)
+	wa, rpIDs, err := passkeysvc.BuildLoginWebAuthn(c.Request, request.RPID, credentials)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
 
-	waUser := passkeysvc.NewWebAuthnUser(user, credential)
+	waUser := passkeysvc.NewWebAuthnUser(user, passkeysvc.CredentialsForRPID(credentials, wa.Config.RPID))
 	assertion, sessionData, err := wa.BeginLogin(waUser, webauthnlib.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -567,9 +584,14 @@ func PasskeyVerifyFinish(c *gin.Context) {
 		return
 	}
 
-	credential, err := model.GetPasskeyByUserID(user.Id)
+	credentials, err := model.ListPasskeysByUserID(user.Id)
 	if err != nil {
-		common.ApiErrorT(c, "No Passkey is registered.")
+		writeSecurityOperationError(c, err)
+		return
+	}
+	credential := passkeysvc.FindCredentialByRawID(credentials, parsedCredential.RawID)
+	if credential == nil {
+		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
 
@@ -602,7 +624,7 @@ func PasskeyVerifyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
-	waUser := passkeysvc.NewWebAuthnUser(user, credential)
+	waUser := passkeysvc.NewWebAuthnUser(user, passkeysvc.CredentialsForRPID(credentials, sessionData.RelyingPartyID))
 	validatedCredential, err := wa.ValidateLogin(waUser, *sessionData, parsedCredential)
 	if err != nil {
 		writeSecurityOperationError(c, err)

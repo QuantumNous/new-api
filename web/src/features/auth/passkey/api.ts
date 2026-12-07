@@ -50,12 +50,17 @@ export function beginPasskeyRegistration(
 export function finishPasskeyRegistration(
   flowToken: string,
   payload: Record<string, unknown>,
+  name: string,
   signal?: AbortSignal
 ): Promise<unknown> {
   return authResult(
     api.post(
       '/api/user/passkey/register/finish',
-      { flow_token: flowToken, credential: payload },
+      {
+        flow_token: flowToken,
+        credential: payload,
+        ...(name ? { name } : {}),
+      },
       {
         ...authRequestOptions,
         acceptAuthRotation: true,
@@ -67,11 +72,12 @@ export function finishPasskeyRegistration(
 }
 
 export function deletePasskey(
+  passkeyId: number,
   proofToken: string,
   signal?: AbortSignal
 ): Promise<unknown> {
   return authResult(
-    api.delete('/api/user/passkey', {
+    api.delete(`/api/user/passkey/${passkeyId}`, {
       ...authRequestOptions,
       headers: proofHeaders(proofToken),
       acceptAuthRotation: true,

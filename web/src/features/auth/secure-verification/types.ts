@@ -57,6 +57,7 @@ export type VerificationOperation =
       context: { provider: string; email?: string; code?: string }
     }
   | { scope: 'account.binding.unbind'; context: { provider_id: number } }
+  | { scope: 'passkey.delete'; context: { passkey_id: number } }
   | { scope: 'admin.user.create'; context: { role: number } }
   | {
       scope:
@@ -94,6 +95,7 @@ export type VerificationOperation =
         | 'channel.key.read'
         | 'account.binding.bind'
         | 'account.binding.unbind'
+        | 'passkey.delete'
         | 'access_token.generate'
         | 'access_token.update'
         | 'access_token.revoke'
