@@ -57,6 +57,7 @@ import type { AddKeysResult } from '../types'
 import { AddKeysResultPanel } from './add-keys-result'
 import { EgressField } from './egress-field'
 import { KeyLimitFields } from './key-limit-fields'
+import { ModelsField } from './models-field'
 
 const INITIAL_VALUES: AddKeysFormValues = {
   type: VENDOR_CHANNEL_TYPE.AWS,
@@ -313,17 +314,13 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
             </p>
           )}
         </div>
-        <div className='grid gap-2'>
-          <Label htmlFor='vendor-key-models'>{t('Models')}</Label>
-          <Input
-            id='vendor-key-models'
-            value={values.models}
-            onChange={(event) => set('models', event.target.value)}
-          />
-          <p className='text-muted-foreground text-xs'>
-            {t('Comma separated. No model redirect is needed.')}
-          </p>
-        </div>
+        <ModelsField
+          id='vendor-key-models'
+          value={values.models}
+          onChange={(value) => set('models', value)}
+          cloudType={cloudType}
+          admin={admin !== undefined}
+        />
         <EgressField
           idPrefix='vendor-key'
           value={values.egress ?? ''}

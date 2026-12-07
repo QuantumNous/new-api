@@ -92,14 +92,15 @@ var vendorChannelHandlers = map[string]gin.HandlerFunc{
 	"PUT /tag":           controller.VendorEditTagChannels,
 }
 
-// registerSupplierRoutes serves a vendor its supplier summary, quota groups,
-// pool request logs and pool usage, and admins the supplier pool: suppliers,
+// registerSupplierRoutes serves a vendor its supplier summary, the models a
+// key may declare, quota groups, pool request logs and pool usage, and admins the supplier pool: suppliers,
 // their vendor accounts, pool_model_map, every supplier's quota groups, keys,
 // pool request logs and pool usage.
 func registerSupplierRoutes(apiRouter *gin.RouterGroup) {
 	supplierRoute := apiRouter.Group("/supplier")
 	supplierRoute.Use(middleware.UserAuth(), middleware.DisableCache())
 	handlePermissionRoute(supplierRoute, http.MethodGet, "/summary", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.GetSupplierSummary)
+	handlePermissionRoute(supplierRoute, http.MethodGet, "/models", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.VendorListPoolModels)
 	handlePermissionRoute(supplierRoute, http.MethodGet, "/logs", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.VendorListPoolRequestLogs)
 	handlePermissionRoute(supplierRoute, http.MethodGet, "/logs/stat", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.VendorStatPoolRequestLogs)
 	handlePermissionRoute(supplierRoute, http.MethodGet, "/usage", authz.VendorChannelManage, middleware.RequireVendorSupplier(), controller.VendorListPoolUsage)

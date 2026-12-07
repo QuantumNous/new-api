@@ -48,6 +48,7 @@ import {
 import type { VendorKey } from '../types'
 import { EgressField } from './egress-field'
 import { KeyLimitFields } from './key-limit-fields'
+import { ModelsField } from './models-field'
 
 type EditKeyDialogProps = {
   vendorKey: VendorKey | null
@@ -205,14 +206,12 @@ function EditKeyForm(props: EditKeyFormProps) {
           onChange={(event) => set('name', event.target.value)}
         />
       </div>
-      <div className='grid gap-2'>
-        <Label htmlFor='edit-key-models'>{t('Models')}</Label>
-        <Input
-          id='edit-key-models'
-          value={values.models}
-          onChange={(event) => set('models', event.target.value)}
-        />
-      </div>
+      <ModelsField
+        id='edit-key-models'
+        value={values.models}
+        onChange={(value) => set('models', value)}
+        cloudType={props.vendorKey.cloud_type}
+      />
       <EgressField
         idPrefix='edit-key'
         value={egress}

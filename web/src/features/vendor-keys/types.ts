@@ -102,6 +102,9 @@ export type VendorKeysFilters = {
   keyword?: string
 }
 
+/** Model names a key may declare, by pool cloud type (aws, azure, ...). */
+export type PoolModelsByCloud = Record<string, string[]>
+
 export type VendorKeyPage = {
   items: VendorKey[]
   total: number

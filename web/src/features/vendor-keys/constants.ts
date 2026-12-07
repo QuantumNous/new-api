@@ -23,6 +23,7 @@ import type { PoolStatus } from './types'
 export const VENDOR_KEYS_QUERY_KEY = ['vendor-keys'] as const
 export const VENDOR_SUMMARY_QUERY_KEY = ['vendor-summary'] as const
 export const VENDOR_QUOTA_GROUPS_QUERY_KEY = ['vendor-quota-groups'] as const
+export const VENDOR_POOL_MODELS_QUERY_KEY = ['vendor-pool-models'] as const
 
 /** Keys the backend accepts in one upload (VENDOR_MAX_KEYS_PER_REQUEST default). */
 export const MAX_KEYS_PER_UPLOAD = 500

@@ -1172,6 +1172,7 @@ done
 | DELETE / POST | `/api/channel/:id`、`/api/channel/batch` | 下 key（软删除） |
 | POST / PUT | `/api/channel/status/batch`、`/api/channel/tag/enabled`、`/api/channel/tag/disabled`、`/api/channel/tag` | 启停、按标签操作 |
 | GET | `/api/supplier/summary` | 本家汇总，含 `need_more_keys`、`gap_tpm` |
+| GET | `/api/supplier/models` | key 的 `models` 能填哪些名字：按云类型列出映射表里有启用行的模型名 |
 
   其他渠道接口和 `/api/pool/*` 对号商一律 403。渠道类型只允许 `VENDOR_ALLOWED_CHANNEL_TYPES`（33 AWS、3 Azure、41 GCP Vertex、14 Anthropic 原厂）。
 - **冒烟**：
