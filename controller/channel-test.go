@@ -165,7 +165,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			strings.Contains(testModel, "bge-") || // bge 系列模型
 			strings.Contains(testModel, "embed") ||
 			channel.Type == constant.ChannelTypeMokaAI || // 其他 embedding 模型
-			channel.Type == constant.ChannelTypeVoyage && !strings.HasPrefix(testModel, "rerank-") { // voyage model names carry neither "embed" nor "bge-"
+			channel.Type == constant.ChannelTypeVoyage && !strings.Contains(strings.ToLower(testModel), "rerank") { // voyage model names carry neither "embed" nor "bge-"
 			requestPath = "/v1/embeddings" // 修改请求路径
 		}
 
@@ -750,7 +750,7 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	// Voyage embedding models are told apart by channel type, not by name. The
 	// contextualized ones need an explicit input type, which every Voyage
 	// embedding endpoint accepts.
-	if channel != nil && channel.Type == constant.ChannelTypeVoyage && !strings.HasPrefix(model, "rerank-") &&
+	if channel != nil && channel.Type == constant.ChannelTypeVoyage && !strings.Contains(strings.ToLower(model), "rerank") &&
 		(endpointType == "" || constant.EndpointType(endpointType) == constant.EndpointTypeEmbeddings) {
 		return &dto.EmbeddingRequest{Model: model, Input: []any{"hello world"}, InputType: lo.ToPtr("document")}
 	}

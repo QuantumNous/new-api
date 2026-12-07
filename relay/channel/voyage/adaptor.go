@@ -94,6 +94,17 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, err
 	}
+	routeKind, err := modelKind(info.UpstreamModelName)
+	if err != nil {
+		return nil, err
+	}
+	bodyKind, err := modelKind(model)
+	if err != nil {
+		return nil, err
+	}
+	if bodyKind != routeKind {
+		return nil, fmt.Errorf("Voyage request body model %s does not belong on the endpoint of %s", model, info.UpstreamModelName)
+	}
 	a.bodyModel = model
 	return channel.DoApiRequest(a, c, info, requestBody)
 }

@@ -263,6 +263,9 @@ func TestRequestsCarryVoyageHeaders(t *testing.T) {
 		{"model changed after conversion", constant.RelayModeEmbeddings, "voyage-4", func(t *testing.T) io.Reader {
 			return replayable(t, `{"input":["a"],"model":"voyage-4-lite"}`)
 		}, "voyage-4-lite"},
+		{"model of another kind after conversion", constant.RelayModeEmbeddings, "voyage-4", func(t *testing.T) io.Reader {
+			return replayable(t, `{"model":"rerank-3","input":["a"]}`)
+		}, ""},
 		{"body without model", constant.RelayModeEmbeddings, "voyage-4", func(t *testing.T) io.Reader {
 			return replayable(t, `{"input":["a"]}`)
 		}, ""},
