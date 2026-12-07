@@ -622,6 +622,7 @@ curl -s -X POST -H @"$d/root.hdr" -H 'Content-Type: application/json' \
 | DELETE | `/api/channel/:id`；POST `/api/channel/batch` | 下 key（软删除，网关视为 removed） |
 | POST | `/api/channel/status/batch`、`/api/channel/tag/enabled`、`/api/channel/tag/disabled`；PUT `/api/channel/tag` | 启停、按标签操作；已下线的 key 不会被重新启用 |
 | GET | `/api/supplier/summary` | 本家汇总，含 `need_more_keys`、`gap_tpm` |
+| GET | `/api/supplier/models` | key 的 `models` 能填哪些名字：按云类型列出映射表里有启用行的模型名 |
 
 其他渠道接口（测试、查余额、取 key、排序等）和 `/api/pool/*` 对号商一律 403。渠道类型只允许 `VENDOR_ALLOWED_CHANNEL_TYPES`（12-01 晚定 `33,3,41,14`：AWS、Azure、GCP Vertex、Anthropic 原厂；41、14 要 PR #2 补上 cloud_type，见 MANUAL-useast C4 检查 2）。
 

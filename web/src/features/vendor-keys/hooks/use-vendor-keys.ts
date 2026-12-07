@@ -29,7 +29,9 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   getVendorSummary,
+  listAdminPoolModels,
   listVendorKeys,
+  listVendorPoolModels,
   listVendorQuotaGroups,
   setVendorKeyStatus,
   setVendorKeysStatus,
@@ -38,6 +40,7 @@ import {
   ERROR_MESSAGES,
   SUCCESS_MESSAGES,
   VENDOR_KEYS_QUERY_KEY,
+  VENDOR_POOL_MODELS_QUERY_KEY,
   VENDOR_QUOTA_GROUPS_QUERY_KEY,
   VENDOR_SUMMARY_QUERY_KEY,
 } from '../constants'
@@ -68,6 +71,20 @@ export function useVendorQuotaGroupsQuery(enabled = true) {
   return useQuery({
     queryKey: VENDOR_QUOTA_GROUPS_QUERY_KEY,
     queryFn: listVendorQuotaGroups,
+    enabled,
+  })
+}
+
+/**
+ * The models a key may declare, by cloud type. An admin has no supplier and
+ * reads the model map instead. The list changes rarely, so it is kept for
+ * five minutes.
+ */
+export function usePoolModelsQuery(admin: boolean, enabled = true) {
+  return useQuery({
+    queryKey: [...VENDOR_POOL_MODELS_QUERY_KEY, admin ? 'admin' : 'vendor'],
+    queryFn: admin ? listAdminPoolModels : listVendorPoolModels,
+    staleTime: 5 * 60 * 1000,
     enabled,
   })
 }

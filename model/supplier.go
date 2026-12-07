@@ -295,6 +295,26 @@ func EnabledPoolModels(cloudType string) ([]string, error) {
 	return models, err
 }
 
+// EnabledPoolModelsByCloud returns, by cloud type, the model names that have
+// an enabled mapping in any region, once each, in name order. A cloud type
+// with no such model is left out.
+func EnabledPoolModelsByCloud() (map[string][]string, error) {
+	var rows []struct {
+		CloudType string
+		Model     string
+	}
+	err := DB.Model(&PoolModelMap{}).Where("enabled = ?", true).
+		Distinct("cloud_type", "model").Order("cloud_type, model").Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	models := make(map[string][]string)
+	for _, row := range rows {
+		models[row.CloudType] = append(models[row.CloudType], row.Model)
+	}
+	return models, nil
+}
+
 // MissingPoolModels returns the models that have no enabled mapping for the
 // cloud type, in input order.
 func MissingPoolModels(cloudType string, models []string) ([]string, error) {

@@ -675,7 +675,7 @@ func TestVendorChannelIsolation(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, recorder.Code, "%s %s", route[0], route[1])
 			assertNoVendorKey(t, recorder.Body.String())
 		}
-		for _, path := range []string{"/api/channel/", "/api/supplier/summary"} {
+		for _, path := range []string{"/api/channel/", "/api/supplier/summary", "/api/supplier/models"} {
 			recorder, _ := f.call(t, http.MethodGet, path, f.plainToken, "")
 			assert.Equal(t, http.StatusForbidden, recorder.Code, "a common user without the grant: %s", path)
 			recorder, _ = f.call(t, http.MethodGet, path, f.unboundToken, "")
@@ -881,6 +881,26 @@ func TestVendorChannelIsolation(t *testing.T) {
 			require.NotNil(t, selectErr, "cache=%v", cached)
 		}
 		common.MemoryCacheEnabled = false
+	})
+
+	t.Run("a vendor reads the models a key may declare, by cloud type, names only", func(t *testing.T) {
+		disabled := model.PoolModelMap{Model: "claude-off", CloudType: "aws", UpstreamModel: "us.anthropic.claude-off", Enabled: true}
+		require.NoError(t, model.DB.Create(&disabled).Error)
+		require.NoError(t, model.DB.Model(&disabled).Update("enabled", false).Error)
+		regional := model.PoolModelMap{Model: "claude-x", CloudType: "aws", Region: "eu-west-1", UpstreamModel: "eu.anthropic.claude-x", Enabled: true}
+		require.NoError(t, model.DB.Create(&regional).Error)
+		t.Cleanup(func() {
+			require.NoError(t, model.DB.Delete(&model.PoolModelMap{}, []int{disabled.Id, regional.Id}).Error)
+		})
+
+		recorder, response := f.call(t, http.MethodGet, "/api/supplier/models", f.vendorAToken, "")
+		require.True(t, response.Success, recorder.Body.String())
+		assert.JSONEq(t, `{"aws":["claude-x","claude-y"],"azure":["gpt-z"]}`, string(response.Data),
+			"enabled rows only, a model once whatever its regions")
+		assert.NotContains(t, recorder.Body.String(), "anthropic.claude", "the upstream model is not sent")
+
+		_, other := f.call(t, http.MethodGet, "/api/supplier/models", f.vendorBToken, "")
+		assert.JSONEq(t, string(response.Data), string(other.Data), "the same for every vendor")
 	})
 
 	t.Run("pool admin manages suppliers and the model map", func(t *testing.T) {

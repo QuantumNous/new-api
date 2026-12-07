@@ -744,6 +744,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `POST /api/channel/status/batch`、`POST /api/channel/tag/enabled\|disabled`、`PUT /api/channel/tag` | 号商 | 启停、按标签操作；已下线的 key 不会被重新启用 |
 | `POST /api/channel/:id/status`（`{"status":1\|2}`） | 号商 | 单个 key 启停，与 `POST /api/channel/status/batch` 同语义：只认本家 key（别家、平台渠道、不存在的都回 `record not found`），已下线的 key 不会被重新启用；响应同原版管理员接口，`data` 为状态是否有变化（`true`/`false`） |
 | `GET /api/supplier/summary` | 号商 | 本家汇总（需求 3.3） |
+| `GET /api/supplier/models` | 号商 | 12-07。key 的 `models` 能填哪些名字：按云类型列出映射表里在任一区域有启用行的模型名，如 `{"aws":["claude-opus-5-5"],"azure":[…]}`；没有启用行的云类型不出现。只给名字，不给上游模型标识。页面上「添加 Key」「编辑 Key」的模型多选用它 |
 | `POST /api/channel/`（管理员） | 管理员 | `channel.supplier_id` 不填 = `internal`；填供应商 id = 该家；显式 `0` = 原版平台渠道（New API 自己转发；不能用类型 `1001`）。12-07：任何供应商的 key 都可带 `channel.egress`（出口代理链接，选填），批量时同一个链接写到每一把上；格式不合格回 `invalid_egress`，整个请求拒绝。号商的 `POST` / `PUT` 同样可带，规则相同，另外主机必须是公网地址（否则也回 `invalid_egress`）；`PUT` 不带或 `null` = 不改，空串 = 清空 |
 | `PUT /api/channel/`（管理员，供应商渠道） | 管理员 | 与号商同样的规则，同样不能改凭证；改 `settings`、把 APIM 形态 Azure key 的 `base_url` 实际改成另一个合法地址（12-03）、实际改变 `quota_group_id`（进组、换组、移出）、实际改变 key 的 `egress`（12-07 起任何供应商的 key；不带或 `null` = 不改，空串 = 清空，解密后与库里的比）还要渠道敏感写权限；会被拒的 `base_url`（不合格、清空、给资源名形态的 key 加）不看权限，与号商回同样的错误 |
 | `GET/POST /api/pool/suppliers`、`PUT /api/pool/suppliers/:id` | 管理员 | 供应商列表、新建、改 name/target_tpm/status。12-03：列表每项带 `is_internal`；新建可带 `is_internal`，只有 root 能传 `true`；`PUT` 带与现值不同的 `is_internal` 被拒绝 |

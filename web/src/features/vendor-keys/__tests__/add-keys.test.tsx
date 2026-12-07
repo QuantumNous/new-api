@@ -199,9 +199,8 @@ describe('add keys dialog', () => {
   it('prefills the models that the gateway pool candidates request', () => {
     renderDialog()
 
-    expect(screen.getByLabelText('Models')).toHaveValue(
-      'claude-opus-5-5,claude-sonnet-5-5'
-    )
+    expect(screen.getByText('claude-opus-5-5')).toBeInTheDocument()
+    expect(screen.getByText('claude-sonnet-5-5')).toBeInTheDocument()
   })
 
   it('shows the created count and every rejected key with its reason', async () => {

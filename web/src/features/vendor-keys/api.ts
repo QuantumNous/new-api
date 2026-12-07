@@ -24,6 +24,7 @@ import type {
   AddKeysMode,
   AddKeysResult,
   ApiEnvelope,
+  PoolModelsByCloud,
   VendorKeyPage,
   VendorKeyUpdate,
   VendorKeysFilters,
@@ -72,6 +73,44 @@ export async function listVendorKeys(
   )
   const data = unwrap(res.data)
   return { ...data, items: data.items ?? [] }
+}
+
+/**
+ * An answer that is not the map by cloud type (an older backend) counts as a
+ * failed load: the caller must not read it as "no model is offered".
+ */
+function modelsByCloud(value: unknown): PoolModelsByCloud {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('unexpected pool models response')
+  }
+  return value as PoolModelsByCloud
+}
+
+/** The models a key of the vendor may declare, by cloud type. */
+export async function listVendorPoolModels(): Promise<PoolModelsByCloud> {
+  const res = await api.get<ApiEnvelope<PoolModelsByCloud>>(
+    '/api/supplier/models'
+  )
+  return modelsByCloud(unwrap(res.data))
+}
+
+/**
+ * The same for an admin, who has no supplier of their own: the enabled rows
+ * of the model map, once per model and cloud type.
+ */
+export async function listAdminPoolModels(): Promise<PoolModelsByCloud> {
+  const res = await api.get<
+    ApiEnvelope<{ model: string; cloud_type: string; enabled: boolean }[]>
+  >('/api/pool/model_map')
+  const rows = unwrap(res.data)
+  const result: PoolModelsByCloud = {}
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row.enabled) continue
+    const models = (result[row.cloud_type] ??= [])
+    if (!models.includes(row.model)) models.push(row.model)
+  }
+  for (const models of Object.values(result)) models.sort()
+  return result
 }
 
 export async function getVendorSummary(): Promise<VendorSummary> {

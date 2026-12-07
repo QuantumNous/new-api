@@ -376,6 +376,18 @@ func VendorEditTagChannels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
+// VendorListPoolModels lists, by cloud type, the models a vendor key may
+// declare: the ones resolveSupplierModels accepts. Only the names are sent,
+// never the upstream model of a mapping.
+func VendorListPoolModels(c *gin.Context) {
+	models, err := model.EnabledPoolModelsByCloud()
+	if err != nil {
+		supplierDatabaseError(c, "list models", err)
+		return
+	}
+	common.ApiSuccess(c, models)
+}
+
 // GetSupplierSummary aggregates every key of the caller's supplier.
 func GetSupplierSummary(c *gin.Context) {
 	supplier, err := model.GetSupplierByID(vendorSupplierID(c))
