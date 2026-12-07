@@ -113,6 +113,11 @@ type AddKeysDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onAdded: () => void
+  /**
+   * Shows one key in the list behind the dialog, by id: a rejected duplicate
+   * links to the key that already holds the credential.
+   */
+  onLocate?: (channelId: number) => void
   admin?: AddKeysAdminOptions
 }
 
@@ -218,7 +223,18 @@ export function AddKeysDialog(props: AddKeysDialogProps) {
       }
     >
       <div className='grid gap-4'>
-        {result && <AddKeysResultPanel result={result} />}
+        {result && (
+          <AddKeysResultPanel
+            result={result}
+            onLocate={
+              props.onLocate &&
+              ((channelId) => {
+                close(false)
+                props.onLocate?.(channelId)
+              })
+            }
+          />
+        )}
         {admin && (
           <div className='grid gap-2'>
             <Label htmlFor='vendor-key-supplier'>{t('Supplier')}</Label>

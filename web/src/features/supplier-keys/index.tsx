@@ -106,6 +106,14 @@ export function SupplierKeys() {
     setPage(1)
   }
 
+  // Shows one key by id, with every other filter dropped. A duplicate is
+  // always a listed key, so hiding removed keys does not hide it.
+  const locateKey = (channelId: number) => {
+    setTab('keys')
+    setFilterState(INITIAL_FILTERS)
+    changeKeyword(String(channelId))
+  }
+
   return (
     <>
       <SectionPageLayout>
@@ -201,6 +209,7 @@ export function SupplierKeys() {
         open={adding}
         onOpenChange={setAdding}
         onAdded={() => void invalidate()}
+        onLocate={locateKey}
         admin={{
           suppliers: addKeysSuppliers,
           quotaGroups:

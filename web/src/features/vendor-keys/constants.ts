@@ -171,7 +171,8 @@ export const POOL_REASON_LABEL_KEYS: Record<string, string> = {
 export const KEY_REJECTION_LABEL_KEYS: Record<string, string> = {
   invalid_format: 'Invalid key format for this type',
   unsupported_type: 'Unsupported key type (for example an admin key)',
-  credential_unavailable: 'This key is already uploaded or not available',
+  credential_unavailable:
+    'This key is already in the list and cannot be uploaded again',
   quota_group_mismatch: 'Key does not match the quota group (cloud or region)',
 }
 

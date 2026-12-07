@@ -528,6 +528,27 @@ func supplierDatabaseError(c *gin.Context, action string, err error) {
 type supplierKeyRejection struct {
 	InputIndex int    `json:"input_index"`
 	Reason     string `json:"reason"`
+	// ExistingChannelID and ExistingName name the supplier's own listed key
+	// that holds the same credential, for credential_unavailable only, so
+	// the uploader can find it. Never a key of another supplier.
+	ExistingChannelID int    `json:"existing_channel_id,omitempty"`
+	ExistingName      string `json:"existing_name,omitempty"`
+}
+
+// duplicateKeyRejection is the rejection of a key the supplier already
+// lists, naming that key when it can be read.
+func duplicateKeyRejection(c *gin.Context, inputIndex int, supplierID int, fingerprint string) supplierKeyRejection {
+	rejection := supplierKeyRejection{InputIndex: inputIndex, Reason: keyRejectCredentialUnavailable}
+	id, name, ok, err := model.ListedSupplierKey(supplierID, fingerprint)
+	if err != nil {
+		common.SysError(common.LogText("supplier channel find duplicate failed: user_id=%d, error=%v", c.GetInt("id"), err))
+		return rejection
+	}
+	if ok {
+		rejection.ExistingChannelID = id
+		rejection.ExistingName = name
+	}
+	return rejection
 }
 
 // createSupplierChannels creates one supplier channel per key for the
@@ -660,7 +681,7 @@ func createSupplierChannels(c *gin.Context, supplierID int, internal bool, reque
 		applySupplierLimits(&channel, limits)
 		if err := model.InsertSupplierChannel(&channel); err != nil {
 			if errors.Is(err, model.ErrSupplierKeyUnavailable) {
-				rejected = append(rejected, supplierKeyRejection{InputIndex: inputIndices[i], Reason: keyRejectCredentialUnavailable})
+				rejected = append(rejected, duplicateKeyRejection(c, inputIndices[i], supplierID, fingerprint))
 				continue
 			}
 			if len(ids) > 0 {

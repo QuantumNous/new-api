@@ -19,12 +19,22 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 
 import { rejectionLabelKey } from '../lib/add-keys'
 import type { AddKeysResult } from '../types'
 
-/** What an upload did: how many keys were added and why each other failed. */
-export function AddKeysResultPanel(props: { result: AddKeysResult }) {
+type AddKeysResultPanelProps = {
+  result: AddKeysResult
+  /** Shows the key of this id in the list; without it no link is offered. */
+  onLocate?: (channelId: number) => void
+}
+
+/**
+ * What an upload did: how many keys were added and why each other failed. A
+ * duplicate names the key that already holds the credential.
+ */
+export function AddKeysResultPanel(props: AddKeysResultPanelProps) {
   const { t } = useTranslation()
   const created = props.result.ids?.length ?? 0
   const rejected = props.result.rejected ?? []
@@ -49,6 +59,27 @@ export function AddKeysResultPanel(props: { result: AddKeysResult }) {
                 {': '}
                 {t(rejectionLabelKey(item.reason))}{' '}
                 <code className='text-xs'>({item.reason})</code>
+                {item.existing_channel_id !== undefined &&
+                  item.existing_channel_id > 0 && (
+                    <div data-testid='add-keys-existing'>
+                      {t('Existing key: {{name}} (ID {{id}})', {
+                        name: item.existing_name || '-',
+                        id: item.existing_channel_id,
+                      })}
+                      {props.onLocate && (
+                        <Button
+                          variant='link'
+                          size='sm'
+                          className='ml-2 h-auto p-0'
+                          onClick={() =>
+                            props.onLocate?.(item.existing_channel_id ?? 0)
+                          }
+                        >
+                          {t('Show in list')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
               </li>
             ))}
           </ul>

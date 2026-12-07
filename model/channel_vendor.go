@@ -309,6 +309,24 @@ func placeSupplierKey(tx *gorm.DB, supplierID int, fingerprint string) (standby 
 	return holders > 0, nil
 }
 
+// ListedSupplierKey returns the id and the name of the key the supplier
+// lists under the fingerprint; ok is false when it lists none. It tells a
+// supplier which of its own keys made an upload a duplicate, so it never
+// reads a key of another supplier.
+func ListedSupplierKey(supplierID int, fingerprint string) (id int, name string, ok bool, err error) {
+	var rows []struct {
+		Id   int
+		Name string
+	}
+	err = DB.Model(&Channel{}).Select("id, name").
+		Where("key_fingerprint = ? AND supplier_id = ? AND pool_removed_at = 0", fingerprint, supplierID).
+		Order("id").Limit(1).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return 0, "", false, err
+	}
+	return rows[0].Id, rows[0].Name, true, nil
+}
+
 // promoteSupplierStandby makes the earliest standby key of a fingerprint its
 // holder when no listed key holds it. The update stamps a new pool_rev, so
 // the gateway picks the key up as a new one.

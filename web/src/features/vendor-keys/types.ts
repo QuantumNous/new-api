@@ -214,6 +214,12 @@ export type ApiEnvelope<T> = {
 export type KeyRejection = {
   input_index: number
   reason: string
+  /**
+   * For credential_unavailable: the uploader's own listed key that already
+   * holds this credential.
+   */
+  existing_channel_id?: number
+  existing_name?: string
 }
 
 export type AddKeysResult = {

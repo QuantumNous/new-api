@@ -59,6 +59,12 @@
 | --- | --- | --- | --- |
 | 15 | 用户 12-03 定：平台支持给 Azure 类账号配 `base_url`，只收 `https://<name>.azure-api.net/cloud/v1/messages` 这种形态 | Azure（`type` 3）的供应商渠道多一种形态：上 key 时带 `base_url`（Azure API Management 地址，去首尾空白和末尾一个 `/` 后须匹配 `^https://[a-z0-9][a-z0-9-]{1,62}\.azure-api\.net/cloud/v1/messages$`，大小写敏感，否则整个请求拒绝，`message` 以 `invalid_base_url` 开头），存进 `channels.base_url`；这时 `settings.azure_resource` 不必填，带了也丢弃。不带 `base_url` 的 Azure 行与之前完全一样（`azure_resource` 必填，`base_url` 为空）。`PUT` 可以把 APIM 行的 `base_url` 改成另一个合法地址（不带或 `null` = 不改；不合格或清空回 `invalid_base_url`；管理员改地址要渠道敏感写权限），但两种形态不能互转：资源名形态的行带非空 `base_url` 回 `credential_immutable`；key 本身和 `type` 仍不能改。网关的配合：发现一行的 `base_url` 变了（全量读时与上一份比），把这把 key 的运行状态清掉，`key_stats` 记成 `pending`，重新过准入，通过前不接流量。其余类型照旧：传了也忽略，`base_url` 恒为空。号商与管理员的 key 列表、详情多返回 `base_url`。网关要读 Azure 行的 `base_url`：非空时用 `Ocp-Apim-Subscription-Key` 头把请求发到这个地址。不加列、不迁移（`base_url` 是原版就有的列） | 第 2、7 节 |
 
+## 变更记录（12-07，重复上传时告诉号商已存在的是哪一把）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 22 | 12-07 corewise 号商重复上传被拒，只看到 `credential_unavailable`，自己找不到原来那把，我们也要查库才能回答 | `rejected` 里 `reason = credential_unavailable` 的项多两个字段：`existing_channel_id`、`existing_name`，是**本家**名下已持有这把凭证的那条未下线 key 的编号和名称（同一批里重复时，指向这一批刚建成的那条）。只查本家的行，不会指向别家的 key，也不带凭证片段；查不到或查询出错时两个字段都不出现，拒绝原因不变。其它原因的项没有这两个字段。号商页面和管理员页面在拒绝项下面显示「已存在的 Key：名称（ID）」和「在列表中查看」（清掉筛选、按 ID 搜）。**网关不用改**：只是号商接口的响应多了字段，表结构、授权、`key_stats` 都没动 | 第 4.1、7 节 |
+
 ## 变更记录（12-07，号池支持 OpenRouter 的 key，只给内部供应商）
 
 | # | 依据 | 改了什么 | 本文位置 |
@@ -271,7 +277,7 @@ func decryptPoolKey(key []byte, value string) (string, error) {
 
 | 情况 | New API 的处理 |
 | --- | --- |
-| 同一家已上过这把（未下线，持有或候补都算），又上一次 | 拒绝，原因 `credential_unavailable` |
+| 同一家已上过这把（未下线，持有或候补都算），又上一次 | 拒绝，原因 `credential_unavailable`，并带上本家已有那条的 `existing_channel_id`、`existing_name`（12-07，变更记录第 22 条） |
 | 别家已持有，这家再上 | 照常建行，`pool_standby = true`（候补）；号商看到 `pool_status = standby` |
 | 没有任何未下线的持有者 | 照常建行，`pool_standby = false`（持有） |
 | 持有者下线（软删除，号商或管理员） | 同一事务里把这把凭证**最早建的**（`id` 最小）候补转正：`pool_standby = false`，触发器给它新的 `pool_rev` |
@@ -775,9 +781,12 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 {"success": true, "message": "", "data": {
   "ids": [8812], "id": 8812,
   "results": [{"input_index": 0, "channel_id": 8812}],
-  "rejected": [{"input_index": 1, "reason": "invalid_format"}, {"input_index": 2, "reason": "credential_unavailable"}]
+  "rejected": [{"input_index": 1, "reason": "invalid_format"},
+               {"input_index": 2, "reason": "credential_unavailable", "existing_channel_id": 8790, "existing_name": "aws-east-01"}]
 }}
 ```
+
+12-07：`credential_unavailable` 的项带 `existing_channel_id`、`existing_name`，指向本家已持有这把凭证的那条未下线 key（变更记录第 22 条）；其它原因没有这两个字段。
 
 只建成一把时带 `id`（原版形状），多把时没有。一把都没建成时 `success` 为 `false`，`message` 为 `no key was added; see data.rejected`，`data` 照样带 `ids: []`、`results: []`、`rejected`。
 

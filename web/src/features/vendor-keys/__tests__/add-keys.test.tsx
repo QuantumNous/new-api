@@ -67,12 +67,19 @@ function renderDialog() {
     defaultOptions: { queries: { retry: false } },
   })
   const onAdded = vi.fn()
+  const onLocate = vi.fn()
+  const onOpenChange = vi.fn()
   render(
     <QueryClientProvider client={client}>
-      <AddKeysDialog open onOpenChange={vi.fn()} onAdded={onAdded} />
+      <AddKeysDialog
+        open
+        onOpenChange={onOpenChange}
+        onAdded={onAdded}
+        onLocate={onLocate}
+      />
     </QueryClientProvider>
   )
-  return { onAdded }
+  return { onAdded, onLocate, onOpenChange }
 }
 
 async function submitKeys(text: string) {
@@ -256,6 +263,43 @@ describe('add keys dialog', () => {
       within(result).getByText('(credential_unavailable)')
     ).toBeInTheDocument()
     expect(onAdded).not.toHaveBeenCalled()
+  })
+
+  it('names the existing key of a duplicate and shows it in the list', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: false,
+        message: 'no key was added; see data.rejected',
+        data: {
+          ids: [],
+          rejected: [
+            {
+              input_index: 0,
+              reason: 'credential_unavailable',
+              existing_channel_id: 2301,
+              existing_name: 'first-upload',
+            },
+            { input_index: 1, reason: 'invalid_format' },
+          ],
+        },
+      },
+    })
+    const { onLocate, onOpenChange } = renderDialog()
+
+    await submitKeys('AK1|SK1|us-east-1')
+
+    const result = await screen.findByTestId('add-keys-result')
+    const existing = within(result).getAllByTestId('add-keys-existing')
+    expect(existing).toHaveLength(1)
+    expect(existing[0]).toHaveTextContent(
+      'Existing key: first-upload (ID 2301)'
+    )
+
+    await userEvent
+      .setup()
+      .click(within(existing[0]).getByRole('button', { name: 'Show in list' }))
+    expect(onLocate).toHaveBeenCalledWith(2301)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('clears the key text after it was sent', async () => {
