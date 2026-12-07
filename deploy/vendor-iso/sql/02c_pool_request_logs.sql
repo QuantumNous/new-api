@@ -7,9 +7,11 @@
 --   pool_request_logs_id_seq 的 USAGE/SELECT/UPDATE，03 不改、不用重跑（重跑也无害）。跑完用 90 核对。
 -- 先发 New API 再跑本文件也安全：New API 读之前看表在不在，不在时日志列表空、统计全 0。
 -- 可重复执行：表和索引都是 IF NOT EXISTS；已建好的表由下面的 ADD COLUMN IF NOT EXISTS 补上 log_id（12-03 晚，审查发现重试会重复写）。
--- 来源：docs/vendor-pool-pg-contract.md 第 5.2 节 pool_request_logs 的 DDL 原文（12-03，见契约「变更记录」第 12 条）。
---   契约改了以契约为准，这里同步更新。
--- 不写的东西（硬约束）：key 值或任何凭据片段、上游错误原文、prompt / 回复、调用方身份。保留 30 天由网关删。
+--   建表语句含 12-07 的 kind、error_source、error_message、upstream_request_id 四列（新库）；12-07 之前建好的表跑 02e 补列。
+-- 来源：docs/vendor-pool-pg-contract.md 第 5.2 节 pool_request_logs 的 DDL 原文（12-03，见契约「变更记录」第 12 条；
+--   12-07 加列，第 20 条）。契约改了以契约为准，这里同步更新。
+-- 不写的东西（硬约束）：key 值或任何凭据片段、prompt / 回复、调用方身份。上游错误原文 12-07 起写进 error_message，
+--   内容审核拦截类除外（契约第 5.4 节）。保留 30 天由网关删。
 
 CREATE TABLE IF NOT EXISTS pool_request_logs (
     id                 bigserial PRIMARY KEY,
@@ -25,7 +27,7 @@ CREATE TABLE IF NOT EXISTS pool_request_logs (
     upstream_model     varchar(160) NOT NULL DEFAULT '',   -- 发给上游的模型标识（pool_model_map 查出来的）
     stream             boolean      NOT NULL DEFAULT false,
     outcome            varchar(32)  NOT NULL,              -- pool.Outcome：ok / rate_limited / auth_failed / billing / upstream / client_error / banned / model_unavailable / daily_limit / model_legacy ...
-    error_type         varchar(48)  NOT NULL DEFAULT '',   -- 网关错误分类（provider.CallError.Type/Reason），只放分类，不放上游原文
+    error_type         varchar(48)  NOT NULL DEFAULT '',   -- 网关错误分类（provider.CallError.Type/Reason），只放分类；原文在 error_message（12-07）
     upstream_status    integer      NOT NULL DEFAULT 0,    -- 上游 HTTP 状态码，拿不到为 0
     latency_ms         integer      NOT NULL DEFAULT 0,    -- 这次尝试总耗时
     ttft_ms            integer      NOT NULL DEFAULT 0,    -- 流式首字耗时；非流式 0
@@ -34,7 +36,11 @@ CREATE TABLE IF NOT EXISTS pool_request_logs (
     cache_read_tokens  bigint       NOT NULL DEFAULT 0,
     cache_write_tokens bigint       NOT NULL DEFAULT 0,
     list_cost_usd      double precision NOT NULL DEFAULT 0, -- 与 key_stats.list_cost_usd 同一价表算的官方标价，不是账单
-    finish_reason      varchar(32)  NOT NULL DEFAULT ''
+    finish_reason      varchar(32)  NOT NULL DEFAULT '',
+    kind                varchar(16)  NOT NULL DEFAULT 'request', -- 12-07：request 真实流量；admit 准入测试
+    error_source        varchar(16)  NOT NULL DEFAULT '',        -- 12-07：成功为空；取值见第 5.4 节
+    error_message       text         NOT NULL DEFAULT '',        -- 12-07：上游原文或业务层的说明，见第 5.4 节
+    upstream_request_id varchar(128) NOT NULL DEFAULT ''         -- 12-07：上游响应头里的请求 ID，拿不到为空
 );
 CREATE INDEX IF NOT EXISTS idx_prl_supplier_time ON pool_request_logs (supplier_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prl_channel_time  ON pool_request_logs (channel_id, created_at DESC);

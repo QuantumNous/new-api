@@ -77,6 +77,10 @@ export function poolLog(
     cache_write_tokens: 50,
     list_cost_usd: 0.0123,
     finish_reason: 'end_turn',
+    kind: 'request',
+    error_source: '',
+    error_message: '',
+    upstream_request_id: '',
     ...overrides,
   }
 }
@@ -137,6 +141,8 @@ function matches(log: PoolRequestLog, params: URLSearchParams): boolean {
   if (outcome && log.outcome !== outcome) return false
   const requestId = params.get('request_id')
   if (requestId && log.request_id !== requestId) return false
+  const kind = params.get('kind')
+  if (kind && log.kind !== kind) return false
   return true
 }
 

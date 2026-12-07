@@ -86,6 +86,7 @@ export function poolLogSearchParams(
   } else if (filters.type !== 'all') {
     params.set('type', filters.type)
   }
+  if (filters.kind) params.set('kind', filters.kind)
   const requestId = filters.requestId.trim()
   if (requestId) params.set('request_id', requestId)
   if (scope === 'admin' && filters.supplierId) {

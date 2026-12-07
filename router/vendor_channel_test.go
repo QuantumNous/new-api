@@ -324,7 +324,7 @@ func createKeyStatsTableFrom(t *testing.T, ddl string) {
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		// SQLite reads TIMESTAMP columns back as times; the PostgreSQL run
 		// executes the DDL as written.
-		ddl = strings.NewReplacer("TIMESTAMPTZ", "TIMESTAMP", "now()", "CURRENT_TIMESTAMP").Replace(ddl)
+		ddl = strings.NewReplacer("TIMESTAMPTZ", "TIMESTAMP", "now()", "CURRENT_TIMESTAMP", "::jsonb", "").Replace(ddl)
 	}
 	require.NoError(t, model.DB.Exec(ddl).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TABLE key_stats").Error) })
