@@ -884,3 +884,28 @@ export async function getPrefillGroups(
   const res = await api.get('/api/prefill_group', { params: { type } })
   return res.data
 }
+
+export async function startSIWCLogin(channelId: number): Promise<string> {
+  const res = await api.post<{
+    success: boolean
+    data?: { url: string }
+  }>(`/api/channel/${channelId}/siwc/login`, {}, channelActionConfig())
+  const result = requireServerSuccess(res.data)
+  const url = new URL(result.data?.url ?? '')
+  if (url.origin !== 'https://auth.openai.com') {
+    throw new Error('Invalid authorization URL')
+  }
+  return url.toString()
+}
+
+export async function completeSIWCLogin(input: {
+  channelId: number
+  callbackUrl: string
+}): Promise<void> {
+  const res = await api.post(
+    `/api/channel/${input.channelId}/siwc/login/complete`,
+    { callback_url: input.callbackUrl },
+    channelActionConfig()
+  )
+  requireServerSuccess(res.data)
+}

@@ -465,6 +465,10 @@ func GetChannelKey(c *gin.Context) {
 		return
 	}
 
+	if channel.Type == constant.ChannelTypeSIWC {
+		common.ApiError(c, fmt.Errorf("SIWC credentials cannot be read through the channel API"))
+		return
+	}
 	// 记录操作审计日志（高危：查看渠道密钥）
 	recordManageAudit(c, "channel.key_view", map[string]any{
 		"id":   channelId,
@@ -609,7 +613,7 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	// 如果是添加操作，检查 channel 和 key 是否为空
 	if isAdd {
 		// A channel of a plugin that logs in may start without a key.
-		if channel.Key == "" && !service.ChannelSupportsPluginLogin(channel) {
+		if channel.Key == "" && channel.Type != constant.ChannelTypeSIWC && !service.ChannelSupportsPluginLogin(channel) {
 			return fmt.Errorf("channel cannot be empty")
 		}
 		if err := service.CheckSubmittedPluginCredentials(channel.Type, channel.GetSetting().TaskPluginKey, channel.Key, ""); err != nil {
@@ -643,6 +647,15 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		case "", "v1", "v1beta1":
 		default:
 			return common.NewMessage("Vertex AI API version must be v1 or v1beta1")
+		}
+	}
+
+	if channel.Type == constant.ChannelTypeSIWC {
+		if channel.Key != "" || channel.ChannelInfo.IsMultiKey {
+			return fmt.Errorf("use Sign in with ChatGPT to authorize this channel")
+		}
+		if channel.BaseURL != nil && *channel.BaseURL != "" && *channel.BaseURL != constant.GetChannelBaseURL(constant.ChannelTypeSIWC) {
+			return fmt.Errorf("SIWC requires the official OpenAI endpoint")
 		}
 	}
 
@@ -777,7 +790,12 @@ func AddChannel(c *gin.Context) {
 
 	// A channel of a plugin that logs in may start without a key and wait for
 	// a login; batch mode makes one channel per key, so it still needs keys.
-	keyless := strings.TrimSpace(addChannelRequest.Channel.Key) == "" && service.ChannelSupportsPluginLogin(addChannelRequest.Channel)
+	isSIWC := addChannelRequest.Channel.Type == constant.ChannelTypeSIWC
+	if isSIWC && addChannelRequest.Mode != "single" {
+		common.ApiError(c, fmt.Errorf("SIWC supports only one account per channel"))
+		return
+	}
+	keyless := strings.TrimSpace(addChannelRequest.Channel.Key) == "" && (isSIWC || service.ChannelSupportsPluginLogin(addChannelRequest.Channel))
 	if keyless && addChannelRequest.Mode == "batch" {
 		common.ApiError(c, fmt.Errorf("channel cannot be empty"))
 		return
@@ -859,7 +877,11 @@ func AddChannel(c *gin.Context) {
 	}
 	if keyless && len(channels) == 0 {
 		addChannelRequest.Channel.Key = ""
-		service.PluginLoginNeededStatus(addChannelRequest.Channel)
+		if isSIWC {
+			addChannelRequest.Channel.Status = common.ChannelStatusManuallyDisabled
+		} else {
+			service.PluginLoginNeededStatus(addChannelRequest.Channel)
+		}
 		channels = append(channels, *addChannelRequest.Channel)
 		channelInputIndices = append(channelInputIndices, nil)
 	}
@@ -1181,6 +1203,12 @@ func UpdateChannel(c *gin.Context) {
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if (originChannel.Type == constant.ChannelTypeSIWC && channel.Type != 0 && channel.Type != constant.ChannelTypeSIWC) ||
+		(channel.Type == constant.ChannelTypeSIWC && originChannel.Type != constant.ChannelTypeSIWC) ||
+		(originChannel.Type == constant.ChannelTypeSIWC && channel.Key != "") {
+		common.ApiError(c, fmt.Errorf("SIWC channels must be created separately and authorized with Sign in with ChatGPT"))
 		return
 	}
 	originProxy := originChannel.GetSetting().Proxy
@@ -1779,6 +1807,10 @@ func CopyChannel(c *gin.Context) {
 		clone.UsedQuota = 0
 	}
 	service.DropPluginCredentials(&clone)
+	if clone.Type == constant.ChannelTypeSIWC {
+		clone.Key = ""
+		clone.Status = common.ChannelStatusManuallyDisabled
+	}
 
 	if err := clone.ValidateSettings(); err != nil {
 		common.SysError(common.LogText("failed to validate cloned channel: %s", err.Error()))

@@ -25,6 +25,7 @@ import {
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_SIWC,
   CHANNEL_STATUS,
   ERROR_MESSAGES,
   FIELD_PASSTHROUGH_TYPES,
@@ -212,7 +213,7 @@ export const channelFormSchema = z
     request_plugins: z.array(z.string()).optional(),
     key: z.string(),
     openai_organization: z.string().optional(),
-    models: z.string().min(1, ERROR_MESSAGES.REQUIRED_MODELS),
+    models: z.string(),
     group: z.array(z.string()).min(1, ERROR_MESSAGES.REQUIRED_GROUP),
     model_mapping: z
       .string()
@@ -310,6 +311,9 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.type !== CHANNEL_TYPE_SIWC && !data.models) {
+      addRequiredIssue(ctx, 'models', ERROR_MESSAGES.REQUIRED_MODELS)
+    }
     if (
       [
         3,
@@ -438,7 +442,10 @@ export const channelFormSchema = z
 
 // Routing-only edits omit provider configuration. Keep the individual field
 // constraints without validating a set of routes the operator cannot read.
-export const routingFormSchema = z.object(channelFormSchema.shape)
+export const routingFormSchema = z.object({
+  ...channelFormSchema.shape,
+  models: channelFormSchema.shape.models.min(1, ERROR_MESSAGES.REQUIRED_MODELS),
+})
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 

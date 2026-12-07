@@ -151,6 +151,7 @@ import {
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_SIWC,
   CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
   FIELD_PASSTHROUGH_TYPES,
@@ -241,6 +242,7 @@ import {
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
+import { SIWCCredentialPanel } from '../siwc-credential-panel'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import {
   ChannelConfiguration,
@@ -877,6 +879,7 @@ export function ChannelMutateDrawer({
   // Credentials of a plugin with its own login come from that login, so a
   // credential panel replaces the key input.
   const pluginLogin = boundTaskPlugin?.login === true
+  const isSIWC = currentType === CHANNEL_TYPE_SIWC
   // Login acts on the saved channel, so a plugin picked in this edit waits
   // for the save.
   const loginChannelId =
@@ -1331,7 +1334,7 @@ export function ChannelMutateDrawer({
   // A plugin channel lists models when its plugin has relay routes. A plugin
   // that logs in has no credential before the channel is saved.
   const modelFetchable =
-    MODEL_FETCHABLE_TYPES.has(currentType) ||
+    (MODEL_FETCHABLE_TYPES.has(currentType) && (!isSIWC || isEditing)) ||
     (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
   const previewKey = isEditing ? undefined : currentKey
   const previewRequest = useMemo<ChannelModelDiscoveryRequest>(
@@ -1749,7 +1752,12 @@ export function ChannelMutateDrawer({
       if (isEditing && !channelData?.data) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
-      if (!isEditing && !pluginLogin && !data.key?.trim()) {
+      if (
+        !isEditing &&
+        !pluginLogin &&
+        data.type !== CHANNEL_TYPE_SIWC &&
+        !data.key?.trim()
+      ) {
         form.setError('key', {
           type: 'manual',
           message: ERROR_MESSAGES.REQUIRED_KEY,
@@ -1884,6 +1892,11 @@ export function ChannelMutateDrawer({
       // another provider.
       const loginPlugin = pluginLogin ? boundTaskPlugin : undefined
       if (loginPlugin) data.key = ''
+      if (data.type === CHANNEL_TYPE_SIWC) {
+        data.key = ''
+        data.base_url = ''
+        data.multi_key_mode = 'single'
+      }
 
       try {
         const result = await channelMutation.mutateAsync(data)
@@ -4423,7 +4436,7 @@ export function ChannelMutateDrawer({
             )}
 
             {/* General base_url for other types */}
-            {![3, 8, 22, 36, 45].includes(currentType) && (
+            {![3, 8, 22, 36, 45, CHANNEL_TYPE_SIWC].includes(currentType) && (
               <FormField
                 control={form.control}
                 name='base_url'
@@ -4594,7 +4607,7 @@ export function ChannelMutateDrawer({
             )}
 
             <ChannelAuthSection>
-              {!isEditing && (
+              {!isEditing && !isSIWC && (
                 <FormField
                   control={form.control}
                   name='multi_key_mode'
@@ -4636,7 +4649,13 @@ export function ChannelMutateDrawer({
                 />
               )}
 
-              {pluginLogin ? (
+              {isSIWC && (
+                <SIWCCredentialPanel
+                  channelId={loginChannelId}
+                  disabled={!canEditSensitive}
+                />
+              )}
+              {!isSIWC && pluginLogin && (
                 <PluginCredentialPanel
                   channelId={loginChannelId}
                   multiKey={isMultiKeyChannel}
@@ -4651,7 +4670,8 @@ export function ChannelMutateDrawer({
                     })
                   }}
                 />
-              ) : (
+              )}
+              {!isSIWC && !pluginLogin && (
                 <FormField
                   control={form.control}
                   name='key'

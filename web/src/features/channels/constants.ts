@@ -39,6 +39,7 @@ export const CHANNEL_TYPE_VLLM = 62
 export const CHANNEL_TYPE_SGLANG = 63
 
 export const CHANNEL_TYPE_OPENCODE = 64
+export const CHANNEL_TYPE_SIWC = 65
 
 export const CHANNEL_TYPES = {
   0: 'Unknown',
@@ -102,6 +103,7 @@ export const CHANNEL_TYPES = {
   62: 'vLLM',
   63: 'SGLang',
   64: 'OpenCode',
+  65: 'ChatGPT Subscription (SIWC)',
 } as const
 
 export type ChannelProviderPresentation = {
@@ -186,6 +188,7 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   62: { descriptionKey: 'Connect to self-hosted models served by vLLM' },
   63: { descriptionKey: 'Connect to self-hosted models served by SGLang' },
   64: { descriptionKey: 'Connect to OpenCode model inference services' },
+  65: { descriptionKey: 'Sign in with ChatGPT' },
 } satisfies Record<
   Exclude<keyof typeof CHANNEL_TYPES, 0 | typeof CHANNEL_TYPE_TASK_PLUGIN>,
   ChannelProviderPresentation
@@ -193,8 +196,8 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
   1, 14, 24, 33, 43, 3, 41, 17, 45, 25, 26, 23, 48, 60, 58, 59, 61, 42, 34, 20,
-  64, 4, 62, 40, 27, 15, 46, 18, 31, 35, 49, 19, 47, 37, 38, 39, 11, 8, 57, 22,
-  21, 44, 2, 5, 36, 50, 51, 52, 53, 54, 55, 56,
+  64, 4, 62, 40, 27, 15, 46, 18, 31, 35, 49, 19, 47, 37, 38, 39, 11, 8, 57, 65,
+  22, 21, 44, 2, 5, 36, 50, 51, 52, 53, 54, 55, 56,
 ]
 
 export const CHANNEL_TYPE_OPTIONS: { value: number; label: string }[] = (() => {
@@ -533,6 +536,7 @@ export const MODEL_FETCHABLE_TYPES = new Set([
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_OPENCODE,
+  CHANNEL_TYPE_SIWC,
 ])
 
 // A plugin channel relays the formats its plugin's routes serve, so it takes

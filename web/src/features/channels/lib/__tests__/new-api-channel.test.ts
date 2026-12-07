@@ -24,6 +24,7 @@ import {
   CHANNEL_TYPE_OPENCODE,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_SIWC,
   CHANNEL_TYPE_OPTIONS,
   MODEL_FETCHABLE_TYPES,
 } from '../../constants'
@@ -272,4 +273,20 @@ describe('New API channel task plugin extensions', () => {
       'task_extend_plugin_keys'
     )
   })
+})
+
+test('can save a SIWC channel before signing in or selecting models', () => {
+  const draft = {
+    ...CHANNEL_FORM_DEFAULT_VALUES,
+    name: 'ChatGPT plan',
+    type: CHANNEL_TYPE_SIWC,
+    key: '',
+    models: '',
+  }
+  expect(channelFormSchema.safeParse(draft).success).toBe(true)
+  expect(
+    channelFormSchema.safeParse({ ...draft, type: CHANNEL_TYPE_NEW_API })
+      .success
+  ).toBe(false)
+  expect(MODEL_FETCHABLE_TYPES.has(CHANNEL_TYPE_SIWC)).toBe(true)
 })

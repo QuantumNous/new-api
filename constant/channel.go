@@ -62,6 +62,7 @@ const (
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
 	ChannelTypeOpenCode       = 64
+	ChannelTypeSIWC           = 65
 	ChannelTypeDummy          // this one is only for count, do not add any channel after this
 
 )
@@ -134,6 +135,7 @@ var ChannelBaseURLs = []string{
 	"",                                          //62
 	"",                                          //63
 	"https://opencode.ai/inference/openai",      //64
+	"https://api.openai.com",                    //65
 }
 
 func GetChannelBaseURL(channelType int) string {
@@ -203,6 +205,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeNewAPI:         "New API",
 	ChannelTypeTaskPlugin:     "Task Plugin",
 	ChannelTypeVLLM:           "vLLM",
+	ChannelTypeSIWC:           "ChatGPT Subscription (SIWC)",
 	ChannelTypeSGLang:         "SGLang",
 	ChannelTypeOpenCode:       "OpenCode",
 }
