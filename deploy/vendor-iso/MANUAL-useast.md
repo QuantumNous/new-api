@@ -562,7 +562,7 @@ ok=1
 case "$PSQL_IMAGE" in *'<'*) echo 'PSQL_IMAGE 占位没替换'; ok=0;; esac
 [ "$ok" = 1 ] && kubectl apply -f "$M/k8s/00-namespace.yaml" \
   && kubectl apply -f "$M/k8s/40-networkpolicy.yaml" \
-  && sed "s#\${psql_image}#$PSQL_IMAGE#" "$M/k8s/90-psql-pod.yaml" | kubectl apply -f -
+  && sed 's#[$]{psql_image}#'"$PSQL_IMAGE"'#' "$M/k8s/90-psql-pod.yaml" | kubectl apply -f -   # [$]：macOS 的 sed 认不出 \${，12-07 渲染出的 Pod 镜像名是字面的 ${psql_image}
 # 装不上 Poseidon 时：去掉 40-networkpolicy.yaml 那一行，改用 RUNBOOK 附录 B
 kubectl -n vendor-platform wait pod/vendor-psql --for=condition=Ready --timeout=300s
 kubectl -n vendor-platform exec vendor-psql -- pg_isready -h "$H" -p 5432
