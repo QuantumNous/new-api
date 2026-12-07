@@ -37,7 +37,11 @@ import {
   LogsFilterToolbar,
 } from '@/features/usage-logs/components/logs-filter-toolbar'
 
-import { POOL_LOG_NO_QUOTA_GROUP, POOL_LOG_TYPE_OPTIONS } from '../constants'
+import {
+  POOL_LOG_KIND_OPTIONS,
+  POOL_LOG_NO_QUOTA_GROUP,
+  POOL_LOG_TYPE_OPTIONS,
+} from '../constants'
 import { usePoolLogsView } from '../lib/view-state'
 import type {
   PoolLogFilters,
@@ -119,6 +123,14 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
       })),
     [t]
   )
+  const kindItems = useMemo(
+    () =>
+      POOL_LOG_KIND_OPTIONS.map((option) => ({
+        value: option.value || ANY,
+        label: t(option.labelKey),
+      })),
+    [t]
+  )
   const quotaGroupItems = useMemo(
     () => [
       { value: ANY, label: t('All quota groups') },
@@ -147,6 +159,7 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
     !!draft.modelName.trim() ||
     draft.quotaGroupId !== '' ||
     draft.type !== 'all' ||
+    draft.kind !== '' ||
     (props.scope === 'admin' && draft.supplierId !== '')
 
   const dateRangeFilter = (
@@ -205,6 +218,18 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
       items={typeItems}
       onValueChange={(value) =>
         props.onDraftChange({ type: value as PoolLogTypeFilter })
+      }
+    />
+  )
+  const kindFilter = (
+    <FilterSelect
+      label={t('Requests or admission tests')}
+      value={draft.kind || ANY}
+      items={kindItems}
+      onValueChange={(value) =>
+        props.onDraftChange({
+          kind: value === ANY ? '' : (value as PoolLogFilters['kind']),
+        })
       }
     />
   )
@@ -268,6 +293,7 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
           {modelFilter}
           {quotaGroupFilter}
           {typeFilter}
+          {kindFilter}
         </>
       }
       advancedFilters={advancedFilters}
@@ -278,6 +304,7 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
           {modelFilter}
           {quotaGroupFilter}
           {typeFilter}
+          {kindFilter}
           {advancedFilters}
         </>
       }
@@ -286,6 +313,7 @@ export function PoolLogsFilterBar<TData>(props: PoolLogsFilterBarProps<TData>) {
           draft.modelName.trim(),
           draft.quotaGroupId,
           draft.type !== 'all',
+          draft.kind,
           props.scope === 'admin' && draft.supplierId,
         ].filter(Boolean).length + advancedCount
       }

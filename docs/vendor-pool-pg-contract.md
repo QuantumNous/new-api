@@ -63,7 +63,7 @@
 
 | # | 依据 | 改了什么 | 本文位置 |
 | --- | --- | --- | --- |
-| 20 | 用户 12-07 定：先做能力，默认对供应商关闭，我们自己的内部账号可用 | 供应商渠道多一种类型：`20`（New API 原有的 `ChannelTypeOpenRouter`），云类型 `openrouter`。明文是一段以 `sk-or-` 开头、不含空白的 API key；没有 `settings`、没有区域（`pool_region = ''`，模型映射用 `region = '*'` 的行，`upstream_model` 写 OpenRouter 的模型标识，如 `anthropic/claude-opus-4.5`），`base_url` 恒为空（地址由网关写死）。`pool_model_map.cloud_type`、`quota_groups.cloud_type` 多一个合法值 `openrouter`。**谁能上**：内部供应商（`suppliers.is_internal = true`）的 key 一律接受，不看 `VENDOR_ALLOWED_CHANNEL_TYPES`；外部供应商的 key（号商自己上，或管理员替外部供应商上）整个请求拒绝，和其它不允许的类型同一个报错。`20` 不在 `VENDOR_ALLOWED_CHANNEL_TYPES` 的代码默认值里，部署清单也不加。要对号商放开：两个 Deployment 的这个变量加 `20`，网关的 `pool_store.openrouter_vendor_enabled` 改成 `true`，「添加 Key」的类型下拉放开。**为什么先不给号商**：OpenRouter 是聚合商，账号的主人能在后台挂私有端点（挂在同一个模型名下、对这个账号优先）和自带 key，请求实际去哪由账号设置和请求参数共同决定；网关在请求里写死 `provider.only: ["anthropic"]`、`allow_fallbacks: false`，但这一条还没有用真实账号验证过。**网关的配合**：`type = 20` 的行按 OpenRouter 形态解析，请求发到 `https://openrouter.ai/api/v1/messages`（Anthropic Messages 格式，`Authorization: Bearer`）；外部供应商的这类 key 在开关关着时只同步，不准入、不调度，`key_stats` 留在待验证、不写原因。不加列、不迁移。平台渠道（`supplier_id = 0`）的类型 `20` 是原版功能，不受影响 | 第 2、5、7 节 |
+| 21 | 用户 12-07 定：先做能力，默认对供应商关闭，我们自己的内部账号可用 | 供应商渠道多一种类型：`20`（New API 原有的 `ChannelTypeOpenRouter`），云类型 `openrouter`。明文是一段以 `sk-or-` 开头、不含空白的 API key；没有 `settings`、没有区域（`pool_region = ''`，模型映射用 `region = '*'` 的行，`upstream_model` 写 OpenRouter 的模型标识，如 `anthropic/claude-opus-4.5`），`base_url` 恒为空（地址由网关写死）。`pool_model_map.cloud_type`、`quota_groups.cloud_type` 多一个合法值 `openrouter`。**谁能上**：内部供应商（`suppliers.is_internal = true`）的 key 一律接受，不看 `VENDOR_ALLOWED_CHANNEL_TYPES`；外部供应商的 key（号商自己上，或管理员替外部供应商上）整个请求拒绝，和其它不允许的类型同一个报错。`20` 不在 `VENDOR_ALLOWED_CHANNEL_TYPES` 的代码默认值里，部署清单也不加。要对号商放开：两个 Deployment 的这个变量加 `20`，网关的 `pool_store.openrouter_vendor_enabled` 改成 `true`，「添加 Key」的类型下拉放开。**为什么先不给号商**：OpenRouter 是聚合商，账号的主人能在后台挂私有端点（挂在同一个模型名下、对这个账号优先）和自带 key，请求实际去哪由账号设置和请求参数共同决定；网关在请求里写死 `provider.only: ["anthropic"]`、`allow_fallbacks: false`，但这一条还没有用真实账号验证过。**网关的配合**：`type = 20` 的行按 OpenRouter 形态解析，请求发到 `https://openrouter.ai/api/v1/messages`（Anthropic Messages 格式，`Authorization: Bearer`）；外部供应商的这类 key 在开关关着时只同步，不准入、不调度，`key_stats` 留在待验证、不写原因。不加列、不迁移。平台渠道（`supplier_id = 0`）的类型 `20` 是原版功能，不受影响 | 第 2、5、7 节 |
 
 ## 变更记录（12-07，每把 key 可以配一个出口代理；12-04，Vercel 类型先不放开）
 
@@ -84,6 +84,12 @@
 | --- | --- | --- | --- |
 | 16 | 用户 12-05 定：平台只收能确认是官方资源的 key。APIM 是号商自己的网关，后端由号商在策略里指定，平台和网关都验证不了；先关掉，功能不下 | 新增环境变量 `VENDOR_AZURE_APIM_ENABLED`，默认 `false`。关着时：上 key 带 `base_url` 整个请求拒绝，`message` 以 `azure_apim_disabled` 开头；已有 APIM key 的 `PUT` 把地址改成另一个合法地址同样拒绝（地址不变、改别的字段照常）；格式不对、清空、给资源名形态加地址仍回原来的错误。`GET /api/status` 多一个 `vendor_azure_apim_enabled`，前端据此隐藏上 key 表单的 Base URL 栏、把编辑页的地址改成只读。表结构、`base_url` 列、第 15 条的校验规则都不变；设为 `true` 即恢复第 15 条的行为。网关侧有自己的开关 `pool_store.azure_apim_enabled`（默认 `false`）：关着时库里已有的 APIM key 不调度、不过准入，`key_stats` 写 `pending` + `apim_disabled`（之前是 `active` / `dead` 的也改成这个）；打开后这些 key 重新过准入 | 第三部分上 key、改 key |
 
+## 变更记录（12-07，号池上游报错原文透传）
+
+| # | 依据 | 改了什么 | 本文位置 |
+| --- | --- | --- | --- |
+| 20 | 方案《号池上游报错原文透传给号商》（12-07）：12-06 corewise 两次排障都要翻网关日志才能告诉号商原因 | 去掉「不放上游原文」的硬约束，改为：放上游原文（内容审核拦截类除外）；仍不放凭证、prompt、回复、调用方身份。`pool_request_logs` 加 `kind`（`request` / `admit`，准入测试也写一行）、`error_source`、`error_message`、`upstream_request_id`；`key_stats` 加 `state_detail`、`last_error_at`、`last_error_source`、`last_error_status`、`last_error_message`、`last_error_request_id`、`model_blocks`（jsonb）。分类列（`outcome`、`error_type`、`state_reason`）照旧，原文并排给。部署以 `newapi_app` 跑 `sql/02e_upstream_error_detail.sql`（带 `lock_timeout`，可重复执行），`sql/90` 加两项核对；`sql/02`、`sql/02c` 的建表语句同步带上新列（新库）。New API 读之前看列在不在：`key_stats` 的新列进「列不在就不读」的名单，`pool_request_logs` 缺列时新字段为空、`kind` 筛选条件忽略，所以 SQL、网关、New API 谁先上都安全。号商与管理员接口：请求日志多返回四个字段、多一个 `kind` 参数；key 列表、详情多返回 `state_detail`、`last_error_*`、`model_blocks`（只含未到期的条目） | 第 5、5.2、5.4、7 节；`sql/02`、`sql/02c`、`sql/02e`、`sql/90` |
+
 **已部署库的迁移**（New API 新版本启动时自动做的，加上部署时要手工跑的）：
 
 | 对象 | 谁做 | 怎么做 | 幂等 |
@@ -94,6 +100,7 @@
 | `channels.quota_group_id`、`pool_region`，`pool_model_map.output_burndown`，`quota_groups`、`quota_group_limits`（12-02） | New API 启动迁移（AutoMigrate） | 加列带默认值（`0`、`''`、`1`），不回填；建两张表 | 是 |
 | `group_stats`（12-02） | 部署，以 `newapi_app` 跑 `sql/02b_group_stats.sql`，在 03 之前 | `CREATE TABLE IF NOT EXISTS`。New API 读之前看表在不在，不在时组的 `stats` 为空数组 | 是 |
 | `pool_request_logs`（12-03） | 部署，以 `newapi_app` 跑 `sql/02c_pool_request_logs.sql`，在 03 之前（已跑过 12-02 晚版 03 的库，默认权限会给新表和序列自动授权，不用重跑 03；重跑也无害） | `CREATE TABLE IF NOT EXISTS` 加四个 `CREATE INDEX IF NOT EXISTS`。New API 读之前看表在不在，不在时日志列表空、统计全 0，所以先发 New API、后跑 02c 也不会报错 | 是 |
+| `pool_request_logs`、`key_stats` 的上游原文列（12-07） | 部署，以 `newapi_app` 跑 `sql/02e_upstream_error_detail.sql`（02、02c 之后；表级授权自动覆盖新列，03 不用重跑） | 先 `SET lock_timeout = '3s'`，两张表各一个事务 `ADD COLUMN IF NOT EXISTS`（带常量默认值，PG 11 起只改元数据、不重写表）；等不到锁就报错退出，重跑即可。New API 读之前看列在不在，不在时新字段为空、`kind` 筛选忽略，所以先发 New API、后跑 02e 也不会报错 | 是 |
 | `pool_usage_hourly`（12-03 消耗统计） | 部署，以 `newapi_app` 跑 `sql/02d_pool_usage_hourly.sql`，在 02c 之后（默认权限给新表自动授权，03 不用重跑） | `CREATE TABLE IF NOT EXISTS` 加一个 `CREATE INDEX IF NOT EXISTS`。New API 的汇总任务和接口先看表在不在，不在时任务跳过、接口返回空，所以先发 New API、后跑 02d 也不会报错；表建好后下一轮任务（≤ 5 分钟）首次回补 30 天 | 是 |
 | `suppliers.is_internal`、`channels.pool_egress`（12-03 内部供应商，12-07 起所有 key 的出口） | New API 启动迁移（AutoMigrate 加列，之后 `UPDATE suppliers SET is_internal = true WHERE code = 'internal' AND is_internal = false`） | 加列带默认值（`false`、`''`），不回填 `pool_egress`。网关读之前要先看这两列各自在不在（平台和网关谁先发版都有可能） | 是 |
 | 网关账号 | 部署 | 已经建过 `gateway_ro` 的库：用高权限账号 `ALTER ROLE gateway_ro RENAME TO gateway_pool;`（授权跟着角色走；PG 14 起默认的 SCRAM 密码改名后仍有效，MD5 密码会被清空、要重设），或者新建 `gateway_pool` 再对 `gateway_ro` 执行第 6 节 GRANT 的反向 REVOKE。然后以 `newapi_app` 重跑 `sql/03_gateway_grants.sql`（12-02 晚起是全表读写加默认权限，以后加列加表不用再补授权；变更记录第 11 条） | 03 可重复执行，跑过旧版 03 的库直接重跑 |
@@ -125,7 +132,7 @@ New API 读 `key_stats` 前先判断表是否存在；表不存在或某把 key 
 | --- | --- | --- |
 | `id` | bigint | key 的编号，等于 `key_stats.channel_id`。**同一个 `id` 的 key 本身永远不变**（New API 拒绝改凭证，第 7 节），换凭证 = 旧行下线 + 新行；Azure 行的地址（`base_url`）可能变（12-03，见下） |
 | `supplier_id` | bigint | 所属供应商，`suppliers.id`；`> 0` |
-| `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`），`1001` = Vercel AI Gateway（`cloud_type=vercel`，12-03），`20` = OpenRouter（`cloud_type=openrouter`，12-07，只有内部供应商的 key 可能是这个类型，变更记录第 20 条）。不会变 |
+| `type` | bigint | New API 渠道类型。`33` = AWS（`cloud_type=aws`），`3` = Azure（`cloud_type=azure`），`41` = GCP Vertex（`cloud_type=gcp`），`14` = Anthropic 原厂（`cloud_type=anthropic`），`1001` = Vercel AI Gateway（`cloud_type=vercel`，12-03），`20` = OpenRouter（`cloud_type=openrouter`，12-07，只有内部供应商的 key 可能是这个类型，变更记录第 21 条）。不会变 |
 | `key` | text | **密文**，格式见第 4 节。明文格式见下面「明文格式」表。不会变 |
 | `status` | bigint | `1` 启用；`2` 禁用（号商或管理员手动停用，或已下线）；供应商渠道不会出现 `3` |
 | `models` | text | 逗号分隔的我们的模型名；号商上的 key 每个名字在 `pool_model_map` 里都有该 `cloud_type` 的启用行（任一 `region`） |
@@ -327,7 +334,7 @@ CREATE UNIQUE INDEX idx_pool_model_map_model_cloud_region ON pool_model_map (mod
 CREATE TABLE IF NOT EXISTS key_stats (
     channel_id            BIGINT PRIMARY KEY,                       -- = channels.id
     state                 VARCHAR(16)  NOT NULL DEFAULT 'pending',  -- pending/active/cooling/dead/removed
-    state_reason          VARCHAR(64)  NOT NULL DEFAULT '',         -- 只放分类（见下表），不放上游原文
+    state_reason          VARCHAR(64)  NOT NULL DEFAULT '',         -- 只放分类（见下表）；上游原文在 state_detail（12-07）
     state_since           TIMESTAMPTZ  NOT NULL DEFAULT now(),
     active_at             TIMESTAMPTZ,                              -- 第一次进 active
     ended_at              TIMESTAMPTZ,                              -- 进 dead 或 removed
@@ -349,9 +356,18 @@ CREATE TABLE IF NOT EXISTS key_stats (
     list_cost_usd         NUMERIC(18,6) NOT NULL DEFAULT 0,         -- 累计：官方标价，不含折扣
     last_used_at          TIMESTAMPTZ,                              -- 最近一次被使用
     at_ms                 BIGINT       NOT NULL DEFAULT 0,          -- 最后一次写入的时间（毫秒）；不用来挡旧快照
-    updated_at            TIMESTAMPTZ  NOT NULL DEFAULT now()
+    updated_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    state_detail          TEXT         NOT NULL DEFAULT '',         -- 12-07：触发当前状态（冷却、判死）的那次失败的 error_message；回到生效时清空
+    last_error_at         TIMESTAMPTZ,                              -- 12-07：最近一次失败的时间
+    last_error_source     VARCHAR(16)  NOT NULL DEFAULT '',         -- 12-07：同 pool_request_logs.error_source（第 5.4 节）
+    last_error_status     INT          NOT NULL DEFAULT 0,          -- 12-07：上游 HTTP 状态码，拿不到为 0
+    last_error_message    TEXT         NOT NULL DEFAULT '',         -- 12-07：同 pool_request_logs.error_message（第 5.4 节）
+    last_error_request_id VARCHAR(128) NOT NULL DEFAULT '',         -- 12-07：同 pool_request_logs.upstream_request_id
+    model_blocks          JSONB        NOT NULL DEFAULT '{}'::jsonb -- 12-07：按模型临时停用，键是我们的模型名，格式见第 5.4 节
 );
 ```
+
+12-07 之前建的表由 `sql/02e_upstream_error_detail.sql` 补最后七列（第 5.4 节）。
 
 **状态与原因**（网关写 `state`、`state_reason`；New API 照下表显示）
 
@@ -415,7 +431,9 @@ ON CONFLICT (channel_id) DO UPDATE SET
     cooldown_until = EXCLUDED.cooldown_until, at_ms = EXCLUDED.at_ms, updated_at = now();
 ```
 
-`key_stats` 里不放凭证、业务模型编号、场景、用户、上游错误原文。
+`key_stats` 里不放凭证、业务模型编号、场景、用户、prompt、回复。上游错误原文（12-07 起）只放在 `state_detail`、`last_error_message`、`model_blocks` 的 `message` 里，规则同第 5.4 节（内容审核拦截类不放原文）。
+
+12-07 新列的写法（网关实现，以网关为准）：状态变化时连同 `state`、`state_reason` 写 `state_detail`（回到 `active` 时清空）；每次失败按 key 合并、只留最新一条，由后台写 `last_error_*`，不在请求路径上等 PG；`model_blocks` 停用时 `model_blocks || jsonb_build_object(模型, 条目)`，这把 key 上这个模型成功一次就 `model_blocks - 模型`。
 
 ### 5.1 配额组（12-02）
 
@@ -526,7 +544,7 @@ CREATE TABLE IF NOT EXISTS pool_request_logs (
     upstream_model     varchar(160) NOT NULL DEFAULT '',   -- 发给上游的模型标识（pool_model_map 查出来的）
     stream             boolean      NOT NULL DEFAULT false,
     outcome            varchar(32)  NOT NULL,              -- pool.Outcome：ok / rate_limited / auth_failed / billing / upstream / client_error / banned / model_unavailable / daily_limit / model_legacy ...
-    error_type         varchar(48)  NOT NULL DEFAULT '',   -- 网关错误分类（provider.CallError.Type/Reason），只放分类，不放上游原文
+    error_type         varchar(48)  NOT NULL DEFAULT '',   -- 网关错误分类（provider.CallError.Type/Reason），只放分类；原文在 error_message（12-07）
     upstream_status    integer      NOT NULL DEFAULT 0,    -- 上游 HTTP 状态码，拿不到为 0
     latency_ms         integer      NOT NULL DEFAULT 0,    -- 这次尝试总耗时
     ttft_ms            integer      NOT NULL DEFAULT 0,    -- 流式首字耗时；非流式 0
@@ -535,7 +553,11 @@ CREATE TABLE IF NOT EXISTS pool_request_logs (
     cache_read_tokens  bigint       NOT NULL DEFAULT 0,
     cache_write_tokens bigint       NOT NULL DEFAULT 0,
     list_cost_usd      double precision NOT NULL DEFAULT 0, -- 与 key_stats.list_cost_usd 同一价表算的官方标价，不是账单
-    finish_reason      varchar(32)  NOT NULL DEFAULT ''
+    finish_reason      varchar(32)  NOT NULL DEFAULT '',
+    kind                varchar(16)  NOT NULL DEFAULT 'request', -- 12-07：request 真实流量；admit 准入测试
+    error_source        varchar(16)  NOT NULL DEFAULT '',        -- 12-07：成功为空；取值见第 5.4 节
+    error_message       text         NOT NULL DEFAULT '',        -- 12-07：上游原文或业务层的说明，见第 5.4 节
+    upstream_request_id varchar(128) NOT NULL DEFAULT ''         -- 12-07：上游响应头里的请求 ID，拿不到为空
 );
 CREATE INDEX IF NOT EXISTS idx_prl_supplier_time ON pool_request_logs (supplier_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prl_channel_time  ON pool_request_logs (channel_id, created_at DESC);
@@ -548,11 +570,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uidx_prl_log_id ON pool_request_logs (log_id);
 
 授权：`sql/03_gateway_grants.sql` 的默认权限（第 6 节两句 `ALTER DEFAULT PRIVILEGES`）已覆盖 `newapi_app` 新建的表和序列，所以 `gateway_pool` 自动有这张表的 `SELECT, INSERT, UPDATE, DELETE` 和 `pool_request_logs_id_seq` 的 `USAGE, SELECT, UPDATE`，03 不改；`sql/90_verify.sql` 核对表存在且 owner 为 `newapi_app`、`gateway_pool` 对它有 `INSERT, SELECT, DELETE`、对序列有 `USAGE`。
 
-**不写的东西（硬约束）**：key 值或任何凭据片段、上游错误原文、prompt / 回复、调用方身份（caller、sticky key、用户 ID、token 名）。
+12-07 之前建的表由 `sql/02e_upstream_error_detail.sql` 补最后四列（第 5.4 节）。
+
+**不写的东西（硬约束）**：key 值或任何凭据片段、prompt / 回复、调用方身份（caller、sticky key、用户 ID、token 名）。上游错误原文 12-07 起要写（`error_message`），但内容审核拦截类不写原文（上游会回显用户输入），见第 5.4 节。
 
 **网关怎么写**（网关仓库实现，以网关为准）
 
-- 每次号池候选上的尝试，只要真的向上游发了请求（`outcome != unused`）就写一行；占了名额但没发请求的（`unused`）、池耗尽没挑出 key 的不写。
+- 每次号池候选上的尝试，只要真的向上游发了请求（`outcome != unused`）就写一行；占了名额但没发请求的（`unused`）、池耗尽没挑出 key 的不写。12-07 起准入测试的每次测试也写一行，`kind = 'admit'`。
 - 异步：请求路径上只入内存队列（满了丢最新的，计数进指标 `llmgw_pool_request_log_dropped_total`），后台每 2 秒或攒满 500 行用一条 `INSERT ... SELECT FROM unnest(...)` 写入；写失败的批次重试 1 次后丢弃并计数，不挡请求；正常退出前先刷完。
 - 表不存在（SQLSTATE 42P01）时只告警一次、之后静默丢弃，表建好后自动恢复（每分钟重试一次）。
 - 保留 30 天：抢到 `key_stats` 覆盖写那把锁的副本每 10 分钟删一批 `created_at < now() - interval '30 days'`（每批 `LIMIT 5000` 用 `ctid IN (SELECT ...)`，循环到删不满为止）。
@@ -603,6 +627,80 @@ CREATE INDEX IF NOT EXISTS idx_puh_supplier_hour ON pool_usage_hourly (supplier_
 - 补录脚本（不在 New API 里）写 `source = 1` 的行，同一 (整点, key, 模型) 可以与 `source = 0` 的行并存；接口把两者相加，来源标 `mixed`。
 
 New API 怎么读见第 7 节「号池消耗统计」。
+
+### 5.4 上游报错原文（12-07）
+
+目的：号商在自己的面板上看到每次失败的尝试、每把 key 当前状态的原因，都附模型方返回的原文和上游请求 ID，拿去找云厂商不用再经过我们。分类（`outcome`、`error_type`、`state_reason`）照旧，调度和统计靠它；原文**并排**给，不改写、不翻译。
+
+`error_source`（`pool_request_logs.error_source`、`key_stats.last_error_source`）：
+
+| 取值 | 含义 |
+| --- | --- |
+| 空 | 成功 |
+| `upstream` | 上游回了错误响应 |
+| `stream` | 流式中途上游发来错误事件 |
+| `timeout` | 业务层超时断开 |
+| `canceled` | 业务层取消 |
+| `network` | 连接上游失败 |
+
+`error_message`（`pool_request_logs.error_message`、`key_stats.last_error_message`、`state_detail`）：
+
+| `error_source` | 内容 |
+| --- | --- |
+| `upstream` / `stream` | 上游响应体原文，压成一行，抹掉形似密钥的片段，最多 4096 字符。内容审核拦截类固定写 `内容审核拦截，原文不提供` |
+| `timeout` | `业务层超时断开：发出请求后 15000 ms 内未收到首个 token`；`业务层超时断开：首个 token 之后 30000 ms 内无新数据`；`业务层超时断开：单次请求超过 40000 ms`。能判断时追加 `（已收到上游响应头）` 或 `（未收到上游响应头）`。数字取当次实际生效的上限 |
+| `canceled` | `业务层取消请求` |
+| `network` | `连接上游失败：<底层错误>`，去掉代理地址、主机名、IP、端口和口令，只留错误本身（如 `connection refused`、`TLS handshake timeout`、`EOF`） |
+
+措辞不暴露内部架构：一律称「业务层」，不出现网关、Backend、跳板机、出口地址这些词。原文里不能出现凭证：网关写入前统一抹掉这把 key 的全部 secret 和形似密钥的片段。
+
+`upstream_request_id`（`key_stats.last_error_request_id` 同）：上游响应头里按顺序取第一个非空的 `x-amzn-requestid`、`x-amzn-request-id`、`request-id`、`apim-request-id`、`x-ms-request-id`、`x-request-id`、`x-vercel-id`；错误响应体里带了 `request_id` 字段的也取（Anthropic 的 `req_…`）。拿不到为空。
+
+`model_blocks`（`key_stats`，jsonb，默认 `{}`）：按模型临时停用，键是我们的模型名。
+
+```json
+{
+  "claude-opus-5-5": {
+    "since": "2026-12-06T09:14:15Z",
+    "until": "2026-12-09T09:34:14Z",
+    "reason": "model_legacy",
+    "status": 400,
+    "message": "{\"message\":\"model: \\\"claude-opus-5-5\\\" is suspended for this organization until 2026-12-09T09:34:14Z. The suspension is temporary.\"}"
+  }
+}
+```
+
+- `since`、`until` 是 RFC 3339 时间。`reason`：`model_legacy`（上游说这个账号暂时用不了这个模型）或 `repeated_400`（同一模型连续 4xx 到阈值）。`status` 是上游 HTTP 状态码，`message` 同 `error_message`。
+- `until` 是网关这一次停用的到期时间（`model_legacy` 1 小时、`repeated_400` 用 `reject_cooldown`），不是原文里上游给的时间；原文里的时间看 `message`。
+- 这把 key 上这个模型成功一次，网关就删掉这一条；到期的条目网关不删。New API 只返回 `until` 晚于当前时间的条目，不做清理。
+
+部署以 `newapi_app` 跑（`deploy/vendor-iso/sql/02e_upstream_error_detail.sql` 与下面一致）。网关账号是表级授权，新列自动可读写，03 不用重跑。PG 11 起加带常量默认值的列只改表元数据、不重写表，但加列要短暂拿排他锁，网关一直在写这两张表，所以先设 `lock_timeout`：等不到锁就报错退出，不会把网关的写入堵住；报错就重跑一遍。整段可以重复执行。不加索引：按 `kind`、`error_source` 筛选都会同时带 `supplier_id` / `channel_id` 和时间范围，走现有索引。
+
+```sql
+-- 02e：号池上游报错原文透传（2026-12-07）。可重复执行。
+SET lock_timeout = '3s';
+
+BEGIN;
+ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS kind                varchar(16)  NOT NULL DEFAULT 'request';
+ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS error_source        varchar(16)  NOT NULL DEFAULT '';
+ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS error_message       text         NOT NULL DEFAULT '';
+ALTER TABLE pool_request_logs ADD COLUMN IF NOT EXISTS upstream_request_id varchar(128) NOT NULL DEFAULT '';
+COMMIT;
+
+BEGIN;
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS state_detail          text         NOT NULL DEFAULT '';
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS last_error_at         timestamptz;
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS last_error_source     varchar(16)  NOT NULL DEFAULT '';
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS last_error_status     integer      NOT NULL DEFAULT 0;
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS last_error_message    text         NOT NULL DEFAULT '';
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS last_error_request_id varchar(128) NOT NULL DEFAULT '';
+ALTER TABLE key_stats ADD COLUMN IF NOT EXISTS model_blocks          jsonb        NOT NULL DEFAULT '{}'::jsonb;
+COMMIT;
+
+RESET lock_timeout;
+```
+
+跑完 `sql/90_verify.sql` 的 `pool_request_logs 02e columns`、`key_stats 02e columns` 两项应一致。发布顺序：两边谁先上都安全（网关每次同步探测列在不在；New API 见第 7 节），建议跑 SQL → 发网关 → 发 New API。不回填历史数据。
 
 ## 6. 角色与授权
 
@@ -704,9 +802,12 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `input/output/cache_read/cache_write_tokens_total` | 四段 token 列 |
 | `usd_total` | `list_cost_usd` |
 | `quota_group_id`、`quota_group_name`、`pool_region` | 12-02：`channels.quota_group_id`（0 = 不在组）、组的 `name`（不在组为空）、`channels.pool_region` |
+| `state_detail` | 12-07：`key_stats.state_detail`，只在 `pool_status` 等于 `key_stats.state` 时返回（New API 显示成下线、候补的 key 为空串） |
+| `last_error_at`、`last_error_source`、`last_error_status`、`last_error_message`、`last_error_request_id` | 12-07：`key_stats` 同名列（最近一次出错，第 5.4 节） |
+| `model_blocks` | 12-07：`key_stats.model_blocks` 里 `until` 晚于当前时间的条目，按模型名排序的数组 `[{"model","since","until","reason","status","message"}]`（时间为 unix 秒）；没有时为 `[]` |
 | `has_egress`、`egress_host` | 12-07：这把 key 有没有自己的出口代理（`channels.pool_egress` 非空），以及它的 `协议://主机:端口`（不含账号口令；没填或解不开为 `''`）。链接本身任何接口都不返回 |
 
-时间字段都是 unix 秒，未知为 `null`。任何响应都不含 `key`（明文或密文）。`key_stats` 是 12-01 之前建的、还没有 `effective_tpm`、`last_min_requests` 两列时，这两个字段为 0。
+时间字段都是 unix 秒，未知为 `null`。任何响应都不含 `key`（明文或密文）。`key_stats` 是 12-01 之前建的、还没有 `effective_tpm`、`last_min_requests` 两列时，这两个字段为 0；还没跑 02e 时 12-07 的字段为空串、0、`null` 或 `[]`。
 
 **配额组**（12-02，`/api/supplier/quota_groups`、`/api/pool/quota_groups`）
 
@@ -771,6 +872,7 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 | `type` | `all` / `success`（`outcome = 'ok'`）/ `error`（其它 outcome） | `all` |
 | `outcome` | 精确匹配 | |
 | `request_id` | 精确匹配 | |
+| `kind` | 12-07：`request`（真实流量）/ `admit`（准入测试） | 不填 = 全部；其它值请求拒绝（`invalid_parameter`）；表还没有 `kind` 列（02e 没跑）时忽略这个条件 |
 | `supplier_id` | 只管理员 | 正整数 |
 
   数字参数格式不对时请求拒绝，`message` 以 `invalid_parameter` 开头。
@@ -783,12 +885,13 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
     "quota_group_id": 7, "quota_group_name": "acct-east", "pool": "claude", "model": "claude-x",
     "upstream_model": "us.anthropic.claude-x", "stream": true, "outcome": "ok", "error_type": "",
     "upstream_status": 200, "latency_ms": 2300, "ttft_ms": 400, "input_tokens": 1200, "output_tokens": 300,
-    "cache_read_tokens": 800, "cache_write_tokens": 0, "list_cost_usd": 0.0123, "finish_reason": "end_turn"}],
+    "cache_read_tokens": 800, "cache_write_tokens": 0, "list_cost_usd": 0.0123, "finish_reason": "end_turn",
+    "kind": "request", "error_source": "", "error_message": "", "upstream_request_id": ""}],
   "total": 1, "page": 1, "page_size": 20
 }}
 ```
 
-  `created_at` 是 unix 秒。`channel_name`、`quota_group_name`、`supplier_name` 由 New API 关联 `channels`、`quota_groups`、`suppliers` 得到，查不到为空串；号商的关联只在本家的 key 和组里找。`supplier_name` 只有管理员接口返回，号商接口的项里没有这个字段。
+  `created_at` 是 unix 秒。`kind`、`error_source`、`error_message`、`upstream_request_id`（12-07）取第 5.4 节同名列；表还没有这几列时 `kind` 为 `request`、其余为空串。`channel_name`、`quota_group_name`、`supplier_name` 由 New API 关联 `channels`、`quota_groups`、`suppliers` 得到，查不到为空串；号商的关联只在本家的 key 和组里找。`supplier_name` 只有管理员接口返回，号商接口的项里没有这个字段。
 - 统计返回 `{"success": true, "message": "", "data": {"list_cost_usd": x, "requests": n, "rpm": r, "tpm": t}}`：`list_cost_usd`（求和）、`requests`（行数）按同样的筛选条件（含时间范围）；`rpm`、`tpm` 是同样筛选条件、忽略时间范围下，`created_at` 在最近 60 秒内的行数和 token 数（`input_tokens + output_tokens + cache_read_tokens + cache_write_tokens`）。
 - 表不存在（02c 还没跑）时：列表 `items` 为 `[]`、`total` 为 0，统计全 0，不报错。
 
@@ -855,5 +958,6 @@ CREATE POLICY gateway_supplier_rows ON channels FOR ALL TO gateway_pool USING (s
 - 12-03 号池请求日志（变更记录第 12 条）：`router/pool_request_logs_test.go` 在 SQLite 和 PG 16 一次性容器上都通过，表用的是从本文第 5.2 节读出的 DDL 原文（SQLite 上把 `bigserial PRIMARY KEY` 换成 `INTEGER PRIMARY KEY AUTOINCREMENT`、`timestamptz` 换成 `TIMESTAMP`）。覆盖：表不存在时列表空、统计全 0；号商只看到本家（别家的 `channel_id` 查不到，`supplier_id` 参数忽略，关联名字只在本家找）；管理员看全部、`supplier_id` 过滤、`supplier_name` 只在管理员接口出现；`channel_id`、`model_name`（`model` 或 `upstream_model`）、`quota_group_id`（含 `0`）、`type`、`outcome`、`request_id` 逐个与组合；时间范围默认 24 小时、两端都含、31 天上限；`created_at DESC, id DESC`；`page_size` 默认 20、上限 100；统计的求和、计数与最近 60 秒的 `rpm`、`tpm`（忽略时间范围、其它筛选照常）；未登录 401、没权限 403。`TestPoolRequestLogsSQLMatchesContract` 保证 `sql/02c` 与第 5.2 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`，只建最小的 `channels`、`suppliers`）：跑 03 后 90 的三项新核对为 `missing`；跑 02c（重复两遍，第二遍只有 already exists NOTICE）后三项一致，没有重跑 03；`SET ROLE gateway_pool` 后用 `INSERT ... SELECT FROM unnest(...)` 写两行、`SELECT`、按第 5.2 节的 `ctid IN (SELECT ... LIMIT 5000)` 删掉 30 天前的那行都成功。
 - 12-03 号池消耗统计（变更记录第 14 条）：`router/pool_usage_hourly_test.go` 在 SQLite 和 PG 16 一次性容器上都通过（PG 上另以会话时区 `Asia/Kolkata`（+05:30）重跑一遍，结果相同），表用的是从本文第 5.3 节读出的 DDL 原文（SQLite 上把 `timestamptz` 换成 `TIMESTAMP`、`now()` 换成 `CURRENT_TIMESTAMP`）。汇总任务：两张表任一不存在时跳过、不写 `options`；首次从 now − 30 天（取整到整点）跑到当前小时 + 1，按天分批，汇总表逐行与 Go 里按同一规则算的期望值一致（`supplier_id`、`quota_group_id` 取最新一行，`cloud_type`、`region` 来自 `channels`，渠道不在了为空）；水位 = `to − 3h`、`LastRunAt` = 本轮时间；重跑结果不变；回看 3 小时内的晚到数据被收进、更早的不收，把水位拨回 10 小时（模拟停机）后收进；水位早于 30 天时从 30 天起；30 天前的明细永不进表；`source = 1` 的行不被覆盖；某批失败时整批回滚（删掉的行还在）、水位与 `LastRunAt` 不动，下一轮从同一水位补上；PG 上另一个连接持有 advisory 锁时本轮跳过、不写 `options`。接口：号商只见本家（别家的 `channel_ids` 查不到、`supplier_id` 参数忽略）；管理员看全部、`supplier_id` 过滤，`supplier_name`、`health`（`lag_seconds`、`zero_cost_hours`）只在管理员接口出现；`hour` / `day` 两种粒度、`dim=key|group|all`、`split_model` 的每一行与按汇总表算的期望值逐行一致，`totals` 与直接对 `pool_request_logs`（加 `source = 1` 的行）求和一致；UTC 15:30 归入北京时间前一天、UTC 16:30 归入当天；`group_totals`、`totals` 与行求和一致，`success_rate`；`source` 四种取值；`in_progress`；`include_zero` 的零行位置、计数与分页（`page_size` 取 1–4 逐页拼起来与一页全取相同），平台渠道不出现；`model`、`quota_group_id`（含 0）、`cloud_type`、`region`、`channel_ids` 筛选；`page_size` 默认 50、上限 200；整点、北京时间 0 点、31 / 366 天上限、`tz`、`dim`、布尔值、`channel_ids` 个数等校验；导出的表头（三种 `dim`、`split_model`）、BOM、行数、顺序、逐格内容、结束时间写次日 `00:00`、文件名（按天；按小时含 `T2400`；RFC 5987 编码；管理员不填 `supplier_id` 为 `all`）、公式前缀；未登录 401、没权限 403。`TestPoolUsageHourlySQLMatchesContract` 保证 `sql/02d` 与第 5.3 节逐条一致。同一容器另建库 `newapi`（owner `newapi_app`）：以 `newapi_app` 跑 02d 两遍（第二遍只有 already exists NOTICE），90 的新核对项 `pool_usage_hourly exists, owner` 为 `newapi_app`。
 - 12-03 Azure APIM `base_url`（变更记录第 15 条）：`router/vendor_azure_base_url_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierBaseURL` 在 SQLite 上通过（本条未在 PG 上跑）。覆盖：Azure 带合法 `base_url` 不带 `azure_resource` 建成、带了 `azure_resource`（含不合格的）丢弃；首尾空白与末尾 `/` 规范化；`http`、其它域名、`.azure-api.net.evil.com`、其它路径、query、fragment、端口、userinfo、大写主机名、多级子域、单字符名整个请求拒绝（`invalid_base_url`，批量也一把不建）；Azure 不带 `base_url`（含空串、只有 `/`）仍要 `azure_resource`；AWS、Anthropic 带了也存空串（`PUT` 也不写）；`PUT` 不带 `base_url` 或带 `null` 保留、带相同值（含空白和末尾 `/`）通过、带另一个合法地址改成新值且 `pool_rev` 增加；带空串 / 只有 `/` / 不合格值回 `invalid_base_url`，给资源名形态的 Azure key 加回 `credential_immutable`，号商与管理员都一样，被拒时不写；`key`、`type`、`azure_resource` 仍不能改；管理员建 APIM key 与 `PUT`（没有渠道敏感写权限的管理员改成另一个合法地址被拒、原样回存与会被拒的值不看权限，root 改成功）；`PUT` 响应与之后的 `GET` 返回新地址；号商列表、详情、`PUT` 响应和管理员 `GET /api/pool/keys` 都带 `base_url`。
-- 12-07 OpenRouter（变更记录第 20 条）：`router/pool_egress_vercel_test.go` 的 `TestOpenRouterSupplierKeys`、`controller/supplier_credential_test.go` 的 key 格式用例在 SQLite 上通过；没有在 PostgreSQL、MySQL 上跑，也没有用真实的 OpenRouter key 验证过。
+- 12-07 OpenRouter（变更记录第 21 条）：`router/pool_egress_vercel_test.go` 的 `TestOpenRouterSupplierKeys`、`controller/supplier_credential_test.go` 的 key 格式用例在 SQLite 上通过；没有在 PostgreSQL、MySQL 上跑，也没有用真实的 OpenRouter key 验证过。
+- 12-07 上游报错原文（变更记录第 20 条）：`router/pool_request_logs_test.go` 的 `TestPoolUpstreamErrorDetail` 在 SQLite 和 PG 16 一次性容器上都通过，两张表用本文第 5、5.2 节的 DDL 原文建好后删掉 12-07 的列，模拟 02e 之前的库（SQLite 上去掉 `::jsonb`）。覆盖：`sql/02e` 与第 5.4 节逐条一致、`sql/90` 含两项新核对；没有新列时请求日志照常列出（`kind` 为 `request`、其余为空，`kind=admit` 条件忽略），`key_stats` 照常读；跑 02e（PG 上原样跑两遍，第二遍只有 already exists NOTICE；SQLite 上去掉 `IF NOT EXISTS`、`lock_timeout` 跑一遍）后日志返回 `kind`、`error_source`、`error_message`、`upstream_request_id`；`kind` 筛选号商只见本家（别家的 `channel_id`、`supplier_id` 参数都查不到别家的准入测试），管理员看全部、可加 `supplier_id`，非法 `kind` 回 `invalid_parameter`；号商列表和 `GET /api/pool/keys` 带 `state_detail`、`last_error_*`、`model_blocks`，到期的 `model_blocks` 条目不返回，号商看不到别家 key 的原文，下线后 `state_detail` 为空、`last_error_*` 保留。同一容器另建库：跑 02、02c 后删几列，再跑 02e 两遍，`sql/90` 的两项新核对一致。
 - 12-03 内部供应商、Vercel，12-07 每把 key 的出口代理（变更记录第 17、18 条）：`router/pool_egress_vercel_test.go`、`controller/supplier_credential_test.go` 的 `TestSupplierEgress`、`TestSupplierEgressOfAVendorIsPublic` 在 SQLite 上通过；`router/` 的号池用例（`Vendor|Pool|Quota|Gateway|InternalSuppliers|SupplierKeyEgress|Vercel`）在 PG 16 一次性容器上通过。MySQL 未跑。覆盖：迁移给 `internal` 打标记且可重复执行；只有 root 能建内部供应商、`is_internal` 不能改、号商绑不上内部供应商；内部和外部供应商的 key 带链接建、批量、改、清空，多把 key 用同一个链接；号商给自己的 key 填、换、清空，填内网地址被拒；管理员没有敏感写权限改不了链接；任何响应都没有链接、口令和密文；Vercel 类型上 key、模型映射、配额组，平台渠道用 `1001` 被拒。

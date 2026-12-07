@@ -75,6 +75,18 @@ export const POOL_LOG_TYPE_OPTIONS: {
     })),
 ]
 
+export const POOL_LOG_KIND_ADMIT = 'admit'
+
+/** Options of the kind filter, in menu order (labels are i18n keys). */
+export const POOL_LOG_KIND_OPTIONS: {
+  value: PoolLogFilters['kind']
+  labelKey: string
+}[] = [
+  { value: '', labelKey: 'Requests and admission tests' },
+  { value: 'request', labelKey: 'Requests only' },
+  { value: 'admit', labelKey: 'Admission tests only' },
+]
+
 /** Quota group filter value of keys that were in no group. */
 export const POOL_LOG_NO_QUOTA_GROUP = '0'
 
@@ -89,6 +101,7 @@ export function emptyPoolLogFilters(range: {
     modelName: '',
     quotaGroupId: '',
     type: 'all',
+    kind: '',
     requestId: '',
     supplierId: '',
   }

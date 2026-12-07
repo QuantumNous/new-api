@@ -27,8 +27,9 @@ import {
   ChannelCell,
   CostCell,
   DetailsToggleCell,
+  ErrorSummaryCell,
   ModelCell,
-  OutcomeBadge,
+  OutcomeCell,
   StreamCell,
   TimingCell,
   TokensCell,
@@ -116,9 +117,16 @@ export function usePoolLogsColumns(
       {
         accessorKey: 'outcome',
         header: t('Type'),
-        cell: ({ row }) => <OutcomeBadge outcome={row.original.outcome} />,
+        cell: ({ row }) => <OutcomeCell log={row.original} />,
         size: 90,
         meta: { label: t('Type') },
+      },
+      {
+        accessorKey: 'error_message',
+        header: t('Error summary'),
+        cell: ({ row }) => <ErrorSummaryCell log={row.original} />,
+        size: 160,
+        meta: { label: t('Error summary') },
       },
       {
         accessorKey: 'model',

@@ -31,6 +31,7 @@ import {
   poolStatusOf,
 } from '../constants'
 import { formatUnixTime } from '../lib/format'
+import { summarizeErrorMessage } from '../lib/upstream-error'
 
 type PoolStatusBadgeProps = {
   poolStatus: string
@@ -38,10 +39,16 @@ type PoolStatusBadgeProps = {
   coolingUntil: number | null
   /** The key is switched off (channels.status), so the gateway no longer picks it. */
   disabled?: boolean
+  /** The upstream's words behind the state (key_stats.state_detail). */
+  stateDetail?: string
 }
 
+/** Characters of the state detail the hover shows; the full text is under Last error. */
+const STATE_DETAIL_HOVER_LENGTH = 500
+
 /**
- * Pool status as the gateway reports it, with its reason on hover. A switched
+ * Pool status as the gateway reports it, with its reason and the upstream's
+ * words on hover. A switched
  * off key shows Disabled: the gateway stops picking it within a sync interval,
  * but key_stats keeps the last state it wrote, which still reads Active.
  */
@@ -79,25 +86,37 @@ export function PoolStatusBadge(props: PoolStatusBadgeProps) {
       : props.poolReason,
     coolingUntil ? t('Cooling until {{time}}', { time: coolingUntil }) : '',
   ].filter(Boolean)
+  const stateDetail = summarizeErrorMessage(
+    props.stateDetail ?? '',
+    STATE_DETAIL_HOVER_LENGTH
+  )
+  const hasHover = details.length > 0 || stateDetail !== ''
 
   return (
     <div className='flex flex-col gap-0.5'>
-      {details.length > 0 ? (
+      {hasHover ? (
         <Tooltip>
           <TooltipTrigger render={<span className='w-fit cursor-help' />}>
             {badge}
           </TooltipTrigger>
-          <TooltipContent>
+          <TooltipContent className='max-w-md'>
             {details.map((line) => (
               <p key={line}>{line}</p>
             ))}
+            {stateDetail && (
+              <p className='font-mono text-xs break-all whitespace-pre-wrap'>
+                {stateDetail}
+              </p>
+            )}
           </TooltipContent>
         </Tooltip>
       ) : (
         badge
       )}
-      {details.length > 0 && (
-        <span className='sr-only'>{details.join('; ')}</span>
+      {hasHover && (
+        <span className='sr-only'>
+          {[...details, stateDetail].filter(Boolean).join('; ')}
+        </span>
       )}
       {coolingUntil && (
         <span className='text-muted-foreground text-xs'>

@@ -26,6 +26,7 @@ import type {
   ApiEnvelope,
   VendorKeyPage,
   VendorKeyUpdate,
+  VendorKeysFilters,
   VendorQuotaGroup,
   VendorQuotaGroupInput,
   VendorSummary,
@@ -39,12 +40,35 @@ function unwrap<T>(response: ApiEnvelope<T>): T {
   return response.data as T
 }
 
+/**
+ * Path and query of the key list. A keyword goes to /search, the only route
+ * that reads it; both routes take the other filters.
+ */
+export function vendorKeysPath(
+  page: number,
+  pageSize: number,
+  filters: VendorKeysFilters = {}
+): string {
+  const params = new URLSearchParams({
+    p: String(page),
+    page_size: String(pageSize),
+  })
+  if (filters.poolStatus) params.set('pool_status', filters.poolStatus)
+  if (filters.enabled !== undefined) {
+    params.set('status', filters.enabled ? 'enabled' : 'disabled')
+  }
+  const keyword = filters.keyword?.trim()
+  if (keyword) params.set('keyword', keyword)
+  return `/api/channel/${keyword ? 'search' : ''}?${params.toString()}`
+}
+
 export async function listVendorKeys(
   page = 1,
-  pageSize = 100
+  pageSize = 100,
+  filters: VendorKeysFilters = {}
 ): Promise<VendorKeyPage> {
   const res = await api.get<ApiEnvelope<VendorKeyPage>>(
-    `/api/channel/?p=${page}&page_size=${pageSize}`
+    vendorKeysPath(page, pageSize, filters)
   )
   const data = unwrap(res.data)
   return { ...data, items: data.items ?? [] }

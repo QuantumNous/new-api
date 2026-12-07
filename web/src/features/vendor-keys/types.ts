@@ -24,6 +24,22 @@ export type PoolStatus =
   | 'removed'
   | 'standby'
 
+/**
+ * A model the gateway paused on a key (key_stats.model_blocks); the backend
+ * returns only the ones still in force. Times are unix seconds.
+ */
+export type KeyModelBlock = {
+  model: string
+  since: number | null
+  until: number
+  /** model_legacy or repeated_400. */
+  reason: string
+  /** Upstream HTTP status. */
+  status: number
+  /** The upstream's own words. */
+  message: string
+}
+
 /** One key of the vendor, as `supplierKeyView` returns it. Never the key. */
 export type VendorKey = {
   id: number
@@ -62,10 +78,28 @@ export type VendorKey = {
   quota_group_id: number
   quota_group_name: string
   pool_region: string
+  /** The upstream's words behind the current cooling or dead state. */
+  state_detail?: string
+  /** The latest failure (key_stats.last_error_*); empty when there was none. */
+  last_error_at?: number | null
+  last_error_source?: string
+  last_error_status?: number
+  last_error_message?: string
+  last_error_request_id?: string
+  model_blocks?: KeyModelBlock[]
   /** The key has an egress proxy of its own. */
   has_egress?: boolean
   /** scheme://host:port of that proxy; the URL itself is never sent. */
   egress_host?: string
+}
+
+/** Filters of the key list; an unset field does not filter. */
+export type VendorKeysFilters = {
+  poolStatus?: PoolStatus
+  /** The switch of the key (channel status), not the pool status. */
+  enabled?: boolean
+  /** Matched against the name and the ID. */
+  keyword?: string
 }
 
 export type VendorKeyPage = {

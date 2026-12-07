@@ -54,7 +54,18 @@ export type PoolRequestLog = {
   cache_write_tokens: number
   list_cost_usd: number
   finish_reason: string
+  /** request: real traffic; admit: one admission test of the key. */
+  kind: PoolLogKind
+  /** Where a failure came from (upstream, stream, timeout, canceled, network); '' on success. */
+  error_source: string
+  /** The upstream's own words, or what the service layer did; '' on success. */
+  error_message: string
+  /** The upstream's request ID from its response, '' when it gave none. */
+  upstream_request_id: string
 }
+
+/** The kind of an attempt; an unknown value from a newer backend is kept as is. */
+export type PoolLogKind = 'request' | 'admit' | (string & {})
 
 export type PoolRequestLogsPage = {
   items: PoolRequestLog[]
@@ -88,6 +99,8 @@ export type PoolLogFilters = {
   /** '' for every group, '0' for keys in no group, else the group id. */
   quotaGroupId: string
   type: PoolLogTypeFilter
+  /** '' for both, or only requests or only admission tests. */
+  kind: '' | 'request' | 'admit'
   requestId: string
   /** Admin only; '' for every supplier. */
   supplierId: string
