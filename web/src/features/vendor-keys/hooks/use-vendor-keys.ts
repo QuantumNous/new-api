@@ -41,14 +41,18 @@ import {
   VENDOR_QUOTA_GROUPS_QUERY_KEY,
   VENDOR_SUMMARY_QUERY_KEY,
 } from '../constants'
+import type { VendorKeysFilters } from '../types'
 
 /** The backend caps page_size at 100. */
 export const VENDOR_KEYS_PAGE_SIZE = 100
 
-export function useVendorKeysQuery(page: number) {
+export function useVendorKeysQuery(
+  page: number,
+  filters: VendorKeysFilters = {}
+) {
   return useQuery({
-    queryKey: [...VENDOR_KEYS_QUERY_KEY, page],
-    queryFn: () => listVendorKeys(page, VENDOR_KEYS_PAGE_SIZE),
+    queryKey: [...VENDOR_KEYS_QUERY_KEY, page, filters],
+    queryFn: () => listVendorKeys(page, VENDOR_KEYS_PAGE_SIZE, filters),
     placeholderData: keepPreviousData,
   })
 }

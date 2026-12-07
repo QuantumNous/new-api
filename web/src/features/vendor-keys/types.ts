@@ -68,6 +68,15 @@ export type VendorKey = {
   egress_host?: string
 }
 
+/** Filters of the key list; an unset field does not filter. */
+export type VendorKeysFilters = {
+  poolStatus?: PoolStatus
+  /** The switch of the key (channel status), not the pool status. */
+  enabled?: boolean
+  /** Matched against the name and the ID. */
+  keyword?: string
+}
+
 export type VendorKeyPage = {
   items: VendorKey[]
   total: number
