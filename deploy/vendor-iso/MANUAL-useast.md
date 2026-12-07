@@ -1208,6 +1208,24 @@ kp -n "$GW_NS" describe secret vendor-pool-gateway     # 只看键名和字节�
 
 ---
 
+### D1 登记美西站 DMS（可选，12-07 用户定）
+
+让人在 DMS 里查这个库，不用每次起 psql Pod。只读，查询走 DMS 审批；带密钥的列 DMS 里读不到。
+
+| 步骤 | 在哪 | 做什么 | 回滚 |
+|---|---|---|---|
+| D1.1 | PolarDB 控制台（美国（弗吉尼亚））→ `pc-0xir7cuuq82lulka1` → 账号管理 | 新建**普通账号** `dms_ro`，密码按 K1 的规则（24 位、大小写数字和 `-_`），只放 600 文件 | 删账号 `dms_ro` |
+| D1.2 | T2 | 以 `newapi_app` 跑 `sql/04_dms_ro_grants.sql`：用 `k8s/91-dms-ro-grant-job.yaml` 的一次性 Job（文件头有完整命令），连接串取自 Secret `vendor-newapi` 的 `SQL_DSN`，密码不经过人手。日志期望 `current_user = newapi_app`、12 条「列级」、1 条「行级策略 channels」、没有 ERROR | 同一个 Job 跑 `sql/94_dms_ro_revoke.sql` |
+| D1.3 | 美西站 `dms-us-west-1.aliyun.com`（不是中心站 `dms.aliyun.com`；美东生产实例都登记在美西站） | 新增实例：阿里云 PolarDB PostgreSQL，地域 us-east-1，集群 `pc-0xir7cuuq82lulka1`，登录账号 `dms_ro`，环境「生产」，管控模式「安全协同」，DBA 填你。按提示让 DMS 自动把它的网段加进 PG 白名单（新分组，不动 `10.88.0.0/16` 和网关分组） | DMS 里删实例；PolarDB 白名单里删 DMS 加的分组 |
+| D1.4 | 美西站 DMS → 库 `newapi` → 权限 | 给要查的人授「查询」权限 | 撤权限 |
+
+读不到的列（04 里的 deny 列表）：`tokens.key`、`users.password`、`users.access_token`、`channels.key`、`channels.pool_egress`、`channels.header_override`、`options.value`、`custom_oauth_providers.client_secret`、`login_encryption_keys.private_key_pem`、`two_fas.secret`、`two_fa_backup_codes.code_hash`、`user_access_tokens.token_hash`、`user_sessions.refresh_hash`、`user_sessions.previous_refresh_hash`、`auth_flows.token_hash`、`redemptions.key`。
+
+- 这 12 张表里 `SELECT *` 会报 `permission denied`，要写出列名；其余表照常。
+- `channels` 开了行级安全（03 给网关加的）：04 给 `dms_ro` 加了只读全表的策略 `dms_ro_read_all`，网关的行过滤不变。
+- New API 以后新建的表自动可读（整表）；已有表新加的列：普通表自动可读，上面 12 张表要重跑 04。新表或新列里有密钥，先补进 04 的 deny 列表再重跑。
+- 12-07 本机实测（postgres:16，用 New API main 的真实迁移建出 42 张表，再跑 01–03、04）：`dms_ro` 能读 channels 全部 3 行、读不到 deny 列、不能写、新表可读；网关账号仍只看到 1 行；04 重跑无副作用；94 回滚后 `dms_ro` 连不上库、授权和策略清零。Job 里的拆连接串脚本在同一环境跑过，带百分号编码时停止。
+
 ## 11. 上线后验收清单
 
 | # | 验什么 | 怎么验 | 期望 |
