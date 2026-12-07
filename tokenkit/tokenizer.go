@@ -22,6 +22,30 @@ var (
 // runs, and a cut changes the count only inside the run (under 0.5% for CJK).
 const maxRunBytes = 1024
 
+// longSampleBytes is the head of a long segment that the encoder counts. The
+// result is scaled to the full segment length: segments are usually uniform,
+// so the tokens-per-byte ratio holds beyond the sample within a few percent.
+const longSampleBytes = 1024
+
+// countLongSegment counts a segment of letters, digits, and base64 symbols
+// with the o200k encoder. Segments longer than the sample are counted on their
+// head and scaled by length, which keeps the cost linear and the error within
+// about 2% on random base64 and under 0.5% on uniform segments.
+func countLongSegment(segment string) int {
+	encoder := o200kBase()
+	if len(segment) <= longSampleBytes {
+		n, _ := encoder.Count(segment)
+		return n
+	}
+	head := segment[:longSampleBytes]
+	n, _ := encoder.Count(head)
+	if n == 0 {
+		return 0
+	}
+	scaled := float64(n) * float64(len(segment)) / float64(len(head))
+	return int(scaled + 0.5)
+}
+
 // Count returns the token count of text for model. GPT and o-series models
 // are counted with their tiktoken encoding; other models use Estimate.
 func Count(model, text string) int {

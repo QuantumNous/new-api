@@ -1,6 +1,7 @@
 package tokenkit
 
 import (
+	"encoding/base64"
 	"math/rand"
 	"strings"
 	"testing"
@@ -80,4 +81,48 @@ func TestCountCutsOnlyLongRuns(t *testing.T) {
 		exact, _ := encoder.Count(text)
 		assert.InEpsilon(t, exact, Count("gpt-5.6-sol", text), 0.005)
 	}
+}
+
+// base64Sample returns deterministic standard-alphabet base64, whose '+' and
+// '/' must not break a long segment.
+func base64Sample(n int) string {
+	b := make([]byte, n)
+	s := uint64(12345)
+	for i := range b {
+		s += 0x9E3779B97F4A7C15
+		z := s
+		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+		z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+		b[i] = byte((z ^ (z >> 31)) >> 24)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// A long segment of letters and digits is counted with the encoder: real
+// tokenizers split it into many tokens, and one weight per run undercounts it
+// by orders of magnitude. Base64 with its '+' and '/' symbols counts the
+// same way.
+func TestEstimateCountsLongSegments(t *testing.T) {
+	encoder := codec.NewO200kBase()
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"letters", strings.Repeat("A", 10000)},
+		{"digits", strings.Repeat("7", 10000)},
+		{"identifier", strings.Repeat("ContextKeyPromptTokens", 100)},
+		{"alphanumeric", strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5", 100)},
+		{"base64", base64Sample(1500)},
+	} {
+		exact, _ := encoder.Count(tc.text)
+		assert.InEpsilon(t, exact, Estimate("auto", tc.text), 0.05, tc.name)
+	}
+}
+
+// The estimate of a segment grows with its length instead of staying at one
+// word.
+func TestEstimateScalesWithSegmentLength(t *testing.T) {
+	short := Estimate("auto", strings.Repeat("A", 1000))
+	long := Estimate("auto", strings.Repeat("A", 10000))
+	assert.Greater(t, long, 5*short)
 }

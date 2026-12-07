@@ -3,6 +3,8 @@
 //
 // Text is counted exactly with tiktoken for OpenAI GPT and o-series models and
 // estimated with per-tokenizer weights for Claude, Gemini, and other models.
+// Long segments of letters, digits, and base64 symbols are counted with the
+// encoder, because real tokenizers split them into many tokens.
 // Image costs follow each provider's published sizing rules. The weights were
 // calibrated against upstream usage on real agent traffic (Claude Code and
 // Codex sessions).
@@ -135,14 +137,21 @@ var familyWeights = map[Family]weights{
 }
 
 // Estimate returns the estimated token count of text for model, using the
-// weights of the model's family. It never runs a tokenizer; use Count for an
-// exact count where one is available.
+// weights of the model's family. It runs the encoder on long segments of
+// letters, digits, and the base64 symbols + / =; use Count for an exact count
+// where one is available.
 func Estimate(model, text string) int {
 	if text == "" {
 		return 0
 	}
 	return EstimateFamily(ModelFamily(model), text)
 }
+
+// longSegmentBytes is the length from which a segment of letters, digits, and
+// the base64 symbols + / = is counted with the encoder instead of word and
+// number weights. Ordinary words are far shorter; long segments appear in
+// base64 blobs, compressed data, hashes, and synthetic identifiers.
+const longSegmentBytes = 64
 
 // EstimateFamily returns the estimated token count of text for a tokenizer
 // family. Unrecognized families use the FamilyUnknown weights.
@@ -159,11 +168,46 @@ func EstimateFamily(family Family, text string) int {
 		latin
 		number
 	)
-	current := none
 
-	for _, r := range text {
+	runType := none
+	segmentStart := -1
+	var segmentWeight float64
+
+	// A run of letters or digits ends where its class changes.
+	endRun := func() {
+		if runType == none {
+			return
+		}
+		if runType == number {
+			segmentWeight += w.Number
+		} else {
+			segmentWeight += w.Word
+		}
+		runType = none
+	}
+
+	// A segment of letters, digits, and the base64 symbols + / = ends at any
+	// other character. A long segment is counted with the encoder: real
+	// tokenizers split it into many tokens, and one weight per run undercounts
+	// it by orders of magnitude.
+	endSegment := func(end int) {
+		if segmentStart < 0 {
+			return
+		}
+		endRun()
+		segment := text[segmentStart:end]
+		if len(segment) >= longSegmentBytes {
+			count += float64(countLongSegment(segment))
+		} else {
+			count += segmentWeight
+		}
+		segmentWeight = 0
+		segmentStart = -1
+	}
+
+	for i, r := range text {
 		if unicode.IsSpace(r) {
-			current = none
+			endSegment(i)
 			if r == '\n' || r == '\t' {
 				count += w.Newline
 			} else {
@@ -173,36 +217,49 @@ func EstimateFamily(family Family, text string) int {
 		}
 
 		if isCJK(r) {
-			current = none
+			endSegment(i)
 			count += w.CJK
 			continue
 		}
 
 		if isEmoji(r) {
-			current = none
+			endSegment(i)
 			count += w.Emoji
+			continue
+		}
+
+		// The base64 symbols continue a segment: real base64 blobs interleave
+		// letters and digits with '+' and '/', and ending the segment there
+		// would leave the blob undercounted by an order of magnitude. Outside
+		// a segment they keep their ordinary symbol cost.
+		if segmentStart >= 0 && (r == '+' || r == '/' || r == '=') {
+			endRun()
+			if isURLDelim(r) {
+				segmentWeight += w.URLDelim
+			} else {
+				segmentWeight += w.Symbol
+			}
 			continue
 		}
 
 		// A run of letters or digits counts once; switching between letters
 		// and digits starts a new run.
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			if segmentStart < 0 {
+				segmentStart = i
+			}
 			next := latin
 			if unicode.IsNumber(r) {
 				next = number
 			}
-			if current != next {
-				if next == number {
-					count += w.Number
-				} else {
-					count += w.Word
-				}
-				current = next
+			if runType != next {
+				endRun()
+				runType = next
 			}
 			continue
 		}
 
-		current = none
+		endSegment(i)
 		switch {
 		case isMathSymbol(r):
 			count += w.MathSymbol
@@ -214,6 +271,7 @@ func EstimateFamily(family Family, text string) int {
 			count += w.Symbol
 		}
 	}
+	endSegment(len(text))
 
 	return int(math.Ceil(count))
 }
