@@ -62,6 +62,10 @@ export type VendorKey = {
   quota_group_id: number
   quota_group_name: string
   pool_region: string
+  /** The key has an egress proxy of its own. */
+  has_egress?: boolean
+  /** scheme://host:port of that proxy; the URL itself is never sent. */
+  egress_host?: string
 }
 
 export type VendorKeyPage = {
@@ -195,6 +199,10 @@ export type AddKeysChannel = {
   settings?: string
   /** Azure only; omitted for every other type and on edit. */
   base_url?: string
+  /** Admin uploads only: the supplier the keys belong to. */
+  supplier_id?: number
+  /** The egress proxy URL of the keys, optional. */
+  egress?: string
   tpm_limit?: number
   tpm_start?: number
   rpm_limit?: number
@@ -215,4 +223,6 @@ export type VendorKeyUpdate = {
   quota_group_id: number
   /** Only for a key that has a Base URL, and only when it changed. */
   base_url?: string
+  /** A new egress proxy URL, or '' to remove it; left out, it stays. */
+  egress?: string
 }

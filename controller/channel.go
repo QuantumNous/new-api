@@ -590,6 +590,11 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if err := channel.ValidateSettings(); err != nil {
 		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 	}
+	// A supplier-only type has no adaptor here: the gateway calls it, and a
+	// platform channel of it would fall back to the OpenAI adaptor.
+	if channel.Type == constant.ChannelTypeVercelAIGateway {
+		return fmt.Errorf("channel type %d is a supplier channel type and cannot be a platform channel", channel.Type)
+	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		pluginKey := strings.TrimSpace(channel.GetSetting().TaskPluginKey)
 		if pluginKey == "" {

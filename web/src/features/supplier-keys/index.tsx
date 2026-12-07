@@ -16,13 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { AddKeysDialog } from '@/features/vendor-keys/components/add-keys-dialog'
 import { useDebounce } from '@/hooks/use-debounce'
 
 import { DeleteQuotaGroupDialog } from './components/delete-quota-group-dialog'
@@ -38,11 +39,15 @@ import { SupplierKeysPagination } from './components/supplier-keys-pagination'
 import { SupplierKeysSummaryPanel } from './components/supplier-keys-summary'
 import { SupplierKeysTable } from './components/supplier-keys-table'
 import { SUPPLIER_KEYS_PAGE_SIZE } from './constants'
-import { useInvalidateSupplierQuota } from './hooks/use-quota-groups'
+import {
+  useInvalidateSupplierQuota,
+  useQuotaGroupsQuery,
+} from './hooks/use-quota-groups'
 import {
   usePoolSuppliersQuery,
   useSupplierKeysQuery,
 } from './hooks/use-supplier-keys'
+import { supplierLabel } from './lib/supplier-label'
 import type { QuotaGroup, SupplierKey, SupplierKeysFilters } from './types'
 
 type FilterState = Omit<SupplierKeysFilters, 'keyword'>
@@ -52,9 +57,10 @@ type PageTab = 'keys' | 'quota-groups'
 const INITIAL_FILTERS: FilterState = { includeRemoved: false }
 
 /**
- * Admin view of every supplier's keys and quota groups. An admin changes a
- * key's limits and quota group and manages the groups here; enabling,
- * removing and adding keys still go through the Channels page.
+ * Admin view of every supplier's keys and quota groups. An admin adds keys
+ * for any supplier, changes a key's limits, quota group and egress proxy, and
+ * manages the groups here; enabling and removing keys still go through the
+ * Channels page.
  */
 export function SupplierKeys() {
   const { t } = useTranslation()
@@ -69,6 +75,8 @@ export function SupplierKeys() {
   )
   const [deletingGroup, setDeletingGroup] = useState<QuotaGroup | null>(null)
   const [keysGroup, setKeysGroup] = useState<QuotaGroup | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [addingSupplierId, setAddingSupplierId] = useState(0)
   const keyword = useDebounce(keywordInput, 300)
   const filters = useMemo<SupplierKeysFilters>(
     () => ({ ...filterState, keyword }),
@@ -77,6 +85,15 @@ export function SupplierKeys() {
   const suppliersQuery = usePoolSuppliersQuery()
   const suppliers = suppliersQuery.data ?? []
   const keysQuery = useSupplierKeysQuery(filters, page)
+  const addingGroupsQuery = useQuotaGroupsQuery(
+    addingSupplierId,
+    adding && addingSupplierId > 0
+  )
+  const addKeysSuppliers = suppliers.map((supplier) => ({
+    id: supplier.id,
+    label: supplierLabel(supplier.code, supplier.name),
+    isInternal: supplier.is_internal === true,
+  }))
   const data = keysQuery.data
 
   const changeFilters = (next: Partial<FilterState>) => {
@@ -105,6 +122,10 @@ export function SupplierKeys() {
               }
             />
             {t('Refresh')}
+          </Button>
+          <Button onClick={() => setAdding(true)}>
+            <Plus className='size-4' />
+            {t('Add Key')}
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
@@ -176,6 +197,17 @@ export function SupplierKeys() {
         </SectionPageLayout.Content>
       </SectionPageLayout>
       {/* Dialogs sit outside SectionPageLayout: it renders only its slots and drops other children. */}
+      <AddKeysDialog
+        open={adding}
+        onOpenChange={setAdding}
+        onAdded={() => void invalidate()}
+        admin={{
+          suppliers: addKeysSuppliers,
+          quotaGroups:
+            addingSupplierId > 0 ? (addingGroupsQuery.data ?? []) : [],
+          onSupplierChange: setAddingSupplierId,
+        }}
+      />
       <EditKeyLimitsDialog
         supplierKey={editingKey}
         onOpenChange={(open) => {

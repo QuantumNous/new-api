@@ -26,6 +26,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { EgressField } from '@/features/vendor-keys/components/egress-field'
+import { invalidEgress } from '@/features/vendor-keys/lib/add-keys'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { updateSupplierKeyLimits } from '../api'
@@ -96,6 +98,10 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
   const [values, setValues] = useState<KeyLimitsFormValues>(() =>
     keyLimitsFormValuesOf(key)
   )
+  // Never prefilled: the stored proxy URL is not sent to the browser.
+  const [egress, setEgress] = useState('')
+  const [clearEgress, setClearEgress] = useState(false)
+  const badEgress = !clearEgress && invalidEgress(egress)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const groupsQuery = useQuotaGroupsQuery(key.supplier_id)
@@ -111,11 +117,19 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
   ) => setValues((current) => ({ ...current, [field]: value }))
 
   const save = async () => {
-    if (invalid.length > 0) return
+    if (invalid.length > 0 || badEgress) return
     setSaving(true)
     setError('')
     try {
-      await updateSupplierKeyLimits(buildKeyLimitsUpdate(key.id, values))
+      const update = buildKeyLimitsUpdate(key.id, values)
+      // Sent only when it is removed or a new one was entered, so the
+      // stored one stays otherwise.
+      if (clearEgress) {
+        update.egress = ''
+      } else if (egress.trim()) {
+        update.egress = egress.trim()
+      }
+      await updateSupplierKeyLimits(update)
       toast.success(t('Limits saved'))
       props.onSaved()
     } catch (err) {
@@ -200,6 +214,17 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
           )}
         </p>
       </div>
+      <EgressField
+        idPrefix='key-limits'
+        value={egress}
+        onChange={setEgress}
+        stored={{
+          hasEgress: key.has_egress === true,
+          host: key.egress_host ?? '',
+        }}
+        clear={clearEgress}
+        onClearChange={setClearEgress}
+      />
       {error && (
         <Alert variant='destructive'>
           <AlertDescription>{error}</AlertDescription>
@@ -209,7 +234,10 @@ function EditKeyLimitsForm(props: EditKeyLimitsFormProps) {
         <Button type='button' variant='outline' onClick={props.onCancel}>
           {t('Cancel')}
         </Button>
-        <Button type='submit' disabled={saving || invalid.length > 0}>
+        <Button
+          type='submit'
+          disabled={saving || invalid.length > 0 || badEgress}
+        >
           {saving ? t('Saving...') : t('Save')}
         </Button>
       </div>

@@ -15,9 +15,10 @@ import (
 // key) plus the supplier it belongs to.
 type adminSupplierKeyView struct {
 	supplierKeyView
-	SupplierId   int    `json:"supplier_id"`
-	SupplierCode string `json:"supplier_code"`
-	SupplierName string `json:"supplier_name"`
+	SupplierId       int    `json:"supplier_id"`
+	SupplierCode     string `json:"supplier_code"`
+	SupplierName     string `json:"supplier_name"`
+	SupplierInternal bool   `json:"supplier_is_internal"`
 }
 
 // poolKeySupplierSummary is one supplier's row of the keys summary.
@@ -133,7 +134,7 @@ func AdminListPoolKeys(c *gin.Context) {
 	for i, view := range views {
 		supplier := supplierByID[channels[i].SupplierId]
 		items[i] = adminSupplierKeyView{supplierKeyView: view, SupplierId: channels[i].SupplierId,
-			SupplierCode: supplier.Code, SupplierName: supplier.Name}
+			SupplierCode: supplier.Code, SupplierName: supplier.Name, SupplierInternal: supplier.IsInternal}
 	}
 	summary, err := buildPoolKeysSummary(scope, supplierByID)
 	if err != nil {

@@ -65,6 +65,16 @@ const (
 
 )
 
+// Channel types of this deployment start at 1001, apart from the sequence
+// above, so a type added there never takes the same number. They are
+// supplier channel types only (docs/vendor-pool-pg-contract.md): the gateway
+// calls them, New API never relays through one, and they have no entry in
+// ChannelBaseURLs (GetChannelBaseURL answers "" for them).
+const (
+	// ChannelTypeVercelAIGateway is a Vercel AI Gateway API key.
+	ChannelTypeVercelAIGateway = 1001
+)
+
 // ChannelBaseURLs 保存各渠道类型的内置默认 Base URL。
 // 非空值会通过 /api/channel/default_base_urls 下发到前端，作为渠道表单的 API 地址占位提示。
 var ChannelBaseURLs = []string{
@@ -202,6 +212,8 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeTaskPlugin:     "Task Plugin",
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
+
+	ChannelTypeVercelAIGateway: "Vercel AI Gateway",
 }
 
 func GetChannelTypeName(channelType int) string {

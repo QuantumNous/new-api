@@ -137,6 +137,17 @@ func supplierSensitiveChange(id int, rawBody []byte) (string, bool) {
 			return "base_url", true
 		}
 	}
+	// Another egress proxy, or none, changes where the key's requests leave
+	// from. The stored one is compared in the clear: two encryptions of one
+	// URL differ. A value that would be refused anyway is left to
+	// updateSupplierChannel.
+	if value, ok := requestData["egress"]; ok && value != nil {
+		if egress, err := supplierEgress(input.Egress, false); err == nil {
+			if stored, readable := storedSupplierEgress(&origin); !readable || stored != egress {
+				return "egress", true
+			}
+		}
+	}
 	// Moving a key into, between or out of quota groups needs what
 	// /api/pool/quota_groups/:id/keys needs.
 	if _, ok := requestData["quota_group_id"]; ok {
@@ -218,17 +229,30 @@ func ListPoolSuppliers(c *gin.Context) {
 	common.ApiSuccess(c, suppliers)
 }
 
+// errSupplierInternalImmutable refuses a change of suppliers.is_internal: an
+// supplier's keys are served by the gateway pools of its kind only, so a
+// change would take every one of its keys out of its pool.
+var errSupplierInternalImmutable = errors.New("is_internal is set when the supplier is created and cannot be changed")
+
+// CreatePoolSupplier creates a supplier. Only root may create an internal
+// one (is_internal), whose keys may carry an egress proxy.
 func CreatePoolSupplier(c *gin.Context) {
 	var request struct {
-		Code      string `json:"code"`
-		Name      string `json:"name"`
-		TargetTPM int64  `json:"target_tpm"`
+		Code       string `json:"code"`
+		Name       string `json:"name"`
+		TargetTPM  int64  `json:"target_tpm"`
+		IsInternal bool   `json:"is_internal"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil || !supplierCodePattern.MatchString(request.Code) || request.TargetTPM < 0 || len(request.Name) > 128 {
 		common.ApiError(c, errors.New("code must match ^[a-z0-9][a-z0-9_-]{1,63}$, name at most 128 bytes, target_tpm not negative"))
 		return
 	}
-	supplier := model.Supplier{Code: request.Code, Name: request.Name, TargetTPM: request.TargetTPM, Status: model.SupplierStatusEnabled}
+	if request.IsInternal && c.GetInt("role") != common.RoleRootUser {
+		common.ApiError(c, errors.New("only root can create an internal supplier"))
+		return
+	}
+	supplier := model.Supplier{Code: request.Code, Name: request.Name, TargetTPM: request.TargetTPM, Status: model.SupplierStatusEnabled,
+		IsInternal: request.IsInternal}
 	if err := model.DB.Create(&supplier).Error; err != nil {
 		var existing int64
 		if model.DB.Model(&model.Supplier{}).Where("code = ?", request.Code).Count(&existing).Error == nil && existing > 0 {
@@ -241,7 +265,8 @@ func CreatePoolSupplier(c *gin.Context) {
 	common.ApiSuccess(c, supplier)
 }
 
-// UpdatePoolSupplier sets the name, target_tpm or status of a supplier.
+// UpdatePoolSupplier sets the name, target_tpm or status of a supplier;
+// is_internal cannot change (errSupplierInternalImmutable).
 func UpdatePoolSupplier(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -249,9 +274,10 @@ func UpdatePoolSupplier(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Name      *string `json:"name"`
-		TargetTPM *int64  `json:"target_tpm"`
-		Status    *int    `json:"status"`
+		Name       *string `json:"name"`
+		TargetTPM  *int64  `json:"target_tpm"`
+		Status     *int    `json:"status"`
+		IsInternal *bool   `json:"is_internal"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -279,12 +305,17 @@ func UpdatePoolSupplier(c *gin.Context) {
 		}
 		updates["status"] = *request.Status
 	}
-	if _, err := model.GetSupplierByID(id); err != nil {
+	existing, err := model.GetSupplierByID(id)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			common.ApiError(c, err)
 			return
 		}
 		supplierDatabaseError(c, "load supplier", err)
+		return
+	}
+	if request.IsInternal != nil && *request.IsInternal != existing.IsInternal {
+		common.ApiError(c, errSupplierInternalImmutable)
 		return
 	}
 	if len(updates) > 0 {
@@ -303,7 +334,7 @@ func UpdatePoolSupplier(c *gin.Context) {
 
 // BindPoolSupplierUser makes a common user the vendor account of a supplier
 // (supplier_id 0 unbinds). The vendor grant is given separately, through the
-// user's permission override. No user can act for the internal supplier.
+// user's permission override. No user can act for an internal supplier.
 func BindPoolSupplierUser(c *gin.Context) {
 	var request struct {
 		UserId     int `json:"user_id"`
@@ -328,8 +359,8 @@ func BindPoolSupplierUser(c *gin.Context) {
 			common.ApiError(c, errors.New("supplier does not exist"))
 			return
 		}
-		if supplier.Code == model.InternalSupplierCode {
-			common.ApiError(c, errors.New("no user can act for the internal supplier"))
+		if supplier.IsInternal {
+			common.ApiError(c, errors.New("no user can act for an internal supplier"))
 			return
 		}
 	}
@@ -405,7 +436,7 @@ func CreatePoolModelMap(c *gin.Context) {
 		entry.Region = strings.TrimSpace(*input.Region)
 	}
 	if !validPoolModelName(entry.Model) || !validPoolCloudType(entry.CloudType) || entry.UpstreamModel == "" || len(entry.UpstreamModel) > 255 {
-		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws, azure, gcp or anthropic"))
+		common.ApiError(c, errors.New("model and upstream_model are required (no comma, at most 255 bytes); cloud_type is aws, azure, gcp, anthropic or vercel"))
 		return
 	}
 	if !validPoolModelMapRegion(entry.Region) {

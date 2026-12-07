@@ -33,6 +33,7 @@ export const QUOTA_GROUP_CLOUD_TYPES = [
   'azure',
   'gcp',
   'anthropic',
+  'vercel',
 ] as const
 
 export const AWS_API_TYPES = ['invoke_model', 'mantle'] as const

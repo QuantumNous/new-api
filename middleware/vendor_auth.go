@@ -63,7 +63,7 @@ func enforceVendorAccessToken(c *gin.Context, lookup *accessTokenLookup) bool {
 }
 
 // bindVendorSupplier records the supplier the vendor acts for. A vendor not
-// bound to a supplier, or bound to the internal one, is refused: every vendor
+// bound to a supplier, or bound to an internal one, is refused: every vendor
 // read and write is confined to supplier_id = this value.
 func bindVendorSupplier(c *gin.Context, userID int) bool {
 	supplierID, err := model.GetUserSupplierID(userID)
@@ -76,7 +76,7 @@ func bindVendorSupplier(c *gin.Context, userID int) bool {
 	if supplierID > 0 {
 		supplier, err = model.GetSupplierByID(supplierID)
 	}
-	if supplierID <= 0 || err != nil || supplier.Code == model.InternalSupplierCode {
+	if supplierID <= 0 || err != nil || supplier.IsInternal {
 		abortWithWebMessage(c, http.StatusForbidden, "VENDOR_SUPPLIER_NOT_BOUND", common.NewMessage("The account is not bound to a supplier"))
 		return false
 	}

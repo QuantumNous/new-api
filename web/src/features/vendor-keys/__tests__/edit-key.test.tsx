@@ -142,7 +142,9 @@ describe('edit key dialog', () => {
       expect(input).toHaveAttribute('readonly')
       expect(input).toHaveAttribute('aria-invalid', 'false')
       expect(screen.getByText(/no longer accepted/)).toBeInTheDocument()
-      expect(screen.queryByText(/verified again/)).not.toBeInTheDocument()
+      expect(
+        screen.queryByText(/After the address changes/)
+      ).not.toBeInTheDocument()
       await user.type(input, 'x')
       expect(input).toHaveValue(baseUrl)
 
@@ -164,7 +166,7 @@ describe('edit key dialog', () => {
       const input = screen.getByLabelText('Base URL')
       expect(input).toHaveValue(baseUrl)
       expect(input).not.toHaveAttribute('readonly')
-      expect(screen.getByText(/verified again/)).toBeInTheDocument()
+      expect(screen.getByText(/After the address changes/)).toBeInTheDocument()
       await user.clear(input)
       await user.type(input, ` ${otherUrl}/ `)
       await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -232,6 +234,67 @@ describe('edit key dialog', () => {
         expect(put.mock.calls[0][1]).not.toHaveProperty('base_url')
       }
     )
+  })
+
+  it('shows the host of the stored proxy and keeps it when left empty', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: {} } })
+    renderEdit({ has_egress: true, egress_host: 'http://proxy.example:8080' })
+    const user = userEvent.setup()
+
+    const egress = screen.getByLabelText('Egress proxy URL')
+    expect(egress).toHaveAttribute('type', 'password')
+    expect(egress).toHaveValue('')
+    expect(screen.getByText('http://proxy.example:8080')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(put.mock.calls[0][1]).not.toHaveProperty('egress')
+  })
+
+  it('sends a new proxy, and an empty one to remove it', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: {} } })
+    renderEdit({ has_egress: true, egress_host: 'http://proxy.example:8080' })
+    const user = userEvent.setup()
+
+    await user.click(screen.getByLabelText('Egress proxy URL'))
+    await user.paste('socks5://user:password@proxy-b.example:1080')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put.mock.calls[0][1]).toMatchObject({
+      id: 9,
+      egress: 'socks5://user:password@proxy-b.example:1080',
+    })
+
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'Remove the egress proxy of this key',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put.mock.calls[1][1]).toMatchObject({ id: 9, egress: '' })
+  })
+
+  it('blocks an invalid proxy URL and offers no removal for a key without one', async () => {
+    const put = vi.spyOn(api, 'put')
+    renderEdit()
+    const user = userEvent.setup()
+
+    expect(screen.getByText(/No egress proxy of its own\./)).toBeInTheDocument()
+    expect(
+      screen.queryByRole('checkbox', {
+        name: 'Remove the egress proxy of this key',
+      })
+    ).not.toBeInTheDocument()
+    const egress = screen.getByLabelText('Egress proxy URL')
+    await user.click(egress)
+    await user.paste('proxy.example:8080')
+    expect(egress).toHaveAttribute('aria-invalid', 'true')
+    expect(egress).toHaveAccessibleDescription(/Enter an http, https/)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(put).not.toHaveBeenCalled()
   })
 
   it('blocks saving a negative limit', async () => {

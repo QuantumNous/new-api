@@ -27,6 +27,7 @@ const (
 	poolCloudAzure     = model.PoolCloudAzure
 	poolCloudGCP       = model.PoolCloudGCP
 	poolCloudAnthropic = model.PoolCloudAnthropic
+	poolCloudVercel    = model.PoolCloudVercel
 )
 
 func poolCloudType(channelType int) string {
@@ -35,7 +36,7 @@ func poolCloudType(channelType int) string {
 
 func validPoolCloudType(cloudType string) bool {
 	switch cloudType {
-	case poolCloudAWS, poolCloudAzure, poolCloudGCP, poolCloudAnthropic:
+	case poolCloudAWS, poolCloudAzure, poolCloudGCP, poolCloudAnthropic, poolCloudVercel:
 		return true
 	default:
 		return false
@@ -52,6 +53,12 @@ const (
 // vendorAllowedChannelTypesEnv lists, comma separated, the channel types a
 // supplier channel may have; unset means AWS, Azure, GCP Vertex and
 // Anthropic.
+//
+// Vercel AI Gateway (1001) is understood but held back (12-04): it is not in
+// the default list, nor in the deployed one, so nobody, admin or vendor, can
+// add a key of that type until the gateway takes them
+// (pool_store.vercel_enabled). To open it, add 1001 to this variable in both
+// Deployments and to VENDOR_OFFERED_CHANNEL_TYPES of the web app.
 const vendorAllowedChannelTypesEnv = "VENDOR_ALLOWED_CHANNEL_TYPES"
 
 var defaultVendorChannelTypes = []int{constant.ChannelTypeAws, constant.ChannelTypeAzure, constant.ChannelTypeVertexAi, constant.ChannelTypeAnthropic}
@@ -183,6 +190,8 @@ func checkSupplierKey(channelType int, settings supplierSettings, key string) (s
 			return supplierKeyForm{}, keyRejectInvalidFormat
 		}
 	case constant.ChannelTypeAzure:
+	case constant.ChannelTypeVercelAIGateway:
+		// One token without spaces (checked above); no prefix is required.
 	default:
 		return supplierKeyForm{}, keyRejectUnsupportedType
 	}

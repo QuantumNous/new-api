@@ -23,6 +23,7 @@ export type SupplierKey = VendorKey & {
   supplier_id: number
   supplier_code: string
   supplier_name: string
+  supplier_is_internal?: boolean
 }
 
 export type PoolStatusCounts = Partial<Record<PoolStatus, number>>
@@ -64,6 +65,8 @@ export type Supplier = {
   code: string
   name: string
   status: number
+  /** Our own accounts: no vendor acts for it. */
+  is_internal?: boolean
 }
 
 /** The fields the Edit limits dialog sends with PUT /api/channel/. */
@@ -74,9 +77,16 @@ export type SupplierKeyLimitsUpdate = {
   rpm_limit: number
   daily_usd_limit: number
   quota_group_id: number
+  /** A new egress proxy URL, or '' to remove it; left out, it stays. */
+  egress?: string
 }
 
-export type QuotaGroupCloudType = 'aws' | 'azure' | 'gcp' | 'anthropic'
+export type QuotaGroupCloudType =
+  | 'aws'
+  | 'azure'
+  | 'gcp'
+  | 'anthropic'
+  | 'vercel'
 
 export type QuotaGroupLimit = {
   model: string
