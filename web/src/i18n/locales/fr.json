@@ -7923,6 +7923,8 @@
     "Key removed": "Key removed",
     "Key updated": "Key updated",
     "My Keys": "My Keys",
+    "Enabled or disabled": "Enabled or disabled",
+    "No keys match the filters": "No keys match the filters",
     "No keys yet. Add your first key.": "No keys yet. Add your first key.",
     "One key per line, at most {{max}} keys at a time.": "One key per line, at most {{max}} keys at a time.",
     "Page {{page}} of {{count}} · {{total}} keys": "Page {{page}} of {{count}} · {{total}} keys",

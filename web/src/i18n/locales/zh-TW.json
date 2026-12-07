@@ -7923,6 +7923,8 @@
     "Key removed": "Key 已下線",
     "Key updated": "Key 已更新",
     "My Keys": "我的 Key",
+    "Enabled or disabled": "啟用與停用",
+    "No keys match the filters": "沒有符合篩選條件的 Key",
     "No keys yet. Add your first key.": "還沒有 Key，先添加一把。",
     "One key per line, at most {{max}} keys at a time.": "一行一把，一次最多 {{max}} 把。",
     "Page {{page}} of {{count}} · {{total}} keys": "第 {{page}} / {{count}} 頁 · 共 {{total}} 把",
