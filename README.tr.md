@@ -271,7 +271,7 @@ cd web
 bun run dev -- --port 5173
 ```
 
-[http://localhost:5173](http://localhost:5173) adresini açın; geliştirme sunucusu API isteklerini 3000 numaralı bağlantı noktasındaki arka uca yönlendirir. Konteyner içinde çalışan geliştirme arka ucu için [docker-compose.dev.yml](./docker-compose.dev.yml) dosyasına ve [makefile](./makefile) içindeki `make dev` hedefine bakın.
+[http://localhost:5173](http://localhost:5173) adresini açın; geliştirme sunucusu API isteklerini 3000 numaralı bağlantı noktasındaki arka uca yönlendirir. Konteyner içinde çalışan geliştirme arka ucuna geçmek için önce yerel `go run .` işlemini durdurun; her iki arka uç da 3000 numaralı bağlantı noktasını kullanır. Ön uç geliştirme sunucusu zaten çalışıyorsa depo kökünde yalnızca `make dev-api` komutunu çalıştırın. Her iki bileşeni de başlatmak için `make dev` kullanın. Ayrıntılar için [docker-compose.dev.yml](./docker-compose.dev.yml) ve [makefile](./makefile) dosyalarına bakın.
 
 | Konum | Sorumluluk |
 | --- | --- |
