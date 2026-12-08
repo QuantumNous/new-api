@@ -273,10 +273,17 @@ func createPasskeyCredentialWithAuthVersion(credential *PasskeyCredential, ident
 				return err
 			}
 		}
+		// Insert before the auth version is incremented: the increment publishes
+		// a pending Redis fence that a rejected duplicate enrollment would leave
+		// behind after the rollback, blocking every request of the user until the
+		// fence expires. A rolled back insert publishes nothing.
+		if err := createPasskeyCredentialWithTx(tx, credential); err != nil {
+			return err
+		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, credential.UserID); err != nil {
 			return err
 		}
-		return createPasskeyCredentialWithTx(tx, credential)
+		return nil
 	}); err != nil {
 		return err
 	}
