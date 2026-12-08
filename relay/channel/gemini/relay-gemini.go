@@ -321,6 +321,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var streamErr error
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	var grounding geminiGroundingCounter
+	var upstreamErr *types.NewAPIError
 	responseText := strings.Builder{}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -329,6 +330,14 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			streamErr = fmt.Errorf("unmarshal Gemini stream response: %w", err)
 			sr.Stop(streamErr)
 			return
+		}
+		// An error frame before anything reached the client fails the request
+		// with the upstream error instead of settling an empty answer.
+		if info.SendResponseCount == 0 {
+			if upstreamErr = geminiStreamErrorFrame(data, &geminiResponse); upstreamErr != nil {
+				sr.Stop(upstreamErr)
+				return
+			}
 		}
 
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
@@ -373,6 +382,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			sr.Stop(streamErr)
 		}
 	})
+	if upstreamErr != nil {
+		return &dto.Usage{}, upstreamErr
+	}
 	info.StreamStatus.RequireTerminal()
 
 	if !hasBillableUsageMetadata {
@@ -398,6 +410,29 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	return usage, nil
+}
+
+// geminiStreamErrorFrame returns the error that an upstream writes into its
+// 200 stream as a frame holding only {"error":{...}}, or nil for any other
+// frame. The status comes from error.code, or 502 when that is not an HTTP
+// error status.
+func geminiStreamErrorFrame(data string, response *dto.GeminiChatResponse) *types.NewAPIError {
+	if len(response.Candidates) > 0 || response.PromptFeedback != nil || response.GetUsageMetadata() != nil {
+		return nil
+	}
+	var errResponse dto.GeneralErrorResponse
+	if err := common.UnmarshalJsonStr(data, &errResponse); err != nil || common.GetJsonType(errResponse.Error) != "object" {
+		return nil
+	}
+	openAIError := errResponse.TryToOpenAIError()
+	if openAIError == nil {
+		return nil
+	}
+	statusCode := http.StatusBadGateway
+	if code := ojson.Get(data, "error.code"); code.Type == ojson.Number && code.Int() >= 400 && code.Int() <= 599 {
+		statusCode = int(code.Int())
+	}
+	return types.WithOpenAIError(*openAIError, statusCode)
 }
 
 func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
