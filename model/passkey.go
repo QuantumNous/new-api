@@ -224,6 +224,13 @@ func UpdatePasskeyAssertionState(userID int, credential *webauthn.Credential, la
 	})
 }
 
+// lockPasskeyOwner serializes credential changes for one account. Enrollment
+// and deletion both take this lock before they touch credential rows, so a
+// deletion cannot miss a credential that a concurrent enrollment commits.
+func lockPasskeyOwner(tx *gorm.DB, userID int) error {
+	return lockForUpdate(tx.Unscoped()).Select("id").Where("id = ?", userID).First(&User{}).Error
+}
+
 func createPasskeyCredentialWithTx(tx *gorm.DB, credential *PasskeyCredential) error {
 	var existing int64
 	if err := tx.Unscoped().Model(&PasskeyCredential{}).Where("credential_id = ?", credential.CredentialID).Count(&existing).Error; err != nil {
@@ -273,6 +280,9 @@ func createPasskeyCredentialWithAuthVersion(credential *PasskeyCredential, ident
 				return err
 			}
 		}
+		if err := lockPasskeyOwner(tx, credential.UserID); err != nil {
+			return err
+		}
 		// Insert before the auth version is incremented: the increment publishes
 		// a pending Redis fence that a rejected duplicate enrollment would leave
 		// behind after the rollback, blocking every request of the user until the
@@ -315,6 +325,12 @@ func deletePasskeysWithAuthVersion(userID int, passkeyID int, identity *AuthSess
 			if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
 				return err
 			}
+		}
+		if err := lockPasskeyOwner(tx, userID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrPasskeyNotFound
+			}
+			return err
 		}
 		query := lockForUpdate(tx).Where("user_id = ?", userID)
 		if passkeyID > 0 {

@@ -162,3 +162,41 @@ it('removes only the chosen Passkey using a proof bound to its id', async () => 
   )?.[1]
   expect(JSON.stringify(verifyBody)).toContain('"passkey_id":11')
 })
+
+it('disables adding a Passkey while a removal is in progress', async () => {
+  mockStatus(passkeys)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        proof_token: 'delete-proof',
+        scope: 'passkey.delete',
+        method: 'password',
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+      },
+    },
+  })
+  let finishDelete: ((value: unknown) => void) | undefined
+  const deletion = new Promise((resolve) => {
+    finishDelete = resolve
+  })
+  vi.spyOn(api, 'delete').mockImplementation(() => deletion as never)
+  const user = userEvent.setup()
+
+  render(<PasskeyCard loading={false} />)
+  await user.click(
+    await screen.findByRole('button', { name: 'Remove Passkey Laptop' })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Remove' }))
+  await user.type(
+    await screen.findByLabelText('Password', { selector: 'input' }),
+    'password'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+
+  const add = screen.getByRole('button', { name: 'Add another Passkey' })
+  await waitFor(() => expect(add).toBeDisabled())
+
+  finishDelete?.({ data: { success: true, data: {} } })
+  await waitFor(() => expect(add).toBeEnabled())
+})

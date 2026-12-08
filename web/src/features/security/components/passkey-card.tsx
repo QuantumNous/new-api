@@ -257,7 +257,9 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
               <Button
                 className='w-full sm:w-auto'
                 onClick={handleRegister}
-                disabled={!supported || registering || verification.isActive}
+                disabled={
+                  !supported || registering || removing || verification.isActive
+                }
               >
                 {registering && (
                   <Loader2 className='mr-2 h-4 w-4 animate-spin' />
