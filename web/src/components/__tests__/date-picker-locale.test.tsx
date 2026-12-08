@@ -72,3 +72,9 @@ test('keeps French on the French calendar locale', async () => {
   render(<DatePicker selected={selected} onSelect={() => undefined} />)
   expect(await openCalendar()).toHaveTextContent('fr')
 })
+
+test('uses the Thai calendar locale for th', async () => {
+  await setInterfaceLanguage('th')
+  render(<DatePicker selected={selected} onSelect={() => undefined} />)
+  expect(await openCalendar()).toHaveTextContent('th')
+})
