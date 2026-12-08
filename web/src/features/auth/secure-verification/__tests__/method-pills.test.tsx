@@ -75,4 +75,5 @@ it('renders every login method as a pill and marks only the selected one as acti
   expect(selectable).not.toHaveAttribute('data-active')
   expect(selected).toHaveClass('rounded-full')
   expect(selectable).toHaveClass('rounded-full')
+  expect(screen.getByRole('tablist')).toHaveClass('flex-wrap')
 })
