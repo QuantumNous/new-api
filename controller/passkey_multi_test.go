@@ -2,6 +2,9 @@ package controller
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -193,4 +196,43 @@ func TestNormalizePasskeyNameRejectsInvalidNames(t *testing.T) {
 	trimmed, err := model.NormalizePasskeyName("  Work phone  ")
 	require.NoError(t, err)
 	assert.Equal(t, "Work phone", trimmed)
+}
+
+// TestPasskeyVerificationAcceptsACredentialWhenAnotherOneRebindsDuringTheFlow
+// covers a sign-in on another configured domain binding a credential between
+// begin and finish. The library rejects an assertion when the session's allow
+// list holds a credential that is missing from the supplied set, so the finish
+// step must receive every credential the account owns.
+func TestPasskeyVerificationAcceptsACredentialWhenAnotherOneRebindsDuringTheFlow(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	settings := system_setting.GetPasskeySettings()
+	settings.Origins = "https://example.com,https://www.example.com"
+	settings.RPID = "example.com"
+	settings.LegacyRPIDs = "www.example.com"
+
+	first := newSecurityLoginPasskey(t, user.Id)
+	second := newSecurityLoginPasskey(t, user.Id)
+	bindCredential := func(key *ecdsa.PrivateKey, rpID string) {
+		credentialID := sha256.Sum256(elliptic.Marshal(key.Curve, key.X, key.Y))
+		require.NoError(t, model.DB.Model(&model.PasskeyCredential{}).
+			Where("user_id = ? AND credential_id = ?", user.Id, base64.StdEncoding.EncodeToString(credentialID[:])).
+			Update("rp_id", rpID).Error)
+	}
+	bindCredential(first, "example.com")
+
+	begin := decodePasskeyDomainBegin(t, passkeyDomainRequest(t, "/api/user/passkey/verify/begin", map[string]any{
+		"scope": service.VerificationScopePasskeyRegister,
+		"rp_id": "example.com",
+	}, identity, "https://example.com", PasskeyVerifyBegin))
+
+	bindCredential(second, "www.example.com")
+
+	finish := map[string]any{
+		"flow_token": begin.FlowToken,
+		"credential": passkeyDomainAssertion(t, first, begin.Options.PublicKey.Challenge, "example.com", "https://example.com", user.Id, true),
+	}
+	response := passkeyDomainRequest(t, "/api/user/passkey/verify/finish", finish, identity, "https://example.com", PasskeyVerifyFinish)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.True(t, result.Success, string(result.Data))
 }

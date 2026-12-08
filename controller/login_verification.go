@@ -134,7 +134,12 @@ func LoginPasskeyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
-	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, passkeysvc.CredentialsForRPID(credentials, sessionData.RelyingPartyID)), *sessionData, parsed)
+	// The assertion is checked against every credential the account owns. The
+	// session's allow list was built from the begin-time domain filter, and a
+	// credential can be rebound to another domain by a sign-in on that domain
+	// while this flow is pending; filtering again here would drop it from the
+	// set the library compares against the allow list.
+	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, credentials), *sessionData, parsed)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return

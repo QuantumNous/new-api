@@ -624,7 +624,9 @@ func PasskeyVerifyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
-	waUser := passkeysvc.NewWebAuthnUser(user, passkeysvc.CredentialsForRPID(credentials, sessionData.RelyingPartyID))
+	// See LoginPasskeyFinish: the supplied set must contain every credential in
+	// the session's allow list.
+	waUser := passkeysvc.NewWebAuthnUser(user, credentials)
 	validatedCredential, err := wa.ValidateLogin(waUser, *sessionData, parsedCredential)
 	if err != nil {
 		writeSecurityOperationError(c, err)
