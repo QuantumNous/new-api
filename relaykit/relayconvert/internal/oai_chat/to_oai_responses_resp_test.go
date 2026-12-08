@@ -579,3 +579,42 @@ func mustResponsesEventsFromChatChunk(t *testing.T, state *ChatToResponsesStream
 	require.NoError(t, err)
 	return events
 }
+
+func TestStartHostedToolCallerProvenance(t *testing.T) {
+	t.Run("allows direct caller", func(t *testing.T) {
+		state := NewChatToResponsesStreamState("resp_1", "claude-opus-5-5")
+		events, err := state.StartHostedTool(HostedToolStreamStart{
+			Type:   "web_search_call",
+			ID:     "srvtoolu_1",
+			Name:   "web_search",
+			Action: []byte(`{"query":"rust release"}`),
+			Caller: []byte(`{"type":"direct"}`),
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, events)
+	})
+
+	t.Run("rejects programmatic caller", func(t *testing.T) {
+		state := NewChatToResponsesStreamState("resp_1", "claude-opus-5-5")
+		_, err := state.StartHostedTool(HostedToolStreamStart{
+			Type:   "web_search_call",
+			ID:     "srvtoolu_2",
+			Name:   "web_search",
+			Action: []byte(`{"query":"rust release"}`),
+			Caller: []byte(`{"type":"code_execution_20250825","tool_id":"srvtoolu_exec_1"}`),
+		})
+		require.ErrorContains(t, err, "cannot preserve Claude hosted-tool caller provenance")
+	})
+
+	t.Run("rejects direct caller with extra fields", func(t *testing.T) {
+		state := NewChatToResponsesStreamState("resp_1", "claude-opus-5-5")
+		_, err := state.StartHostedTool(HostedToolStreamStart{
+			Type:   "web_search_call",
+			ID:     "srvtoolu_3",
+			Name:   "web_search",
+			Action: []byte(`{"query":"rust release"}`),
+			Caller: []byte(`{"type":"direct","tool_id":"srvtoolu_exec_1"}`),
+		})
+		require.ErrorContains(t, err, "cannot preserve Claude hosted-tool caller provenance")
+	})
+}

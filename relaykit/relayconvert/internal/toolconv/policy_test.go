@@ -310,3 +310,31 @@ func TestResponsesFunctionWithTopLevelOneOfIsFlattenedForClaude(t *testing.T) {
 	}, functions[2]["input_schema"])
 	assert.True(t, hasDiagnosticCode(diagnostics, "claude_top_level_schema_union_flattened"))
 }
+
+func TestClaudeDirectHostedCallerEmitsNoProvenanceLossDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	directResp := &dto.ClaudeResponse{
+		Content: []dto.ClaudeMediaMessage{{
+			Type:   "server_tool_use",
+			Id:     "srvtoolu_1",
+			Name:   "web_search",
+			Input:  map[string]any{"query": "rust"},
+			Caller: []byte(`{"type":"direct"}`),
+		}},
+	}
+	diags := InspectResponse(types.RelayFormatClaude, types.RelayFormatOpenAIResponses, directResp)
+	assert.False(t, hasDiagnosticCode(diags, "hosted_tool_caller_unrepresentable"))
+
+	programmaticResp := &dto.ClaudeResponse{
+		Content: []dto.ClaudeMediaMessage{{
+			Type:   "server_tool_use",
+			Id:     "srvtoolu_2",
+			Name:   "web_search",
+			Input:  map[string]any{"query": "rust"},
+			Caller: []byte(`{"type":"code_execution_20250825","tool_id":"srvtoolu_exec_1"}`),
+		}},
+	}
+	diags = InspectResponse(types.RelayFormatClaude, types.RelayFormatOpenAIResponses, programmaticResp)
+	assert.True(t, hasDiagnosticCode(diags, "hosted_tool_caller_unrepresentable"))
+}

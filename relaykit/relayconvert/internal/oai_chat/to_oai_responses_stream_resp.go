@@ -150,9 +150,14 @@ func (s *ChatToResponsesStreamState) StartHostedTool(start HostedToolStreamStart
 	if hostedEventPrefix(start.Type) == "" {
 		return nil, fmt.Errorf("unsupported Responses hosted-tool output type %q", start.Type)
 	}
-	caller := strings.TrimSpace(string(start.Caller))
-	if caller != "" && caller != "null" {
-		return nil, fmt.Errorf("Responses %s cannot preserve Claude hosted-tool caller provenance", start.Type)
+	if caller := strings.TrimSpace(string(start.Caller)); caller != "" && caller != "null" {
+		var parsed map[string]any
+		isDirectCaller := kitutil.Unmarshal([]byte(caller), &parsed) == nil &&
+			len(parsed) == 1 &&
+			strings.TrimSpace(kitutil.Interface2String(parsed["type"])) == "direct"
+		if !isDirectCaller {
+			return nil, fmt.Errorf("Responses %s cannot preserve Claude hosted-tool caller provenance", start.Type)
+		}
 	}
 
 	tool := &chatToResponsesHostedTool{

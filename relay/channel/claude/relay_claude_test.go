@@ -643,3 +643,67 @@ func TestClaudeThinkingTokensMapToOpenAIReasoningTokens(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeResponsesStreamHostedWebSearchCallerHandling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	start := `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":1}}}`
+	deltaQuery := `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"rust\"}"}}`
+	blockStop := `{"type":"content_block_stop","index":0}`
+	resultStart := `{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","title":"Rust","url":"https://www.rust-lang.org"}],"caller":{"type":"direct"}}}`
+	resultStop := `{"type":"content_block_stop","index":1}`
+	textStart := `{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}`
+	textDelta := `{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Rust 1.85"}}`
+	textStop := `{"type":"content_block_stop","index":2}`
+	msgDelta := `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}`
+	msgStop := `{"type":"message_stop"}`
+
+	t.Run("direct caller web_search completes normally", func(t *testing.T) {
+		callStart := `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{},"caller":{"type":"direct"}}}`
+		events := []string{start, callStart, deltaQuery, blockStop, resultStart, resultStop, textStart, textDelta, textStop, msgDelta, msgStop}
+		var body strings.Builder
+		for _, ev := range events {
+			body.WriteString("data: " + ev + "\n\n")
+		}
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"}}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body.String()))}
+
+		usage, apiErr := ClaudeResponsesStreamHandler(c, resp, info)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Contains(t, recorder.Body.String(), "event: response.web_search_call.completed\n")
+		assert.Contains(t, recorder.Body.String(), "event: response.completed\n")
+		assert.NotContains(t, recorder.Body.String(), "event: response.failed\n")
+		assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason)
+	})
+
+	t.Run("programmatic caller fails stream cleanly without handler panic", func(t *testing.T) {
+		callStart := `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{},"caller":{"type":"code_execution_20250825","tool_id":"srvtoolu_exec_1"}}}`
+		events := []string{start, callStart, deltaQuery, blockStop, resultStart, resultStop, msgDelta, msgStop}
+		var body strings.Builder
+		for _, ev := range events {
+			body.WriteString("data: " + ev + "\n\n")
+		}
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"}}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body.String()))}
+
+		usage, apiErr := ClaudeResponsesStreamHandler(c, resp, info)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Contains(t, recorder.Body.String(), "event: response.failed\n")
+		assert.Contains(t, recorder.Body.String(), "cannot preserve Claude hosted-tool caller provenance")
+		assert.True(t, info.StreamStatus.ResponseFailed())
+		assert.NotEqual(t, relaycommon.StreamEndReasonPanic, info.StreamStatus.EndReason)
+		assert.Nil(t, info.StreamStatus.EndError)
+		assert.Equal(t, 0, info.StreamStatus.TotalErrorCount())
+	})
+}

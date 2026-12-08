@@ -788,3 +788,19 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
 }
+
+func TestStreamResultTypedNilNewAPIErrorDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	status := relaycommon.NewStreamStatus()
+	sr := newStreamResult(status)
+	var typedNil *types.NewAPIError
+
+	require.NotPanics(t, func() {
+		sr.Error(typedNil)
+		sr.Stop(typedNil)
+	})
+	assert.True(t, sr.IsStopped())
+	assert.Equal(t, relaycommon.StreamEndReasonHandlerStop, status.EndReason)
+	assert.Nil(t, status.EndError)
+	assert.Equal(t, 0, status.TotalErrorCount())
+}

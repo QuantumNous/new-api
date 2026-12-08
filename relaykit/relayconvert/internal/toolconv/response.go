@@ -149,11 +149,17 @@ func inspectClaudeContentBlock(block *dto.ClaudeMediaMessage, path string, to ty
 				))
 			}
 			if rawJSONPresent(block.Caller) {
-				diagnostics = append(diagnostics, responseSemanticLoss(
-					path+".caller",
-					"hosted_tool_caller_unrepresentable",
-					"OpenAI Responses web_search_call and mcp_call items cannot preserve Claude's hosted-tool caller provenance",
-				))
+				var parsed map[string]any
+				isDirectCaller := kitutil.Unmarshal(block.Caller, &parsed) == nil &&
+					len(parsed) == 1 &&
+					strings.TrimSpace(kitutil.Interface2String(parsed["type"])) == "direct"
+				if !isDirectCaller {
+					diagnostics = append(diagnostics, responseSemanticLoss(
+						path+".caller",
+						"hosted_tool_caller_unrepresentable",
+						"OpenAI Responses web_search_call and mcp_call items cannot preserve Claude's hosted-tool caller provenance",
+					))
+				}
 			}
 			if !stream {
 				input, err := kitutil.Marshal(block.Input)
