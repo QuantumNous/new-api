@@ -263,14 +263,26 @@ func GetRandomSatisfiedChannel(
 
 	// A stale or empty cache must not become a false "no available channel".
 	// Fall back to the database and repair the cache asynchronously.
-	channel, err := GetChannel(group, model, retry, filters)
-	if err != nil {
-		return nil, err
+	// GetChannel reads the ability row and then the channel row, so a disable
+	// committed between those reads comes back with a stale enabled ability.
+	// Retry the lookup rather than handing a disabled channel to the caller.
+	for range 3 {
+		channel, err := GetChannel(group, model, retry, filters)
+		if err != nil {
+			return nil, err
+		}
+		if channel == nil {
+			return nil, nil
+		}
+		if channel.Status == common.ChannelStatusEnabled {
+			requestChannelCacheRefreshAsync()
+			return channel, nil
+		}
 	}
-	if channel != nil && channel.Status == common.ChannelStatusEnabled {
-		requestChannelCacheRefreshAsync()
-	}
-	return channel, nil
+	// Still disabled: report "no channel" so auto-group callers try the next
+	// group, and refresh the stale cache that still lists this channel.
+	requestChannelCacheRefreshAsync()
+	return nil, nil
 }
 
 func CacheGetChannel(id int) (*Channel, error) {

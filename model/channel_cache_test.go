@@ -77,6 +77,35 @@ func TestGetRandomSatisfiedChannelFallsBackToDatabaseOnCacheMiss(t *testing.T) {
 	}, time.Second, 20*time.Millisecond)
 }
 
+func TestGetRandomSatisfiedChannelFallbackRejectsDisabledChannel(t *testing.T) {
+	setupChannelStatusTest(t)
+	common.MemoryCacheEnabled = true
+	channelCacheRefreshInFlight.Store(false)
+
+	channel := Channel{
+		Name:   "fallback-disabled",
+		Key:    "key",
+		Status: common.ChannelStatusEnabled,
+		Models: "test-model",
+		Group:  "default",
+	}
+	require.NoError(t, channel.Insert())
+
+	channelSyncLock.Lock()
+	group2model2channels = nil
+	channelsIDM = nil
+	channelSyncLock.Unlock()
+
+	// A disable committed between GetChannel's ability read and channel read
+	// leaves the ability enabled while the channel row is already disabled.
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).
+		Update("status", common.ChannelStatusAutoDisabled).Error)
+
+	got, err := GetRandomSatisfiedChannel("default", "test-model", 0, nil)
+	require.NoError(t, err)
+	require.Nil(t, got)
+}
+
 func TestCacheUpdateChannelStatusRestoresEnabledChannel(t *testing.T) {
 	setupChannelStatusTest(t)
 	common.MemoryCacheEnabled = true
