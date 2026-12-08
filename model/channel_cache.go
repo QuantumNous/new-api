@@ -262,27 +262,17 @@ func GetRandomSatisfiedChannel(
 	}
 
 	// A stale or empty cache must not become a false "no available channel".
-	// Fall back to the database and repair the cache asynchronously.
-	// GetChannel reads the ability row and then the channel row, so a disable
-	// committed between those reads comes back with a stale enabled ability.
-	// Retry the lookup rather than handing a disabled channel to the caller.
-	for range 3 {
-		channel, err := GetChannel(group, model, retry, filters)
-		if err != nil {
-			return nil, err
-		}
-		if channel == nil {
-			return nil, nil
-		}
-		if channel.Status == common.ChannelStatusEnabled {
-			requestChannelCacheRefreshAsync()
-			return channel, nil
-		}
+	// GetChannel never returns a disabled channel, so a result here is usable
+	// while the cache is rebuilt asynchronously.
+	channel, err := GetChannel(group, model, retry, filters)
+	if err != nil {
+		return nil, err
 	}
-	// Still disabled: report "no channel" so auto-group callers try the next
-	// group, and refresh the stale cache that still lists this channel.
+	if channel == nil {
+		return nil, nil
+	}
 	requestChannelCacheRefreshAsync()
-	return nil, nil
+	return channel, nil
 }
 
 func CacheGetChannel(id int) (*Channel, error) {
@@ -308,13 +298,19 @@ func CacheGetChannelInfo(id int) (*ChannelInfo, error) {
 		return &channel.ChannelInfo, nil
 	}
 	channelSyncLock.RLock()
-	defer channelSyncLock.RUnlock()
-
 	c, ok := channelsIDM[id]
-	if !ok {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
+	channelSyncLock.RUnlock()
+	if ok {
+		return &c.ChannelInfo, nil
 	}
-	return &c.ChannelInfo, nil
+	// GetChannel's database fallback can return a channel that a stale cache
+	// does not contain yet. Read it from the database so multi-key polling does
+	// not fail while the asynchronous refresh is still running.
+	channel, err := GetChannelById(id, true)
+	if err != nil {
+		return nil, err
+	}
+	return &channel.ChannelInfo, nil
 }
 
 func CacheUpdateChannelStatus(id int, status int) {

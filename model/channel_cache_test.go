@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,28 +83,80 @@ func TestGetRandomSatisfiedChannelFallbackRejectsDisabledChannel(t *testing.T) {
 	common.MemoryCacheEnabled = true
 	channelCacheRefreshInFlight.Store(false)
 
-	channel := Channel{
-		Name:   "fallback-disabled",
+	highPriority := int64(10)
+	disabled := Channel{
+		Name:     "fallback-disabled",
+		Key:      "key",
+		Status:   common.ChannelStatusEnabled,
+		Models:   "test-model",
+		Group:    "default",
+		Priority: &highPriority,
+	}
+	require.NoError(t, disabled.Insert())
+
+	enabled := Channel{
+		Name:   "fallback-enabled",
 		Key:    "key",
 		Status: common.ChannelStatusEnabled,
 		Models: "test-model",
 		Group:  "default",
 	}
-	require.NoError(t, channel.Insert())
+	require.NoError(t, enabled.Insert())
+
+	// UpdateChannelStatus writes the channel status before the deferred ability
+	// update, so the disabled high-priority channel can keep an enabled ability.
+	// Priority selection must skip it and still reach the enabled channel.
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", disabled.Id).
+		Update("status", common.ChannelStatusAutoDisabled).Error)
 
 	channelSyncLock.Lock()
 	group2model2channels = nil
 	channelsIDM = nil
 	channelSyncLock.Unlock()
 
-	// A disable committed between GetChannel's ability read and channel read
-	// leaves the ability enabled while the channel row is already disabled.
-	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).
-		Update("status", common.ChannelStatusAutoDisabled).Error)
-
 	got, err := GetRandomSatisfiedChannel("default", "test-model", 0, nil)
 	require.NoError(t, err)
-	require.Nil(t, got)
+	require.NotNil(t, got)
+	assert.Equal(t, enabled.Id, got.Id)
+
+	// The database fallback refreshes the cache asynchronously. Wait for that
+	// worker before the next test replaces the shared cache and fixtures.
+	t.Cleanup(func() {
+		require.Eventually(t, func() bool {
+			return !channelCacheRefreshInFlight.Load()
+		}, 5*time.Second, 10*time.Millisecond)
+	})
+}
+
+func TestCacheGetChannelInfoFallsBackToDatabase(t *testing.T) {
+	setupChannelStatusTest(t)
+	common.MemoryCacheEnabled = true
+
+	channel := Channel{
+		Name:   "uncached-polling",
+		Key:    "key-a\nkey-b",
+		Status: common.ChannelStatusEnabled,
+		Models: "test-model",
+		Group:  "default",
+		ChannelInfo: ChannelInfo{
+			IsMultiKey:           true,
+			MultiKeySize:         2,
+			MultiKeyMode:         constant.MultiKeyModePolling,
+			MultiKeyPollingIndex: 0,
+		},
+	}
+	require.NoError(t, channel.Insert())
+
+	channelSyncLock.Lock()
+	channelsIDM = nil
+	channelSyncLock.Unlock()
+
+	// GetChannel's database fallback returns channels that a stale cache does
+	// not contain yet; polling key selection must still resolve them.
+	key, index, err := channel.GetNextEnabledKey()
+	require.Nil(t, err)
+	assert.Equal(t, "key-a", key)
+	assert.Equal(t, 0, index)
 }
 
 func TestCacheUpdateChannelStatusRestoresEnabledChannel(t *testing.T) {
