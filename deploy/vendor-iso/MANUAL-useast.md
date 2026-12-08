@@ -984,6 +984,25 @@ New API 自带的按 IP 限流（Deployment 没改，生效值 = 代码默认值
 
 上号器批量上 key 的速率如果会超过 360 次 / 3 分钟，先和号商确认（Q19），必要时在 Deployment 里调大 `GLOBAL_API_RATE_LIMIT`。
 
+按账号的登录会话上限（和上表的按 IP 限流是两回事；出处 `common/init.go`、`docs/authentication.md`，启动时读，改了要重启两个 Deployment）：
+
+| 变量 | 生效值 | 代码默认 | 范围 | 撞到时 |
+|---|---|---|---|---|
+| `USER_SESSION_ACTIVE_LIMIT` | 200 | 50 | 单个账号同时有效的登录会话数 | 新登录 `409 AUTH_SESSION_LIMIT`；在已登录的设备上「退出其他会话」可立刻腾出名额 |
+| `USER_SESSION_ISSUANCE_LIMIT` | 500 | 100 | 单个账号 24 小时内新建的登录会话数，含已退出、已撤销的 | 新登录 `429 AUTH_SESSION_ISSUANCE_LIMIT`；只能等滚动窗口过去，重置密码不清计数 |
+
+12-08 调大的原因：corewise 多人共用一个账号，24 小时内 70 个 IP 新建了 100 个会话（同时有效的只有 16 个），撞到签发上限后所有人都登不上。两个值对所有账号生效，不能只给一家调。查某家的用量：
+
+```sql
+SELECT u.id, u.username,
+       count(*) FILTER (WHERE s.status = 'active' AND s.expires_at > extract(epoch FROM now())) AS active_now,
+       count(*) FILTER (WHERE s.created_at > extract(epoch FROM now()) - 86400) AS created_24h,
+       count(DISTINCT s.ip) FILTER (WHERE s.created_at > extract(epoch FROM now()) - 86400) AS ips_24h
+FROM users u LEFT JOIN user_sessions s ON s.user_id = u.id
+WHERE u.supplier_id = <供应商 id>
+GROUP BY u.id, u.username;
+```
+
 **ALB 控制台核对**（负载均衡 ALB 控制台 → 实例 `vendor-iso-alb` → 监听，以控制台为准）：
 
 | 核对项 | 期望 | 不符合时 |

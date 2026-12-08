@@ -123,6 +123,13 @@ spec:
             # 代码默认值是 "33,3"（12-01 用户定放开 41、14）。main 已支持 41、14 的 cloud_type 和模型映射（MANUAL-useast C4 检查 2）。
             - name: VENDOR_ALLOWED_CHANNEL_TYPES
               value: "33,3,41,14"
+            # 单个账号的登录会话上限（common/init.go，启动时读，改了要重启）。代码默认 50 / 100。
+            # 12-08 调大：corewise 多人共用一个账号，24 小时内 70 个 IP 新建了 100 个会话，撞到签发上限后登录全部被拒（429 AUTH_SESSION_ISSUANCE_LIMIT）。
+            # ACTIVE = 同时有效的会话数；ISSUANCE = 24 小时内新建的会话数（含已退出、已撤销的）。主从两个 Deployment 要写一样的值。
+            - name: USER_SESSION_ACTIVE_LIMIT
+              value: "200"
+            - name: USER_SESSION_ISSUANCE_LIMIT
+              value: "500"
             # 主实例（NODE_TYPE 不设也是 master）。从实例在 11-deployment-slave.yaml，设 slave。
             - name: NODE_TYPE
               value: master
