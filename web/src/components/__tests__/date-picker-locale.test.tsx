@@ -102,7 +102,7 @@ test('renders Thai weekday names for the th interface language', async () => {
   expect(grid).not.toHaveTextContent('Sun')
 })
 
-test('renders Thai weekday names in DateTimePicker for the th interface language', async () => {
+test('renders Thai weekday names in the DateTimePicker for th', async () => {
   await setInterfaceLanguage('th')
   calendarMock.renderReal = true
   render(<DateTimePicker value={selected} onChange={() => undefined} />)
