@@ -859,6 +859,11 @@ func TestConvertRequestOpenAIChatToGeminiImageConfig(t *testing.T) {
 			fields: `,"imageConfig":{"imageSize":"4K"},"extra_body":{"google":{"image_config":{}}}`,
 			want:   `{"imageSize":"4K"}`,
 		},
+		{
+			name:   "google extra body background and task",
+			fields: `,"extra_body":{"google":{"image_config":{"image_size":"8K","background":"TRANSPARENT","task":"SVG_LAYERING"}}}`,
+			want:   `{"imageSize":"8K","background":"TRANSPARENT","task":"SVG_LAYERING"}`,
+		},
 	}
 
 	for _, tt := range tests {

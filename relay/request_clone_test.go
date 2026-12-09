@@ -207,11 +207,12 @@ func TestRequestDeepCopyOtherProtocols(t *testing.T) {
 
 	t.Run("gemini nested parts and configuration remain isolated", func(t *testing.T) {
 		assertRequestCloneIsolation(t, `{
-			"contents":[{"role":"model","parts":[{"text":"hello","thoughtSignature":"signature","inlineData":{"mimeType":"text/plain","data":"aGk="}}]}],
+			"contents":[{"role":"model","parts":[{"text":"hello","thoughtSignature":"signature","inlineData":{"mimeType":"text/plain","data":"aGk="},"imageMetadata":{"referenceType":"BASE_IMAGE"}}]}],
 			"tools":[{"googleSearch":{}}],"generationConfig":{"responseJsonSchema":{"type":"object"}}
 		}`, func(clone *dto.GeminiChatRequest) {
 			clone.Contents[0].Parts[0].ThoughtSignature[1] = '!'
 			clone.Contents[0].Parts[0].InlineData.Data = "changed"
+			clone.Contents[0].Parts[0].ImageMetadata[1] = '!'
 			clone.Tools[0] = '!'
 			clone.GenerationConfig.ResponseJsonSchema[0] = '!'
 		})

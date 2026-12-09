@@ -87,3 +87,53 @@ func TestGeminiChatGenerationConfigPreservesExplicitZeroValuesSnakeCase(t *testi
 	assert.Equal(t, float64(0), generationConfig["seed"])
 	assert.Equal(t, false, generationConfig["responseLogprobs"])
 }
+
+func TestGeminiPartImageMetadataCamelAndSnakeCase(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "camelCase preserved",
+			raw:  `{"inlineData":{"mimeType":"image/png","data":"aGk="},"imageMetadata":{"referenceType":"BASE_IMAGE"}}`,
+			want: `{"referenceType":"BASE_IMAGE"}`,
+		},
+		{
+			name: "snake_case mapped to imageMetadata",
+			raw:  `{"inline_data":{"mime_type":"image/png","data":"aGk="},"image_metadata":{"reference_type":"MASK"}}`,
+			want: `{"reference_type":"MASK"}`,
+		},
+		{
+			name: "null snake_case does not clobber camelCase",
+			raw:  `{"inlineData":{"mimeType":"image/png","data":"aGk="},"imageMetadata":{"referenceType":"BASE_IMAGE"},"image_metadata":null}`,
+			want: `{"referenceType":"BASE_IMAGE"}`,
+		},
+		{
+			name: "null image_metadata omitted",
+			raw:  `{"text":"hello","image_metadata":null}`,
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var part GeminiPart
+			require.NoError(t, kitutil.Unmarshal([]byte(tt.raw), &part))
+
+			encoded, err := kitutil.Marshal(part)
+			require.NoError(t, err)
+
+			var out map[string]any
+			require.NoError(t, kitutil.Unmarshal(encoded, &out))
+			if tt.want == "" {
+				assert.NotContains(t, out, "imageMetadata")
+				return
+			}
+			require.Contains(t, out, "imageMetadata")
+			gotBytes, err := kitutil.Marshal(out["imageMetadata"])
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(gotBytes))
+		})
+	}
+}
