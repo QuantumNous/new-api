@@ -159,6 +159,44 @@ func TestCacheGetChannelInfoFallsBackToDatabase(t *testing.T) {
 	assert.Equal(t, 0, index)
 }
 
+func TestGetNextEnabledKeyRotatesAcrossDatabaseFallbackCalls(t *testing.T) {
+	setupChannelStatusTest(t)
+	common.MemoryCacheEnabled = true
+
+	channel := Channel{
+		Name:   "uncached-polling-rotation",
+		Key:    "key-a\nkey-b",
+		Status: common.ChannelStatusEnabled,
+		Models: "test-model",
+		Group:  "default",
+		ChannelInfo: ChannelInfo{
+			IsMultiKey:           true,
+			MultiKeySize:         2,
+			MultiKeyMode:         constant.MultiKeyModePolling,
+			MultiKeyPollingIndex: 0,
+		},
+	}
+	require.NoError(t, channel.Insert())
+
+	channelSyncLock.Lock()
+	channelsIDM = nil
+	channelSyncLock.Unlock()
+
+	firstKey, firstIndex, err := channel.GetNextEnabledKey()
+	require.Nil(t, err)
+	assert.Equal(t, "key-a", firstKey)
+	assert.Equal(t, 0, firstIndex)
+
+	// The next request falls back to the database again; the persisted cursor
+	// must make it pick the following key instead of repeating key-a.
+	reloaded, loadErr := GetChannelById(channel.Id, true)
+	require.NoError(t, loadErr)
+	secondKey, secondIndex, err := reloaded.GetNextEnabledKey()
+	require.Nil(t, err)
+	assert.Equal(t, "key-b", secondKey)
+	assert.Equal(t, 1, secondIndex)
+}
+
 func TestCacheUpdateChannelStatusRestoresEnabledChannel(t *testing.T) {
 	setupChannelStatusTest(t)
 	common.MemoryCacheEnabled = true
