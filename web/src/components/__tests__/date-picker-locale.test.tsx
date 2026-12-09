@@ -101,3 +101,14 @@ test('renders Thai weekday names for the th interface language', async () => {
   expect(grid).toHaveTextContent('อา.จ.อ.พ.พฤ.ศ.ส.')
   expect(grid).not.toHaveTextContent('Sun')
 })
+
+test('renders Thai weekday names in DateTimePicker for the th interface language', async () => {
+  await setInterfaceLanguage('th')
+  calendarMock.renderReal = true
+  render(<DateTimePicker value={selected} onChange={() => undefined} />)
+  await userEvent.click(screen.getByRole('button', { name: /2026-10-11/ }))
+
+  const grid = await screen.findByRole('grid')
+  expect(grid).toHaveTextContent('อา.จ.อ.พ.พฤ.ศ.ส.')
+  expect(grid).not.toHaveTextContent('Sun')
+})
