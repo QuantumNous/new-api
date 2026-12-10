@@ -119,23 +119,34 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					return nil, errors.New("extra_body.google.image_config.imageSize is not supported, use extra_body.google.image_config.image_size instead")
 				}
 
+				// Start from the top-level imageConfig so keys that extra_body does not
+				// set (for example aspectRatio when extra_body only sets background)
+				// survive. Keys set in extra_body still win.
 				geminiImageConfig := make(map[string]any)
-				if aspectRatio, ok := imageConfig["aspect_ratio"]; ok {
-					geminiImageConfig["aspectRatio"] = aspectRatio
-				}
-				if imageSize, ok := imageConfig["image_size"]; ok {
-					geminiImageConfig["imageSize"] = imageSize
+				if len(textRequest.ImageConfig) > 0 {
+					var topLevel map[string]any
+					if err := kitutil.Unmarshal(textRequest.ImageConfig, &topLevel); err == nil {
+						for k, v := range topLevel {
+							geminiImageConfig[k] = v
+						}
+					}
 				}
 				// background (AUTO, TRANSPARENT, OPAQUE) and task (UPSCALE, SVG_LAYERING)
 				// are single words, so the snake_case and camelCase names are the same.
-				if background, ok := imageConfig["background"]; ok {
-					geminiImageConfig["background"] = background
-				}
-				if task, ok := imageConfig["task"]; ok {
-					geminiImageConfig["task"] = task
+				setFromExtraBody := false
+				for from, to := range map[string]string{
+					"aspect_ratio": "aspectRatio",
+					"image_size":   "imageSize",
+					"background":   "background",
+					"task":         "task",
+				} {
+					if v, ok := imageConfig[from]; ok {
+						geminiImageConfig[to] = v
+						setFromExtraBody = true
+					}
 				}
 
-				if len(geminiImageConfig) > 0 {
+				if setFromExtraBody {
 					imageConfigBytes, err := kitutil.Marshal(geminiImageConfig)
 					if err != nil {
 						return nil, fmt.Errorf("failed to marshal image_config: %w", err)

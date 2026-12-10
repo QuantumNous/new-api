@@ -864,6 +864,16 @@ func TestConvertRequestOpenAIChatToGeminiImageConfig(t *testing.T) {
 			fields: `,"extra_body":{"google":{"image_config":{"image_size":"8K","background":"TRANSPARENT","task":"SVG_LAYERING"}}}`,
 			want:   `{"imageSize":"8K","background":"TRANSPARENT","task":"SVG_LAYERING"}`,
 		},
+		{
+			name:   "google extra body background keeps top level aspect ratio",
+			fields: `,"imageConfig":{"aspectRatio":"16:9","imageSize":"2K"},"extra_body":{"google":{"image_config":{"background":"TRANSPARENT"}}}`,
+			want:   `{"aspectRatio":"16:9","imageSize":"2K","background":"TRANSPARENT"}`,
+		},
+		{
+			name:   "google extra body overrides only the keys it sets",
+			fields: `,"imageConfig":{"aspectRatio":"16:9","imageSize":"1K"},"extra_body":{"google":{"image_config":{"image_size":"4K","task":"UPSCALE"}}}`,
+			want:   `{"aspectRatio":"16:9","imageSize":"4K","task":"UPSCALE"}`,
+		},
 	}
 
 	for _, tt := range tests {
