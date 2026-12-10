@@ -2,13 +2,13 @@ package oaichat
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -77,7 +77,7 @@ func TestOpenAIChatRequestToGeminiGenerateContent_MarkdownBase64Images(t *testin
 				{Role: "user", Content: "draw"},
 				{
 					Role:    "assistant",
-					Content: prefix + "![one](data:image/png;base64," + tinyPNG + ")" + middle + "![two](data:IMAGE/JPG;BASE64,aGVsbG8=)" + suffix,
+					Content: prefix + "![one `1`](data:image/png;base64," + tinyPNG + ")" + middle + "![two](data:IMAGE/JPG;BASE64,aGVsbG8=)" + suffix,
 				},
 			},
 		}
@@ -93,7 +93,7 @@ func TestOpenAIChatRequestToGeminiGenerateContent_MarkdownBase64Images(t *testin
 		assert.Equal(t, "image/png", parts[1].InlineData.MimeType)
 		assert.Equal(t, tinyPNG, parts[1].InlineData.Data)
 		var bypassSig string
-		require.NoError(t, json.Unmarshal(parts[1].ThoughtSignature, &bypassSig))
+		require.NoError(t, kitutil.Unmarshal(parts[1].ThoughtSignature, &bypassSig))
 		assert.Equal(t, sharedgemini.ThoughtSignatureBypassValue, bypassSig)
 
 		assert.Equal(t, middle, parts[2].Text)

@@ -20,8 +20,9 @@ type MarkdownBase64ImageSpan struct {
 // base64 images:
 //  1. Anchors on "](data:" and scans backward on the same line for an unescaped
 //     "![" without nested '[' or ']', preventing cross-line or cross-image matches.
-//  2. Skips closed fenced code blocks (``` / ~~~) and same-line closed inline
-//     code spans (`...`). Unclosed fences or backticks do not mask later images.
+//  2. Skips candidates whose image delimiters sit inside closed fenced code
+//     blocks (``` / ~~~) or same-line closed inline code spans (`...`), while
+//     allowing inline code inside the alt description itself.
 //  3. Requires a "<mime>[;param...];base64," header with a Gemini-supported
 //     image/* MIME type (normalizing image/jpg to image/jpeg).
 //  4. Validates non-empty standard Base64 payload closed immediately by ')'
@@ -37,11 +38,11 @@ func FindMarkdownBase64Images(text string) []MarkdownBase64ImageSpan {
 
 	codeRanges := markdownCodeRanges(text)
 	codeIdx := 0
-	isInCodeRange := func(start, end int) bool {
-		for codeIdx < len(codeRanges) && codeRanges[codeIdx][1] <= start {
+	isPosInCodeRange := func(pos int) bool {
+		for codeIdx < len(codeRanges) && codeRanges[codeIdx][1] <= pos {
 			codeIdx++
 		}
-		return codeIdx < len(codeRanges) && codeRanges[codeIdx][0] < end
+		return codeIdx < len(codeRanges) && codeRanges[codeIdx][0] <= pos
 	}
 
 	var spans []MarkdownBase64ImageSpan
@@ -109,7 +110,7 @@ func FindMarkdownBase64Images(text string) []MarkdownBase64ImageSpan {
 		}
 
 		endIdx := j + 1
-		if isInCodeRange(startIdx, endIdx) {
+		if isPosInCodeRange(startIdx) || isPosInCodeRange(bracketIdx) {
 			scanOffset = endIdx
 			continue
 		}
@@ -270,70 +271,75 @@ func appendInlineCodeRanges(ranges [][2]int, text string, segStart, segEnd int) 
 	return ranges
 }
 
+type backtickRun struct {
+	pos     int
+	len     int
+	escaped bool
+}
+
+// appendLineInlineCodeRanges indexes all maximal contiguous backtick runs on a
+// single line once and locates equal-length closers via per-length cursors so
+// lines with many distinct unmatched backtick lengths still run in O(line len).
 func appendLineInlineCodeRanges(ranges [][2]int, text string, lStart, lEnd int) [][2]int {
-	if strings.IndexByte(text[lStart:lEnd], '`') == -1 {
+	firstTick := strings.IndexByte(text[lStart:lEnd], '`')
+	if firstTick == -1 {
 		return ranges
 	}
-	var failedMask uint64
-	var failedLarge map[int]bool
-	isFailed := func(run int) bool {
-		if run < 64 {
-			return (failedMask & (uint64(1) << run)) != 0
-		}
-		return failedLarge[run]
-	}
-	markFailed := func(run int) {
-		if run < 64 {
-			failedMask |= uint64(1) << run
-			return
-		}
-		if failedLarge == nil {
-			failedLarge = make(map[int]bool)
-		}
-		failedLarge[run] = true
-	}
 
-	p := lStart
+	var runs []backtickRun
+	closersByLen := make(map[int][]int)
+
+	p := lStart + firstTick
 	for p < lEnd {
 		if text[p] != '`' {
-			p++
-			continue
-		}
-		if isBackslashEscaped(text, lStart, p) {
-			p++
-			continue
-		}
-		run := 0
-		for p+run < lEnd && text[p+run] == '`' {
-			run++
-		}
-		if isFailed(run) {
-			p += run
-			continue
-		}
-		q := p + run
-		matched := false
-		for q < lEnd {
-			if text[q] != '`' {
-				q++
-				continue
-			}
-			cRun := 0
-			for q+cRun < lEnd && text[q+cRun] == '`' {
-				cRun++
-			}
-			if cRun == run {
-				ranges = append(ranges, [2]int{p, q + cRun})
-				p = q + cRun
-				matched = true
+			rel := strings.IndexByte(text[p:lEnd], '`')
+			if rel == -1 {
 				break
 			}
-			q += cRun
+			p += rel
 		}
-		if !matched {
-			markFailed(run)
-			p += run
+		runLen := 0
+		for p+runLen < lEnd && text[p+runLen] == '`' {
+			runLen++
 		}
+		idx := len(runs)
+		runs = append(runs, backtickRun{
+			pos:     p,
+			len:     runLen,
+			escaped: isBackslashEscaped(text, lStart, p),
+		})
+		closersByLen[runLen] = append(closersByLen[runLen], idx)
+		p += runLen
 	}
+
+	for i := 0; i < len(runs); {
+		r := runs[i]
+		openPos := r.pos
+		openLen := r.len
+		if r.escaped {
+			if r.len == 1 {
+				i++
+				continue
+			}
+			openPos = r.pos + 1
+			openLen = r.len - 1
+		}
+
+		candidates := closersByLen[openLen]
+		for len(candidates) > 0 && candidates[0] <= i {
+			candidates = candidates[1:]
+		}
+		closersByLen[openLen] = candidates
+		if len(candidates) == 0 {
+			i++
+			continue
+		}
+
+		closerIdx := candidates[0]
+		closer := runs[closerIdx]
+		ranges = append(ranges, [2]int{openPos, closer.pos + closer.len})
+		i = closerIdx + 1
+	}
+
 	return ranges
 }
