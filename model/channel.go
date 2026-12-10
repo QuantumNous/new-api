@@ -271,6 +271,15 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		if err != nil {
 			return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
+		// A cache miss returns a fresh database row, so the cursor advanced
+		// below would not be shared with the next request. Persist it so
+		// consecutive fallback selections rotate across the enabled keys.
+		persistPollingIndex := false
+		if common.MemoryCacheEnabled {
+			if _, cacheErr := CacheGetChannel(channel.Id); cacheErr != nil {
+				persistPollingIndex = true
+			}
+		}
 		defer func() {
 			if common.DebugEnabled {
 				logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, channel.ChannelInfo.MultiKeyPollingIndex)
@@ -290,7 +299,14 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 			idx := (start + i) % len(keys)
 			if getStatus(idx) == common.ChannelStatusEnabled {
 				// update polling index for next call (point to the next position)
-				channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
+				nextIndex := (idx + 1) % len(keys)
+				channelInfo.MultiKeyPollingIndex = nextIndex
+				channel.ChannelInfo.MultiKeyPollingIndex = nextIndex
+				if persistPollingIndex {
+					if err := channel.SaveChannelInfo(); err != nil {
+						common.SysError(common.LogText("failed to save polling index: channel_id=%d, error=%v", channel.Id, err))
+					}
+				}
 				return keys[idx], idx, nil
 			}
 		}

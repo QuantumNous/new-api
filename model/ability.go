@@ -1,7 +1,6 @@
 package model
 
 import (
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -72,73 +71,63 @@ func GetAllEnableAbilities() []Ability {
 	return abilities
 }
 
-func getPriority(group string, model string, retry int) (int, error) {
-
-	var priorities []int
-	err := DB.Model(&Ability{}).
-		Select("DISTINCT(priority)").
-		Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
-		Order("priority DESC").              // 按优先级降序排序
-		Pluck("priority", &priorities).Error // Pluck用于将查询的结果直接扫描到一个切片中
-
-	if err != nil {
-		// 处理错误
-		return 0, err
-	}
-
-	if len(priorities) == 0 {
-		// 如果没有查询到优先级，则返回错误
-		return 0, errors.New("database consistency is broken")
-	}
-
-	// 确定要使用的优先级
-	var priorityToUse int
-	if retry >= len(priorities) {
-		// 如果重试次数大于优先级数，则使用最小的优先级
-		priorityToUse = priorities[len(priorities)-1]
-	} else {
-		priorityToUse = priorities[retry]
-	}
-	return priorityToUse, nil
-}
-
-func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
-	maxPrioritySubQuery := DB.Model(&Ability{}).Select("MAX(priority)").Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true)
-	channelQuery := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = (?)", group, model, true, maxPrioritySubQuery)
-	if retry != 0 {
-		priority, err := getPriority(group, model, retry)
-		if err != nil {
-			return nil, err
-		} else {
-			channelQuery = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = ?", group, model, true, priority)
-		}
-	}
-
-	return channelQuery, nil
-}
-
 func GetChannel(
 	group string,
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
-	var abilities []Ability
-	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Order("priority DESC, weight DESC").Find(&abilities).Error
-	if err != nil {
-		return nil, err
+	// Disabled channels are excluded before priorities are computed. A disable
+	// can still commit between this query and the channel load below, so retry
+	// the whole lookup; the next attempt drops the disabled channel instead of
+	// selecting it again and never trying a lower-priority enabled channel.
+	loadAbilities := func(modelName string) ([]Ability, error) {
+		var abilities []Ability
+		if err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, modelName, true).
+			Order("priority DESC, weight DESC").
+			Find(&abilities).Error; err != nil {
+			return nil, err
+		}
+		if len(abilities) == 0 {
+			return nil, nil
+		}
+		channelIds := make([]int, 0, len(abilities))
+		for _, ability := range abilities {
+			channelIds = append(channelIds, ability.ChannelId)
+		}
+		var enabledChannelIds []int
+		if err := DB.Model(&Channel{}).
+			Where("id IN ? and status = ?", channelIds, common.ChannelStatusEnabled).
+			Pluck("id", &enabledChannelIds).Error; err != nil {
+			return nil, err
+		}
+		enabled := make(map[int]struct{}, len(enabledChannelIds))
+		for _, id := range enabledChannelIds {
+			enabled[id] = struct{}{}
+		}
+		return lo.Filter(abilities, func(ability Ability, _ int) bool {
+			_, ok := enabled[ability.ChannelId]
+			return ok
+		}), nil
 	}
-	abilities = filterAbilitiesByConstraints(abilities, model, filters)
-	// Like the memory cache, retry with the routing name (for example without
-	// @ modifiers) when no channel serves the exact name.
-	if normalized := ratio_setting.RoutingMatchModelName(model); len(abilities) == 0 && normalized != "" && normalized != model {
-		err = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, normalized, true).Order("priority DESC, weight DESC").Find(&abilities).Error
+	for range 3 {
+		abilities, err := loadAbilities(model)
 		if err != nil {
 			return nil, err
 		}
 		abilities = filterAbilitiesByConstraints(abilities, model, filters)
-	}
-	if len(abilities) > 0 {
+		// Like the memory cache, retry with the routing name (for example without
+		// @ modifiers) when no channel serves the exact name.
+		if normalized := ratio_setting.RoutingMatchModelName(model); len(abilities) == 0 && normalized != "" && normalized != model {
+			abilities, err = loadAbilities(normalized)
+			if err != nil {
+				return nil, err
+			}
+			abilities = filterAbilitiesByConstraints(abilities, model, filters)
+		}
+		if len(abilities) == 0 {
+			return nil, nil
+		}
 		priorities := make([]int64, 0)
 		seen := make(map[int64]bool)
 		for _, ability := range abilities {
@@ -159,10 +148,8 @@ func GetChannel(
 		abilities = lo.Filter(abilities, func(ability Ability, _ int) bool {
 			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
 		})
-	}
-	channel := Channel{}
-	if len(abilities) > 0 {
 		// Randomly choose one
+		channel := Channel{}
 		weightSum := uint(0)
 		for _, ability_ := range abilities {
 			weightSum += ability_.Weight + 10
@@ -177,11 +164,14 @@ func GetChannel(
 				break
 			}
 		}
-	} else {
-		return nil, nil
+		if err = DB.First(&channel, "id = ?", channel.Id).Error; err != nil {
+			return &channel, err
+		}
+		if channel.Status == common.ChannelStatusEnabled {
+			return &channel, nil
+		}
 	}
-	err = DB.First(&channel, "id = ?", channel.Id).Error
-	return &channel, err
+	return nil, nil
 }
 
 // filterAbilitiesByConstraints applies the same ChannelSatisfiesFilters
