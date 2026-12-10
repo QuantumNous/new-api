@@ -167,6 +167,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		if info.ChannelCreateTime < constant.AzureNoRemoveDotTime {
 			model_ = strings.Replace(model_, ".", "", -1)
 		}
+		if deployment, ok := azureModelRouterDeployment(info); ok {
+			model_ = deployment
+		}
 		// https://github.com/songquanpeng/one-api/issues/67
 		requestURL = fmt.Sprintf("/openai/deployments/%s/%s", model_, task)
 		if info.RelayMode == relayconstant.RelayModeRealtime {
@@ -439,6 +442,15 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if capabilities.UseDeveloperRole && len(request.Messages) > 0 && request.Messages[0].Role == "system" {
 		request.Messages[0].Role = "developer"
 	}
+	if deployment, ok := azureModelRouterDeployment(info); ok {
+		request.Model = deployment
+		// The router may pick a reasoning model, which rejects max_tokens;
+		// every model behind the router accepts max_completion_tokens.
+		if lo.FromPtrOr(request.MaxCompletionTokens, uint(0)) == 0 && lo.FromPtrOr(request.MaxTokens, uint(0)) != 0 {
+			request.MaxCompletionTokens = request.MaxTokens
+			request.MaxTokens = nil
+		}
+	}
 
 	return request, nil
 }
@@ -696,6 +708,9 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 			}
 			info.SetReasoningEffort(rawEffort)
 		}
+		if deployment, ok := azureModelRouterDeployment(info); ok {
+			request.Model = deployment
+		}
 		return request, nil
 	}
 	currentIntent, diagnostics, err := kitreasoning.FromOpenAIResponses(&request)
@@ -743,6 +758,9 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 		if info != nil {
 			info.SetReasoningEffort(string(canonicalEffort))
 		}
+	}
+	if deployment, ok := azureModelRouterDeployment(info); ok {
+		request.Model = deployment
 	}
 	return request, nil
 }
