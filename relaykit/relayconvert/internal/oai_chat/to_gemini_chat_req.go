@@ -274,55 +274,36 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				if part.Text == "" {
 					continue
 				}
-				text := part.Text
-				hasMarkdownImage := false
-				for {
-					startIdx := strings.Index(text, "![")
-					if startIdx == -1 {
-						break
-					}
-					bracketIdx := strings.Index(text[startIdx:], "](data:")
-					if bracketIdx == -1 {
-						break
-					}
-					bracketIdx += startIdx
-					closeIdx := strings.Index(text[bracketIdx+2:], ")")
-					if closeIdx == -1 {
-						break
-					}
-					closeIdx += bracketIdx + 2
-
-					hasMarkdownImage = true
-					if startIdx > 0 {
-						textBefore := text[:startIdx]
-						if textBefore != "" {
-							parts = append(parts, dto.GeminiPart{
-								Text: textBefore,
-							})
-						}
-					}
-
-					dataURL := text[bracketIdx+2 : closeIdx]
-					format, base64String, err := relaymedia.DecodeBase64FileData(dataURL)
-					if err != nil {
-						return nil, fmt.Errorf("decode markdown base64 image data failed: %s", err.Error())
-					}
-					imgPart := dto.GeminiPart{
-						InlineData: &dto.GeminiInlineData{
-							MimeType: format,
-							Data:     base64String,
-						},
-					}
-					if shouldAttachThoughtSignature {
-						sharedgemini.AttachThoughtSignatureBypass(opts, &imgPart)
-					}
-					parts = append(parts, imgPart)
-					text = text[closeIdx+1:]
-				}
-				if !hasMarkdownImage {
+				spans := sharedgemini.FindMarkdownBase64Images(part.Text)
+				if len(spans) == 0 {
 					parts = append(parts, dto.GeminiPart{
 						Text: part.Text,
 					})
+				} else {
+					cursor := 0
+					for _, span := range spans {
+						if span.Start > cursor {
+							parts = append(parts, dto.GeminiPart{
+								Text: part.Text[cursor:span.Start],
+							})
+						}
+						imgPart := dto.GeminiPart{
+							InlineData: &dto.GeminiInlineData{
+								MimeType: span.MimeType,
+								Data:     span.Data,
+							},
+						}
+						if shouldAttachThoughtSignature {
+							sharedgemini.AttachThoughtSignatureBypass(opts, &imgPart)
+						}
+						parts = append(parts, imgPart)
+						cursor = span.End
+					}
+					if cursor < len(part.Text) {
+						parts = append(parts, dto.GeminiPart{
+							Text: part.Text[cursor:],
+						})
+					}
 				}
 			} else {
 				source := part.ToFileSource()
