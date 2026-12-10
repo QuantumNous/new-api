@@ -54,6 +54,7 @@ const (
 	MsgRelayRequestPluginFailed          = "relay.request_plugin_failed"
 	MsgRelayResponseRejected             = "relay.response_rejected"
 	MsgRelayGeminiUnexpectedFinishReason = "relay.gemini_unexpected_finish_reason"
+	MsgRelayGeminiEmptyFilteredResponse  = "relay.gemini_empty_filtered_response"
 )
 
 // Emails and the name of the token created at registration, in the

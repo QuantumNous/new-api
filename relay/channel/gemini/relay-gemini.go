@@ -412,7 +412,13 @@ func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
 
 // geminiOpenAIChatFinishError separates upstream generation failures from policy
 // stops before the compatibility converter maps candidate finish reasons.
-func geminiOpenAIChatFinishError(c *gin.Context, response *dto.GeminiChatResponse, stream bool) *types.NewAPIError {
+//
+// A policy stop that arrives before anything reached the client and carries no
+// output is also returned as an error: OpenAI chat clients treat
+// finish_reason=content_filter as a final, non-retryable answer, while these
+// Gemini stops are sporadic and a retry of the same request usually succeeds.
+// rawFrame is logged only in that case, when it contains no generated content.
+func geminiOpenAIChatFinishError(c *gin.Context, response *dto.GeminiChatResponse, stream bool, nothingSent bool, rawFrame string) *types.NewAPIError {
 	for i := range response.Candidates {
 		candidate := &response.Candidates[i]
 		if candidate.FinishReason == nil {
@@ -425,10 +431,25 @@ func geminiOpenAIChatFinishError(c *gin.Context, response *dto.GeminiChatRespons
 			continue
 		}
 		switch reason {
-		case "STOP", "MAX_TOKENS", "CONTINUATION",
-			"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
-			"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR", "ESCALATION":
+		case "STOP", "MAX_TOKENS", "CONTINUATION", "MODEL_ARMOR", "ESCALATION":
 			continue
+		case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+			"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+			hasOutput := slices.ContainsFunc(candidate.Content.Parts, func(part dto.GeminiPart) bool {
+				return !part.Thought && (part.Text != "" || part.FunctionCall != nil || part.InlineData != nil ||
+					part.FileData != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil)
+			})
+			if !nothingSent || hasOutput {
+				logger.LogWarn(c, common.LogText("Gemini candidate ended with finishReason=%s after output; passed through as content_filter", reason))
+				continue
+			}
+			if len(rawFrame) > 4096 {
+				rawFrame = rawFrame[:4096] + "...(truncated)"
+			}
+			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "gemini_finish_reason="+reason)
+			logger.LogWarn(c, common.LogText("Gemini candidate stopped before any output: finishReason=%s raw=%s", reason, rawFrame))
+			message := i18n.T(c, i18n.MsgRelayGeminiEmptyFilteredResponse, map[string]any{"Reason": strconv.Quote(reason)})
+			return types.NewOpenAIError(errors.New(message), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
 
 		message := i18n.T(c, i18n.MsgRelayGeminiUnexpectedFinishReason, map[string]any{"Reason": strconv.Quote(reason)})
@@ -449,7 +470,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	var finishErr *types.NewAPIError
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
 		if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
-			finishErr = geminiOpenAIChatFinishError(c, geminiResponse, true)
+			finishErr = geminiOpenAIChatFinishError(c, geminiResponse, true, info.SendResponseCount == 0, data)
 			if finishErr != nil {
 				info.StreamStatus.MarkFailed(string(finishErr.GetErrorCode()), string(finishErr.GetErrorType()), finishErr.StatusCode)
 				return false
@@ -633,7 +654,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	}
 	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
 	if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
-		if finishErr := geminiOpenAIChatFinishError(c, &geminiResponse, false); finishErr != nil {
+		if finishErr := geminiOpenAIChatFinishError(c, &geminiResponse, false, true, string(responseBody)); finishErr != nil {
 			return &usage, finishErr
 		}
 	}

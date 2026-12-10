@@ -46,6 +46,7 @@ relay.request_rejected: "请求被策略拒绝"
 relay.request_plugin_failed: "请求处理插件执行失败"
 relay.response_rejected: "回复被策略中止"
 relay.gemini_unexpected_finish_reason: "Gemini 生成异常结束（finishReason={{.Reason}}）"
+relay.gemini_empty_filtered_response: "Gemini 未产出任何内容即被上游拦截（finishReason={{.Reason}}），请重试"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}的初始令牌"

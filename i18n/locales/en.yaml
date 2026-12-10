@@ -45,6 +45,7 @@ relay.request_rejected: "Request rejected by policy"
 relay.request_plugin_failed: "A request plugin failed"
 relay.response_rejected: "Response stopped by policy"
 relay.gemini_unexpected_finish_reason: "Gemini generation ended abnormally (finishReason={{.Reason}})"
+relay.gemini_empty_filtered_response: "Gemini stopped before producing any output (finishReason={{.Reason}}); please retry"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}'s initial token"

@@ -1045,8 +1045,14 @@ func TestGeminiChatFinishReasons(t *testing.T) {
 		finish    string
 		abnormal  string
 	}{
-		{name: "policy rejection", fragments: []string{`{"candidates":[{"finishReason":"SAFETY"}]}`}, finish: "content_filter"},
-		{name: "recitation", fragments: []string{`{"candidates":[{"finishReason":"RECITATION"}]}`}, finish: "content_filter"},
+		{name: "policy rejection before any output", fragments: []string{`{"candidates":[{"finishReason":"SAFETY"}]}`}, abnormal: "SAFETY"},
+		{name: "recitation before any output", fragments: []string{`{"candidates":[{"finishReason":"RECITATION"}]}`}, abnormal: "RECITATION"},
+		{name: "prohibited content with only thoughts", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true}]},"finishReason":"PROHIBITED_CONTENT"}]}`}, abnormal: "PROHIBITED_CONTENT"},
+		{name: "policy rejection with output", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"SAFETY"}]}`}, finish: "content_filter"},
+		{name: "policy rejection after streamed output", fragments: []string{
+			`{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}`,
+			`{"candidates":[{"finishReason":"RECITATION"}]}`,
+		}, finish: "content_filter"},
 		{name: "text stop", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}]}`}, finish: "stop"},
 		{name: "length limit", fragments: []string{`{"candidates":[{"finishReason":"MAX_TOKENS"}]}`}, finish: "length"},
 		{name: "tool call", fragments: []string{`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"example","args":{}}}]},"finishReason":"STOP"}]}`}, finish: "tool_calls"},
