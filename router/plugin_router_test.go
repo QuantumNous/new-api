@@ -4,9 +4,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
@@ -407,11 +415,11 @@ func TestPluginStaticRouteConflictsAreExcluded(t *testing.T) {
 	}
 }
 
-// The host's namespaces (api and the first segment of every static route)
-// carry the top-level routes of built-in plugins only. Every plugin keeps its
-// /{key} address, so a key may not name a host segment or a built-in plugin's
-// own prefix.
-func TestHostNamespacesCarryOnlyBuiltInTopLevelRoutes(t *testing.T) {
+// Built-in and uploaded plugins alike serve their top-level paths, /v1 ones
+// included, unless a host route answers first or the first segment is another
+// plugin's key. Every plugin keeps its /{key} address, so a key may not name a
+// host segment or a built-in plugin's own prefix.
+func TestTopLevelRoutesSkipOnlyHostRoutesAndOtherKeys(t *testing.T) {
 	outer := newOuterPluginTestEngine()
 	outer.GET("/v1/models", func(c *gin.Context) { c.String(http.StatusOK, "host models") })
 	outer.GET("/v1beta/models", func(c *gin.Context) { c.String(http.StatusOK, "host gemini") })
@@ -428,9 +436,10 @@ func TestHostNamespacesCarryOnlyBuiltInTopLevelRoutes(t *testing.T) {
 		require.NoError(t, err)
 	}
 	third := compileRouterPlugin(t, "third-probe", "1.0.0", `[
-		{method: "POST", path: "/v1/videos/foo", type: "submit"},
+		{method: "POST", path: "/v1/systemone", type: "submit"},
 		{method: "POST", path: "/ent/v2/text2video", type: "submit"},
-		{method: "POST", path: "/beta/jobs", type: "submit"}
+		{method: "POST", path: "/beta/jobs", type: "submit"},
+		{method: "GET", path: "/v1/models", type: "query"}
 	]`)
 	overrides := []*jsplugin.LoadedPlugin{third, compileRouterPlugin(t, "beta", "1.0.0", `[{method: "POST", path: "/own/jobs", type: "submit"}]`)}
 	for _, key := range []string{"pg", "v1beta", "ali", "suno"} {
@@ -449,9 +458,11 @@ func TestHostNamespacesCarryOnlyBuiltInTopLevelRoutes(t *testing.T) {
 	for _, request := range []struct{ method, path, answer string }{
 		{http.MethodPost, "/v1/videos/foo", "builtin-probe"},
 		{http.MethodPost, "/builtin-probe/v1/videos/foo", "builtin-probe"},
-		{http.MethodPost, "/third-probe/v1/videos/foo", "third-probe"},
+		{http.MethodPost, "/v1/systemone", "third-probe"},
+		{http.MethodPost, "/third-probe/v1/systemone", "third-probe"},
 		{http.MethodGet, "/v1/models", "host models"},
 		{http.MethodGet, "/builtin-probe/v1/models", "builtin-probe"},
+		{http.MethodGet, "/third-probe/v1/models", "third-probe"},
 		{http.MethodPost, "/ent/v2/text2video", "third-probe"},
 		{http.MethodPost, "/beta/jobs", "fallback"},
 		{http.MethodPost, "/third-probe/beta/jobs", "third-probe"},
@@ -461,8 +472,8 @@ func TestHostNamespacesCarryOnlyBuiltInTopLevelRoutes(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []jsplugin.SkippedRoute{
 		{PluginKey: "builtin-probe", Route: builtIn.Meta.Routes[1], Reason: "host_route"},
-		{PluginKey: "third-probe", Route: third.Meta.Routes[0], Reason: "host_namespace"},
 		{PluginKey: "third-probe", Route: third.Meta.Routes[2], Reason: "key_namespace"},
+		{PluginKey: "third-probe", Route: third.Meta.Routes[3], Reason: "host_route"},
 	}, registry.Generation().SkippedRoutes())
 	routingErrors := registry.RoutingErrors()
 	assert.Len(t, routingErrors, 4)
@@ -1138,4 +1149,58 @@ func TestSecurityRoutesDisableCachingBeforeAuthentication(t *testing.T) {
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 		})
 	}
+}
+
+// pluginkit.NewAPIReservedKeys lists the keys whose /{key} collides with a
+// host path: api, the first segment of each route SetRouter registers before
+// the plugin router and of each reserved route namespace, and the prefixes
+// built-in plugins own.
+func TestNewAPIReservedKeysMatchHostRoutes(t *testing.T) {
+	outer := gin.New()
+	SetApiRouter(outer)
+	SetDashboardRouter(outer)
+	SetRelayRouter(outer)
+	SetTaskPluginProtocolRouter(outer)
+	SetVideoRouter(outer)
+	SetTaskRouter(outer)
+	keys := map[string]struct{}{"api": {}}
+	addFirstSegment := func(path string) {
+		first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+		if first != "" && !strings.HasPrefix(first, ":") && !strings.HasPrefix(first, "*") {
+			keys[first] = struct{}{}
+		}
+	}
+	for _, route := range outer.Routes() {
+		addFirstSegment(route.Path)
+	}
+	// The namespaces are unexported in pkg/jsplugin; read them from its source.
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "pkg", "jsplugin", "host.go"), nil, 0)
+	require.NoError(t, err)
+	namespaces := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		spec, ok := node.(*ast.ValueSpec)
+		if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "reservedRouteNamespaces" {
+			return true
+		}
+		for _, element := range spec.Values[0].(*ast.CompositeLit).Elts {
+			namespace, unquoteErr := strconv.Unquote(element.(*ast.BasicLit).Value)
+			require.NoError(t, unquoteErr)
+			addFirstSegment(namespace)
+			namespaces++
+		}
+		return false
+	})
+	require.NotZero(t, namespaces)
+	generation := jsplugin.DefaultRegistry.Generation()
+	for _, plugin := range generation.Plugins() {
+		if !generation.FactoryKey(plugin.Meta.Key) {
+			continue
+		}
+		for _, binding := range jsplugin.PluginRouteBindings(plugin) {
+			if first, _, _ := strings.Cut(strings.TrimPrefix(binding.Route.Path, "/"), "/"); binding.OwnPrefix && first != plugin.Meta.Key {
+				keys[first] = struct{}{}
+			}
+		}
+	}
+	assert.Equal(t, slices.Sorted(maps.Keys(keys)), pluginkit.NewAPIReservedKeys())
 }
