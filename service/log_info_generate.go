@@ -173,8 +173,13 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() {
+	emptyFailure := ss.EndedWithoutEvent()
+	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || emptyFailure {
 		status = "error"
+	}
+	if emptyFailure {
+		// Charged on a channel that bills streams without output.
+		other.SetPublic("empty_failure", true)
 	}
 	streamInfo := map[string]any{
 		"status":     status,
