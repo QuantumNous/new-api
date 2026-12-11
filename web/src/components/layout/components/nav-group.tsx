@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
-import { type ReactNode, useState, useEffect } from 'react'
+import { type CSSProperties, type ReactNode, useState, useEffect } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import {
@@ -46,6 +46,8 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { customPageHighlightHex } from '@/lib/custom-pages'
+import { cn } from '@/lib/utils'
 
 import { checkIsActive } from '../lib/url-utils'
 import type {
@@ -55,6 +57,9 @@ import type {
   NavGroup as NavGroupProps,
 } from '../types'
 import { ChatPresetsItem } from './chat-presets-item'
+
+const customHighlightClasses =
+  'bg-[color-mix(in_srgb,var(--nav-highlight)_12%,transparent)] text-[var(--nav-highlight)] hover:bg-[color-mix(in_srgb,var(--nav-highlight)_16%,transparent)] data-active:bg-[color-mix(in_srgb,var(--nav-highlight)_20%,transparent)]'
 
 /**
  * Sidebar navigation group component
@@ -122,10 +127,23 @@ function NavBadge({ children }: { children: ReactNode }) {
  */
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { isMobile, setOpenMobile } = useSidebar()
+  const highlightHex = customPageHighlightHex(item.highlightColor)
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={checkIsActive(href, item)}
+        className={cn(
+          item.highlight && 'font-semibold',
+          item.highlight &&
+            (highlightHex
+              ? customHighlightClasses
+              : 'text-primary bg-primary/10')
+        )}
+        style={
+          highlightHex
+            ? ({ '--nav-highlight': highlightHex } as CSSProperties)
+            : undefined
+        }
         tooltip={item.title}
         render={
           <Link
