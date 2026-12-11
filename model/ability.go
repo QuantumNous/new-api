@@ -62,8 +62,8 @@ func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error)
 // IsRequestPathServedForGroups reports whether an enabled channel for the
 // requested model or its routing name in groups accepts requestPath. Only
 // Advanced Custom channels restrict request paths, so the answer is true
-// unless every enabled candidate is an Advanced Custom channel without a
-// route for the path.
+// unless every enabled candidate (enabled ability on an enabled channel) is
+// an Advanced Custom channel without a route for the path.
 func IsRequestPathServedForGroups(groups []string, modelName string, requestPath string) (bool, error) {
 	names := []string{modelName}
 	if normalized := ratio_setting.RoutingMatchModelName(modelName); normalized != "" && normalized != modelName {
@@ -73,6 +73,16 @@ func IsRequestPathServedForGroups(groups []string, modelName string, requestPath
 	if err := DB.Where(map[string]any{"group": groups, "model": names, "enabled": true}).Find(&abilities).Error; err != nil {
 		return false, err
 	}
+	// An ability row can stay enabled after its channel was disabled, so keep
+	// only candidates whose channel is enabled too.
+	channelIds := lo.Uniq(lo.Map(abilities, func(a Ability, _ int) int { return a.ChannelId }))
+	var enabledIds []int
+	if len(channelIds) > 0 {
+		if err := DB.Model(&Channel{}).Where("id IN ? AND status = ?", channelIds, common.ChannelStatusEnabled).Pluck("id", &enabledIds).Error; err != nil {
+			return false, err
+		}
+	}
+	abilities = lo.Filter(abilities, func(a Ability, _ int) bool { return lo.Contains(enabledIds, a.ChannelId) })
 	if len(abilities) == 0 {
 		return true, nil
 	}

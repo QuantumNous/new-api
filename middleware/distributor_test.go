@@ -363,6 +363,15 @@ func TestDistributeModelAvailability(t *testing.T) {
 			}})
 			require.NoError(t, db.Create(customChannel).Error)
 			require.NoError(t, customChannel.AddAbilities(db))
+			// A disabled channel whose ability row is still enabled (for example
+			// after a failed ability status update) is not an enabled candidate.
+			staleChannel := &model.Channel{Type: constant.ChannelTypeAdvancedCustom, Key: "routing-test", Group: "default", Models: "custom-stale", Status: common.ChannelStatusAutoDisabled}
+			staleChannel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+				Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/chat/completions", Models: []string{"custom-stale"}}},
+			}})
+			require.NoError(t, db.Create(staleChannel).Error)
+			require.NoError(t, staleChannel.AddAbilities(db))
+			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", staleChannel.Id).Update("enabled", true).Error)
 			for _, cache := range []bool{false, true} {
 				common.MemoryCacheEnabled = cache
 				model.InitChannelCache()
@@ -383,6 +392,7 @@ func TestDistributeModelAvailability(t *testing.T) {
 					{name: "advanced custom route", group: "default", model: "custom-chat-only", status: http.StatusNoContent},
 					{name: "advanced custom path without route", path: "/v1/messages", group: "default", model: "custom-chat-only", status: http.StatusNotFound, message: "No channel for model custom-chat-only supports the request path /v1/messages"},
 					{name: "auto advanced custom path without route", path: "/v1/messages", group: "auto", model: "custom-chat-only", status: http.StatusNotFound, message: "No channel for model custom-chat-only supports the request path /v1/messages"},
+					{name: "disabled channel with stale enabled ability", path: "/v1/messages", group: "default", model: "custom-stale", status: http.StatusServiceUnavailable},
 					{name: "lookup error", group: "auto", model: "unknown", status: http.StatusServiceUnavailable, lookupFailure: true},
 					{name: "healthy group after lookup error", group: "auto", tokenGroups: []string{"vip", "default"}, model: "online", status: http.StatusNoContent, lookupFailure: true},
 				} {
