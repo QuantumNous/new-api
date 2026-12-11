@@ -7857,6 +7857,24 @@
     "Teal": "蓝绿色",
     "Yellow": "黄色",
     "Pink": "粉色",
-    "Custom color": "自定义颜色"
+    "Custom color": "自定义颜色",
+    "Menu icon": "菜单图标",
+    "Move up": "上移",
+    "Move down": "下移",
+    "External site": "外部站点",
+    "Pages": "页面",
+    "Link": "链接",
+    "Globe": "地球",
+    "Book": "书籍",
+    "Chart": "图表",
+    "Server": "服务器",
+    "Terminal": "终端",
+    "Cloud": "云",
+    "Activity": "动态",
+    "Shopping": "购物",
+    "Unsupported page icon": "不支持的页面图标",
+    "Page URLs must be unique": "页面 URL 必须唯一",
+    "Too many custom pages": "自定义页面数量超出上限",
+    "You can add up to {{max}} pages.": "最多可添加 {{max}} 个页面。"
   }
 }

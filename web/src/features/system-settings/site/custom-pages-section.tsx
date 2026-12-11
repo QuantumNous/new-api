@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { useMemo } from 'react'
 import { useFieldArray, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -38,6 +38,7 @@ import {
   type CustomPagesFormValues,
 } from '@/features/custom-pages/lib/schema'
 import {
+  MAX_CUSTOM_PAGES,
   parseCustomPagesOption,
   serializeCustomPages,
 } from '@/lib/custom-pages'
@@ -52,12 +53,21 @@ import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { CustomPageColorField } from './custom-page-color-field'
+import { CustomPageIconField } from './custom-page-icon-field'
 
 export function CustomPagesSection(props: { defaultValue: string }) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const defaultValues = useMemo(
-    () => ({ pages: parseCustomPagesOption(props.defaultValue) }),
+    () => ({
+      pages: parseCustomPagesOption(props.defaultValue).map((page) => ({
+        ...page,
+        // Keep optional values defined so a removed row's defaults cannot leak
+        // into the row that takes its place.
+        icon: page.icon ?? '',
+        highlightColor: page.highlightColor ?? '',
+      })),
+    }),
     [props.defaultValue]
   )
   const settings = useSettingsForm<CustomPagesFormValues>({
@@ -77,6 +87,9 @@ export function CustomPagesSection(props: { defaultValue: string }) {
   const pages = useWatch({ control: settings.form.control, name: 'pages' })
   const save = () => {
     void settings.handleSubmit().catch(() => {})
+  }
+  const removePage = (index: number) => {
+    fields.remove(index)
   }
 
   return (
@@ -177,16 +190,14 @@ export function CustomPagesSection(props: { defaultValue: string }) {
                 </div>
                 <FormField
                   control={settings.form.control}
-                  name={`pages.${index}.highlightColor`}
+                  name={`pages.${index}.icon`}
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Highlight color')}</FormLabel>
+                      <FormLabel>{t('Menu icon')}</FormLabel>
                       <FormControl>
-                        <CustomPageColorField
-                          value={field.value ?? ''}
-                          disabled={
-                            !pages[index]?.highlight || settings.isSubmitting
-                          }
+                        <CustomPageIconField
+                          value={field.value}
+                          disabled={settings.isSubmitting}
                           onBlur={field.onBlur}
                           onChange={field.onChange}
                         />
@@ -195,34 +206,84 @@ export function CustomPagesSection(props: { defaultValue: string }) {
                     </FormItem>
                   )}
                 />
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  className='text-destructive justify-self-end'
-                  onClick={() => fields.remove(index)}
-                >
-                  <Trash2 aria-hidden='true' />
-                  {t('Remove page')}
-                </Button>
+                {pages[index]?.highlight && (
+                  <FormField
+                    control={settings.form.control}
+                    name={`pages.${index}.highlightColor`}
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Highlight color')}</FormLabel>
+                        <FormControl>
+                          <CustomPageColorField
+                            value={field.value ?? ''}
+                            disabled={settings.isSubmitting}
+                            onBlur={field.onBlur}
+                            onChange={field.onChange}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
+                <div className='flex flex-wrap items-center justify-end gap-1'>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon'
+                    aria-label={t('Move up')}
+                    disabled={index === 0}
+                    onClick={() => fields.move(index, index - 1)}
+                  >
+                    <ArrowUp aria-hidden='true' />
+                  </Button>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon'
+                    aria-label={t('Move down')}
+                    disabled={index === fields.fields.length - 1}
+                    onClick={() => fields.move(index, index + 1)}
+                  >
+                    <ArrowDown aria-hidden='true' />
+                  </Button>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='sm'
+                    className='text-destructive'
+                    onClick={() => removePage(index)}
+                  >
+                    <Trash2 aria-hidden='true' />
+                    {t('Remove page')}
+                  </Button>
+                </div>
               </fieldset>
             ))}
-            <Button
-              type='button'
-              variant='outline'
-              className='justify-self-start'
-              onClick={() =>
-                fields.append({
-                  name: '',
-                  url: '',
-                  adminOnly: false,
-                  highlight: false,
-                })
-              }
-            >
-              <Plus aria-hidden='true' />
-              {t('Add page')}
-            </Button>
+            <div className='flex flex-wrap items-center gap-3'>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={fields.fields.length >= MAX_CUSTOM_PAGES}
+                onClick={() =>
+                  fields.append({
+                    name: '',
+                    url: '',
+                    icon: '',
+                    adminOnly: false,
+                    highlight: false,
+                  })
+                }
+              >
+                <Plus aria-hidden='true' />
+                {t('Add page')}
+              </Button>
+              <span className='text-muted-foreground text-sm'>
+                {t('You can add up to {{max}} pages.', {
+                  max: MAX_CUSTOM_PAGES,
+                })}
+              </span>
+            </div>
           </fieldset>
           <p className='text-muted-foreground text-sm'>
             {t(

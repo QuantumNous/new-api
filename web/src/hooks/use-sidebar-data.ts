@@ -28,7 +28,6 @@ import {
   ListTodo,
   MessageSquare,
   PlugZap,
-  PanelsTopLeft,
   Radio,
   ServerCog,
   Settings,
@@ -43,6 +42,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
 import { useCustomPages } from '@/features/custom-pages/hooks/use-custom-pages'
+import { customPageIcon } from '@/features/custom-pages/lib/icons'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -140,7 +140,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
               items: links.map((page) => ({
                 title: page.name,
                 url: page.href,
-                icon: PanelsTopLeft,
+                icon: customPageIcon(page.icon),
                 highlight: page.highlight,
                 highlightColor: page.highlightColor,
                 requiredRole: page.adminOnly ? ROLE.ADMIN : undefined,

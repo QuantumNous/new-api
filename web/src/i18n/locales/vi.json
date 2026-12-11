@@ -7857,6 +7857,24 @@
     "Teal": "Xanh mòng két",
     "Yellow": "Vàng",
     "Pink": "Hồng",
-    "Custom color": "Màu tùy chỉnh"
+    "Custom color": "Màu tùy chỉnh",
+    "Menu icon": "Biểu tượng menu",
+    "Move up": "Di chuyển lên",
+    "Move down": "Di chuyển xuống",
+    "External site": "Trang bên ngoài",
+    "Pages": "Trang",
+    "Link": "Liên kết",
+    "Globe": "Địa cầu",
+    "Book": "Sách",
+    "Chart": "Biểu đồ",
+    "Server": "Máy chủ",
+    "Terminal": "Terminal",
+    "Cloud": "Đám mây",
+    "Activity": "Hoạt động",
+    "Shopping": "Mua sắm",
+    "Unsupported page icon": "Biểu tượng trang không được hỗ trợ",
+    "Page URLs must be unique": "URL trang phải duy nhất",
+    "Too many custom pages": "Quá nhiều trang tùy chỉnh",
+    "You can add up to {{max}} pages.": "Bạn có thể thêm tối đa {{max}} trang."
   }
 }

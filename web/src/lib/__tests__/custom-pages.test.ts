@@ -83,9 +83,9 @@ describe('custom page colors', () => {
   it('accepts custom hex colors and rejects malformed ones', () => {
     const custom = { ...page, highlightColor: '#A1B2C3' }
     expect(customPagesSchema.safeParse({ pages: [custom] }).success).toBe(true)
-    expect(
-      parseCustomPagesOption(serializeCustomPages([custom]))
-    ).toEqual([{ ...page, highlightColor: '#a1b2c3' }])
+    expect(parseCustomPagesOption(serializeCustomPages([custom]))).toEqual([
+      { ...page, highlightColor: '#a1b2c3' },
+    ])
     expect(
       normalizeCustomPages([{ ...page, highlightColor: '#12345' }])
     ).toEqual([])
@@ -95,6 +95,41 @@ describe('custom page colors', () => {
     expect(
       customPagesSchema.safeParse({
         pages: [{ ...page, highlightColor: 'invalid' }],
+      }).success
+    ).toBe(false)
+  })
+})
+
+describe('custom page icons and limits', () => {
+  it('icons round-trip and unknown icons are rejected', () => {
+    const iconPage = { ...page, icon: 'globe' as const }
+    expect(parseCustomPagesOption(serializeCustomPages([iconPage]))).toEqual([
+      iconPage,
+    ])
+    expect(normalizeCustomPages([{ ...page, icon: 'evil' }])).toEqual([])
+    expect(
+      customPagesSchema.safeParse({ pages: [{ ...page, icon: 'evil' }] })
+        .success
+    ).toBe(false)
+  })
+  it('schema rejects duplicate URLs and more than 50 pages', () => {
+    expect(
+      customPagesSchema.safeParse({
+        pages: [page, { ...page, name: 'Other' }],
+      }).success
+    ).toBe(false)
+    const pages = Array.from({ length: 50 }, (_, i) => ({
+      ...page,
+      name: `Page ${i}`,
+      url: `https://example.com/${i}`,
+    }))
+    expect(customPagesSchema.safeParse({ pages }).success).toBe(true)
+    expect(
+      customPagesSchema.safeParse({
+        pages: [
+          ...pages,
+          { ...page, name: 'Extra', url: 'https://example.com/x' },
+        ],
       }).success
     ).toBe(false)
   })
@@ -185,6 +220,7 @@ describe('custom page options', () => {
     const pages = Array.from({ length: 21 }, (_, i) => ({
       ...page,
       name: `Page ${i}`,
+      url: `https://example.com/${i}`,
     }))
     expect(customPagesSchema.safeParse({ pages }).success).toBe(true)
     expect(parseCustomPagesOption(serializeCustomPages(pages))).toEqual(pages)

@@ -74,6 +74,7 @@ it('configured pages render a sandboxed iframe and safe external fallback', () =
   )
   expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer')
   expect(frame).toHaveClass('flex-1', 'min-h-0')
+  expect(screen.getByText('External site')).toBeInTheDocument()
   const external = screen.getByRole('link', { name: 'Open in new tab' })
   expect(external).toHaveAttribute('href', 'https://status.example.com')
   expect(external).toHaveAttribute('target', '_blank')

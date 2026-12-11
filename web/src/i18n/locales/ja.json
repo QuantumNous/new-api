@@ -7857,6 +7857,24 @@
     "Teal": "ティール",
     "Yellow": "イエロー",
     "Pink": "ピンク",
-    "Custom color": "カスタムカラー"
+    "Custom color": "カスタムカラー",
+    "Menu icon": "メニューアイコン",
+    "Move up": "上へ移動",
+    "Move down": "下へ移動",
+    "External site": "外部サイト",
+    "Pages": "ページ",
+    "Link": "リンク",
+    "Globe": "地球",
+    "Book": "書籍",
+    "Chart": "グラフ",
+    "Server": "サーバー",
+    "Terminal": "ターミナル",
+    "Cloud": "クラウド",
+    "Activity": "アクティビティ",
+    "Shopping": "ショッピング",
+    "Unsupported page icon": "サポートされていないページアイコン",
+    "Page URLs must be unique": "ページの URL は一意にしてください",
+    "Too many custom pages": "カスタムページが多すぎます",
+    "You can add up to {{max}} pages.": "最大 {{max}} ページまで追加できます。"
   }
 }

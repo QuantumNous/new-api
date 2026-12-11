@@ -7857,6 +7857,24 @@
     "Teal": "Teal",
     "Yellow": "Yellow",
     "Pink": "Pink",
-    "Custom color": "Custom color"
+    "Custom color": "Custom color",
+    "Menu icon": "Menu icon",
+    "Move up": "Move up",
+    "Move down": "Move down",
+    "External site": "External site",
+    "Pages": "Pages",
+    "Link": "Link",
+    "Globe": "Globe",
+    "Book": "Book",
+    "Chart": "Chart",
+    "Server": "Server",
+    "Terminal": "Terminal",
+    "Cloud": "Cloud",
+    "Activity": "Activity",
+    "Shopping": "Shopping",
+    "Unsupported page icon": "Unsupported page icon",
+    "Page URLs must be unique": "Page URLs must be unique",
+    "Too many custom pages": "Too many custom pages",
+    "You can add up to {{max}} pages.": "You can add up to {{max}} pages."
   }
 }

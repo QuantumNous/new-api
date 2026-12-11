@@ -18,6 +18,28 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export const MAX_CUSTOM_PAGE_NAME_LENGTH = 30
 export const MAX_CUSTOM_PAGE_URL_LENGTH = 500
+export const MAX_CUSTOM_PAGES = 50
+
+export const CUSTOM_PAGE_ICONS = [
+  'pages',
+  'link',
+  'globe',
+  'book',
+  'chart',
+  'server',
+  'terminal',
+  'cloud',
+  'database',
+  'activity',
+  'users',
+  'shopping',
+] as const
+
+export type CustomPageIcon = (typeof CUSTOM_PAGE_ICONS)[number]
+
+export function isCustomPageIcon(value: string): boolean {
+  return (CUSTOM_PAGE_ICONS as readonly string[]).includes(value)
+}
 
 export const CUSTOM_PAGE_HIGHLIGHT_PRESETS = [
   { value: 'blue', hex: '#3b82f6', label: 'Blue' },
@@ -61,6 +83,7 @@ export function customPageHighlightHex(
 export type CustomPage = {
   name: string
   url: string
+  icon?: CustomPageIcon
   adminOnly: boolean
   highlight: boolean
   highlightColor?: CustomPageHighlightColor
@@ -99,6 +122,8 @@ export function normalizeCustomPages(value: unknown): CustomPage[] {
     if (
       (entry.adminOnly !== undefined && typeof entry.adminOnly !== 'boolean') ||
       (entry.highlight !== undefined && typeof entry.highlight !== 'boolean') ||
+      (entry.icon !== undefined &&
+        (typeof entry.icon !== 'string' || !isCustomPageIcon(entry.icon))) ||
       (entry.highlightColor !== undefined &&
         (typeof entry.highlightColor !== 'string' ||
           !isCustomPageHighlightColor(entry.highlightColor)))
@@ -121,6 +146,7 @@ export function normalizeCustomPages(value: unknown): CustomPage[] {
     pages.push({
       name,
       url,
+      ...(entry.icon ? { icon: entry.icon as CustomPageIcon } : {}),
       adminOnly: entry.adminOnly ?? false,
       highlight: entry.highlight ?? false,
       ...(entry.highlightColor
@@ -174,11 +200,17 @@ export function parseCustomPagesOption(raw: string): CustomPage[] {
   }
 }
 
-export function serializeCustomPages(pages: CustomPage[]): string {
+type CustomPageInput = Omit<CustomPage, 'icon' | 'highlightColor'> & {
+  icon?: string
+  highlightColor?: string
+}
+
+export function serializeCustomPages(pages: CustomPageInput[]): string {
   return JSON.stringify(
     pages.map((page) => ({
       name: page.name.trim(),
       url: page.url.trim(),
+      ...(page.icon && isCustomPageIcon(page.icon) ? { icon: page.icon } : {}),
       adminOnly: page.adminOnly,
       highlight: page.highlight,
       ...(page.highlightColor ? { highlightColor: page.highlightColor } : {}),

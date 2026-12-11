@@ -16,12 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink, Globe } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { Main } from '@/components/layout/components/main'
 import { LoadingState } from '@/components/loading-state'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -54,7 +55,13 @@ export function CustomPageEmbed(props: { slug: string }) {
     <Main>
       <header className='flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-3'>
         <div className='min-w-0 flex-1'>
-          <h1 className='truncate text-base font-semibold'>{page.name}</h1>
+          <div className='flex min-w-0 items-center gap-2'>
+            <h1 className='truncate text-base font-semibold'>{page.name}</h1>
+            <Badge variant='outline' className='shrink-0'>
+              <Globe aria-hidden='true' />
+              {t('External site')}
+            </Badge>
+          </div>
           <p
             className='text-muted-foreground truncate text-xs'
             title={page.url}

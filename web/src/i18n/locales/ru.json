@@ -7857,6 +7857,24 @@
     "Teal": "Тёмно-бирюзовый",
     "Yellow": "Жёлтый",
     "Pink": "Розовый",
-    "Custom color": "Свой цвет"
+    "Custom color": "Свой цвет",
+    "Menu icon": "Значок меню",
+    "Move up": "Выше",
+    "Move down": "Ниже",
+    "External site": "Внешний сайт",
+    "Pages": "Страницы",
+    "Link": "Ссылка",
+    "Globe": "Глобус",
+    "Book": "Книга",
+    "Chart": "График",
+    "Server": "Сервер",
+    "Terminal": "Терминал",
+    "Cloud": "Облако",
+    "Activity": "Активность",
+    "Shopping": "Магазин",
+    "Unsupported page icon": "Неподдерживаемый значок страницы",
+    "Page URLs must be unique": "URL страниц должны быть уникальными",
+    "Too many custom pages": "Слишком много пользовательских страниц",
+    "You can add up to {{max}} pages.": "Можно добавить не более {{max}} страниц."
   }
 }

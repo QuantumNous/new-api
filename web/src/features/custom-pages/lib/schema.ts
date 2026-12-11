@@ -19,10 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import * as z from 'zod'
 
 import {
+  CUSTOM_PAGE_ICONS,
   isCustomPageHighlightColor,
   isCustomPageURL,
   MAX_CUSTOM_PAGE_NAME_LENGTH,
   MAX_CUSTOM_PAGE_URL_LENGTH,
+  MAX_CUSTOM_PAGES,
 } from '@/lib/custom-pages'
 
 export const customPagesSchema = z
@@ -50,6 +52,14 @@ export const customPagesSchema = z
             'URL cannot exceed 500 characters'
           )
           .refine(isCustomPageURL, 'URL must start with http:// or https://'),
+        icon: z
+          .string()
+          .refine(
+            (value) =>
+              value === '' || CUSTOM_PAGE_ICONS.includes(value as never),
+            'Unsupported page icon'
+          )
+          .optional(),
         adminOnly: z.boolean(),
         highlight: z.boolean(),
         highlightColor: z
@@ -60,7 +70,16 @@ export const customPagesSchema = z
     ),
   })
   .superRefine((values, ctx) => {
+    if (values.pages.length > MAX_CUSTOM_PAGES) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pages'],
+        message: 'Too many custom pages',
+      })
+      return
+    }
     const names = new Set<string>()
+    const urls = new Set<string>()
     values.pages.forEach((page, index) => {
       const name = page.name.toLowerCase()
       if (names.has(name)) {
@@ -71,6 +90,15 @@ export const customPagesSchema = z
         })
       }
       names.add(name)
+      const url = page.url.trim().toLowerCase()
+      if (urls.has(url)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', index, 'url'],
+          message: 'Page URLs must be unique',
+        })
+      }
+      urls.add(url)
     })
   })
 

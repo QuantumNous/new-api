@@ -118,8 +118,9 @@ it('disabling highlight retains the selected color for re-enabling', async () =>
   const color = screen.getByRole('combobox', { name: 'Highlight color' })
   expect(color).toHaveTextContent('Green')
   await user.click(screen.getByRole('switch', { name: 'Highlight in sidebar' }))
-  expect(color).toBeDisabled()
-  expect(color).toHaveTextContent('Green')
+  expect(
+    screen.queryByRole('combobox', { name: 'Highlight color' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))
   await waitFor(() =>
     expect(api.put).toHaveBeenCalledWith('/api/option/', {
@@ -133,10 +134,59 @@ it('disabling highlight retains the selected color for re-enabling', async () =>
   await user.click(screen.getByRole('switch', { name: 'Highlight in sidebar' }))
   expect(
     screen.getByRole('combobox', { name: 'Highlight color' })
-  ).toBeEnabled()
-  expect(
-    screen.getByRole('combobox', { name: 'Highlight color' })
   ).toHaveTextContent('Green')
+})
+
+it('reordering pages saves the new order', async () => {
+  const user = userEvent.setup()
+  const first = { ...page, url: 'https://first.example.com' }
+  const second = { ...page, name: 'Docs', url: 'https://docs.example.com' }
+  renderSettings([first, second])
+  await user.click(screen.getAllByRole('button', { name: 'Move down' })[0])
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'CustomPages',
+      value: JSON.stringify([
+        {
+          name: second.name,
+          url: second.url,
+          adminOnly: false,
+          highlight: false,
+        },
+        {
+          name: first.name,
+          url: first.url,
+          adminOnly: false,
+          highlight: false,
+        },
+      ]),
+    })
+  )
+})
+
+it('selecting an icon saves it', async () => {
+  const user = userEvent.setup()
+  renderSettings([page])
+  const icon = screen.getByRole('combobox', { name: 'Menu icon' })
+  await user.click(icon)
+  await user.click(await screen.findByRole('option', { name: 'Globe' }))
+  expect(icon).toHaveTextContent('Globe')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'CustomPages',
+      value: JSON.stringify([
+        {
+          name: page.name,
+          url: page.url,
+          icon: 'globe',
+          adminOnly: false,
+          highlight: false,
+        },
+      ]),
+    })
+  )
 })
 
 it('custom hex colors are accepted and saved', async () => {
@@ -166,12 +216,25 @@ it('the color dropdown supports keyboard selection and returning to the theme de
   expect(await screen.findByRole('listbox')).toBeVisible()
   await user.keyboard('{End}{Enter}')
   expect(color).toHaveTextContent('Red')
-  await user.click(color)
-  await user.click(await screen.findByRole('option', { name: 'Follow theme' }))
-  expect(color).toHaveTextContent('Follow theme')
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))
   await waitFor(() =>
-    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    expect(api.put).toHaveBeenLastCalledWith('/api/option/', {
+      key: 'CustomPages',
+      value: JSON.stringify([
+        { ...page, highlight: true, highlightColor: 'red' },
+      ]),
+    })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+  )
+  const reopened = screen.getByRole('combobox', { name: 'Highlight color' })
+  await user.click(reopened)
+  await user.click(await screen.findByRole('option', { name: 'Follow theme' }))
+  expect(reopened).toHaveTextContent('Follow theme')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenLastCalledWith('/api/option/', {
       key: 'CustomPages',
       value: JSON.stringify([{ ...page, highlight: true }]),
     })
@@ -214,19 +277,58 @@ it('adding and saving the twenty-first page succeeds', async () => {
   const pages = Array.from({ length: 20 }, (_, i) => ({
     ...page,
     name: `Page ${i}`,
+    url: `https://example.com/${i}`,
   }))
   renderSettings(pages)
   await user.click(screen.getByRole('button', { name: 'Add page' }))
   const names = screen.getAllByRole('textbox', { name: 'Menu name' })
   expect(names).toHaveLength(21)
   await user.type(names[20], 'Extra')
-  await user.type(screen.getAllByRole('textbox', { name: 'URL' })[20], page.url)
+  await user.type(
+    screen.getAllByRole('textbox', { name: 'URL' })[20],
+    'https://example.com/extra'
+  )
   expect(screen.getByRole('button', { name: 'Add page' })).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))
   await waitFor(() =>
     expect(api.put).toHaveBeenCalledWith('/api/option/', {
       key: 'CustomPages',
-      value: JSON.stringify([...pages, { ...page, name: 'Extra' }]),
+      value: JSON.stringify([
+        ...pages,
+        {
+          name: 'Extra',
+          url: 'https://example.com/extra',
+          adminOnly: false,
+          highlight: false,
+        },
+      ]),
+    })
+  )
+}, 30000)
+
+it('deleting a page keeps the remaining page values unchanged', async () => {
+  const user = userEvent.setup()
+  const first = {
+    ...page,
+    name: 'Docs',
+    url: 'https://docs.example.com',
+    icon: 'globe' as const,
+    highlightColor: 'red' as const,
+  }
+  renderSettings([first, page])
+  await user.click(screen.getAllByRole('button', { name: 'Remove page' })[0])
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'CustomPages',
+      value: JSON.stringify([
+        {
+          name: page.name,
+          url: page.url,
+          adminOnly: false,
+          highlight: false,
+        },
+      ]),
     })
   )
 })
