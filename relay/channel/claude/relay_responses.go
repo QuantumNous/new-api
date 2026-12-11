@@ -1,12 +1,14 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -161,12 +163,35 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			}
 		}
 	})
+	info.StreamStatus.RequireTerminal()
 	if streamErr != nil {
 		return nil, streamErr
 	}
 	if streamFailed {
 		// The client received response.failed: output it got before the failure
 		// is billed, and a failure before any output is free.
+		if claudeInfo.ResponseText.Len() == 0 {
+			return &dto.Usage{}, nil
+		}
+		completeClaudeStreamUsage(c, info, claudeInfo)
+		return claudeInfo.Usage, nil
+	}
+
+	if helper.StreamEndedWithoutTerminal(info) {
+		// A stream that stopped before message_stop never reaches its own
+		// terminal state, so the response.completed below would claim a finish
+		// the upstream never sent. Record the failure before writing the
+		// terminal frame: that write can fail because the client is already
+		// gone, and the recorded outcome must not depend on whether it landed.
+		info.StreamStatus.MarkFailed("server_error", "", 0)
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+		failResponsesStream(errors.New(i18n.T(c, i18n.MsgRelayStreamIncomplete)))
+		if streamErr != nil {
+			// Nobody is left to read an error status, and returning it would
+			// report the request as undelivered after the output above was
+			// sent; the delivered output still settles.
+			logger.LogError(c, common.LogText("failed to send the terminal event of a truncated stream: %s", streamErr.Error()))
+		}
 		if claudeInfo.ResponseText.Len() == 0 {
 			return &dto.Usage{}, nil
 		}

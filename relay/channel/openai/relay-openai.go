@@ -193,6 +193,27 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
+	// A truncated stream still owes the client the last chunk it received: for
+	// Claude and Gemini clients that chunk is delivered by HandleFinalResponse,
+	// which the failure path returns before. Send it as one more mid-stream
+	// chunk — content, no success terminal — so the text the client has matches
+	// the output billed above.
+	if info.RelayFormat != types.RelayFormatOpenAI && lastStreamData != "" &&
+		helper.StreamEndedWithoutTerminal(info) {
+		if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			logger.LogError(c, common.LogText("error flushing the last stream chunk before the failure terminal: %s", err.Error()))
+		}
+	}
+
+	// A stream that stopped without its terminal event (upstream reset, scanner
+	// error, timeout, or a clean end the protocol never completed) must reach
+	// the client as a failure. The usage above still bills what was delivered;
+	// the completion envelope below would claim a finish that never happened
+	// (#7059).
+	if helper.EmitRelayFailureTerminal(c, info) {
+		return usage, nil
+	}
+
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil

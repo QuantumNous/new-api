@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -132,6 +135,141 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 			assert.Equal(t, tc.wantOutput, canonical.CompletionTokens, "settlement must bill the delivered output")
 		})
 	}
+}
+
+// A stream that closes cleanly before message_stop is truncated even though the
+// read did not fail. The client must get an error in its own protocol, and the
+// output that did arrive must still be billed.
+func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	start := `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":{"input_tokens":1000,"output_tokens":1}}}`
+	text := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`
+	startFrameText := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hello"}}`
+	messageStop := `{"type":"message_stop"}`
+
+	for _, tc := range []struct {
+		name     string
+		format   types.RelayFormat
+		events   []string
+		complete bool
+	}{
+		{name: "claude clean eof before message_stop", format: types.RelayFormatClaude, events: []string{start, text}},
+		{name: "claude message_stop completes the stream", format: types.RelayFormatClaude, events: []string{start, text, messageStop}, complete: true},
+		{name: "responses clean eof before message_stop", format: types.RelayFormatOpenAIResponses, events: []string{start, text}},
+		{name: "responses message_stop completes the stream", format: types.RelayFormatOpenAIResponses, events: []string{start, text, messageStop}, complete: true},
+		// The only text arrived inside the content_block_start frame: it reached
+		// the client, so the truncated stream is not a free failure.
+		{name: "responses clean eof after text in the start frame", format: types.RelayFormatOpenAIResponses, events: []string{start, startFrameText}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: tc.format,
+				IsStream:    true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+			}
+			info.SetEstimatePromptTokens(1200)
+
+			var body strings.Builder
+			for _, event := range tc.events {
+				body.WriteString("data: " + event + "\n\n")
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(body.String())),
+			}
+
+			handler := ClaudeStreamHandler
+			// Each protocol has its own terminal event; a truncated stream must
+			// carry the failure one and no success one.
+			failureEvent, successEvent := "event: error\n", "event: message_stop\n"
+			if tc.format == types.RelayFormatOpenAIResponses {
+				handler = ClaudeResponsesStreamHandler
+				failureEvent, successEvent = "event: response.failed\n", "event: response.completed\n"
+			}
+
+			usage, apiErr := handler(c, resp, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+
+			out := recorder.Body.String()
+			if tc.complete {
+				assert.False(t, info.StreamStatus.ResponseFailed())
+				assert.Contains(t, out, successEvent)
+				assert.NotContains(t, out, failureEvent)
+				return
+			}
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			assert.Contains(t, out, failureEvent)
+			assert.NotContains(t, out, successEvent)
+			if tc.format == types.RelayFormatClaude {
+				assert.Contains(t, out, `"api_error"`)
+			}
+			assert.Contains(t, out, i18n.T(c, i18n.MsgRelayStreamIncomplete))
+			assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+		})
+	}
+}
+
+// responsesTerminalFailingWriter accepts the content of a stream and fails only
+// the terminal failure event, the way a client that hangs up mid-response does.
+type responsesTerminalFailingWriter struct {
+	gin.ResponseWriter
+}
+
+func (w responsesTerminalFailingWriter) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("response.failed")) {
+		return 0, errors.New("write tcp 192.0.2.10:443: broken pipe")
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+// The outcome of a truncated stream must not depend on whether its terminal
+// event could be written: the client may be gone already, and the request is
+// still a failure that has to reach the log and the stream status.
+func TestClaudeResponsesStreamTruncatedRecordsFailureWhenTheTerminalWriteFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	body := "data: " + `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":{"input_tokens":1000,"output_tokens":1}}}` + "\n\n" +
+		"data: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}` + "\n\n"
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Writer = responsesTerminalFailingWriter{ResponseWriter: c.Writer}
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAIResponses,
+		IsStream:    true,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+	}
+	info.SetEstimatePromptTokens(1200)
+
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	usage, apiErr := ClaudeResponsesStreamHandler(c, resp, info)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	assert.True(t, info.StreamStatus.ResponseFailed(), "the failure must be recorded even when its event cannot be sent")
+	assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+	assert.Contains(t, recorder.Body.String(), "hello")
+	assert.NotContains(t, recorder.Body.String(), "event: response.failed\n")
 }
 
 func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {

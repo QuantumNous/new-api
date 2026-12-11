@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -200,4 +202,160 @@ func TestOaiStreamHandler_ZeroOutputDoesNotSetFirstResponseTime(t *testing.T) {
 	require.NotNil(t, usage)
 	assert.Equal(t, 0, usage.CompletionTokens)
 	assert.False(t, info.HasSendResponse())
+}
+
+// A stream whose upstream resets after some content must reach the client as a
+// failure, and the output that did arrive must still be billed (the delivery
+// before the reset is real usage; upstream already charged for it).
+func TestOaiStreamHandler_UpstreamResetEmitsErrorAndBillsOutput(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = fmt.Fprint(pw, "data: {\"id\":\"chatcmpl-3\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial answer\"}}]}\n\n")
+		_ = pw.CloseWithError(errors.New("read tcp 192.0.2.10:443: connection reset by peer"))
+	}()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	stream := true
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o-mini", Stream: &stream}, nil)
+	require.NoError(t, err)
+	info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o-mini"}
+	info.DisablePing = true
+
+	usage, apiErr := OaiStreamHandler(c, info, &http.Response{Body: pr})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	assert.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason)
+	assert.True(t, info.StreamStatus.ResponseFailed())
+	body := recorder.Body.String()
+	assert.Contains(t, body, "partial answer")
+	assert.Contains(t, body, `"error"`)
+	assert.NotContains(t, body, `"finish_reason":"stop"`)
+	assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+}
+
+// An upstream that closes the connection cleanly after its last chunk, without
+// [DONE] or a finish_reason, is truncated all the same: a bare end previously
+// looked like a completed response to the client.
+func TestOaiStreamHandler_CleanEOFWithoutTerminalIsAFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	body := "data: {\"id\":\"chatcmpl-4\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"truncated answer\"}}]}\n\n"
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	stream := true
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o-mini", Stream: &stream}, nil)
+	require.NoError(t, err)
+	info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o-mini"}
+	info.DisablePing = true
+
+	usage, apiErr := OaiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason)
+	out := recorder.Body.String()
+	assert.Contains(t, out, "truncated answer")
+	assert.Contains(t, out, `"error"`)
+	assert.NotContains(t, out, `"finish_reason":"stop"`)
+	assert.Positive(t, usage.CompletionTokens)
+}
+
+// truncatedUpstreamBody streams two content chunks and then fails the read the
+// way a reset connection does. The first chunk is flushed as soon as the second
+// arrives, so the second one is still pending when the stream dies.
+const (
+	truncatedFirstChunk  = `data: {"id":"chatcmpl-9","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"first part"}}]}`
+	truncatedSecondChunk = `data: {"id":"chatcmpl-9","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":" last part"}}]}`
+)
+
+func resettingStream(t *testing.T) *http.Response {
+	t.Helper()
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = fmt.Fprint(pw, truncatedFirstChunk+"\n\n")
+		_, _ = fmt.Fprint(pw, truncatedSecondChunk+"\n\n")
+		_ = pw.CloseWithError(errors.New("read tcp 192.0.2.10:443: connection reset by peer"))
+	}()
+	return &http.Response{Body: pr}
+}
+
+// newNonStreamingClientRelayInfo builds the relay info of a truncated request
+// whose client expects a protocol other than OpenAI chat: the channel speaks
+// chat completions, the client does not.
+func newNonStreamingClientRelayInfo(t *testing.T, format types.RelayFormat) (*gin.Context, *httptest.ResponseRecorder, *relaycommon.RelayInfo) {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o"}, nil)
+	require.NoError(t, err)
+	info.RelayFormat = format
+	info.IsStream = true
+	info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+	info.DisablePing = true
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	return c, recorder, info
+}
+
+// A truncated stream still owes the client the output it received. For a Claude
+// client the pending chunk is converted by HandleFinalResponse, which the
+// failure path returns before, so it used to be dropped while its text was
+// billed.
+func TestOaiStreamHandler_TruncatedStreamKeepsLastChunkForClaudeClient(t *testing.T) {
+	c, recorder, info := newNonStreamingClientRelayInfo(t, types.RelayFormatClaude)
+
+	usage, apiErr := OaiStreamHandler(c, info, resettingStream(t))
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	out := recorder.Body.String()
+	assert.Contains(t, out, `"first part"`)
+	assert.Contains(t, out, `" last part"`, "the last chunk received must still reach the client")
+	assert.Contains(t, out, "event: error")
+	assert.Contains(t, out, `"api_error"`)
+	assert.NotContains(t, out, "message_stop")
+	assert.NotContains(t, out, "[DONE]")
+	assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+	assert.True(t, info.StreamStatus.ResponseFailed())
+}
+
+func TestOaiStreamHandler_TruncatedStreamKeepsLastChunkForGeminiClient(t *testing.T) {
+	c, recorder, info := newNonStreamingClientRelayInfo(t, types.RelayFormatGemini)
+
+	usage, apiErr := OaiStreamHandler(c, info, resettingStream(t))
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	out := recorder.Body.String()
+	assert.Contains(t, out, `"first part"`)
+	assert.Contains(t, out, `" last part"`, "the last chunk received must still reach the client")
+	// Gemini has no [DONE] sentinel and reads the error envelope as the end of
+	// the stream.
+	assert.Contains(t, out, `"status":"INTERNAL"`)
+	assert.NotContains(t, out, "[DONE]")
+	assert.NotContains(t, out, "chat.completion.chunk")
+	assert.NotContains(t, out, `"finishReason":"STOP"`, "a truncated stream must not carry the success terminal")
+	assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+	assert.True(t, info.StreamStatus.ResponseFailed())
 }

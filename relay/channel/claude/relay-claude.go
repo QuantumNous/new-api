@@ -379,6 +379,15 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return HandleStartedStreamError(c, info, claudeInfo, started, err)
 	}
 
+	// A stream that stopped before message_stop must end with an error, not a
+	// success-shaped close. Gemini clients keep the existing path until an
+	// error event in their own protocol is defined.
+	if info.RelayFormat != types.RelayFormatGemini && helper.StreamEndedWithoutTerminal(info) {
+		completeClaudeStreamUsage(c, info, claudeInfo)
+		helper.EmitRelayFailureTerminal(c, info)
+		return claudeInfo.Usage, nil
+	}
+
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	return claudeInfo.Usage, nil
 }

@@ -64,3 +64,34 @@ func TestTerminalSidecarRemainsAuthoritativeAgainstFinalize(t *testing.T) {
 	FinalizeClaudeStreamBillingUsage(info)
 	assert.Equal(t, 7, info.Usage.BillingUsage.ClaudeUsage.OutputTokens)
 }
+
+// The start frame of a text block can carry its first text. That text reaches
+// the client, so a stream that dies before any delta still delivered output —
+// the failure paths must not read the empty delta text as "nothing delivered".
+func TestContentBlockStartTextCountsAsDeliveredOutput(t *testing.T) {
+	t.Parallel()
+
+	startText := "hello"
+	info := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+	ok := FormatClaudeResponseInfo(&dto.ClaudeResponse{
+		Type: "content_block_start",
+		ContentBlock: &dto.ClaudeMediaMessage{
+			Type: "text",
+			Text: &startText,
+		},
+	}, nil, info)
+	require.True(t, ok)
+	assert.Equal(t, "hello", info.ResponseText.String())
+
+	// A tool_use start block contributes its name, not its (absent) text.
+	ok = FormatClaudeResponseInfo(&dto.ClaudeResponse{
+		Type: "content_block_start",
+		ContentBlock: &dto.ClaudeMediaMessage{
+			Type: "tool_use",
+			Name: "read_file",
+		},
+	}, nil, info)
+	require.True(t, ok)
+	assert.Equal(t, "helloread_file", info.ResponseText.String())
+	assert.Equal(t, 1, info.ToolUseCount)
+}
