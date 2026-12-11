@@ -166,6 +166,23 @@ func TestEmitRelayFailureTerminalClaudeStream(t *testing.T) {
 	assert.NotContains(t, body, "[DONE]")
 }
 
+func TestEmitRelayFailureTerminalGeminiStream(t *testing.T) {
+	c, recorder, info := newTerminalGuardContext(t, types.RelayFormatGemini)
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, errors.New("connection reset by peer"))
+
+	require.True(t, EmitRelayFailureTerminal(c, info))
+
+	body := recorder.Body.String()
+	// Gemini has no [DONE] sentinel, and its error envelope carries a canonical
+	// code, the message and a status name.
+	assert.Contains(t, body, `"error"`)
+	assert.Contains(t, body, `"code":500`)
+	assert.Contains(t, body, `"status":"INTERNAL"`)
+	assert.Contains(t, body, i18n.T(c, i18n.MsgRelayStreamIncomplete))
+	assert.NotContains(t, body, "[DONE]")
+	assert.NotContains(t, body, "chat.completion.chunk")
+}
+
 func TestEmitRelayFailureTerminalHidesUpstreamDetail(t *testing.T) {
 	c, recorder, info := newTerminalGuardContext(t, types.RelayFormatOpenAI)
 	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr,

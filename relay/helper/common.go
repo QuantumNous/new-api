@@ -320,6 +320,23 @@ func streamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 		return
 	}
 	openAIError := apiError.ToOpenAIError(upstreamURLs...)
+	if format == types.RelayFormatGemini {
+		// Gemini has no [DONE] sentinel and reads a frame carrying "error" as
+		// the end of the stream; OpenAI's error shape followed by [DONE] is
+		// neither, so a Gemini client would mis-parse the terminal frame.
+		event := geminiStreamError{
+			Code:    http.StatusInternalServerError,
+			Message: openAIError.Message,
+			Status:  "INTERNAL",
+		}
+		data, err := common.Marshal(gin.H{"error": event})
+		if err != nil {
+			common.SysError(common.LogText("error marshalling Gemini error event: %s", err.Error()))
+			return
+		}
+		_ = StringData(c, string(data))
+		return
+	}
 	if format == types.RelayFormatOpenAIResponses {
 		// Responses has no [DONE] marker: the client learns the stream ended by
 		// its terminal event, so an error-shaped chat frame would be ignored.
@@ -339,6 +356,14 @@ func streamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 	}
 	_ = ObjectData(c, gin.H{"error": openAIError})
 	Done(c)
+}
+
+// geminiStreamError is Google's error envelope as it appears inside a stream
+// frame: the canonical code, the message, and the status name.
+type geminiStreamError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Status  string `json:"status"`
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {
