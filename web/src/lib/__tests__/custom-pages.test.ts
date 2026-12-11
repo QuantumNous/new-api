@@ -36,27 +36,38 @@ const page = {
 }
 
 describe('custom page links', () => {
-  it('Chinese names fall back to their one-based position', () => {
-    expect(customPageSlug('状态页', 1)).toBe('page-2')
+  it('non-latin names fall back to a stable name hash instead of a position', () => {
+    expect(customPageSlug('状态页')).toMatch(/^page-[a-z0-9]+$/)
+    expect(customPageSlug('状态页')).toBe(customPageSlug('状态页'))
   })
   it('slugs normalize separators, trim them and truncate to 40 characters', () => {
-    expect(customPageSlug(' -- Status / Page -- ', 0)).toBe('status-page')
-    expect(customPageSlug('a'.repeat(50), 0)).toBe('a'.repeat(40))
+    expect(customPageSlug(' -- Status / Page -- ')).toBe('status-page')
+    expect(customPageSlug('a'.repeat(50))).toBe('a'.repeat(40))
   })
-  it('slug conflicts use increasing suffixes including conflicts with existing suffixed names', () => {
+  it('a page keeps the same slug whether admin-only pages precede it or not', () => {
+    const pages = [
+      { ...page, name: '管理', adminOnly: true },
+      { ...page, name: '状态页' },
+    ]
+    const adminHref = buildCustomPageLinks(pages).find(
+      (link) => link.name === '状态页'
+    )?.href
+    const userHref = buildCustomPageLinks(
+      pages.filter((entry) => !entry.adminOnly)
+    ).find((link) => link.name === '状态页')?.href
+    expect(userHref).toBe(adminHref)
+  })
+  it('slug conflicts resolve deterministically without reusing positions', () => {
     const names = ['A B', 'A-B', 'A-B-2', 'A_B', '状态页', 'Page 5']
-    expect(
-      buildCustomPageLinks(names.map((name) => ({ ...page, name }))).map(
-        (link) => link.href
-      )
-    ).toEqual([
-      '/embed/a-b',
-      '/embed/a-b-2',
-      '/embed/a-b-2-2',
-      '/embed/a-b-3',
-      '/embed/page-5',
-      '/embed/page-5-2',
-    ])
+    const hrefs = buildCustomPageLinks(
+      names.map((name) => ({ ...page, name }))
+    ).map((link) => link.href)
+    expect(new Set(hrefs).size).toBe(names.length)
+    expect(hrefs[0]).toBe('/embed/a-b')
+    expect(hrefs[2]).toBe('/embed/a-b-2')
+    expect(hrefs[5]).toBe('/embed/page-5')
+    expect(hrefs[1]).toMatch(/^\/embed\/a-b-[a-z0-9]+$/)
+    expect(hrefs[3]).toMatch(/^\/embed\/a-b-[a-z0-9]+$/)
   })
 })
 
@@ -85,6 +96,7 @@ describe('custom page options', () => {
         {},
         { ...page, adminOnly: 'false' },
         { ...page, url: 'javascript:alert(1)' },
+        { ...page, url: 'https://user:pass@example.com' },
         { ...page, url: '/page' },
         { ...page, url: 'https:///page' },
         { ...page, name: 'Bad\n' },
@@ -122,7 +134,9 @@ describe('custom page options', () => {
     'https:///page',
     'https://:443',
     'https://',
-  ])('schema rejects unsafe or hostless URL %s', (url) => {
+    'https://user:pass@example.com',
+    'https://user@example.com',
+  ])('schema rejects unsafe, hostless or credentialed URL %s', (url) => {
     expect(
       customPagesSchema.safeParse({ pages: [{ ...page, url }] }).success
     ).toBe(false)

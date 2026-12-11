@@ -46,6 +46,8 @@ export function isCustomPageURL(value: string): boolean {
     const url = new URL(value)
     return (
       Boolean(url.hostname) &&
+      !url.username &&
+      !url.password &&
       (url.protocol === 'http:' || url.protocol === 'https:')
     )
   } catch {
@@ -98,24 +100,36 @@ export function normalizeCustomPages(value: unknown): CustomPage[] {
   return pages
 }
 
-export function customPageSlug(name: string, index: number): string {
+function stableNameHash(name: string): string {
+  let hash = 0x811c9dc5
+  for (const char of name) {
+    hash ^= char.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+// Slugs depend only on the page name, never on its position or on which pages
+// the current role can see, so a page keeps the same URL for admins and users.
+export function customPageSlug(name: string): string {
   return (
     name
       .toLowerCase()
       .replaceAll(/[^a-z0-9]+/g, '-')
       .replaceAll(/^-|-$/g, '')
       .slice(0, 40)
-      .replaceAll(/-$/g, '') || `page-${index + 1}`
+      .replaceAll(/-$/g, '') || `page-${stableNameHash(name)}`
   )
 }
 
 export function buildCustomPageLinks(pages: CustomPage[]): CustomPageLink[] {
   const used = new Set<string>()
-  return pages.map((page, index) => {
-    const base = customPageSlug(page.name, index)
-    let slug = base
+  return pages.map((page) => {
+    const base = customPageSlug(page.name)
+    const hashed = `${base}-${stableNameHash(page.name)}`
+    let slug = used.has(base) ? hashed : base
     let suffix = 2
-    while (used.has(slug)) slug = `${base}-${suffix++}`
+    while (used.has(slug)) slug = `${hashed}-${suffix++}`
     used.add(slug)
     return { ...page, slug, href: `/embed/${slug}` }
   })
