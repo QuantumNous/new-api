@@ -136,8 +136,8 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 }
 
 // A stream that closes cleanly before message_stop is truncated even though the
-// read did not fail. The client must get an error event, and the output that
-// did arrive must still be billed.
+// read did not fail. The client must get an error in its own protocol, and the
+// output that did arrive must still be billed.
 func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	require.NoError(t, i18n.Init())
@@ -150,19 +150,22 @@ func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
 	messageStop := `{"type":"message_stop"}`
 
 	for _, tc := range []struct {
-		name      string
-		events    []string
-		wantError bool
+		name     string
+		format   types.RelayFormat
+		events   []string
+		complete bool
 	}{
-		{name: "clean eof before message_stop", events: []string{start, text}, wantError: true},
-		{name: "message_stop completes the stream", events: []string{start, text, messageStop}},
+		{name: "claude clean eof before message_stop", format: types.RelayFormatClaude, events: []string{start, text}},
+		{name: "claude message_stop completes the stream", format: types.RelayFormatClaude, events: []string{start, text, messageStop}, complete: true},
+		{name: "responses clean eof before message_stop", format: types.RelayFormatOpenAIResponses, events: []string{start, text}},
+		{name: "responses message_stop completes the stream", format: types.RelayFormatOpenAIResponses, events: []string{start, text, messageStop}, complete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 			info := &relaycommon.RelayInfo{
-				RelayFormat: types.RelayFormatClaude,
+				RelayFormat: tc.format,
 				IsStream:    true,
 				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
 			}
@@ -178,22 +181,34 @@ func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(body.String())),
 			}
 
-			usage, apiErr := ClaudeStreamHandler(c, resp, info)
+			handler := ClaudeStreamHandler
+			// Each protocol has its own terminal event; a truncated stream must
+			// carry the failure one and no success one.
+			failureEvent, successEvent := "event: error\n", "event: message_stop\n"
+			if tc.format == types.RelayFormatOpenAIResponses {
+				handler = ClaudeResponsesStreamHandler
+				failureEvent, successEvent = "event: response.failed\n", "event: response.completed\n"
+			}
+
+			usage, apiErr := handler(c, resp, info)
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
 
 			out := recorder.Body.String()
-			if tc.wantError {
-				assert.True(t, info.StreamStatus.ResponseFailed())
-				assert.Contains(t, out, "event: error\n")
-				assert.Contains(t, out, `"api_error"`)
-				assert.NotContains(t, out, "event: message_stop\n")
-				assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+			if tc.complete {
+				assert.False(t, info.StreamStatus.ResponseFailed())
+				assert.Contains(t, out, successEvent)
+				assert.NotContains(t, out, failureEvent)
 				return
 			}
-			assert.False(t, info.StreamStatus.ResponseFailed())
-			assert.Contains(t, out, "event: message_stop\n")
-			assert.NotContains(t, out, "event: error\n")
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			assert.Contains(t, out, failureEvent)
+			assert.NotContains(t, out, successEvent)
+			if tc.format == types.RelayFormatClaude {
+				assert.Contains(t, out, `"api_error"`)
+			}
+			assert.Contains(t, out, i18n.T(c, i18n.MsgRelayStreamIncomplete))
+			assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
 		})
 	}
 }

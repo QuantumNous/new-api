@@ -1,12 +1,14 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -161,6 +163,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			}
 		}
 	})
+	info.StreamStatus.RequireTerminal()
 	if streamErr != nil {
 		return nil, streamErr
 	}
@@ -172,6 +175,20 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		completeClaudeStreamUsage(c, info, claudeInfo)
 		return claudeInfo.Usage, nil
+	}
+
+	if helper.StreamEndedWithoutTerminal(info) {
+		// A stream that stopped before message_stop never reaches its own
+		// terminal state, so the response.completed below would claim a finish
+		// the upstream never sent. End it as response.failed instead, with the
+		// same billing as any other failure this handler reports.
+		if failResponsesStream(errors.New(i18n.T(c, i18n.MsgRelayStreamIncomplete))) {
+			if claudeInfo.ResponseText.Len() == 0 {
+				return &dto.Usage{}, nil
+			}
+			completeClaudeStreamUsage(c, info, claudeInfo)
+			return claudeInfo.Usage, nil
+		}
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
