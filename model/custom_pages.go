@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,6 +16,8 @@ const (
 	MaxCustomPageNameLength = 30
 	MaxCustomPageURLLength  = 500
 )
+
+var customPageHexColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 type CustomPage struct {
 	Name           string `json:"name"`
@@ -64,9 +67,12 @@ func ParseCustomPages(raw string) ([]CustomPage, error) {
 	names := make(map[string]bool, len(pages))
 	for i := range pages {
 		switch pages[i].HighlightColor {
-		case "", "blue", "green", "purple", "orange", "red":
+		case "", "blue", "cyan", "teal", "green", "yellow", "orange", "purple", "pink", "red":
 		default:
-			return nil, fmt.Errorf("Unsupported highlight color")
+			if !customPageHexColorPattern.MatchString(pages[i].HighlightColor) {
+				return nil, fmt.Errorf("Unsupported highlight color")
+			}
+			pages[i].HighlightColor = strings.ToLower(pages[i].HighlightColor)
 		}
 		var err error
 		pages[i].Name, err = normalizeNavLabel("Page", pages[i].Name, MaxCustomPageNameLength)

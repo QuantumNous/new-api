@@ -32,6 +32,8 @@ func TestParseCustomPages(t *testing.T) {
 		{"null", `null`, "Custom pages must be a JSON array"},
 		{"invalid flag", `[{"name":"Bad","url":"https://example.com","adminOnly":"false"}]`, "Custom pages must be a JSON array"},
 		{"invalid color", `[{"name":"Bad","url":"https://example.com","highlightColor":"url(https://example.com)"}]`, "Unsupported highlight color"},
+		{"short hex color", `[{"name":"Bad","url":"https://example.com","highlightColor":"#12345"}]`, "Unsupported highlight color"},
+		{"invalid hex color", `[{"name":"Bad","url":"https://example.com","highlightColor":"#GGGGGG"}]`, "Unsupported highlight color"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -53,12 +55,16 @@ func TestParseCustomPages(t *testing.T) {
 			}
 		})
 	}
-	for _, color := range []string{"", "blue", "green", "purple", "orange", "red"} {
+	for _, color := range []string{"", "blue", "cyan", "teal", "green", "yellow", "orange", "purple", "pink", "red"} {
 		pages, err := ParseCustomPages(`[{"name":"Status","url":"https://example.com","highlight":true,"highlightColor":"` + color + `"}]`)
 		require.NoError(t, err)
 		require.Len(t, pages, 1)
 		assert.Equal(t, color, pages[0].HighlightColor)
 	}
+	hexPages, err := ParseCustomPages(`[{"name":"Hex","url":"https://example.com","highlight":true,"highlightColor":"#A1B2C3"}]`)
+	require.NoError(t, err)
+	require.Len(t, hexPages, 1)
+	assert.Equal(t, "#a1b2c3", hexPages[0].HighlightColor)
 	pages := make([]CustomPage, 21)
 	for i := range pages {
 		pages[i] = CustomPage{Name: fmt.Sprintf("Page %d", i), URL: "http://example.com"}
