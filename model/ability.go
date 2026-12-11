@@ -59,6 +59,27 @@ func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error)
 	return result.RowsAffected > 0, result.Error
 }
 
+// IsRequestPathServedForGroups reports whether an enabled channel for the
+// requested model or its routing name in groups accepts requestPath. Only
+// Advanced Custom channels restrict request paths, so the answer is true
+// unless every enabled candidate is an Advanced Custom channel without a
+// route for the path.
+func IsRequestPathServedForGroups(groups []string, modelName string, requestPath string) (bool, error) {
+	names := []string{modelName}
+	if normalized := ratio_setting.RoutingMatchModelName(modelName); normalized != "" && normalized != modelName {
+		names = append(names, normalized)
+	}
+	var abilities []Ability
+	if err := DB.Where(map[string]any{"group": groups, "model": names, "enabled": true}).Find(&abilities).Error; err != nil {
+		return false, err
+	}
+	if len(abilities) == 0 {
+		return true, nil
+	}
+	filters := []dto.ChannelFilter{{Kind: dto.FilterRequestPath, RequestPath: requestPath}}
+	return len(filterAbilitiesByConstraints(abilities, modelName, filters)) > 0, nil
+}
+
 func GetEnabledModels() []string {
 	var models []string
 	// Find distinct models

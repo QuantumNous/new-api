@@ -357,11 +357,18 @@ func TestDistributeModelAvailability(t *testing.T) {
 				require.NoError(t, db.Create(channel).Error)
 				require.NoError(t, channel.AddAbilities(db))
 			}
+			customChannel := &model.Channel{Type: constant.ChannelTypeAdvancedCustom, Key: "routing-test", Group: "default", Models: "custom-chat-only", Status: common.ChannelStatusEnabled}
+			customChannel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+				Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/chat/completions", Models: []string{"custom-chat-only"}}},
+			}})
+			require.NoError(t, db.Create(customChannel).Error)
+			require.NoError(t, customChannel.AddAbilities(db))
 			for _, cache := range []bool{false, true} {
 				common.MemoryCacheEnabled = cache
 				model.InitChannelCache()
 				for _, tc := range []struct {
 					name, group, model, path string
+					message                  string
 					tokenGroups              []string
 					status                   int
 					lookupFailure            bool
@@ -373,6 +380,9 @@ func TestDistributeModelAvailability(t *testing.T) {
 					{name: "normalized model in later auto group", group: "auto", model: "deepseek-flash@effort:max", status: http.StatusServiceUnavailable},
 					{name: "restricted auto groups", group: "auto", tokenGroups: []string{"default"}, model: "deepseek-flash", status: http.StatusNotFound},
 					{name: "enabled", group: "auto", model: "online", status: http.StatusNoContent},
+					{name: "advanced custom route", group: "default", model: "custom-chat-only", status: http.StatusNoContent},
+					{name: "advanced custom path without route", path: "/v1/messages", group: "default", model: "custom-chat-only", status: http.StatusNotFound, message: "No channel for model custom-chat-only supports the request path /v1/messages"},
+					{name: "auto advanced custom path without route", path: "/v1/messages", group: "auto", model: "custom-chat-only", status: http.StatusNotFound, message: "No channel for model custom-chat-only supports the request path /v1/messages"},
 					{name: "lookup error", group: "auto", model: "unknown", status: http.StatusServiceUnavailable, lookupFailure: true},
 					{name: "healthy group after lookup error", group: "auto", tokenGroups: []string{"vip", "default"}, model: "online", status: http.StatusNoContent, lookupFailure: true},
 				} {
@@ -410,7 +420,8 @@ func TestDistributeModelAvailability(t *testing.T) {
 						require.Equal(t, tc.status, w.Code, w.Body.String())
 						if tc.status == http.StatusNotFound {
 							assert.Contains(t, w.Body.String(), `"code":"model_not_found"`)
-							assert.Contains(t, w.Body.String(), "Model "+tc.model+" is not configured for any group available to this request")
+							message := common.GetStringIfEmpty(tc.message, "Model "+tc.model+" is not configured for any group available to this request")
+							assert.Contains(t, w.Body.String(), message)
 						}
 					})
 				}
