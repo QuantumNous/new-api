@@ -7852,6 +7852,11 @@
     "Uploaded, but activation failed.": "Версия загружена, но активировать её не удалось.",
     "Where the plugin suggests": "Где предлагает плагин",
     "Plugin routes": "Маршруты плагина",
-    "{{on}} of {{total}} on": "Включено {{on}} из {{total}}"
+    "{{on}} of {{total}} on": "Включено {{on}} из {{total}}",
+    "Cyan": "Бирюзовый",
+    "Teal": "Тёмно-бирюзовый",
+    "Yellow": "Жёлтый",
+    "Pink": "Розовый",
+    "Custom color": "Свой цвет"
   }
 }

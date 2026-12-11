@@ -22,6 +22,7 @@ import { customPagesSchema } from '@/features/custom-pages/lib/schema'
 
 import {
   buildCustomPageLinks,
+  customPageHighlightHex,
   customPageSlug,
   normalizeCustomPages,
   parseCustomPagesOption,
@@ -71,6 +72,34 @@ describe('custom page links', () => {
   })
 })
 
+describe('custom page colors', () => {
+  it('maps preset names and custom hex colors to a display color', () => {
+    expect(customPageHighlightHex('blue')).toBe('#3b82f6')
+    expect(customPageHighlightHex('#A1B2C3')).toBe('#a1b2c3')
+    expect(customPageHighlightHex('')).toBeUndefined()
+    expect(customPageHighlightHex(undefined)).toBeUndefined()
+    expect(customPageHighlightHex('invalid')).toBeUndefined()
+  })
+  it('accepts custom hex colors and rejects malformed ones', () => {
+    const custom = { ...page, highlightColor: '#A1B2C3' }
+    expect(customPagesSchema.safeParse({ pages: [custom] }).success).toBe(true)
+    expect(
+      parseCustomPagesOption(serializeCustomPages([custom]))
+    ).toEqual([{ ...page, highlightColor: '#a1b2c3' }])
+    expect(
+      normalizeCustomPages([{ ...page, highlightColor: '#12345' }])
+    ).toEqual([])
+    expect(
+      normalizeCustomPages([{ ...page, highlightColor: '#GGGGGG' }])
+    ).toEqual([])
+    expect(
+      customPagesSchema.safeParse({
+        pages: [{ ...page, highlightColor: 'invalid' }],
+      }).success
+    ).toBe(false)
+  })
+})
+
 describe('custom page options', () => {
   it('colors round-trip through options while legacy pages retain the theme default', () => {
     const colored = { ...page, highlightColor: 'purple' as const }
@@ -83,11 +112,6 @@ describe('custom page options', () => {
       normalizeCustomPages([{ ...page, highlightColor: 'invalid' }])
     ).toEqual([])
     expect(customPagesSchema.safeParse({ pages: [colored] }).success).toBe(true)
-    expect(
-      customPagesSchema.safeParse({
-        pages: [{ ...page, highlightColor: '#ffffff' }],
-      }).success
-    ).toBe(false)
   })
   it('normalization trims values, defaults flags and removes unsafe or malformed entries', () => {
     expect(

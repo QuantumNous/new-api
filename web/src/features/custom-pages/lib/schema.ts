@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import * as z from 'zod'
 
 import {
-  CUSTOM_PAGE_HIGHLIGHT_COLORS,
+  isCustomPageHighlightColor,
   isCustomPageURL,
   MAX_CUSTOM_PAGE_NAME_LENGTH,
   MAX_CUSTOM_PAGE_URL_LENGTH,
@@ -53,9 +53,8 @@ export const customPagesSchema = z
         adminOnly: z.boolean(),
         highlight: z.boolean(),
         highlightColor: z
-          .enum(CUSTOM_PAGE_HIGHLIGHT_COLORS, {
-            error: 'Unsupported highlight color',
-          })
+          .string()
+          .refine(isCustomPageHighlightColor, 'Unsupported highlight color')
           .optional(),
       })
     ),

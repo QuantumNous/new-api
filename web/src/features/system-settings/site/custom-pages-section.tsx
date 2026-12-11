@@ -34,14 +34,6 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
   customPagesSchema,
   type CustomPagesFormValues,
 } from '@/features/custom-pages/lib/schema'
@@ -59,17 +51,10 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { CustomPageColorField } from './custom-page-color-field'
 
 export function CustomPagesSection(props: { defaultValue: string }) {
   const { t } = useTranslation()
-  const colorOptions = [
-    { value: '', label: t('Follow theme') },
-    { value: 'blue', label: t('Blue') },
-    { value: 'green', label: t('Green') },
-    { value: 'purple', label: t('Purple') },
-    { value: 'orange', label: t('Orange') },
-    { value: 'red', label: t('Red') },
-  ]
   const updateOption = useUpdateOption()
   const defaultValues = useMemo(
     () => ({ pages: parseCustomPagesOption(props.defaultValue) }),
@@ -196,37 +181,16 @@ export function CustomPagesSection(props: { defaultValue: string }) {
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t('Highlight color')}</FormLabel>
-                      <Select
-                        items={colorOptions}
-                        name={field.name}
-                        value={field.value ?? ''}
-                        onValueChange={field.onChange}
-                        disabled={
-                          !pages[index]?.highlight || settings.isSubmitting
-                        }
-                      >
-                        <FormControl>
-                          <SelectTrigger
-                            ref={field.ref}
-                            onBlur={field.onBlur}
-                            className='w-full sm:w-48'
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent alignItemWithTrigger={false}>
-                          <SelectGroup>
-                            {colorOptions.map((option) => (
-                              <SelectItem
-                                key={option.value}
-                                value={option.value}
-                              >
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
+                      <FormControl>
+                        <CustomPageColorField
+                          value={field.value ?? ''}
+                          disabled={
+                            !pages[index]?.highlight || settings.isSubmitting
+                          }
+                          onBlur={field.onBlur}
+                          onChange={field.onChange}
+                        />
+                      </FormControl>
                       <FormMessage />
                     </FormItem>
                   )}

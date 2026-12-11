@@ -263,11 +263,12 @@ describe('custom page sidebar groups', () => {
 })
 
 it.each([
-  [undefined, 'bg-primary/10'],
-  ['purple', 'bg-purple-500/10'],
+  [undefined, 'bg-primary/10', ''],
+  ['purple', 'bg-[color-mix(in_srgb,var(--nav-highlight)_12%,transparent)]', '#a855f7'],
+  ['#E11D48', 'bg-[color-mix(in_srgb,var(--nav-highlight)_12%,transparent)]', '#e11d48'],
 ])(
   'highlight color %s is rendered and administrator-only entries disappear after a role downgrade',
-  async (highlightColor, backgroundClass) => {
+  async (highlightColor, backgroundClass, highlightHex) => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -309,13 +310,7 @@ it.each([
     const link = await screen.findByRole('link', { name: 'Private' })
     expect(link).toHaveAttribute('href', '/embed/private')
     expect(link).toHaveClass(backgroundClass)
-    if (highlightColor) {
-      expect(link).toHaveClass(
-        'data-active:bg-purple-500/20',
-        'data-active:hover:text-purple-700',
-        'dark:data-active:text-purple-300'
-      )
-    }
+    expect(link.style.getPropertyValue('--nav-highlight')).toBe(highlightHex)
     act(() =>
       useAuthStore.getState().auth.setUser({ id: 1, username: 'user', role: 1 })
     )

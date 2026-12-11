@@ -7852,6 +7852,11 @@
     "Uploaded, but activation failed.": "Đã tải lên phiên bản mới nhưng kích hoạt thất bại.",
     "Where the plugin suggests": "Theo gợi ý của plugin",
     "Plugin routes": "Tuyến của plugin",
-    "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}"
+    "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}",
+    "Cyan": "Xanh lơ",
+    "Teal": "Xanh mòng két",
+    "Yellow": "Vàng",
+    "Pink": "Hồng",
+    "Custom color": "Màu tùy chỉnh"
   }
 }

@@ -7852,6 +7852,11 @@
     "Uploaded, but activation failed.": "新版已上传，激活失败。",
     "Where the plugin suggests": "按插件建议",
     "Plugin routes": "插件路由",
-    "{{on}} of {{total}} on": "已开启 {{on}}/{{total}}"
+    "{{on}} of {{total}} on": "已开启 {{on}}/{{total}}",
+    "Cyan": "青色",
+    "Teal": "蓝绿色",
+    "Yellow": "黄色",
+    "Pink": "粉色",
+    "Custom color": "自定义颜色"
   }
 }

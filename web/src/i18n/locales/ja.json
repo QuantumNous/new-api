@@ -7852,6 +7852,11 @@
     "Uploaded, but activation failed.": "アップロードは完了しましたが、有効化に失敗しました。",
     "Where the plugin suggests": "プラグインの推奨どおり",
     "Plugin routes": "プラグインルート",
-    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン"
+    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン",
+    "Cyan": "シアン",
+    "Teal": "ティール",
+    "Yellow": "イエロー",
+    "Pink": "ピンク",
+    "Custom color": "カスタムカラー"
   }
 }

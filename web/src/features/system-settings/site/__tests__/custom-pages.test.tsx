@@ -139,6 +139,24 @@ it('disabling highlight retains the selected color for re-enabling', async () =>
   ).toHaveTextContent('Green')
 })
 
+it('custom hex colors are accepted and saved', async () => {
+  const user = userEvent.setup()
+  renderSettings([{ ...page, highlight: true }])
+  const custom = screen.getByRole('textbox', { name: 'Custom color' })
+  await user.type(custom, '#A1B2C3')
+  const color = screen.getByRole('combobox', { name: 'Highlight color' })
+  expect(color).toHaveTextContent('#A1B2C3')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'CustomPages',
+      value: JSON.stringify([
+        { ...page, highlight: true, highlightColor: '#A1B2C3' },
+      ]),
+    })
+  )
+})
+
 it('the color dropdown supports keyboard selection and returning to the theme default', async () => {
   const user = userEvent.setup()
   renderSettings([{ ...page, highlight: true }])

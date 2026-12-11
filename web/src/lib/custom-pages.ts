@@ -19,16 +19,44 @@ For commercial licensing, please contact support@quantumnous.com
 export const MAX_CUSTOM_PAGE_NAME_LENGTH = 30
 export const MAX_CUSTOM_PAGE_URL_LENGTH = 500
 
-export const CUSTOM_PAGE_HIGHLIGHT_COLORS = [
-  '',
-  'blue',
-  'green',
-  'purple',
-  'orange',
-  'red',
+export const CUSTOM_PAGE_HIGHLIGHT_PRESETS = [
+  { value: 'blue', hex: '#3b82f6', label: 'Blue' },
+  { value: 'cyan', hex: '#06b6d4', label: 'Cyan' },
+  { value: 'teal', hex: '#14b8a6', label: 'Teal' },
+  { value: 'green', hex: '#22c55e', label: 'Green' },
+  { value: 'yellow', hex: '#eab308', label: 'Yellow' },
+  { value: 'orange', hex: '#f97316', label: 'Orange' },
+  { value: 'purple', hex: '#a855f7', label: 'Purple' },
+  { value: 'pink', hex: '#ec4899', label: 'Pink' },
+  { value: 'red', hex: '#ef4444', label: 'Red' },
 ] as const
-export type CustomPageHighlightColor =
-  (typeof CUSTOM_PAGE_HIGHLIGHT_COLORS)[number]
+
+export type CustomPageHighlightColor = string
+
+export function isCustomPageHexColor(value: string): boolean {
+  return /^#[0-9a-f]{6}$/i.test(value)
+}
+
+export function isCustomPageHighlightColor(value: string): boolean {
+  return (
+    value === '' ||
+    CUSTOM_PAGE_HIGHLIGHT_PRESETS.some(
+      (preset) =>
+        preset.value ===
+        (value as (typeof CUSTOM_PAGE_HIGHLIGHT_PRESETS)[number]['value'])
+    ) ||
+    isCustomPageHexColor(value)
+  )
+}
+
+export function customPageHighlightHex(
+  value: string | undefined
+): string | undefined {
+  if (!value) return undefined
+  if (isCustomPageHexColor(value)) return value.toLowerCase()
+  return CUSTOM_PAGE_HIGHLIGHT_PRESETS.find((preset) => preset.value === value)
+    ?.hex
+}
 
 export type CustomPage = {
   name: string
@@ -72,7 +100,8 @@ export function normalizeCustomPages(value: unknown): CustomPage[] {
       (entry.adminOnly !== undefined && typeof entry.adminOnly !== 'boolean') ||
       (entry.highlight !== undefined && typeof entry.highlight !== 'boolean') ||
       (entry.highlightColor !== undefined &&
-        !CUSTOM_PAGE_HIGHLIGHT_COLORS.includes(entry.highlightColor))
+        (typeof entry.highlightColor !== 'string' ||
+          !isCustomPageHighlightColor(entry.highlightColor)))
     ) {
       continue
     }
@@ -94,7 +123,9 @@ export function normalizeCustomPages(value: unknown): CustomPage[] {
       url,
       adminOnly: entry.adminOnly ?? false,
       highlight: entry.highlight ?? false,
-      ...(entry.highlightColor ? { highlightColor: entry.highlightColor } : {}),
+      ...(entry.highlightColor
+        ? { highlightColor: entry.highlightColor.toLowerCase() }
+        : {}),
     })
   }
   return pages

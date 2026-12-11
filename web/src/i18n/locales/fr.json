@@ -7852,6 +7852,11 @@
     "Uploaded, but activation failed.": "Version envoyée, mais l’activation a échoué.",
     "Where the plugin suggests": "Là où le plugin le propose",
     "Plugin routes": "Routes du plugin",
-    "{{on}} of {{total}} on": "{{on}} sur {{total}} activées"
+    "{{on}} of {{total}} on": "{{on}} sur {{total}} activées",
+    "Cyan": "Cyan",
+    "Teal": "Sarcelle",
+    "Yellow": "Jaune",
+    "Pink": "Rose",
+    "Custom color": "Couleur personnalisée"
   }
 }

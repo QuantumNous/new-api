@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
-import { type ReactNode, useState, useEffect } from 'react'
+import { type CSSProperties, type ReactNode, useState, useEffect } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import {
@@ -46,6 +46,7 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { customPageHighlightHex } from '@/lib/custom-pages'
 import { cn } from '@/lib/utils'
 
 import { checkIsActive } from '../lib/url-utils'
@@ -57,16 +58,8 @@ import type {
 } from '../types'
 import { ChatPresetsItem } from './chat-presets-item'
 
-const highlightColors = {
-  blue: 'bg-blue-500/10 text-blue-700 hover:bg-blue-500/15 hover:text-blue-700 data-active:bg-blue-500/20 data-active:text-blue-700 data-active:hover:bg-blue-500/20 data-active:hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-300 dark:data-active:text-blue-300 dark:data-active:hover:text-blue-300',
-  green:
-    'bg-green-500/10 text-green-700 hover:bg-green-500/15 hover:text-green-700 data-active:bg-green-500/20 data-active:text-green-700 data-active:hover:bg-green-500/20 data-active:hover:text-green-700 dark:text-green-300 dark:hover:text-green-300 dark:data-active:text-green-300 dark:data-active:hover:text-green-300',
-  purple:
-    'bg-purple-500/10 text-purple-700 hover:bg-purple-500/15 hover:text-purple-700 data-active:bg-purple-500/20 data-active:text-purple-700 data-active:hover:bg-purple-500/20 data-active:hover:text-purple-700 dark:text-purple-300 dark:hover:text-purple-300 dark:data-active:text-purple-300 dark:data-active:hover:text-purple-300',
-  orange:
-    'bg-orange-500/10 text-orange-700 hover:bg-orange-500/15 hover:text-orange-700 data-active:bg-orange-500/20 data-active:text-orange-700 data-active:hover:bg-orange-500/20 data-active:hover:text-orange-700 dark:text-orange-300 dark:hover:text-orange-300 dark:data-active:text-orange-300 dark:data-active:hover:text-orange-300',
-  red: 'bg-red-500/10 text-red-700 hover:bg-red-500/15 hover:text-red-700 data-active:bg-red-500/20 data-active:text-red-700 data-active:hover:bg-red-500/20 data-active:hover:text-red-700 dark:text-red-300 dark:hover:text-red-300 dark:data-active:text-red-300 dark:data-active:hover:text-red-300',
-}
+const customHighlightClasses =
+  'bg-[color-mix(in_srgb,var(--nav-highlight)_12%,transparent)] text-[var(--nav-highlight)] hover:bg-[color-mix(in_srgb,var(--nav-highlight)_16%,transparent)] data-active:bg-[color-mix(in_srgb,var(--nav-highlight)_20%,transparent)]'
 
 /**
  * Sidebar navigation group component
@@ -134,6 +127,7 @@ function NavBadge({ children }: { children: ReactNode }) {
  */
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { isMobile, setOpenMobile } = useSidebar()
+  const highlightHex = customPageHighlightHex(item.highlightColor)
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -141,10 +135,15 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
         className={cn(
           item.highlight && 'font-semibold',
           item.highlight &&
-            (item.highlightColor
-              ? highlightColors[item.highlightColor]
+            (highlightHex
+              ? customHighlightClasses
               : 'text-primary bg-primary/10')
         )}
+        style={
+          highlightHex
+            ? ({ '--nav-highlight': highlightHex } as CSSProperties)
+            : undefined
+        }
         tooltip={item.title}
         render={
           <Link
