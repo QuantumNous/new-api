@@ -262,7 +262,7 @@ export function CustomPagesSection(props: { defaultValue: string }) {
           </fieldset>
           <p className='text-muted-foreground text-sm'>
             {t(
-              'Menu names must be unique; the page URL stays on the server for admin-only entries.'
+              'Menu names must be unique; admin-only page URLs are sent only to administrators.'
             )}
           </p>
         </SettingsForm>
