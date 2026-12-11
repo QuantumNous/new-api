@@ -180,15 +180,23 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	if helper.StreamEndedWithoutTerminal(info) {
 		// A stream that stopped before message_stop never reaches its own
 		// terminal state, so the response.completed below would claim a finish
-		// the upstream never sent. End it as response.failed instead, with the
-		// same billing as any other failure this handler reports.
-		if failResponsesStream(errors.New(i18n.T(c, i18n.MsgRelayStreamIncomplete))) {
-			if claudeInfo.ResponseText.Len() == 0 {
-				return &dto.Usage{}, nil
-			}
-			completeClaudeStreamUsage(c, info, claudeInfo)
-			return claudeInfo.Usage, nil
+		// the upstream never sent. Record the failure before writing the
+		// terminal frame: that write can fail because the client is already
+		// gone, and the recorded outcome must not depend on whether it landed.
+		info.StreamStatus.MarkFailed("server_error", "", 0)
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+		failResponsesStream(errors.New(i18n.T(c, i18n.MsgRelayStreamIncomplete)))
+		if streamErr != nil {
+			// Nobody is left to read an error status, and returning it would
+			// report the request as undelivered after the output above was
+			// sent; the delivered output still settles.
+			logger.LogError(c, common.LogText("failed to send the terminal event of a truncated stream: %s", streamErr.Error()))
 		}
+		if claudeInfo.ResponseText.Len() == 0 {
+			return &dto.Usage{}, nil
+		}
+		completeClaudeStreamUsage(c, info, claudeInfo)
+		return claudeInfo.Usage, nil
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)

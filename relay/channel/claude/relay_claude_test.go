@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -147,6 +149,7 @@ func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
 
 	start := `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":{"input_tokens":1000,"output_tokens":1}}}`
 	text := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`
+	startFrameText := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hello"}}`
 	messageStop := `{"type":"message_stop"}`
 
 	for _, tc := range []struct {
@@ -159,6 +162,9 @@ func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
 		{name: "claude message_stop completes the stream", format: types.RelayFormatClaude, events: []string{start, text, messageStop}, complete: true},
 		{name: "responses clean eof before message_stop", format: types.RelayFormatOpenAIResponses, events: []string{start, text}},
 		{name: "responses message_stop completes the stream", format: types.RelayFormatOpenAIResponses, events: []string{start, text, messageStop}, complete: true},
+		// The only text arrived inside the content_block_start frame: it reached
+		// the client, so the truncated stream is not a free failure.
+		{name: "responses clean eof after text in the start frame", format: types.RelayFormatOpenAIResponses, events: []string{start, startFrameText}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -211,6 +217,59 @@ func TestClaudeStreamTruncatedWithoutMessageStopEmitsError(t *testing.T) {
 			assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
 		})
 	}
+}
+
+// responsesTerminalFailingWriter accepts the content of a stream and fails only
+// the terminal failure event, the way a client that hangs up mid-response does.
+type responsesTerminalFailingWriter struct {
+	gin.ResponseWriter
+}
+
+func (w responsesTerminalFailingWriter) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("response.failed")) {
+		return 0, errors.New("write tcp 192.0.2.10:443: broken pipe")
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+// The outcome of a truncated stream must not depend on whether its terminal
+// event could be written: the client may be gone already, and the request is
+// still a failure that has to reach the log and the stream status.
+func TestClaudeResponsesStreamTruncatedRecordsFailureWhenTheTerminalWriteFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	body := "data: " + `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":{"input_tokens":1000,"output_tokens":1}}}` + "\n\n" +
+		"data: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}` + "\n\n"
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Writer = responsesTerminalFailingWriter{ResponseWriter: c.Writer}
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAIResponses,
+		IsStream:    true,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"},
+	}
+	info.SetEstimatePromptTokens(1200)
+
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	usage, apiErr := ClaudeResponsesStreamHandler(c, resp, info)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+
+	assert.True(t, info.StreamStatus.ResponseFailed(), "the failure must be recorded even when its event cannot be sent")
+	assert.Positive(t, usage.CompletionTokens, "delivered output must still be billed")
+	assert.Contains(t, recorder.Body.String(), "hello")
+	assert.NotContains(t, recorder.Body.String(), "event: response.failed\n")
 }
 
 func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {

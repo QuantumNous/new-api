@@ -566,6 +566,12 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 		claudeInfo.Done = true
 	} else if claudeResponse.Type == "content_block_start" {
+		// A text block can arrive with its first text in the start frame; that
+		// text is forwarded to the client, so it belongs to the response's
+		// output like any delta.
+		if block := claudeResponse.ContentBlock; block != nil && block.Type == "text" && block.Text != nil {
+			claudeInfo.ResponseText.WriteString(*block.Text)
+		}
 		// Tool calls are most of an agent turn's output; count them for usage fallback.
 		if block := claudeResponse.ContentBlock; block != nil && block.Type == "tool_use" {
 			claudeInfo.ResponseText.WriteString(block.Name)
