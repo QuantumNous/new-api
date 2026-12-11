@@ -47,7 +47,7 @@ func normalizeExternalNavURL(kind, target string, maxLen int) (string, error) {
 		return "", fmt.Errorf("%s URL cannot exceed %d characters", kind, maxLen)
 	}
 	parsed, err := url.Parse(target)
-	if err != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || strings.Contains(target, "\\") || strings.ContainsFunc(target, unicode.IsSpace) {
+	if err != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || strings.Contains(target, "\\") || strings.ContainsFunc(target, unicode.IsSpace) {
 		return "", fmt.Errorf("%s URL must be an absolute http:// or https:// URL with a host", kind)
 	}
 	return target, nil

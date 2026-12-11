@@ -25,6 +25,7 @@ func TestParseCustomPages(t *testing.T) {
 		{"missing host", `[{"name":"Bad","url":"https:///page"}]`, "Page URL must be an absolute http:// or https:// URL with a host"},
 		{"relative URL", `[{"name":"Bad","url":"/page"}]`, "Page URL must be an absolute http:// or https:// URL with a host"},
 		{"empty hostname", `[{"name":"Bad","url":"https://:443"}]`, "Page URL must be an absolute http:// or https:// URL with a host"},
+		{"URL with credentials", `[{"name":"Bad","url":"https://user:pass@example.com"}]`, "Page URL must be an absolute http:// or https:// URL with a host"},
 		{"empty URL", `[{"name":"Bad","url":" "}]`, "Page URL is required"},
 		{"long URL", `[{"name":"Bad","url":"https://example.com/` + strings.Repeat("a", 500) + `"}]`, "Page URL cannot exceed 500 characters"},
 		{"object", `{}`, "Custom pages must be a JSON array"},
