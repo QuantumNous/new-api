@@ -15,13 +15,30 @@ const (
 	CustomPagesOptionKey    = "CustomPages"
 	MaxCustomPageNameLength = 30
 	MaxCustomPageURLLength  = 500
+	MaxCustomPages          = 50
 )
 
 var customPageHexColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
+var customPageIcons = map[string]bool{
+	"pages":    true,
+	"link":     true,
+	"globe":    true,
+	"book":     true,
+	"chart":    true,
+	"server":   true,
+	"terminal": true,
+	"cloud":    true,
+	"database": true,
+	"activity": true,
+	"users":    true,
+	"shopping": true,
+}
+
 type CustomPage struct {
 	Name           string `json:"name"`
 	URL            string `json:"url"`
+	Icon           string `json:"icon,omitempty"`
 	AdminOnly      bool   `json:"adminOnly"`
 	Highlight      bool   `json:"highlight"`
 	HighlightColor string `json:"highlightColor,omitempty"`
@@ -64,8 +81,15 @@ func ParseCustomPages(raw string) ([]CustomPage, error) {
 	if err := common.UnmarshalJsonStr(raw, &pages); err != nil || pages == nil {
 		return nil, fmt.Errorf("Custom pages must be a JSON array")
 	}
+	if len(pages) > MaxCustomPages {
+		return nil, fmt.Errorf("Too many custom pages")
+	}
 	names := make(map[string]bool, len(pages))
+	urls := make(map[string]bool, len(pages))
 	for i := range pages {
+		if pages[i].Icon != "" && !customPageIcons[pages[i].Icon] {
+			return nil, fmt.Errorf("Unsupported page icon")
+		}
 		switch pages[i].HighlightColor {
 		case "", "blue", "cyan", "teal", "green", "yellow", "orange", "purple", "pink", "red":
 		default:
@@ -88,6 +112,11 @@ func ParseCustomPages(raw string) ([]CustomPage, error) {
 			return nil, fmt.Errorf("Menu names must be unique")
 		}
 		names[name] = true
+		url := strings.ToLower(pages[i].URL)
+		if urls[url] {
+			return nil, fmt.Errorf("Page URLs must be unique")
+		}
+		urls[url] = true
 	}
 	return pages, nil
 }

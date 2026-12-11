@@ -16,6 +16,8 @@ func TestParseCustomPages(t *testing.T) {
 		{"empty array", "[]", ""},
 		{"normal", `[{"name":" 状态页 ","url":" https://status.example.com ","adminOnly":false,"highlight":true}]`, ""},
 		{"duplicate", `[{"name":"Status","url":"https://a.example"},{"name":" status ","url":"https://b.example"}]`, "Menu names must be unique"},
+		{"duplicate URL", `[{"name":"A","url":"https://example.com"},{"name":"B","url":"https://EXAMPLE.com"}]`, "Page URLs must be unique"},
+		{"invalid icon", `[{"name":"A","url":"https://example.com","icon":"evil"}]`, "Unsupported page icon"},
 		{"long rune name", `[{"name":"` + strings.Repeat("页", 31) + `","url":"https://example.com"}]`, "Page name cannot exceed 30 characters"},
 		{"empty name", `[{"name":" ","url":"https://example.com"}]`, "Page name is required"},
 		{"newline name", "[{\"name\":\"Status\\n\",\"url\":\"https://example.com\"}]", "Page name cannot contain newlines or tabs"},
@@ -67,7 +69,7 @@ func TestParseCustomPages(t *testing.T) {
 	assert.Equal(t, "#a1b2c3", hexPages[0].HighlightColor)
 	pages := make([]CustomPage, 21)
 	for i := range pages {
-		pages[i] = CustomPage{Name: fmt.Sprintf("Page %d", i), URL: "http://example.com"}
+		pages[i] = CustomPage{Name: fmt.Sprintf("Page %d", i), URL: fmt.Sprintf("http://example.com/%d", i)}
 	}
 	raw, err := common.Marshal(pages)
 	require.NoError(t, err)
@@ -75,6 +77,20 @@ func TestParseCustomPages(t *testing.T) {
 	parsed, err := ParseCustomPages(string(raw))
 	require.NoError(t, err)
 	assert.Equal(t, pages, parsed)
+
+	iconPages, err := ParseCustomPages(`[{"name":"Icon","url":"https://example.com","icon":"globe"}]`)
+	require.NoError(t, err)
+	require.Len(t, iconPages, 1)
+	assert.Equal(t, "globe", iconPages[0].Icon)
+
+	tooMany := make([]CustomPage, MaxCustomPages+1)
+	for i := range tooMany {
+		tooMany[i] = CustomPage{Name: fmt.Sprintf("Page %d", i), URL: fmt.Sprintf("https://example.com/%d", i)}
+	}
+	raw, err = common.Marshal(tooMany)
+	require.NoError(t, err)
+	_, err = ParseCustomPages(string(raw))
+	require.EqualError(t, err, "Too many custom pages")
 }
 
 func TestGetCustomPagesForRole(t *testing.T) {
