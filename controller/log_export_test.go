@@ -153,11 +153,41 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
 
+			t.Run("usage statistics", verifyLogStatsUserScope)
+
 			t.Run("database outage", func(t *testing.T) {
 				verifyDatabaseOutageResponses(t, query)
 			})
 		})
 	}
+}
+
+func verifyLogStatsUserScope(t *testing.T) {
+	const username = "usage%"
+	now := time.Now().Unix()
+	logs := []model.Log{
+		{UserId: 41, Username: "before-rename", Type: model.LogTypeConsume, CreatedAt: now - 300, Quota: 11},
+		{UserId: 41, Username: username, Type: model.LogTypeConsume, CreatedAt: now, Quota: 2, PromptTokens: 3, CompletionTokens: 4},
+		{UserId: 42, Username: "usage-team", Type: model.LogTypeConsume, CreatedAt: now - 300, Quota: 23},
+		{UserId: 42, Username: "usage-team", Type: model.LogTypeConsume, CreatedAt: now, Quota: 5, PromptTokens: 8, CompletionTokens: 2},
+	}
+	require.NoError(t, model.LOG_DB.Create(&logs).Error)
+
+	selfStat := func(c *gin.Context) {
+		c.Set("username", username)
+		GetLogsSelfStat(c)
+	}
+	historical := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-600, now-120)
+	own := callLogHandler(t, selfStat, 41, common.RoleCommonUser, historical)[0]
+	require.Equal(t, true, own["success"])
+	assert.Equal(t, map[string]any{"quota": 11.0, "rpm": 1.0, "tpm": 7.0}, own["data"])
+
+	missingID := callLogHandler(t, selfStat, 0, common.RoleCommonUser, "")[0]
+	assert.Equal(t, false, missingID["success"])
+
+	admin := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, "username=usage%25")[0]
+	require.Equal(t, true, admin["success"])
+	assert.Equal(t, map[string]any{"quota": 30.0, "rpm": 2.0, "tpm": 17.0}, admin["data"])
 }
 
 // Return the same transport error a driver reports during an outage, including
