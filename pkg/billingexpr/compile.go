@@ -131,6 +131,7 @@ var compileEnvPrototypeV1 = map[string]any{
 	"c":           float64(0),
 	"len":         float64(0),
 	"cr":          float64(0),
+	"cr_exp":      float64(0),
 	"cc":          float64(0),
 	"cc1h":        float64(0),
 	"cc12h":       float64(0),
@@ -139,6 +140,7 @@ var compileEnvPrototypeV1 = map[string]any{
 	"img_o":       float64(0),
 	"ai":          float64(0),
 	"ao":          float64(0),
+	"r":           float64(0),
 	"tier":        func(string, float64) float64 { return 0 },
 	"fixed":       func(float64) float64 { return 0 },
 	"_trace":      func(int, bool, float64) float64 { return 1 },
@@ -325,7 +327,7 @@ func UsedVarsByHash(exprStr, hash string) map[string]bool {
 // chatQuantityVars are the quantities a chat request fills: the token counts of
 // its response and the image count it asks for. Task usage billing has none of
 // them, so there the token counts would read 0 and image_count 1.
-var chatQuantityVars = []string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "img", "img_cr", "img_o", "ai", "ao", "image_count"}
+var chatQuantityVars = []string{"p", "c", "len", "cr", "cr_exp", "cc", "cc1h", "cc12h", "img", "img_cr", "img_o", "ai", "ao", "r", "image_count"}
 
 // UsesChatQuantities reports whether an expression reads a chat request
 // quantity, including in branches the current request would not evaluate.

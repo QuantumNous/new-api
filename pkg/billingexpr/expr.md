@@ -32,7 +32,8 @@ Powered by [expr-lang/expr](https://github.com/expr-lang/expr). Expressions are 
 |------|------|
 | `p` | 输入 token 数（**计价用**）。**自动排除**表达式中单独计价的子类别（见下方说明） |
 | `len` | 输入上下文总长度（**条件判断用**）。不受自动排除影响，始终反映完整输入长度。非 Claude：等于原始 `prompt_tokens`；Claude：等于文本输入 + 缓存读取 + 缓存创建 |
-| `cr` | 缓存命中（读取）token 数 |
+| `cr` | 缓存命中（读取）token 数；当表达式同时引用 `cr_exp` 时，代表剩余（如隐式）缓存命中 token 数 |
+| `cr_exp` | 显式缓存命中（读取）token 数；只有表达式显式引用且上游明确报告 `cache_type: "ephemeral"` 时才从 `cr` 拆分 |
 | `cc` | 缓存创建 token 数（Claude 5分钟 TTL / OpenAI 30分钟 TTL / 通用） |
 | `cc1h` | 缓存创建 token 数 — 1小时 TTL（Claude 专用） |
 | `cc12h` | 缓存创建 token 数 — 12小时 TTL（OpenAI 专用） |
@@ -47,6 +48,7 @@ Powered by [expr-lang/expr](https://github.com/expr-lang/expr). Expressions are 
 | `c` | 输出 token 数。**自动排除**表达式中单独计价的子类别（见下方说明） |
 | `img_o` | 图片输出 token 数 |
 | `ao` | 音频输出 token 数 |
+| `r` | 思考 / 推理输出 token 数（`reasoning_tokens` / `thinking_tokens`）；只有表达式显式引用且明细有效时才从 `c` 中拆分 |
 
 #### `p` 和 `c` 的自动排除机制
 
@@ -97,6 +99,16 @@ Anthropic 的独立缓存计数语义不采用这一 OpenAI 图片拆分。
 求值失败回退预扣时不伪造实际用量；固定价格和未引用 `img_cr` 的表达式不新增这些字段。
 文本/图片日志的 `cache_tokens` 继续保留上游缓存总量。Images 的 `output_tokens` 是图片输出，
 内置图片价格使用 `c`，无需上游额外报告 `output_tokens_details.image_tokens`。
+
+#### 显式缓存（`cr_exp`）与思考输出（`r`）
+
+部分供应商（如阿里云百炼 / DashScope Qwen 系列）对缓存命中区分**显式缓存**（`cache_type: "ephemeral"`，通常 1 折）与**隐式缓存**（自动前缀匹配，通常 2 折），并对开启深度思考的请求区分输出单价：
+
+- **`cr_exp`（可选显式缓存读取）**：仅当表达式引用 `cr_exp` 且上游明确报告 `cache_type: "ephemeral"`（位于 `prompt_tokens_details.cache_type`、`input_tokens_details.cache_type` 或 `usage.cache_type`）时，非图片的缓存读取 token 才移入 `cr_exp` 并从 `cr` 与 `p` 中扣除；上游未报告 `cache_type` 或为隐式缓存时 `cr_exp = 0`，缓存总量保留在 `cr` 中按常规/隐式缓存单价计费，不会因缺失标签而少算。
+- **`r`（可选思考/推理输出）**：仅当表达式引用 `r` 且上游报告合法的 `completion_tokens_details.reasoning_tokens`（或 Gemini `thoughtsTokenCount`、Claude `output_tokens_details.thinking_tokens`）时，`r` 从 `c` 中扣除；非法或越界明细回退为 `r = 0` 并保留在 `c` 中。
+  - 思考与普通输出不同单价：`tier("standard", p * 0.2 + c * 0.5 + r * 2.0)`
+  - 开启思考时**整段输出**切换单价（如百炼 `qwen-plus`）：
+    `r > 0 || param("enable_thinking") == true ? tier("thinking", p * 0.115 + (c + r) * 1.147) : tier("standard", p * 0.115 + c * 0.287)`
 
 ### 旧定价转换
 
