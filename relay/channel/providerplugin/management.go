@@ -150,6 +150,51 @@ func FetchModelList(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *re
 	}
 }
 
+// ReadResource retries a rejected GET once with a renewed credential.
+// Both attempts share the read deadline. Only a success reaches the renderer.
+func ReadResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *relaycommon.RelayInfo, path string, client ManagementClient) (int, []byte, error) {
+	step := jsplugin.ConvertedRequest{Path: path, Method: http.MethodGet}
+	requestURL, err := managementURL(info.ChannelBaseUrl, step)
+	if err != nil {
+		return 0, nil, err
+	}
+	a, err := managementAdaptor(ctx, plugin, info)
+	if err != nil {
+		return 0, nil, err
+	}
+	renewed := false
+	for {
+		header := http.Header{}
+		if a.credential == nil && info.ApiKey != "" && !plugin.HasProviderHook("signRequest") && !plugin.HasProviderHook("exchangeKey") {
+			header.Set("Authorization", "Bearer "+info.ApiKey)
+		}
+		resp, err := a.sendManagement(ctx, info, requestURL, header, step, client)
+		if err != nil {
+			return 0, nil, err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			raw, err := readLimited(resp, 1<<20)
+			return resp.StatusCode, raw, err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized || !a.canRenew() {
+			return resp.StatusCode, nil, errors.New("upstream read failed")
+		}
+		if renewed || ctx.Err() != nil {
+			// An exchanged token may have no expiry. Never cache one the
+			// vendor rejected, even when this read has no more retries.
+			if a.credential == nil {
+				service.InvalidatePluginKeyToken(plugin, info.ChannelId, info.ApiKey, a.config, info.ChannelBaseUrl, a.token)
+			}
+			return resp.StatusCode, nil, errors.New("upstream read unauthorized")
+		}
+		renewed = true
+		if err := a.renewManagement(ctx, info); err != nil {
+			return resp.StatusCode, nil, err
+		}
+	}
+}
+
 // QueryBalance queries a channel's balance with the plugin's
 // buildBalanceRequest and parseBalance, which may chain more requests. A
 // request's path joins the channel base URL; its url must be on the base URL
@@ -169,7 +214,7 @@ func QueryBalance(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *rela
 	state := step.State
 	renewed := false
 	for followUps := 0; ; {
-		requestURL, err := balanceURL(info.ChannelBaseUrl, step)
+		requestURL, err := managementURL(info.ChannelBaseUrl, step)
 		if err != nil {
 			return jsplugin.BalanceResult{}, err
 		}
@@ -208,9 +253,8 @@ func QueryBalance(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *rela
 	}
 }
 
-// balanceURL is the address of a balance request: its url, or its path on
-// the channel base URL.
-func balanceURL(baseURL string, step jsplugin.ConvertedRequest) (string, error) {
+// managementURL resolves the address of a balance or native read request.
+func managementURL(baseURL string, step jsplugin.ConvertedRequest) (string, error) {
 	if step.URL != "" {
 		return step.URL, nil
 	}
@@ -225,8 +269,13 @@ func balanceURL(baseURL string, step jsplugin.ConvertedRequest) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + path.Path
-	base.RawPath = ""
+	// Join escaped paths so that an encoded slash stays inside its segment,
+	// including when the base URL itself ends in one.
+	base.RawPath = strings.TrimRight(base.EscapedPath(), "/") + path.EscapedPath()
+	base.Path, err = url.PathUnescape(base.RawPath)
+	if err != nil {
+		return "", err
+	}
 	base.RawQuery = path.RawQuery
 	return base.String(), nil
 }

@@ -48,7 +48,8 @@ const previewSchemas = {
     z.object({
       method: nonemptyString,
       path: nonemptyString,
-      type: z.enum(['submit', 'query', 'dynamic']),
+      type: z.enum(['submit', 'query', 'dynamic', 'read']),
+      source: z.enum(['models', 'upstream']).optional(),
       models: z.array(nonemptyString).optional(),
     })
   ),

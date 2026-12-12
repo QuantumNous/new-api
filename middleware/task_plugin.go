@@ -107,6 +107,37 @@ func NativeRouteCredential(pluginKeys ...string) gin.HandlerFunc {
 	}
 }
 
+// NativeReadCredential accepts exactly one gateway credential on a read
+// route. Vendor header support is opt-in and never changes task requests.
+func NativeReadCredential(authHeader string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		header := c.Request.Header
+		keys := header.Values("Api-Key")
+		header.Del("Api-Key")
+		auth := header.Values("Authorization")
+		if len(keys) == 1 && authHeader == "api-key" && len(auth) == 0 {
+			header.Set("Authorization", "Bearer "+strings.TrimSpace(keys[0]))
+		} else if len(keys) != 0 || len(auth) != 1 {
+			abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
+		scheme, token, ok := strings.Cut(header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " ,\t") ||
+			c.Request.URL.Query().Has("key") {
+			abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
+		// Do not let TokenAuth infer an alternative credential from a
+		// vendor-like URL or a WebSocket subprotocol.
+		for _, name := range []string{"X-Api-Key", "X-Goog-Api-Key", "Mj-Api-Secret", "Sec-Websocket-Protocol"} {
+			header.Del(name)
+		}
+		header.Set("Authorization", "Bearer "+token)
+		c.Next()
+	}
+}
+
 // PrepareTaskPluginRoute resolves and executes the pinned declarative route.
 // Query requests terminate here so channel distribution and billing are never
 // entered; submit requests continue through the remaining route handlers.
