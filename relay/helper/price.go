@@ -414,11 +414,42 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, err
 	}
 
+	// A zero-priced expression means the model is free, mirroring the
+	// modelRatio == 0 / modelPrice == 0 checks on the ratio and per-call
+	// paths. It only applies when free-model pre-consume is disabled:
+	// EnableFreeModelPreConsume is what decides whether a free model still has
+	// to pass the wallet balance check, and the ratio path reads it the same
+	// way.
+	//
+	// rawCost == 0 alone is not proof of a free model: the estimate runs with
+	// completion, cache and media tokens at zero, so an expression such as
+	// `tier("base", c * 2)` also estimates to zero while charging for
+	// completion at settlement. PricesAtZero decides from the expression's
+	// structure whether it can ever charge anything.
+	//
+	// The verdict covers the expression only. Settlement can add a tool-call
+	// surcharge on top of it, which the expression knows nothing about: a
+	// billed model name ending in "search-preview" carries one per request
+	// outside Responses, and a Responses request carries one per built-in tool
+	// the upstream actually calls. A request admitted on this verdict alone can
+	// therefore settle positive against an empty wallet. Closing that gap means
+	// gating admission on what settlement may add, which cannot be known before
+	// the response; until then the verdict stays scoped to the expression.
 	freeModel := false
+	zeroPricedExpression := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 		if groupRatioInfo.GroupRatio == 0 {
 			preConsumedQuota = 0
 			freeModel = true
+		}
+		// Classify the expression independently of the group ratio. A
+		// zero-ratio group makes the request free on its own, but the request
+		// may still be routed to a paid group afterwards, and then
+		// PrepareTieredBillingForSelectedGroup needs the expression's own
+		// verdict to keep a genuinely zero-priced request from being gated.
+		if rawCost == 0 && billingexpr.PricesAtZero(exprStr, exprHash) {
+			freeModel = true
+			zeroPricedExpression = true
 		}
 	}
 
@@ -439,6 +470,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		EstimatedFixedPrice:       trace.FixedPrice,
 		QuotaPerUnit:              common.QuotaPerUnit,
 		ExprVersion:               billingexpr.ExprVersion(exprStr),
+		ZeroPricedExpression:      zeroPricedExpression,
 	}
 	info.TieredBillingSnapshot = snapshot
 	info.BillingRequestInput = &requestInput
