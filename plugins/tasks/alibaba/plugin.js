@@ -23,6 +23,29 @@ const WAN_MODELS = {
   "wanx2.1-i2v-turbo": { kind: "image", resolutions: ["480P", "720P"], defaultResolution: "720P", durations: [3, 4, 5] },
 };
 
+// HappyHorse shares the DashScope video task API with Wan but not its
+// parameters: no prompt rewriting, nine aspect ratios, 3-15 second clips, and
+// fixed input media per model. 1.0 renders 720P and 1080P only.
+// https://help.aliyun.com/zh/model-studio/happyhorse-text-to-video-api-reference
+// https://help.aliyun.com/zh/model-studio/happyhorse-image-to-video-api-reference
+// https://help.aliyun.com/zh/model-studio/happyhorse-reference-to-video-api-reference
+// media maps each accepted input.media type to its [min, max] count; images
+// names the type the unified image fields become.
+const HAPPYHORSE_T2V = { prompt: true, ratio: true, media: {} };
+const HAPPYHORSE_I2V = { media: { first_frame: [1, 1] }, images: "first_frame" };
+const HAPPYHORSE_R2V = { prompt: true, ratio: true, media: { reference_image: [1, 9] }, images: "reference_image" };
+const HAPPYHORSE_RESOLUTIONS = ["480P", "720P", "1080P"];
+const HAPPYHORSE_1_0_RESOLUTIONS = ["720P", "1080P"];
+const HAPPYHORSE_MODELS = {
+  "happyhorse-1.1-t2v": { kind: "happyhorse", resolutions: HAPPYHORSE_RESOLUTIONS, ...HAPPYHORSE_T2V },
+  "happyhorse-1.1-i2v": { kind: "happyhorse", resolutions: HAPPYHORSE_RESOLUTIONS, ...HAPPYHORSE_I2V },
+  "happyhorse-1.1-r2v": { kind: "happyhorse", resolutions: HAPPYHORSE_RESOLUTIONS, ...HAPPYHORSE_R2V },
+  "happyhorse-1.0-t2v": { kind: "happyhorse", resolutions: HAPPYHORSE_1_0_RESOLUTIONS, ...HAPPYHORSE_T2V },
+  "happyhorse-1.0-i2v": { kind: "happyhorse", resolutions: HAPPYHORSE_1_0_RESOLUTIONS, ...HAPPYHORSE_I2V },
+  "happyhorse-1.0-r2v": { kind: "happyhorse", resolutions: HAPPYHORSE_1_0_RESOLUTIONS, ...HAPPYHORSE_R2V },
+};
+const HAPPYHORSE_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4", "9:21", "21:9"];
+
 // HTTP contracts (SDK synchronous calls can also wrap polling):
 // https://help.aliyun.com/zh/model-studio/text-to-image-v2-api-reference
 // https://help.aliyun.com/zh/model-studio/wan-image-generation-api-reference
@@ -222,7 +245,7 @@ export const meta = {
     en: "Alibaba Cloud Bailian image and video generation (Wan, Qwen-Image, Z-Image)",
     zh: "阿里云百炼图片与视频生成（万相、千问图像、Z-Image）",
   },
-  version: "1.5.0",
+  version: "1.6.0",
   author: { name: "QuantumNous" },
   channelTypes: [17],
   // Literal metadata also supports the dashboard's static script preview.
@@ -250,6 +273,12 @@ export const meta = {
     "wanx2.1-t2v-turbo",
     "wanx2.1-i2v-plus",
     "wanx2.1-i2v-turbo",
+    "happyhorse-1.1-t2v",
+    "happyhorse-1.1-i2v",
+    "happyhorse-1.1-r2v",
+    "happyhorse-1.0-t2v",
+    "happyhorse-1.0-i2v",
+    "happyhorse-1.0-r2v",
     "wan2.7-image-pro",
     "wan2.7-image",
     "wan2.6-image",
@@ -288,6 +317,8 @@ export const meta = {
     },
     { models: Z_IMAGE_MODELS, schema: Z_IMAGE_USAGE_SCHEMA },
     { models: QWEN_IMAGE3_MODELS, schema: QWEN_IMAGE3_USAGE_SCHEMA },
+    { models: Object.keys(HAPPYHORSE_MODELS).filter((name) => HAPPYHORSE_MODELS[name].resolutions === HAPPYHORSE_RESOLUTIONS), schema: wanVideoUsageSchema(HAPPYHORSE_RESOLUTIONS, false) },
+    { models: Object.keys(HAPPYHORSE_MODELS).filter((name) => HAPPYHORSE_MODELS[name].resolutions === HAPPYHORSE_1_0_RESOLUTIONS), schema: wanVideoUsageSchema(HAPPYHORSE_1_0_RESOLUTIONS, false) },
   ].concat(wanVideoUsageProfiles()),
   // DashScope's own paths, which the gateway also serves under /alibaba, each
   // beside its /ali address, the form every gateway release serves.
@@ -369,7 +400,7 @@ export const meta = {
   ],
   protocols: [
     { name: "openai_responses", supports: ["stream", "sync", "background"] },
-    { name: "openai_video", models: Object.keys(WAN_MODELS).concat(["wan2.7-t2v-2026-04-25", "wan2.7-t2v-2026-06-12", "wan2.7-i2v-2026-04-25"]) },
+    { name: "openai_video", models: Object.keys(WAN_MODELS).concat(["wan2.7-t2v-2026-04-25", "wan2.7-t2v-2026-06-12", "wan2.7-i2v-2026-04-25"], Object.keys(HAPPYHORSE_MODELS)) },
     { name: "openai_image", models: Object.keys(IMAGE_MODELS).concat(IMAGE_MODEL_SNAPSHOTS) },
   ],
 };
@@ -470,6 +501,7 @@ function modelKey(model) {
 
 function modelProfile(model) {
   const key = modelKey(model);
+  if (Object.prototype.hasOwnProperty.call(HAPPYHORSE_MODELS, key)) return HAPPYHORSE_MODELS[key];
   if (!Object.prototype.hasOwnProperty.call(WAN_MODELS, key)) throw new Error("unsupported Wan model: " + model);
   return WAN_MODELS[key];
 }
@@ -854,6 +886,7 @@ function convert(ctx) {
   const req = ctx.requestBody;
   const upstreamModel = ctx.upstreamModel || req.model;
   const profile = modelProfile(upstreamModel);
+  if (profile.kind === "happyhorse") return convertHappyHorse(req, upstreamModel, profile);
   const metadata = objectValue(req.metadata, "metadata");
   if (metadata.model !== undefined && metadata.model !== upstreamModel) throw new Error("can't change model with metadata");
   const input = {};
@@ -971,6 +1004,89 @@ function convert(ctx) {
   } else if (!trimmed(input.prompt)) {
     throw new Error("input is required");
   }
+  return { model: upstreamModel, input: input, parameters: parameters };
+}
+
+// The client's prompt, images and options, with native input and parameters
+// taking precedence as for Wan. Resolution, duration and the ratio where the
+// model takes one are always sent, so the billed facts are the ones DashScope
+// receives.
+function convertHappyHorse(req, upstreamModel, profile) {
+  const metadata = objectValue(req.metadata, "metadata");
+  if (metadata.model !== undefined && metadata.model !== upstreamModel) throw new Error("can't change model with metadata");
+  const nativeInput = objectValue(metadata.input, "metadata.input");
+  const input = {};
+  for (const key of ["prompt", "media", "img_url", "image_url", "first_frame_url"]) {
+    if (req[key] !== undefined) input[key] = req[key];
+  }
+  Object.assign(input, nativeInput);
+  const nativeParameters = objectValue(metadata.parameters, "metadata.parameters");
+  const parameters = {};
+  for (const key of ["resolution", "ratio", "watermark", "seed"]) {
+    if (req[key] !== undefined) parameters[key] = req[key];
+  }
+  Object.assign(parameters, nativeParameters);
+  if (parameters.watermark != null && typeof parameters.watermark !== "boolean") throw new Error("watermark must be a boolean");
+  if (parameters.seed != null && (!Number.isInteger(parameters.seed) || parameters.seed < 0 || parameters.seed > 2147483647))
+    throw new Error("seed must be an integer between 0 and 2147483647");
+
+  const sizeValue = nativeParameters.size ?? req.size;
+  const size = sizeValue == null || sizeValue === "" ? {} : videoSize(sizeValue);
+  delete parameters.size;
+  parameters.resolution = normalizeResolution(parameters.resolution ?? size.resolution ?? "1080P");
+  if (!profile.resolutions.includes(parameters.resolution))
+    throw new Error(upstreamModel + " resolution must be one of " + profile.resolutions.join(", "));
+  if (profile.ratio) {
+    parameters.ratio = parameters.ratio ?? size.ratio ?? "16:9";
+    if (!HAPPYHORSE_RATIOS.includes(parameters.ratio)) throw new Error(upstreamModel + " ratio must be one of " + HAPPYHORSE_RATIOS.join(", "));
+  } else {
+    delete parameters.ratio; // The first frame sets the aspect ratio.
+  }
+
+  const rawDuration = nativeParameters.duration ?? (req.auto_duration === true ? -1 : (req.duration ?? req.seconds));
+  if (rawDuration != null && ((typeof rawDuration !== "number" && typeof rawDuration !== "string") || String(rawDuration).trim() === ""))
+    throw new Error("duration must be a number");
+  const duration = rawDuration == null ? 5 : Number(rawDuration);
+  if (!Number.isInteger(duration) || duration < 3 || duration > 15) throw new Error(upstreamModel + " duration must be an integer between 3 and 15");
+  parameters.duration = duration;
+
+  if (input.media !== undefined && !Array.isArray(input.media)) throw new Error("input.media must be an array");
+  // One image may arrive under several aliases (the native decoder copies
+  // img_url to image), so those collapse into one, and a native image field
+  // shadows every top-level alias. An images list keeps its order and
+  // repeats: [Image N] in an r2v prompt counts its entries.
+  const nativeImages = [nativeInput.img_url, nativeInput.image_url, nativeInput.first_frame_url];
+  const aliases = nativeImages.some(trimmed) ? nativeImages : [req.image, req.input_reference, input.img_url, input.image_url, input.first_frame_url];
+  const images = [];
+  for (const image of aliases) {
+    if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
+  }
+  for (const image of Array.isArray(req.images) ? req.images : []) {
+    if (trimmed(image)) images.push(trimmed(image));
+  }
+  delete input.img_url;
+  delete input.image_url;
+  delete input.first_frame_url;
+  if (images.length) {
+    if (!profile.images) throw new Error(upstreamModel + " takes no image fields; use an i2v or r2v model");
+    if (input.media && input.media.length) throw new Error("send images either in input.media or in the image fields, not both");
+    input.media = images.map((url) => ({ type: profile.images, url: url }));
+  }
+  const counts = {};
+  for (const media of input.media || []) {
+    if (!media || !Object.prototype.hasOwnProperty.call(profile.media, media.type))
+      throw new Error(upstreamModel + " does not take input.media of type " + (media && media.type));
+    if (!trimmed(media.url)) throw new Error("input.media entries need a url");
+    counts[media.type] = (counts[media.type] || 0) + 1;
+  }
+  for (const type of Object.keys(profile.media)) {
+    const limits = profile.media[type],
+      count = counts[type] || 0;
+    if (count < limits[0] || count > limits[1])
+      throw new Error(upstreamModel + " takes " + (limits[0] === limits[1] ? limits[0] : limits[0] + " to " + limits[1]) + " " + type + " media, got " + count);
+  }
+  if (!input.media || !input.media.length) delete input.media;
+  if (profile.prompt && !trimmed(input.prompt)) throw new Error(upstreamModel + " requires a prompt");
   return { model: upstreamModel, input: input, parameters: parameters };
 }
 
@@ -1412,9 +1528,10 @@ export const protocols = {
       let requestBody = { model: model, prompt: prompt };
       if (trimmed(req.image)) requestBody.image = trimmed(req.image);
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
+      // Images go upstream as listed, repeats included, as on the other entry
+      // points: [Image N] in an r2v prompt and Wan's first and last frames count positions.
       const images = [];
-      for (const image of req.images || []) if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
-      for (const image of input.images) if (!images.includes(image)) images.push(image);
+      for (const image of (req.images || []).concat(input.images)) if (trimmed(image)) images.push(trimmed(image));
       if (images.length) requestBody.images = images;
       if (trimmed(req.input_reference)) requestBody.input_reference = trimmed(req.input_reference);
       for (const key of [
