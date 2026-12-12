@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -345,13 +346,14 @@ type GeminiPart struct {
 	// Optional. Media resolution for the input media.
 	MediaResolution     json.RawMessage                `json:"mediaResolution,omitempty"`
 	MediaProcessing     json.RawMessage                `json:"mediaProcessing,omitempty"`
+	ImageMetadata       json.RawMessage                `json:"imageMetadata,omitempty"`
 	VideoMetadata       json.RawMessage                `json:"videoMetadata,omitempty"`
 	FileData            *GeminiFileData                `json:"fileData,omitempty"`
 	ExecutableCode      *GeminiPartExecutableCode      `json:"executableCode,omitempty"`
 	CodeExecutionResult *GeminiPartCodeExecutionResult `json:"codeExecutionResult,omitempty"`
 }
 
-// UnmarshalJSON accepts snake_case aliases for inline data and media processing.
+// UnmarshalJSON accepts snake_case aliases for inline data and media metadata.
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Alias to avoid recursion during unmarshalling
 	type Alias GeminiPart
@@ -359,6 +361,7 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 		Alias
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
+		ImageMetadataSnake   json.RawMessage   `json:"image_metadata,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -376,6 +379,11 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	}
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
+	}
+	if trimmed := bytes.TrimSpace(aux.ImageMetadataSnake); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		p.ImageMetadata = aux.ImageMetadataSnake
+	} else if trimmed := bytes.TrimSpace(p.ImageMetadata); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		p.ImageMetadata = nil
 	}
 	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
 

@@ -210,3 +210,63 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		assert.Equal(t, 375, result.ActualQuotaAfterGroup, model)
 	}
 }
+
+func TestGeminiImageModelBuiltinBilling(t *testing.T) {
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	saved := *settings
+	savedRatios, savedPrices := ratio_setting.ModelRatio2JSONString(), ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() {
+		*settings = saved
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatios))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+	})
+
+	for _, tc := range []struct {
+		model       string
+		imageTokens int
+		wantQuota   int
+	}{
+		// 1000*1.5 + (200+300)*7.5 + 11340*30 = $0.345450 -> 172725 quota.
+		{"gemini-nano-banana-3", 11340, 172725},
+		{"gemini-nano-banana-2.1", 11340, 172725},
+		// 1000*0.25 + (200+300)*1.5 + 1120*30 = $0.034600 -> 17300 quota.
+		{"gemini-3.1-flash-lite-image", 1120, 17300},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			*settings = billing_setting.BillingSetting{BillingMode: map[string]string{}, BillingExpr: map[string]string{}}
+			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{}`))
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{}`))
+
+			assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(tc.model))
+			expression, ok := billing_setting.GetBillingExpr(tc.model)
+			require.True(t, ok)
+
+			billingUsage := dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{
+				PromptTokenCount:     1000,
+				CandidatesTokenCount: 200 + tc.imageTokens,
+				ThoughtsTokenCount:   300,
+				TotalTokenCount:      1500 + tc.imageTokens,
+				CandidatesTokensDetails: []dto.GeminiPromptTokensDetails{
+					{Modality: "TEXT", TokenCount: 200},
+					{Modality: "IMAGE", TokenCount: tc.imageTokens},
+				},
+			})
+			canonical, ok := billingUsage.CanonicalUsage()
+			require.True(t, ok)
+
+			result, err := billingexpr.ComputeTieredQuota(&billingexpr.BillingSnapshot{
+				ExprString:   expression,
+				ExprHash:     billingexpr.ExprHashString(expression),
+				GroupRatio:   1,
+				QuotaPerUnit: 500000,
+			}, service.BuildTieredTokenParams(canonical, false, billingexpr.UsedVars(expression)))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantQuota, result.ActualQuotaAfterGroup)
+
+			encoded, err := common.Marshal(map[string]float64{tc.model: 0})
+			require.NoError(t, err)
+			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(string(encoded)))
+			assert.Equal(t, "ratio", billing_setting.GetBillingMode(tc.model))
+		})
+	}
+}
