@@ -73,6 +73,7 @@ import { AmountDiscountVisualEditor } from './amount-discount-visual-editor'
 import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
 import { CreemProductsVisualEditor } from './creem-products-visual-editor'
 import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
+import { isPositiveRechargeAmount } from './recharge-amount'
 import {
   formatJsonForEditor,
   getJsonError,
@@ -134,7 +135,11 @@ const paymentSchema = z.object({
     }
   }),
   AmountOptions: z.string().superRefine((value, ctx) => {
-    const error = getJsonError(value, (parsed) => Array.isArray(parsed))
+    const error = getJsonError(
+      value,
+      (parsed) =>
+        Array.isArray(parsed) && parsed.every(isPositiveRechargeAmount)
+    )
     if (error) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -442,7 +447,7 @@ export function PaymentSettingsSection({
       MinTopUp: values.MinTopUp,
       CustomCallbackAddress: removeTrailingSlash(values.CustomCallbackAddress),
       PayMethods: values.PayMethods.trim(),
-      AmountOptions: values.AmountOptions.trim(),
+      AmountOptions: normalizeJsonForComparison(values.AmountOptions),
       AmountDiscount: values.AmountDiscount.trim(),
       StripeApiSecret: values.StripeApiSecret.trim(),
       StripeWebhookSecret: values.StripeWebhookSecret.trim(),
