@@ -312,3 +312,17 @@ func TestCloudflareEmbeddingResponseCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestVoyageChannelTestRequestFollowsModelName(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeVoyage}
+
+	embedding, ok := buildTestRequest("voyage-context-4", "", channel, false).(*dto.EmbeddingRequest)
+	require.True(t, ok)
+	require.NotNil(t, embedding.InputType)
+	assert.Equal(t, "document", *embedding.InputType)
+
+	for _, alias := range []string{"rerank-3", "custom-rerank"} {
+		_, ok := buildTestRequest(alias, "", channel, false).(*dto.RerankRequest)
+		assert.True(t, ok, "%s is tested as a rerank model", alias)
+	}
+}
