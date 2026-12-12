@@ -106,6 +106,8 @@
   "Gemini response body: %s": "Gemini 响应体: %s",
   "Gemini responses response body: %s": "Gemini Responses 响应体: %s",
   "Gemini stream ended unexpectedly: %s": "Gemini 流式响应异常中断: %s",
+  "Gemini candidate ended with finishReason=%s after output; passed through as content_filter": "Gemini 候选在已有输出后以 finishReason=%s 结束，按 content_filter 透传",
+  "Gemini candidate stopped before any output: finishReason=%s raw=%s": "Gemini 候选未产出任何内容即结束: finishReason=%s raw=%s",
   "Get Mjp Task parse body error2: %v, body: %s": "解析 Midjourney 任务查询响应失败: %v，响应体: %s",
   "Get Mjp Task parse body error: %v": "读取 Midjourney 任务查询响应失败: %v",
   "Get Suno Task parse body error: %v": "读取 Suno 任务查询响应失败: %v",
