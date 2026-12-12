@@ -39,14 +39,16 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 		)
 	}
 	if relayInfo != nil && relayInfo.Billing != nil {
-		if err := relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota); err != nil {
-			var apiErr *types.NewAPIError
-			if errors.As(err, &apiErr) {
-				return apiErr
+		if existing, ok := relayInfo.Billing.(*BillingSession); !ok || !existing.hasUnacquiredFreeSubscription() {
+			if err := relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota); err != nil {
+				var apiErr *types.NewAPIError
+				if errors.As(err, &apiErr) {
+					return apiErr
+				}
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 			}
-			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+			return nil
 		}
-		return nil
 	}
 	session, apiErr := NewBillingSession(c, relayInfo, preConsumedQuota)
 	if apiErr != nil {

@@ -416,7 +416,8 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 
 	freeModel := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-		if groupRatioInfo.GroupRatio == 0 {
+		fixedZeroRequest := trace.BillingUnit == billingexpr.BillingUnitRequest && trace.FixedPrice != nil && *trace.FixedPrice == 0
+		if groupRatioInfo.GroupRatio == 0 || fixedZeroRequest {
 			preConsumedQuota = 0
 			freeModel = true
 		}
