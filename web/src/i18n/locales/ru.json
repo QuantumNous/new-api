@@ -104,6 +104,7 @@
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
     "{{on}} of {{total}} on": "Включено {{on}} из {{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
+    "{{percent}}% left": "Осталось {{percent}}%",
     "{{percent}}% OFF": "Скидка {{percent}}%",
     "{{percent}}% used": "Использовано {{percent}}%",
     "{{processed}} of {{total}} log entries processed.": "Обработано {{processed}} из {{total}} записей журнала.",

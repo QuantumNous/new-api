@@ -104,6 +104,7 @@
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
     "{{on}} of {{total}} on": "已开启 {{on}}/{{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
+    "{{percent}}% left": "剩余 {{percent}}%",
     "{{percent}}% OFF": "优惠 {{percent}}%",
     "{{percent}}% used": "已用 {{percent}}%",
     "{{processed}} of {{total}} log entries processed.": "已处理 {{processed}} / {{total}} 条日志。",

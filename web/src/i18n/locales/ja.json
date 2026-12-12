@@ -104,6 +104,7 @@
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
     "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
+    "{{percent}}% left": "残り {{percent}}%",
     "{{percent}}% OFF": "{{percent}}% オフ",
     "{{percent}}% used": "{{percent}}% 使用済み",
     "{{processed}} of {{total}} log entries processed.": "{{total}} 件中 {{processed}} 件のログを処理しました。",

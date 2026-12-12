@@ -104,6 +104,7 @@
     "{{name}}: {{reason}}": "{{name}} : {{reason}}",
     "{{on}} of {{total}} on": "{{on}} sur {{total}} activées",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID : {{id}})",
+    "{{percent}}% left": "{{percent}} % restant",
     "{{percent}}% OFF": "-{{percent}} %",
     "{{percent}}% used": "{{percent}} % utilisé",
     "{{processed}} of {{total}} log entries processed.": "{{processed}} sur {{total}} entrées de journal traitées.",

@@ -104,6 +104,7 @@
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
     "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
+    "{{percent}}% left": "Còn lại {{percent}}%",
     "{{percent}}% OFF": "Giảm {{percent}}%",
     "{{percent}}% used": "Đã dùng {{percent}}%",
     "{{processed}} of {{total}} log entries processed.": "Đã xử lý {{processed}}/{{total}} mục nhật ký.",
