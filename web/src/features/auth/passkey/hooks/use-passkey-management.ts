@@ -79,7 +79,7 @@ export function usePasskeyManagement() {
   }, [fetchStatus])
 
   const register = useCallback(
-    async (proofToken: string) => {
+    async (proofToken: string, name: string) => {
       if (!supported || !navigator.credentials) {
         throw new AuthOperationError('This device does not support Passkey')
       }
@@ -119,6 +119,7 @@ export function usePasskeyManagement() {
         await finishPasskeyRegistration(
           begin.flow_token,
           attestation,
+          name,
           controller.signal
         )
         controller.signal.throwIfAborted()
@@ -145,7 +146,7 @@ export function usePasskeyManagement() {
   )
 
   const remove = useCallback(
-    async (proofToken: string) => {
+    async (passkeyId: number, proofToken: string) => {
       if (operation.current) {
         throw new AuthOperationError(
           'A security operation is already in progress.'
@@ -155,7 +156,7 @@ export function usePasskeyManagement() {
       operation.current = controller
       setRemoving(true)
       try {
-        await deletePasskey(proofToken, controller.signal)
+        await deletePasskey(passkeyId, proofToken, controller.signal)
         controller.signal.throwIfAborted()
         await fetchStatus()
       } catch (error) {
@@ -184,6 +185,7 @@ export function usePasskeyManagement() {
     removing,
     supported,
     enabled: Boolean(status?.enabled),
+    passkeys: status?.passkeys ?? [],
     lastUsed: status?.last_used_at ?? null,
     fetchStatus,
     register,

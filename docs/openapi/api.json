@@ -1508,7 +1508,9 @@
             "Combination1243": []
           }
         ]
-      },
+      }
+    },
+    "/api/user/passkey/{id}": {
       "delete": {
         "summary": "删除Passkey",
         "deprecated": false,
@@ -1516,7 +1518,17 @@
         "tags": [
           "用户管理"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Passkey 记录 ID",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "成功",

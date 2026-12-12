@@ -492,6 +492,89 @@ it('reports registration failure without treating a successful password check as
   ).toBeUndefined()
 })
 
+it('sends the trimmed Passkey name and clears the input after registration', async () => {
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/passkey') {
+      return {
+        data: { success: true, data: { enabled: false, passkeys: [] } },
+      }
+    }
+    if (url === '/api/verify/methods') {
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'passkey.register',
+            methods: [{ method: 'password', available: true }],
+            oauth_providers: [],
+            password_encryption_enabled: false,
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  const posts = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/verify') {
+      return {
+        data: {
+          success: true,
+          data: {
+            proof_token: 'password-proof',
+            scope: 'passkey.register',
+            method: 'password',
+            expires_at: expiresAt(),
+          },
+        },
+      }
+    }
+    if (url === '/api/user/passkey/register/begin') {
+      return {
+        data: {
+          success: true,
+          data: {
+            flow_token: 'registration-flow',
+            options: {
+              publicKey: {
+                challenge: 'AQID',
+                rp: { name: 'Test', id: 'localhost' },
+                user: { id: 'AQID', name: 'user', displayName: 'User' },
+                pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+              },
+            },
+          },
+        },
+      }
+    }
+    if (url === '/api/user/passkey/register/finish') {
+      return {
+        data: { success: true, data: { access_token: 'rotated-session' } },
+      }
+    }
+    throw new Error(`Unexpected POST ${url}`)
+  })
+  const user = userEvent.setup()
+  render(<PasskeyCard loading={false} />)
+  const nameInput = await screen.findByLabelText('Passkey name (optional)')
+  await user.type(nameInput, '  Laptop  ')
+  const enable = screen.getByRole('button', { name: 'Enable Passkey' })
+  await waitFor(() => expect(enable).toBeEnabled())
+  await user.click(enable)
+  await user.type(
+    await screen.findByLabelText('Password', { selector: 'input' }),
+    'password'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() =>
+    expect(posts).toHaveBeenCalledWith(
+      '/api/user/passkey/register/finish',
+      expect.objectContaining({ name: 'Laptop' }),
+      expect.objectContaining({ acceptAuthRotation: true })
+    )
+  )
+  await waitFor(() => expect(nameInput).toHaveValue(''))
+})
+
 it.each(['proof', 'setup'] as const)(
   'handles an expired %s without reusing a proof or replacing an active setup',
   async (expired) => {

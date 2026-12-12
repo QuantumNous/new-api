@@ -16,23 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { AlertTriangle, KeyRound, Loader2, ShieldAlert } from 'lucide-react'
+import { KeyRound, Loader2, ShieldAlert, Trash2 } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -42,8 +32,9 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { usePasskeyManagement } from '@/features/auth/passkey'
+import { usePasskeyManagement, type PasskeyItem } from '@/features/auth/passkey'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -53,6 +44,8 @@ import { formatTimestampRelative } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 
+const MAX_PASSKEY_NAME_LENGTH = 64
+
 interface PasskeyCardProps {
   loading: boolean
 }
@@ -60,9 +53,9 @@ interface PasskeyCardProps {
 export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [pendingRemoval, setPendingRemoval] = useState<PasskeyItem | null>(null)
+  const [newName, setNewName] = useState('')
   const {
-    status,
     statusError,
     fetchStatus,
     loading,
@@ -70,7 +63,7 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
     removing,
     supported,
     enabled,
-    lastUsed,
+    passkeys,
     register,
     remove,
   } = usePasskeyManagement()
@@ -84,29 +77,32 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
     })
     if (!proof) return
     try {
-      await register(proof.proof_token)
+      await register(proof.proof_token, newName.trim())
+      setNewName('')
       toast.success(t('Passkey registered successfully'))
     } catch (error) {
       const failure = AuthOperationError.from(error)
       if (failure.code !== 'AUTH_CANCELLED') handleServerError(failure)
     }
-  }, [register, registering, removing, t, verification])
+  }, [newName, register, registering, removing, t, verification])
 
   const handleRemove = useCallback(async () => {
-    if (registering || removing || verification.isActive) return
-    setConfirmOpen(false)
+    const target = pendingRemoval
+    if (!target || registering || removing || verification.isActive) return
+    setPendingRemoval(null)
     const proof = await verification.requestVerification({
       scope: 'passkey.delete',
+      context: { passkey_id: target.id },
     })
     if (!proof) return
     try {
-      await remove(proof.proof_token)
+      await remove(target.id, proof.proof_token)
       toast.success(t('Passkey removed successfully'))
     } catch (error) {
       const failure = AuthOperationError.from(error)
       if (failure.code !== 'AUTH_CANCELLED') handleServerError(failure)
     }
-  }, [registering, remove, removing, t, verification])
+  }, [pendingRemoval, registering, remove, removing, t, verification])
 
   if (pageLoading || loading) {
     return (
@@ -136,30 +132,7 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
     )
   }
 
-  const formattedLastUsed =
-    lastUsed && !Number.isNaN(Date.parse(lastUsed))
-      ? formatTimestampRelative(Date.parse(lastUsed), 'milliseconds', locale)
-      : t('Not used yet')
-
   const showUnsupportedNotice = !supported && !enabled
-  let backupStatus: {
-    label: string
-    variant: 'success' | 'warning' | 'neutral'
-  } | null = null
-
-  if (status?.backup_eligible !== undefined) {
-    backupStatus = {
-      label: t('No backup'),
-      variant: 'neutral',
-    }
-
-    if (status.backup_eligible) {
-      backupStatus = {
-        label: status.backup_state ? t('Backed up') : t('Not backed up'),
-        variant: status.backup_state ? 'success' : 'warning',
-      }
-    }
-  }
 
   return (
     <>
@@ -175,98 +148,125 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
 
         <CardContent className='p-3 sm:p-5'>
           <div className='space-y-6'>
-            <div className='flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between xl:flex-col 2xl:flex-row'>
-              <div className='flex items-start gap-4'>
-                <IconBadge tone='info' size='sm'>
-                  <KeyRound />
-                </IconBadge>
-                <div className='space-y-1'>
-                  <div className='flex flex-wrap items-center gap-2'>
-                    <p className='font-medium'>{t('Passkey Authentication')}</p>
-                    <StatusBadge
-                      label={enabled ? t('Enabled') : t('Disabled')}
-                      variant={enabled ? 'success' : 'neutral'}
-                      showDot
-                      copyable={false}
-                    />
-                    {backupStatus && (
-                      <StatusBadge
-                        label={backupStatus.label}
-                        variant={backupStatus.variant}
-                        showDot
-                        copyable={false}
-                      />
-                    )}
-                  </div>
-                  <p className='text-muted-foreground text-sm'>
-                    {t('Last used:')} {formattedLastUsed}
-                  </p>
+            <div className='flex items-start gap-4'>
+              <IconBadge tone='info' size='sm'>
+                <KeyRound />
+              </IconBadge>
+              <div className='space-y-1'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <p className='font-medium'>{t('Passkey Authentication')}</p>
+                  <StatusBadge
+                    label={enabled ? t('Enabled') : t('Disabled')}
+                    variant={enabled ? 'success' : 'neutral'}
+                    showDot
+                    copyable={false}
+                  />
                 </div>
-              </div>
-
-              {!enabled && (
-                <Button
-                  className='w-full sm:w-auto xl:w-full 2xl:w-auto'
-                  onClick={handleRegister}
-                  disabled={!supported || registering || verification.isActive}
-                >
-                  {registering && (
-                    <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'You can register several Passkeys, for example one per device.'
                   )}
-                  {t('Enable Passkey')}
-                </Button>
-              )}
+                </p>
+              </div>
             </div>
 
-            {enabled && (
-              <div className='flex flex-col gap-3 border-t pt-6 sm:flex-row xl:flex-col 2xl:flex-row'>
-                <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-                  <AlertDialogTrigger
-                    render={
+            {passkeys.length > 0 && (
+              <ul className='divide-y rounded-md border'>
+                {passkeys.map((item, index) => {
+                  const lastUsed =
+                    item.last_used_at &&
+                    !Number.isNaN(Date.parse(item.last_used_at))
+                      ? formatTimestampRelative(
+                          Date.parse(item.last_used_at),
+                          'milliseconds',
+                          locale
+                        )
+                      : t('Not used yet')
+                  let backup: {
+                    label: string
+                    variant: 'success' | 'warning' | 'neutral'
+                  } = {
+                    label: t('No backup'),
+                    variant: 'neutral',
+                  }
+                  if (item.backup_eligible) {
+                    backup = item.backup_state
+                      ? { label: t('Backed up'), variant: 'success' }
+                      : { label: t('Not backed up'), variant: 'warning' }
+                  }
+                  return (
+                    <li
+                      key={item.id}
+                      className='flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between'
+                    >
+                      <div className='space-y-1'>
+                        <div className='flex flex-wrap items-center gap-2'>
+                          <p className='font-medium break-all'>
+                            {item.name ||
+                              t('Passkey {{index}}', { index: index + 1 })}
+                          </p>
+                          <StatusBadge
+                            label={backup.label}
+                            variant={backup.variant}
+                            showDot
+                            copyable={false}
+                          />
+                          {item.clone_warning && (
+                            <StatusBadge
+                              label={t('Possible clone detected')}
+                              variant='danger'
+                              showDot
+                              copyable={false}
+                            />
+                          )}
+                        </div>
+                        <p className='text-muted-foreground text-sm'>
+                          {t('Last used:')} {lastUsed}
+                        </p>
+                      </div>
                       <Button
                         variant='destructive'
-                        className='flex-1'
-                        disabled={removing}
-                      />
-                    }
-                  >
-                    {removing ? (
-                      <Loader2 className='mr-2 h-4 w-4 animate-spin' />
-                    ) : (
-                      <AlertTriangle className='mr-2 h-4 w-4' />
-                    )}
-                    {t('Remove Passkey')}
-                  </AlertDialogTrigger>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>
-                        {t('Remove Passkey?')}
-                      </AlertDialogTitle>
-                      <AlertDialogDescription>
-                        {t(
-                          'Removing Passkey will require you to sign in with your password next time. You can re-register anytime.'
-                        )}
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel disabled={removing}>
-                        {t('Cancel')}
-                      </AlertDialogCancel>
-                      <AlertDialogAction
-                        variant='destructive'
-                        disabled={removing}
-                        onClick={(event) => {
-                          event.preventDefault()
-                          handleRemove()
-                        }}
+                        size='sm'
+                        disabled={
+                          removing || registering || verification.isActive
+                        }
+                        onClick={() => setPendingRemoval(item)}
+                        aria-label={t('Remove Passkey {{name}}', {
+                          name: item.name || index + 1,
+                        })}
                       >
+                        <Trash2 className='mr-2 h-4 w-4' aria-hidden='true' />
                         {t('Remove')}
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-              </div>
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
             )}
+
+            <div className='flex flex-col gap-3 sm:flex-row sm:items-center'>
+              <Input
+                value={newName}
+                maxLength={MAX_PASSKEY_NAME_LENGTH}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder={t('Passkey name (optional)')}
+                aria-label={t('Passkey name (optional)')}
+                disabled={registering}
+                className='sm:max-w-xs'
+              />
+              <Button
+                className='w-full sm:w-auto'
+                onClick={handleRegister}
+                disabled={
+                  !supported || registering || removing || verification.isActive
+                }
+              >
+                {registering && (
+                  <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                )}
+                {enabled ? t('Add another Passkey') : t('Enable Passkey')}
+              </Button>
+            </div>
 
             {showUnsupportedNotice && (
               <div className='bg-muted/60 text-muted-foreground flex items-start gap-3 rounded-md p-4 text-sm'>
@@ -286,6 +286,20 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
           </div>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={pendingRemoval !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemoval(null)
+        }}
+        title={t('Remove Passkey?')}
+        desc={t(
+          'This Passkey can no longer be used to sign in or verify actions. Your other Passkeys are not affected.'
+        )}
+        confirmText={t('Remove')}
+        destructive
+        handleConfirm={handleRemove}
+      />
 
       <SecureVerificationDialog {...verification.dialogProps} />
     </>
