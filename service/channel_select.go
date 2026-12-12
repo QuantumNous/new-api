@@ -370,9 +370,10 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	if channel == nil {
 		var err error
 		var configured bool
+		var groups []string
 		channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
 		if channel == nil && err == nil {
-			groups := []string{usingGroup}
+			groups = []string{usingGroup}
 			if usingGroup == "auto" {
 				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 			}
@@ -392,6 +393,22 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			status, messageID := http.StatusNotFound, i18n.MsgDistributorModelNotFound
 			if configured {
 				status, messageID = http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+			}
+			// Enabled channels that cannot route this path will never serve it,
+			// so a retry cannot succeed either.
+			requestPath := ""
+			for _, filter := range constraints.Filters {
+				if filter.Kind == dto.FilterRequestPath {
+					requestPath = filter.RequestPath
+				}
+			}
+			if configured && requestPath != "" {
+				if served, servedErr := model.IsRequestPathServedForGroups(groups, modelName, requestPath); servedErr == nil && !served {
+					return nil, selectGroup, &ChannelSelectError{
+						StatusCode: http.StatusNotFound, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorRequestPathNotSupported,
+						Params: map[string]any{"Model": modelName, "Path": requestPath},
+					}
+				}
 			}
 			return nil, selectGroup, &ChannelSelectError{
 				StatusCode: status, Code: types.ErrorCodeModelNotFound, MessageID: messageID,
