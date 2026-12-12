@@ -64,6 +64,14 @@ func InitChannelCache() {
 		}
 		groups := strings.SplitSeq(channel.Group, ",")
 		for group := range groups {
+			// A channel can reference a group that has no ability rows yet (for
+			// example a group that was just added to a channel, or one whose
+			// abilities were pruned). In that case the outer loop above never
+			// created the inner map, and the write below would panic with
+			// "assignment to entry in nil map". Create it lazily instead.
+			if _, ok := newGroup2model2channels[group]; !ok {
+				newGroup2model2channels[group] = make(map[string][]int)
+			}
 			models := channel.GetModels()
 			for _, model := range models {
 				if _, ok := newGroup2model2channels[group][model]; !ok {
