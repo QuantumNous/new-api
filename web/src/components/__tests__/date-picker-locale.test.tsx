@@ -19,16 +19,33 @@ For commercial licensing, please contact support@quantumnous.com
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
+import * as React from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { DatePicker } from '../date-picker'
 import { DateTimePicker } from '../datetime-picker'
 
-vi.mock('@/components/ui/calendar', () => ({
-  Calendar: ({ locale }: { locale?: { code?: string } }) => (
-    <div data-testid='calendar-locale'>{locale?.code ?? 'missing'}</div>
-  ),
-}))
+// The prop-checking tests below only need the locale handed to the Calendar, so
+// the mock prints `locale.code`. The Thai test flips `renderReal` to mount the
+// real Calendar and assert a rendered Thai label instead.
+const calendarMock = vi.hoisted(() => ({ renderReal: false }))
+
+vi.mock('@/components/ui/calendar', async () => {
+  const actual = await vi.importActual<
+    typeof import('@/components/ui/calendar')
+  >('@/components/ui/calendar')
+  type Props = React.ComponentProps<typeof actual.Calendar>
+  return {
+    Calendar: (props: Props) =>
+      calendarMock.renderReal ? (
+        <actual.Calendar {...props} />
+      ) : (
+        <div data-testid='calendar-locale'>
+          {props.locale?.code ?? 'missing'}
+        </div>
+      ),
+  }
+})
 
 const selected = new Date('2026-10-11T00:00:00')
 
@@ -45,6 +62,7 @@ async function openCalendar() {
 }
 
 afterEach(async () => {
+  calendarMock.renderReal = false
   await act(() => i18next.changeLanguage('en'))
 })
 
@@ -71,4 +89,26 @@ test('keeps French on the French calendar locale', async () => {
   await setInterfaceLanguage('fr')
   render(<DatePicker selected={selected} onSelect={() => undefined} />)
   expect(await openCalendar()).toHaveTextContent('fr')
+})
+
+test('renders Thai weekday names for the th interface language', async () => {
+  await setInterfaceLanguage('th')
+  calendarMock.renderReal = true
+  render(<DatePicker selected={selected} onSelect={() => undefined} />)
+  await userEvent.click(screen.getByRole('button', { name: /2026-10-11/ }))
+
+  const grid = await screen.findByRole('grid')
+  expect(grid).toHaveTextContent('อา.จ.อ.พ.พฤ.ศ.ส.')
+  expect(grid).not.toHaveTextContent('Sun')
+})
+
+test('renders Thai weekday names in the DateTimePicker for th', async () => {
+  await setInterfaceLanguage('th')
+  calendarMock.renderReal = true
+  render(<DateTimePicker value={selected} onChange={() => undefined} />)
+  await userEvent.click(screen.getByRole('button', { name: /2026-10-11/ }))
+
+  const grid = await screen.findByRole('grid')
+  expect(grid).toHaveTextContent('อา.จ.อ.พ.พฤ.ศ.ส.')
+  expect(grid).not.toHaveTextContent('Sun')
 })
