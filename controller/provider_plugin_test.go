@@ -158,6 +158,7 @@ export const native = {
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"chat":1,"audio":1,"hidden":1}`))
 			var calls atomic.Int32
 			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -240,6 +241,91 @@ export const native = {
 				} else {
 					assert.NotContains(t, rec.Body.String(), "private")
 				}
+			}
+
+			common.MemoryCacheEnabled = true
+			t.Cleanup(func() { common.MemoryCacheEnabled = false; model.InitChannelCache() })
+			t.Run("concurrent key status update", func(t *testing.T) {
+				channel := insertPluginChannel(t, "catalog", upstream.URL+"/base", "fallback\nspare", true)
+				model.InitChannelCache()
+				var workers sync.WaitGroup
+				workers.Go(func() {
+					assert.True(t, model.UpdateChannelStatus(channel.Id, "spare", common.ChannelStatusAutoDisabled, "unavailable"))
+				})
+				status, body, err := fetchPluginResource(t.Context(), plugin, channel, "/voices?mode=list")
+				workers.Wait()
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, status)
+				assert.JSONEq(t, `{"items":["voice1"],"private":true}`, string(body))
+			})
+
+			key := "read-refresh-" + dialect.kind
+			login, err := jsplugin.DefaultRegistry.Register(strings.ReplaceAll(loginPluginSource, "%KEY%", key), jsplugin.Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(key) })
+			for _, tc := range []struct {
+				name    string
+				expired bool
+				change  map[string]any
+			}{
+				{"proactive refresh", true, nil},
+				{"refresh on 401", false, nil},
+				{"destination changed during refresh", true, map[string]any{"base_url": "https://new.example.invalid"}},
+				{"project changed during retry", false, map[string]any{"settings": `{"plugin_config":{"project":"other"}}`}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var id atomic.Int64
+					var renewals, reads atomic.Int32
+					vendor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						if r.URL.Path == "/oauth/token" {
+							renewals.Add(1)
+							if tc.change != nil {
+								// A concurrent edit and login replace the binding and key
+								// while the refresh hook is away from the channel lock.
+								result := db.Model(&model.Channel{}).Where("id = ?", id.Load()).Updates(tc.change)
+								assert.NoError(t, result.Error)
+								assert.EqualValues(t, 1, result.RowsAffected)
+							}
+							_, _ = io.WriteString(w, `{"token":"fresh"}`)
+							return
+						}
+						if r.Header.Get("Authorization") == "Bearer old" {
+							assert.False(t, tc.expired)
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+						reads.Add(1)
+						assert.Equal(t, "Bearer fresh", r.Header.Get("Authorization"))
+						_, _ = io.WriteString(w, `{"items":[]}`)
+					}))
+					t.Cleanup(vendor.Close)
+					client.Transport = vendor.Client().Transport
+					t.Cleanup(func() { client.Transport = upstream.Client().Transport })
+					credential := jsplugin.Credential{Plugin: key, Data: json.RawMessage(`{"token":"old"}`), AccountID: "acct-rotated",
+						Headers: map[string]string{"Authorization": "Bearer old"}}
+					if tc.expired {
+						credential.ExpiresAt = 1
+					}
+					old, err := credential.Line()
+					require.NoError(t, err)
+					if tc.change != nil {
+						tc.change["key"] = pluginCredentialLine(t, key, "rotated")
+					}
+					channel := insertPluginChannel(t, key, vendor.URL, old, false)
+					id.Store(int64(channel.Id))
+					model.InitChannelCache()
+					status, _, err := fetchPluginResource(t.Context(), login, channel, "/voices")
+					assert.EqualValues(t, 1, renewals.Load())
+					if tc.change != nil {
+						require.Error(t, err)
+						assert.Zero(t, reads.Load())
+						return
+					}
+					require.NoError(t, err)
+					assert.Equal(t, http.StatusOK, status)
+					assert.EqualValues(t, 1, reads.Load())
+				})
 			}
 		})
 	}

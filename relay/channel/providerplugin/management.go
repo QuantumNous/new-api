@@ -150,8 +150,8 @@ func FetchModelList(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *re
 	}
 }
 
-// ReadResource uses the channel's ordinary credential, overrides and signing
-// for a single bodyless GET. Only the success body reaches the renderer.
+// ReadResource retries a rejected GET once with a renewed credential.
+// Both attempts share the read deadline. Only a success reaches the renderer.
 func ReadResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *relaycommon.RelayInfo, path string, client ManagementClient) (int, []byte, error) {
 	step := jsplugin.ConvertedRequest{Path: path, Method: http.MethodGet}
 	requestURL, err := managementURL(info.ChannelBaseUrl, step)
@@ -162,20 +162,37 @@ func ReadResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *rela
 	if err != nil {
 		return 0, nil, err
 	}
-	header := http.Header{}
-	if a.credential == nil && info.ApiKey != "" && !plugin.HasProviderHook("signRequest") && !plugin.HasProviderHook("exchangeKey") {
-		header.Set("Authorization", "Bearer "+info.ApiKey)
-	}
-	resp, err := a.sendManagement(ctx, info, requestURL, header, step, client)
-	if err != nil {
-		return 0, nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	renewed := false
+	for {
+		header := http.Header{}
+		if a.credential == nil && info.ApiKey != "" && !plugin.HasProviderHook("signRequest") && !plugin.HasProviderHook("exchangeKey") {
+			header.Set("Authorization", "Bearer "+info.ApiKey)
+		}
+		resp, err := a.sendManagement(ctx, info, requestURL, header, step, client)
+		if err != nil {
+			return 0, nil, err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			raw, err := readLimited(resp, 1<<20)
+			return resp.StatusCode, raw, err
+		}
 		resp.Body.Close()
-		return resp.StatusCode, nil, errors.New("upstream read failed")
+		if resp.StatusCode != http.StatusUnauthorized || !a.canRenew() {
+			return resp.StatusCode, nil, errors.New("upstream read failed")
+		}
+		if renewed || ctx.Err() != nil {
+			// An exchanged token may have no expiry. Never cache one the
+			// vendor rejected, even when this read has no more retries.
+			if a.credential == nil {
+				service.InvalidatePluginKeyToken(plugin, info.ChannelId, info.ApiKey, a.config, info.ChannelBaseUrl, a.token)
+			}
+			return resp.StatusCode, nil, errors.New("upstream read unauthorized")
+		}
+		renewed = true
+		if err := a.renewManagement(ctx, info); err != nil {
+			return resp.StatusCode, nil, err
+		}
 	}
-	raw, err := readLimited(resp, 1<<20)
-	return resp.StatusCode, raw, err
 }
 
 // QueryBalance queries a channel's balance with the plugin's
@@ -252,8 +269,13 @@ func managementURL(baseURL string, step jsplugin.ConvertedRequest) (string, erro
 	if err != nil {
 		return "", err
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + path.Path
-	base.RawPath = ""
+	// Join escaped paths so that an encoded slash stays inside its segment,
+	// including when the base URL itself ends in one.
+	base.RawPath = strings.TrimRight(base.EscapedPath(), "/") + path.EscapedPath()
+	base.Path, err = url.PathUnescape(base.RawPath)
+	if err != nil {
+		return "", err
+	}
 	base.RawQuery = path.RawQuery
 	return base.String(), nil
 }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 )
 
 // ReadPluginResource terminates the native route before task distribution.
@@ -35,12 +37,34 @@ func ReadPluginResource(c *gin.Context) {
 		return
 	}
 	hasBody := c.Request.ContentLength > 0
-	if !hasBody && c.Request.Body != nil && c.Request.Body != http.NoBody {
-		// A chunked request has no declared length. Read at most one byte.
-		_, err := io.CopyN(io.Discard, c.Request.Body, 1)
-		hasBody = err != io.EOF
+	if c.Request.ContentLength < 0 && c.Request.Body != nil && c.Request.Body != http.NoBody {
+		// A chunked GET can stall before the first byte or the final chunk.
+		// A context deadline alone cannot interrupt a socket read.
+		rc := http.NewResponseController(c.Writer)
+		deadline := time.Now().Add(5 * time.Second)
+		if end, ok := c.Request.Context().Deadline(); ok && end.Before(deadline) {
+			deadline = end
+		}
+		if err := rc.SetReadDeadline(deadline); err != nil {
+			hasBody = true // Cannot safely probe an unknown-length body.
+		} else {
+			_, err := io.CopyN(io.Discard, c.Request.Body, 1)
+			if err == io.EOF {
+				_ = rc.SetReadDeadline(time.Time{})
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				c.AbortWithStatusJSON(http.StatusRequestTimeout, gin.H{"code": "request_timeout"})
+				return
+			}
+			hasBody = err != io.EOF
+		}
 	}
 	if hasBody {
+		// net/http can drain an unread body even after the handler returns.
+		if c.Request.ProtoMajor == 1 {
+			c.Header("Connection", "close")
+			_ = http.NewResponseController(c.Writer).SetReadDeadline(time.Now())
+		}
 		c.AbortWithStatusJSON(http.StatusUnsupportedMediaType, gin.H{"code": "invalid_request", "message": "This route requires a bodyless GET"})
 		return
 	}
@@ -222,22 +246,19 @@ func readPluginUpstream(ctx context.Context, c *gin.Context, plugin *jsplugin.Lo
 }
 
 func fetchPluginResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, candidate *model.Channel, path string) (int, []byte, error) {
-	channel, err := model.CacheGetChannel(candidate.Id)
+	channel, err := candidate.PluginReadSnapshot(ctx)
 	if err != nil {
 		return 0, nil, err
-	}
-	// Never use credentials from a stale binding, project or group.
-	if channel.Type != constant.ChannelTypeTaskPlugin || channel.Status != common.ChannelStatusEnabled ||
-		channel.Setting == nil || candidate.Setting == nil || *channel.Setting != *candidate.Setting ||
-		channel.OtherSettings != candidate.OtherSettings || channel.GetBaseURL() != candidate.GetBaseURL() ||
-		channel.Group != candidate.Group || channel.Models != candidate.Models {
-		return 0, nil, errors.New("plugin channel changed during read")
 	}
 	base, err := url.Parse(channel.GetBaseURL())
 	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.Fragment != "" || base.RawQuery != "" {
 		return 0, nil, errors.New("read route requires an HTTPS channel base URL")
 	}
-	key, err := service.PluginModelListKey(ctx, channel, plugin)
+	line, index, err := service.PluginManagementKey(channel, plugin)
+	if err != nil {
+		return 0, nil, err
+	}
+	key, err := service.FreshPluginCredentialLine(ctx, plugin, channel.Id, index, line)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -254,7 +275,7 @@ func fetchPluginResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, can
 		ChannelId:            channel.Id,
 		ChannelBaseUrl:       channel.GetBaseURL(),
 		ChannelIsMultiKey:    channel.ChannelInfo.IsMultiKey,
-		ChannelMultiKeyIndex: pluginKeyIndex(channel, key),
+		ChannelMultiKeyIndex: index,
 		ApiKey:               key,
 		ChannelSetting:       settings,
 		ChannelOtherSettings: channel.GetOtherSettings(),
@@ -263,6 +284,21 @@ func fetchPluginResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, can
 		Override: func(headers http.Header, apiKey string) error {
 			return applyFetchModelsHeaderOverrides(channel, apiKey, headers)
 		},
-		Send: noRedirects.Do,
+		Send: func(req *http.Request) (*http.Response, error) {
+			// Both proactive refresh and a 401 retry can obtain credentials
+			// from a newer channel row. Check the binding before either send.
+			if plugin.HasProviderHook("refresh") || plugin.HasProviderHook("exchangeKey") {
+				current, err := channel.PluginReadSnapshot(ctx)
+				if err != nil {
+					return nil, err
+				}
+				stored, slot, err := service.PluginManagementKey(current, plugin)
+				if err != nil || slot != index || stored != info.ApiKey ||
+					lo.FromPtr(current.HeaderOverride) != lo.FromPtr(channel.HeaderOverride) {
+					return nil, model.ErrChannelKeyChanged
+				}
+			}
+			return noRedirects.Do(req)
+		},
 	})
 }

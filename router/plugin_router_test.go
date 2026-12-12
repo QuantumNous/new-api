@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -877,6 +879,18 @@ func TestProductionPluginRoutePipelineRequiresTokenAuth(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), "error")
 }
 
+// Unlike httptest.ResponseRecorder, this writer supports the socket deadline
+// that the server exposes through the plugin dispatcher.
+type readDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *readDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
+}
+
 func TestPluginReadDeployments(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
@@ -956,18 +970,27 @@ export const native = {
 		}
 	}
 	for _, tc := range []struct {
-		path, body string
-		status     int
+		path   string
+		body   io.Reader
+		status int
 	}{
-		{path, "unexpected", 415},
-		{path, "", 200},
-		{"/legacy/jobs", "", 415},
+		{path, strings.NewReader("unexpected"), 415},
+		{path, strings.NewReader(""), 200},
+		{path, iotest.ErrReader(os.ErrDeadlineExceeded), 408},
+		{"/legacy/jobs", strings.NewReader(""), 415},
 	} {
-		request := httptest.NewRequest(http.MethodGet, tc.path, io.NopCloser(strings.NewReader(tc.body)))
+		request := httptest.NewRequest(http.MethodGet, tc.path, io.NopCloser(tc.body))
 		request.Header.Set("Authorization", "Bearer sk-listing")
-		recorder := httptest.NewRecorder()
+		recorder := &readDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		outer.ServeHTTP(recorder, request)
 		assert.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+		if tc.path == path {
+			require.NotEmpty(t, recorder.deadlines)
+			assert.False(t, recorder.deadlines[0].IsZero())
+			if tc.status == 200 {
+				assert.True(t, recorder.deadlines[len(recorder.deadlines)-1].IsZero())
+			}
+		}
 	}
 	var tasks, logs int64
 	require.NoError(t, model.DB.Model(&model.Task{}).Count(&tasks).Error)
