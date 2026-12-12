@@ -145,6 +145,16 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 			c.Writer.Status(),
 		)
 	}
+	if binding.Route.Type == jsplugin.RouteTypeRead {
+		return []gin.HandlerFunc{
+			pinRoute,
+			middleware.NativeReadCredential(binding.Route.AuthHeader),
+			middleware.TokenAuth(),
+			middleware.SystemPerformanceCheck(),
+			middleware.ModelRequestRateLimit(),
+			controller.ReadPluginResource,
+		}
+	}
 	return []gin.HandlerFunc{
 		pinRoute,
 		middleware.NativeRouteCredential(keys...),
@@ -491,6 +501,8 @@ func (d *pluginRouteDispatcher) handOffNativeTaskQuery(c *gin.Context) {
 	for _, binding := range jsplugin.PluginRouteBindings(plugin) {
 		route := binding.Route
 		switch {
+		case route.Type == jsplugin.RouteTypeRead:
+			continue
 		case route.Type != jsplugin.RouteTypeQuery:
 			submittedNatively = submittedNatively || routePatternsIntersect(route.Path, task.PrivateData.Execution.RequestPath)
 		case route.Method == c.Request.Method && routePatternsIntersect(route.Path, c.Request.URL.Path):

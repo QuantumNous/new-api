@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "Сбой {{name}}: {{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} перестанет обрабатывать запросы, в том числе на каналах, которые его добавили.",
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
+    "{{on}} of {{total}} on": "Включено {{on}} из {{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
     "{{percent}}% OFF": "Скидка {{percent}}%",
     "{{percent}}% used": "Использовано {{percent}}%",
@@ -3669,6 +3670,7 @@
     "LinuxDO Client ID": "ID клиента LinuxDO",
     "LinuxDO Client Secret": "Секрет клиента LinuxDO",
     "List": "Список",
+    "List available models": "Список доступных моделей",
     "List of models supported by this channel. Use comma to separate multiple models.": "Список моделей, поддерживаемых этим каналом. Используйте запятую для разделения нескольких моделей.",
     "List of origins (one per line) allowed for Passkey registration and authentication.": "Список источников (один на строку), разрешенных для регистрации и аутентификации Passkey.",
     "List registered task plugins and bind them when creating or editing task plugin channels.": "Просматривать зарегистрированные плагины задач и привязывать их при создании или изменении каналов.",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "Не удалось войти через плагин: {{error}}",
     "Plugin metadata": "Метаданные плагина",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "Метаданные плагина содержат неизвестное поле «{{field}}». Если плагин загружен из официального маркетплейса, ему может требоваться более новая версия new-api. Обновите new-api и установите плагин заново.",
+    "Plugin routes": "Маршруты плагина",
     "Plugin sandbox": "Песочница плагина",
     "Plugin saved, activation required": "Плагин сохранён, требуется активация",
     "Plugin setting updated": "Настройка плагинов обновлена",
@@ -5319,6 +5322,7 @@
     "Re-login": "Повторный вход",
     "Read channels": "Чтение каналов",
     "Read the plugin code before installing it.": "Прочитайте код плагина перед установкой.",
+    "Read upstream resource": "Получить ресурс провайдера",
     "Ready": "Готово",
     "Ready to initialize": "Готов к инициализации",
     "Ready to simplify": "Готовы упростить",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom",
-    "Plugin routes": "Маршруты плагина",
-    "{{on}} of {{total}} on": "Включено {{on}} из {{total}}"
+    "Zoom": "Zoom"
   }
 }

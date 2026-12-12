@@ -117,6 +117,12 @@ function DeclaredRouteRow(props: {
         {props.route.type === 'submit' && t('Submit request')}
         {props.route.type === 'query' && t('Retrieve result')}
         {props.route.type === 'dynamic' && t('Dynamic operation')}
+        {props.route.type === 'read' &&
+          props.route.source === 'models' &&
+          t('List available models')}
+        {props.route.type === 'read' &&
+          props.route.source === 'upstream' &&
+          t('Read upstream resource')}
       </span>
       {props.route.models?.length ? (
         <PluginModelList

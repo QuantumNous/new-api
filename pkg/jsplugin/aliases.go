@@ -126,6 +126,7 @@ const (
 	ReportHook               = pluginkit.ReportHook
 	RouteTypeDynamic         = pluginkit.RouteTypeDynamic
 	RouteTypeQuery           = pluginkit.RouteTypeQuery
+	RouteTypeRead            = pluginkit.RouteTypeRead
 	RouteTypeSubmit          = pluginkit.RouteTypeSubmit
 	TransformErrorCanceled   = pluginkit.TransformErrorCanceled
 	TransformErrorFailed     = pluginkit.TransformErrorFailed

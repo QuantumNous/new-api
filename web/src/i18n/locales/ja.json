@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} が失敗しました：{{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} はリクエストの処理を停止します。追加したチャネルでも同様です。",
     "{{name}}: {{reason}}": "{{name}}：{{reason}}",
+    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン",
     "{{operation}} (ID: {{id}})": "{{operation}}（ID: {{id}}）",
     "{{percent}}% OFF": "{{percent}}% オフ",
     "{{percent}}% used": "{{percent}}% 使用済み",
@@ -3669,6 +3670,7 @@
     "LinuxDO Client ID": "LinuxDO クライアントID",
     "LinuxDO Client Secret": "LinuxDO クライアントシークレット",
     "List": "リスト",
+    "List available models": "利用可能なモデルを一覧表示",
     "List of models supported by this channel. Use comma to separate multiple models.": "このチャネルがサポートするモデルのリストです。複数のモデルはカンマで区切ってください。",
     "List of origins (one per line) allowed for Passkey registration and authentication.": "Passkeyの登録と認証が許可されているオリジン（1行に1つ）のリスト。",
     "List registered task plugins and bind them when creating or editing task plugin channels.": "登録済みのタスクプラグインを一覧し、チャネル作成・編集時に紐付けます。",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "プラグインのログインに失敗しました：{{error}}",
     "Plugin metadata": "プラグインメタデータ",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "プラグインのメタデータに不明なフィールド「{{field}}」が含まれています。公式マーケットプレイスから入手したプラグインの場合、より新しいバージョンの new-api が必要な可能性があります。new-api を更新してから、プラグインを再インストールしてください。",
+    "Plugin routes": "プラグインルート",
     "Plugin sandbox": "プラグインサンドボックス",
     "Plugin saved, activation required": "プラグインを保存しました。有効化が必要です",
     "Plugin setting updated": "プラグイン設定を更新しました",
@@ -5319,6 +5322,7 @@
     "Re-login": "再ログイン",
     "Read channels": "チャネルを読み取り",
     "Read the plugin code before installing it.": "インストール前にプラグインのコードを確認してください。",
+    "Read upstream resource": "上流のリソースを取得",
     "Ready": "準備完了",
     "Ready to initialize": "初期化準備完了",
     "Ready to simplify": "シンプルにする準備は",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム",
-    "Plugin routes": "プラグインルート",
-    "{{on}} of {{total}} on": "{{total}} 件中 {{on}} 件オン"
+    "Zoom": "ズーム"
   }
 }

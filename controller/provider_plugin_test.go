@@ -21,6 +21,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -127,6 +129,120 @@ func insertPluginChannel(t *testing.T, pluginKey, baseURL, key string, multiKey 
 	}
 	require.NoError(t, channel.Insert())
 	return channel
+}
+
+func TestPluginReadDatabaseMatrix(t *testing.T) {
+	plugin, err := jsplugin.CompilePlugin(`
+export const meta = {
+  apiVersion: 1, key: "catalog", name: "Catalog", version: "1.0.0", author: {name: "test"},
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat", models: ["chat"]}],
+  channelConfig: {type: "object", properties: {project: {type: "string", title: "Project"}}},
+  routes: [
+    {method: "GET", path: "/v/:project/models", type: "read", source: "models", matchParam: "project", render: "list"},
+    {method: "GET", path: "/v/:project/voices", type: "read", source: "upstream", matchParam: "project", build: "voices", render: "show"},
+  ],
+};
+export const native = {
+  list(ctx, models) {return models},
+  voices(ctx) {return {path: "/voices?mode=" + encodeURIComponent(ctx.query.mode[0])}},
+  show(ctx, res) {return {voices: res.body.items, status: res.status}},
+};`, jsplugin.Options{})
+	require.NoError(t, err)
+	previousRetry, previousSelfUse := common.RetryTimes, operation_setting.SelfUseModeEnabled
+	common.RetryTimes, operation_setting.SelfUseModeEnabled = 1, false
+	t.Cleanup(func() { common.RetryTimes, operation_setting.SelfUseModeEnabled = previousRetry, previousSelfUse })
+	service.InitHttpClient()
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"chat":1,"audio":1,"hidden":1}`))
+			var calls atomic.Int32
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/base/voices", r.URL.Path)
+				assert.Empty(t, r.Header.Get("Api-Key"))
+				assert.Empty(t, r.Header.Get("Cookie"))
+				if r.Header.Get("Authorization") == "Bearer primary" {
+					http.Error(w, "private failure", 503)
+					return
+				}
+				assert.Equal(t, "Bearer fallback", r.Header.Get("Authorization"))
+				switch r.URL.Query().Get("mode") {
+				case "list":
+					_, _ = io.WriteString(w, `{"items":["voice1"],"private":true}`)
+				case "large":
+					_, _ = io.WriteString(w, `{"items":["`+strings.Repeat("x", 1<<20)+`"]}`)
+				case "redirect":
+					http.Redirect(w, r, "/redirected", 302)
+				default:
+					http.Error(w, "private failure", 400)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			client := service.GetHttpClient()
+			transport := client.Transport
+			client.Transport = upstream.Client().Transport
+			t.Cleanup(func() { client.Transport = transport })
+			for _, row := range []struct {
+				plugin, group, project, models, key string
+				priority                            int64
+			}{
+				{"catalog", "default", "demo", "chat,audio,unpriced", "primary", 2},
+				{"catalog", "default", "demo", "chat", "fallback", 1},
+				{"catalog", "default", "other", "hidden", "foreign", 3},
+				{"catalog", "private", "demo", "hidden", "foreign", 3},
+				{"other", "default", "demo", "hidden", "foreign", 3},
+			} {
+				channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled,
+					Group: row.group, Models: row.models, Key: row.key, Priority: &row.priority,
+					BaseURL:       common.GetPointer(upstream.URL + "/base"),
+					OtherSettings: fmt.Sprintf(`{"plugin_config":{"project":%q}}`, row.project)}
+				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin})
+				require.NoError(t, db.Create(&channel).Error)
+				require.NoError(t, channel.AddAbilities(db))
+			}
+			for _, tc := range []struct {
+				route   int
+				mode    string
+				limited bool
+				status  int
+				calls   int32
+				body    string
+			}{
+				{0, "models", false, 200, 0, `[{"id":"audio","supportsChat":false},{"id":"chat","supportsChat":true}]`},
+				{1, "list", false, 200, 2, `{"voices":["voice1"],"status":200}`},
+				{1, "list", true, 403, 0, ""},
+				{1, "redirect", false, 502, 2, ""},
+				{1, "large", false, 502, 2, ""},
+				{1, "failure", false, 502, 2, ""},
+			} {
+				calls.Store(0)
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				route := plugin.Meta.Routes[tc.route]
+				path := strings.Replace(route.Path, ":project", "demo", 1)
+				c.Request = httptest.NewRequest(http.MethodGet, path+"?mode="+tc.mode, nil)
+				c.Request.Header.Set("Api-Key", "client-key")
+				c.Request.Header.Set("Cookie", "client-cookie")
+				c.Params = gin.Params{{Key: "s1", Value: "demo"}}
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.limited)
+				c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
+				ReadPluginResource(c)
+				require.Equal(t, tc.status, rec.Code, "%s %s", tc.mode, rec.Body.String())
+				assert.Equal(t, tc.calls, calls.Load(), tc.mode)
+				if tc.body != "" {
+					assert.JSONEq(t, tc.body, rec.Body.String())
+				} else {
+					assert.NotContains(t, rec.Body.String(), "private")
+				}
+			}
+		})
+	}
 }
 
 func TestAddChannelWithoutKeyForALoginPlugin(t *testing.T) {

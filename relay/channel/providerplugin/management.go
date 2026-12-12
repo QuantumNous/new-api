@@ -150,6 +150,34 @@ func FetchModelList(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *re
 	}
 }
 
+// ReadResource uses the channel's ordinary credential, overrides and signing
+// for a single bodyless GET. Only the success body reaches the renderer.
+func ReadResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *relaycommon.RelayInfo, path string, client ManagementClient) (int, []byte, error) {
+	step := jsplugin.ConvertedRequest{Path: path, Method: http.MethodGet}
+	requestURL, err := managementURL(info.ChannelBaseUrl, step)
+	if err != nil {
+		return 0, nil, err
+	}
+	a, err := managementAdaptor(ctx, plugin, info)
+	if err != nil {
+		return 0, nil, err
+	}
+	header := http.Header{}
+	if a.credential == nil && info.ApiKey != "" && !plugin.HasProviderHook("signRequest") && !plugin.HasProviderHook("exchangeKey") {
+		header.Set("Authorization", "Bearer "+info.ApiKey)
+	}
+	resp, err := a.sendManagement(ctx, info, requestURL, header, step, client)
+	if err != nil {
+		return 0, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return resp.StatusCode, nil, errors.New("upstream read failed")
+	}
+	raw, err := readLimited(resp, 1<<20)
+	return resp.StatusCode, raw, err
+}
+
 // QueryBalance queries a channel's balance with the plugin's
 // buildBalanceRequest and parseBalance, which may chain more requests. A
 // request's path joins the channel base URL; its url must be on the base URL
@@ -169,7 +197,7 @@ func QueryBalance(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *rela
 	state := step.State
 	renewed := false
 	for followUps := 0; ; {
-		requestURL, err := balanceURL(info.ChannelBaseUrl, step)
+		requestURL, err := managementURL(info.ChannelBaseUrl, step)
 		if err != nil {
 			return jsplugin.BalanceResult{}, err
 		}
@@ -208,9 +236,8 @@ func QueryBalance(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *rela
 	}
 }
 
-// balanceURL is the address of a balance request: its url, or its path on
-// the channel base URL.
-func balanceURL(baseURL string, step jsplugin.ConvertedRequest) (string, error) {
+// managementURL resolves the address of a balance or native read request.
+func managementURL(baseURL string, step jsplugin.ConvertedRequest) (string, error) {
 	if step.URL != "" {
 		return step.URL, nil
 	}

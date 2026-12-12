@@ -102,6 +102,7 @@
     "{{name}} failed: {{error}}": "{{name}} bị lỗi: {{error}}",
     "{{name}} stops processing requests, including on channels that added it.": "{{name}} sẽ ngừng xử lý yêu cầu, kể cả trên các kênh đã thêm nó.",
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
+    "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
     "{{percent}}% OFF": "Giảm {{percent}}%",
     "{{percent}}% used": "Đã dùng {{percent}}%",
@@ -3669,6 +3670,7 @@
     "LinuxDO Client ID": "LinuxDO Mã khách hàng",
     "LinuxDO Client Secret": "LinuxDO Bí mật máy khách",
     "List": "Danh sách",
+    "List available models": "Liệt kê các mô hình khả dụng",
     "List of models supported by this channel. Use comma to separate multiple models.": "Danh sách các mô hình được hỗ trợ bởi kênh này. Sử dụng dấu phẩy để phân tách nhiều mô hình.",
     "List of origins (one per line) allowed for Passkey registration and authentication.": "Danh sách các nguồn gốc (mỗi dòng một mục) được phép đăng ký và xác thực Passkey.",
     "List registered task plugins and bind them when creating or editing task plugin channels.": "Liệt kê plugin tác vụ đã đăng ký và gắn chúng khi tạo hoặc sửa kênh.",
@@ -5026,6 +5028,7 @@
     "Plugin login failed: {{error}}": "Đăng nhập qua plugin thất bại: {{error}}",
     "Plugin metadata": "Siêu dữ liệu plugin",
     "Plugin metadata contains an unknown field \"{{field}}\". If this plugin was downloaded from the official marketplace, it may require a newer version of new-api. Try updating new-api and installing the plugin again.": "Siêu dữ liệu plugin chứa trường không xác định \"{{field}}\". Nếu plugin được tải từ chợ chính thức, có thể cần phiên bản new-api mới hơn. Hãy cập nhật new-api rồi cài đặt lại plugin.",
+    "Plugin routes": "Tuyến của plugin",
     "Plugin sandbox": "Môi trường thử nghiệm plugin",
     "Plugin saved, activation required": "Đã lưu plugin, cần kích hoạt",
     "Plugin setting updated": "Đã cập nhật cài đặt plugin",
@@ -5319,6 +5322,7 @@
     "Re-login": "Đăng nhập lại",
     "Read channels": "Đọc kênh",
     "Read the plugin code before installing it.": "Hãy đọc mã plugin trước khi cài đặt.",
+    "Read upstream resource": "Đọc tài nguyên từ nhà cung cấp",
     "Ready": "Sẵn sàng",
     "Ready to initialize": "Sẵn sàng khởi tạo",
     "Ready to simplify": "Sẵn sàng đơn giản hóa",
@@ -7816,8 +7820,6 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom",
-    "Plugin routes": "Tuyến của plugin",
-    "{{on}} of {{total}} on": "Đã bật {{on}}/{{total}}"
+    "Zoom": "Zoom"
   }
 }

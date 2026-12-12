@@ -72,7 +72,23 @@ export interface ProtocolDecodeContext extends NativeDecodeContext {protocol: Pr
 export type SubmitIntent = {kind: "submit"; model: string; action?: string; requestBody?: unknown; originTaskIds?: readonly string[]};
 export type QueryIntent = {kind: "query"; taskIds: readonly string[]};
 export type TaskIntent = SubmitIntent | QueryIntent;
-export interface NativeRoute {method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; /** The vendor's own path; the host also serves it under /{key} unless its first segment is the key or a proper prefix of it. */ path: string; type: "submit" | "query" | "dynamic"; action?: string; /** Query routes: the path parameter carrying the gateway task id or, when the path has none, the query-string parameter of that name. Default "task_id". */ taskIdParam?: string; decode?: string; render: string; models?: readonly string[]; retainResult?: boolean}
+export interface NativeTaskRoute {method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; /** The vendor's own path; the host also serves it under /{key} unless its first segment is the key or a proper prefix of it. */ path: string; type: "submit" | "query" | "dynamic"; action?: string; /** Query routes: the path parameter carrying the gateway task id or, when the path has none, the query-string parameter of that name. Default "task_id". */ taskIdParam?: string; decode?: string; render: string; models?: readonly string[]; retainResult?: boolean}
+export type NativeReadContext = Readonly<{
+  method: "GET"; path: string; params: Readonly<Record<string, string>>;
+  query: Readonly<Record<string, readonly string[]>>; body: Readonly<{kind: "none"}>
+}>;
+export type NativeReadModel = Readonly<{id: string; supportsChat: boolean}>;
+export type NativeReadResponse = Readonly<{status: number; body: JSONValue}>;
+export type NativeReadRoute = {
+  method: "GET"; path: string; type: "read"; render: string;
+  /** Match this path parameter against the same plain string in channelConfig. */
+  matchParam?: string; authHeader?: "api-key";
+} & ({source: "models"; build?: never} | {source: "upstream"; build: string});
+export type NativeRoute = NativeTaskRoute | NativeReadRoute;
+export type NativeReadHook =
+  | ((ctx: NativeReadContext) => {path: string})
+  | ((ctx: NativeReadContext, models: readonly NativeReadModel[]) => unknown)
+  | ((ctx: NativeReadContext, response: NativeReadResponse) => unknown);
 export type ProtocolName = "openai_responses" | "openai_video" | "openai_image";
 export type ResponsesMode = "stream" | "sync" | "background";
 export type ProtocolClaim =
@@ -105,7 +121,7 @@ export interface ConfigField {type: "string" | "number" | "integer" | "boolean" 
 /** Request processing part only. models: at most 100 names of 1 to 128 characters, matched like an instance's models. channelTypes: at most 64 new-api channel type numbers; other hosts ignore them. An empty or missing list leaves that side open. */
 export interface TransformScope {models?: readonly string[]; channelTypes?: readonly number[]}
 export interface ConfigSchema {type: "object"; properties: Readonly<Record<string, ConfigField>>; required?: readonly string[]}
-/** A plugin has a task part when it exports buildSubmitRequest, which needs models and fetchMode, a provider part when relay is not empty, and a request processing part when it exports ingress, request, outbound, egress, reply or report. A plugin without a task part must not declare the task fields. */
+/** A plugin has a task part when it exports buildSubmitRequest, which needs models and fetchMode, a provider part when relay is not empty, and a request processing part when it exports ingress, request, outbound, egress, reply or report. A provider without a task part may declare native read routes, but no task fields. */
 export interface Meta {requiredCapabilities?: readonly HostCapability[]; submitResponseTypes?: readonly ("json" | "sse")[]; sortPriority?: number; website?: string; apiVersion: 1; key: string; /** A locale object gives at most 128 characters per locale; its en text is the name. */ name: LocalizedText; icon?: string; /** At most 512 runes per locale. The plugin site's marketplace list shows it on one line: keep each locale within 80 columns, a Chinese, Japanese or Korean character or full-width punctuation mark counting as two. */ description?: LocalizedText; version: string; author: {name: string; url?: string}; baseUrl?: string; /** new-api built-in channel type numbers; other hosts ignore them. */ channelTypes?: readonly number[]; models?: readonly string[]; fetchMode?: "per_task" | "batch"; allowedHosts?: readonly string[]; upstreams?: readonly UpstreamKind[]; routes?: readonly NativeRoute[]; protocols?: readonly ProtocolClaim[]; usageSchema?: Readonly<Record<string, UsageFieldSchema>>; usageExamples?: readonly UsageExample[]; usageProfiles?: readonly UsageProfile[]; auth?: "none" | "api_key" | "vertex_oauth" | {type: "none" | "api_key" | "oauth2_jwt"}; relay?: readonly RelayRoute[]; /** Task or provider part only: the settings of each type-61 channel bound to the plugin, stored in its settings as plugin_config and read as ctx.config with the defaults applied. A format url field is an upstream address a relay upstream_path can start with as {config.<name>}. */ channelConfig?: ConfigSchema; /** Task or provider part only: the channel key field's hint, at most 256 runes per locale. */ keyHint?: LocalizedText; configSchema?: ConfigSchema; /** Request processing part only: a request skips a failed instance of the plugin instead of stopping with 500 request_plugin_failed. Default false. */ optional?: boolean; /** Request processing part only: the requests the plugin is made for, which an administrator confirms once. At least one list must be non-empty. */ scope?: TransformScope; /** Request processing part only: requests the request plugin settings offer to try the plugin with. At most 8, at most 3 with the same lang (those without lang count as one). */ samples?: readonly Sample[]}
 /** A sample request: text only. A string that starts with data:, is 100 or more characters of only base64 letters, is a URL as a whole or holds "[media:N]", and an object with inlineData, inline_data, fileData or file_data, with data next to media_type, mimeType or mime_type, or with type "base64", fail the load. "[sample-image]" as a whole element of a content or parts array stands for an image the settings supply; anywhere else it fails the load. */
 export interface Sample {
@@ -133,7 +149,7 @@ export declare const meta: Meta;
 export interface NativeQueryContext extends NativeDecodeContext {artifacts: Readonly<Record<string, {key: string; type: string; url: string; mimeType?: string}>>}
 /** A native presenter's reply with the vendor's own HTTP status (200–599); only Location and Retry-After may be set, and a reply without __body has no body. Any other value is the JSON body of a 200 reply, or of the host's status for the error presenter. */
 export type NativeReply = {__status: number; __headers?: {Location?: string; "Retry-After"?: string}; __body?: unknown};
-export declare const native: Record<string, ((ctx: NativeDecodeContext) => TaskIntent) | ((ctx: NativeQueryContext, task: TaskView | readonly TaskView[]) => unknown | NativeReply)> & {error?: (ctx: NativeDecodeContext, error: {code: string; message: string; httpStatus: number; retryable: boolean; requestId: string}) => unknown | NativeReply};
+export declare const native: Record<string, NativeReadHook | ((ctx: NativeDecodeContext) => TaskIntent) | ((ctx: NativeQueryContext, task: TaskView | readonly TaskView[]) => unknown | NativeReply)> & {error?: (ctx: NativeDecodeContext, error: {code: string; message: string; httpStatus: number; retryable: boolean; requestId: string}) => unknown | NativeReply};
 export declare const protocols: {
   openai_responses?: {decodeRequest(ctx: ProtocolDecodeContext): SubmitIntent; renderEvents?(ctx: unknown, task: TaskView, previousState: unknown): unknown; renderFinal?(ctx: unknown, task: TaskView): unknown};
   openai_video?: {decodeRequest(ctx: ProtocolDecodeContext): SubmitIntent; render(ctx: unknown, task: TaskView): unknown};

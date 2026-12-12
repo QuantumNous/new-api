@@ -558,6 +558,10 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		}
 		object, _ := value.(map[string]any)
 		for _, field := range taskOnlyMetaFields {
+			if field == "routes" && meta.HasProviderPart() && len(meta.Routes) > 0 &&
+				!slices.ContainsFunc(meta.Routes, func(r Route) bool { return r.Type != RouteTypeRead }) {
+				continue
+			}
 			if _, present := object[field]; present {
 				return nil, fmt.Errorf("plugin %s meta %s belongs to the task part; export buildSubmitRequest or remove it", meta.Key, field)
 			}
@@ -627,7 +631,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		return nil, fmt.Errorf("plugin %s must export listArtifacts and buildContentRequest together", meta.Key)
 	}
 	for _, route := range meta.Routes {
-		for kind, member := range map[string]string{"decode": route.Decode, "render": route.Render} {
+		for kind, member := range map[string]string{"decode": route.Decode, "build": route.Build, "render": route.Render} {
 			if member == "" {
 				continue
 			}
@@ -769,7 +773,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	return &LoadedPlugin{Meta: meta, Engine: engine}, nil
 }
 
-// taskOnlyMetaFields are the manifest fields only a task part reads.
+// A provider without a task part may declare routes only for reads.
 var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams"}
 
 // ProviderHooks are the optional credential, relay and channel exports of a
@@ -1316,6 +1320,13 @@ func normalizeV1Meta(meta *Meta) error {
 	for index := range meta.Routes {
 		if err := validateRoute(&meta.Routes[index]); err != nil {
 			return err
+		}
+		if name := meta.Routes[index].MatchParam; name != "" {
+			if meta.ChannelConfig == nil || meta.ChannelConfig.root.Properties == nil || !slices.ContainsFunc(*meta.ChannelConfig.root.Properties, func(property configProperty) bool {
+				return property.name == name && property.field.Type == "string" && property.field.Format == ""
+			}) {
+				return fmt.Errorf("read route matchParam %q needs a plain string field in channelConfig", name)
+			}
 		}
 		for _, model := range meta.Routes[index].Models {
 			if _, exists := models[model]; !exists {
@@ -1868,9 +1879,21 @@ func decodeRoutes(value any) ([]Route, error) {
 		if _, exists := object["renderer"]; exists {
 			return nil, fmt.Errorf("plugin meta route %d field renderer is no longer supported", index)
 		}
+		read := object["type"] == "read"
 		for key := range object {
 			switch key {
-			case "method", "path", "type", "action", "decode", "render", "taskIdParam", "models", "retainResult":
+			case "method", "path", "type", "render":
+			case "action", "decode", "taskIdParam", "models", "retainResult":
+				if read {
+					return nil, fmt.Errorf("read route %d must not declare %s", index, key)
+				}
+			case "source", "build", "matchParam", "authHeader":
+				if !read {
+					return nil, fmt.Errorf("plugin meta route %d field %s requires a read route", index, key)
+				}
+				if text, ok := object[key].(string); !ok || text == "" {
+					return nil, fmt.Errorf("read route %d field %s must be a non-empty string", index, key)
+				}
 			default:
 				return nil, fmt.Errorf("plugin meta route %d has unknown field %q", index, key)
 			}
@@ -1888,6 +1911,12 @@ func decodeRoutes(value any) ([]Route, error) {
 			return nil, err
 		}
 		route.Type = RouteType(routeType)
+		if read {
+			route.Source, _ = object["source"].(string)
+			route.Build, _ = object["build"].(string)
+			route.MatchParam, _ = object["matchParam"].(string)
+			route.AuthHeader, _ = object["authHeader"].(string)
+		}
 		if route.Action, err = stringMetaField(object, "action"); err != nil {
 			return nil, err
 		}
