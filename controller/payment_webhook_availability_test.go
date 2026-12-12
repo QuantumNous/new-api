@@ -360,6 +360,49 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 	assertEpayCallbacksVerifyBeforeSettlement(t, cases)
 }
 
+func TestEpayOrderUsesOnlyTheSelectedPaymentChannel(t *testing.T) {
+	client, err := epay.NewClient(&epay.Config{PartnerID: "1001", Key: "test-key"}, "https://pay.example.com/gateway")
+	require.NoError(t, err)
+	notifyURL, err := url.Parse("https://merchant.example.com/notify")
+	require.NoError(t, err)
+	returnURL, err := url.Parse("https://merchant.example.com/return")
+	require.NoError(t, err)
+	settings := operation_setting.GetPaymentSetting()
+	oldAlipay, oldWxpay := settings.EpayAlipayChannelID, settings.EpayWxpayChannelID
+	t.Cleanup(func() { settings.EpayAlipayChannelID, settings.EpayWxpayChannelID = oldAlipay, oldWxpay })
+
+	for _, tc := range []struct {
+		name, method, alipay, wxpay, wantCID string
+	}{
+		{"no channels configured", "alipay", "", "", ""},
+		{"Alipay channel", "alipay", " 0012 ", "0098", "0012"},
+		{"WeChat channel", "wxpay", "0012", "0098", "0098"},
+		{"blank WeChat channel", "wxpay", "0012", "  ", ""},
+		{"custom method", "custom1", "0012", "0098", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings.EpayAlipayChannelID, settings.EpayWxpayChannelID = tc.alipay, tc.wxpay
+			paymentURL, order, err := newEpayOrder(client, tc.method, "order", "TUC1", 1, notifyURL, returnURL)
+			require.NoError(t, err)
+			legacyURL, legacyOrder, err := client.Purchase(&epay.PurchaseArgs{
+				Type: tc.method, ServiceTradeNo: "order", Name: "TUC1", Money: "1.00",
+				Device: epay.PC, NotifyUrl: notifyURL, ReturnUrl: returnURL,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, legacyURL, paymentURL)
+			if tc.wantCID == "" {
+				assert.Equal(t, legacyOrder, order)
+				return
+			}
+			assert.Equal(t, tc.wantCID, order["cid"])
+			verified, err := client.Verify(order)
+			require.NoError(t, err)
+			assert.True(t, verified.VerifyStatus)
+			assert.NotEqual(t, legacyOrder["sign"], order["sign"])
+		})
+	}
+}
+
 func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 	setupEpayCallbackTest(t)
 	paymentSetting := operation_setting.GetPaymentSetting()
@@ -378,11 +421,12 @@ func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 	require.NoError(t, err)
 	returnURL, err := url.Parse("https://dashboard.example.com/usage-logs")
 	require.NoError(t, err)
-	paymentURL, order, err := client.Purchase(&epay.PurchaseArgs{
-		Type: "alipay", ServiceTradeNo: "order", Name: "TUC1", Money: "1.00",
-		Device: epay.PC, NotifyUrl: notifyURL, ReturnUrl: returnURL,
-	})
+	oldChannelID := paymentSetting.EpayAlipayChannelID
+	t.Cleanup(func() { paymentSetting.EpayAlipayChannelID = oldChannelID })
+	paymentSetting.EpayAlipayChannelID = "0012"
+	paymentURL, order, err := newEpayOrder(client, "alipay", "order", "TUC1", 1, notifyURL, returnURL)
 	require.NoError(t, err)
+	assert.Equal(t, "0012", order["cid"])
 	assert.Equal(t, "https://pay.example.com/api/pay/submit", paymentURL)
 	assert.Equal(t, epay.SignTypeRSA, order["sign_type"])
 

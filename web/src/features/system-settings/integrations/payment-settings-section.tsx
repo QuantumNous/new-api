@@ -114,6 +114,8 @@ const paymentSchema = z.object({
   EpayId: z.string(),
   EpayKey: z.string(),
   EpaySignType: z.string(),
+  EpayAlipayChannelId: z.string(),
+  EpayWxpayChannelId: z.string(),
   EpayMerchantPrivateKey: z.string(),
   EpayPlatformPublicKey: z.string(),
   Price: z.coerce.number().min(0),
@@ -436,6 +438,8 @@ export function PaymentSettingsSection({
       EpayId: values.EpayId.trim(),
       EpayKey: values.EpayKey.trim(),
       EpaySignType: values.EpaySignType,
+      EpayAlipayChannelId: values.EpayAlipayChannelId.trim(),
+      EpayWxpayChannelId: values.EpayWxpayChannelId.trim(),
       EpayMerchantPrivateKey: values.EpayMerchantPrivateKey.trim(),
       EpayPlatformPublicKey: values.EpayPlatformPublicKey.trim(),
       Price: values.Price,
@@ -481,6 +485,8 @@ export function PaymentSettingsSection({
       EpayId: initialRef.current.EpayId.trim(),
       EpayKey: initialRef.current.EpayKey.trim(),
       EpaySignType: initialRef.current.EpaySignType,
+      EpayAlipayChannelId: initialRef.current.EpayAlipayChannelId.trim(),
+      EpayWxpayChannelId: initialRef.current.EpayWxpayChannelId.trim(),
       EpayMerchantPrivateKey: initialRef.current.EpayMerchantPrivateKey.trim(),
       EpayPlatformPublicKey: initialRef.current.EpayPlatformPublicKey.trim(),
       Price: initialRef.current.Price,
@@ -562,6 +568,20 @@ export function PaymentSettingsSection({
       updates.push({
         key: 'payment_setting.epay_sign_type',
         value: sanitized.EpaySignType,
+      })
+    }
+
+    if (sanitized.EpayAlipayChannelId !== initial.EpayAlipayChannelId) {
+      updates.push({
+        key: 'payment_setting.epay_alipay_channel_id',
+        value: sanitized.EpayAlipayChannelId,
+      })
+    }
+
+    if (sanitized.EpayWxpayChannelId !== initial.EpayWxpayChannelId) {
+      updates.push({
+        key: 'payment_setting.epay_wxpay_channel_id',
+        value: sanitized.EpayWxpayChannelId,
       })
     }
 
@@ -1385,6 +1405,39 @@ export function PaymentSettingsSection({
                     />
                   </div>
                 )}
+
+                <div className='grid gap-6 md:grid-cols-2'>
+                  <FormField
+                    control={form.control}
+                    name='EpayAlipayChannelId'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Alipay channel ID (optional)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='EpayWxpayChannelId'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('WeChat Pay channel ID (optional)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
               </div>
             </TabsContent>
 

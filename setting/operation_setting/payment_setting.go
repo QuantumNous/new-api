@@ -22,6 +22,8 @@ type PaymentSetting struct {
 	EpaySignType           string `json:"epay_sign_type"`
 	EpayMerchantPrivateKey string `json:"epay_merchant_private_key"`
 	EpayPlatformPublicKey  string `json:"epay_platform_public_key"`
+	EpayAlipayChannelID    string `json:"epay_alipay_channel_id"`
+	EpayWxpayChannelID     string `json:"epay_wxpay_channel_id"`
 }
 
 const CurrentComplianceTermsVersion = "v1"
@@ -50,6 +52,19 @@ func init() {
 
 func GetPaymentSetting() *PaymentSetting {
 	return &paymentSetting
+}
+
+func EpayChannelID(paymentType string) string {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	switch paymentType {
+	case "alipay":
+		return strings.TrimSpace(paymentSetting.EpayAlipayChannelID)
+	case "wxpay":
+		return strings.TrimSpace(paymentSetting.EpayWxpayChannelID)
+	default:
+		return ""
+	}
 }
 
 func IsPaymentComplianceConfirmed() bool {
