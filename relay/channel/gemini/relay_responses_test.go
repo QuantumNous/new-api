@@ -203,3 +203,46 @@ func requireOrderedGeminiResponsesSubstrings(t *testing.T, s string, parts ...st
 		offset += idx + len(part)
 	}
 }
+
+// An error frame before any output fails the Responses stream with the
+// upstream error; after output reached the client, the stream keeps its usage.
+func TestGeminiResponsesStreamHandlerErrorFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+
+	errorFrame := `data: {"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}` + "\n"
+	textFrame := `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]},"index":0}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}` + "\n"
+
+	tests := []struct {
+		name           string
+		body           string
+		wantStatusCode int
+		wantCompletion int
+	}{
+		{name: "error frame first", body: errorFrame, wantStatusCode: http.StatusServiceUnavailable},
+		{name: "error frame after content", body: textFrame + errorFrame, wantCompletion: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := newGeminiResponsesRelayInfo(true)
+
+			usage, newAPIError := GeminiResponsesStreamHandler(c, info, &http.Response{
+				Body: io.NopCloser(strings.NewReader(tt.body)),
+			})
+
+			if tt.wantStatusCode != 0 {
+				require.NotNil(t, newAPIError)
+				assert.Equal(t, tt.wantStatusCode, newAPIError.StatusCode)
+				assert.False(t, c.Writer.Written())
+				return
+			}
+			require.Nil(t, newAPIError)
+			require.NotNil(t, usage)
+			assert.Equal(t, tt.wantCompletion, usage.CompletionTokens)
+		})
+	}
+}
