@@ -24,7 +24,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTokens int) dto.Usage {
+func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, info *relaycommon.RelayInfo) dto.Usage {
+	var fallbackPromptTokens int
+	if metadata == nil || metadata.PromptTokenCount+metadata.ToolUsePromptTokenCount <= 0 {
+		fallbackPromptTokens = info.GetEstimatePromptTokens()
+	}
 	usage := relayconvert.UsageFromGeminiMetadata(metadata, fallbackPromptTokens)
 	if usage == nil {
 		return dto.Usage{}
@@ -148,7 +152,7 @@ func countGeminiBillableFunctionCalls(info *relaycommon.RelayInfo, response *dto
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	metadata := response.GetUsageMetadata()
 	if dto.HasGeminiUsageMetadataTokens(metadata) {
-		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
+		usage := buildUsageFromGeminiMetadata(metadata, info)
 		patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), geminiResponseInlineImageCount(response))
 		return usage
 	}
@@ -252,7 +256,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// 更新使用量统计
 		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
 			accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
-			mappedUsage := buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info.GetEstimatePromptTokens())
+			mappedUsage := buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info)
 			*usage = mappedUsage
 			hasBillableUsageMetadata = true
 		}
@@ -528,7 +532,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// https://platform.openai.com/docs/guides/embeddings#what-are-embeddings
 	var usage *dto.Usage
 	if upstream := geminiResponse.UsageMetadata.GeminiUsageMetadata(); upstream != nil {
-		upstreamUsage := buildUsageFromGeminiMetadata(upstream, info.GetEstimatePromptTokens())
+		upstreamUsage := buildUsageFromGeminiMetadata(upstream, info)
 		usage = &upstreamUsage
 	} else {
 		usage = service.ResponseText2Usage(c, "", info.UpstreamModelName, info.GetEstimatePromptTokens())

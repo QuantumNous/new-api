@@ -51,60 +51,63 @@ func TestRequestBillingByteReservationAndUsageFallback(t *testing.T) {
 		{"gemini", `{"contents":[{"role":"user","parts":[{"text":"你好，count this prompt"}]}]}`, &dto.GeminiChatRequest{}, types.RelayFormatGemini},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
-			ctx.Request.Header.Set("Content-Type", "application/json")
-			// The estimate must use the buffered body, even with chunked input.
-			ctx.Request.ContentLength = -1
-			t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
-			common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gpt-4o")
-			require.NoError(t, common.Unmarshal([]byte(tc.body), tc.request))
-			reservation := &imageReservation{limit: common.MaxQuota}
-			info := &relaycommon.RelayInfo{Request: tc.request, OriginModelName: "gpt-4o", RelayFormat: tc.format,
-				UserGroup: "default", UsingGroup: "default", Billing: reservation,
-				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "gpt-4o"}}
-			require.Nil(t, PrepareRequestBilling(ctx, info))
-			assert.Equal(t, len(tc.body)/4, reservation.held)
-			require.NotNil(t, info.TieredBillingSnapshot)
-			assert.Equal(t, len(tc.body)/4, info.TieredBillingSnapshot.EstimatedPromptTokens)
-			want, err := service.CountRequestToken(ctx, tc.request.GetTokenCountMeta(), info)
-			require.NoError(t, err)
-			assert.Equal(t, want, info.GetEstimatePromptTokens())
+			for _, withUsage := range []bool{true, false} {
+				name := "missing usage"
+				if withUsage {
+					name = "upstream usage"
+				}
+				t.Run(name, func(t *testing.T) {
+					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+					ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+					ctx.Request.Header.Set("Content-Type", "application/json")
+					// The estimate must use the buffered body, even with chunked input.
+					ctx.Request.ContentLength = -1
+					t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
+					common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gpt-4o")
+					require.NoError(t, common.Unmarshal([]byte(tc.body), tc.request))
+					reservation := &imageReservation{limit: common.MaxQuota}
+					info := &relaycommon.RelayInfo{Request: tc.request, OriginModelName: "gpt-4o", RelayFormat: tc.format,
+						UserGroup: "default", UsingGroup: "default", Billing: reservation,
+						ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "gpt-4o"}}
+					require.Nil(t, PrepareRequestBilling(ctx, info))
+					assert.Equal(t, len(tc.body)/4, reservation.held)
+					require.NotNil(t, info.TieredBillingSnapshot)
+					assert.Equal(t, len(tc.body)/4, info.TieredBillingSnapshot.EstimatedPromptTokens)
+					estimate := len(tc.body) / 4
+					promptCount := func() int { return common.GetContextKeyInt(ctx, constant.ContextKeyPromptTokens) }
+					require.Equal(t, estimate, promptCount())
 
-			// Valid upstream usage must never invoke the deferred local counter.
-			calls := 0
-			info.SetPromptTokenCounter(func() int {
-				calls++
-				count, err := service.CountRequestToken(ctx, tc.request.GetTokenCountMeta(), info)
-				require.NoError(t, err)
-				return count
-			})
-			info.RelayFormat = types.RelayFormatOpenAI
-			response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":123,"completion_tokens":7,"total_tokens":130}}`))}
-			usage, apiErr := openai.OpenaiHandler(ctx, info, response)
-			require.Nil(t, apiErr)
-			assert.Equal(t, 123, usage.PromptTokens)
-			assert.Zero(t, calls)
-			ok, quota, _ := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, false, nil))
-			require.True(t, ok)
-			assert.Equal(t, 123, quota)
-			assert.Zero(t, calls)
-
-			// Missing usage keeps the previous local count and is computed once.
-			info.RelayFormat = tc.format
-			want, err = service.CountRequestToken(ctx, tc.request.GetTokenCountMeta(), info)
-			require.NoError(t, err)
-			assert.Equal(t, want, info.GetEstimatePromptTokens())
-			assert.Equal(t, want, info.GetEstimatePromptTokens())
-			if tc.name == "chat" {
-				response.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-4o","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
-				usage, apiErr = openai.OpenaiHandler(ctx, info, response)
-				require.Nil(t, apiErr)
-				assert.Equal(t, want, usage.PromptTokens)
+					body := `{"model":"gpt-4o","choices":[{"message":{"role":"assistant","content":"ok"}}]}`
+					if withUsage {
+						body = `{"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":123,"completion_tokens":7,"total_tokens":130}}`
+					}
+					response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+					usage, apiErr := openai.OpenaiHandler(ctx, info, response)
+					require.Nil(t, apiErr)
+					// Count on an independent context so the reference cannot trigger or mask the deferred counter.
+					ref, _ := gin.CreateTestContext(httptest.NewRecorder())
+					common.SetContextKey(ref, constant.ContextKeyOriginalModel, "gpt-4o")
+					want, err := service.CountRequestToken(ref, tc.request.GetTokenCountMeta(), &relaycommon.RelayInfo{OriginModelName: "gpt-4o", RelayFormat: tc.format})
+					require.NoError(t, err)
+					require.NotEqual(t, estimate, want)
+					if withUsage {
+						assert.Equal(t, 123, usage.PromptTokens)
+						assert.Equal(t, estimate, promptCount())
+						ok, quota, _ := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, false, nil))
+						require.True(t, ok)
+						assert.Equal(t, 123, quota)
+						assert.Equal(t, estimate, promptCount())
+					} else {
+						assert.Equal(t, want, usage.PromptTokens)
+						assert.Equal(t, want, promptCount())
+						common.SetContextKey(ctx, constant.ContextKeyPromptTokens, estimate)
+						assert.Equal(t, want, info.GetEstimatePromptTokens())
+						assert.Equal(t, estimate, promptCount(), "a cached count must not recount the request")
+					}
+					assert.Equal(t, estimate, reservation.held)
+					assert.Equal(t, estimate, info.TieredBillingSnapshot.EstimatedPromptTokens)
+				})
 			}
-			assert.Equal(t, 1, calls)
-			assert.Equal(t, len(tc.body)/4, reservation.held)
-			assert.Equal(t, len(tc.body)/4, info.TieredBillingSnapshot.EstimatedPromptTokens)
 		})
 	}
 }
