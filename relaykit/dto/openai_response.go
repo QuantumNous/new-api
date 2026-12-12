@@ -247,6 +247,26 @@ type Usage struct {
 
 	// OpenRouter Params
 	Cost any `json:"cost,omitempty"`
+
+	// Explicit cache mode tag (e.g. Bailian / DashScope "ephemeral")
+	CacheType string `json:"cache_type,omitempty"`
+}
+
+// EffectiveCacheType returns the normalized cache-mode tag reported on
+// prompt_tokens_details.cache_type, input_tokens_details.cache_type, or top-level usage.cache_type.
+func (u *Usage) EffectiveCacheType() string {
+	if u == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(u.PromptTokensDetails.CacheType); v != "" {
+		return v
+	}
+	if u.InputTokensDetails != nil {
+		if v := strings.TrimSpace(u.InputTokensDetails.CacheType); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(u.CacheType)
 }
 
 type OpenAIVideoResponse struct {
@@ -276,7 +296,8 @@ type InputTokenDetails struct {
 	// CacheCreationInputTokens is already included in prompt_tokens. Billing
 	// takes the larger of this value, CacheWriteTokens, and CachedCreationTokens,
 	// and does not add them.
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheCreationInputTokens int    `json:"cache_creation_input_tokens,omitempty"`
+	CacheType                string `json:"cache_type,omitempty"`
 }
 
 // CacheWriteTokenDetails is OpenAI's split of cache writes by lifetime. The

@@ -51,7 +51,9 @@ func MergeUsageNonZero(current *Usage, incoming *Usage) *Usage {
 			details.CacheCreationInputTokens > 0 ||
 			details.TextTokens > 0 ||
 			details.AudioTokens > 0 ||
-			details.ImageTokens > 0 || details.CachedTokensDetails != nil ||
+			details.ImageTokens > 0 ||
+			details.CacheType != "" ||
+			details.CachedTokensDetails != nil ||
 			details.CacheWriteTokensDetails != nil {
 			if current.InputTokensDetails == nil {
 				current.InputTokensDetails = &InputTokenDetails{}
@@ -84,6 +86,9 @@ func MergeUsageNonZero(current *Usage, incoming *Usage) *Usage {
 	}
 	if incoming.Cost != nil && !reflect.ValueOf(incoming.Cost).IsZero() {
 		current.Cost = incoming.Cost
+	}
+	if incoming.CacheType != "" {
+		current.CacheType = incoming.CacheType
 	}
 	if total := current.PromptTokens + current.CompletionTokens; total > current.TotalTokens {
 		current.TotalTokens = total
@@ -351,5 +356,8 @@ func mergeInputTokenDetails(current *InputTokenDetails, incoming InputTokenDetai
 	}
 	if incoming.ImageTokens > 0 {
 		current.ImageTokens = incoming.ImageTokens
+	}
+	if incoming.CacheType != "" {
+		current.CacheType = incoming.CacheType
 	}
 }

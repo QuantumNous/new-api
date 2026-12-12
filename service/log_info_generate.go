@@ -359,12 +359,21 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 	other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 	if result != nil {
 		if tokens := result.BillingTokens; tokens != nil && result.BillingUnit == billingexpr.BillingUnitToken {
-			other.SetPublic("image_cache_tokens", tokens.ImgCR)
+			usedVars := billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
+			if usedVars["img_cr"] {
+				other.SetPublic("image_cache_tokens", tokens.ImgCR)
+			}
+			if usedVars["cr_exp"] {
+				other.SetPublic("explicit_cache_tokens", tokens.CRExp)
+			}
+			if usedVars["r"] {
+				other.SetPublic("reasoning_billing_tokens", tokens.R)
+			}
 			other.SetPublic("billing_tokens", map[string]float64{
 				"p": tokens.P, "c": tokens.C, "len": tokens.Len,
-				"cr": tokens.CR, "cc": tokens.CC, "cc1h": tokens.CC1h, "cc12h": tokens.CC12h,
+				"cr": tokens.CR, "cr_exp": tokens.CRExp, "cc": tokens.CC, "cc1h": tokens.CC1h, "cc12h": tokens.CC12h,
 				"img": tokens.Img, "img_cr": tokens.ImgCR, "img_o": tokens.ImgO,
-				"ai": tokens.AI, "ao": tokens.AO,
+				"ai": tokens.AI, "ao": tokens.AO, "r": tokens.R,
 			})
 		}
 		if result.ImageCount != nil {
