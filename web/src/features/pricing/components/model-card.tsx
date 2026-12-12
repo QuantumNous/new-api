@@ -35,6 +35,7 @@ import {
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
+  mergeTaskPriceTiers,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
@@ -132,10 +133,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       priceSummary = (
         <>
           {[
-            dynamicSummary.primaryEntries.slice(
-              0,
-              dynamicSummary.providerCount ? 2 : undefined
-            ),
+            mergeTaskPriceTiers(
+              dynamicSummary.primaryEntries,
+              dynamicPriceOptions
+            ).slice(0, dynamicSummary.providerCount ? 2 : undefined),
             cacheReadEntries,
           ]
             .flat()
