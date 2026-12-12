@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -54,7 +56,39 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	return requestOpenAI2Mistral(request), nil
+	if info != nil && request.ReasoningEffort != "" {
+		info.SetReasoningEffort(request.ReasoningEffort)
+	}
+	out := requestOpenAI2Mistral(request)
+	if info != nil && info.ChannelMeta != nil && info.ChannelSetting.SystemPrompt != "" {
+		systemIdx := -1
+		for i := range out.Messages {
+			if out.Messages[i].Role == "system" && len(out.Messages[i].Tools) == 0 {
+				systemIdx = i
+				break
+			}
+		}
+		if systemIdx == -1 {
+			out.Messages = append([]dto.Message{{
+				Role: "system",
+				Content: []dto.MediaContent{{
+					Type: dto.ContentTypeText,
+					Text: info.ChannelSetting.SystemPrompt,
+				}},
+			}}, out.Messages...)
+		} else if info.ChannelSetting.SystemPromptOverride {
+			if c != nil {
+				common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
+			}
+			contents := out.Messages[systemIdx].ParseContent()
+			contents = append([]dto.MediaContent{{
+				Type: dto.ContentTypeText,
+				Text: info.ChannelSetting.SystemPrompt,
+			}}, contents...)
+			out.Messages[systemIdx].SetMediaContent(contents)
+		}
+	}
+	return out, nil
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
