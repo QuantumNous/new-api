@@ -752,3 +752,16 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tool_loss_policy")
 }
+
+func TestAdvancedCustomVideoRouteReportsOpenAIVideoEndpoint(t *testing.T) {
+	config := &AdvancedCustomConfig{
+		Routes: []AdvancedCustomRoute{
+			{
+				IncomingPath: "/v1/videos",
+				UpstreamPath: "/v1/videos",
+			},
+		},
+	}
+	require.NoError(t, config.Validate())
+	assert.Equal(t, []types.EndpointType{types.EndpointTypeOpenAIVideo}, config.SupportedEndpointTypesForModel("seedance-1-pro"))
+}
