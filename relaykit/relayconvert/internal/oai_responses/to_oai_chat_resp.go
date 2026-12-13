@@ -82,6 +82,17 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			if callId == "" {
 				callId = strings.TrimSpace(out.ID)
 			}
+			if out.Type == responsesOutputTypeCustomToolCall {
+				toolCalls = append(toolCalls, dto.ToolCallResponse{
+					ID:   callId,
+					Type: dto.CustomType,
+					Custom: &dto.CustomToolCallResponse{
+						Name:  name,
+						Input: out.InputString(),
+					},
+				})
+				continue
+			}
 			toolCalls = append(toolCalls, dto.ToolCallResponse{
 				ID:   callId,
 				Type: "function",

@@ -80,6 +80,16 @@ test('reads the selected Incho models, protocols and both native routes without 
   expect(preview.fields.auth).toEqual({ state: 'missing', origin: 'source' })
 })
 
+test('a read route keeps its data source in the static preview', () => {
+  const preview = parsePluginMetaPreview(`export const meta = {
+    routes: [{method: "GET", path: "/voices", type: "read", source: "upstream", build: "fetchVoices", render: "list"}]
+  };`)
+  expect(preview.fields.routes).toMatchObject({
+    state: 'value',
+    value: [{ path: '/voices', type: 'read', source: 'upstream' }],
+  })
+})
+
 test('supports comments, trailing commas, quoted keys and JavaScript string escapes', () => {
   const preview =
     parsePluginMetaPreview(String.raw`export const /* declaration */ meta /* name */ = /* value */ {

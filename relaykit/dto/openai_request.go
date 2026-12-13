@@ -260,6 +260,10 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				texts = append(texts, string(toolCall.Custom))
 				continue
 			}
+			if len(toolCall.raw) > 0 {
+				texts = append(texts, string(toolCall.raw))
+				continue
+			}
 			texts = append(texts, toolCall.Function.Name, toolCall.Function.Arguments)
 		}
 	}
@@ -272,6 +276,10 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		tokenCountMeta.ToolsCount++
 		if len(tool.Custom) > 0 {
 			texts = append(texts, string(tool.Custom))
+			continue
+		}
+		if len(tool.raw) > 0 {
+			texts = append(texts, string(tool.raw))
 			continue
 		}
 		texts = append(texts, tool.Function.Name)
@@ -348,7 +356,7 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	isGPT6SolLuna := isOpenAIModelSnapshot(modelName, "gpt-6-sol") || isOpenAIModelSnapshot(modelName, "gpt-6-luna")
 	isGPT61Terra := isOpenAIModelSnapshot(modelName, "gpt-6.1-terra")
 	isGPT62 := isOpenAIModelSnapshot(modelName, "gpt-6.2-astra") || isOpenAIModelSnapshot(modelName, "gpt-6.2-sol")
-	if !isGPT5Model && !isGPT6SolLuna && !isGPT61Terra && !isGPT62 && !isOpenAIModelSnapshot(modelName, "gpt-6-astra") && !isOpenAIModelSnapshot(modelName, "gpt-6.1-sol") {
+	if !isGPT5Model && !isGPT6SolLuna && !isGPT61Terra && !isGPT62 && !isOpenAIModelSnapshot(modelName, "gpt-6-astra") && !isOpenAIModelSnapshot(modelName, "gpt-6.1-sol") && !isOpenAIModelSnapshot(modelName, "gpt-6.3-astra") {
 		return capabilities
 	}
 	capabilities.UseMaxCompletionTokens = true
@@ -367,6 +375,7 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.1-sol
 	// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.1-terra
 	// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
+	// https://developers.openai.com/api/docs/models/gpt-6.3-astra
 	supportsSampling := false
 	if reasoningEffort == "" || reasoningEffort == "none" {
 		supportsSampling = isGPT6SolLuna || (isGPT61Terra && reasoningEffort == "none")
@@ -422,11 +431,52 @@ type ToolCallRequest struct {
 	// otherwise carry "function":{"name":""}, which vendor schemas with
 	// additionalProperties:false reject. Never read from client JSON.
 	Native json.RawMessage `json:"-"`
+	raw    json.RawMessage
+}
+
+func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
+	type alias ToolCallRequest
+	var decoded alias
+	if err := kitutil.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Type != "" && decoded.Type != "function" {
+		var keys map[string]json.RawMessage
+		if err := kitutil.Unmarshal(data, &keys); err == nil {
+			for k := range keys {
+				if k != "id" && k != "type" && k != "function" && k != "custom" {
+					decoded.raw = append(json.RawMessage(nil), data...)
+					break
+				}
+			}
+		}
+	}
+	*t = ToolCallRequest(decoded)
+	return nil
 }
 
 func (t ToolCallRequest) MarshalJSON() ([]byte, error) {
 	if len(t.Native) > 0 {
 		return t.Native, nil
+	}
+	if len(t.raw) > 0 {
+		return t.raw, nil
+	}
+	if t.Type != "" && t.Type != "function" &&
+		t.Function.Name == "" &&
+		t.Function.Description == "" &&
+		len(t.Function.Parameters) == 0 &&
+		t.Function.Arguments == "" &&
+		t.Function.Strict == nil {
+		return kitutil.Marshal(struct {
+			ID     string          `json:"id,omitempty"`
+			Type   string          `json:"type"`
+			Custom json.RawMessage `json:"custom,omitempty"`
+		}{
+			ID:     t.ID,
+			Type:   t.Type,
+			Custom: t.Custom,
+		})
 	}
 	type Alias ToolCallRequest
 	return kitutil.Marshal((*Alias)(&t))
