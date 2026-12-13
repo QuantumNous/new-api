@@ -203,6 +203,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
+		// The reject reason belongs to one attempt; a retry must not log the previous one.
+		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "")
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
