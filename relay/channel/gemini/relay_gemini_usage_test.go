@@ -1044,10 +1044,11 @@ func TestGeminiChatFinishReasons(t *testing.T) {
 		fragments []string
 		finish    string
 		abnormal  string
+		policy    bool
 	}{
-		{name: "policy rejection before any output", fragments: []string{`{"candidates":[{"finishReason":"SAFETY"}]}`}, abnormal: "SAFETY"},
-		{name: "recitation before any output", fragments: []string{`{"candidates":[{"finishReason":"RECITATION"}]}`}, abnormal: "RECITATION"},
-		{name: "prohibited content with only thoughts", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true}]},"finishReason":"PROHIBITED_CONTENT"}]}`}, abnormal: "PROHIBITED_CONTENT"},
+		{name: "policy rejection before any output", fragments: []string{`{"candidates":[{"finishReason":"SAFETY"}]}`}, abnormal: "SAFETY", policy: true},
+		{name: "recitation before any output", fragments: []string{`{"candidates":[{"finishReason":"RECITATION"}]}`}, abnormal: "RECITATION", policy: true},
+		{name: "prohibited content with only thoughts", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true}]},"finishReason":"PROHIBITED_CONTENT"}]}`}, abnormal: "PROHIBITED_CONTENT", policy: true},
 		{name: "policy rejection with output", fragments: []string{`{"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"SAFETY"}]}`}, finish: "content_filter"},
 		{name: "policy rejection after streamed output", fragments: []string{
 			`{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}`,
@@ -1079,6 +1080,10 @@ func TestGeminiChatFinishReasons(t *testing.T) {
 					IsStream:    stream,
 					ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-neon"},
 				}
+				var logs bytes.Buffer
+				originalErrorWriter := gin.DefaultErrorWriter
+				gin.DefaultErrorWriter = &logs
+				t.Cleanup(func() { gin.DefaultErrorWriter = originalErrorWriter })
 				body := tc.fragments[0]
 				handler := GeminiChatHandler
 				if stream {
@@ -1104,6 +1109,12 @@ func TestGeminiChatFinishReasons(t *testing.T) {
 					}
 					if len(tc.fragments) > 1 {
 						require.Contains(t, response, "partial")
+					}
+					require.Equal(t, tc.policy, info.PerformanceBusinessRejection)
+					if tc.policy {
+						require.Equal(t, "gemini_finish_reason="+tc.abnormal, common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+						require.Contains(t, logs.String(), "finishReason="+tc.abnormal)
+						require.NotContains(t, logs.String(), "thinking")
 					}
 					return
 				}
