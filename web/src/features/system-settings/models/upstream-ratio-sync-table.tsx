@@ -164,6 +164,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
     columns,
     getRowId: (row) => row.model,
     initialPagination: { pageIndex: 0, pageSize: 10 },
+    autoResetPageIndex: false,
     withFilteredRowModel: false,
     withSortedRowModel: true,
     withFacetedRowModel: false,
