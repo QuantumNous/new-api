@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,8 +99,8 @@ func init() {
 	for i := 1; i <= constant.ChannelTypeDummy; i++ {
 		apiType, success := common.ChannelType2APIType(i)
 		if !success || apiType == constant.APITypeAIProxyLibrary {
-			if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(i); ok {
-				channelId2Models[i] = append([]string(nil), plugin.Meta.Models...)
+			if models := channelTypePluginModels(i); len(models) > 0 {
+				channelId2Models[i] = models
 			}
 			continue
 		}
@@ -110,14 +111,28 @@ func init() {
 		adaptor.Init(meta)
 		channelId2Models[i] = adaptor.GetModelList()
 		if len(channelId2Models[i]) == 0 {
-			if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(i); ok {
-				channelId2Models[i] = append([]string(nil), plugin.Meta.Models...)
+			if models := channelTypePluginModels(i); len(models) > 0 {
+				channelId2Models[i] = models
 			}
 		}
 	}
 	openAIModels = lo.UniqBy(openAIModels, func(m dto.OpenAIModels) string {
 		return m.Id
 	})
+}
+
+// channelTypePluginModels lists the models of every plugin declaring a
+// built-in channel type, each once, in plugin key order.
+func channelTypePluginModels(channelType int) []string {
+	var models []string
+	for _, plugin := range jsplugin.DefaultRegistry.PluginsByChannelType(channelType) {
+		for _, name := range plugin.Meta.Models {
+			if !slices.Contains(models, name) {
+				models = append(models, name)
+			}
+		}
+	}
+	return models
 }
 
 func channelOwnerName(channelType int) string {
@@ -141,7 +156,7 @@ func channelOwnerName(channelType int) string {
 func getPreferredModelOwners(modelNames []string, groups []string) map[string]string {
 	channelTypes, err := model.GetPreferredModelOwnerChannelTypes(modelNames, groups)
 	if err != nil {
-		common.SysLog(fmt.Sprintf("GetPreferredModelOwnerChannelTypes error: %v", err))
+		common.SysLog(common.LogText("GetPreferredModelOwnerChannelTypes error: %v", err))
 		return map[string]string{}
 	}
 
@@ -215,7 +230,15 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-func ListModels(c *gin.Context, modelType int) {
+// modelListPolicy applies the same token and pricing visibility rules to
+// the host model lists and to plugin-native model discovery.
+type modelListPolicy struct {
+	acceptUnsetPrice bool
+	limited          bool
+	models           map[string]bool
+}
+
+func requestModelListPolicy(c *gin.Context) modelListPolicy {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -227,6 +250,23 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 	}
 
+	limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+	return modelListPolicy{
+		acceptUnsetPrice: acceptUnsetRatioModel,
+		limited:          common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled),
+		models:           limits,
+	}
+}
+
+func (p modelListPolicy) allows(name string) bool {
+	if p.limited && !p.models[name] && !p.models[ratio_setting.RoutingMatchModelName(name)] {
+		return false
+	}
+	return p.acceptUnsetPrice || helper.HasModelBillingConfig(name)
+}
+
+func ListModels(c *gin.Context, modelType int) {
+	policy := requestModelListPolicy(c)
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
@@ -237,26 +277,9 @@ func ListModels(c *gin.Context, modelType int) {
 		return
 	}
 	ownerGroups := groups.ownerGroups
-	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
-	var tokenModelLimit map[string]bool
-	if modelLimitEnable {
-		s, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
-		if ok {
-			tokenModelLimit, _ = s.(map[string]bool)
-		}
-		if tokenModelLimit == nil {
-			tokenModelLimit = map[string]bool{}
-		}
-	}
 	models := service.GetGroupsEnabledModels(ownerGroups)
 	for _, modelName := range models {
-		if modelLimitEnable {
-			matchingName := ratio_setting.RoutingMatchModelName(modelName)
-			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
-				continue
-			}
-		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfig(modelName) {
+		if !policy.allows(modelName) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)
@@ -328,8 +351,8 @@ func DashboardListModels(c *gin.Context) {
 		modelsByChannel[channelType] = append([]string(nil), models...)
 	}
 	for channelType := 1; channelType <= constant.ChannelTypeDummy; channelType++ {
-		if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(channelType); ok {
-			modelsByChannel[channelType] = append([]string(nil), plugin.Meta.Models...)
+		if models := channelTypePluginModels(channelType); len(models) > 0 {
+			modelsByChannel[channelType] = models
 		}
 	}
 	c.JSON(200, gin.H{

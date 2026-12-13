@@ -16,10 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
 import { createContext, useContext } from 'react'
 
-import { BILLING_PRICING_VARS, splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
-import { tryParseVisualConfig } from '@/features/pricing/lib/tier-expr'
+import {
+  formatPricingAmount,
+  USD_PRICING_CURRENCY,
+  type PricingCurrency,
+} from '@/features/model-pricing/currency'
+import {
+  BILLING_PRICING_VARS,
+  parseTiersFromExpr,
+  splitBillingExprAndRequestRules,
+} from '@/features/pricing/lib/billing-expr'
+import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
+import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { toIntlLocale } from '@/i18n/languages'
 
 import type { PricingSyncValues } from '../types'
 import {
@@ -29,6 +41,10 @@ import {
   MODELS_DEV_PRESET_NAME,
 } from './constants'
 import { formatPricingNumber } from './pricing-format'
+import type {
+  PriceAdjustment,
+  AdjustedSyncPrice,
+} from './upstream-price-adjustment'
 
 export type PricingSourceSelection = { model: string; source: string }
 export type PricingSourceSelections = Record<string, string>
@@ -82,17 +98,30 @@ export function sameSyncPrice(
   return true
 }
 
+function formatSyncPriceAmount(
+  value: number,
+  currency: PricingCurrency
+): string {
+  const formatted = formatPricingAmount(value, currency)
+  const amount = value * currency.exchangeRate
+  if (amount > 0 && formatted === `${currency.symbol}0`) {
+    return `${currency.symbol}${amount}`
+  }
+  return formatted
+}
+
 // Prices are USD before group or recharge adjustments. Audio output uses
 // the audio input price as its base, matching realtime quota calculation.
 export function getSyncPriceLines(
   values: PricingSyncValues,
-  t: (key: string) => string
+  t: (key: string) => string,
+  currency = USD_PRICING_CURRENCY
 ): Array<{ label: string; value: string }> {
   if (getSyncPriceKind(values) === 'request') {
     return [
       {
         label: t('Per-request'),
-        value: `$${formatPricingNumber(values.model_price)}`,
+        value: formatSyncPriceAmount(Number(values.model_price), currency),
       },
     ]
   }
@@ -100,7 +129,10 @@ export function getSyncPriceLines(
   const input = Number(values.model_ratio) * 2
   const formattedInput = formatPricingNumber(input)
   const lines = [
-    { label: t('Input'), value: formattedInput ? `$${formattedInput}` : '—' },
+    {
+      label: t('Input'),
+      value: formattedInput ? formatSyncPriceAmount(input, currency) : '—',
+    },
   ]
   const multipliers = [
     ['completion_ratio', t('Output')],
@@ -122,65 +154,100 @@ export function getSyncPriceLines(
       price *= values.audio_ratio
     }
     const formatted = formatPricingNumber(price)
-    lines.push({ label, value: formatted ? `$${formatted}` : '—' })
+    lines.push({
+      label,
+      value: formatted ? formatSyncPriceAmount(price, currency) : '—',
+    })
   }
   return lines
 }
 
-export function getSyncExpressionPricing(expression: string, t: (key: string) => string) {
-  const { billingExpr, requestRuleExpr } = splitBillingExprAndRequestRules(expression)
-  const config = tryParseVisualConfig(billingExpr)
-  if (!config) return null
-  // Do not turn malformed or overflowing upstream numbers into free prices.
-  const body = billingExpr.replace(/"(?:\\.|[^"\\])*"/g, '')
-  for (const match of body.matchAll(/\*\s*([+\-\d.eE]+)/g)) {
-    if (!Number.isFinite(Number(match[1])) || Number(match[1]) < 0) return null
+export function getSyncExpressionPricing(
+  expression: string,
+  t: (key: string) => string,
+  currency = USD_PRICING_CURRENCY
+) {
+  if (compileBillingExpression(expression).status !== 'ready') return null
+  const { billingExpr, requestRuleExpr } =
+    splitBillingExprAndRequestRules(expression)
+  const tiers = parseTiersFromExpr(billingExpr)
+  // Sync metrics quote prices per million tokens, including the currency preview.
+  if (
+    tiers.length === 0 ||
+    tiers.some((tier) => tier.billingUnit === 'request' || tier.imageCount)
+  ) {
+    return null
   }
-  const fields = BILLING_PRICING_VARS.filter((field) =>
-    field.tierField && new RegExp(`\\b${field.key}\\s*\\*`).test(body)
-  )
-  const conditionLabels = { p: t('Input tokens'), c: t('Output tokens'), len: t('Length') }
+  const conditionLabels = {
+    p: t('Input tokens'),
+    c: t('Output tokens'),
+    len: t('Full input length'),
+  }
+  const locale = toIntlLocale(i18next.resolvedLanguage || i18next.language)
   return {
     requestRuleExpr,
-    tiers: config.tiers.map((tier) => ({
+    tiers: tiers.map((tier) => ({
       label: tier.label,
-      condition: tier.conditions.map((condition) =>
-        `${conditionLabels[condition.var]} ${condition.op} ${Number(condition.value).toLocaleString()}`
-      ).join(' ∧ '),
-      lines: fields.map((field) => ({
-        label: t(field.shortLabel),
-        value: `$${formatPricingNumber(Number(tier[field.tierField!]))}`,
-      })),
+      condition: tier.conditionText
+        ? (formatBillingCondition(tier.conditionText, t, locale) ??
+          t(tier.conditionText))
+        : tier.conditions
+            .map(
+              (condition) =>
+                `${conditionLabels[condition.var]} ${condition.op} ${condition.value.toLocaleString(locale)}`
+            )
+            .join(' ∧ '),
+      lines: BILLING_PRICING_VARS.flatMap((variable) => {
+        const price = variable.field && tier[variable.field]
+        if (typeof price !== 'number') return []
+        return [
+          {
+            label: t(variable.shortLabel),
+            value: formatSyncPriceAmount(price, currency),
+          },
+        ]
+      }),
     })),
   }
 }
 
 export function describeSyncPrice(
   values: PricingSyncValues,
-  t: (key: string) => string
+  t: (key: string) => string,
+  currency = USD_PRICING_CURRENCY
 ): string {
   const kind = getSyncPriceKind(values)
   if (kind === 'expression') {
-    const parsed = getSyncExpressionPricing(String(values.billing_expr), t)
+    const parsed = getSyncExpressionPricing(
+      String(values.billing_expr),
+      t,
+      currency
+    )
     if (parsed) {
       return [
         t('Expression pricing'),
-        `USD / ${t('1M token')}`,
+        `${currency.label} / ${t('1M token')}`,
         ...parsed.tiers.flatMap((tier) => [
-          ...(parsed.tiers.length > 1 ? [tier.condition || tier.label || t('Default')] : []),
+          ...(parsed.tiers.length > 1
+            ? [tier.condition || tier.label || t('Default')]
+            : []),
           ...tier.lines.map((line) => `${line.label}: ${line.value}`),
         ]),
-        ...(parsed.requestRuleExpr ? [`${t('Includes request rules')}: ${parsed.requestRuleExpr}`] : []),
+        ...(parsed.requestRuleExpr
+          ? [`${t('Includes request rules')}: ${parsed.requestRuleExpr}`]
+          : []),
       ].join('\n')
     }
     return `${t('Expression pricing')}\n${values.billing_expr}`
   }
   if (kind === 'unset') return t('Unset price')
   const unit =
-    kind === 'request' ? `USD / ${t('request')}` : `USD / ${t('1M token')}`
+    kind === 'request'
+      ? `${currency.label} / ${t('request')}`
+      : `${currency.label} / ${t('1M token')}`
   return [
     unit,
-    ...getSyncPriceLines(values, t).map(
+    ...getSyncPriceLines(values, t, currency).map(
       (line) => `${line.label}: ${line.value}`
     ),
   ].join('\n')
@@ -192,6 +259,11 @@ export type SyncPriceSelectionContext = {
     { selections: PricingSourceSelection[]; selectedModels: string[] }
   >
   selectedSources: PricingSourceSelections
+  adjustments: Record<string, PriceAdjustment>
+  adjustedPrices: Record<string, AdjustedSyncPrice>
+  currency: PricingCurrency | null
+  showUnchanged: boolean
+  onAdjustPrices?: (models: string[], mode: PriceAdjustment) => void
   isDisabled: boolean
   onSelectPrices: (selections: PricingSourceSelection[]) => void
   onUnselectPrices: (models: string[]) => void

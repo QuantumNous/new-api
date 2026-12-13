@@ -95,6 +95,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			},
 			FinishReason: types.FinishReasonStop,
 		}
+		textParts := make([]renderedGeminiPart, len(candidate.Content.Parts))
 		if len(candidate.Content.Parts) > 0 {
 			var content strings.Builder
 			var inlineGrow int
@@ -107,24 +108,27 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 				content.Grow(inlineGrow)
 			}
 			appended := 0
-			writeSep := func() {
-				if appended > 0 {
+			lastWasText := false
+			writeSep := func(text bool) {
+				if appended > 0 && !(text && lastWasText) {
 					content.WriteByte('\n')
 				}
 				appended++
+				lastWasText = text
 			}
 			var toolCalls []dto.ToolCallResponse
-			for _, part := range candidate.Content.Parts {
+			for index, part := range candidate.Content.Parts {
+				textParts[index].startByte = -1
 				if part.InlineData != nil {
 					if strings.HasPrefix(part.InlineData.MimeType, "image") {
-						writeSep()
+						writeSep(false)
 						content.WriteString("![image](data:")
 						content.WriteString(part.InlineData.MimeType)
 						content.WriteString(";base64,")
 						content.WriteString(part.InlineData.Data)
 						content.WriteByte(')')
 					} else {
-						writeSep()
+						writeSep(false)
 						content.WriteString("[media](data:")
 						content.WriteString(part.InlineData.MimeType)
 						content.WriteString(";base64,")
@@ -140,19 +144,20 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 					choice.Message.ReasoningContent = &part.Text
 				} else {
 					if part.ExecutableCode != nil {
-						writeSep()
+						writeSep(false)
 						content.WriteString("```")
 						content.WriteString(part.ExecutableCode.Language)
 						content.WriteByte('\n')
 						content.WriteString(part.ExecutableCode.Code)
 						content.WriteString("\n```")
 					} else if part.CodeExecutionResult != nil {
-						writeSep()
+						writeSep(false)
 						content.WriteString("```output\n")
 						content.WriteString(part.CodeExecutionResult.Output)
 						content.WriteString("\n```")
-					} else if part.Text != "\n" {
-						writeSep()
+					} else if part.Text != "" {
+						writeSep(true)
+						textParts[index] = renderedGeminiPart{text: part.Text, startByte: content.Len()}
 						content.WriteString(part.Text)
 					}
 				}
@@ -167,7 +172,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			switch *candidate.FinishReason {
 			case "STOP":
 				choice.FinishReason = types.FinishReasonStop
-			case "MAX_TOKENS":
+			case "MAX_TOKENS", "CONTINUATION":
 				choice.FinishReason = types.FinishReasonLength
 			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
 				choice.FinishReason = types.FinishReasonContentFilter
@@ -178,7 +183,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 		if isToolCall {
 			choice.FinishReason = types.FinishReasonToolCalls
 		}
-		choice.Message.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, candidate.Content, choice.Message.StringContent())
+		choice.Message.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, textParts, choice.Message.StringContent())
 
 		fullTextResponse.Choices = append(fullTextResponse.Choices, choice)
 	}
@@ -186,7 +191,13 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 }
 
 func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool) {
+	response, isStop, _ := streamResponseGeminiChat2OpenAI(geminiResponse)
+	return response, isStop
+}
+
+func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool, [][]renderedGeminiPart) {
 	choices := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(geminiResponse.Candidates))
+	contentParts := make([][]renderedGeminiPart, 0, len(geminiResponse.Candidates))
 	isStop := false
 	for _, candidate := range geminiResponse.Candidates {
 		if candidate.FinishReason != nil && *candidate.FinishReason == "STOP" {
@@ -208,19 +219,20 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			content.Grow(inlineGrow)
 		}
 		appended := 0
-		writeSep := func() {
-			if appended > 0 {
+		lastWasText := false
+		writeSep := func(text bool) {
+			if appended > 0 && !(text && lastWasText) {
 				content.WriteByte('\n')
 			}
 			appended++
+			lastWasText = text
 		}
-		isTools := false
 		isThought := false
-		if candidate.FinishReason != nil {
+		if candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
 			switch *candidate.FinishReason {
 			case "STOP":
 				choice.FinishReason = &types.FinishReasonStop
-			case "MAX_TOKENS":
+			case "MAX_TOKENS", "CONTINUATION":
 				choice.FinishReason = &types.FinishReasonLength
 			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
 				choice.FinishReason = &types.FinishReasonContentFilter
@@ -228,10 +240,12 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 				choice.FinishReason = &types.FinishReasonContentFilter
 			}
 		}
-		for _, part := range candidate.Content.Parts {
+		textParts := make([]renderedGeminiPart, len(candidate.Content.Parts))
+		for index, part := range candidate.Content.Parts {
+			textParts[index].startByte = -1
 			if part.InlineData != nil {
 				if strings.HasPrefix(part.InlineData.MimeType, "image") {
-					writeSep()
+					writeSep(false)
 					content.WriteString("![image](data:")
 					content.WriteString(part.InlineData.MimeType)
 					content.WriteString(";base64,")
@@ -239,44 +253,46 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 					content.WriteByte(')')
 				}
 			} else if part.FunctionCall != nil {
-				isTools = true
 				if call := geminiResponseToolCall(&part); call != nil {
 					call.SetIndex(len(choice.Delta.ToolCalls))
 					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
 				}
 			} else if part.Thought {
 				isThought = true
-				writeSep()
+				writeSep(false)
 				content.WriteString(part.Text)
 			} else {
 				if part.ExecutableCode != nil {
-					writeSep()
+					writeSep(false)
 					content.WriteString("```")
 					content.WriteString(part.ExecutableCode.Language)
 					content.WriteByte('\n')
 					content.WriteString(part.ExecutableCode.Code)
 					content.WriteString("\n```\n")
 				} else if part.CodeExecutionResult != nil {
-					writeSep()
+					writeSep(false)
 					content.WriteString("```output\n")
 					content.WriteString(part.CodeExecutionResult.Output)
 					content.WriteString("\n```\n")
-				} else if part.Text != "\n" {
-					writeSep()
+				} else if part.Text != "" {
+					writeSep(true)
+					textParts[index] = renderedGeminiPart{text: part.Text, startByte: content.Len()}
 					content.WriteString(part.Text)
 				}
 			}
 		}
+		var emittedParts []renderedGeminiPart
 		if isThought {
-			choice.Delta.SetReasoningContent(content.String())
-		} else {
+			if content.Len() > 0 {
+				choice.Delta.SetReasoningContent(content.String())
+			}
+		} else if content.Len() > 0 {
 			choice.Delta.SetContentString(content.String())
+			emittedParts = textParts
 		}
-		if isTools {
-			choice.FinishReason = &types.FinishReasonToolCalls
-		}
-		choice.Delta.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, candidate.Content, content.String())
+		choice.Delta.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, textParts, content.String())
 		choices = append(choices, choice)
+		contentParts = append(contentParts, emittedParts)
 	}
 
 	response := dto.ChatCompletionsStreamResponse{
@@ -288,7 +304,7 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 	if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
 		response.Usage = UsageFromGeminiMetadata(metadata, 0)
 	}
-	return &response, isStop
+	return &response, isStop, contentParts
 }
 
 type GeminiToChatStreamState struct {
@@ -363,14 +379,7 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	if err != nil {
 		return nil, err
 	}
-	hasNonStopFinish := false
-	for _, candidate := range geminiResponse.Candidates {
-		if candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "STOP" {
-			hasNonStopFinish = true
-			break
-		}
-	}
-	response, isStop := StreamResponseGeminiChat2OpenAI(geminiResponse)
+	response, isStop, contentParts := streamResponseGeminiChat2OpenAI(geminiResponse)
 	if response == nil {
 		return nil, nil
 	}
@@ -378,12 +387,23 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	response.Created = s.created
 	response.Model = model
 	response.Usage = usage
+	nonStopFinishReason := ""
+	hasPayload := len(response.Choices) == 0 && usage != nil
 	for index := range geminiResponse.Candidates {
 		if index >= len(response.Choices) {
 			break
 		}
 		candidate := &geminiResponse.Candidates[index]
 		choice := &response.Choices[index]
+		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			if nonStopFinishReason == "" {
+				nonStopFinishReason = *choice.FinishReason
+			}
+			choice.FinishReason = nil
+		}
+		if len(choice.Delta.ToolCalls) > 0 {
+			s.sawToolCall = true
+		}
 		for toolIndex := range choice.Delta.ToolCalls {
 			callID := strings.TrimSpace(choice.Delta.ToolCalls[toolIndex].ID)
 			indexesByID := s.toolIndexByCandidateID[candidate.Index]
@@ -406,37 +426,30 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 			grounding = newGeminiGroundingStreamCandidate()
 			s.groundingByCandidate[candidate.Index] = grounding
 		}
-		grounding.appendContent(candidate.Content, response.Choices[index].Delta.GetContentString())
+		grounding.appendContent(candidate.Content, contentParts[index], response.Choices[index].Delta.GetContentString())
 		response.Choices[index].Delta.Annotations = grounding.groundingAnnotations(
 			candidate.GroundingMetadata,
 			candidate.Index,
 			s.sentGroundingAnnotations,
 		)
-	}
-
-	if response.IsToolCall() {
-		s.sawToolCall = true
-		if !hasNonStopFinish {
-			for i := range response.Choices {
-				if response.Choices[i].FinishReason != nil && *response.Choices[i].FinishReason == types.FinishReasonToolCalls {
-					response.Choices[i].FinishReason = nil
-				}
-			}
+		if choice.Delta.GetContentString() != "" ||
+			choice.Delta.GetReasoningContent() != "" ||
+			len(choice.Delta.ToolCalls) > 0 ||
+			len(choice.Delta.Annotations) > 0 {
+			hasPayload = true
 		}
 	}
+
 	if usage != nil {
 		s.latestUsage = usage
 	}
-	for _, choice := range response.Choices {
-		if choice.FinishReason != nil && *choice.FinishReason != "" {
-			s.finishEmitted = true
-			break
-		}
-	}
 
-	responses := []*dto.ChatCompletionsStreamResponse{response}
-	if isStop && !s.finishEmitted {
-		responses = append(responses, s.terminalChunk(model))
+	responses := make([]*dto.ChatCompletionsStreamResponse, 0, 2)
+	if hasPayload && (!s.finishEmitted || len(response.Choices) == 0) {
+		responses = append(responses, response)
+	}
+	if (isStop || nonStopFinishReason != "") && !s.finishEmitted {
+		responses = append(responses, s.terminalChunk(model, nonStopFinishReason))
 	}
 	return responses, nil
 }
@@ -460,7 +473,7 @@ func (s *GeminiToChatStreamState) Finalize(model string) ([]*dto.ChatCompletions
 	if s.finishEmitted {
 		return nil, nil
 	}
-	return []*dto.ChatCompletionsStreamResponse{s.terminalChunk(model)}, nil
+	return []*dto.ChatCompletionsStreamResponse{s.terminalChunk(model, "")}, nil
 }
 
 func (s *GeminiToChatStreamState) Usage() *dto.Usage {
@@ -698,10 +711,12 @@ func setGeminiPartialArgValue(current any, path []geminiPartialArgPathSegment, v
 	return object, nil
 }
 
-func (s *GeminiToChatStreamState) terminalChunk(model string) *dto.ChatCompletionsStreamResponse {
-	finishReason := types.FinishReasonStop
-	if s.sawToolCall {
-		finishReason = types.FinishReasonToolCalls
+func (s *GeminiToChatStreamState) terminalChunk(model string, finishReason string) *dto.ChatCompletionsStreamResponse {
+	if finishReason == "" {
+		finishReason = types.FinishReasonStop
+		if s.sawToolCall {
+			finishReason = types.FinishReasonToolCalls
+		}
 	}
 	s.finishEmitted = true
 	return &dto.ChatCompletionsStreamResponse{
