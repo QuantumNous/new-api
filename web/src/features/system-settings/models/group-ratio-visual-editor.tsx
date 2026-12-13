@@ -84,6 +84,7 @@ import { formatNumber } from '@/lib/format'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
+import { UserGroupRatioOverrides } from './user-group-ratio-overrides'
 
 export type GroupSettingsSection =
   | 'pricing'
@@ -746,6 +747,12 @@ function GroupPricingTable({
                 cellClassName: 'text-right',
                 cell: (row) => (
                   <div className='flex justify-end gap-1'>
+                    <UserGroupRatioOverrides
+                      group={row.name.trim()}
+                      baseRatio={normalizeRatio(row.ratio)}
+                      compact
+                      disabled={!row.name.trim()}
+                    />
                     <Button
                       variant='ghost'
                       size='sm'

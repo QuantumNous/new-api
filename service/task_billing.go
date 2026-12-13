@@ -58,8 +58,14 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetPublic("model_ratio", info.PriceData.ModelRatio)
 	}
 	other.SetPublic("group_ratio", info.PriceData.GroupRatioInfo.GroupRatio)
-	if info.PriceData.GroupRatioInfo.HasSpecialRatio {
+	other.SetPublic("normal_group_ratio", info.PriceData.GroupRatioInfo.NormalGroupRatio)
+	if info.PriceData.GroupRatioInfo.HasUserOverride {
+		other.SetPublic("user_group_ratio", info.PriceData.GroupRatioInfo.UserOverrideRatio)
+	} else if info.PriceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", info.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	if info.PriceData.GroupRatioInfo.RatioSource != "" {
+		other.SetPublic("ratio_source", info.PriceData.GroupRatioInfo.RatioSource)
 	}
 	if info.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)
@@ -160,6 +166,13 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 			other.SetPublic("model_ratio", bc.ModelRatio)
 		}
 		other.SetPublic("group_ratio", bc.GroupRatio)
+		other.SetPublic("normal_group_ratio", bc.NormalGroupRatio)
+		if bc.UserOverrideRatio != nil {
+			other.SetPublic("user_group_ratio", *bc.UserOverrideRatio)
+		}
+		if bc.RatioSource != "" {
+			other.SetPublic("ratio_source", bc.RatioSource)
+		}
 		if priceData := taskBillingContextPriceData(bc); priceData != nil {
 			for k, v := range priceData.OtherRatios() {
 				if !other.SetPublic(k, v) {

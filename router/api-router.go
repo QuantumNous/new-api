@@ -173,6 +173,14 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		groupRatioOverrideRoute := apiRouter.Group("/group")
+		groupRatioOverrideRoute.Use(middleware.AdminAuth())
+		{
+			groupRatioOverrideRoute.GET("/:group/rate-multipliers", controller.GetUserGroupRatioOverrides)
+			groupRatioOverrideRoute.PUT("/:group/rate-multipliers", controller.ReplaceUserGroupRatioOverrides)
+			groupRatioOverrideRoute.DELETE("/:group/rate-multipliers/:user_id", controller.DeleteUserGroupRatioOverride)
+		}
+
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
 		subscriptionRoute.Use(middleware.UserAuth())

@@ -38,6 +38,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	groupRatioInfo := hosttypes.GroupRatioInfo{
 		GroupRatio:        1.0, // default ratio
 		GroupSpecialRatio: -1,
+		RatioSource:       "group_ratio",
 	}
 
 	// check auto group
@@ -48,15 +49,26 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	}
 
 	// check user group special ratio
-	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
-	if ok {
-		// user group special ratio
+	normalRatio := ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
+	if userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup); ok {
+		normalRatio = userGroupRatio
 		groupRatioInfo.GroupSpecialRatio = userGroupRatio
-		groupRatioInfo.GroupRatio = userGroupRatio
 		groupRatioInfo.HasSpecialRatio = true
-	} else {
-		// normal group ratio
-		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
+		groupRatioInfo.RatioSource = "group_override"
+	}
+	groupRatioInfo.NormalGroupRatio = normalRatio
+	groupRatioInfo.GroupRatio = normalRatio
+
+	overrideRatio, hasOverride, err := model.GetUserGroupRatioOverride(relayInfo.UserId, relayInfo.UsingGroup)
+	if err != nil {
+		common.SysLog(common.LogText("failed to load user group ratio override user_id=%d billing_group=%s: %v", relayInfo.UserId, relayInfo.UsingGroup, err))
+		return groupRatioInfo
+	}
+	if hasOverride {
+		groupRatioInfo.GroupRatio = overrideRatio
+		groupRatioInfo.UserOverrideRatio = overrideRatio
+		groupRatioInfo.HasUserOverride = true
+		groupRatioInfo.RatioSource = "user_override"
 	}
 
 	return groupRatioInfo
