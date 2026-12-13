@@ -220,10 +220,6 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			abortTaskPluginRouteErrorDetail(c, http.StatusUnsupportedMediaType, detail)
 			return
 		}
-		if eligible[0].Route.Type == pluginruntime.RouteTypeQuery {
-			renderTaskPluginRouteQuery(c, pinned, requestContext, eligible)
-			return
-		}
 
 		// Every candidate decodes the request; the first that accepts it in
 		// key order names the model, and the candidates that accept the same
@@ -240,13 +236,27 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			resolvedIntent   taskPluginRouteIntent
 			resolvedContext  pluginruntime.RouteRequestContext
 			resolvedBodyText json.RawMessage
-			queryMissed      bool
+			queries          []taskPluginQuery
+			collectQuery     bool
 			failures         []string
 		)
 		rejectedPlugins := make(map[string][]string)
-		for candidateIndex, candidate := range eligible {
+		for _, candidate := range eligible {
 			candidateContext := requestContext
 			candidateContext.Params = pluginruntime.RouteParams(c.Params, candidate.Route)
+			if candidate.Route.Type == pluginruntime.RouteTypeQuery {
+				param := candidate.Route.TaskIDParam
+				id := candidateContext.Params[param]
+				if candidate.Route.TaskIDInQuery() {
+					if values := requestContext.Query[param]; len(values) > 0 {
+						id = strings.TrimSpace(values[0])
+					}
+				}
+				if id != "" {
+					queries = append(queries, taskPluginQuery{binding: candidate, ids: []string{id}})
+				}
+				continue
+			}
 			var (
 				result   map[string]any
 				bodyText json.RawMessage
@@ -273,55 +283,8 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				}
 			}
 			if reason == "" && intent.kind == string(pluginruntime.RouteTypeQuery) {
-				if len(eligible) == 1 {
-					logger.LogDebug(
-						c,
-						"task_plugin subsystem=route event=resolved generation=%d plugin=%q kind=query renderer=%q task_count=%d distribute=false elapsed_ms=%d",
-						generation,
-						candidate.Plugin.Meta.Key,
-						candidate.Route.Render,
-						len(intent.taskIDs),
-						time.Since(hookStarted).Milliseconds(),
-					)
-					renderTaskPluginQuery(c, pinned, candidateContext, intent.taskIDs, candidate.Route.Render, true)
-					return
-				}
-				retrievable, lookupErr := taskPluginRetrievableIDs(c, candidate.Plugin.Meta, intent.taskIDs)
-				if lookupErr != nil {
-					abortTaskPluginRouteError(c, http.StatusInternalServerError)
-					return
-				}
-				// An empty batch retrieves nothing, so no shared candidate
-				// answers it. A non-empty batch still needs every id, unless
-				// the collect branch below relaxes that.
-				ownsQuery := len(retrievable) > 0
-				for _, taskID := range intent.taskIDs {
-					if _, found := retrievable[taskID]; !found {
-						ownsQuery = false
-						break
-					}
-				}
-				// A collect route may answer when it can retrieve at least one
-				// id and no other candidate can retrieve the rest. An unknown
-				// id does not block it. A candidate that can retrieve nothing
-				// does not answer a shared path.
-				if !ownsQuery && candidate.Route.Missing == pluginruntime.RouteMissingCollect && len(retrievable) > 0 {
-					elsewhere, elsewhereErr := taskPluginSharedQueryOwnedElsewhere(c, eligible, candidateIndex, intent.taskIDs, retrievable)
-					if elsewhereErr != nil {
-						abortTaskPluginRouteError(c, http.StatusInternalServerError)
-						return
-					}
-					ownsQuery = !elsewhere
-				}
-				if ownsQuery {
-					pinned.Plugin, pinned.Route = candidate.Plugin, candidate.Route
-					c.Set(pluginruntime.ContextKeyPinnedRoute, pinned)
-					c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pinned.Generation, Plugin: candidate.Plugin})
-					c.Set(pluginruntime.ContextKeyRouteRequest, candidateContext)
-					renderTaskPluginQuery(c, pinned, candidateContext, intent.taskIDs, candidate.Route.Render, true)
-					return
-				}
-				queryMissed = true
+				queries = append(queries, taskPluginQuery{binding: candidate, ids: intent.taskIDs})
+				collectQuery = collectQuery || candidate.Route.Missing == pluginruntime.RouteMissingCollect
 				continue
 			}
 			if reason == "" && resolved != nil && intent.model != resolvedIntent.model {
@@ -352,11 +315,40 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				resolved, resolvedIntent, resolvedContext, resolvedBodyText = result, intent, candidateContext, bodyText
 			}
 		}
-		if len(accepted) == 0 {
-			if queryMissed {
+		if len(queries) > 0 {
+			query, err := selectTaskPluginQuery(common.GetContextKeyInt(c, constant.ContextKeyUserId), queries, len(eligible) > 1, collectQuery)
+			if err != nil {
+				abortTaskPluginRouteError(c, http.StatusInternalServerError)
+				return
+			}
+			if query != nil {
+				pinned.Plugin, pinned.Route = query.binding.Plugin, query.binding.Route
+				requestContext.Params = pluginruntime.RouteParams(c.Params, pinned.Route)
+				c.Set(pluginruntime.ContextKeyPinnedRoute, pinned)
+				c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pinned.Generation, Plugin: pinned.Plugin})
+				c.Set(pluginruntime.ContextKeyRouteRequest, requestContext)
+				logger.LogDebug(c, "task_plugin subsystem=route event=resolved generation=%d plugin=%q kind=query renderer=%q task_count=%d candidates=%d distribute=false elapsed_ms=%d",
+					generation, pinned.Plugin.Meta.Key, pinned.Route.Render, len(query.ids), len(queries), time.Since(hookStarted).Milliseconds())
+				renderTaskPluginQuery(c, pinned, requestContext, query)
+				return
+			}
+			// An unresolved collect query must never create a billable task or
+			// let an arbitrary candidate choose the client's status.
+			if collectQuery {
+				c.Abort()
+				writeTaskPluginError(c, sanitizedTaskPluginError(http.StatusNotFound, ""))
+				return
+			}
+			if len(accepted) == 0 {
 				abortTaskPluginRouteError(c, http.StatusNotFound)
 				return
 			}
+		}
+		if eligible[0].Route.Type == pluginruntime.RouteTypeQuery {
+			abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, eligible[0].Route.TaskIDParam+" is required")
+			return
+		}
+		if len(accepted) == 0 {
 			if len(eligible) > 1 {
 				for index, detail := range failures {
 					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
@@ -479,125 +471,81 @@ func checkTaskPluginRouteIntent(generation *pluginruntime.RoutingGeneration, can
 	return intent, "", ""
 }
 
-// renderTaskPluginRouteQuery answers a native query route. A candidate reads
-// the task id from its path parameter or, when its taskIdParam is not in the
-// path, from the query string. On a path several plugins declare, the task's
-// own plugin answers: the first candidate in key order that owns it. A task
-// none of them owns is not found, like a missing one.
-func renderTaskPluginRouteQuery(c *gin.Context, pinned pluginruntime.PinnedRoute, requestContext pluginruntime.RouteRequestContext, candidates []pluginruntime.RouteBinding) {
-	taskIDs := make([]string, len(candidates))
-	for index, candidate := range candidates {
-		if !candidate.Route.TaskIDInQuery() {
-			taskIDs[index] = pluginruntime.RouteParams(c.Params, candidate.Route)[candidate.Route.TaskIDParam]
-		} else if values := requestContext.Query[candidate.Route.TaskIDParam]; len(values) > 0 {
-			taskIDs[index] = strings.TrimSpace(values[0])
-		}
-	}
-	if !slices.ContainsFunc(taskIDs, func(taskID string) bool { return taskID != "" }) {
-		abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, candidates[0].Route.TaskIDParam+" is required")
-		return
-	}
-	ownerIndex := 0
-	if len(candidates) > 1 {
-		ownerIndex = -1
-		platforms := make([]constant.TaskPlatform, 0, len(candidates))
-		for index, candidate := range candidates {
-			if taskIDs[index] != "" {
-				platforms = append(platforms, taskPluginLegacyPlatforms(candidate.Plugin.Meta)...)
-			}
-		}
-		tasks, err := model.GetByTaskIdsForPlatforms(common.GetContextKeyInt(c, constant.ContextKeyUserId), platforms, slices.Compact(slices.Sorted(slices.Values(taskIDs))))
-		if err != nil {
-			abortTaskPluginRouteError(c, http.StatusInternalServerError)
-			return
-		}
-		for index, candidate := range candidates {
-			if slices.ContainsFunc(tasks, func(task *model.Task) bool {
-				return task.TaskID == taskIDs[index] && task.ResultRetrievable() && slices.Contains(taskPluginLegacyPlatforms(candidate.Plugin.Meta), task.Platform)
-			}) {
-				ownerIndex = index
-				break
-			}
-		}
-		if ownerIndex < 0 {
-			abortTaskPluginRouteError(c, http.StatusNotFound)
-			return
-		}
-	}
-	owner := candidates[ownerIndex]
-	if taskIDs[ownerIndex] == "" {
-		abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, owner.Route.TaskIDParam+" is required")
-		return
-	}
-	requestContext.Params = pluginruntime.RouteParams(c.Params, owner.Route)
-	pinned.Plugin, pinned.Route = owner.Plugin, owner.Route
-	c.Set(pluginruntime.ContextKeyPinnedRoute, pinned)
-	c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pinned.Generation, Plugin: owner.Plugin})
-	c.Set(pluginruntime.ContextKeyRouteRequest, requestContext)
-	generation := uint64(0)
-	if pinned.Generation != nil {
-		generation = pinned.Generation.Number
-	}
-	logger.LogDebug(
-		c,
-		"task_plugin subsystem=route event=resolved generation=%d plugin=%q kind=query renderer=%q task_count=1 candidates=%d distribute=false",
-		generation,
-		owner.Plugin.Meta.Key,
-		owner.Route.Render,
-		len(candidates),
-	)
-	renderTaskPluginQuery(c, pinned, requestContext, []string{taskIDs[ownerIndex]}, owner.Route.Render, false)
+type taskPluginQuery struct {
+	binding pluginruntime.RouteBinding
+	ids     []string
+	found   map[string]*model.Task
 }
 
-// taskPluginRetrievableIDs returns the requested ids that name a retrievable
-// task of the caller on one of the plugin's platforms.
-func taskPluginRetrievableIDs(c *gin.Context, meta pluginruntime.Meta, taskIDs []string) (map[string]struct{}, error) {
-	tasks, err := model.GetByTaskIdsForPlatforms(common.GetContextKeyInt(c, constant.ContextKeyUserId), taskPluginLegacyPlatforms(meta), taskIDs)
+// selectTaskPluginQuery uses one user-scoped snapshot for ownership and
+// presentation. Only bindings that actually decoded a query participate.
+func selectTaskPluginQuery(userID int, queries []taskPluginQuery, shared, collect bool) (*taskPluginQuery, error) {
+	var platforms []constant.TaskPlatform
+	var ids []string
+	for _, q := range queries {
+		platforms = append(platforms, taskPluginLegacyPlatforms(q.binding.Plugin.Meta)...)
+		ids = append(ids, q.ids...)
+	}
+	slices.Sort(platforms)
+	slices.Sort(ids)
+	rows, err := model.GetByTaskIdsForPlatforms(userID, slices.Compact(platforms), slices.Compact(ids))
 	if err != nil {
 		return nil, err
 	}
-	retrievable := make(map[string]struct{}, len(tasks))
-	for _, task := range tasks {
+	// Database collations may match more than the exact public id or
+	// platform. Compare both in Go, including when testing other owners.
+	type taskKey struct {
+		platform constant.TaskPlatform
+		id       string
+	}
+	tasks := make(map[taskKey]*model.Task, len(rows))
+	for _, task := range rows {
 		if task.ResultRetrievable() {
-			retrievable[task.TaskID] = struct{}{}
+			tasks[taskKey{task.Platform, task.TaskID}] = task
 		}
 	}
-	return retrievable, nil
-}
+	retrievable := make(map[string]struct{})
+	for i := range queries {
+		q := &queries[i]
+		q.found = make(map[string]*model.Task)
+		owned := taskPluginLegacyPlatforms(q.binding.Plugin.Meta)
+		for _, id := range q.ids {
+			for _, platform := range owned {
+				if task := tasks[taskKey{platform, id}]; task != nil {
+					q.found[id] = task
+					retrievable[id] = struct{}{}
+					break
+				}
+			}
+		}
+		if !shared {
+			return q, nil
+		}
+	}
 
-// taskPluginSharedQueryOwnedElsewhere reports whether another candidate on the
-// same path can retrieve a requested id that this plugin cannot. Those ids
-// still decide which plugin owns the batch; missing:collect must not report
-// them as missed.
-func taskPluginSharedQueryOwnedElsewhere(c *gin.Context, candidates []pluginruntime.RouteBinding, self int, taskIDs []string, retrievable map[string]struct{}) (bool, error) {
-	missing := make([]string, 0, len(taskIDs))
-	seen := make(map[string]struct{}, len(taskIDs))
-	for _, taskID := range taskIDs {
-		if _, found := retrievable[taskID]; found {
+	var owner *taskPluginQuery
+	for i := range queries {
+		q := &queries[i]
+		// Preserve the legacy empty-list match. A shared collect batch
+		// needs at least one retrievable id to establish ownership.
+		if q.binding.Route.Missing != pluginruntime.RouteMissingCollect && slices.ContainsFunc(q.ids, func(id string) bool { return q.found[id] == nil }) {
 			continue
 		}
-		if _, found := seen[taskID]; found {
+		if !collect {
+			return q, nil
+		}
+		if len(q.found) == 0 || len(q.found) != len(retrievable) {
 			continue
 		}
-		seen[taskID] = struct{}{}
-		missing = append(missing, taskID)
-	}
-	if len(missing) == 0 {
-		return false, nil
-	}
-	for index, other := range candidates {
-		if index == self {
-			continue
-		}
-		found, err := taskPluginRetrievableIDs(c, other.Plugin.Meta, missing)
-		if err != nil {
-			return false, err
-		}
-		if len(found) > 0 {
-			return true, nil
+		if owner == nil {
+			owner = q
+		} else if !slices.Equal(owner.ids, q.ids) {
+			// Overlapping legacy platforms may serve identical batches in
+			// key order, but different interpretations are ambiguous.
+			return nil, nil
 		}
 	}
-	return false, nil
+	return owner, nil
 }
 
 // RouteTaskPluginEndpoint selects between ordinary relay and plugin channels
@@ -1513,60 +1461,21 @@ func resolvedTaskPluginIDs(value any) ([]string, bool) {
 	return taskIDs, true
 }
 
-func renderTaskPluginQuery(
-	c *gin.Context,
-	pinned pluginruntime.PinnedRoute,
-	requestContext pluginruntime.RouteRequestContext,
-	taskIDs []string,
-	renderer string,
-	multiple bool,
-) {
+func renderTaskPluginQuery(c *gin.Context, pinned pluginruntime.PinnedRoute, requestContext pluginruntime.RouteRequestContext, query *taskPluginQuery) {
 	generation := uint64(0)
 	if pinned.Generation != nil {
 		generation = pinned.Generation.Number
 	}
-	logger.LogDebug(
-		c,
-		"task_plugin subsystem=query event=lookup_start generation=%d plugin=%q renderer=%q requested=%d multiple=%t",
-		generation,
-		pinned.Plugin.Meta.Key,
-		renderer,
-		len(taskIDs),
-		multiple,
-	)
-	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
-	platforms := taskPluginLegacyPlatforms(pinned.Plugin.Meta)
-	tasks, err := model.GetByTaskIdsForPlatforms(userID, platforms, taskIDs)
-	if err != nil {
-		logger.LogDebug(
-			c,
-			"task_plugin subsystem=query event=lookup_failed generation=%d plugin=%q reason=database_error requested=%d",
-			generation,
-			pinned.Plugin.Meta.Key,
-			len(taskIDs),
-		)
-		abortTaskPluginRouteError(c, http.StatusInternalServerError)
-		return
-	}
-	logger.LogDebug(
-		c,
-		"task_plugin subsystem=query event=lookup_complete generation=%d plugin=%q requested=%d found=%d",
-		generation,
-		pinned.Plugin.Meta.Key,
-		len(taskIDs),
-		len(tasks),
-	)
-	tasksByID := make(map[string]*model.Task, len(tasks))
-	for _, task := range tasks {
-		tasksByID[task.TaskID] = task
-	}
-	collectMissing := multiple && pinned.Route.Missing == pluginruntime.RouteMissingCollect
+	renderer := pinned.Route.Render
+	multiple := pinned.Route.Type == pluginruntime.RouteTypeDynamic
+	collectMissing := pinned.Route.Missing == pluginruntime.RouteMissingCollect
+	taskIDs, tasksByID := query.ids, query.found
 	views := make([]dto.TaskView, 0, len(taskIDs))
-	var missed []string
+	missed := []string{}
 	seenMissed := map[string]struct{}{}
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
-		if task == nil || !task.ResultRetrievable() {
+		if task == nil {
 			if !collectMissing {
 				logger.LogDebug(
 					c,
@@ -1574,7 +1483,7 @@ func renderTaskPluginQuery(
 					generation,
 					pinned.Plugin.Meta.Key,
 					len(taskIDs),
-					len(tasks),
+					len(tasksByID),
 				)
 				abortTaskPluginRouteError(c, http.StatusNotFound)
 				return
@@ -1616,9 +1525,6 @@ func renderTaskPluginQuery(
 	}
 	presenterContext["artifacts"] = artifacts
 	if collectMissing {
-		if missed == nil {
-			missed = []string{}
-		}
 		presenterContext["missedTaskIds"] = missed
 	}
 	renderStarted := time.Now()
@@ -1829,15 +1735,7 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 			sanitized.HTTPStatus,
 			sanitized.Code),
 	)
-	message := sanitized.Message
-	if requestID != "" {
-		message = common.MessageWithRequestId(sanitized.Message, requestID)
-	}
-	c.JSON(sanitized.HTTPStatus, &dto.TaskError{
-		Code:       sanitized.Code,
-		Message:    message,
-		StatusCode: sanitized.HTTPStatus,
-	})
+	writeTaskPluginError(c, sanitized)
 	return true
 }
 
@@ -1851,6 +1749,10 @@ func abortTaskPluginRouteErrorDetail(c *gin.Context, status int, detail string) 
 	if RespondTaskPluginError(c, &dto.TaskError{Code: taskErr.Code, Message: detail, StatusCode: taskErr.HTTPStatus}) {
 		return
 	}
+	writeTaskPluginError(c, taskErr)
+}
+
+func writeTaskPluginError(c *gin.Context, taskErr dto.TaskPluginError) {
 	message := taskErr.Message
 	if requestID := c.GetString(common.RequestIdKey); requestID != "" {
 		message = common.MessageWithRequestId(taskErr.Message, requestID)

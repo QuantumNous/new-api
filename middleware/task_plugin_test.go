@@ -2814,7 +2814,14 @@ func TestPrepareTaskPluginSharedDynamicQueryCollectsUnknownIDs(t *testing.T) {
 		TaskID: "task_discarded", UserId: 7, Platform: constant.TaskPlatform("share-alpha"),
 		Status: model.TaskStatusSuccess, PrivateData: model.TaskPrivateData{ResultDiscarded: true},
 	})
-	both := sharedTaskPluginRouteRouter(t, plugin("share-alpha", true), plugin("share-beta", true))
+	alpha := plugin("share-alpha", true)
+	both := sharedTaskPluginRouteRouter(t, alpha, plugin("share-beta", true))
+	submit := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"submit",decode:"createJob",render:"jobStatus"}]`, ""))
+	mixed := sharedTaskPluginRouteRouter(t, alpha, submit)
+	other := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		strings.Replace(route(true), "fetchJobs", "fetchOther", 1), `fetchOther(ctx) { return {kind:"query",taskIds:ctx.body.value.other}; },`+extra("share-beta")))
+	different := sharedTaskPluginRouteRouter(t, alpha, other)
 	alphaOnly := sharedTaskPluginRouteRouter(t, plugin("share-alpha", true), plugin("share-beta", false))
 	neither := sharedTaskPluginRouteRouter(t, plugin("share-alpha", false), plugin("share-beta", false))
 	notFound := `{"code":"task_not_found","message":"Task not found","data":null}`
@@ -2824,6 +2831,13 @@ func TestPrepareTaskPluginSharedDynamicQueryCollectsUnknownIDs(t *testing.T) {
 		router           http.Handler
 		status           int
 	}{
+		{name: "empty query never submits", router: mixed, status: http.StatusNotFound, body: `{"model":"probe-model","ids":[]}`, want: notFound},
+		{name: "unowned query never submits", router: mixed, status: http.StatusNotFound, body: `{"model":"probe-model","ids":["task_beta"]}`, want: notFound},
+		{name: "submit-only binding cannot own a query", router: mixed, status: http.StatusOK, body: `{"model":"probe-model","ids":["task_alpha","task_beta"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_beta"]}`},
+		{name: "different decoders disagree on owner", router: different, status: http.StatusNotFound, body: `{"ids":["task_alpha"],"other":["task_beta"]}`, want: notFound},
+		{name: "rejected decoder cannot own a query", router: different, status: http.StatusOK, body: `{"ids":["task_alpha","task_beta"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_beta"]}`},
 		{name: "unknown id is missed", router: both, status: http.StatusOK, body: `{"ids":["task_alpha","missing-task","missing-task"]}`,
 			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["missing-task"]}`},
 		{name: "foreign and discarded ids are missed", router: both, status: http.StatusOK, body: `{"ids":["task_foreign","task_alpha","task_discarded"]}`,
@@ -2835,7 +2849,12 @@ func TestPrepareTaskPluginSharedDynamicQueryCollectsUnknownIDs(t *testing.T) {
 		{name: "empty batch stays not found with collect", router: both, status: http.StatusNotFound, body: `{"ids":[]}`, want: notFound},
 		{name: "collect does not take another plugin's task", router: alphaOnly, status: http.StatusNotFound, body: `{"ids":["task_alpha","task_beta"]}`, want: notFound},
 		{name: "without collect a missing id is not found", router: neither, status: http.StatusNotFound, body: `{"ids":["task_alpha","missing-task"]}`, want: notFound},
-		{name: "empty batch stays not found without collect", router: neither, status: http.StatusNotFound, body: `{"ids":[]}`, want: notFound},
+		{name: "legacy empty batch still renders", router: neither, status: http.StatusOK, body: `{"ids":[]}`,
+			want: `{"by":"share-alpha","tasks":[],"missed":null}`},
+		{name: "duplicate hits stay in order", router: both, status: http.StatusOK, body: `{"ids":["task_beta","task_beta"]}`,
+			want: `{"by":"share-beta","tasks":["task_beta","task_beta"],"missed":[]}`},
+		{name: "task ids are case sensitive across platforms", router: both, status: http.StatusOK, body: `{"ids":["task_alpha","task_BETA"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_BETA"]}`},
 		{name: "without collect the owner still answers", router: neither, status: http.StatusOK, body: `{"ids":["task_beta"]}`,
 			want: `{"by":"share-beta","tasks":["task_beta"],"missed":null}`},
 	} {
@@ -2848,6 +2867,31 @@ func TestPrepareTaskPluginSharedDynamicQueryCollectsUnknownIDs(t *testing.T) {
 	ownedPath := performSharedRouteRequest(both, http.MethodPost, "/share-alpha/probe/v1/fetch", `{"ids":["task_alpha","task_beta","missing-task"]}`)
 	assert.Equal(t, http.StatusOK, ownedPath.Code, ownedPath.Body.String())
 	assert.JSONEq(t, `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_beta","missing-task"]}`, ownedPath.Body.String())
+	empty := performSharedRouteRequest(both, http.MethodPost, "/share-alpha/probe/v1/fetch", `{"ids":[]}`)
+	require.Equal(t, http.StatusOK, empty.Code)
+	assert.JSONEq(t, `{"by":"share-alpha","tasks":[],"missed":[]}`, empty.Body.String())
+}
+
+func TestPrepareTaskPluginMultipartQueryUsesEligibleBinding(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	alpha := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-alpha", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"dynamic",models:["probe-model"],decode:"fetchJobs",render:"jobStatus"}]`, ""))
+	beta := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"dynamic",missing:"collect",decode:"decodeForm",render:"renderForm"}]`,
+		`decodeForm(ctx) { return {kind:"query",taskIds:ctx.body.fields.ids}; },
+		renderForm(ctx,tasks) { return {by:meta.key,found:tasks.length,missed:ctx.missedTaskIds}; },`))
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_beta", UserId: 7, Platform: "share-beta", Status: model.TaskStatusSuccess})
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("ids", "task_beta"))
+	require.NoError(t, writer.WriteField("ids", "absent"))
+	require.NoError(t, writer.Close())
+	req := httptest.NewRequest(http.MethodPost, "/probe/v1/fetch", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	recorder := httptest.NewRecorder()
+	sharedTaskPluginRouteRouter(t, alpha, beta).ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `{"by":"share-beta","found":1,"missed":["absent"]}`, recorder.Body.String())
 }
 
 // A query route whose taskIdParam is not a path parameter reads the task id
