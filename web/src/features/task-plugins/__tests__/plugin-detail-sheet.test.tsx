@@ -853,6 +853,32 @@ describe('PluginDetailSheet provider plugins', () => {
     expect(screen.queryByRole('region', { name: 'Endpoints' })).toBeNull()
   })
 
+  test('a provider with native reads shows both sources without task controls', async () => {
+    renderSheet(
+      {
+        relay,
+        routes: [
+          {
+            method: 'GET',
+            path: '/deployments',
+            type: 'read',
+            source: 'models',
+          },
+          { method: 'GET', path: '/voices', type: 'read', source: 'upstream' },
+        ],
+      },
+      undefined,
+      providerOnly
+    )
+
+    expect(await screen.findByText('/deployments')).toBeVisible()
+    expect(endpointRow('/deployments')).toHaveTextContent(
+      'List available models'
+    )
+    expect(endpointRow('/voices')).toHaveTextContent('Read upstream resource')
+    expect(screen.queryByRole('tab', { name: 'Billing parameters' })).toBeNull()
+  })
+
   test('given a provider plugin with login, the header carries the Channel and Account login tags', async () => {
     renderSheet({ relay }, undefined, providerOnly)
 

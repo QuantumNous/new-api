@@ -195,7 +195,7 @@ func CreateWaffoPancakePair(c *gin.Context) {
 				return result.StoreID
 			}(), err.Error(),
 		))
-		data := gin.H{"error": err.Error()}
+		data := gin.H{"error": common.PublicError(err).Error()}
 		if orphan {
 			data["store_id"] = result.StoreID
 			data["store_name"] = result.StoreName

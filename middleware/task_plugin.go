@@ -107,6 +107,37 @@ func NativeRouteCredential(pluginKeys ...string) gin.HandlerFunc {
 	}
 }
 
+// NativeReadCredential accepts exactly one gateway credential on a read
+// route. Vendor header support is opt-in and never changes task requests.
+func NativeReadCredential(authHeader string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		header := c.Request.Header
+		keys := header.Values("Api-Key")
+		header.Del("Api-Key")
+		auth := header.Values("Authorization")
+		if len(keys) == 1 && authHeader == "api-key" && len(auth) == 0 {
+			header.Set("Authorization", "Bearer "+strings.TrimSpace(keys[0]))
+		} else if len(keys) != 0 || len(auth) != 1 {
+			abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
+		scheme, token, ok := strings.Cut(header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " ,\t") ||
+			c.Request.URL.Query().Has("key") {
+			abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
+		// Do not let TokenAuth infer an alternative credential from a
+		// vendor-like URL or a WebSocket subprotocol.
+		for _, name := range []string{"X-Api-Key", "X-Goog-Api-Key", "Mj-Api-Secret", "Sec-Websocket-Protocol"} {
+			header.Del(name)
+		}
+		header.Set("Authorization", "Bearer "+token)
+		c.Next()
+	}
+}
+
 // PrepareTaskPluginRoute resolves and executes the pinned declarative route.
 // Query requests terminate here so channel distribution and billing are never
 // entered; submit requests continue through the remaining route handlers.
@@ -232,16 +263,13 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			if !allowed {
 				reason, detail = "model_not_allowed", fmt.Sprintf("model %q is not allowed on this route", claimedModel)
 			} else {
-				value, text, callErr := candidate.Plugin.Engine.CallPathWithMemberJSON(
-					c.Request.Context(), 0, candidate.Plugin.Meta.JSONTextMember("requestBody"),
-					"native", []string{candidate.Route.Decode}, candidateContext.JSValueFor(candidate.Plugin.Meta),
-				)
+				decoded, callErr := candidate.Plugin.CallRouteDecode(c.Request.Context(), 0, candidate.Route.Decode, candidateContext)
 				if callErr != nil {
 					reason, detail = "hook_failed", taskPluginHookDetail(callErr)
 				} else {
-					result, _ = value.(map[string]any)
-					bodyText = text
-					intent, reason, detail = checkTaskPluginRouteIntent(pinned.Generation, candidate, value)
+					result = decoded.Result
+					bodyText = decoded.RequestBodyText
+					intent, reason, detail = checkTaskPluginRouteIntent(pinned.Generation, candidate, decoded.Value)
 				}
 			}
 			if reason == "" && intent.kind == string(pluginruntime.RouteTypeQuery) {
@@ -865,12 +893,8 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			candidateContext.Operation = candidate.Operation.Name
 			// Parsing belongs to durable submission; disconnecting only stops
 			// the later Responses observation.
-			resolvedValue, requestBodyText, callErr := candidate.Plugin.Engine.CallPathWithMemberJSON(
-				context.WithoutCancel(c.Request.Context()), pluginruntime.DefaultCallTimeout,
-				candidate.Plugin.Meta.JSONTextMember("requestBody"),
-				"protocols", []string{candidate.Protocol, "decodeRequest"}, candidateContext.JSValueFor(candidate.Plugin.Meta),
-			)
-			result, resultOK := resolvedValue.(map[string]any)
+			decoded, callErr := candidate.Plugin.CallProtocolDecode(context.WithoutCancel(c.Request.Context()), pluginruntime.DefaultCallTimeout, candidate.Protocol, candidateContext)
+			result, resultOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 			detail := ""
 			reason := ""
 			if callErr != nil {
@@ -1645,7 +1669,7 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	if requestplugin.Stopped(taskErr) {
 		// A request plugin's stop keeps its code and message, as on chat
 		// routes.
-		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, taskErr.Message, false
+		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
 	}
 	requestID := c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
@@ -1746,7 +1770,7 @@ func sanitizedTaskPluginError(status int, detail string) dto.TaskPluginError {
 		}
 	}
 	if detail != "" && taskErr.HTTPStatus < 500 {
-		taskErr.Message = detail
+		taskErr.Message = common.PublicErrorText(detail)
 	}
 	return taskErr
 }
