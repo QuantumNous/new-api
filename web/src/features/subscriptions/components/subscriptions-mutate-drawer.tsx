@@ -484,7 +484,9 @@ export function SubscriptionsMutateDrawer({
                         />
                       </FormControl>
                       <FormDescription>
-                        {t('0 means unlimited')}
+                        {t(
+                          'Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.'
+                        )}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
