@@ -1669,7 +1669,7 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	if requestplugin.Stopped(taskErr) {
 		// A request plugin's stop keeps its code and message, as on chat
 		// routes.
-		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, taskErr.Message, false
+		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
 	}
 	requestID := c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
@@ -1770,7 +1770,7 @@ func sanitizedTaskPluginError(status int, detail string) dto.TaskPluginError {
 		}
 	}
 	if detail != "" && taskErr.HTTPStatus < 500 {
-		taskErr.Message = detail
+		taskErr.Message = common.PublicErrorText(detail)
 	}
 	return taskErr
 }
