@@ -496,6 +496,51 @@ func TestCalculateTextQuotaSummaryUsesClaudeBillingUsageBeforeTopLevelUsage(t *t
 	require.Equal(t, 120, summary.StatPromptTokens)
 }
 
+func TestCalculateTextQuotaSummaryCountsSplitCacheWritesInStatPromptTokens(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+
+	relayInfo := &relaycommon.RelayInfo{
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "claude-3-7-sonnet",
+		PriceData: hosttypes.PriceData{
+			ModelRatio:           1,
+			CompletionRatio:      2,
+			CacheRatio:           0.1,
+			CacheCreationRatio:   1.25,
+			CacheCreation5mRatio: 1.25,
+			CacheCreation1hRatio: 2,
+			GroupRatioInfo:       hosttypes.GroupRatioInfo{GroupRatio: 1},
+		},
+		StartTime: time.Now(),
+	}
+
+	// A Claude usage that reports only the split cache writes carries no
+	// aggregate cache-creation count; the statistic must still count them
+	// through cacheWriteTokensTotal instead of the empty aggregate field.
+	usage := &dto.Usage{
+		PromptTokens:     999,
+		CompletionTokens: 999,
+		TotalTokens:      1998,
+		BillingUsage: dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{
+			InputTokens:  10,
+			OutputTokens: 7,
+			CacheCreation: &dto.ClaudeCacheCreationUsage{
+				Ephemeral1hInputTokens: 1000,
+			},
+		}),
+	}
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, effectiveBillingUsage(usage))
+
+	require.True(t, summary.IsClaudeUsageSemantic)
+	require.Equal(t, 10, summary.PromptTokens)
+	require.Equal(t, 0, summary.CacheCreationTokens)
+	require.Equal(t, 1000, summary.CacheCreationTokens1h)
+	require.Equal(t, 1010, summary.StatPromptTokens)
+}
+
 func TestCalculateTextQuotaSummaryKeepsStatPromptTokensOnOpenAISemantic(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

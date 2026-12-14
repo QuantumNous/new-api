@@ -290,7 +290,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 	summary.StatPromptTokens = summary.PromptTokens
 	if summary.IsClaudeUsageSemantic {
-		summary.StatPromptTokens += summary.CacheTokens + summary.CacheCreationTokens
+		// cacheWriteTokensTotal also covers usages that report only the split
+		// 5m/1h cache writes without an aggregate cache-creation count.
+		summary.StatPromptTokens += summary.CacheTokens + cacheWriteTokensTotal(summary)
 	}
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
