@@ -146,22 +146,22 @@ function DataTableFacetedFilterInner<TData, TValue>(
                 />
               ))}
             </CommandGroup>
-            {selectedValues.size > 0 && (
-              <>
-                <CommandSeparator />
-                <CommandGroup>
-                  <CommandItem
-                    value={`clear-filters|${clearLabel}`}
-                    keywords={[clearLabel]}
-                    onSelect={() => props.column?.setFilterValue(undefined)}
-                    className='justify-center text-center'
-                  >
-                    {clearLabel}
-                  </CommandItem>
-                </CommandGroup>
-              </>
-            )}
           </CommandList>
+          {selectedValues.size > 0 && (
+            <>
+              <CommandSeparator />
+              <CommandGroup>
+                <CommandItem
+                  value={`clear-filters|${clearLabel}`}
+                  keywords={[clearLabel]}
+                  onSelect={() => props.column?.setFilterValue(undefined)}
+                  className='justify-center text-center'
+                >
+                  {clearLabel}
+                </CommandItem>
+              </CommandGroup>
+            </>
+          )}
         </Command>
       </PopoverContent>
     </Popover>

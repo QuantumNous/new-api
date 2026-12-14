@@ -45,6 +45,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -135,6 +137,9 @@ function renderQuota(apiKey: ApiKey = key) {
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: null },
+  })
   localStorage.clear()
   useSystemConfigStore
     .getState()
@@ -303,6 +308,8 @@ function KeysPage() {
   )
 }
 
+const ROOT_USER = { id: 1, username: 'root', role: ROLE.SUPER_ADMIN }
+
 async function renderKeysPage(
   status = 1,
   overrides: Partial<ApiKey> = {},
@@ -310,6 +317,17 @@ async function renderKeysPage(
 ) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/user/options?include_token_counts=true') {
+      return {
+        data: {
+          success: true,
+          data: {
+            options: [{ user_id: 9, username: 'alice', count: 1 }],
+            total: 1,
+          },
+        },
+      }
+    }
     if (url.startsWith('/api/token/')) {
       return {
         data: { success: true, data: { items: [currentKey], total: 1 } },
@@ -370,6 +388,34 @@ it('combines creation and last use while keeping expiry, models and IP restricti
   })
   expect(quotaHeader).not.toHaveClass('pr-8')
   expect(quotaTrigger.closest('td')).not.toHaveClass('pr-8')
+})
+
+it('lists token owners and filters the server query by user for root administrators', async () => {
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: ROOT_USER },
+  })
+  await renderKeysPage()
+  expect(
+    screen.getByRole('columnheader', { name: 'Username' })
+  ).toBeInTheDocument()
+  const headers = screen
+    .getAllByRole('columnheader')
+    .map((header) => header.textContent)
+  expect(headers.indexOf('Group')).toBeLessThan(headers.indexOf('Username'))
+  expect(headers.indexOf('Username')).toBeLessThan(headers.indexOf('Models'))
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Username' }))
+  expect(await screen.findByText('All users')).toBeInTheDocument()
+  await user.click(screen.getByText('alice'))
+
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(([url]) => url === '/api/token/?p=1&size=20&user_id=9')
+    ).toBe(true)
+  )
 })
 
 it('restores dates hidden by the old default and preserves unrelated column preferences', async () => {

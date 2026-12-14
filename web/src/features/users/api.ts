@@ -29,6 +29,7 @@ import type {
   GetUsersResponse,
   SearchUsersParams,
   UserFormData,
+  UserOptionsResponse,
   ManageUserAction,
   ManageUserQuotaPayload,
   ApiResponse,
@@ -100,6 +101,18 @@ export async function searchUsers(
  */
 export async function getUser(id: number): Promise<ApiResponse<User>> {
   const res = await api.get(`/api/user/${id}`)
+  return res.data
+}
+
+/**
+ * List root-selectable users with optional per-user token counts.
+ * Only root administrators may call this endpoint.
+ */
+export async function searchUserOptions(
+  includeTokenCounts = false
+): Promise<UserOptionsResponse> {
+  const query = includeTokenCounts ? '?include_token_counts=true' : ''
+  const res = await api.get(`/api/user/options${query}`)
   return res.data
 }
 

@@ -25,7 +25,16 @@ const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
+const {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} = await import('@tanstack/react-router')
 const { api } = await import('@/lib/api')
+const { ROLE } = await import('@/lib/roles')
+const { useAuthStore } = await import('@/stores/auth-store')
 const { ApiKeysProvider } = await import('../api-keys-provider')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
 
@@ -49,13 +58,29 @@ const originalGet = apiClient.get
 const originalPost = apiClient.post
 let renderedDrawer: RenderedDrawer | null = null
 
-function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
+function installApiFixtures(
+  createdPayloads: Array<Record<string, unknown>>,
+  autoGroupUrls: string[] = []
+) {
   apiClient.get = async (url) => {
     switch (url) {
       case '/api/status':
         return { data: { data: { default_use_auto_group: true } } }
       case '/api/user/models':
         return { data: { success: true, data: [] } }
+      case '/api/user/options':
+        return {
+          data: {
+            success: true,
+            data: {
+              options: [
+                { user_id: 7, username: 'root' },
+                { user_id: 9, username: 'alice' },
+              ],
+              total: 2,
+            },
+          },
+        }
       case '/api/user/self/groups':
         return {
           data: {
@@ -67,16 +92,19 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
             },
           },
         }
-      case '/api/token/auto-groups':
-        return {
-          data: {
-            success: true,
-            data: { groups: ['vip', 'default'], max_count: 3 },
-          },
-        }
       default:
-        throw new Error(`Unexpected GET ${url}`)
+        break
     }
+    if (url.startsWith('/api/token/auto-groups')) {
+      autoGroupUrls.push(url)
+      return {
+        data: {
+          success: true,
+          data: { groups: ['vip', 'default'], max_count: 3 },
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
   }
   apiClient.post = async (url, data) => {
     expect(url).toBe('/api/token/')
@@ -114,7 +142,7 @@ async function renderCreateDrawer(): Promise<void> {
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
-    ['token-auto-groups'],
+    ['token-auto-groups', 'self'],
     {
       success: true,
       data: { groups: ['vip', 'default'], max_count: 3 },
@@ -123,12 +151,28 @@ async function renderCreateDrawer(): Promise<void> {
   )
   renderedDrawer = { queryClient }
 
+  const rootRoute = createRootRoute({
+    component: () => (
+      <ApiKeysProvider>
+        <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+      </ApiKeysProvider>
+    ),
+  })
+  const requestPoliciesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: 'system-settings/request-policies/$section',
+    component: () => null,
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([requestPoliciesRoute]),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+
   render(
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
-        <ApiKeysProvider>
-          <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
-        </ApiKeysProvider>
+        <RouterProvider router={router} />
       </I18nextProvider>
     </QueryClientProvider>
   )
@@ -154,6 +198,7 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
 }
 
 function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
+function getControlByLabel(labelText: 'Target User'): HTMLInputElement
 function getControlByLabel(labelText: 'Group'): HTMLButtonElement
 function getControlByLabel(labelText: 'Auto group order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
@@ -198,6 +243,9 @@ function selectComboboxOption(
 afterEach(() => {
   apiClient.get = originalGet
   apiClient.post = originalPost
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: null },
+  })
   localStorage.clear()
   if (renderedDrawer) {
     renderedDrawer.queryClient.clear()
@@ -281,6 +329,133 @@ describe('API keys mutate drawer Auto group integration', () => {
   })
 })
 
+describe('API keys mutate drawer root target user', () => {
+  test('creates the key for the selected user and reloads auto groups for that owner', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 7, username: 'root', role: ROLE.SUPER_ADMIN },
+      },
+    })
+    const createdPayloads: Array<Record<string, unknown>> = []
+    const autoGroupUrls: string[] = []
+    installApiFixtures(createdPayloads, autoGroupUrls)
+    await renderCreateDrawer()
+
+    const targetInput = getControlByLabel('Target User') as HTMLInputElement
+    expect(targetInput.value).toBe('root')
+
+    fireEvent.focus(targetInput)
+    const alice = await screen.findByRole('option', { name: 'alice' })
+    fireEvent.mouseDown(alice)
+    await waitFor(() =>
+      expect(autoGroupUrls).toContain('/api/token/auto-groups?user_id=9')
+    )
+
+    changeInput(getControlByLabel('Name'), 'alice-key')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.user_id).toBe(9)
+    expect(createdPayloads[0]?.name).toBe('alice-key')
+  })
+})
+
+describe('API keys mutate drawer root ownership transfer', () => {
+  test('starts on the current owner and transfers to the selected user', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 7, username: 'root', role: ROLE.SUPER_ADMIN },
+      },
+    })
+    const updatePayloads: Array<Record<string, unknown>> = []
+    const autoGroupUrls: string[] = []
+    installApiFixtures([], autoGroupUrls)
+
+    const currentRow: ApiKey = {
+      id: 5,
+      user_id: 9,
+      username: 'alice',
+      name: 'alice-existing',
+      key: '',
+      status: 1,
+      remain_quota: 0,
+      used_quota: 0,
+      unlimited_quota: true,
+      expired_time: -1,
+      created_time: 1,
+      accessed_time: 0,
+      group: 'default',
+      auto_groups: [],
+      cross_group_retry: false,
+      model_limits_enabled: false,
+      model_limits: '',
+      allow_ips: '',
+      allow_user_quota_query: true,
+    }
+    const getFixture = apiClient.get
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === '/api/token/5') {
+        return { data: { success: true, data: currentRow } }
+      }
+      return getFixture(url)
+    })
+    const put = vi.spyOn(api, 'put').mockImplementation(async (_url, data) => {
+      updatePayloads.push(data as Record<string, unknown>)
+      return { data: { success: true, data: currentRow } }
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider>
+            <ApiKeysMutateDrawer
+              open
+              currentRow={currentRow}
+              onOpenChange={() => undefined}
+            />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+
+    await waitFor(
+      () => expect(findButton('Save changes', true)).toBeEnabled(),
+      { timeout: 1500 }
+    )
+    await waitFor(() =>
+      expect(autoGroupUrls).toContain('/api/token/auto-groups?user_id=9')
+    )
+    const targetInput = getControlByLabel('Target User') as HTMLInputElement
+    expect(targetInput.value).toBe('alice')
+    expect(
+      document.body.textContent?.includes(
+        'Transfer this API key to another user'
+      )
+    ).toBe(true)
+
+    fireEvent.focus(targetInput)
+    const root = await screen.findByRole('option', { name: 'root' })
+    fireEvent.mouseDown(root)
+    await waitFor(() =>
+      expect(autoGroupUrls).toContain('/api/token/auto-groups?user_id=7')
+    )
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(updatePayloads).toHaveLength(1))
+    expect(updatePayloads[0]).toMatchObject({
+      id: 5,
+      user_id: 7,
+      name: 'alice-existing',
+    })
+    await waitFor(() => expect(put).toHaveBeenCalled())
+  })
+})
+
 describe('API key expiry across editing sessions', () => {
   test.each(['close', 'save'] as const)(
     'keeps an uncached key non-expiring after %s of a key with an expiry',
@@ -288,6 +463,7 @@ describe('API key expiry across editing sessions', () => {
       installApiFixtures([])
       const first: ApiKey = {
         id: 1,
+        username: '',
         name: 'expiring',
         key: '',
         status: 1,

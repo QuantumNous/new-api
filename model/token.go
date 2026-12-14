@@ -14,6 +14,7 @@ import (
 type Token struct {
 	Id                 int            `json:"id"`
 	UserId             int            `json:"user_id" gorm:"index"`
+	Username           string         `json:"username" gorm:"->"` // read-only join field for administrators
 	Key                string         `json:"key" gorm:"type:varchar(128);uniqueIndex"`
 	Status             int            `json:"status" gorm:"default:1"`
 	Name               string         `json:"name" gorm:"index" `
@@ -221,6 +222,165 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
+// managedTokenQuery scopes a token query to tokens whose owning user has not
+// been soft-deleted. GORM applies the token's own soft-delete scope from the
+// model, but a manual join never inherits the users table's scope, so that
+// condition must be written explicitly.
+func managedTokenQuery(db *gorm.DB) *gorm.DB {
+	return db.Model(&Token{}).
+		Joins("JOIN users ON users.id = tokens.user_id AND users.deleted_at IS NULL")
+}
+
+// GetAllTokensAdmin lists tokens across all active users. A userId of zero
+// lists every user's tokens; otherwise only that user's tokens are returned.
+func GetAllTokensAdmin(userId int, startIdx int, num int) ([]*Token, error) {
+	var tokens []*Token
+	query := managedTokenQuery(DB).Select("tokens.*", "users.username")
+	if userId > 0 {
+		query = query.Where("tokens.user_id = ?", userId)
+	}
+	err := query.Order("tokens.id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
+	return tokens, err
+}
+
+// CountTokensAdmin counts tokens with the same scope as GetAllTokensAdmin.
+func CountTokensAdmin(userId int) (int64, error) {
+	var total int64
+	query := managedTokenQuery(DB)
+	if userId > 0 {
+		query = query.Where("tokens.user_id = ?", userId)
+	}
+	err := query.Count(&total).Error
+	return total, err
+}
+
+// SearchTokensAdmin searches tokens across active users, optionally scoped to
+// a single user. Keyword and key matching follow the same rules as
+// SearchUserTokens.
+func SearchTokensAdmin(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+	if limit <= 0 || limit > searchHardLimit {
+		limit = searchHardLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if token != "" {
+		token = strings.TrimPrefix(token, "sk-")
+	}
+
+	hasFuzzy := strings.Contains(keyword, "%") || strings.Contains(token, "%")
+	if hasFuzzy && userId > 0 {
+		// Keep the per-user fuzzy search guard: a user above the token limit may
+		// only run exact searches, including when an administrator filters by user.
+		count, err := CountTokensAdmin(userId)
+		if err != nil {
+			common.SysLog(common.LogText("failed to count user tokens: %s", err.Error()))
+			return nil, 0, common.NewMessage("Failed to get the token count")
+		}
+		if int(count) > operation_setting.GetMaxUserTokens() {
+			return nil, 0, common.NewMessage("Token count exceeds the limit. Only exact search is allowed, do not use the % wildcard")
+		}
+	}
+
+	baseQuery := managedTokenQuery(DB)
+	if userId > 0 {
+		baseQuery = baseQuery.Where("tokens.user_id = ?", userId)
+	}
+	if keyword != "" {
+		keywordPattern, err := sanitizeLikePattern(keyword)
+		if err != nil {
+			return nil, 0, err
+		}
+		baseQuery = baseQuery.Where("tokens.name LIKE ? ESCAPE '!'", keywordPattern)
+	}
+	if token != "" {
+		tokenPattern, err := sanitizeLikePattern(token)
+		if err != nil {
+			return nil, 0, err
+		}
+		baseQuery = baseQuery.Where("tokens."+commonKeyCol+" LIKE ? ESCAPE '!'", tokenPattern)
+	}
+
+	err = baseQuery.Count(&total).Error
+	if err != nil {
+		common.SysError(common.LogText("failed to count search tokens: %s", err.Error()))
+		return nil, 0, common.NewMessage("Failed to search tokens")
+	}
+
+	err = baseQuery.Select("tokens.*", "users.username").Order("tokens.id desc").Offset(offset).Limit(limit).Find(&tokens).Error
+	if err != nil {
+		common.SysError(common.LogText("failed to search tokens: %s", err.Error()))
+		return nil, 0, common.NewMessage("Failed to search tokens")
+	}
+	return tokens, total, nil
+}
+
+// GetTokenByIdAdmin reads a token without an owner constraint, but still
+// requires the owning user to be active.
+func GetTokenByIdAdmin(id int) (*Token, error) {
+	if id == 0 {
+		return nil, errors.New("token id is empty")
+	}
+	token := Token{}
+	err := managedTokenQuery(DB).
+		Select("tokens.*", "users.username").
+		Where("tokens.id = ?", id).
+		First(&token).Error
+	return &token, err
+}
+
+// BatchDeleteTokensAdmin deletes tokens across active users and returns the
+// deleted rows so callers can invalidate caches and audit exact IDs.
+func BatchDeleteTokensAdmin(ids []int) ([]Token, error) {
+	if len(ids) == 0 {
+		return nil, common.NewMessage("Token IDs cannot be empty")
+	}
+
+	tx := DB.Begin()
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+
+	var tokens []Token
+	if err := managedTokenQuery(tx).
+		Select("tokens.*", "users.username").
+		Where("tokens.id IN ?", ids).
+		Find(&tokens).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	if err := invalidateTokensCache(tokens); err != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before batch delete: %s", err.Error()))
+	}
+
+	deletedIDs := make([]int, 0, len(tokens))
+	for _, token := range tokens {
+		deletedIDs = append(deletedIDs, token.Id)
+	}
+	if len(deletedIDs) > 0 {
+		if err := tx.Where("id IN ?", deletedIDs).Delete(&Token{}).Error; err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+// GetTokenKeysByIdsAdmin reads keys across active users without an owner
+// constraint.
+func GetTokenKeysByIdsAdmin(ids []int) ([]Token, error) {
+	var tokens []Token
+	err := managedTokenQuery(DB).
+		Select("tokens.id", "tokens.user_id", "tokens."+commonKeyCol, "users.username").
+		Where("tokens.id IN ?", ids).
+		Find(&tokens).Error
+	return tokens, err
+}
+
 func ValidateUserToken(key string) (token *Token, err error) {
 	if key == "" {
 		return nil, ErrTokenNotProvided
@@ -316,9 +476,15 @@ func (token *Token) Update() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	fields := []string{"name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
-		"allow_user_quota_query").Updates(token).Error
+		"allow_user_quota_query"}
+	// Ownership is written only for a loaded or explicitly rebound token so a
+	// partial struct can never orphan it back to user 0.
+	if token.UserId > 0 {
+		fields = append(fields, "user_id")
+	}
+	return DB.Model(token).Select(fields).Updates(token).Error
 }
 
 func (token *Token) SelectUpdate() (err error) {

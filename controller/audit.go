@@ -70,6 +70,14 @@ var auditContentTemplates = map[string]string{
 	"redemption.create":       "Created ${count} redemption codes named ${name} (${quota} each)",
 	"redemption.delete_batch": "Batch deleted ${count} redemption codes",
 
+	"token.admin_create":         "Created API token ${name} (ID: ${id}) for user ${target_username}",
+	"token.admin_update":         "Updated API token ${name} (ID: ${id}) for user ${target_username}",
+	"token.admin_transfer":       "Transferred API token ${name} (ID: ${id}) from user ${previous_username} to user ${new_username}",
+	"token.admin_delete":         "Deleted API token ${name} (ID: ${id}) for user ${target_username}",
+	"token.admin_batch_delete":   "Batch deleted ${count} API tokens belonging to ${user_count} users",
+	"token.admin_key_view":       "Viewed key of API token ${name} (ID: ${id}) for user ${target_username}",
+	"token.admin_key_view_batch": "Viewed keys of ${count} API tokens belonging to other users",
+
 	"subscription.plan_reset":       "Reset active subscriptions for plan ${plan_id}",
 	"subscription.user_plan_reset":  "Reset active plan ${plan_id} subscriptions for user ${target_user_id}",
 	"subscription.user_quota_reset": "Administrator reset the quota of subscription plan ${plan_title} (ID: ${plan_id})",

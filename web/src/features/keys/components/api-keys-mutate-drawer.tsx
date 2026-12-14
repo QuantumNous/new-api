@@ -41,6 +41,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
@@ -51,6 +52,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Sheet,
   SheetClose,
@@ -63,6 +65,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
+import { searchUserOptions } from '@/features/users/api'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
@@ -72,6 +75,7 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   createApiKey,
@@ -101,6 +105,20 @@ type ApiKeyMutateDrawerProps = {
   currentRow?: ApiKey
 }
 
+/**
+ * Root validates auto groups against the owner picked in the drawer: the
+ * operator by default when creating, the token's current owner by default
+ * when editing, and the newly picked user after a transfer selection. Other
+ * users always validate against themselves.
+ */
+function getAutoGroupUserId(
+  isRoot: boolean,
+  targetUserId: number
+): number | undefined {
+  if (!isRoot) return undefined
+  return targetUserId > 0 ? targetUserId : undefined
+}
+
 export function ApiKeysMutateDrawer({
   open,
   onOpenChange,
@@ -109,7 +127,50 @@ export function ApiKeysMutateDrawer({
   const { t } = useTranslation()
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
-  const { triggerRefresh } = useApiKeys()
+  const { triggerRefresh, isRoot } = useApiKeys()
+  const authUser = useAuthStore((state) => state.auth.user)
+  const [targetUserId, setTargetUserId] = useState<number>(
+    () => currentRow?.user_id ?? authUser?.id ?? 0
+  )
+  // Root validates auto-groups against the owner selected in the drawer.
+  const autoGroupUserId = getAutoGroupUserId(isRoot, targetUserId)
+
+  // Root-only target user choices, used to pick the owner on create and to
+  // transfer ownership on update.
+  const { data: userOptions } = useQuery({
+    queryKey: ['admin-user-options', 'target'],
+    queryFn: () => searchUserOptions(false),
+    enabled: open && isRoot,
+    staleTime: 0,
+    select: (res) =>
+      res.success && res.data ? res.data : { options: [], total: 0 },
+  })
+  const targetUserOptions = useMemo(() => {
+    const options = (userOptions?.options ?? []).map((option) => ({
+      value: String(option.user_id),
+      label: option.username,
+    }))
+    // Keep the current owner and the operator selectable even if the list
+    // request failed.
+    const fallbacks = [
+      currentRow?.user_id
+        ? {
+            value: String(currentRow.user_id),
+            label: currentRow.username || String(currentRow.user_id),
+          }
+        : null,
+      authUser
+        ? { value: String(authUser.id), label: authUser.username }
+        : null,
+    ]
+    for (const fallback of fallbacks) {
+      if (fallback && !options.some((o) => o.value === fallback.value)) {
+        options.unshift(fallback)
+      }
+    }
+    return options
+  }, [userOptions, authUser, currentRow])
+
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -155,8 +216,9 @@ export function ApiKeysMutateDrawer({
     isFetched: autoGroupsFetched,
     isFetching: autoGroupsFetching,
   } = useQuery({
-    queryKey: ['token-auto-groups'],
-    queryFn: async () => requireServerSuccess(await getTokenAutoGroups()),
+    queryKey: ['token-auto-groups', autoGroupUserId ?? 'self'],
+    queryFn: async () =>
+      requireServerSuccess(await getTokenAutoGroups(autoGroupUserId)),
     enabled: open,
     staleTime: 0,
   })
@@ -269,6 +331,14 @@ export function ApiKeysMutateDrawer({
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
 
+  // Root starts a create on their own account and an edit on the token's
+  // current owner; the selection persists while the drawer stays open.
+  useEffect(() => {
+    if (!open || !isRoot) return
+    const nextUserId = isUpdate ? currentRow?.user_id : authUser?.id
+    if (nextUserId) setTargetUserId(nextUserId)
+  }, [open, isRoot, isUpdate, currentRow?.user_id, authUser?.id])
+
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
     if (groups.length === 0) return
@@ -296,6 +366,8 @@ export function ApiKeysMutateDrawer({
         const result = await updateApiKey({
           ...basePayload,
           id: currentRow.id,
+          // Root may transfer the key to another user.
+          ...(isRoot && { user_id: targetUserId }),
         })
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
@@ -316,6 +388,7 @@ export function ApiKeysMutateDrawer({
               i === 0 && data.name
                 ? data.name
                 : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
+            ...(isRoot && { user_id: targetUserId }),
           })
           if (result.success) {
             successCount++
@@ -413,6 +486,36 @@ export function ApiKeysMutateDrawer({
                   </FormItem>
                 )}
               />
+
+              {isRoot && (
+                <FormItem>
+                  <Label htmlFor='api-key-target-user'>
+                    {t('Target User')}
+                  </Label>
+                  <ComboboxInput
+                    id='api-key-target-user'
+                    className='w-full'
+                    placeholder={t('Search users...')}
+                    value={String(targetUserId)}
+                    onValueChange={(value) => {
+                      const nextUserId = Number(value) || 0
+                      if (isUpdate && nextUserId !== targetUserId) {
+                        form.setValue('auto_groups', [], { shouldDirty: true })
+                        form.setValue('auto_groups_mode', 'inherit', {
+                          shouldDirty: true,
+                        })
+                      }
+                      setTargetUserId(nextUserId)
+                    }}
+                    options={targetUserOptions}
+                  />
+                  <p className='text-muted-foreground text-[0.8rem]'>
+                    {isUpdate
+                      ? t('Transfer this API key to another user')
+                      : t('Create this API key for another user')}
+                  </p>
+                </FormItem>
+              )}
 
               <FormField
                 control={form.control}

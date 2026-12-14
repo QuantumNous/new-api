@@ -20,7 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { flexRender, type Table as TanstackTable } from '@tanstack/react-table'
 import { Database } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { searchUserOptions } from '@/features/users/api'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -108,6 +109,7 @@ function ApiKeysMobileList({
   now: number
 }) {
   const { t } = useTranslation()
+  const { isRoot } = useApiKeys()
   const rows = table.getRowModel().rows
 
   if (isLoading) return <ApiKeysMobileSkeleton />
@@ -157,6 +159,11 @@ function ApiKeysMobileList({
                 <div className='text-sm leading-5 font-semibold break-words'>
                   {apiKey.name}
                 </div>
+                {isRoot && apiKey.username && (
+                  <div className='text-muted-foreground truncate text-[11px]'>
+                    {apiKey.username}
+                  </div>
+                )}
               </div>
               {statusConfig && (
                 <StatusBadge
@@ -217,9 +224,20 @@ function ApiKeysMobileList({
 
 export function ApiKeysTable() {
   const { t } = useTranslation()
-  const { refreshTrigger } = useApiKeys()
+  const { refreshTrigger, isRoot } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
+  const columns = useApiKeysColumns(now, isRoot)
+
+  // Root loads every user once so the owner filter can render all options
+  // with per-user token counts.
+  const { data: userOptions } = useQuery({
+    queryKey: ['admin-user-options'],
+    queryFn: () => searchUserOptions(true),
+    enabled: isRoot,
+    staleTime: 60_000,
+    select: (res) =>
+      res.success && res.data ? res.data : { options: [], total: 0 },
+  })
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -245,8 +263,38 @@ export function ApiKeysTable() {
     columnFilters: [
       { columnId: 'status', searchKey: 'status', type: 'array' },
       { columnId: '_tokenSearch', searchKey: 'token', type: 'string' },
+      ...(isRoot
+        ? [
+            {
+              columnId: 'username',
+              searchKey: 'user_id',
+              type: 'array' as const,
+            },
+          ]
+        : []),
     ],
   })
+
+  const userIdFilter = columnFilters.find((filter) => filter.id === 'username')
+  const selectedUserIds = Array.isArray(userIdFilter?.value)
+    ? (userIdFilter.value as string[])
+    : []
+  const userId =
+    selectedUserIds[0] && selectedUserIds[0] !== 'all'
+      ? Number(selectedUserIds[0])
+      : undefined
+
+  const usernameFilterOptions = useMemo(() => {
+    const users = (userOptions?.options ?? []).map((option) => ({
+      label: option.username,
+      value: String(option.user_id),
+      count: option.count,
+    }))
+    return [
+      { label: t('All users'), value: 'all', count: userOptions?.total ?? 0 },
+      ...users,
+    ]
+  }, [userOptions, t])
 
   const {
     value: tokenFilter,
@@ -269,6 +317,7 @@ export function ApiKeysTable() {
       globalFilter,
       tokenFilter,
       refreshTrigger,
+      userId,
     ],
     queryFn: async () => {
       const result = shouldSearch
@@ -277,10 +326,12 @@ export function ApiKeysTable() {
             token: tokenFilter,
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
+            user_id: userId,
           })
         : await getApiKeys({
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
+            user_id: userId,
           })
 
       if (!result.success) {
@@ -369,6 +420,16 @@ export function ApiKeysTable() {
             options: API_KEY_STATUS_OPTIONS,
             singleSelect: true,
           },
+          ...(isRoot
+            ? [
+                {
+                  columnId: 'username',
+                  title: t('Username'),
+                  options: usernameFilterOptions,
+                  singleSelect: true,
+                },
+              ]
+            : []),
         ],
       }}
       mobile={

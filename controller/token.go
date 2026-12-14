@@ -89,7 +89,64 @@ func getTokenRequestUserGroup(c *gin.Context) (string, error) {
 	return model.GetUserGroup(c.GetInt("id"), false)
 }
 
-func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
+func isRootUser(c *gin.Context) bool {
+	return c.GetInt("role") == common.RoleRootUser
+}
+
+// getQueryUserId returns the owner filter for token list/search. Root may
+// filter by any user (zero means every user); other users are always scoped to
+// themselves.
+func getQueryUserId(c *gin.Context) int {
+	if !isRootUser(c) {
+		return c.GetInt("id")
+	}
+	userId, err := strconv.Atoi(c.Query("user_id"))
+	if err != nil || userId <= 0 {
+		return 0
+	}
+	return userId
+}
+
+// getManagedToken reads a token the current user may manage. Root may manage
+// any active user's token; other users only their own.
+func getManagedToken(c *gin.Context, id int) (*model.Token, error) {
+	if isRootUser(c) {
+		return model.GetTokenByIdAdmin(id)
+	}
+	return model.GetTokenByIds(id, c.GetInt("id"))
+}
+
+// setAdminTokenAuditTarget records the token owner on params when it differs
+// from the operator, so the audit entry can name the target user.
+func setAdminTokenAuditTarget(c *gin.Context, params model.AuditFields, token *model.Token) bool {
+	if token.UserId == c.GetInt("id") {
+		return false
+	}
+	params["target_user_id"] = token.UserId
+	if token.Username != "" {
+		params["target_username"] = token.Username
+	}
+	return true
+}
+
+// markAdminTokenAudit switches the current token operation to its admin action
+// when root acted on another user's token. The audit middleware still records
+// exactly one entry, using the params accumulated by the handler.
+func markAdminTokenAudit(c *gin.Context, action string, params model.AuditFields) {
+	common.SetContextKey(c, constant.ContextKeyTokenAuditAdminAction, action)
+	common.SetContextKey(c, constant.ContextKeyTokenAuditAdminContent, auditContentEN(action, params))
+}
+
+// tokenOwnerGroup returns the group that authorizes a token's auto groups.
+// Root managing another user's token must validate against that owner's group.
+func tokenOwnerGroup(c *gin.Context, ownerUserId int) (string, error) {
+	if ownerUserId == c.GetInt("id") {
+		return getTokenRequestUserGroup(c)
+	}
+	return model.GetUserGroup(ownerUserId, false)
+}
+
+func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string, userGroup string) bool {
 	if len(groups) == 0 {
 		if err := token.SetAutoGroups(nil); err != nil {
 			common.ApiError(c, err)
@@ -104,11 +161,6 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 		return false
 	}
 
-	userGroup, err := getTokenRequestUserGroup(c)
-	if err != nil {
-		common.ApiError(c, err)
-		return false
-	}
 	seen := make(map[string]struct{}, len(groups))
 	for _, group := range groups {
 		if _, ok := seen[group]; ok {
@@ -130,8 +182,25 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 }
 
 func GetAllTokens(c *gin.Context) {
-	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
+	if isRootUser(c) {
+		userId := getQueryUserId(c)
+		tokens, err := model.GetAllTokensAdmin(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		total, err := model.CountTokensAdmin(userId)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		pageInfo.SetTotal(int(total))
+		pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+		common.ApiSuccess(c, pageInfo)
+		return
+	}
+	userId := c.GetInt("id")
 	tokens, err := model.GetAllUserTokens(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
@@ -144,12 +213,24 @@ func GetAllTokens(c *gin.Context) {
 }
 
 func SearchTokens(c *gin.Context) {
-	userId := c.GetInt("id")
 	keyword := c.Query("keyword")
 	token := c.Query("token")
 
 	pageInfo := common.GetPageQuery(c)
 
+	if isRootUser(c) {
+		tokens, total, err := model.SearchTokensAdmin(getQueryUserId(c), keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		pageInfo.SetTotal(int(total))
+		pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+		common.ApiSuccess(c, pageInfo)
+		return
+	}
+
+	userId := c.GetInt("id")
 	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
@@ -162,12 +243,11 @@ func SearchTokens(c *gin.Context) {
 
 func GetToken(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	userId := c.GetInt("id")
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := getManagedToken(c, id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -176,7 +256,17 @@ func GetToken(c *gin.Context) {
 }
 
 func GetTokenAutoGroups(c *gin.Context) {
-	userGroup, err := getTokenRequestUserGroup(c)
+	userId := c.GetInt("id")
+	if isRootUser(c) {
+		if requested, err := strconv.Atoi(c.Query("user_id")); err == nil && requested > 0 {
+			if _, err := model.GetUserById(requested, false); err != nil {
+				common.ApiErrorT(c, "User does not exist")
+				return
+			}
+			userId = requested
+		}
+	}
+	userGroup, err := tokenOwnerGroup(c, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -189,18 +279,20 @@ func GetTokenAutoGroups(c *gin.Context) {
 
 func GetTokenKey(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	userId := c.GetInt("id")
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := getManagedToken(c, id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	params := tokenAuditParams(c)
 	params["id"], params["name"] = token.Id, token.Name
+	if setAdminTokenAuditTarget(c, params, token) {
+		markAdminTokenAudit(c, "token.admin_key_view", params)
+	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	common.ApiSuccess(c, gin.H{
 		"key": token.GetFullKey(),
@@ -308,6 +400,17 @@ func AddToken(c *gin.Context) {
 		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
+	operatorUserId := c.GetInt("id")
+	targetUserId := operatorUserId
+	var targetUser *model.User
+	if isRootUser(c) && token.UserId > 0 && token.UserId != operatorUserId {
+		targetUser, err = model.GetUserById(token.UserId, false)
+		if err != nil {
+			common.ApiErrorT(c, "User does not exist")
+			return
+		}
+		targetUserId = targetUser.Id
+	}
 	params := tokenAuditParams(c)
 	params["name"] = token.Name
 	// 非无限额度时，检查额度值是否超出有效范围
@@ -322,9 +425,9 @@ func AddToken(c *gin.Context) {
 			return
 		}
 	}
-	// 检查用户令牌数量是否已达上限
+	// 检查目标用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
-	count, err := model.CountUserTokens(c.GetInt("id"))
+	count, err := model.CountUserTokens(targetUserId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -334,7 +437,17 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	if token.Group == "auto" {
-		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+		userGroup := ""
+		if targetUser != nil {
+			userGroup = targetUser.Group
+		} else {
+			userGroup, err = getTokenRequestUserGroup(c)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups, userGroup) {
 			return
 		}
 	} else {
@@ -348,7 +461,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	cleanToken := model.Token{
-		UserId:             c.GetInt("id"),
+		UserId:             targetUserId,
 		Name:               token.Name,
 		Key:                key,
 		CreatedTime:        common.GetTimestamp(),
@@ -370,6 +483,11 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	params["id"] = cleanToken.Id
+	if targetUser != nil {
+		params["target_user_id"] = targetUser.Id
+		params["target_username"] = targetUser.Username
+		markAdminTokenAudit(c, "token.admin_create", params)
+	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -379,8 +497,7 @@ func AddToken(c *gin.Context) {
 
 func DeleteToken(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
-	userId := c.GetInt("id")
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := getManagedToken(c, id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -392,6 +509,9 @@ func DeleteToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if setAdminTokenAuditTarget(c, params, token) {
+		markAdminTokenAudit(c, "token.admin_delete", params)
+	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -400,7 +520,6 @@ func DeleteToken(c *gin.Context) {
 }
 
 func UpdateToken(c *gin.Context) {
-	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -428,7 +547,7 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
-	cleanToken, err := model.GetTokenByIds(token.Id, userId)
+	cleanToken, err := getManagedToken(c, token.Id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -448,6 +567,33 @@ func UpdateToken(c *gin.Context) {
 	if statusOnly != "" {
 		cleanToken.Status = token.Status
 	} else {
+		// Root may transfer a token to another active user. Validate the new
+		// owner and enforce the per-user token limit before rebinding it.
+		if isRootUser(c) && token.UserId > 0 && token.UserId != cleanToken.UserId {
+			targetUser, err := model.GetUserById(token.UserId, false)
+			if err != nil {
+				common.ApiErrorT(c, "User does not exist")
+				return
+			}
+			maxTokens := operation_setting.GetMaxUserTokens()
+			count, err := model.CountUserTokens(targetUser.Id)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			if int(count) >= maxTokens {
+				common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
+				return
+			}
+			cleanToken.UserId = targetUser.Id
+			cleanToken.Username = targetUser.Username
+			if !request.AutoGroups.Set {
+				// The previous owner's Auto order may not be valid for the new
+				// owner; fall back to the global order unless the request
+				// supplies one.
+				_ = cleanToken.SetAutoGroups(nil)
+			}
+		}
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
@@ -465,7 +611,12 @@ func UpdateToken(c *gin.Context) {
 			cleanToken.CrossGroupRetry = false
 			_ = cleanToken.SetAutoGroups(nil)
 		} else if request.AutoGroups.Set {
-			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
+			userGroup, groupErr := tokenOwnerGroup(c, cleanToken.UserId)
+			if groupErr != nil {
+				common.ApiError(c, groupErr)
+				return
+			}
+			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups, userGroup) {
 				return
 			}
 		}
@@ -484,6 +635,7 @@ func UpdateToken(c *gin.Context) {
 			name    string
 			changed bool
 		}{
+			{"user_id", previous.UserId != cleanToken.UserId},
 			{"name", previous.Name != cleanToken.Name},
 			{"expired_time", previous.ExpiredTime != cleanToken.ExpiredTime},
 			{"remain_quota", previous.RemainQuota != cleanToken.RemainQuota},
@@ -502,6 +654,30 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 		params["changed_fields"] = changedFields
+	}
+	operatorUserId := c.GetInt("id")
+	if previous.UserId != cleanToken.UserId {
+		// Ownership transfer: record both owners. The counterpart is the new
+		// owner, or the previous owner when the token moves back to the operator.
+		target := cleanToken
+		if cleanToken.UserId == operatorUserId {
+			target = &previous
+		}
+		params["target_user_id"] = target.UserId
+		if target.Username != "" {
+			params["target_username"] = target.Username
+		}
+		params["previous_user_id"] = previous.UserId
+		if previous.Username != "" {
+			params["previous_username"] = previous.Username
+		}
+		params["new_user_id"] = cleanToken.UserId
+		if cleanToken.Username != "" {
+			params["new_username"] = cleanToken.Username
+		}
+		markAdminTokenAudit(c, "token.admin_transfer", params)
+	} else if setAdminTokenAuditTarget(c, params, cleanToken) {
+		markAdminTokenAudit(c, "token.admin_update", params)
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
@@ -524,6 +700,33 @@ func DeleteTokenBatch(c *gin.Context) {
 	params := tokenBatchAuditParams(c, tokenBatch.Ids)
 	if len(tokenBatch.Ids) == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if isRootUser(c) {
+		tokens, err := model.BatchDeleteTokensAdmin(tokenBatch.Ids)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		deletedIDs := make([]int, 0, len(tokens))
+		seenUsers := make(map[int]struct{})
+		for _, token := range tokens {
+			deletedIDs = append(deletedIDs, token.Id)
+			seenUsers[token.UserId] = struct{}{}
+		}
+		params["count"] = len(tokens)
+		params["returned_ids"] = deletedIDs[:min(len(deletedIDs), 100)]
+		if len(deletedIDs) > 100 {
+			params["returned_ids_truncated"] = true
+		}
+		params["user_count"] = len(seenUsers)
+		markAdminTokenAudit(c, "token.admin_batch_delete", params)
+		common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"message": "",
+			"data":    len(tokens),
+		})
 		return
 	}
 	userId := c.GetInt("id")
@@ -556,20 +759,46 @@ func GetTokenKeysBatch(c *gin.Context) {
 		common.ApiErrorT(c, "Too many items in batch request, maximum is {{max}}", map[string]any{"max": 100})
 		return
 	}
-	userId := c.GetInt("id")
-	tokens, err := model.GetTokenKeysByIds(tokenBatch.Ids, userId)
+	var tokens []model.Token
+	var err error
+	if isRootUser(c) {
+		tokens, err = model.GetTokenKeysByIdsAdmin(tokenBatch.Ids)
+	} else {
+		tokens, err = model.GetTokenKeysByIds(tokenBatch.Ids, c.GetInt("id"))
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	keysMap := make(map[int]string)
 	returnedIDs := make([]int, 0, len(tokens))
+	otherIDs := make([]int, 0)
+	otherUserIDs := make([]int, 0)
+	seenOtherUsers := make(map[int]struct{})
 	for _, t := range tokens {
 		keysMap[t.Id] = t.GetFullKey()
 		returnedIDs = append(returnedIDs, t.Id)
+		// The non-root query is already scoped to the operator, and only the
+		// admin query selects user_id.
+		if isRootUser(c) && t.UserId != c.GetInt("id") {
+			otherIDs = append(otherIDs, t.Id)
+			if _, ok := seenOtherUsers[t.UserId]; !ok {
+				seenOtherUsers[t.UserId] = struct{}{}
+				otherUserIDs = append(otherUserIDs, t.UserId)
+			}
+		}
 	}
-	params["count"] = len(tokens)
-	params["returned_ids"] = returnedIDs
+	if len(otherUserIDs) > 0 {
+		// Auditing only the keys of other users keeps the entry scoped to the
+		// administrator acting outside their own account.
+		params["count"] = len(otherIDs)
+		params["returned_ids"] = otherIDs
+		params["target_user_ids"] = otherUserIDs
+		markAdminTokenAudit(c, "token.admin_key_view_batch", params)
+	} else {
+		params["count"] = len(tokens)
+		params["returned_ids"] = returnedIDs
+	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	common.ApiSuccess(c, gin.H{"keys": keysMap})
 }

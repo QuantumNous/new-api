@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -40,10 +41,11 @@ type tokenPageResponse struct {
 }
 
 type tokenResponseItem struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Key    string `json:"key"`
-	Status int    `json:"status"`
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Key      string `json:"key"`
+	Status   int    `json:"status"`
+	Username string `json:"username"`
 }
 
 type tokenKeyResponse struct {
@@ -1014,4 +1016,632 @@ func verifyAPITokenAudit(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.Token{}).Where("name = ?", "audit-down").Count(&count).Error)
 		assert.EqualValues(t, 1, count)
 	})
+}
+
+func newRootAdminContext(t *testing.T, method string, target string, body any, userID int, username string) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+
+	ctx, recorder := newAuthenticatedContext(t, method, target, body, userID)
+	ctx.Set("role", common.RoleRootUser)
+	ctx.Set("username", username)
+	return ctx, recorder
+}
+
+func TestRootAdminTokenScope(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, model.InitLogDB())
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+
+	createUser := func(username string, role int) *model.User {
+		user := &model.User{Username: username, Password: "placeholder", Role: role, Status: common.UserStatusEnabled, Group: "default", AffCode: username}
+		require.NoError(t, db.Create(user).Error)
+		return user
+	}
+	root := createUser("root-admin", common.RoleRootUser)
+	owner := createUser("token-owner", common.RoleCommonUser)
+	other := createUser("other-owner", common.RoleCommonUser)
+	deleted := createUser("deleted-owner", common.RoleCommonUser)
+	require.NoError(t, db.Delete(deleted).Error)
+
+	ownerToken := seedToken(t, db, owner.Id, "owner-token", "owner-key-1234")
+	otherToken := seedToken(t, db, other.Id, "other-token", "other-key-1234")
+	deletedToken := seedToken(t, db, deleted.Id, "deleted-token", "deleted-key-1234")
+
+	listTokens := func(t *testing.T, query string) ([]tokenResponseItem, string) {
+		t.Helper()
+		ctx, recorder := newRootAdminContext(t, http.MethodGet, "/api/token/?p=1&size=10"+query, nil, root.Id, root.Username)
+		GetAllTokens(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var page tokenPageResponse
+		require.NoError(t, common.Unmarshal(response.Data, &page))
+		return page.Items, recorder.Body.String()
+	}
+
+	t.Run("lists active users with usernames", func(t *testing.T) {
+		items, body := listTokens(t, "")
+		require.Len(t, items, 2)
+		assert.NotContains(t, body, "deleted-key-1234")
+		byID := make(map[int]tokenResponseItem, len(items))
+		for _, item := range items {
+			byID[item.ID] = item
+		}
+		assert.Equal(t, "token-owner", byID[ownerToken.Id].Username)
+		assert.Equal(t, "other-owner", byID[otherToken.Id].Username)
+	})
+
+	t.Run("filters list by user", func(t *testing.T) {
+		items, _ := listTokens(t, "&user_id="+strconv.Itoa(other.Id))
+		require.Len(t, items, 1)
+		assert.Equal(t, otherToken.Id, items[0].ID)
+	})
+
+	t.Run("searches across active users", func(t *testing.T) {
+		ctx, recorder := newRootAdminContext(t, http.MethodGet, "/api/token/search?keyword=%25token%25&p=1&size=10", nil, root.Id, root.Username)
+		SearchTokens(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var page tokenPageResponse
+		require.NoError(t, common.Unmarshal(response.Data, &page))
+		require.Len(t, page.Items, 2)
+		assert.NotContains(t, recorder.Body.String(), "deleted-key-1234")
+	})
+
+	t.Run("reads another user token with a masked key", func(t *testing.T) {
+		ctx, recorder := newRootAdminContext(t, http.MethodGet, "/api/token/"+strconv.Itoa(otherToken.Id), nil, root.Id, root.Username)
+		ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(otherToken.Id)}}
+		GetToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var detail tokenResponseItem
+		require.NoError(t, common.Unmarshal(response.Data, &detail))
+		assert.Equal(t, "other-owner", detail.Username)
+		assert.Equal(t, otherToken.GetMaskedKey(), detail.Key)
+		assert.NotContains(t, recorder.Body.String(), otherToken.Key)
+	})
+
+	t.Run("rejects tokens of soft-deleted owners", func(t *testing.T) {
+		ctx, recorder := newRootAdminContext(t, http.MethodGet, "/api/token/"+strconv.Itoa(deletedToken.Id), nil, root.Id, root.Username)
+		ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(deletedToken.Id)}}
+		GetToken(ctx)
+		assert.False(t, decodeAPIResponse(t, recorder).Success)
+	})
+
+	t.Run("creates a token for another user", func(t *testing.T) {
+		body := map[string]any{"user_id": other.Id, "name": "root-created", "expired_time": -1, "unlimited_quota": true, "group": "default"}
+		ctx, recorder := newRootAdminContext(t, http.MethodPost, "/api/token/", body, root.Id, root.Username)
+		AddToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var created model.Token
+		require.NoError(t, db.Where("name = ?", "root-created").First(&created).Error)
+		assert.Equal(t, other.Id, created.UserId)
+	})
+
+	t.Run("defaults creation to the operator", func(t *testing.T) {
+		body := map[string]any{"name": "root-owned", "expired_time": -1, "unlimited_quota": true, "group": "default"}
+		ctx, recorder := newRootAdminContext(t, http.MethodPost, "/api/token/", body, root.Id, root.Username)
+		AddToken(ctx)
+		require.True(t, decodeAPIResponse(t, recorder).Success)
+		var created model.Token
+		require.NoError(t, db.Where("name = ?", "root-owned").First(&created).Error)
+		assert.Equal(t, root.Id, created.UserId)
+	})
+
+	t.Run("rejects creation for missing and soft-deleted users", func(t *testing.T) {
+		for _, userId := range []int{999999, deleted.Id} {
+			body := map[string]any{"user_id": userId, "name": "rejected-creation", "expired_time": -1, "unlimited_quota": true, "group": "default"}
+			ctx, recorder := newRootAdminContext(t, http.MethodPost, "/api/token/", body, root.Id, root.Username)
+			AddToken(ctx)
+			assert.False(t, decodeAPIResponse(t, recorder).Success)
+		}
+		var count int64
+		require.NoError(t, db.Model(&model.Token{}).Where("name = ?", "rejected-creation").Count(&count).Error)
+		assert.Zero(t, count)
+	})
+
+	t.Run("updates and deletes another user token", func(t *testing.T) {
+		token := seedToken(t, db, other.Id, "mutable-other", "mutable-other-key")
+		body := map[string]any{
+			"id": token.Id, "name": "renamed-by-root", "expired_time": -1, "remain_quota": 100,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+		}
+		ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+		UpdateToken(ctx)
+		require.True(t, decodeAPIResponse(t, recorder).Success)
+
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, "renamed-by-root", stored.Name)
+
+		ctx, recorder = newRootAdminContext(t, http.MethodDelete, "/api/token/"+strconv.Itoa(token.Id), nil, root.Id, root.Username)
+		ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(token.Id)}}
+		DeleteToken(ctx)
+		require.True(t, decodeAPIResponse(t, recorder).Success)
+		assert.ErrorIs(t, db.First(&model.Token{}, token.Id).Error, gorm.ErrRecordNotFound)
+	})
+
+	t.Run("transfers a token to another user", func(t *testing.T) {
+		token := seedToken(t, db, owner.Id, "transferable", "transferable-key")
+		body := map[string]any{
+			"id": token.Id, "user_id": other.Id, "name": "transferred", "expired_time": -1, "remain_quota": 0,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+		}
+		ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+		UpdateToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var detail tokenResponseItem
+		require.NoError(t, common.Unmarshal(response.Data, &detail))
+		assert.Equal(t, "other-owner", detail.Username)
+
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, other.Id, stored.UserId)
+		assert.Equal(t, "transferred", stored.Name)
+
+		ownerItems, _ := listTokens(t, "&user_id="+strconv.Itoa(owner.Id))
+		for _, item := range ownerItems {
+			assert.NotEqual(t, token.Id, item.ID)
+		}
+	})
+
+	t.Run("clears the previous owner auto order on transfer", func(t *testing.T) {
+		token := seedToken(t, db, owner.Id, "auto-transfer", "auto-transfer-key")
+		token.Group = "auto"
+		require.NoError(t, token.SetAutoGroups([]string{"vip"}))
+		require.NoError(t, db.Save(token).Error)
+
+		body := map[string]any{
+			"id": token.Id, "user_id": other.Id, "name": "auto-transfer", "expired_time": -1, "remain_quota": 0,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "auto",
+		}
+		ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+		UpdateToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, other.Id, stored.UserId)
+		assert.Empty(t, stored.AutoGroups)
+	})
+
+	t.Run("rejects transfer to missing and soft-deleted users", func(t *testing.T) {
+		token := seedToken(t, db, owner.Id, "untransferable", "untransferable-key")
+		for _, userId := range []int{999999, deleted.Id} {
+			body := map[string]any{
+				"id": token.Id, "user_id": userId, "name": "untransferable", "expired_time": -1, "remain_quota": 0,
+				"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+			}
+			ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+			UpdateToken(ctx)
+			assert.False(t, decodeAPIResponse(t, recorder).Success)
+			var stored model.Token
+			require.NoError(t, db.First(&stored, token.Id).Error)
+			assert.Equal(t, owner.Id, stored.UserId)
+		}
+	})
+
+	t.Run("enforces the new owner token limit", func(t *testing.T) {
+		tokenSetting := operation_setting.GetTokenSetting()
+		previousMax := tokenSetting.MaxUserTokens
+		tokenSetting.MaxUserTokens = 1
+		t.Cleanup(func() { tokenSetting.MaxUserTokens = previousMax })
+
+		token := seedToken(t, db, owner.Id, "limit-transfer", "limit-transfer-key")
+		body := map[string]any{
+			"id": token.Id, "user_id": other.Id, "name": "limit-transfer", "expired_time": -1, "remain_quota": 0,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+		}
+		ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+		UpdateToken(ctx)
+		assert.False(t, decodeAPIResponse(t, recorder).Success)
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, owner.Id, stored.UserId)
+	})
+
+	t.Run("non-root cannot transfer ownership", func(t *testing.T) {
+		body := map[string]any{
+			"id": ownerToken.Id, "user_id": other.Id, "name": ownerToken.Name, "expired_time": -1, "remain_quota": 0,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+		}
+		ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, owner.Id)
+		UpdateToken(ctx)
+		require.True(t, decodeAPIResponse(t, recorder).Success)
+		var stored model.Token
+		require.NoError(t, db.First(&stored, ownerToken.Id).Error)
+		assert.Equal(t, owner.Id, stored.UserId)
+	})
+
+	t.Run("batch operations cover active users only", func(t *testing.T) {
+		first := seedToken(t, db, owner.Id, "batch-first", "batch-first-key")
+		second := seedToken(t, db, other.Id, "batch-second", "batch-second-key")
+
+		ctx, recorder := newRootAdminContext(t, http.MethodPost, "/api/token/batch", map[string]any{"ids": []int{first.Id, second.Id, deletedToken.Id, 999999}}, root.Id, root.Username)
+		DeleteTokenBatch(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		assert.JSONEq(t, "2", string(response.Data))
+
+		third := seedToken(t, db, other.Id, "batch-keys", "batch-keys-key")
+		ctx, recorder = newRootAdminContext(t, http.MethodPost, "/api/token/batch/keys", map[string]any{"ids": []int{third.Id, deletedToken.Id}}, root.Id, root.Username)
+		GetTokenKeysBatch(ctx)
+		response = decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var payload struct {
+			Keys map[string]string `json:"keys"`
+		}
+		require.NoError(t, common.Unmarshal(response.Data, &payload))
+		assert.Equal(t, map[string]string{strconv.Itoa(third.Id): third.Key}, payload.Keys)
+	})
+
+	t.Run("manages another root user's tokens", func(t *testing.T) {
+		peer := createUser("peer-root", common.RoleRootUser)
+		peerToken := seedToken(t, db, peer.Id, "peer-root-token", "peer-root-key")
+
+		ctx, recorder := newRootAdminContext(t, http.MethodGet, "/api/token/"+strconv.Itoa(peerToken.Id), nil, root.Id, root.Username)
+		ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(peerToken.Id)}}
+		GetToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var detail tokenResponseItem
+		require.NoError(t, common.Unmarshal(response.Data, &detail))
+		assert.Equal(t, "peer-root", detail.Username)
+
+		body := map[string]any{"user_id": peer.Id, "name": "root-created-for-peer", "expired_time": -1, "unlimited_quota": true, "group": "default"}
+		ctx, recorder = newRootAdminContext(t, http.MethodPost, "/api/token/", body, root.Id, root.Username)
+		AddToken(ctx)
+		require.True(t, decodeAPIResponse(t, recorder).Success)
+		var created model.Token
+		require.NoError(t, db.Where("name = ?", "root-created-for-peer").First(&created).Error)
+		assert.Equal(t, peer.Id, created.UserId)
+	})
+
+	t.Run("non-root user_id is ignored", func(t *testing.T) {
+		ctx, recorder := newAuthenticatedContext(t, http.MethodGet, "/api/token/?p=1&size=10&user_id="+strconv.Itoa(other.Id), nil, owner.Id)
+		GetAllTokens(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var page tokenPageResponse
+		require.NoError(t, common.Unmarshal(response.Data, &page))
+		require.NotEmpty(t, page.Items)
+		ids := make([]int, 0, len(page.Items))
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+		assert.Contains(t, ids, ownerToken.Id)
+		assert.NotContains(t, ids, otherToken.Id)
+
+		body := map[string]any{"user_id": other.Id, "name": "non-root-created", "expired_time": -1, "unlimited_quota": true, "group": "default"}
+		ctx, recorder = newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, owner.Id)
+		AddToken(ctx)
+		require.True(t, decodeAPIResponse(t, recorder).Success)
+		var created model.Token
+		require.NoError(t, db.Where("name = ?", "non-root-created").First(&created).Error)
+		assert.Equal(t, owner.Id, created.UserId)
+	})
+}
+
+func TestRootAdminTokenAuditSingleEntry(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, model.InitLogDB())
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.AuditLog{}))
+
+	root := &model.User{Username: "root-auditor", Password: "placeholder", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "root-auditor"}
+	target := &model.User{Username: "target-owner", Password: "placeholder", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "target-owner"}
+	require.NoError(t, db.Create(root).Error)
+	require.NoError(t, db.Create(target).Error)
+
+	router := gin.New()
+	api := router.Group("/api/token", func(c *gin.Context) {
+		c.Set("id", root.Id)
+		c.Set("username", root.Username)
+		c.Set("role", common.RoleRootUser)
+		c.Set("group", root.Group)
+		c.Next()
+	}, middleware.TokenOperationAudit())
+	api.POST("/", AddToken)
+	api.PUT("/", UpdateToken)
+	api.DELETE("/:id", DeleteToken)
+	api.POST("/:id/key", GetTokenKey)
+	api.POST("/batch", DeleteTokenBatch)
+	api.POST("/batch/keys", GetTokenKeysBatch)
+
+	do := func(t *testing.T, method, path, body string) {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+	}
+
+	adminEntry := func(t *testing.T, adminAction, baseAction string) model.AuditLog {
+		t.Helper()
+		var entries []model.AuditLog
+		require.NoError(t, db.Where("action = ?", adminAction).Find(&entries).Error)
+		require.Len(t, entries, 1, "expected exactly one %s audit entry", adminAction)
+		var baseCount int64
+		require.NoError(t, db.Model(&model.AuditLog{}).Where("action = ?", baseAction).Count(&baseCount).Error)
+		assert.Zero(t, baseCount, "admin token operations must not also record %s", baseAction)
+		entry := entries[0]
+		require.NotNil(t, entry.Other.Op)
+		assert.Equal(t, adminAction, entry.Other.Op.Action)
+		assert.Equal(t, root.Id, entry.UserId)
+		assert.NotContains(t, entry.Content, "secret")
+		return entry
+	}
+
+	decodeParams := func(t *testing.T, entry model.AuditLog) map[string]any {
+		t.Helper()
+		encoded, err := common.Marshal(entry.Other.Op.Params)
+		require.NoError(t, err)
+		var params map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &params))
+		return params
+	}
+
+	t.Run("create", func(t *testing.T) {
+		do(t, http.MethodPost, "/api/token/", fmt.Sprintf(`{"user_id":%d,"name":"admin-created","expired_time":-1,"unlimited_quota":true}`, target.Id))
+		entry := adminEntry(t, "token.admin_create", "token.create")
+		var created model.Token
+		require.NoError(t, db.Where("name = ?", "admin-created").First(&created).Error)
+		encoded, err := common.Marshal(entry.Other.Op.Params)
+		require.NoError(t, err)
+		assert.JSONEq(t, fmt.Sprintf(`{"name":"admin-created","id":%d,"target_user_id":%d,"target_username":"target-owner"}`, created.Id, target.Id), string(encoded))
+		assert.Equal(t, fmt.Sprintf("Created API token admin-created (ID: %d) for user target-owner", created.Id), entry.Content)
+	})
+
+	t.Run("key view", func(t *testing.T) {
+		token := seedToken(t, db, target.Id, "target-key-view", "target-key-secret-view")
+		do(t, http.MethodPost, "/api/token/"+strconv.Itoa(token.Id)+"/key", "")
+		entry := adminEntry(t, "token.admin_key_view", "token.key_view")
+		assert.NotContains(t, entry.Content, token.Key)
+		params := decodeParams(t, entry)
+		assert.EqualValues(t, token.Id, params["id"])
+		assert.EqualValues(t, target.Id, params["target_user_id"])
+		assert.Equal(t, "target-owner", params["target_username"])
+	})
+
+	t.Run("update", func(t *testing.T) {
+		token := seedToken(t, db, target.Id, "target-update", "target-key-secret-update")
+		body := fmt.Sprintf(`{"id":%d,"name":"renamed-by-admin","expired_time":-1,"remain_quota":100,"unlimited_quota":true,"model_limits_enabled":false,"model_limits":"","allow_ips":"","group":"default"}`, token.Id)
+		do(t, http.MethodPut, "/api/token/", body)
+		entry := adminEntry(t, "token.admin_update", "token.update")
+		params := decodeParams(t, entry)
+		assert.EqualValues(t, token.Id, params["id"])
+		assert.Equal(t, "renamed-by-admin", params["name"])
+		assert.EqualValues(t, target.Id, params["target_user_id"])
+		assert.Equal(t, "target-owner", params["target_username"])
+		assert.Contains(t, params["changed_fields"], "name")
+	})
+
+	t.Run("transfer", func(t *testing.T) {
+		token := seedToken(t, db, target.Id, "target-transfer", "target-key-secret-transfer")
+		body := fmt.Sprintf(`{"id":%d,"user_id":%d,"name":"transferred-by-admin","expired_time":-1,"remain_quota":100,"unlimited_quota":true,"model_limits_enabled":false,"model_limits":"","allow_ips":"","group":"default"}`, token.Id, root.Id)
+		do(t, http.MethodPut, "/api/token/", body)
+		entry := adminEntry(t, "token.admin_transfer", "token.update")
+		params := decodeParams(t, entry)
+		assert.EqualValues(t, token.Id, params["id"])
+		assert.Equal(t, "transferred-by-admin", params["name"])
+		assert.EqualValues(t, target.Id, params["previous_user_id"])
+		assert.Equal(t, "target-owner", params["previous_username"])
+		assert.EqualValues(t, root.Id, params["new_user_id"])
+		assert.Equal(t, "root-auditor", params["new_username"])
+		assert.EqualValues(t, target.Id, params["target_user_id"])
+		assert.Contains(t, params["changed_fields"], "user_id")
+		assert.Equal(t, fmt.Sprintf("Transferred API token transferred-by-admin (ID: %d) from user target-owner to user root-auditor", token.Id), entry.Content)
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, root.Id, stored.UserId)
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		token := seedToken(t, db, target.Id, "target-delete", "target-key-secret-delete")
+		do(t, http.MethodDelete, "/api/token/"+strconv.Itoa(token.Id), "")
+		entry := adminEntry(t, "token.admin_delete", "token.delete")
+		params := decodeParams(t, entry)
+		assert.EqualValues(t, token.Id, params["id"])
+		assert.Equal(t, "target-delete", params["name"])
+		assert.EqualValues(t, target.Id, params["target_user_id"])
+		assert.Equal(t, "target-owner", params["target_username"])
+	})
+
+	t.Run("batch delete", func(t *testing.T) {
+		owned := seedToken(t, db, root.Id, "root-batch", "root-key-secret-batch")
+		foreign := seedToken(t, db, target.Id, "target-batch", "target-key-secret-batch")
+		do(t, http.MethodPost, "/api/token/batch", fmt.Sprintf(`{"ids":[%d,%d]}`, owned.Id, foreign.Id))
+		entry := adminEntry(t, "token.admin_batch_delete", "token.delete_batch")
+		params := decodeParams(t, entry)
+		assert.EqualValues(t, 2, params["count"])
+		assert.EqualValues(t, 2, params["user_count"])
+		assert.ElementsMatch(t, []any{float64(owned.Id), float64(foreign.Id)}, params["returned_ids"])
+	})
+
+	t.Run("batch key view", func(t *testing.T) {
+		foreign := seedToken(t, db, target.Id, "target-batch-keys", "target-key-secret-batch-keys")
+		do(t, http.MethodPost, "/api/token/batch/keys", fmt.Sprintf(`{"ids":[%d]}`, foreign.Id))
+		entry := adminEntry(t, "token.admin_key_view_batch", "token.key_view_batch")
+		params := decodeParams(t, entry)
+		assert.EqualValues(t, 1, params["count"])
+		assert.ElementsMatch(t, []any{float64(foreign.Id)}, params["returned_ids"])
+		assert.ElementsMatch(t, []any{float64(target.Id)}, params["target_user_ids"])
+	})
+}
+
+// openTokenAdminMatrixDB opens an isolated database for the cross-dialect
+// verification of the administrator token queries and wires it into the
+// package-level globals the model layer reads.
+func openTokenAdminMatrixDB(t *testing.T, kind, dsn string) *gorm.DB {
+	t.Helper()
+
+	db, _ := newAuditTestDatabase(t, kind, dsn)
+	if kind == "sqlite" {
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousMaster := common.IsMasterNode
+	previousRedis, previousMemory := common.RedisEnabled, common.MemoryCacheEnabled
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.IsMasterNode = previousMaster
+		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
+	})
+
+	var dbType common.DatabaseType
+	switch kind {
+	case "mysql":
+		dbType = common.DatabaseTypeMySQL
+	case "postgres":
+		dbType = common.DatabaseTypePostgreSQL
+	default:
+		dbType = common.DatabaseTypeSQLite
+	}
+	common.IsMasterNode = false
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	model.DB = db
+	common.SetDatabaseTypes(dbType, dbType)
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
+	model.LOG_DB = db
+	return db
+}
+
+// TestTokenAdminQueriesDatabaseMatrix verifies the administrator token queries
+// (owner join, soft-deleted user exclusion, quoted key column, grouped user
+// options) against every supported database engine.
+func TestTokenAdminQueriesDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := openTokenAdminMatrixDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}))
+			versionQuery := "SELECT version()"
+			if dialect.kind == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+
+			createUser := func(username string, role int) *model.User {
+				user := &model.User{Username: username, Password: "placeholder", Role: role, Status: common.UserStatusEnabled, Group: "default", AffCode: username}
+				require.NoError(t, db.Create(user).Error)
+				return user
+			}
+			root := createUser("matrix-root", common.RoleRootUser)
+			owner := createUser("matrix-owner", common.RoleCommonUser)
+			other := createUser("matrix-other", common.RoleCommonUser)
+			deleted := createUser("matrix-deleted", common.RoleCommonUser)
+			require.NoError(t, db.Delete(deleted).Error)
+
+			ownerToken := seedToken(t, db, owner.Id, "matrix-owner-token", "matrix-owner-key")
+			ownerDeletedToken := seedToken(t, db, owner.Id, "matrix-owner-deleted-token", "matrix-owner-deleted-key")
+			require.NoError(t, db.Delete(ownerDeletedToken).Error)
+			otherToken := seedToken(t, db, other.Id, "matrix-other-token", "matrix-other-key")
+			deletedToken := seedToken(t, db, deleted.Id, "matrix-deleted-token", "matrix-deleted-key")
+
+			tokens, err := model.GetAllTokensAdmin(0, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, tokens, 2)
+			usernames := map[int]string{}
+			for _, token := range tokens {
+				usernames[token.Id] = token.Username
+			}
+			assert.Equal(t, map[int]string{ownerToken.Id: "matrix-owner", otherToken.Id: "matrix-other"}, usernames)
+
+			tokens, err = model.GetAllTokensAdmin(other.Id, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, tokens, 1)
+			assert.Equal(t, otherToken.Id, tokens[0].Id)
+
+			total, err := model.CountTokensAdmin(0)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, total)
+			total, err = model.CountTokensAdmin(owner.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, total)
+			total, err = model.CountTokensAdmin(deleted.Id)
+			require.NoError(t, err)
+			assert.Zero(t, total)
+
+			searchTokens, searchTotal, err := model.SearchTokensAdmin(0, "%matrix%", "", 0, 10)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, searchTotal)
+			require.Len(t, searchTokens, 2)
+			for _, token := range searchTokens {
+				assert.NotEqual(t, deletedToken.Id, token.Id)
+				assert.NotEmpty(t, token.Username)
+			}
+
+			searchTokens, searchTotal, err = model.SearchTokensAdmin(0, "", "matrix-owner-key", 0, 10)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, searchTotal)
+			require.Len(t, searchTokens, 1)
+			assert.Equal(t, ownerToken.Id, searchTokens[0].Id)
+
+			detail, err := model.GetTokenByIdAdmin(otherToken.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "matrix-other", detail.Username)
+			_, err = model.GetTokenByIdAdmin(deletedToken.Id)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+			keys, err := model.GetTokenKeysByIdsAdmin([]int{otherToken.Id, deletedToken.Id})
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			assert.Equal(t, otherToken.Key, keys[0].Key)
+			assert.Equal(t, "matrix-other", keys[0].Username)
+
+			options, _, err := model.SearchUserOptions(false)
+			require.NoError(t, err)
+			assert.Len(t, options, 3)
+
+			options, optionsTotal, err := model.SearchUserOptions(true)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, optionsTotal)
+			counts := map[string]int64{}
+			for _, option := range options {
+				counts[option.Username] = option.Count
+			}
+			assert.Equal(t, map[string]int64{"matrix-root": 0, "matrix-owner": 1, "matrix-other": 1}, counts)
+
+			// Root ownership transfer goes through the explicit Update() select
+			// list, so verify the new owner is persisted on every engine.
+			transferBody := map[string]any{
+				"id": ownerToken.Id, "user_id": other.Id, "name": "matrix-owner-token", "expired_time": -1,
+				"remain_quota": 0, "unlimited_quota": true, "model_limits_enabled": false, "model_limits": "",
+				"allow_ips": "", "group": "default",
+			}
+			ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", transferBody, root.Id, root.Username)
+			UpdateToken(ctx)
+			transferResponse := decodeAPIResponse(t, recorder)
+			require.True(t, transferResponse.Success, transferResponse.Message)
+			transferred, err := model.GetTokenByIdAdmin(ownerToken.Id)
+			require.NoError(t, err)
+			assert.Equal(t, other.Id, transferred.UserId)
+			assert.Equal(t, "matrix-other", transferred.Username)
+
+			deletedRows, err := model.BatchDeleteTokensAdmin([]int{otherToken.Id, deletedToken.Id, 999999})
+			require.NoError(t, err)
+			require.Len(t, deletedRows, 1)
+			assert.Equal(t, otherToken.Id, deletedRows[0].Id)
+			total, err = model.CountTokensAdmin(0)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, total)
+
+			rootTokens, err := model.GetAllTokensAdmin(root.Id, 0, 10)
+			require.NoError(t, err)
+			assert.Empty(t, rootTokens)
+		})
+	}
 }
