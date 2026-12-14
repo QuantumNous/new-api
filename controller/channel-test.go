@@ -923,7 +923,7 @@ func TestChannel(c *gin.Context) {
 	if result.localErr != nil {
 		resp := gin.H{
 			"success": false,
-			"message": result.localErr.Error(),
+			"message": common.PublicError(result.localErr).Error(),
 			"time":    0.0,
 		}
 		if result.newAPIError != nil {
@@ -939,7 +939,7 @@ func TestChannel(c *gin.Context) {
 	if result.newAPIError != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success":    false,
-			"message":    result.newAPIError.Error(),
+			"message":    common.PublicError(result.newAPIError).Error(),
 			"time":       consumedTime,
 			"error_code": result.newAPIError.GetErrorCode(),
 		})

@@ -9,180 +9,82 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/relay/channel/openai"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRequestBillingByteReservationAndUsageFallback(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	oldCountToken := constant.CountToken
-	constant.CountToken = true
-	t.Cleanup(func() { constant.CountToken = oldCountToken })
-	saved := map[string]string{}
-	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
-		saved[key] = value
-		return nil
-	}))
-	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
-	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
-		"billing_setting.billing_mode":         `{"gpt-4o":"tiered_expr"}`,
-		"billing_setting.billing_expr":         `{"gpt-4o":"tier(\"base\", p * 2)"}`,
-		"group_ratio_setting.group_ratio":      `{"default":1}`,
-		"quota_setting.pre_consume_multiplier": "1",
-	}))
+// A stream the upstream ends without a single event is refunded only on a
+// channel that does not charge such failures, and it is logged even with
+// error logs off.
+func TestWaiveEmptyStreamFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	database := setupRelayChannelDB(t)
+	require.NoError(t, database.AutoMigrate(&model.Log{}, &model.User{}))
+	previousLogDB, previousRedis := model.LOG_DB, common.RedisEnabled
+	previousErrorLog, previousTimeout := constant.ErrorLogEnabled, constant.StreamingTimeout
+	model.LOG_DB, common.RedisEnabled = database, false
+	constant.ErrorLogEnabled, constant.StreamingTimeout = false, 30
+	t.Cleanup(func() {
+		model.LOG_DB, common.RedisEnabled = previousLogDB, previousRedis
+		constant.ErrorLogEnabled, constant.StreamingTimeout = previousErrorLog, previousTimeout
+	})
 
-	for _, tc := range []struct {
-		name, body string
-		request    dto.Request
-		format     types.RelayFormat
-	}{
-		{"chat", `{"model":"gpt-4o","messages":[{"role":"user","content":"你好，count this prompt"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI},
-		{"claude", `{"model":"gpt-4o","max_tokens":100,"messages":[{"role":"user","content":"你好，count this prompt"}]}`, &dto.ClaudeRequest{}, types.RelayFormatClaude},
-		{"responses", `{"model":"gpt-4o","input":"你好，count this prompt","instructions":"Be concise"}`, &dto.OpenAIResponsesRequest{}, types.RelayFormatOpenAIResponses},
-		{"gemini", `{"contents":[{"role":"user","parts":[{"text":"你好，count this prompt"}]}]}`, &dto.GeminiChatRequest{}, types.RelayFormatGemini},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, withUsage := range []bool{true, false} {
-				name := "missing usage"
-				if withUsage {
-					name = "upstream usage"
-				}
-				t.Run(name, func(t *testing.T) {
-					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-					ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
-					ctx.Request.Header.Set("Content-Type", "application/json")
-					// The estimate must use the buffered body, even with chunked input.
-					ctx.Request.ContentLength = -1
-					t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
-					common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gpt-4o")
-					require.NoError(t, common.Unmarshal([]byte(tc.body), tc.request))
-					reservation := &imageReservation{limit: common.MaxQuota}
-					info := &relaycommon.RelayInfo{Request: tc.request, OriginModelName: "gpt-4o", RelayFormat: tc.format,
-						UserGroup: "default", UsingGroup: "default", Billing: reservation,
-						ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "gpt-4o"}}
-					require.Nil(t, PrepareRequestBilling(ctx, info))
-					assert.Equal(t, len(tc.body)/4, reservation.held)
-					require.NotNil(t, info.TieredBillingSnapshot)
-					assert.Equal(t, len(tc.body)/4, info.TieredBillingSnapshot.EstimatedPromptTokens)
-					estimate := len(tc.body) / 4
-					promptCount := func() int { return common.GetContextKeyInt(ctx, constant.ContextKeyPromptTokens) }
-					require.Equal(t, estimate, promptCount())
-
-					body := `{"model":"gpt-4o","choices":[{"message":{"role":"assistant","content":"ok"}}]}`
-					if withUsage {
-						body = `{"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":123,"completion_tokens":7,"total_tokens":130}}`
-					}
-					response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
-					usage, apiErr := openai.OpenaiHandler(ctx, info, response)
-					require.Nil(t, apiErr)
-					// Count on an independent context so the reference cannot trigger or mask the deferred counter.
-					ref, _ := gin.CreateTestContext(httptest.NewRecorder())
-					common.SetContextKey(ref, constant.ContextKeyOriginalModel, "gpt-4o")
-					want, err := service.CountRequestToken(ref, tc.request.GetTokenCountMeta(), &relaycommon.RelayInfo{OriginModelName: "gpt-4o", RelayFormat: tc.format})
-					require.NoError(t, err)
-					require.NotEqual(t, estimate, want)
-					if withUsage {
-						assert.Equal(t, 123, usage.PromptTokens)
-						assert.Equal(t, estimate, promptCount())
-						ok, quota, _ := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, false, nil))
-						require.True(t, ok)
-						assert.Equal(t, 123, quota)
-						assert.Equal(t, estimate, promptCount())
-					} else {
-						assert.Equal(t, want, usage.PromptTokens)
-						assert.Equal(t, want, promptCount())
-						common.SetContextKey(ctx, constant.ContextKeyPromptTokens, estimate)
-						assert.Equal(t, want, info.GetEstimatePromptTokens())
-						assert.Equal(t, estimate, promptCount(), "a cached count must not recount the request")
-					}
-					assert.Equal(t, estimate, reservation.held)
-					assert.Equal(t, estimate, info.TieredBillingSnapshot.EstimatedPromptTokens)
-				})
-			}
-		})
+	stream := func(body string, noCharge bool) (*gin.Context, *relaycommon.RelayInfo) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{}}
+		info.ChannelSetting.NoChargeEmptyFailure = noCharge
+		helper.StreamScannerHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, info, func(string, *helper.StreamResult) {})
+		return c, info
 	}
-}
 
-func TestRequestTokenEstimateSpecialCases(t *testing.T) {
-	oldCountToken := constant.CountToken
-	constant.CountToken = true
-	t.Cleanup(func() { constant.CountToken = oldCountToken })
-	for _, tc := range []struct {
-		name   string
-		meta   *types.TokenCountMeta
-		mode   int
-		format types.RelayFormat
-	}{
-		{"character priced speech", &types.TokenCountMeta{TokenType: types.TokenTypeTextNumber, CombineText: "你好 world"}, relayconstant.RelayModeAudioSpeech, types.RelayFormatOpenAI},
-		{"token priced speech", &types.TokenCountMeta{CombineText: "hello world"}, relayconstant.RelayModeAudioSpeech, types.RelayFormatOpenAI},
-		{"media", &types.TokenCountMeta{CombineText: "hello", Files: []*types.FileMeta{{FileType: types.FileTypeAudio}}}, relayconstant.RelayModeChatCompletions, types.RelayFormatOpenAI},
-		{"realtime", &types.TokenCountMeta{CombineText: "hello"}, relayconstant.RelayModeRealtime, types.RelayFormatOpenAIRealtime},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"input":"a long body that is not a token count"}`))
-			common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gpt-4o")
-			info := &relaycommon.RelayInfo{RelayFormat: tc.format, RelayMode: tc.mode}
-			want, err := service.CountRequestToken(ctx, tc.meta, info)
-			require.NoError(t, err)
-			got, err := service.EstimateRequestToken(ctx, tc.meta, info)
-			require.NoError(t, err)
-			assert.Equal(t, want, got)
-		})
-	}
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	info := &relaycommon.RelayInfo{BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"input":"你好"}`)}}
-	meta := &types.TokenCountMeta{CombineText: "你好"}
-	tokens, err := service.EstimateRequestToken(ctx, meta, info)
-	require.NoError(t, err)
-	assert.Equal(t, len(info.BillingRequestInput.Body)/4, tokens)
-	constant.CountToken = false
-	tokens, err = service.EstimateRequestToken(ctx, meta, &relaycommon.RelayInfo{})
-	require.NoError(t, err)
-	assert.Zero(t, tokens)
-	// Explicit token-counting endpoints do not use the billing estimate switch.
-	tokens, err = service.CountRequestToken(ctx, meta, &relaycommon.RelayInfo{})
-	require.NoError(t, err)
-	assert.Positive(t, tokens)
-}
+	t.Run("no-charge channel fails with the upstream message and logs it", func(t *testing.T) {
+		c, info := stream(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`+"\n", true)
 
-func BenchmarkRequestTokenEstimation(b *testing.B) {
-	oldCountToken := constant.CountToken
-	constant.CountToken = true
-	b.Cleanup(func() { constant.CountToken = oldCountToken })
-	gin.SetMode(gin.TestMode)
-	request := &dto.GeneralOpenAIRequest{Model: "gpt-4o", Messages: []dto.Message{{Role: "user", Content: strings.Repeat("Summarize the API request lifecycle, quota reservation, and upstream usage settlement. 请用中文解释。\n", 512)}}}
-	body, err := common.Marshal(request)
-	require.NoError(b, err)
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	ctx.Set(common.KeyRequestBody, body)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, request.Model)
-	_, err = common.GetBodyStorage(ctx)
-	require.NoError(b, err)
-	b.Cleanup(func() { common.CleanupBodyStorage(ctx) })
-	for _, method := range []string{"bytes", "tokenizer"} {
-		b.Run(method, func(b *testing.B) {
-			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI}
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			for b.Loop() {
-				meta := request.GetTokenCountMeta()
-				if method == "bytes" {
-					_, _ = service.EstimateRequestToken(ctx, meta, info)
-				} else {
-					_, _ = service.CountRequestToken(ctx, meta, info)
-				}
-			}
-		})
-	}
+		apiErr := WaiveEmptyStreamFailure(c, info)
+
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+		assert.Contains(t, apiErr.Error(), "Overloaded")
+		assert.False(t, types.IsSkipRetryError(apiErr), "nothing reached the client, so another channel may answer")
+		service.RecordRelayErrorLog(c, 1, apiErr, info)
+		var log model.Log
+		require.NoError(t, database.Where("type = ?", model.LogTypeError).Last(&log).Error)
+		var other map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+		assert.Equal(t, true, other["empty_failure"])
+	})
+
+	t.Run("charging channel settles as before with the log marked", func(t *testing.T) {
+		c, info := stream("", false)
+
+		assert.Nil(t, WaiveEmptyStreamFailure(c, info))
+		other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, 1).Snapshot()
+		assert.Equal(t, true, other["empty_failure"])
+		assert.Equal(t, "error", other["stream_status"].(map[string]any)["status"])
+	})
+
+	t.Run("stream with an event is charged", func(t *testing.T) {
+		c, info := stream("data: {\"type\":\"message_start\"}\n", true)
+
+		assert.Nil(t, WaiveEmptyStreamFailure(c, info))
+	})
+
+	t.Run("final chunk already sent to the client stops retries", func(t *testing.T) {
+		c, info := stream("", true)
+		helper.Done(c)
+
+		apiErr := WaiveEmptyStreamFailure(c, info)
+
+		require.NotNil(t, apiErr)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+	})
 }

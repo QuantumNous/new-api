@@ -596,6 +596,16 @@ func RemovedPluginCredentialLines(before, after string) []string {
 // request. A channel without keys has an empty one, for a route that needs
 // none.
 func PluginModelListKey(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin) (string, error) {
+	line, index, err := PluginManagementKey(channel, plugin)
+	if err != nil {
+		return "", err
+	}
+	return FreshPluginCredentialLine(ctx, plugin, channel.Id, index, line)
+}
+
+// PluginManagementKey selects the first usable key without refreshing it.
+// Keep its slot so a newly rotated credential can be checked against storage.
+func PluginManagementKey(channel *model.Channel, plugin *jsplugin.LoadedPlugin) (string, int, error) {
 	lines := pluginCredentialKeyLines(channel)
 	for index, line := range lines {
 		if status, ok := channel.ChannelInfo.MultiKeyStatusList[index]; ok && status != common.ChannelStatusEnabled {
@@ -604,18 +614,18 @@ func PluginModelListKey(ctx context.Context, channel *model.Channel, plugin *jsp
 		credential, ok := jsplugin.ParseCredential(line)
 		if !ok {
 			if key := strings.TrimSpace(line); key != "" {
-				return key, nil
+				return key, index, nil
 			}
 			continue
 		}
 		if credential.Plugin == plugin.Meta.Key && !credential.NeedsLogin {
-			return FreshPluginCredentialLine(ctx, plugin, channel.Id, index, line)
+			return line, index, nil
 		}
 	}
 	if len(lines) > 0 {
-		return "", errors.New("channel has no usable key")
+		return "", 0, errors.New("channel has no usable key")
 	}
-	return "", nil
+	return "", 0, nil
 }
 
 // CheckSubmittedPluginCredentials rejects a key an administrator submits for

@@ -292,6 +292,7 @@ func ApiError(c *gin.Context, err error) {
 // ApiErrorStatus is ApiError with another HTTP status. fields adds response
 // fields such as a stable error code or data.
 func ApiErrorStatus(c *gin.Context, status int, err error, fields ...gin.H) {
+	err = PublicError(err)
 	body := gin.H{
 		"success": false,
 		"message": err.Error(),
@@ -325,10 +326,7 @@ func ApiSuccessT(c *gin.Context, key string, data any, params ...map[string]any)
 }
 
 func ApiErrorMsg(c *gin.Context, msg string) {
-	c.JSON(http.StatusOK, gin.H{
-		"success": false,
-		"message": msg,
-	})
+	ApiError(c, errors.New(msg))
 }
 
 func ApiSuccess(c *gin.Context, data any) {

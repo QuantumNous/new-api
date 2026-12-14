@@ -40,6 +40,40 @@ func compileProviderPlugin(t *testing.T, relay, source string) *LoadedPlugin {
 
 const simpleRelay = `[{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}]`
 
+func TestNativeReadContract(t *testing.T) {
+	const route = `{method: "GET", path: "/v/voices", type: "read", source: "upstream", build: "build", render: "list"}`
+	source := `export const meta = {` + providerMeta + `, relay: ` + simpleRelay + `, routes: [` + route + `]};
+export const native = {build(ctx) {return ctx.input}, list(ctx, response) {return response.body}};`
+	plugin, err := CompilePlugin(source, Options{})
+	require.NoError(t, err)
+	assert.False(t, plugin.Meta.HasTaskPart())
+	for _, invalid := range []string{
+		strings.Replace(route, "GET", "POST", 1),
+		strings.Replace(route, "upstream", "models", 1),
+		strings.Replace(route, "upstream", "other", 1),
+		strings.Replace(route, `build: "build",`, "", 1),
+		strings.Replace(route, `"build"`, `"missing"`, 1),
+		strings.Replace(route, `"list"`, `"missing"`, 1),
+		strings.Replace(route, "type:", "matchParam: 'project', type:", 1),
+		strings.Replace(route, "type:", "authHeader: 'Cookie', type:", 1),
+		strings.Replace(route, "type:", "retainResult: false, type:", 1),
+		strings.Replace(route, "type:", "decode: 'build', type:", 1),
+		strings.Replace(route, "type:", "models: ['m'], type:", 1),
+	} {
+		_, err = CompilePlugin(strings.Replace(source, route, invalid, 1), Options{})
+		require.Error(t, err, invalid)
+	}
+	for _, input := range []map[string]any{
+		{"path": "https://other.example/voices"}, {"path": "//other.example/voices"},
+		{"path": "/%2e%2e/voices"}, {"path": "/%252e%252e/voices"}, {"path": "/voices#fragment"},
+		{"path": "/voices", "method": "POST"}, {"path": "/voices", "body": "text"},
+		{"path": "/voices", "headers": map[string]any{"Authorization": "client"}},
+	} {
+		_, err = plugin.CallBuildReadPath(t.Context(), "build", map[string]any{"input": input})
+		require.Error(t, err, input)
+	}
+}
+
 func TestPluginParts(t *testing.T) {
 	relayOnly := compileProviderPlugin(t, simpleRelay, "")
 	assert.True(t, relayOnly.Meta.HasProviderPart())

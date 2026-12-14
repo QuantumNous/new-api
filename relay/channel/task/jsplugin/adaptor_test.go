@@ -496,7 +496,7 @@ export function parseSubmitResponse(){return {taskId:"one"}} export function bui
 	require.NotNil(t, taskErr)
 	assert.Equal(t, "plugin_request_invalid", taskErr.Code)
 	assert.True(t, taskErr.LocalError)
-	assert.Contains(t, taskErr.Message, "no such host")
+	assert.Equal(t, "Network connection failed or server not responding", taskErr.Message)
 	assert.NotContains(t, taskErr.Message, "private.example.com")
 	assert.NotContains(t, taskErr.Message, "assets.corp.internal")
 }

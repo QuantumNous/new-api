@@ -494,7 +494,9 @@ func attachOpenAIResponsesRequest(request any, set Set, options *convmeta.Option
 			}
 			tools = append(tools, tool)
 		default:
-			if set.Source == types.RelayFormatOpenAIResponses && len(definition.Raw) > 0 {
+			if (set.Source == types.RelayFormatOpenAIResponses ||
+				(set.Source == types.RelayFormatOpenAI && definition.NativeType == responsesCustomToolType)) &&
+				len(definition.Raw) > 0 {
 				var tool any
 				if err := kitutil.Unmarshal(definition.Raw, &tool); err != nil {
 					return nil, diagnostics, err
@@ -1599,6 +1601,12 @@ func encodeOpenAIResponsesChoice(choice *Choice, source types.RelayFormat) (json
 			value = map[string]any{"type": "function", "name": choice.Name}
 		case KindWebSearch:
 			value = map[string]any{"type": "web_search"}
+		case KindNative:
+			if choice.NativeType == responsesCustomToolType && choice.Name != "" {
+				value = map[string]any{"type": responsesCustomToolType, "name": choice.Name}
+				break
+			}
+			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "OpenAI Responses has no verified hosted tool-choice mapping")}, nil
 		default:
 			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "OpenAI Responses has no verified hosted tool-choice mapping")}, nil
 		}
