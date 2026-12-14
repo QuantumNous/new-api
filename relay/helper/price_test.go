@@ -802,3 +802,58 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+// An expression that prices by resolution alone, without image_count, still
+// reads the tier on a multipart image edit: the form carries the fields into
+// the validated request object, and there is no JSON body for param() to
+// read, so the frozen image billing body stands in. JSON requests keep
+// reading their own body.
+func TestModelPriceHelperTieredPricesMultipartEditsByResolution(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"resolution-tier-model":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"resolution-tier-model": "param(\"resolution\") == \"2K\" ? tier(\"high\", 4) : tier(\"low\", 2)"}`,
+	}))
+
+	for _, tc := range []struct {
+		name       string
+		resolution string
+		want       int
+	}{
+		{"multipart edit at 2K", "2K", 2},
+		{"multipart edit without a resolution", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			ctx.Request.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+			ctx.Set("group", "default")
+
+			request := &dto.ImageRequest{Model: "resolution-tier-model"}
+			if tc.resolution != "" {
+				resolution := tc.resolution
+				request.Resolution = &resolution
+			}
+
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "resolution-tier-model",
+				UserGroup:       "default",
+				UsingGroup:      "default",
+				RequestHeaders:  map[string]string{"Content-Type": "multipart/form-data; boundary=x"},
+				Request:         request,
+			}
+
+			priceData, err := ModelPriceHelper(ctx, info, 0, &types.TokenCountMeta{BillingRatios: map[string]float64{"n": 1}})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, priceData.QuotaToPreConsume)
+		})
+	}
+}
