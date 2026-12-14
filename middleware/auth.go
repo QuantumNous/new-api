@@ -631,6 +631,21 @@ func TokenAuth() func(c *gin.Context) {
 		userCache.WriteContext(c)
 
 		userGroup := userCache.Group
+		effectiveUserGroup := userGroup
+		if common.NormalizeBillingPreference(userCache.GetSetting().BillingPreference) == "wallet_only" {
+			baselineGroup, baselineErr := model.ResolveUserWalletBaselineGroup(token.UserId, userGroup)
+			if baselineErr != nil {
+				common.SysLog(common.LogText("TokenAuth ResolveUserWalletBaselineGroup error for user %d: %v", token.UserId, baselineErr))
+			} else {
+				if baselineGroup != "" && baselineGroup != userGroup {
+					effectiveUserGroup = baselineGroup
+					common.SetContextKey(c, constant.ContextKeyUserGroup, effectiveUserGroup)
+				}
+				common.SetContextKey(c, constant.ContextKeyWalletBaselineResolved, true)
+			}
+		}
+
+		usingGroup := effectiveUserGroup
 		tokenGroup := token.Group
 		if tokenGroup != "" {
 			// check common.UserUsableGroups[userGroup]
@@ -645,9 +660,9 @@ func TokenAuth() func(c *gin.Context) {
 					return
 				}
 			}
-			userGroup = tokenGroup
+			usingGroup = tokenGroup
 		}
-		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
 
 		err = SetupContextForToken(c, token, parts...)
 		if err != nil {

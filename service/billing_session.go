@@ -9,13 +9,17 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
@@ -155,6 +159,19 @@ func (s *BillingSession) GetPreConsumedQuota() int {
 	return s.preConsumedQuota
 }
 
+func (s *BillingSession) hasUnacquiredFreeSubscription() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.preConsumedQuota != 0 || s.tokenConsumed != 0 {
+		return false
+	}
+	sub, ok := s.funding.(*SubscriptionFunding)
+	return ok && sub.subscriptionId == 0 && sub.preConsumed == 0
+}
+
 func (s *BillingSession) Reserve(targetQuota int) error {
 	return s.reserve(targetQuota, false)
 }
@@ -181,17 +198,29 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 		return nil
 	}
 
+	acquiredSubNow := false
+	if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.subscriptionId == 0 {
+		acquiredSubNow = true
+	}
 	if err := s.reserveFunding(delta, requireAvailableQuota); err != nil {
 		return err
 	}
 	if err := s.reserveToken(delta); err != nil {
-		s.rollbackFundingReserve(delta)
+		if acquiredSubNow {
+			if refundErr := s.funding.Refund(); refundErr != nil {
+				common.SysLog(common.LogText("error rolling back newly acquired subscription funding: %s", refundErr.Error()))
+			}
+		} else {
+			s.rollbackFundingReserve(delta)
+		}
 		return err
 	}
 
 	s.preConsumedQuota += delta
 	s.tokenConsumed += delta
-	s.extraReserved += delta
+	if !acquiredSubNow {
+		s.extraReserved += delta
+	}
 	if requireAvailableQuota {
 		s.trusted = false
 	}
@@ -285,6 +314,23 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 		funding.consumed += delta
 		return nil
 	case *SubscriptionFunding:
+		if funding.subscriptionId == 0 {
+			funding.amount = int64(delta)
+			if err := funding.PreConsume(delta); err != nil {
+				errMsg := err.Error()
+				if strings.Contains(errMsg, "no active subscription") || strings.Contains(errMsg, "subscription quota insufficient") {
+					return types.NewErrorWithStatusCode(
+						errors.New(i18n.Translate(s.lang, i18n.MsgQuotaSubscriptionInsufficient, map[string]any{"Error": errMsg})),
+						types.ErrorCodeInsufficientUserQuota,
+						http.StatusForbidden,
+						types.ErrOptionWithSkipRetry(),
+						types.ErrOptionWithNoRecordErrorLog(),
+					)
+				}
+				return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+			}
+			return nil
+		}
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, int64(delta)); err != nil {
 			return types.NewErrorWithStatusCode(
 				errors.New(i18n.Translate(s.lang, i18n.MsgQuotaSubscriptionInsufficient, map[string]any{"Error": err.Error()})),
@@ -382,6 +428,293 @@ func (s *BillingSession) syncRelayInfo() {
 }
 
 // ---------------------------------------------------------------------------
+// 资金源分组解析与无损重算
+// ---------------------------------------------------------------------------
+
+func ensureOriginalGroupSnapshot(info *relaycommon.RelayInfo) {
+	if info == nil {
+		return
+	}
+	if info.OriginalUserGroup == "" {
+		info.OriginalUserGroup = info.UserGroup
+	}
+	if info.OriginalUsingGroup == "" {
+		info.OriginalUsingGroup = info.UsingGroup
+	}
+}
+
+func isImplicitUsingGroup(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	if strings.TrimSpace(info.ExplicitTokenGroup) != "" {
+		return false
+	}
+	if c != nil {
+		if _, exists := c.Get("auto_group"); exists {
+			return false
+		}
+	}
+	origUser := strings.TrimSpace(info.OriginalUserGroup)
+	origUsing := strings.TrimSpace(info.OriginalUsingGroup)
+	return origUsing == "" || origUsing == origUser
+}
+
+func computeGroupRatioInfo(userGroup, usingGroup string) hosttypes.GroupRatioInfo {
+	info := hosttypes.GroupRatioInfo{
+		GroupRatio:        1.0,
+		GroupSpecialRatio: -1,
+	}
+	if specialRatio, ok := ratio_setting.GetGroupGroupRatio(userGroup, usingGroup); ok {
+		info.GroupSpecialRatio = specialRatio
+		info.GroupRatio = specialRatio
+		info.HasSpecialRatio = true
+	} else {
+		info.GroupRatio = ratio_setting.GetGroupRatio(usingGroup)
+	}
+	return info
+}
+
+func resolveWalletTargetGroups(c *gin.Context, info *relaycommon.RelayInfo) (userGroup, usingGroup string, changed bool, err error) {
+	if info == nil {
+		return "", "", false, nil
+	}
+	ensureOriginalGroupSnapshot(info)
+	origUser := strings.TrimSpace(info.OriginalUserGroup)
+	var baseline string
+	if info.WalletBaselineResolved {
+		baseline = strings.TrimSpace(info.WalletBaselineGroup)
+	} else {
+		if info.UserId <= 0 || origUser == "" {
+			return info.UserGroup, info.UsingGroup, false, nil
+		}
+		baseline, err = model.ResolveUserWalletBaselineGroup(info.UserId, origUser)
+		if err != nil {
+			return "", "", false, err
+		}
+		baseline = strings.TrimSpace(baseline)
+		info.WalletBaselineResolved = true
+		info.WalletBaselineGroup = baseline
+	}
+	if baseline == "" || baseline == origUser {
+		return info.UserGroup, info.UsingGroup, false, nil
+	}
+	targetUsing := info.UsingGroup
+	if isImplicitUsingGroup(c, info) {
+		targetUsing = baseline
+	}
+	return baseline, targetUsing, true, nil
+}
+
+// ApplyWalletBaselineGroup resolves and applies the pre-upgrade baseline group
+// onto relayInfo for wallet-only protocols (such as Midjourney) before group
+// ratio pricing runs.
+func ApplyWalletBaselineGroup(c *gin.Context, info *relaycommon.RelayInfo) error {
+	if info == nil {
+		return nil
+	}
+	targetUser, targetUsing, changed, err := resolveWalletTargetGroups(c, info)
+	if err != nil || !changed {
+		return err
+	}
+	info.UserGroup = targetUser
+	info.UsingGroup = targetUsing
+	return nil
+}
+
+// ShouldForcePreConsumeForWalletGroup reports whether a request initially marked
+// FreeModel solely because an active subscription's upgrade_group has ratio 0
+// must still enter PreConsumeBilling so wallet-funded paths reprice against the
+// user's non-zero wallet baseline group.
+func ShouldForcePreConsumeForWalletGroup(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if info == nil || !info.PriceData.FreeModel || info.PriceData.GroupRatioInfo.GroupRatio != 0 {
+		return false
+	}
+	hasPaidModel := false
+	if snap := info.TieredBillingSnapshot; snap != nil && snap.BillingMode == "tiered_expr" {
+		if snap.EstimatedBillingUnit == billingexpr.BillingUnitRequest && snap.EstimatedFixedPrice != nil && *snap.EstimatedFixedPrice == 0 {
+			return false
+		}
+		hasPaidModel = true
+	} else if info.PriceData.UsePrice {
+		hasPaidModel = info.PriceData.ModelPrice > 0
+	} else {
+		hasPaidModel = info.PriceData.ModelRatio > 0
+	}
+	if !hasPaidModel {
+		return false
+	}
+	if common.NormalizeBillingPreference(info.UserSetting.BillingPreference) == "subscription_only" {
+		return false
+	}
+	targetUser, targetUsing, changed, err := resolveWalletTargetGroups(c, info)
+	if err != nil {
+		// Fail closed: enter PreConsumeBilling so the lookup error surfaces
+		// instead of letting a potentially paid wallet request skip billing.
+		return true
+	}
+	if !changed {
+		return false
+	}
+	return computeGroupRatioInfo(targetUser, targetUsing).GroupRatio != 0
+}
+
+func applyBillingGroupForFunding(c *gin.Context, info *relaycommon.RelayInfo, fundingSource string, fallbackPreConsume int) (int, *types.NewAPIError) {
+	ensureOriginalGroupSnapshot(info)
+
+	var targetUser, targetUsing string
+	switch fundingSource {
+	case BillingSourceWallet:
+		u, g, changed, err := resolveWalletTargetGroups(c, info)
+		if err != nil {
+			return 0, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+		}
+		if !changed {
+			return fallbackPreConsume, nil
+		}
+		targetUser = u
+		targetUsing = g
+	case BillingSourceSubscription:
+		targetUser = info.OriginalUserGroup
+		targetUsing = info.UsingGroup
+		if isImplicitUsingGroup(c, info) {
+			targetUsing = info.OriginalUsingGroup
+		}
+	default:
+		return fallbackPreConsume, nil
+	}
+
+	if targetUser == info.UserGroup && targetUsing == info.UsingGroup {
+		return fallbackPreConsume, nil
+	}
+
+	newGroupRatioInfo := computeGroupRatioInfo(targetUser, targetUsing)
+	newRatio := newGroupRatioInfo.GroupRatio
+	if newRatio < 0 {
+		return 0, types.NewErrorWithStatusCode(
+			fmt.Errorf("group ratio cannot be negative: %g", newRatio),
+			types.ErrorCodeModelPriceError,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+	enableFreePreConsume := operation_setting.GetQuotaSetting().EnableFreeModelPreConsume
+
+	var (
+		newQuota       int
+		freeModel      bool
+		updateTaskCopy bool
+	)
+	snap := info.TieredBillingSnapshot
+	isTiered := snap != nil && snap.BillingMode == "tiered_expr"
+
+	switch {
+	case isTiered:
+		fixedZeroRequest := snap.EstimatedBillingUnit == billingexpr.BillingUnitRequest && snap.EstimatedFixedPrice != nil && *snap.EstimatedFixedPrice == 0
+		freeModel = !enableFreePreConsume && (newRatio == 0 || fixedZeroRequest)
+		updateTaskCopy = snap.TaskUsageBilling
+		if !freeModel {
+			if snap.TaskUsageBilling {
+				q, clamp := common.QuotaRoundChecked(snap.EstimatedQuotaBeforeGroup * newRatio)
+				if clamp != nil {
+					return 0, types.NewErrorWithStatusCode(clamp, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				newQuota = q
+			} else {
+				q, err := billingexpr.QuotaRoundStrict(snap.EstimatedQuotaBeforeGroup * newRatio)
+				if err != nil {
+					return 0, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				newQuota = q
+			}
+		}
+
+	case info.TaskRelayInfo != nil:
+		updateTaskCopy = true
+		var (
+			baseQuota int
+			err       error
+		)
+		if info.PriceData.UsePrice {
+			baseQuota, err = common.QuotaFromFloatStrict(info.PriceData.ModelPrice * common.QuotaPerUnit * newRatio)
+			freeModel = !enableFreePreConsume && (newRatio == 0 || info.PriceData.ModelPrice == 0)
+		} else {
+			baseQuota, err = common.QuotaFromFloatStrict(info.PriceData.ModelRatio / 2 * common.QuotaPerUnit * newRatio)
+			freeModel = !enableFreePreConsume && (newRatio == 0 || info.PriceData.ModelRatio == 0)
+		}
+		if err != nil {
+			return 0, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if !freeModel {
+			newQuota = baseQuota
+			if !common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
+				q, clamp := common.QuotaFromFloatChecked(info.PriceData.ApplyOtherRatiosToFloat(float64(baseQuota)))
+				if clamp != nil {
+					return 0, types.NewErrorWithStatusCode(clamp, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				newQuota = q
+			}
+		}
+
+	case info.PriceData.UsePrice:
+		freeModel = !enableFreePreConsume && (newRatio == 0 || info.PriceData.ModelPrice == 0)
+		if !freeModel {
+			q, err := common.QuotaFromFloatStrict(info.PriceData.ApplyOtherRatiosToFloat(info.PriceData.ModelPrice * common.QuotaPerUnit * newRatio))
+			if err != nil {
+				return 0, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			newQuota = q
+		}
+
+	default:
+		freeModel = !enableFreePreConsume && (newRatio == 0 || info.PriceData.ModelRatio == 0)
+		if !freeModel {
+			if _, isImage := info.Request.(*dto.ImageRequest); isImage && info.ImageQuotaBeforeGroup > 0 {
+				q, err := common.QuotaFromFloatStrict(info.PriceData.ApplyOtherRatiosToFloat(info.ImageQuotaBeforeGroup * newRatio))
+				if err != nil {
+					return 0, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				newQuota = q
+			} else if info.PriceData.ModelRatio > 0 || info.GetEstimatePromptTokens() > 0 {
+				preConsumeMultiplier, err := operation_setting.InputPreConsumeMultiplier()
+				if err != nil {
+					return 0, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				preConsumedTokens := float64(info.GetEstimatePromptTokens()) * preConsumeMultiplier
+				q, err := common.QuotaFromFloatStrict(preConsumedTokens * info.PriceData.ModelRatio * newRatio)
+				if err != nil {
+					return 0, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				newQuota = q
+			}
+		}
+	}
+
+	if newQuota < 0 {
+		return 0, types.NewErrorWithStatusCode(
+			fmt.Errorf("repriced pre-consume quota cannot be negative: %d", newQuota),
+			types.ErrorCodeModelPriceError,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+
+	info.UserGroup = targetUser
+	info.UsingGroup = targetUsing
+	info.PriceData.GroupRatioInfo = newGroupRatioInfo
+	info.PriceData.QuotaToPreConsume = newQuota
+	info.PriceData.FreeModel = freeModel
+	if updateTaskCopy {
+		info.PriceData.Quota = newQuota
+	}
+	if isTiered {
+		snap.GroupRatio = newRatio
+		snap.EstimatedQuotaAfterGroup = newQuota
+	}
+	return newQuota, nil
+}
+
+// ---------------------------------------------------------------------------
 // NewBillingSession 工厂 — 根据计费偏好创建会话并处理回退
 // ---------------------------------------------------------------------------
 
@@ -391,10 +724,28 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 
+	ensureOriginalGroupSnapshot(relayInfo)
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
-	// 钱包路径需要先检查用户额度
-	tryWallet := func() (*BillingSession, *types.NewAPIError) {
+	// 钱包路径需要先按钱包基线分组重算（若当前分组由活跃订阅授予），再检查用户额度
+	tryWallet := func(checkBaseline bool) (*BillingSession, *types.NewAPIError) {
+		walletPreConsume := preConsumedQuota
+		if checkBaseline {
+			var repriceErr *types.NewAPIError
+			walletPreConsume, repriceErr = applyBillingGroupForFunding(c, relayInfo, BillingSourceWallet, preConsumedQuota)
+			if repriceErr != nil {
+				return nil, repriceErr
+			}
+		}
+		if relayInfo.PriceData.FreeModel && walletPreConsume == 0 {
+			session := &BillingSession{
+				relayInfo: relayInfo,
+				funding:   &WalletFunding{userId: relayInfo.UserId},
+				lang:      i18n.StatedLang(c),
+			}
+			session.syncRelayInfo()
+			return session, nil
+		}
 		userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
@@ -405,9 +756,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
-		if userQuota-preConsumedQuota < 0 {
+		if userQuota-walletPreConsume < 0 {
 			return nil, types.NewErrorWithStatusCode(
-				errors.New(i18n.T(c, i18n.MsgQuotaPreConsumeInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota), "Required": logger.FormatQuota(preConsumedQuota)})),
+				errors.New(i18n.T(c, i18n.MsgQuotaPreConsumeInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota), "Required": logger.FormatQuota(walletPreConsume)})),
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
@@ -418,14 +769,41 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			funding:   &WalletFunding{userId: relayInfo.UserId},
 			lang:      i18n.StatedLang(c),
 		}
-		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
+		if apiErr := session.preConsume(c, walletPreConsume); apiErr != nil {
 			return nil, apiErr
 		}
 		return session, nil
 	}
 
-	trySubscription := func() (*BillingSession, *types.NewAPIError) {
-		subConsume := int64(preConsumedQuota)
+	trySubscription := func(hasConfirmedActiveSub bool) (*BillingSession, *types.NewAPIError) {
+		subPreConsume, repriceErr := applyBillingGroupForFunding(c, relayInfo, BillingSourceSubscription, preConsumedQuota)
+		if repriceErr != nil {
+			return nil, repriceErr
+		}
+		if relayInfo.PriceData.FreeModel && subPreConsume == 0 {
+			hasActive := hasConfirmedActiveSub
+			if !hasActive {
+				var checkErr error
+				hasActive, checkErr = model.HasActiveUserSubscription(relayInfo.UserId)
+				if checkErr != nil {
+					return nil, types.NewError(checkErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+				}
+			}
+			if hasActive {
+				session := &BillingSession{
+					relayInfo: relayInfo,
+					lang:      i18n.StatedLang(c),
+					funding: &SubscriptionFunding{
+						requestId: relayInfo.RequestId,
+						userId:    relayInfo.UserId,
+						modelName: relayInfo.GetBillingModelName(),
+					},
+				}
+				session.syncRelayInfo()
+				return session, nil
+			}
+		}
+		subConsume := int64(subPreConsume)
 		if subConsume <= 0 {
 			subConsume = 1
 		}
@@ -449,14 +827,16 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 	switch pref {
 	case "subscription_only":
-		return trySubscription()
+		return trySubscription(false)
 	case "wallet_only":
-		return tryWallet()
+		return tryWallet(true)
 	case "wallet_first":
-		session, err := tryWallet()
+		session, err := tryWallet(true)
 		if err != nil {
-			if err.GetErrorCode() == types.ErrorCodeInsufficientUserQuota {
-				return trySubscription()
+			var clamp *common.QuotaClamp
+			if err.GetErrorCode() == types.ErrorCodeInsufficientUserQuota ||
+				(err.GetErrorCode() == types.ErrorCodeModelPriceError && errors.As(err.Err, &clamp)) {
+				return trySubscription(false)
 			}
 			return nil, err
 		}
@@ -464,14 +844,18 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	case "subscription_first":
 		fallthrough
 	default:
-		hasSub, subCheckErr := model.HasActiveUserSubscription(relayInfo.UserId)
+		hasSub, baselineGroup, subCheckErr := model.GetActiveSubscriptionBillingState(relayInfo.UserId, relayInfo.OriginalUserGroup)
 		if subCheckErr != nil {
 			return nil, types.NewError(subCheckErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
-		if !hasSub {
-			return tryWallet()
+		if !relayInfo.WalletBaselineResolved {
+			relayInfo.WalletBaselineResolved = true
+			relayInfo.WalletBaselineGroup = baselineGroup
 		}
-		session, apiErr := trySubscription()
+		if !hasSub {
+			return tryWallet(relayInfo.WalletBaselineGroup != "")
+		}
+		session, apiErr := trySubscription(true)
 		if apiErr != nil {
 			if apiErr.GetErrorCode() == types.ErrorCodeInsufficientUserQuota {
 				// 仅当用户的活跃订阅允许钱包回退时才回退到钱包，否则返回订阅额度不足错误
@@ -480,7 +864,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 					return nil, types.NewError(overflowErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 				}
 				if allowOverflow {
-					return tryWallet()
+					return tryWallet(relayInfo.WalletBaselineGroup != "")
 				}
 				return nil, apiErr
 			}

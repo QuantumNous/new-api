@@ -110,6 +110,38 @@ func TestFixedPricePreConsumeAndRealtimeRejection(t *testing.T) {
 			assert.Equal(t, 0.01, *info.TieredBillingSnapshot.EstimatedFixedPrice)
 		})
 	}
+
+	t.Run("explicit fixed(0) is marked free on non-zero group ratio unless EnableFreeModelPreConsume is enabled", func(t *testing.T) {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			"billing_setting.billing_mode":                `{"fixed-zero":"tiered_expr","metered-zero":"tiered_expr"}`,
+			"billing_setting.billing_expr":                `{"fixed-zero":"tier(\"free\", fixed(0))","metered-zero":"tier(\"metered\", p * 2)"}`,
+			"group_ratio_setting.group_ratio":             `{"default":1.5}`,
+			"quota_setting.enable_free_model_pre_consume": "false",
+		}))
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+		fixedInfo := &relaycommon.RelayInfo{OriginModelName: "fixed-zero", UserGroup: "default", UsingGroup: "default", RelayFormat: types.RelayFormatOpenAI, BillingRequestInput: &billingexpr.RequestInput{}}
+		fixedPrice, err := ModelPriceHelper(ctx, fixedInfo, 100, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.True(t, fixedPrice.FreeModel)
+		assert.Equal(t, 0, fixedPrice.QuotaToPreConsume)
+
+		// Metered zero-estimate requests still keep FreeModel=false so billing runs.
+		meteredInfo := &relaycommon.RelayInfo{OriginModelName: "metered-zero", UserGroup: "default", UsingGroup: "default", RelayFormat: types.RelayFormatOpenAI, BillingRequestInput: &billingexpr.RequestInput{}}
+		meteredPrice, err := ModelPriceHelper(ctx, meteredInfo, 0, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.False(t, meteredPrice.FreeModel)
+
+		// When EnableFreeModelPreConsume is true, explicit fixed(0) also stays on the pre-consume path.
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			"quota_setting.enable_free_model_pre_consume": "true",
+		}))
+		fixedEnabledInfo := &relaycommon.RelayInfo{OriginModelName: "fixed-zero", UserGroup: "default", UsingGroup: "default", RelayFormat: types.RelayFormatOpenAI, BillingRequestInput: &billingexpr.RequestInput{}}
+		fixedEnabledPrice, err := ModelPriceHelper(ctx, fixedEnabledInfo, 100, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.False(t, fixedEnabledPrice.FreeModel)
+	})
 }
 
 func TestModelPriceHelperTieredInputPreConsumeMultiplier(t *testing.T) {
