@@ -490,6 +490,44 @@ func TestCalculateTextQuotaSummaryUsesClaudeBillingUsageBeforeTopLevelUsage(t *t
 	require.Equal(t, 12, summary.CacheCreationTokens5m)
 	require.Equal(t, 8, summary.CacheCreationTokens1h)
 	require.Equal(t, 118, summary.Quota)
+	// The log's prompt_tokens column must describe the input the request
+	// processed: the uncached billing base plus the cache read/write tokens.
+	require.Equal(t, 70, summary.PromptTokens)
+	require.Equal(t, 120, summary.StatPromptTokens)
+}
+
+func TestCalculateTextQuotaSummaryKeepsStatPromptTokensOnOpenAISemantic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+
+	relayInfo := &relaycommon.RelayInfo{
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "gpt-4.1",
+		PriceData: hosttypes.PriceData{
+			ModelRatio:      1,
+			CompletionRatio: 2,
+			CacheRatio:      0.5,
+			GroupRatioInfo:  hosttypes.GroupRatioInfo{GroupRatio: 1},
+		},
+		StartTime: time.Now(),
+	}
+
+	// OpenAI semantics already include cached tokens in prompt_tokens.
+	usage := &dto.Usage{
+		PromptTokens:     100,
+		CompletionTokens: 10,
+		UsageSemantic:    "openai",
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens: 40,
+		},
+	}
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
+
+	require.False(t, summary.IsClaudeUsageSemantic)
+	require.Equal(t, 100, summary.PromptTokens)
+	require.Equal(t, 100, summary.StatPromptTokens)
 }
 
 func TestCalculateTextQuotaSummaryUsesGeminiBillingUsageBeforeTopLevelUsage(t *testing.T) {

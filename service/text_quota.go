@@ -37,6 +37,12 @@ func appendToolSurchargeLogInfo(other *model.LogOther, items []ToolSurchargeItem
 
 type textQuotaSummary struct {
 	PromptTokens           int
+	// StatPromptTokens is the count the consume log's prompt_tokens column
+	// carries: the input the request actually processed. Under the Anthropic
+	// semantic PromptTokens holds only the uncached input (cache read/write
+	// tokens are billed at their own ratios), so the dashboard's sums
+	// (prompt_tokens + completion_tokens) must add them back (#5440).
+	StatPromptTokens       int
 	CompletionTokens       int
 	TotalTokens            int
 	CacheTokens            int
@@ -280,6 +286,11 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			}
 		}
 		summary.PromptTokens -= summary.CacheCreationTokens
+	}
+
+	summary.StatPromptTokens = summary.PromptTokens
+	if summary.IsClaudeUsageSemantic {
+		summary.StatPromptTokens += summary.CacheTokens + summary.CacheCreationTokens
 	}
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
@@ -544,7 +555,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
-		PromptTokens:     summary.PromptTokens,
+		PromptTokens:     summary.StatPromptTokens,
 		CompletionTokens: summary.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        summary.TokenName,
