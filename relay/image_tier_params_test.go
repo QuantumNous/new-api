@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"bytes"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -104,6 +107,60 @@ func TestImageTierParametersReachUpstream(t *testing.T) {
 			for _, path := range tc.absent {
 				assert.False(t, ojson.GetBytes(body, path).Exists(), "%s must not be sent: %s", path, body)
 			}
+		})
+	}
+}
+
+// A billing expression prices the tier through param("resolution"), so the
+// frozen image billing input carries the requested resolution for JSON and
+// multipart requests alike.
+func TestImageBillingInputCarriesResolution(t *testing.T) {
+	// The shape the legacy price conversion emits for a per-image price with
+	// a request multiplier.
+	const expr = `tier("image", fixed(0.02)) * image_count * (param("resolution") == "2k" ? 3.5 : 1)`
+	for _, tc := range []struct {
+		name      string
+		multipart bool
+		body      string
+		fields    map[string]string
+		want      float64
+	}{
+		{name: "json 2k", body: `{"model":"grok-imagine-image","prompt":"cat","resolution":"2k"}`, want: 70000},
+		{name: "json default", body: `{"model":"grok-imagine-image","prompt":"cat"}`, want: 20000},
+		{name: "json empty resolution keeps the default tier", body: `{"model":"grok-imagine-image","prompt":"cat","resolution":""}`, want: 20000},
+		{name: "multipart edit 2k", multipart: true, fields: map[string]string{"resolution": "2k"}, want: 70000},
+		{name: "multipart edit default", multipart: true, want: 20000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			relayMode := relayconstant.RelayModeImagesGenerations
+			if tc.multipart {
+				var body bytes.Buffer
+				writer := multipart.NewWriter(&body)
+				for field, value := range map[string]string{"model": "grok-imagine-image", "prompt": "cat"} {
+					require.NoError(t, writer.WriteField(field, value))
+				}
+				for field, value := range tc.fields {
+					require.NoError(t, writer.WriteField(field, value))
+				}
+				require.NoError(t, writer.Close())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+				c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+				relayMode = relayconstant.RelayModeImagesEdits
+			} else {
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+			}
+
+			request, err := helper.GetAndValidOpenAIImageRequest(c, relayMode)
+			require.NoError(t, err)
+			input, err := helper.ResolveImageBillingRequestInput(c, &relaycommon.RelayInfo{Request: request}, billingexpr.RequestInput{})
+			require.NoError(t, err)
+
+			cost, _, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, input)
+			require.NoError(t, err)
+			assert.InDelta(t, tc.want, cost, 1e-6)
 		})
 	}
 }
