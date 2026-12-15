@@ -55,6 +55,13 @@ type StreamStatus struct {
 	errorStatus      int
 	incompleteReason string
 	expectsTerminal  bool
+
+	// noEvent records that the upstream ended the stream without a single data
+	// event; nonEventText keeps the start of what it sent instead, and
+	// noEventWritten the size of the client response at that point.
+	noEvent        bool
+	nonEventText   string
+	noEventWritten int
 }
 
 // StreamOutcome holds classification facts only; upstream messages never
@@ -155,6 +162,55 @@ func (s *StreamStatus) MarkFailed(code, errorType string, status int) {
 	if status != 0 {
 		s.errorStatus = status
 	}
+}
+
+// MarkNoEvent records that the stream carried no data event, with the start
+// of any other text the upstream sent, such as a JSON error body, and the
+// size of the client response when the stream ended.
+func (s *StreamStatus) MarkNoEvent(nonEventText string, written int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noEvent = true
+	s.nonEventText = nonEventText
+	s.noEventWritten = written
+}
+
+// WroteAfterNoEvent reports whether the client response grew after a stream
+// without events ended, as when a converting handler closes the client's
+// stream with its own final chunk.
+func (s *StreamStatus) WroteAfterNoEvent(written int) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noEvent && written > s.noEventWritten
+}
+
+// EndedWithoutEvent reports whether the upstream ended the stream before
+// sending a single data event. A client that left first does not count,
+// because the upstream may still have been working on the request.
+func (s *StreamStatus) EndedWithoutEvent() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noEvent && s.EndReason != StreamEndReasonClientGone && s.EndReason != StreamEndReasonPingFail
+}
+
+// NonEventText returns what the upstream sent outside SSE events in a stream
+// that carried none.
+func (s *StreamStatus) NonEventText() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nonEventText
 }
 
 func (s *StreamStatus) ResponseOutcome() string {

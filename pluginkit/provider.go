@@ -1002,6 +1002,25 @@ func decodeConvertedForm(value any) (*ConvertedForm, error) {
 	return form, nil
 }
 
+// CallBuildReadPath accepts only a path on the operator's channel. There is
+// no method, body, credential, redirect or request header under hook control.
+func (p *LoadedPlugin) CallBuildReadPath(ctx context.Context, member string, request map[string]any) (string, error) {
+	result, err := p.Engine.CallPath(ctx, "native", []string{member}, request)
+	if err != nil {
+		return "", err
+	}
+	object, _ := result.(map[string]any)
+	path, _ := object["path"].(string)
+	if len(object) != 1 || len(path) > 8192 || !originRelativePath(path) {
+		return "", fmt.Errorf("native.%s must return only an origin-relative path", member)
+	}
+	parsed, err := url.ParseRequestURI(path)
+	if err != nil || strings.ContainsAny(parsed.Path, "\\%\x00\r\n") || strings.HasPrefix(parsed.Path, "//") {
+		return "", fmt.Errorf("native.%s returned an invalid path", member)
+	}
+	return path, nil
+}
+
 // originRelativePath reports whether path addresses the origin it is sent
 // to: it starts with a single /, may have a query and has no fragment and no
 // .. segment, also when percent-encoded.

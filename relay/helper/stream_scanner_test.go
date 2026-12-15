@@ -670,6 +670,59 @@ func TestStreamScannerHandler_StreamStatus_ReplacesPreInitialized(t *testing.T) 
 	assert.Equal(t, 0, info.StreamStatus.TotalErrorCount())
 }
 
+// A stream without a single data event is recorded with what the upstream
+// sent instead; the event count is cumulative across retry attempts.
+func TestStreamScannerHandler_EndedWithoutEvent(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name     string
+		body     string
+		received int
+		want     bool
+		wantText string
+	}{
+		{name: "JSON error body", body: "{\"error\":{\"message\":\"overloaded\"}}\n", want: true, wantText: `{"error":{"message":"overloaded"}}`},
+		{name: "SSE fields and DONE only", body: ": keepalive\nevent: ping\nid: 1\nretry: 10\n\ndata: [DONE]\n", want: true},
+		{name: "empty body on a retry", received: 3, want: true},
+		{name: "one data event", body: "data: {\"x\":1}\nnot an event\n", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			c, resp, info := setupStreamTest(t, strings.NewReader(test.body))
+			info.ReceivedResponseCount = test.received
+
+			StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {})
+
+			assert.Equal(t, test.want, info.StreamStatus.EndedWithoutEvent())
+			assert.Equal(t, test.wantText, info.StreamStatus.NonEventText())
+		})
+	}
+}
+
+// A client that leaves first does not make an empty stream, because the
+// upstream may still have been working on the request.
+func TestStreamScannerHandler_ClientGoneIsNotEndedWithoutEvent(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{}}
+	cancel()
+
+	StreamScannerHandler(c, &http.Response{Body: pr}, info, func(data string, sr *StreamResult) {})
+
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	assert.False(t, info.StreamStatus.EndedWithoutEvent())
+}
+
 func TestNewStreamScannerCallerLimit(t *testing.T) {
 	// The smaller buffer must actually constrain a line; a preallocated 64 KiB
 	// buffer would otherwise bypass this caller's 1 KiB limit in bufio.Scanner.

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -29,6 +31,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -874,6 +877,131 @@ func TestProductionPluginRoutePipelineRequiresTokenAuth(t *testing.T) {
 
 	assert.NotEqual(t, http.StatusNotImplemented, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "error")
+}
+
+// Unlike httptest.ResponseRecorder, this writer supports the socket deadline
+// that the server exposes through the plugin dispatcher.
+type readDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *readDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
+}
+
+func TestPluginReadDeployments(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Task{}, &model.Log{}))
+	previous := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = previous })
+	plugin, err := jsplugin.CompilePlugin(`
+export const meta = {
+  apiVersion: 1, key: "discovery", name: "Discovery", version: "1.0.0", author: {name: "test"},
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}],
+  channelConfig: {type: "object", properties: {project: {type: "string", title: "Project"}}},
+  routes: [
+    {method: "GET", path: "/api/projects/:project/deployments", type: "read",
+     authHeader: "api-key", source: "models", matchParam: "project", render: "list"},
+    {method: "GET", path: "/v/:project/catalog", type: "read",
+     source: "models", matchParam: "project", render: "list"},
+  ],
+};
+export const native = {
+  list(ctx, models) {
+    if (ctx.body.kind !== "none" || ctx.requestHeaders || ctx.apiKey || ctx.config) throw new Error("unexpected context");
+    return {project: ctx.params.project, api: ctx.query["api-version"][0],
+      value: models.map(m => ({name: m.id, capabilities: {chat_completion: m.supportsChat}}))};
+  }
+};`, jsplugin.Options{})
+	require.NoError(t, err)
+	submit := compileRouterPlugin(t, "legacy", "1.0.0", `[{method: "GET", path: "/legacy/jobs", type: "submit"}]`)
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{plugin, submit}, productionPluginRouteHandlers)
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+	other := compileRouterPlugin(t, "other", "1.0.0", `[{method: "GET", path: "/api/projects/:task_id/deployments", type: "query", render: "native"}]`)
+	require.ErrorContains(t, jsplugin.PreflightRoutingConflict(registry.Generation(), other), "read route conflict")
+	user := model.User{Username: "read-test", Status: common.UserStatusEnabled, Group: "default", Quota: 200}
+	require.NoError(t, model.DB.Create(&user).Error)
+	for _, token := range []model.Token{
+		{Key: "listing", ExpiredTime: -1, ModelLimitsEnabled: true, ModelLimits: "public"},
+		{Key: "expired", ExpiredTime: 1},
+		{Key: "restricted", ExpiredTime: -1, AllowIps: common.GetPointer("10.0.0.0/8")},
+	} {
+		token.UserId, token.Status, token.RemainQuota = user.Id, common.TokenStatusEnabled, 100
+		require.NoError(t, model.DB.Create(&token).Error)
+	}
+	channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Group: "default", Models: "public,private", Key: "channel-secret",
+		Setting: common.GetPointer(`{"task_plugin_key":"discovery"}`), OtherSettings: `{"plugin_config":{"project":"demo"}}`}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(model.DB))
+	const path = "/api/projects/demo/deployments?api-version=v1"
+	for _, tc := range []struct {
+		path, auth, key, body string
+		status                int
+	}{
+		{path, "", "listing", "", 200},
+		{"/discovery" + path, "Bearer sk-listing", "", "", 200},
+		{path, "", "", "", 401},
+		{path, "", "expired", "", 401},
+		{path, "", "restricted", "", 403},
+		{path, "Bearer sk-listing", "listing", "", 401},
+		{path + "&key=listing", "", "", "", 401},
+		{path, "", "listing", "{}", 415},
+		{"/v/demo/catalog?api-version=v1", "", "listing", "", 401},
+		{"/v/demo/catalog?api-version=v1", "Bearer sk-listing", "", "", 200},
+		{strings.Replace(path, "demo", "another", 1), "", "listing", "", 404},
+	} {
+		request := httptest.NewRequest(http.MethodGet, tc.path, strings.NewReader(tc.body))
+		if tc.auth != "" {
+			request.Header.Set("Authorization", tc.auth)
+		}
+		if tc.key != "" {
+			request.Header.Set("Api-Key", tc.key)
+		}
+		recorder := httptest.NewRecorder()
+		outer.ServeHTTP(recorder, request)
+		require.Equal(t, tc.status, recorder.Code, "%s %s", tc.path, recorder.Body.String())
+		assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+		if tc.status == 200 {
+			assert.JSONEq(t, `{"project":"demo","api":"v1","value":[{"name":"public","capabilities":{"chat_completion":true}}]}`, recorder.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		path   string
+		body   io.Reader
+		status int
+	}{
+		{path, strings.NewReader("unexpected"), 415},
+		{path, strings.NewReader(""), 200},
+		{path, iotest.ErrReader(os.ErrDeadlineExceeded), 408},
+		{"/legacy/jobs", strings.NewReader(""), 415},
+	} {
+		request := httptest.NewRequest(http.MethodGet, tc.path, io.NopCloser(tc.body))
+		request.Header.Set("Authorization", "Bearer sk-listing")
+		recorder := &readDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		outer.ServeHTTP(recorder, request)
+		assert.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+		if tc.path == path {
+			require.NotEmpty(t, recorder.deadlines)
+			assert.False(t, recorder.deadlines[0].IsZero())
+			if tc.status == 200 {
+				assert.True(t, recorder.deadlines[len(recorder.deadlines)-1].IsZero())
+			}
+		}
+	}
+	var tasks, logs int64
+	require.NoError(t, model.DB.Model(&model.Task{}).Count(&tasks).Error)
+	require.NoError(t, model.DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&logs).Error)
+	assert.Zero(t, tasks)
+	assert.Zero(t, logs)
+	require.NoError(t, model.DB.First(&user, user.Id).Error)
+	assert.Equal(t, 200, user.Quota)
+	token, err := model.GetTokenByKey("listing", true)
+	require.NoError(t, err)
+	assert.Equal(t, 100, token.RemainQuota)
 }
 
 func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {

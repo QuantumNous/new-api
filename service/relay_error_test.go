@@ -167,7 +167,7 @@ func TestUpstreamAddressesMaskOnlyConfiguredAddresses(t *testing.T) {
 			channelType: constant.ChannelTypeAdvancedCustom,
 			origin:      "https://route.private.example",
 			message:     "dial tcp: lookup route.private.example: no such host",
-			want:        "dial tcp: lookup ***.***.example: no such host",
+			want:        "Network connection failed or server not responding",
 		},
 		{
 			name:        "environment proxy is masked on a preset channel",
@@ -175,7 +175,7 @@ func TestUpstreamAddressesMaskOnlyConfiguredAddresses(t *testing.T) {
 			baseURL:     "https://api.anthropic.com",
 			proxyEnv:    "http://egress.private.invalid:8080",
 			message:     "proxyconnect tcp: dial tcp: lookup egress.private.invalid: no such host",
-			want:        "proxyconnect tcp: dial tcp: lookup ***.***.invalid: no such host",
+			want:        "Network connection failed or server not responding",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

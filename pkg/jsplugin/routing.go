@@ -561,6 +561,12 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 				return nil, err
 			}
 			indexKey := binding.Route.Method + " " + shape
+			// A read has neither a task owner nor a requested model to
+			// disambiguate plugins. Never pick its credential policy by key order.
+			if other := generation.routeIndex[indexKey]; len(other) > 0 &&
+				(binding.Route.Type == RouteTypeRead || other[0].Route.Type == RouteTypeRead) {
+				return nil, fmt.Errorf("plugin %s read route conflict on %s with plugin %s", key, indexKey, other[0].Plugin.Meta.Key)
+			}
 			generation.routeIndex[indexKey] = append(generation.routeIndex[indexKey], binding)
 			generation.routes = append(generation.routes, binding)
 		}

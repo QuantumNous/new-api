@@ -1,6 +1,6 @@
 module github.com/QuantumNous/new-api/pluginkit
 
-go 1.25.1
+go 1.26.0
 
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.5
@@ -12,7 +12,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/gjson v1.19.0
 	github.com/tidwall/sjson v1.2.5
-	golang.org/x/net v0.55.0
+	golang.org/x/net v0.65.0
 )
 
 require (
@@ -21,7 +21,7 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/text v0.37.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
 
 replace github.com/QuantumNous/new-api/relaykit => ../relaykit
