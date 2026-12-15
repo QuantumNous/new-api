@@ -119,3 +119,32 @@ func TestGenerationInfoCost(t *testing.T) {
 		})
 	}
 }
+
+// Text after a finished choice must keep streaming while another choice is still running.
+func TestGenerationInfoCostStreamHoldsOnlyFinalUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	r := gin.New()
+	r.Use(GenerationInfo())
+	r.POST("/v1/x", func(c *gin.Context) {
+		chunks := []string{
+			`{"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null},{"index":1,"delta":{"content":"b"},"finish_reason":null}],"usage":{"total_tokens":1}}`,
+			`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"total_tokens":2}}`,
+			`{"choices":[{"index":1,"delta":{"content":"still-streaming"},"finish_reason":null}],"usage":{"total_tokens":3}}`,
+		}
+		for _, chunk := range chunks {
+			_, err := c.Writer.WriteString("data: " + chunk + "\n\n")
+			require.NoError(t, err)
+			c.Writer.Flush()
+		}
+		assert.Contains(t, rec.Body.String(), "still-streaming", "choice 1 text is not held after choice 0 finished")
+		_, err := c.Writer.WriteString("data: {\"choices\":[{\"index\":1,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":4}}\n\ndata: [DONE]\n\n")
+		require.NoError(t, err)
+		common.SetContextKey(c, constant.ContextKeyConsumeLog, &model.RecordConsumeLogParams{Quota: 1500})
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/x", nil)
+	req.Header.Set(IncludeCostHeader, "true")
+	r.ServeHTTP(rec, req)
+	assert.Contains(t, rec.Body.String(), `"usage":{"total_tokens":4,"cost":0.003}`)
+	assert.Contains(t, rec.Body.String(), `"usage":{"total_tokens":3}}`)
+}

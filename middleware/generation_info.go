@@ -60,6 +60,7 @@ type generationWriter struct {
 	tail     []byte // unterminated SSE line (id scan) or event (cost mode)
 	held     []byte // response bytes held back for the cost
 	holding  bool
+	choices  map[int64]bool // OpenAI stream: choice index -> finished
 }
 
 func (w *generationWriter) Unwrap() http.ResponseWriter {
@@ -133,7 +134,7 @@ func (w *generationWriter) writeEvents(data []byte) error {
 			return nil
 		}
 		event := buf[:end+sep]
-		if finalUsagePath(eventData(event)) != "" {
+		if w.startsFinalUsage(eventData(event)) {
 			w.holding = true
 			w.held = append(w.held, buf...)
 			return nil
@@ -181,7 +182,7 @@ func withEventCost(held []byte, cost float64) []byte {
 	events := bytes.SplitAfter(held, []byte("\n\n"))
 	for i := len(events) - 1; i >= 0; i-- {
 		payload := eventData(events[i])
-		path := finalUsagePath(payload)
+		path := usagePath(payload)
 		if path == "" {
 			continue
 		}
@@ -205,23 +206,61 @@ func eventData(event []byte) []byte {
 	return nil
 }
 
-// finalUsagePath returns where the final usage of a stream sits in an event, or "" for any other event:
-// Claude message_delta, Responses response.completed / response.incomplete, and an OpenAI chunk with usage
-// that has no choices left or a finish_reason (providers that repeat usage on every chunk are held only at the end).
-func finalUsagePath(payload []byte) string {
+// usagePath returns where a stream event carries usage that the cost belongs to: Claude message_delta,
+// Responses response.completed / response.incomplete, an OpenAI chunk with a usage object; "" otherwise.
+func usagePath(payload []byte) string {
 	if len(payload) == 0 || payload[0] != '{' {
 		return ""
 	}
-	r := gjson.GetManyBytes(payload, "type", "usage", "response.usage", "choices", "choices.#.finish_reason")
+	r := gjson.GetManyBytes(payload, "type", "usage", "response.usage")
 	switch {
 	case r[0].String() == "message_delta" && r[1].IsObject():
 		return "usage"
 	case strings.HasPrefix(r[0].String(), "response.") && r[2].IsObject():
 		return "response.usage"
-	case r[1].IsObject() && (len(r[3].Array()) == 0 || strings.Trim(r[4].Raw, "[]null,") != ""):
+	case r[0].String() == "" && r[1].IsObject():
 		return "usage"
 	}
 	return ""
+}
+
+// startsFinalUsage tells whether the event carries the final usage of the stream, so it and everything after
+// it wait for the cost. An OpenAI chunk counts only once every choice seen so far has a finish_reason (or the
+// chunk has no choices): providers that repeat usage on every chunk, and n>1 streams whose choices finish at
+// different times, keep streaming text until the end.
+func (w *generationWriter) startsFinalUsage(payload []byte) bool {
+	path := usagePath(payload)
+	if path == "" {
+		w.trackChoices(payload)
+		return false
+	}
+	if path == "response.usage" || gjson.GetBytes(payload, "type").String() == "message_delta" {
+		return true
+	}
+	w.trackChoices(payload)
+	choices := gjson.GetBytes(payload, "choices").Array()
+	if len(choices) == 0 {
+		return true
+	}
+	for _, done := range w.choices {
+		if !done {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *generationWriter) trackChoices(payload []byte) {
+	if len(payload) == 0 || payload[0] != '{' {
+		return
+	}
+	for _, choice := range gjson.GetBytes(payload, "choices").Array() {
+		if w.choices == nil {
+			w.choices = map[int64]bool{}
+		}
+		index := choice.Get("index").Int()
+		w.choices[index] = w.choices[index] || choice.Get("finish_reason").String() != ""
+	}
 }
 
 // bodyUsagePath returns the usage object of a JSON body: chat completions, Claude messages and Responses.

@@ -57,7 +57,7 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 
 type Log struct {
 	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
+	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_logs_response_user,priority:2"`
 	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string `json:"content"`
@@ -76,7 +76,7 @@ type Log struct {
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
-	ResponseId        string `json:"response_id,omitempty" gorm:"type:varchar(128);index:idx_logs_response_id;default:''"`
+	ResponseId        string `json:"response_id,omitempty" gorm:"type:varchar(128);index:idx_logs_response_user,priority:1;default:''"`
 	Other             string `json:"other"`
 }
 
@@ -154,26 +154,30 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	return logs, err
 }
 
-// GetConsumeLogByGenerationId returns the user's latest consume log whose response id (the "id"
-// the client got in the response body) or, failing that, request id equals id. Each lookup filters
-// by the id column alone so its own index is used; user and type are checked on the few rows found.
+// GetConsumeLogByGenerationId returns the user's latest consume log whose response id (the "id" the
+// client got in the response body) or, failing that, request id equals id. An upstream may reuse a response
+// id, so that lookup filters by user and type in SQL (index idx_logs_response_user); request ids are made
+// by new-api and unique, so that lookup uses its own index and checks the owner afterwards.
 func GetConsumeLogByGenerationId(userId int, id string) (*Log, error) {
-	for _, column := range []string{"response_id", "request_id"} {
-		var logs []*Log
-		if err := LOG_DB.Model(&Log{}).Where(column+" = ?", id).Limit(common.MaxRecentItems).Find(&logs).Error; err != nil {
-			return nil, err
-		}
-		var found *Log
-		for _, log := range logs {
-			if log.UserId != userId || log.Type != LogTypeConsume {
-				continue
-			}
-			if found == nil || log.CreatedAt > found.CreatedAt || (log.CreatedAt == found.CreatedAt && log.Id > found.Id) {
-				found = log
-			}
-		}
-		if found != nil {
-			return found, nil
+	order := "id desc"
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		order = clickHouseLogOrder("")
+	}
+	var logs []*Log
+	err := LOG_DB.Model(&Log{}).Where("response_id = ? AND user_id = ? AND type = ?", id, userId, LogTypeConsume).
+		Order(order).Limit(1).Find(&logs).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(logs) > 0 {
+		return logs[0], nil
+	}
+	if err = LOG_DB.Model(&Log{}).Where("request_id = ?", id).Limit(10).Find(&logs).Error; err != nil {
+		return nil, err
+	}
+	for _, log := range logs {
+		if log.UserId == userId && log.Type == LogTypeConsume {
+			return log, nil
 		}
 	}
 	return nil, nil
