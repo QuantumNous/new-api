@@ -1,6 +1,7 @@
 package router
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -61,6 +62,24 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
+	// cost of a finished request, looked up by the id of its response (OpenRouter-style)
+	generationRouter := router.Group("/v1/generation")
+	generationRouter.Use(middleware.RouteTag("relay"))
+	generationRouter.Use(func(c *gin.Context) {
+		// the key the client already sends to /v1/messages or Gemini works here too
+		if c.GetHeader("Authorization") != "" {
+			return
+		}
+		if key := cmp.Or(c.GetHeader("x-api-key"), c.GetHeader("x-goog-api-key")); key != "" {
+			c.Request.Header.Set("Authorization", "Bearer "+key)
+		}
+	})
+	// read-only: a key that has just run out or expired can still price its last requests
+	generationRouter.Use(middleware.TokenAuthReadOnly())
+	{
+		generationRouter.GET("", controller.GetGeneration)
+	}
+
 	playgroundRouter := router.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
@@ -78,6 +97,7 @@ func SetRelayRouter(router *gin.Engine) {
 		relayV1Router.GET("/responses", controller.ResponsesWebSocket)
 	}
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
+	relayV1Router.Use(middleware.GenerationInfo())
 	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
@@ -212,6 +232,7 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
 	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
+	relayGeminiRouter.Use(middleware.GenerationInfo())
 	relayGeminiRouter.Use(middleware.Distribute())
 	{
 		// Gemini API 路径格式: /v1beta/models/{model_name}:{action}
