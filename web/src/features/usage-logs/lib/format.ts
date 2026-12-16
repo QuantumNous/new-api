@@ -24,6 +24,10 @@ import {
   splitBillingExprAndRequestRules,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import {
+  getCachePriceLabels,
+  getTierCachePricingMode,
+} from '@/features/pricing/lib/cache-pricing'
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
@@ -326,6 +330,7 @@ export interface TieredBillingSummary {
 
 type TieredBillingSummaryOptions = {
   includeUnusedCache?: boolean
+  modelName?: string
 }
 
 /**
@@ -342,14 +347,23 @@ export function hasAnyCacheTokens(
     (other.image_cache_tokens || 0) > 0 ||
     (other.cache_creation_tokens || 0) > 0 ||
     (other.cache_creation_tokens_5m || 0) > 0 ||
-    (other.cache_creation_tokens_1h || 0) > 0
+    (other.cache_creation_tokens_1h || 0) > 0 ||
+    (other.cache_creation_tokens_12h || 0) > 0
   )
 }
 
 export function getTieredBillingSummary(
   other: LogOtherData | null,
-  options: TieredBillingSummaryOptions = {}
+  modelNameOrOptions?: string | TieredBillingSummaryOptions
 ): TieredBillingSummary | null {
+  const modelName =
+    typeof modelNameOrOptions === 'string'
+      ? modelNameOrOptions
+      : modelNameOrOptions?.modelName
+  const options: TieredBillingSummaryOptions =
+    typeof modelNameOrOptions === 'object' && modelNameOrOptions !== null
+      ? modelNameOrOptions
+      : {}
   if (!other || other.billing_mode !== 'tiered_expr') return null
   const exprStr = decodeBillingExprB64(other.expr_b64)
   if (!exprStr) return null
@@ -409,6 +423,9 @@ export function getTieredBillingSummary(
 
   const declaredPriceFields = new Set(tier.declaredPriceFields)
   const cacheTokensPresent = hasAnyCacheTokens(other)
+  const effectiveModelName =
+    modelName ?? (other.claude === true ? 'claude' : undefined)
+  const cacheMode = getTierCachePricingMode(tiers, effectiveModelName)
 
   const priceEntries: TieredBillingSummary['priceEntries'] = []
   for (const v of BILLING_PRICING_VARS) {
@@ -427,10 +444,7 @@ export function getTieredBillingSummary(
       priceEntries.push({
         key: v.key,
         field: v.field,
-        shortLabel:
-          v.key === 'cc' && other.claude === true
-            ? 'Cache Write (5m)'
-            : v.shortLabel,
+        shortLabel: getCachePriceLabels(v, cacheMode).shortLabel,
         price,
       })
     }

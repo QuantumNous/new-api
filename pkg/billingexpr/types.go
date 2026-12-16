@@ -22,10 +22,11 @@ type RequestInput struct {
 type TokenParams struct {
 	P     float64 `json:"p"`      // prompt tokens (text) — auto-excludes sub-categories priced separately
 	C     float64 `json:"c"`      // completion tokens (text) — auto-excludes sub-categories priced separately
-	Len   float64 `json:"len"`    // total input context length for tier conditions
+	Len   float64 `json:"len"`    // total input context length for tier conditions (non-Claude: raw prompt_tokens; Claude: text + cache read + cache creation)
 	CR    float64 `json:"cr"`     // cache read (hit) tokens
-	CC    float64 `json:"cc"`     // cache creation tokens (5-min TTL for Claude, generic for others)
+	CC    float64 `json:"cc"`     // cache creation tokens (5-min TTL for Claude, 30-min TTL for OpenAI, generic for others)
 	CC1h  float64 `json:"cc1h"`   // cache creation tokens — 1-hour TTL (Claude only)
+	CC12h float64 `json:"cc12h"`  // cache creation tokens — 12-hour TTL (OpenAI only)
 	Img   float64 `json:"img"`    // image input tokens
 	ImgCR float64 `json:"img_cr"` // image cache read tokens, separated only when explicitly priced
 	ImgO  float64 `json:"img_o"`  // image output tokens

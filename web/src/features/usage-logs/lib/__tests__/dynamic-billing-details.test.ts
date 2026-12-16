@@ -99,7 +99,7 @@ describe('dynamic request billing details', () => {
         },
         {
           key: 'cc',
-          labelKey: 'Cache Write',
+          labelKey: 'Cache Write (5m)',
           quantity: 7,
           unitPrice: 4,
           costBeforeGroup: 0.000028,

@@ -538,6 +538,9 @@ func runOverlappingEpayAcquisitionReplyRace(t *testing.T, userID int, tradeNo st
 	t.Helper()
 	truncateTables(t)
 	useUserCacheMiniRedis(t)
+	oldSyncFrequency := common.SyncFrequency
+	common.SyncFrequency = 30
+	t.Cleanup(func() { common.SyncFrequency = oldSyncFrequency })
 
 	oldQuotaPerUnit := common.QuotaPerUnit
 	common.QuotaPerUnit = 5

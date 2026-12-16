@@ -75,7 +75,9 @@ export function RewardBanner() {
   const hiddenRoute = useRouterState({
     select: (state) =>
       state.matches.some(
-        (match) => match.globalNotFound || match.status === 'notFound'
+        (match) =>
+          ('globalNotFound' in match && Boolean(match.globalNotFound)) ||
+          match.status === 'notFound'
       ) ||
       HIDDEN_PREFIXES.some(
         (prefix) =>

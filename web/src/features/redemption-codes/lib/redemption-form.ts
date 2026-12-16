@@ -42,7 +42,7 @@ export function getRedemptionFormSchema(t: TFunction) {
       type: z.enum(['quota', 'subscription']),
       plan_id: z.number().int().min(0),
       quota_dollars: z.number().min(0, t('Quota must be a positive number')),
-      expired_time: z.date().optional(),
+      expired_time: z.date().nullable(),
       count: z
         .number()
         .min(REDEMPTION_VALIDATION.COUNT_MIN, msg.COUNT_INVALID)
@@ -75,7 +75,7 @@ export type RedemptionFormValues = {
   quota_dollars: number
   type: 'quota' | 'subscription'
   plan_id: number
-  expired_time?: Date
+  expired_time: Date | null
   count?: number
 }
 
@@ -88,7 +88,7 @@ export const REDEMPTION_FORM_DEFAULT_VALUES: RedemptionFormValues = {
   quota_dollars: 10,
   type: 'quota',
   plan_id: 0,
-  expired_time: undefined,
+  expired_time: null,
   count: 1,
 }
 
@@ -131,7 +131,7 @@ export function transformRedemptionToFormDefaults(
     expired_time:
       redemption.expired_time > 0
         ? new Date(redemption.expired_time * 1000)
-        : undefined,
+        : null,
     count: 1,
   }
 }

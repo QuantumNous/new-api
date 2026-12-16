@@ -31,6 +31,8 @@ import { Button } from '@/components/ui/button'
 
 type AutoGroupOrderItemProps = {
   group: string
+  /** The reorder value when it differs from the shown name; defaults to `group`. */
+  value?: string
   index: number
   count: number
   leading?: ReactNode
@@ -61,7 +63,7 @@ export function AutoGroupOrderItem(props: AutoGroupOrderItemProps) {
 
   return (
     <Reorder.Item
-      value={props.group}
+      value={props.value ?? props.group}
       drag={props.disabled ? false : 'y'}
       dragListener={false}
       dragMomentum={false}
@@ -127,7 +129,7 @@ export function AutoGroupOrderItem(props: AutoGroupOrderItemProps) {
             size='icon-sm'
             disabled={props.disabled}
             aria-label={t('Remove {{group}}', { group: props.group })}
-            onClick={() => props.onRemove?.(props.group)}
+            onClick={() => props.onRemove?.(props.value ?? props.group)}
           >
             <HugeiconsIcon
               icon={Cancel01Icon}

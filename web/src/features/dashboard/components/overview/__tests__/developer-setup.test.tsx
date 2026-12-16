@@ -230,7 +230,8 @@ describe('developer setup guide', () => {
           data: {
             success: true,
             data:
-              config?.params?.group === 'default'
+              (config?.params as { group?: string } | undefined)?.group ===
+              'default'
                 ? ['default-responses', 'default-chat']
                 : ['vip-chat', 'default-responses', 'default-chat'],
           },
