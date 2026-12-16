@@ -151,7 +151,9 @@ func (w *generationWriter) writeEvents(data []byte) error {
 func (w *generationWriter) finishWithCost() {
 	held := append(w.held, w.tail...)
 	w.held, w.tail = held, nil
-	if params, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](w.c, constant.ContextKeyConsumeLog); ok && params != nil && len(held) > 0 {
+	if common.GetContextKeyBool(w.c, constant.ContextKeyCostDeferred) {
+		// task plugins settle the charge after completion: the submission quota is not the cost
+	} else if params, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](w.c, constant.ContextKeyConsumeLog); ok && params != nil && len(held) > 0 {
 		cost := float64(params.Quota) / common.QuotaPerUnit
 		if w.sse {
 			w.held = withEventCost(held, cost)

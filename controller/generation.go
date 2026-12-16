@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // GetGeneration returns the cost of one finished request of the caller, looked up by the
@@ -49,6 +50,16 @@ func GetGeneration(c *gin.Context) {
 	if responseId == "" {
 		responseId = id
 	}
+	quota := log.Quota
+	if taskId := gjson.Get(log.Other, "task_id").String(); taskId != "" {
+		// a task is charged again when it completes, in logs that carry its task id
+		charged, ok, err := model.GetTaskChargedQuota(log.UserId, taskId, log.CreatedAt)
+		if err != nil {
+			common.SysError(common.LogText("failed to get the task charge: %s", err.Error()))
+		} else if ok {
+			quota = charged
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{
 		"id":                responseId,
 		"request_id":        log.RequestId,
@@ -58,6 +69,6 @@ func GetGeneration(c *gin.Context) {
 		"generation_time":   log.UseTime,
 		"tokens_prompt":     log.PromptTokens,
 		"tokens_completion": log.CompletionTokens,
-		"total_cost":        float64(log.Quota) / common.QuotaPerUnit,
+		"total_cost":        float64(quota) / common.QuotaPerUnit,
 	}})
 }

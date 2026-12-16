@@ -172,15 +172,41 @@ func GetConsumeLogByGenerationId(userId int, id string) (*Log, error) {
 	if len(logs) > 0 {
 		return logs[0], nil
 	}
-	if err = LOG_DB.Model(&Log{}).Where("request_id = ?", id).Limit(10).Find(&logs).Error; err != nil {
+	// A request id can also be on error logs of failed retries: filter before the limit.
+	err = LOG_DB.Model(&Log{}).Where("request_id = ? AND user_id = ? AND type = ?", id, userId, LogTypeConsume).
+		Order(order).Limit(1).Find(&logs).Error
+	if err != nil || len(logs) == 0 {
 		return nil, err
 	}
+	return logs[0], nil
+}
+
+// GetTaskChargedQuota returns what a task has been charged so far: its submission
+// consume log plus the settlement adjustments, minus refunds. Settlement and refund
+// logs carry the task id in "other", not the request id. ok is false when no log of
+// the task is found.
+func GetTaskChargedQuota(userId int, taskId string, since int64) (quota int, ok bool, err error) {
+	// No ESCAPE clause: ClickHouse has none. A "_" in the id matches itself or one more
+	// character, which the quotes around the id keep harmless; "%" and "\\" are refused.
+	if taskId == "" || strings.ContainsAny(taskId, `%\\`) {
+		return 0, false, nil
+	}
+	pattern := `%"task_id":"` + taskId + `"%`
+	var logs []*Log
+	err = LOG_DB.Model(&Log{}).Select("type", "quota").
+		Where("user_id = ? AND created_at >= ? AND type IN ? AND other LIKE ?", userId, since, []int{LogTypeConsume, LogTypeRefund}, pattern).
+		Limit(1000).Find(&logs).Error
+	if err != nil || len(logs) == 0 {
+		return 0, false, err
+	}
 	for _, log := range logs {
-		if log.UserId == userId && log.Type == LogTypeConsume {
-			return log, nil
+		if log.Type == LogTypeRefund {
+			quota -= log.Quota
+		} else {
+			quota += log.Quota
 		}
 	}
-	return nil, nil
+	return quota, true, nil
 }
 
 func RecordLog(userId int, logType int, content *common.Message) {
