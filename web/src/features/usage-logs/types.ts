@@ -579,6 +579,7 @@ export interface GetMidjourneyLogsParams {
 // ============================================================================
 
 export interface GetTaskLogsParams {
+  platform?: string
   p?: number
   page_size?: number
   channel_id?: string
