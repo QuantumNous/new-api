@@ -297,7 +297,7 @@ func sanitizeFetchModelsError(err error, key string) error {
 		err = urlErr.Err
 	}
 
-	message := err.Error()
+	message := common.PublicError(err).Error()
 	key = strings.TrimSpace(key)
 	if key != "" {
 		message = strings.ReplaceAll(message, key, "[REDACTED]")
@@ -528,7 +528,7 @@ func fetchProviderPluginUpstreamModelIDs(channel *model.Channel, plugin *jsplugi
 		return nil, err
 	}
 	settings := channel.GetOtherSettings()
-	settings.AdvancedCustom = plugin.Meta.ChannelRelayConfig(plugin.ChannelConfigFor(settings.PluginConfig))
+	settings.AdvancedCustom = plugin.Meta.ChannelRelayConfig(plugin.ChannelConfigFor(settings.PluginConfig), settings.PluginRoutes)
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,
 		RelayMode:      relayconstant.RelayModeUnknown,

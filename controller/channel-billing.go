@@ -762,7 +762,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		response["balance"] = result.Balance
 		response["balance_detail"] = result.Detail
 	} else {
-		response["raw_response"] = result.RawResponse
+		response["raw_response"] = common.PublicErrorFieldsJSON(result.RawResponse)
 	}
 	c.JSON(http.StatusOK, response)
 }

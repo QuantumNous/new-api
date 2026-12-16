@@ -427,7 +427,7 @@ func sendWaffoWebhookResponse(c *gin.Context, wh *core.WebhookHandler, success b
 	if success {
 		body, sig = wh.BuildSuccessResponse()
 	} else {
-		body, sig = wh.BuildFailedResponse(msg)
+		body, sig = wh.BuildFailedResponse(common.PublicErrorText(msg))
 	}
 	c.Header("X-SIGNATURE", sig)
 	c.Data(http.StatusOK, "application/json", []byte(body))

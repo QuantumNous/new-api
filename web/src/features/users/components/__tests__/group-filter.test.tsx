@@ -24,9 +24,10 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import i18next from 'i18next'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
@@ -55,7 +56,7 @@ afterEach(() => {
 async function renderUsers(initialEntry = '/users/') {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'premium'] } }
+      return { data: { success: true, data: ['default', 'image', 'premium'] } }
     }
     return {
       data: {
@@ -143,6 +144,29 @@ it('searches only the selected user group and lists all users again after the fi
     })
   )
   expect(router.state.location.search).not.toHaveProperty('group')
+})
+
+it('shows and searches a user group named like a translated unit key verbatim', async () => {
+  i18next.addResourceBundle('en', 'translation', { image: '张' }, true, true)
+  onTestFinished(() => {
+    i18next.removeResourceBundle('en', 'translation')
+    i18next.addResourceBundle('en', 'translation', {})
+  })
+  const user = userEvent.setup()
+  const { get } = await renderUsers()
+
+  await user.click(getGroupFilterTrigger())
+  const option = await screen.findByRole('option', { name: /^image/ })
+  expect(within(option).getByTitle('image')).toHaveTextContent('image')
+  await user.click(option)
+
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/user/search?keyword=&group=image&p=1&page_size=20'
+    )
+  )
+  expect(getGroupFilterTrigger()).toHaveTextContent('image')
+  expect(screen.queryByText('张')).not.toBeInTheDocument()
 })
 
 it('restores the user group filter from the page URL on load', async () => {

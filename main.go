@@ -263,6 +263,8 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+	} else if err := controller.WaitForAccountEmails(ctx); err != nil {
+		common.SysError(common.LogText("Timed out waiting for account emails during shutdown"))
 	}
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {

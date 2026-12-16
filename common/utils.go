@@ -266,7 +266,7 @@ func Max(a int, b int) int {
 }
 
 func MessageWithRequestId(message string, id string) string {
-	return fmt.Sprintf("%s (request id: %s)", message, id)
+	return fmt.Sprintf("%s (request id: %s)", PublicErrorText(message), id)
 }
 
 func RandomSleep() {
