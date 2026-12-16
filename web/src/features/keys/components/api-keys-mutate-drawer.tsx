@@ -584,6 +584,7 @@ export function ApiKeysMutateDrawer({
                           {...field}
                           type='number'
                           min='1'
+                          max='100'
                           placeholder={t('Number of keys to create')}
                           onChange={(e) =>
                             field.onChange(
