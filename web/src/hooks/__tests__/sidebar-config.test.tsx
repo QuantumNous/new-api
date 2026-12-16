@@ -234,3 +234,13 @@ describe('data dashboard sidebar visibility', () => {
     ])
   })
 })
+
+describe('disabled IQ tests navigation', () => {
+  it('omits /iq-tests from sidebar navigation items', () => {
+    const { result } = sidebarFor()
+    const urls = result.current
+      .flatMap((group) => group.items)
+      .map((item) => item.url)
+    expect(urls).not.toContain('/iq-tests')
+  })
+})

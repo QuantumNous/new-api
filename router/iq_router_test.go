@@ -16,7 +16,26 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestIQRoutesDisabledInApiRouter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, route := range engine.Routes() {
+		require.NotContains(t, route.Path, "/api/iq-tests")
+	}
+	for _, req := range []struct{ method, path string }{
+		{http.MethodGet, "/api/iq-tests/results"},
+		{http.MethodGet, "/api/iq-tests/config"},
+		{http.MethodPost, "/api/iq-tests/run"},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(req.method, req.path, nil))
+		require.Equal(t, http.StatusNotFound, w.Code, req.method+" "+req.path)
+	}
+}
+
 func TestIQRoutesAuthenticationAndPermissions(t *testing.T) {
+	t.Skip("IQ tests routes are temporarily disabled")
 	gin.SetMode(gin.TestMode)
 	oldDB, oldLog, oldRedis, oldMaster := model.DB, model.LOG_DB, common.RedisEnabled, common.IsMasterNode
 	oldSecret := common.SessionSecret

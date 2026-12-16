@@ -16,10 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { IQTestsPage } from '@/features/iq-tests'
+import { DASHBOARD_DEFAULT_SECTION } from '@/features/dashboard/section-registry'
 
 export const Route = createFileRoute('/_authenticated/iq-tests')({
-  component: IQTestsPage,
+  beforeLoad: () => {
+    throw redirect({
+      to: '/dashboard/$section',
+      params: { section: DASHBOARD_DEFAULT_SECTION },
+      replace: true,
+    })
+  },
 })
