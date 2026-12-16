@@ -16,9 +16,11 @@ import (
 	"net/textproto"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -30,8 +32,10 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const mockPlugin = `
@@ -83,6 +87,63 @@ func TestTaskAdaptorRejectsDeprecatedClientResponse(t *testing.T) {
 	require.NotNil(t, taskErr)
 	require.Error(t, taskErr.Error)
 	assert.Contains(t, taskErr.Error.Error(), "must not return clientResponse")
+}
+
+func TestTaskAdaptorBuildsMultipartFromJSON(t *testing.T) {
+	source := `
+export const meta = {apiVersion:1,key:"json-multipart",name:"JSON Multipart",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task"};
+export function buildSubmitRequest(ctx) {
+  const parts = [{name:"model",value:"m"},{name:"prompt",value:ctx.requestBody.prompt},{name:"tag",value:"first"},{name:"tag",value:"second"},{name:"empty",value:""}];
+  if (ctx.requestBody.reference) parts.push({name:"input_reference",fileRef:"request_file:input_reference"});
+  return {url:ctx.baseUrl+"/submit",headers:{"Content-Type":ctx.requestHeaders["Content-Type"]},bodyType:"multipart",parts};
+}
+export function parseSubmitResponse(){return {taskId:"1"}} export function buildQueryRequest(){return {url:"https://example.com"}} export function parseTaskResult(){return {status:"SUCCESS"}}
+`
+	plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	for _, testCase := range []struct {
+		name      string
+		reference bool
+		wantError string
+	}{
+		{name: "text fields"},
+		{name: "file reference requires an upload", reference: true, wantError: "multipart boundary not found"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			adaptor := New(plugin)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+			adaptor.Init(info)
+			request := map[string]any{"model": "m", "prompt": "paper plane", "reference": testCase.reference}
+			encoded, err := common.Marshal(request)
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewReader(encoded))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("task_request", request)
+
+			body, err := adaptor.BuildRequestBody(c, info)
+			if testCase.wantError != "" {
+				require.EqualError(t, err, testCase.wantError)
+				assert.Nil(t, body)
+				return
+			}
+			require.NoError(t, err)
+			upstreamRequest := httptest.NewRequest(http.MethodPost, "https://provider.example/submit", body)
+			require.NoError(t, adaptor.BuildRequestHeader(c, upstreamRequest, info))
+			assert.Equal(t, "application/json", c.GetHeader("Content-Type"))
+			mediaType, params, err := mime.ParseMediaType(upstreamRequest.Header.Get("Content-Type"))
+			require.NoError(t, err)
+			assert.Equal(t, "multipart/form-data", mediaType)
+			require.NotEmpty(t, params["boundary"])
+			require.NoError(t, upstreamRequest.ParseMultipartForm(1024))
+			t.Cleanup(func() { require.NoError(t, upstreamRequest.MultipartForm.RemoveAll()) })
+			assert.Equal(t, map[string][]string{
+				"model": {"m"}, "prompt": {"paper plane"}, "tag": {"first", "second"}, "empty": {""},
+			}, upstreamRequest.MultipartForm.Value)
+			assert.Empty(t, upstreamRequest.MultipartForm.File)
+			t.Log("JSON input produced a decodable multipart request with repeated and empty text fields")
+		})
+	}
 }
 
 func TestTaskAdaptorBuildsMultipartFromOpaqueFileReference(t *testing.T) {
@@ -435,7 +496,7 @@ export function parseSubmitResponse(){return {taskId:"one"}} export function bui
 	require.NotNil(t, taskErr)
 	assert.Equal(t, "plugin_request_invalid", taskErr.Code)
 	assert.True(t, taskErr.LocalError)
-	assert.Contains(t, taskErr.Message, "no such host")
+	assert.Equal(t, "Network connection failed or server not responding", taskErr.Message)
 	assert.NotContains(t, taskErr.Message, "private.example.com")
 	assert.NotContains(t, taskErr.Message, "assets.corp.internal")
 }
@@ -600,7 +661,7 @@ func TestTaskAdaptorHookFetchReachesRequestHostsOnly(t *testing.T) {
 		switch r.URL.Path {
 		case "/info":
 			assert.Equal(t, "Bearer key", r.Header.Get("Authorization"))
-			_, _ = w.Write([]byte(`{"from":"base"}`))
+			_, _ = fmt.Fprintf(w, `{"padding":"%s","from":"base"}`, strings.Repeat("x", 1<<20))
 		case "/moved":
 			http.Redirect(w, r, extra.URL+"/elsewhere", http.StatusFound)
 		default:
@@ -2143,9 +2204,13 @@ export function parseSubmitEvent(ctx,event,previous) {
   state.event = event.event; state.id = event.id;
   return {state:state,done:chunk.complete === true};
 }
-export function parseSubmitResponse(ctx,response){return {taskId:"vendor-document",taskData:response.body,immediate:{status:"SUCCESS"},state:{revision:1}};}
+export function parseSubmitResponse(ctx,response){
+  if(response.body && response.body.document==="unreadable") throw new Error("unreadable result");
+  return {taskId:"vendor-document",taskData:response.body,immediate:{status:"SUCCESS"},state:{revision:1}};
+}
 export function parseTaskResult(){return {status:"SUCCESS"};}
 export function buildQueryRequest(ctx){return {url:ctx.baseUrl+"/query"};}
+export function extractUsageOnSubmit(ctx,body){return {units:body.units};}
 export function extractUsageOnComplete(ctx,result,body){
   if(ctx.model!=="alias" || ctx.upstreamModel!=="document" || ctx.taskId!=="vendor-document" || ctx.publicTaskId!=="public-document" || ctx.state.revision!==1 || ctx.data.document!==body.document) throw new Error("invalid completion context");
   return {units:body.units};
@@ -2169,7 +2234,9 @@ func TestTaskSubmitStreamContract(t *testing.T) {
 		{"intermediate state limit", "data: {\"largeState\":true}\n\ndata: {\"resetState\":true}\n\n", "text/event-stream", false},
 		{"encoded state limit", "data: {\"escapedState\":true}\n\n", "text/event-stream", false},
 		{"event limit", "data: " + strings.Repeat("x", maxTaskPluginPersistedJSONBytes) + "\n\n", "text/event-stream", false},
-		{"wrong response type", "{}", "application/json", false},
+		// A gateway released before relayed streams answers a stream request
+		// on its native route with one JSON body.
+		{"JSON reply to a stream request", `{"document":"helloworld","units":3,"event":"message","id":"doc-1"}`, "application/json", true},
 		{"undeclared stream", "data: {}\n\n", "text/event-stream", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2205,6 +2272,167 @@ func TestTaskSubmitStreamContract(t *testing.T) {
 	}
 }
 
+// A native route's client receives every upstream event as the vendor framed
+// it, and once one has arrived the submission settles instead of failing. The
+// plugin's usage settles it only when the upstream finished the stream; a
+// stream that broke off, or whose result the plugin cannot read, keeps the
+// reserved charge for both pricing modes. A stream that relayed nothing still
+// fails.
+func TestTaskSubmitStreamRelaysToNativeClients(t *testing.T) {
+	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	const first = "data: {\"part\":\"a\",\"units\":1}\n\n"
+	nativeSubmit := func(t *testing.T, body io.Reader) (*TaskAdaptor, *relaycommon.RelayInfo, *httptest.ResponseRecorder, *channel.TaskSubmitResponse, *taskdto.TaskError) {
+		info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "document", ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-document"}}
+		adaptor := New(plugin)
+		adaptor.Init(info)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/compile", nil)
+		c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Method: http.MethodPost, Path: "/compile", Type: pluginruntime.RouteTypeSubmit}})
+		c.Set("task_request", map[string]any{})
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		_, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		parsed, taskErr := adaptor.ParseResponse(c, &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body)}, info)
+		return adaptor, info, recorder, parsed, taskErr
+	}
+	for _, tc := range []struct {
+		name, body string
+		breaks     bool
+		// wantFacts nil: the reserved charge stands.
+		wantFacts map[string]any
+		wantTask  string
+	}{
+		{"completed", ": ping\n\nid: 1\n" + first + "data: {\"part\":\"b\",\"units\":2,\"complete\":true}\n\n", false, map[string]any{"units": float64(2)}, "vendor-document"},
+		{"closed by the upstream", first, false, map[string]any{"units": float64(1)}, "vendor-document"},
+		{"broken off", first, true, nil, "vendor-document"},
+		{"hook failure on the first event", "data: {\"error\":true}\n\n", false, nil, "vendor-document"},
+		{"hook failure after an event", first + "event: error\ndata: {\"error\":true}\n\n", false, nil, "vendor-document"},
+		{"unreadable result", "data: {\"part\":\"unreadable\",\"units\":1,\"complete\":true}\n\n", false, nil, "public-document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body io.Reader = strings.NewReader(tc.body)
+			if tc.breaks {
+				body = io.MultiReader(body, iotest.ErrReader(io.ErrUnexpectedEOF))
+			}
+			adaptor, info, recorder, parsed, taskErr := nativeSubmit(t, body)
+			require.Nil(t, taskErr)
+			assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+			assert.Equal(t, tc.body, recorder.Body.String(), "the client receives the events as the vendor framed them")
+			require.NotNil(t, parsed.Immediate)
+			assert.Equal(t, "SUCCESS", parsed.Immediate.Status)
+			assert.Equal(t, tc.wantTask, parsed.UpstreamTaskID)
+			assert.Equal(t, tc.wantFacts, parsed.Immediate.UsageFacts)
+			ratios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData)
+			if tc.wantFacts == nil {
+				assert.Nil(t, ratios, "per-call pricing keeps the reservation too")
+			} else {
+				assert.Equal(t, map[string]float64{"units": tc.wantFacts["units"].(float64)}, ratios)
+			}
+		})
+	}
+
+	t.Run("a stream that relayed nothing still fails", func(t *testing.T) {
+		_, _, recorder, _, taskErr := nativeSubmit(t, strings.NewReader("data: {\"part\":\"a\""))
+		require.NotNil(t, taskErr)
+		assert.True(t, taskErr.NoRetry)
+		assert.Empty(t, recorder.Body.String())
+	})
+
+	// A downstream gateway relaying this gateway's stream must see the same
+	// end, so a stream that broke off reaches the client cut off.
+	for _, tc := range []struct {
+		name    string
+		breaks  bool
+		wantErr error
+	}{
+		{"the client's stream ends cleanly when the upstream finished it", false, nil},
+		{"the client's stream is cut off when the upstream's broke off", true, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "document", ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-document"}}
+				adaptor := New(plugin)
+				adaptor.Init(info)
+				c, _ := gin.CreateTestContext(w)
+				c.Request = r
+				c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Method: http.MethodPost, Path: "/compile", Type: pluginruntime.RouteTypeSubmit}})
+				c.Set("task_request", map[string]any{})
+				require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+				var body io.Reader = strings.NewReader(first)
+				if tc.breaks {
+					body = io.MultiReader(body, iotest.ErrReader(io.ErrUnexpectedEOF))
+				}
+				_, taskErr := adaptor.ParseResponse(c, &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body)}, info)
+				assert.Nil(t, taskErr)
+			}))
+			defer server.Close()
+			resp, err := http.Post(server.URL+"/compile", "application/json", nil)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			received, err := io.ReadAll(resp.Body)
+			assert.Equal(t, first, string(received))
+			if tc.wantErr == nil {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTaskSubmitReplyLimitFollowsResultRetention(t *testing.T) {
+	source := strings.Replace(mockPlugin, `taskData: {accepted: true, status: resp.statusCode},`,
+		`taskData: resp.body, state: resp.body.data, immediate: resp.body.pending ? null : {status: "SUCCESS"},`, 1)
+	plugin, err := pluginruntime.CompilePlugin(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	previous := constant.MaxFileDownloadMB
+	constant.MaxFileDownloadMB = 2
+	t.Cleanup(func() { constant.MaxFileDownloadMB = previous })
+	discard := false
+	for _, tc := range []struct {
+		name     string
+		protocol string
+		retain   *bool
+		size     int
+		pending  bool
+		wantErr  string
+	}{
+		{"retained native reply", "", nil, (1 << 20) + 1, false, "task submit response exceeds size limit"},
+		{"inline native reply", "", &discard, 2 << 20, false, ""},
+		{"inline image reply", pluginruntime.ProtocolOpenAIImage, nil, 2 << 20, false, ""},
+		{"image above download limit", pluginruntime.ProtocolOpenAIImage, nil, (2 << 20) + 1, false, "task submit response exceeds size limit"},
+		{"asynchronous image snapshot", pluginruntime.ProtocolOpenAIImage, nil, (1 << 20) + 1, true, "task data exceeds size limit"},
+		{"retained video reply", "openai_video", nil, (1 << 20) + 1, false, "task submit response exceeds size limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+			adaptor := New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			if tc.protocol == "" {
+				c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Type: pluginruntime.RouteTypeSubmit, RetainResult: tc.retain}})
+			} else {
+				c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Plugin: plugin, Protocol: tc.protocol})
+			}
+			const prefix = `{"data":[{"b64_json":"`
+			suffix := fmt.Sprintf(`"}],"id":"upstream-1","pending":%t}`, tc.pending)
+			body := prefix + strings.Repeat("A", tc.size-len(prefix)-len(suffix)) + suffix
+			parsed, taskErr := adaptor.ParseResponse(c, &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, info)
+			if tc.wantErr != "" {
+				require.NotNil(t, taskErr)
+				assert.ErrorContains(t, taskErr.Error, tc.wantErr)
+				return
+			}
+			require.Nil(t, taskErr)
+			assert.Len(t, parsed.TaskData, tc.size)
+			assert.Empty(t, parsed.PluginState, "an inline result still has a 1 MiB state limit")
+		})
+	}
+}
+
 func TestTaskSubmitStreamCancellationClosesReader(t *testing.T) {
 	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
 	require.NoError(t, err)
@@ -2212,7 +2440,7 @@ func TestTaskSubmitStreamCancellationClosesReader(t *testing.T) {
 	defer writer.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = New(plugin).readSubmitEvents(ctx, &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil)
+	_, _, err = New(plugin).readSubmitEvents(ctx, &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil, submitEventStream{frameLimit: maxTaskPluginPersistedJSONBytes})
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = writer.Write([]byte("data: {}\n\n"))
 	require.Error(t, err)
@@ -2226,7 +2454,7 @@ func TestTaskSubmitStreamIdleTimeout(t *testing.T) {
 	require.NoError(t, err)
 	reader, writer := io.Pipe()
 	defer writer.Close()
-	_, err = New(plugin).readSubmitEvents(t.Context(), &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil)
+	_, _, err = New(plugin).readSubmitEvents(t.Context(), &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil, submitEventStream{frameLimit: maxTaskPluginPersistedJSONBytes})
 	require.ErrorContains(t, err, "idle timeout")
 }
 
@@ -2460,6 +2688,28 @@ export function parseSubmitEventDelta(ctx,event,previous) {
 		})
 	}
 
+	t.Run("invalid changes after a relayed event keep the reservation", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "document", ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-document"}}
+		adaptor := New(plugin)
+		adaptor.Init(info)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/compile", nil)
+		c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin, Route: pluginruntime.Route{Method: http.MethodPost, Path: "/compile", Type: pluginruntime.RouteTypeSubmit}})
+		c.Set("task_request", map[string]any{})
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		stream := "data: " + first + "\n\ndata: {\"changes\":[{\"op\":\"append\",\"path\":[\"document\"],\"value\":\"x\"}]}\n\n"
+		response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}
+		parsed, taskErr := adaptor.ParseResponse(c, response, info)
+		require.Nil(t, taskErr)
+		assert.Equal(t, stream, recorder.Body.String())
+		require.NotNil(t, parsed.Immediate)
+		assert.Equal(t, "SUCCESS", parsed.Immediate.Status)
+		assert.Nil(t, parsed.TaskData, "a half-applied result is never published")
+		assert.Nil(t, parsed.Immediate.UsageFacts)
+		assert.Nil(t, adaptor.AdjustBillingOnSubmit(info, parsed.TaskData))
+	})
+
 	t.Run("delta hook exported without the declaration", func(t *testing.T) {
 		undeclared := strings.Replace(source, `requiredCapabilities:["submit-sse-delta@1"],`, "", 1)
 		undeclared = strings.Replace(undeclared, "export function parseSubmitEvent(", "function unusedSnapshotHook(", 1)
@@ -2646,4 +2896,135 @@ func TestTaskAdaptorChainsSunoBatchFetchThroughNewAPIUpstream(t *testing.T) {
 	require.Contains(t, results, "task_up_public")
 	assert.Equal(t, "SUCCESS", results["task_up_public"].TaskInfo.Status)
 	assert.Equal(t, []string{"POST /suno/submit/MUSIC", "POST /suno/fetch"}, seen)
+}
+
+// When distribution binds another candidate of a shared native route, that
+// plugin decodes the request again, reading the parameters under its own
+// names, and must resolve the same model.
+func TestTaskAdaptorReDecodesReboundNativeRouteCandidate(t *testing.T) {
+	sourceFor := func(key, model, param string) string {
+		return fmt.Sprintf(`
+export const meta = {apiVersion:1,key:%q,name:%q,version:"1.0.0",author:{name:"Test"},models:["claimed-model","drifted-model"],fetchMode:"per_task",
+	routes:[{method:"POST",path:"/probe/v1/jobs/:%s",type:"submit",action:"route-action",decode:"createJob",render:"jobCreated"}]};
+export const native = {
+	createJob(ctx){return {kind:"submit",model:%q,action:"by-"+%q,requestBody:{by:%q,param:ctx.params[%q]}};},
+	jobCreated(ctx,task){return task;},
+};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit",method:"POST",body:ctx.requestBody}}
+export function parseSubmitResponse(){return {taskId:"one"}}
+export function buildQueryRequest(){return {url:"https://provider.example"}}
+export function parseTaskResult(){return {status:"SUCCESS"}}
+`, key, key, param, model, key, key, param)
+	}
+	// The second decode matches its model as the first did: a channel alias
+	// or a case variant names the same task as the prepared name.
+	previousDB := model.DB
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB = database
+	t.Cleanup(func() {
+		model.DB = previousDB
+		model.InitChannelCache()
+	})
+	require.NoError(t, database.AutoMigrate(&model.Channel{}))
+	require.NoError(t, database.Create(&model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Key: "key",
+		Models: "claimed-alias", ModelMapping: common.GetPointer(`{"claimed-alias":"claimed-model"}`)}).Error)
+	model.InitChannelCache()
+	for _, testCase := range []struct {
+		name, betaModel, prepared string
+		wantError                 bool
+	}{
+		{name: "same model", betaModel: "claimed-model", prepared: "claimed-model"},
+		{name: "model drift", betaModel: "drifted-model", prepared: "claimed-model", wantError: true},
+		{name: "same channel alias", betaModel: "claimed-alias", prepared: "claimed-alias"},
+		{name: "case variant", betaModel: "CLAIMED-MODEL", prepared: "claimed-model"},
+		{name: "declared name for a prepared alias", betaModel: "claimed-model", prepared: "claimed-alias", wantError: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			registry := pluginruntime.NewRegistry()
+			_, err := registry.Register(sourceFor("route-alpha", "claimed-model", "kind"), pluginruntime.Options{})
+			require.NoError(t, err)
+			beta, err := registry.Register(sourceFor("route-beta", testCase.betaModel, "variant"), pluginruntime.Options{})
+			require.NoError(t, err)
+			generation := registry.Generation()
+			candidates := generation.LookupDeclaredRoutes("POST", "/probe/v1/jobs/:x")
+			require.Len(t, candidates, 2)
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/probe/v1/jobs/video", nil)
+			c.Params = gin.Params{{Key: "s3", Value: "video"}}
+			c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Generation: generation, Plugin: beta, Route: candidates[1].Route, Candidates: candidates})
+			c.Set(pluginruntime.ContextKeyRouteRequest, pluginruntime.RouteRequestContext{
+				Params: map[string]string{"kind": "video"}, Body: map[string]any{"kind": "json", "value": map[string]any{}},
+				RequestBody: map[string]any{"by": "route-alpha", "param": "video"},
+			})
+			c.Set("task_request", map[string]any{"by": "route-alpha", "param": "video"})
+			c.Set("task_action", "by-route-alpha")
+			c.Set("resolved_task_model", testCase.prepared)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, OriginModelName: testCase.prepared}
+			adaptor := New(beta)
+			adaptor.Init(info)
+
+			taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+
+			if testCase.wantError {
+				require.NotNil(t, taskErr)
+				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+				assert.Contains(t, taskErr.Message, "pinned model")
+				return
+			}
+			require.Nil(t, taskErr)
+			assert.Equal(t, map[string]any{"by": "route-beta", "param": "video"}, c.MustGet("task_request"))
+			assert.Equal(t, "by-route-beta", c.GetString("task_action"))
+			assert.Equal(t, "by-route-beta", info.Action)
+			assert.Equal(t, map[string]string{"variant": "video"}, c.MustGet(pluginruntime.ContextKeyRouteRequest).(pluginruntime.RouteRequestContext).Params)
+		})
+	}
+}
+
+// buildContentRequest may address the artifact's bytes inside a JSON reply;
+// the path follows the JSON change path rules and the media type must fit a
+// header.
+func TestTaskAdaptorBuildContentRequestPassesContentPath(t *testing.T) {
+	descriptorFor := func(contentPath, mimeType string) string {
+		return strings.Replace(mockPlugin, `export function listArtifacts() { return []; }
+export function buildContentRequest() { throw new Error("artifact_not_found"); }`, `export function listArtifacts() { return [{key: "video", type: "video"}]; }
+export function buildContentRequest(ctx) {
+  return {url: ctx.baseUrl + "/operations:fetch", method: "POST", body: {operationName: "op"}, responseType: "json", contentPath: `+contentPath+`, mimeType: `+mimeType+`};
+}`, 1)
+	}
+	task := &model.Task{TaskID: "task", Status: model.TaskStatusSuccess, Data: []byte(`{}`)}
+	for _, testCase := range []struct {
+		name, contentPath, mimeType string
+		wantError                   string
+	}{
+		{name: "operation video bytes", contentPath: `["response", "videos", 0, "bytesBase64Encoded"]`, mimeType: `"video/mp4"`},
+		{name: "too deep", contentPath: `Array.from({length: 33}, function() { return "a"; })`, mimeType: `"video/mp4"`, wantError: "at most 32 segments"},
+		{name: "negative index", contentPath: `["response", -1]`, mimeType: `"video/mp4"`, wantError: "non-negative integers"},
+		{name: "fractional index", contentPath: `["response", 1.5]`, mimeType: `"video/mp4"`, wantError: "non-negative integers"},
+		{name: "object segment", contentPath: `["response", {}]`, mimeType: `"video/mp4"`, wantError: "strings or integers"},
+		{name: "header injection", contentPath: `["response"]`, mimeType: `"video/mp4\r\nX-Injected: 1"`, wantError: "invalid artifact mimeType"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			plugin, err := pluginruntime.NewRegistry().Register(descriptorFor(testCase.contentPath, testCase.mimeType), pluginruntime.Options{})
+			require.NoError(t, err)
+			adaptor := New(plugin)
+			adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", ApiKey: "key"}})
+
+			descriptor, err := adaptor.BuildContentRequest(t.Context(), task, "video", channel.TaskArtifactClientRequest{Method: http.MethodHead})
+
+			if testCase.wantError != "" {
+				require.ErrorContains(t, err, testCase.wantError)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodPost, descriptor.Method)
+			assert.JSONEq(t, `{"operationName":"op"}`, string(descriptor.Body))
+			require.Len(t, descriptor.ContentPath, 4)
+			assert.Equal(t, []any{"response", "videos"}, descriptor.ContentPath[:2])
+			assert.EqualValues(t, 0, descriptor.ContentPath[2])
+			assert.Equal(t, "bytesBase64Encoded", descriptor.ContentPath[3])
+			assert.Equal(t, "video/mp4", descriptor.MimeType)
+		})
+	}
 }

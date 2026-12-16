@@ -37,6 +37,7 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
+            pluginkit/go.sum
 
       - name: Create frontend embed placeholder
         run: |
@@ -54,6 +55,10 @@ jobs:
         working-directory: tokenkit
         run: go vet ./...
 
+      - name: Vet pluginkit independently
+        working-directory: pluginkit
+        run: go vet ./...
+
       - name: Build root module
         run: go build ./...
 
@@ -65,7 +70,11 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
-      - name: Test root, relaykit, and tokenkit modules
+      - name: Build pluginkit independently
+        working-directory: pluginkit
+        run: go build ./...
+
+      - name: Test root, relaykit, tokenkit, and pluginkit modules
         run: make test
 
   frontend:
@@ -87,13 +96,13 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.0'
+          bun-version: '1.4.4'
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Typecheck
-        run: bun run typecheck
+        run: bun check -b
 
       - name: Test
         run: bun run test

@@ -18,13 +18,13 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 		Platform:   string(task.Platform),
 		Status:     string(task.Status),
 		Progress:   task.Progress,
-		FailReason: task.FailReason,
+		FailReason: task.PublicFailReason(),
 		CreatedAt:  createdAt,
 		UpdatedAt:  task.UpdatedAt,
 		FinishedAt: task.FinishTime,
 	}
 	if len(task.Data) > 0 {
-		if err := common.Unmarshal(task.Data, &view.Data); err != nil {
+		if err := common.Unmarshal(task.PublicData(), &view.Data); err != nil {
 			return dto.TaskView{}, err
 		}
 		view.Data = replacePrivateTaskID(view.Data, task.PrivateData.UpstreamTaskID, task.TaskID)

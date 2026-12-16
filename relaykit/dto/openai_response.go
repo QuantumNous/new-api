@@ -126,10 +126,38 @@ func (c *ChatCompletionsStreamResponseChoiceDelta) SetReasoningContent(s string)
 
 type ToolCallResponse struct {
 	// Index is not nil only in chat completion chunk object
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     any              `json:"type"`
-	Function FunctionResponse `json:"function"`
+	Index    *int                    `json:"index,omitempty"`
+	ID       string                  `json:"id,omitempty"`
+	Type     any                     `json:"type"`
+	Function FunctionResponse        `json:"function"`
+	Custom   *CustomToolCallResponse `json:"custom,omitempty"`
+}
+
+func (c ToolCallResponse) MarshalJSON() ([]byte, error) {
+	if c.Custom != nil &&
+		c.Function.Description == "" &&
+		c.Function.Name == "" &&
+		c.Function.Parameters == nil &&
+		c.Function.Arguments == "" {
+		return kitutil.Marshal(struct {
+			Index  *int                    `json:"index,omitempty"`
+			ID     string                  `json:"id,omitempty"`
+			Type   any                     `json:"type,omitempty"`
+			Custom *CustomToolCallResponse `json:"custom"`
+		}{
+			Index:  c.Index,
+			ID:     c.ID,
+			Type:   c.Type,
+			Custom: c.Custom,
+		})
+	}
+	type Alias ToolCallResponse
+	return kitutil.Marshal((*Alias)(&c))
+}
+
+type CustomToolCallResponse struct {
+	Name  string `json:"name,omitempty"`
+	Input string `json:"input"`
 }
 
 func (c *ToolCallResponse) SetIndex(i int) {
@@ -184,6 +212,9 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
+			if c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom != nil {
+				c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom.Name = ""
+			}
 		}
 	}
 }
@@ -273,6 +304,10 @@ type InputTokenDetails struct {
 	TextTokens              int                     `json:"text_tokens"`
 	AudioTokens             int                     `json:"audio_tokens"`
 	ImageTokens             int                     `json:"image_tokens"`
+	// CacheCreationInputTokens is already included in prompt_tokens. Billing
+	// takes the larger of this value, CacheWriteTokens, and CachedCreationTokens,
+	// and does not add them.
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 }
 
 // CacheWriteTokenDetails is OpenAI's split of cache writes by lifetime. The
@@ -325,13 +360,14 @@ func (d InputTokenDetails) Clone() InputTokenDetails {
 }
 
 // CacheCreationTokensTotal returns the cache-write token count regardless of
-// which field the upstream reported it in: Claude-derived conversions populate
-// CachedCreationTokens while OpenAI reports cache_write_tokens natively. Both
-// are billed at the cache-creation price; when both are present the larger
-// value wins so the same tokens are never double-counted. Negative upstream
-// values are clamped to zero so they can never lower a charge.
+// which field the upstream reported it in. Claude-derived conversions populate
+// CachedCreationTokens, OpenAI reports cache_write_tokens, and OpenAI-compatible
+// explicit cache reports cache_creation_input_tokens. All are billed at the
+// cache-creation price. When more than one is present the larger value wins so
+// the same tokens are never double-counted. Negative upstream values are
+// clamped to zero so they can never lower a charge.
 func (d InputTokenDetails) CacheCreationTokensTotal() int {
-	total := max(d.CacheWriteTokens, d.CachedCreationTokens)
+	total := max(d.CacheWriteTokens, d.CachedCreationTokens, d.CacheCreationInputTokens)
 	if total < 0 {
 		return 0
 	}
@@ -561,6 +597,14 @@ func (r *ResponsesOutput) ArgumentsString() string {
 		return ""
 	}
 	return ResponsesArgumentsString(r.Arguments)
+}
+
+// InputString returns custom tool call input in the string form expected by Chat Completions.
+func (r *ResponsesOutput) InputString() string {
+	if r == nil {
+		return ""
+	}
+	return ResponsesArgumentsString(r.Input)
 }
 
 // ResponsesArgumentsString returns function call arguments in the string form expected by Chat Completions.

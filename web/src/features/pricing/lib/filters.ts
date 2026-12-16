@@ -18,13 +18,17 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   SORT_OPTIONS,
+  MODEL_ORDER_SORTS,
   FILTER_ALL,
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
   ENDPOINT_TYPES,
+  type QuotaTypeOption,
   type SortOption,
 } from '../constants'
-import type { PricingModel } from '../types'
+import type { ModelOrder, PricingModel } from '../types'
+import { compileBillingExpression } from './billing-expression/parser'
+import { visitExpression } from './billing-expression/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
@@ -32,6 +36,7 @@ import {
   isUnconfiguredTaskUsageModel,
 } from './dynamic-price'
 import { isTokenBasedModel } from './model-helpers'
+import { withBasePricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
 
 // ----------------------------------------------------------------------------
@@ -79,6 +84,40 @@ export function filterByGroup(
   return models.filter((m) => m.enable_groups?.includes(group))
 }
 
+/** Pricing category of the active configuration, shared by filters and counts. */
+export function getModelQuotaType(
+  listedModel: PricingModel
+): Exclude<QuotaTypeOption, 'all'> | undefined {
+  const model = withBasePricing(listedModel)
+  // Task-usage models retain their own category.
+  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+
+  if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
+    const compiled = compileBillingExpression(model.billing_expr)
+    if (compiled.status === 'ready') {
+      if (!compiled.functions.has('fixed')) return QUOTA_TYPES.TOKEN
+
+      // Only models whose pricing leaves are all fixed count as per-request.
+      let hasTokenPricing = false
+      visitExpression(compiled.ast, (node) => {
+        if (node.kind !== 'call' || node.name !== 'tier') return
+        const price = node.args[1]
+        if (price.kind !== 'call' || price.name !== 'fixed') {
+          hasTokenPricing = true
+        }
+      })
+      return hasTokenPricing ? QUOTA_TYPES.TOKEN : QUOTA_TYPES.REQUEST
+    }
+  }
+
+  // Preserve legacy classification when the expression cannot be parsed.
+  if (model.quota_type === QUOTA_TYPE_VALUES.TOKEN) return QUOTA_TYPES.TOKEN
+  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
+    return QUOTA_TYPES.REQUEST
+  }
+  return undefined
+}
+
 /**
  * Filter models by quota type
  */
@@ -87,17 +126,7 @@ export function filterByQuotaType(
   quotaType: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
-  // Task-usage models form their own bucket, disjoint from token/request.
-  if (quotaType === QUOTA_TYPES.TASK) {
-    return models.filter((m) => hasTaskUsageSchema(m))
-  }
-  const targetType =
-    quotaType === QUOTA_TYPES.TOKEN
-      ? QUOTA_TYPE_VALUES.TOKEN
-      : QUOTA_TYPE_VALUES.REQUEST
-  return models.filter(
-    (m) => m.quota_type === targetType && !hasTaskUsageSchema(m)
-  )
+  return models.filter((model) => getModelQuotaType(model) === quotaType)
 }
 
 /**
@@ -132,9 +161,10 @@ const PRICE_SORTS: Partial<
  * model has no price of that kind.
  */
 function getSortPrice(
-  model: PricingModel,
+  listedModel: PricingModel,
   kind: SortPriceKind
 ): number | undefined {
+  const model = withBasePricing(listedModel)
   if (kind === 'request') {
     const example = getCardExamplePrice(model, { tokenUnit: 'M' })
     if (example) return example.total
@@ -160,12 +190,32 @@ function getSortPrice(
   return calculateTokenPrice(model, kind, 1)
 }
 
+function compareModelNames(a: PricingModel, b: PricingModel): number {
+  return (a.model_name || '').localeCompare(b.model_name || '')
+}
+
+/**
+ * Orders models for the usage sorts of the model square: most used first,
+ * equal usage in plain string order like the server's list, and models
+ * without usage by name like the rest of the square.
+ */
+export function compareModelUsage(
+  a: { name: string; usage: number },
+  b: { name: string; usage: number }
+): number {
+  if (a.usage !== b.usage) return b.usage - a.usage
+  if (a.usage === 0) return a.name.localeCompare(b.name)
+  if (a.name === b.name) return 0
+  return a.name < b.name ? -1 : 1
+}
+
 /**
  * Sort models by specified option
  */
 export function sortModels(
   models: PricingModel[],
-  sortBy: string
+  sortBy: string,
+  modelOrder?: ModelOrder
 ): PricingModel[] {
   const sorted = [...models]
 
@@ -187,11 +237,21 @@ export function sortModels(
     return sorted
   }
 
+  if (MODEL_ORDER_SORTS.has(sortBy)) {
+    // Models missing from the order follow it by name
+    const order = modelOrder?.[sortBy as keyof ModelOrder] ?? []
+    const rank = new Map(order.map((name, index) => [name, index]))
+    sorted.sort(
+      (a, b) =>
+        (rank.get(a.model_name) ?? order.length) -
+          (rank.get(b.model_name) ?? order.length) || compareModelNames(a, b)
+    )
+    return sorted
+  }
+
   switch (sortBy) {
     case SORT_OPTIONS.NAME:
-      sorted.sort((a, b) =>
-        (a.model_name || '').localeCompare(b.model_name || '')
-      )
+      sorted.sort(compareModelNames)
       break
   }
 
@@ -211,6 +271,7 @@ export function filterAndSortModels(
     endpointType: string
     tag: string
     sortBy: string
+    modelOrder?: ModelOrder
   }
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
@@ -219,7 +280,7 @@ export function filterAndSortModels(
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy)
+  result = sortModels(result, filters.sortBy, filters.modelOrder)
 
   return result
 }
@@ -250,7 +311,7 @@ export function extractAllTags(models: PricingModel[]): string[] {
     }
   })
 
-  return Array.from(tagSet).sort((a, b) => a.localeCompare(b))
+  return [...tagSet].sort((a, b) => a.localeCompare(b))
 }
 
 /**

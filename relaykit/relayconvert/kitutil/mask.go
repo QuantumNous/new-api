@@ -4,9 +4,10 @@ import (
 	"maps"
 	"net"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/MoeForge/moego/regexp"
 )
 
 var (
@@ -15,11 +16,11 @@ var (
 	// keeps its delimiters. Apostrophes and parentheses are valid inside a URL;
 	// the caller trims them, like other punctuation, only when they trail it.
 	maskURLPattern = regexp.MustCompile(`(?:https?|wss?)://[^\s"<>{}]+`)
-	maskIPPattern  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	maskIPPattern  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b(?::[0-9]+)?`)
 	// maskBracketedIPv6Pattern matches the bracketed form Go network errors use
 	// for IPv6 addresses, as in "dial tcp [2001:db8::1]:443", with an optional
 	// zone; the caller confirms the content parses as an IP.
-	maskBracketedIPv6Pattern = regexp.MustCompile(`\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(%[^\]\s]*)?\]`)
+	maskBracketedIPv6Pattern = regexp.MustCompile(`\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(%[^\]\s]*)?\](?::[0-9]+)?`)
 	// maskApiKeyPattern matches patterns like 'api_key:xxx' or "api_key:xxx" to mask the API key value
 	maskApiKeyPattern = regexp.MustCompile(`(['"]?)api_key:([^\s'"]+)(['"]?)`)
 )
@@ -55,7 +56,7 @@ func maskHostForURL(host string) string {
 func maskHostForPlainDomain(domain string) string {
 	parts := strings.Split(domain, ".")
 	if len(parts) < 2 {
-		return domain
+		return "***"
 	}
 	tail := maskHostTail(parts)
 	numStars := max(len(parts)-len(tail), 1)
@@ -95,7 +96,7 @@ func maskURLQuery(rawQuery string) string {
 // Example with upstream https://api.upstream.example.com:
 // https://api.upstream.example.com/v1/chat?key=secret -> https://***.com/***/***?key=***
 // lookup api.upstream.example.com -> lookup ***.***.***.com
-// dial tcp 192.168.1.1:443 -> dial tcp ***.***.***.***:443
+// dial tcp 192.168.1.1:443 -> dial tcp ***.***.***.***
 // https://docs.example.org/errors -> unchanged
 // https://auth.example.org/token?client_secret=s -> https://auth.example.org/token?client_secret=***
 func MaskSensitiveInfo(str string, upstreamURLs ...string) string {
@@ -123,14 +124,9 @@ func MaskSensitiveInfo(str string, upstreamURLs ...string) string {
 	}
 	// Mask URLs on an upstream host, and the query values of every other URL
 	str = maskURLPattern.ReplaceAllStringFunc(str, func(match string) string {
-		urlStr := match
-		for urlStr != "" {
-			last := urlStr[len(urlStr)-1]
-			if strings.IndexByte(".,;:!?'", last) < 0 && (last != ')' || strings.Count(urlStr, "(") >= strings.Count(urlStr, ")")) {
-				break
-			}
-			urlStr = urlStr[:len(urlStr)-1]
-		}
+		// Trailing punctuation belongs to the surrounding text and is kept
+		// outside the masked URL.
+		urlStr := strings.TrimRight(match, ".,;:!?')")
 		suffix := match[len(urlStr):]
 		u, err := url.Parse(urlStr)
 		if err != nil {
@@ -164,9 +160,6 @@ func MaskSensitiveInfo(str string, upstreamURLs ...string) string {
 		maskedHost := maskHostForURL(host)
 		if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
 			maskedHost = "***.***.***.***"
-		}
-		if port := u.Port(); port != "" {
-			maskedHost += ":" + port
 		}
 
 		result := u.Scheme + "://" + maskedHost
@@ -213,8 +206,8 @@ func MaskSensitiveInfo(str string, upstreamURLs ...string) string {
 		if net.ParseIP(host) != nil {
 			continue
 		}
-		hostPattern := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(host) + `\b`)
-		str = hostPattern.ReplaceAllStringFunc(str, maskHostForPlainDomain)
+		hostPattern := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(host) + `\b(?:\.?:[0-9]+)?`)
+		str = hostPattern.ReplaceAllLiteralString(str, maskHostForPlainDomain(host))
 	}
 
 	return str

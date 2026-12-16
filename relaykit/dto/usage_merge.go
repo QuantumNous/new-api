@@ -48,6 +48,7 @@ func MergeUsageNonZero(current *Usage, incoming *Usage) *Usage {
 		if details.CachedTokens > 0 ||
 			details.CachedCreationTokens > 0 ||
 			details.CacheWriteTokens > 0 ||
+			details.CacheCreationInputTokens > 0 ||
 			details.TextTokens > 0 ||
 			details.AudioTokens > 0 ||
 			details.ImageTokens > 0 || details.CachedTokensDetails != nil ||
@@ -202,6 +203,10 @@ func MergeClaudeUsageNonZero(current *ClaudeUsage, incoming *ClaudeUsage) *Claud
 			merged.ServerToolUse.ToolSearchRequests = incoming.ServerToolUse.ToolSearchRequests
 		}
 	}
+	if incoming.OutputTokensDetails != nil {
+		outputTokensDetails := *incoming.OutputTokensDetails
+		merged.OutputTokensDetails = &outputTokensDetails
+	}
 	// cloneClaudeUsage strips BillingUsage so a nested Claude snapshot cannot
 	// recurse. Restore the client-visible sidecar here: incoming wins when
 	// present (authoritative/upstream), otherwise keep current's.
@@ -319,6 +324,9 @@ func mergeInputTokenDetails(current *InputTokenDetails, incoming InputTokenDetai
 	}
 	if incoming.CacheWriteTokens > 0 {
 		current.CacheWriteTokens = incoming.CacheWriteTokens
+	}
+	if incoming.CacheCreationInputTokens > 0 {
+		current.CacheCreationInputTokens = incoming.CacheCreationInputTokens
 	}
 	if incoming.CacheWriteTokensDetails != nil {
 		// A detached copy; like the scalar counts, a later zero keeps the

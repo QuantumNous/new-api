@@ -190,7 +190,7 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 			for rows.Next() {
 				var rpID *string
 				if err := rows.Scan(&rpID); err != nil {
-					return err
+					return reportDirectDatabaseError(tx, err)
 				}
 				if rpID == nil || *rpID == "" {
 					change.UnknownCredentials++
@@ -199,10 +199,10 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 				}
 			}
 			if err := rows.Err(); err != nil {
-				return err
+				return reportDirectDatabaseError(tx, err)
 			}
 			if err := rows.Close(); err != nil {
-				return err
+				return reportDirectDatabaseError(tx, err)
 			}
 		}
 		change.ConfirmationRequired = change.AffectedCredentials > 0 || change.UnknownCredentials > 0
@@ -240,6 +240,7 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 	if err != nil {
 		return change, err
 	}
+	BumpSyncTopic(SyncTopicOptions)
 	applyPasskeyDomainOptions(values)
 	for key, value := range values {
 		if !IsPasskeyDomainOption(key) {

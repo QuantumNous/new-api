@@ -2,19 +2,17 @@ package relay
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -23,9 +21,8 @@ import (
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
-	if info.Request != nil && (needSensitiveCheck || constant.CountToken) {
+	if info.Request != nil && constant.CountToken {
 		meta = info.Request.GetTokenCountMeta()
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
@@ -38,15 +35,6 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 			meta.MaxTokens = int(lo.FromPtr(request.MaxTokens))
 		case *dto.ImageRequest:
 			meta = request.GetTokenCountMeta()
-		}
-	}
-
-	if needSensitiveCheck && meta != nil {
-		if contains, words := service.CheckSensitiveText(meta.CombineText); contains {
-			service.RequestPolicy(c).AddEvent(service.PolicyEvent{ErrorCode: string(types.ErrorCodeSensitiveWordsDetected), ErrorSource: "local", Decision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "global"}, Health: "unchanged"})
-			message := fmt.Sprintf("user sensitive words detected: %s", strings.Join(words, ", "))
-			logger.LogWarn(c, message)
-			return types.NewError(errors.New(message), types.ErrorCodeSensitiveWordsDetected)
 		}
 	}
 
@@ -79,4 +67,34 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 	}
 	service.ChargeViolationFeeIfNeeded(c, info, apiErr)
 	return apiErr
+}
+
+// WaiveEmptyStreamFailure turns a stream the upstream ended without a single
+// event into a failed attempt when the channel does not charge such failures,
+// so the reserved quota is refunded and the attempt is logged as an error.
+// The error carries what the upstream sent instead, if anything. With the
+// switch off the stream settles on the estimate as before. When the handler
+// already ended the client's stream with its own final chunk, another
+// channel's answer would arrive after that end, so the attempt is not
+// retried.
+func WaiveEmptyStreamFailure(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if !info.ChannelSetting.NoChargeEmptyFailure || !info.StreamStatus.EndedWithoutEvent() {
+		return nil
+	}
+	message := i18n.T(c, i18n.MsgRelayUpstreamNoOutput)
+	if text := info.StreamStatus.NonEventText(); text != "" {
+		detail := text
+		var errResponse dto.GeneralErrorResponse
+		if common.UnmarshalJsonStr(text, &errResponse) == nil {
+			if msg := errResponse.ToMessage(); msg != "" {
+				detail = msg
+			}
+		}
+		message += ": " + detail
+	}
+	var options []types.NewAPIErrorOptions
+	if info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()) {
+		options = append(options, types.ErrOptionWithSkipRetry())
+	}
+	return types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeEmptyResponse, http.StatusBadGateway, options...)
 }
