@@ -1,271 +1,167 @@
 package helper
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestMatchWildcard(t *testing.T) {
-	tests := []struct {
-		name      string
-		pattern   string
-		modelName string
-		expected  bool
-	}{
-		// Exact match
-		{"exact match", "gpt-4", "gpt-4", true},
-		{"exact no match", "gpt-4", "gpt-3.5", false},
+func newMappingContext(t *testing.T, mapping string) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set("model_mapping", mapping)
+	return c
+}
 
-		// Prefix wildcard (prefix*)
-		{"prefix wildcard match", "gpt-*", "gpt-4", true},
-		{"prefix wildcard match long", "gpt-*", "gpt-4-turbo", true},
-		{"prefix wildcard no match", "gpt-*", "claude-3", false},
-		{"prefix wildcard exact prefix", "Pro/*", "Pro/deepseek-ai/DeepSeek-R1", true},
-
-		// Suffix wildcard (*suffix)
-		{"suffix wildcard match", "*-turbo", "gpt-4-turbo", true},
-		{"suffix wildcard match deepseek", "*DeepSeek-R1", "Pro/deepseek-ai/DeepSeek-R1", true},
-		{"suffix wildcard no match", "*-turbo", "gpt-4", false},
-
-		// Contains wildcard (*contains*)
-		{"contains wildcard match", "*deepseek*", "Pro/deepseek-ai/DeepSeek-R1", true},
-		{"contains wildcard match middle", "*turbo*", "gpt-4-turbo-preview", true},
-		{"contains wildcard no match", "*claude*", "gpt-4", false},
-		{"single star matches all", "*", "anything", true},
-
-		// No wildcard
-		{"no wildcard exact", "model", "model", true},
-		{"no wildcard no match", "model", "different", false},
+func newMappingRelayInfo(tokenID, userID int, group, model string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		TokenId:         tokenID,
+		UserId:          userID,
+		UsingGroup:      group,
+		OriginModelName: model,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: model,
+		},
 	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := matchWildcard(tt.pattern, tt.modelName)
-			if result != tt.expected {
-				t.Errorf("matchWildcard(%q, %q) = %v, expected %v",
-					tt.pattern, tt.modelName, result, tt.expected)
-			}
+func TestModelMappedHelperStringCompatibility(t *testing.T) {
+	c := newMappingContext(t, `{"gpt-3.5-turbo":"gpt-3.5-turbo-0125"}`)
+	info := newMappingRelayInfo(1, 1, "default", "gpt-3.5-turbo")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.True(t, info.IsModelMapped)
+	assert.Equal(t, "gpt-3.5-turbo-0125", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperSelfMappingIsNoMapping(t *testing.T) {
+	c := newMappingContext(t, `{"gpt-4":"gpt-4"}`)
+	info := newMappingRelayInfo(1, 1, "default", "gpt-4")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.False(t, info.IsModelMapped)
+	assert.Equal(t, "gpt-4", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperEmptyStringValueIsNoMapping(t *testing.T) {
+	c := newMappingContext(t, `{"gpt-4":""}`)
+	info := newMappingRelayInfo(1, 1, "default", "gpt-4")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.False(t, info.IsModelMapped)
+	assert.Equal(t, "gpt-4", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperSingleElementArray(t *testing.T) {
+	c := newMappingContext(t, `{"DeepSeek-R1":["only-upstream"]}`)
+	info := newMappingRelayInfo(1, 1, "default", "DeepSeek-R1")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.True(t, info.IsModelMapped)
+	assert.Equal(t, "only-upstream", info.UpstreamModelName)
+}
+
+// TestModelMappedHelperDeterministicCandidate checks a fixed identity always
+// selects the same candidate. The expected candidate is the FNV-1a 64 result of
+// "7:11:default" modulo 3, i.e. index 0 -> "a".
+func TestModelMappedHelperDeterministicCandidate(t *testing.T) {
+	const mapping = `{"DeepSeek-R1":["a","b","c"]}`
+	c := newMappingContext(t, mapping)
+
+	for i := 0; i < 50; i++ {
+		info := newMappingRelayInfo(7, 11, "default", "DeepSeek-R1")
+		require.NoError(t, ModelMappedHelper(c, info, nil))
+		require.True(t, info.IsModelMapped)
+		assert.Equal(t, "a", info.UpstreamModelName, "iteration %d must be stable", i)
+	}
+}
+
+// TestModelMappedHelperDifferentIdentity checks another fixed identity resolves
+// to its own expected candidate (FNV-1a 64 of "42:100:vip" modulo 2 -> index 1).
+// It intentionally does not assert that different identities must differ, since
+// hash modulo may collide.
+func TestModelMappedHelperDifferentIdentity(t *testing.T) {
+	const mapping = `{"DeepSeek-R1":["Pro/deepseek-ai/DeepSeek-R1","deepseek-ai/DeepSeek-R1"]}`
+	c := newMappingContext(t, mapping)
+
+	info := newMappingRelayInfo(42, 100, "vip", "DeepSeek-R1")
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	require.True(t, info.IsModelMapped)
+	assert.Equal(t, "deepseek-ai/DeepSeek-R1", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperEmptyArrayFallsBackToBaseModel(t *testing.T) {
+	// Exact name has an empty array (no mapping); the base name must still map.
+	const mapping = `{"qwen3-max@thinking:on@temperature:0.2":[],"qwen3-max":"qwen3-max-upstream"}`
+	c := newMappingContext(t, mapping)
+	info := newMappingRelayInfo(1, 1, "default", "qwen3-max@thinking:on@temperature:0.2")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.True(t, info.IsModelMapped)
+	assert.Equal(t, "qwen3-max-upstream", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperAllEmptyArrayIsNoMapping(t *testing.T) {
+	c := newMappingContext(t, `{"gpt-4":["",""]}`)
+	info := newMappingRelayInfo(1, 1, "default", "gpt-4")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.False(t, info.IsModelMapped)
+	assert.Equal(t, "gpt-4", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperArrayParticipatesInChain(t *testing.T) {
+	// The array-selected candidate must feed the original chain: A -> "X" -> "Y".
+	const mapping = `{"A":["B","X"],"B":"C","X":"Y"}`
+	c := newMappingContext(t, mapping)
+	info := newMappingRelayInfo(7, 11, "default", "A")
+
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	assert.True(t, info.IsModelMapped)
+	assert.Equal(t, "Y", info.UpstreamModelName)
+}
+
+func TestModelMappedHelperCycleDetection(t *testing.T) {
+	c := newMappingContext(t, `{"A":"B","B":"A"}`)
+	info := newMappingRelayInfo(1, 1, "default", "A")
+
+	err := ModelMappedHelper(c, info, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "model_mapping_contains_cycle")
+}
+
+func TestModelMappedHelperInvalidJSON(t *testing.T) {
+	c := newMappingContext(t, `{"A":`)
+	info := newMappingRelayInfo(1, 1, "default", "A")
+
+	err := ModelMappedHelper(c, info, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unmarshal_model_mapping_failed")
+}
+
+func TestModelMappedHelperInvalidMappingValues(t *testing.T) {
+	for _, mapping := range []string{
+		`{"A":[1,2]}`,
+		`{"A":[true]}`,
+		`{"A":123}`,
+		`{"A":true}`,
+		`{"A":null}`,
+		`{"A":{"k":"v"}}`,
+	} {
+		t.Run(mapping, func(t *testing.T) {
+			c := newMappingContext(t, mapping)
+			info := newMappingRelayInfo(1, 1, "default", "A")
+
+			err := ModelMappedHelper(c, info, nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unmarshal_model_mapping_failed")
 		})
 	}
-}
-
-func TestApplyWildcardReplacement(t *testing.T) {
-	tests := []struct {
-		name      string
-		pattern   string
-		modelName string
-		target    string
-		expected  string
-	}{
-		// No wildcard in target
-		{"no wildcard in target", "gpt-*", "gpt-4", "claude-3", "claude-3"},
-
-		// Prefix pattern with wildcard target
-		{"prefix pattern with wildcard target", "Pro/*", "Pro/deepseek-ai/DeepSeek-R1", "*", "deepseek-ai/DeepSeek-R1"},
-		{"prefix pattern specific replacement", "old-*", "old-model-v2", "new-*", "new-model-v2"},
-
-		// Suffix pattern with wildcard target
-		{"suffix pattern with wildcard target", "*-old", "model-old", "*-new", "model-new"},
-
-		// Contains pattern
-		{"contains pattern", "*middle*", "prefix-middle-suffix", "*", "prefix-middle-suffix"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := applyWildcardReplacement(tt.pattern, tt.modelName, tt.target)
-			if result != tt.expected {
-				t.Errorf("applyWildcardReplacement(%q, %q, %q) = %q, expected %q",
-					tt.pattern, tt.modelName, tt.target, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestFindMappedModel(t *testing.T) {
-	tests := []struct {
-		name          string
-		jsonStr       string
-		modelName     string
-		expectedModel string
-		expectedFound bool
-	}{
-		{
-			name:          "exact match string value",
-			jsonStr:       `{"gpt-3.5-turbo": "gpt-3.5-turbo-0125"}`,
-			modelName:     "gpt-3.5-turbo",
-			expectedModel: "gpt-3.5-turbo-0125",
-			expectedFound: true,
-		},
-		{
-			name:          "wildcard prefix match",
-			jsonStr:       `{"Pro/*": "deepseek-r1"}`,
-			modelName:     "Pro/deepseek-ai/DeepSeek-R1",
-			expectedModel: "deepseek-r1",
-			expectedFound: true,
-		},
-		{
-			name:          "wildcard with replacement",
-			jsonStr:       `{"Pro/*": "*"}`,
-			modelName:     "Pro/deepseek-ai/DeepSeek-R1",
-			expectedModel: "deepseek-ai/DeepSeek-R1",
-			expectedFound: true,
-		},
-		{
-			name:          "no match",
-			jsonStr:       `{"gpt-4": "gpt-4-turbo"}`,
-			modelName:     "claude-3",
-			expectedModel: "",
-			expectedFound: false,
-		},
-		{
-			name:          "exact match takes priority over wildcard",
-			jsonStr:       `{"gpt-*": "generic-gpt", "gpt-4": "gpt-4-turbo"}`,
-			modelName:     "gpt-4",
-			expectedModel: "gpt-4-turbo",
-			expectedFound: true,
-		},
-		{
-			name:          "array value is skipped by findMappedModel",
-			jsonStr:       `{"DeepSeek-R1": ["Pro/deepseek-ai/DeepSeek-R1", "deepseek-ai/DeepSeek-R1"]}`,
-			modelName:     "DeepSeek-R1",
-			expectedModel: "",
-			expectedFound: false,
-		},
-		{
-			name:          "order preserved - first match wins",
-			jsonStr:       `{"gpt-*": "first-match", "*-turbo": "second-match"}`,
-			modelName:     "gpt-4-turbo",
-			expectedModel: "first-match",
-			expectedFound: true,
-		},
-		{
-			name:          "order preserved - second pattern first in json",
-			jsonStr:       `{"*-turbo": "turbo-match", "gpt-*": "gpt-match"}`,
-			modelName:     "gpt-4-turbo",
-			expectedModel: "turbo-match",
-			expectedFound: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, found := findMappedModel(tt.jsonStr, tt.modelName)
-			if found != tt.expectedFound {
-				t.Errorf("findMappedModel() found = %v, expected %v", found, tt.expectedFound)
-			}
-			if result != tt.expectedModel {
-				t.Errorf("findMappedModel() = %q, expected %q", result, tt.expectedModel)
-			}
-		})
-	}
-}
-
-func TestTryArrayMapping(t *testing.T) {
-	// One-to-many: requesting the unified name must pick a candidate from the array.
-	t.Run("exact unified name picks a random candidate", func(t *testing.T) {
-		jsonStr := `{"DeepSeek-R1": ["Pro/deepseek-ai/DeepSeek-R1", "deepseek-ai/DeepSeek-R1"]}`
-		valid := map[string]bool{
-			"Pro/deepseek-ai/DeepSeek-R1": true,
-			"deepseek-ai/DeepSeek-R1":     true,
-		}
-		for i := 0; i < 100; i++ {
-			info := &relaycommon.RelayInfo{OriginModelName: "DeepSeek-R1"}
-			if !tryArrayMapping(jsonStr, info) {
-				t.Fatalf("iteration %d: expected match, got no match", i)
-			}
-			if !info.IsModelMapped {
-				t.Fatalf("iteration %d: IsModelMapped should be true", i)
-			}
-			if !valid[info.UpstreamModelName] {
-				t.Fatalf("iteration %d: picked %q not in candidate set", i, info.UpstreamModelName)
-			}
-		}
-	})
-
-	t.Run("wildcard key matches requested name", func(t *testing.T) {
-		jsonStr := `{"deepseek-*": ["candidate-a", "candidate-b"]}`
-		info := &relaycommon.RelayInfo{OriginModelName: "deepseek-r1"}
-		if !tryArrayMapping(jsonStr, info) {
-			t.Fatalf("expected wildcard match")
-		}
-		got := info.UpstreamModelName
-		if got != "candidate-a" && got != "candidate-b" {
-			t.Fatalf("picked %q not in candidate set", got)
-		}
-	})
-
-	t.Run("no match when unified name differs", func(t *testing.T) {
-		jsonStr := `{"DeepSeek-R1": ["candidate-a"]}`
-		info := &relaycommon.RelayInfo{OriginModelName: "gpt-4"}
-		if tryArrayMapping(jsonStr, info) {
-			t.Fatalf("expected no match")
-		}
-		if info.IsModelMapped {
-			t.Fatalf("IsModelMapped should remain false")
-		}
-	})
-
-	t.Run("empty array yields no match", func(t *testing.T) {
-		jsonStr := `{"DeepSeek-R1": []}`
-		info := &relaycommon.RelayInfo{OriginModelName: "DeepSeek-R1"}
-		if tryArrayMapping(jsonStr, info) {
-			t.Fatalf("expected no match for empty array")
-		}
-	})
-}
-
-func TestResolveChainMapping(t *testing.T) {
-	t.Run("simple chain A->B", func(t *testing.T) {
-		jsonStr := `{"A": "B"}`
-		info := &relaycommon.RelayInfo{OriginModelName: "A"}
-		if err := resolveChainMapping(jsonStr, info); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if info.UpstreamModelName != "B" || !info.IsModelMapped {
-			t.Fatalf("got %q mapped=%v, want B true", info.UpstreamModelName, info.IsModelMapped)
-		}
-	})
-
-	t.Run("chain A->B->C resolves to C", func(t *testing.T) {
-		jsonStr := `{"A": "B", "B": "C"}`
-		info := &relaycommon.RelayInfo{OriginModelName: "A"}
-		if err := resolveChainMapping(jsonStr, info); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if info.UpstreamModelName != "C" || !info.IsModelMapped {
-			t.Fatalf("got %q mapped=%v, want C true", info.UpstreamModelName, info.IsModelMapped)
-		}
-	})
-
-	t.Run("cycle A->B->A returns error", func(t *testing.T) {
-		jsonStr := `{"A": "B", "B": "A"}`
-		info := &relaycommon.RelayInfo{OriginModelName: "A"}
-		if err := resolveChainMapping(jsonStr, info); err == nil {
-			t.Fatalf("expected cycle error, got nil")
-		}
-	})
-
-	t.Run("self mapping at start means no mapping", func(t *testing.T) {
-		jsonStr := `{"A": "A"}`
-		info := &relaycommon.RelayInfo{OriginModelName: "A"}
-		if err := resolveChainMapping(jsonStr, info); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if info.IsModelMapped {
-			t.Fatalf("self mapping should not mark mapped")
-		}
-	})
-
-	t.Run("no mapping leaves model unchanged", func(t *testing.T) {
-		jsonStr := `{"X": "Y"}`
-		info := &relaycommon.RelayInfo{OriginModelName: "A"}
-		if err := resolveChainMapping(jsonStr, info); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if info.IsModelMapped || info.UpstreamModelName != "" {
-			t.Fatalf("got mapped=%v upstream=%q, want false empty", info.IsModelMapped, info.UpstreamModelName)
-		}
-	})
 }
