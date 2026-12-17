@@ -406,6 +406,95 @@ func TestVertexAIOmniBuildSubmitRequest(t *testing.T) {
 	assert.ErrorContains(t, err, "New API gateway")
 }
 
+// The API family follows the first declared model in host priority order.
+// A declared Gemini Omni mapped to a declared Veo model uses Veo, while a
+// declared Omni mapped to an opaque upstream ID still uses Interactions.
+func TestVertexAIDeclaredModelMappingSelectsAPIFamily(t *testing.T) {
+	plugin := loadVertexAIPlugin(t)
+	const (
+		omni = "gemini-omni-1.2-flash"
+		veo  = "veo-3.0-generate-001"
+	)
+	call := func(hook string, args ...any) (map[string]any, error) {
+		value, err := plugin.Engine.Call(t.Context(), hook, args...)
+		if err != nil {
+			return nil, err
+		}
+		return decodePluginValue(t, value), nil
+	}
+	vendorAuth := map[string]any{"authHeader": "Bearer token", "projectId": "my-project"}
+
+	t.Run("omni client model mapped to a declared Veo model uses Veo", func(t *testing.T) {
+		descriptor, err := call("buildSubmitRequest", map[string]any{
+			"model": omni, "upstreamModel": veo, "baseUrl": "https://aiplatform.googleapis.com",
+			"authHeader": "Bearer token", "auth": vendorAuth,
+			"requestBody": map[string]any{"prompt": "a cat", "duration": 6, "size": "1280x720"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/publishers/google/models/"+veo+":predictLongRunning", descriptor["url"])
+		assert.NotContains(t, descriptor["url"], "/interactions")
+		assert.Equal(t, "text_to_video", descriptor["action"])
+
+		// A New API gateway may serve Veo; the Omni gateway guard must not fire.
+		gateway, err := call("buildSubmitRequest", map[string]any{
+			"model": omni, "upstreamModel": veo, "baseUrl": "https://gateway.example",
+			"upstream": map[string]any{"kind": "new_api"}, "authHeader": "Bearer token", "auth": vendorAuth,
+			"requestBody": map[string]any{"prompt": "a cat", "duration": 6},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://gateway.example/vertex-ai/v1/projects/-/locations/global/publishers/google/models/"+veo+":predictLongRunning", gateway["url"])
+	})
+
+	t.Run("mapped declared model matches case-insensitively", func(t *testing.T) {
+		descriptor, err := call("buildSubmitRequest", map[string]any{
+			"model": omni, "upstreamModel": "VEO-3.0-GENERATE-001", "baseUrl": "https://aiplatform.googleapis.com",
+			"authHeader": "Bearer token", "auth": vendorAuth,
+			"requestBody": map[string]any{"prompt": "a cat", "duration": 6},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/publishers/google/models/VEO-3.0-GENERATE-001:predictLongRunning", descriptor["url"])
+	})
+
+	t.Run("polling follows the mapped Veo operation", func(t *testing.T) {
+		operation := "projects/p1/locations/us-central1/publishers/google/models/" + veo + "/operations/op-1"
+		queryCtx := map[string]any{
+			"taskId": base64.RawURLEncoding.EncodeToString([]byte(operation)),
+			"model":  omni, "upstreamModel": veo,
+			"baseUrl": "https://aiplatform.googleapis.com", "authHeader": "Bearer token",
+			"auth": map[string]any{"authHeader": "Bearer token", "projectId": "p1"},
+		}
+		descriptor, err := call("buildQueryRequest", queryCtx)
+		require.NoError(t, err)
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/publishers/google/models/"+veo+":fetchPredictOperation", descriptor["url"])
+		parsed, err := call("parseTaskResult", queryCtx, map[string]any{"name": operation, "done": true})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"status": "SUCCESS", "progress": "100%"}, parsed)
+	})
+
+	t.Run("declared Omni mapped to an opaque upstream keeps Interactions", func(t *testing.T) {
+		const mapped = "vendor/omni-endpoint"
+		descriptor, err := call("buildSubmitRequest", map[string]any{
+			"model": omni, "upstreamModel": mapped,
+			"authHeader": "Bearer token", "auth": vendorAuth,
+			"requestBody": map[string]any{"prompt": "a cat", "duration": 6, "size": "1280x720", "metadata": map[string]any{"resolution": "720p"}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/interactions", descriptor["url"])
+		assert.Equal(t, mapped, descriptor["body"].(map[string]any)["model"])
+	})
+
+	t.Run("declared Omni upstream wins over a Veo client model", func(t *testing.T) {
+		descriptor, err := call("buildSubmitRequest", map[string]any{
+			"model": veo, "upstreamModel": omni,
+			"authHeader": "Bearer token", "auth": vendorAuth,
+			"requestBody": map[string]any{"prompt": "a cat", "duration": 6, "size": "1280x720", "metadata": map[string]any{"resolution": "720p"}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/interactions", descriptor["url"])
+		assert.Equal(t, omni, descriptor["body"].(map[string]any)["model"])
+	})
+}
+
 func TestVertexAIOmniQueryAndParse(t *testing.T) {
 	plugin := loadVertexAIPlugin(t)
 	const omni = "gemini-omni-1.1-flash-preview"

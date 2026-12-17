@@ -485,17 +485,42 @@ function modelProfile(model) {
   return WAN_MODELS[key];
 }
 
+// The model a hook should key model tables by. Channel mapping may rename a
+// declared model to a vendor endpoint ID (or map a client alias onto a
+// declared model), so the declared spelling is whichever identity the plugin
+// actually declares; the mapped upstream identity is only what goes on the
+// wire. Model names match case-insensitively and resolve to the canonical
+// spelling of the model table, as the host matches declared models.
+function declaredModel(ctx) {
+  const request = (ctx && ctx.requestBody) || {};
+  const properties = (ctx && ctx.properties) || {};
+  const candidates = [
+    ctx && ctx.upstreamModel,
+    ctx && ctx.model,
+    request.model,
+    properties.upstream_model_name,
+    properties.origin_model_name,
+  ]
+    .map(trimmed)
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    const key = modelKey(candidate.toLowerCase());
+    if (Object.prototype.hasOwnProperty.call(IMAGE_MODELS, key) || Object.prototype.hasOwnProperty.call(WAN_MODELS, key)) return key;
+  }
+  return candidates[0] || "";
+}
+
 function imageModel(ctx) {
-  const key = modelKey(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model);
+  const key = modelKey(declaredModel(ctx));
   return Object.prototype.hasOwnProperty.call(IMAGE_MODELS, key) ? IMAGE_MODELS[key] : undefined;
 }
 
 function qwenImage3(ctx) {
-  return QWEN_IMAGE3_MODELS.includes(modelKey(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model));
+  return QWEN_IMAGE3_MODELS.includes(modelKey(declaredModel(ctx)));
 }
 
 function zImage(ctx) {
-  return Z_IMAGE_MODELS.includes(modelKey(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model));
+  return Z_IMAGE_MODELS.includes(modelKey(declaredModel(ctx)));
 }
 
 // Host file placeholders stand in for uploaded edit images; the host inlines
@@ -522,9 +547,10 @@ function sizePixels(size) {
 function convertImage(ctx) {
   const req = ctx.requestBody || {};
   const model = ctx.upstreamModel || req.model;
+  const declared = declaredModel(ctx);
   const profile = imageModel(ctx);
   if (!profile) throw new Error("unsupported image model: " + model);
-  const limits = QWEN_IMAGE_LIMITS[modelKey(model)];
+  const limits = QWEN_IMAGE_LIMITS[modelKey(declared)];
   const metadata = objectValue(req.metadata, "metadata");
   if (metadata.model !== undefined && metadata.model !== model) throw new Error("can't change model with metadata");
   const mode = metadata.upstream_mode ?? (profile === "qwen" ? "sync" : "async");
@@ -665,7 +691,7 @@ function convertImage(ctx) {
   if (parameters.size !== undefined) {
     if (typeof parameters.size !== "string") throw new Error("size must be a string");
     parameters.size = parameters.size.replace(/x/i, "*");
-    const supports4K = modelKey(model) === "wan2.7-image-pro" && !imageCount && !parameters.enable_sequential;
+    const supports4K = modelKey(declared) === "wan2.7-image-pro" && !imageCount && !parameters.enable_sequential;
     if (["1K", "2K", "4K"].includes(parameters.size)) {
       if ((profile !== "image26" && profile !== "image27") || parameters.enable_interleave) throw new Error("this model requires a width*height image size");
       if (parameters.size === "4K" && !supports4K) throw new Error("4K is only supported by wan2.7-image-pro text-to-image without sequential output");
@@ -674,7 +700,7 @@ function convertImage(ctx) {
       if (!dims) throw new Error("size must be width*height or a supported resolution preset");
       const width = dims.width,
         height = dims.height;
-      const legacySize = profile === "legacy" && modelKey(model) !== "wan2.5-t2i-preview";
+      const legacySize = profile === "legacy" && modelKey(declared) !== "wan2.5-t2i-preview";
       const maxPixels =
         profile === "image27"
           ? supports4K
@@ -771,8 +797,9 @@ function imageUsage(ctx, body) {
   const reported = usage.image_count !== undefined ? usage.image_count : usage.output_image_count;
   let count;
   if (reported !== undefined) {
-    // Do not let fractional, negative or oversized upstream counts change billing.
-    if (!Number.isInteger(reported) || reported < 0 || reported > MAX_IMAGE_OUTPUTS || (images.length && reported === 0))
+    // Do not let fractional, negative, oversized or payload-inconsistent
+    // upstream counts change billing.
+    if (!Number.isInteger(reported) || reported < 0 || reported > MAX_IMAGE_OUTPUTS || (images.length && reported !== images.length))
       throw new Error("invalid upstream image count");
     count = reported;
   } else if (content.length) count = images.length;
@@ -864,7 +891,7 @@ function videoAction(req) {
 function convert(ctx) {
   const req = ctx.requestBody;
   const upstreamModel = ctx.upstreamModel || req.model;
-  const profile = modelProfile(upstreamModel);
+  const profile = modelProfile(declaredModel(ctx) || upstreamModel);
   const metadata = objectValue(req.metadata, "metadata");
   if (metadata.model !== undefined && metadata.model !== upstreamModel) throw new Error("can't change model with metadata");
   const input = {};
@@ -986,7 +1013,7 @@ function convert(ctx) {
   return { model: upstreamModel, input: input, parameters: parameters };
 }
 
-function resolutionRatio(body) {
+function resolutionRatio(body, modelName) {
   const resolution = body.parameters.size ? videoSize(body.parameters.size).resolution : body.parameters.resolution;
   const ratios = {
     "wan3.0-video": { "480P": 1, "720P": 2, "1080P": 4 },
@@ -1001,7 +1028,7 @@ function resolutionRatio(body) {
     "wan2.2-i2v-flash": { "480P": 1, "720P": 2 },
     "wan2.2-s2v": { "480P": 1, "720P": 1.8 },
   };
-  const model = modelKey(body.model);
+  const model = modelKey(modelName);
   return ratios[model] ? { key: "resolution-" + resolution, value: ratios[model][resolution] } : null;
 }
 
@@ -1099,9 +1126,10 @@ export function buildSubmitRequest(ctx) {
   }
   const body = convert(ctx);
   const native = nativeRequest(ctx);
+  const declared = declaredModel(ctx) || body.model;
   // A native request goes to the endpoint its client called.
   return {
-    url: apiRoot(ctx) + "/api/v1/services/aigc/" + ((native && native.service) || videoService(modelProfile(body.model).kind)) + "/video-synthesis",
+    url: apiRoot(ctx) + "/api/v1/services/aigc/" + ((native && native.service) || videoService(modelProfile(declared).kind)) + "/video-synthesis",
     method: "POST",
     headers: dashScopeHeaders(ctx, true),
     body: body,
@@ -1206,22 +1234,24 @@ export function extractUsage(ctx) {
     return estimate;
   }
   const body = convert(ctx);
-  const kind = modelProfile(body.model).kind;
+  const declared = declaredModel(ctx) || body.model;
+  const profile = modelProfile(declared);
+  const kind = profile.kind;
   const hasVideo = (body.input.media || []).some(function (media) {
     return media.type === "reference_video";
   });
   let seconds = body.parameters.duration;
   if (kind === "speech") seconds = 20;
-  else if (kind === "all" && (hasVideo || seconds === -1)) seconds = modelProfile(body.model).maxDuration;
+  else if (kind === "all" && (hasVideo || seconds === -1)) seconds = profile.maxDuration;
   if (ctx.usagePurpose === "billing_ratios") {
     const ratios = { seconds: seconds };
-    const resolution = resolutionRatio(body);
+    const resolution = resolutionRatio(body, declared);
     if (resolution && resolution.value !== undefined) ratios[resolution.key] = resolution.value;
     return ratios;
   }
   const resolution = body.parameters.size ? videoSize(body.parameters.size).resolution : body.parameters.resolution;
   const facts = { seconds: seconds, resolution: resolution };
-  if (WAN_AUDIO_VIDEO_MODELS.includes(modelKey(body.model))) facts.audio = body.parameters.audio !== false;
+  if (WAN_AUDIO_VIDEO_MODELS.includes(modelKey(declared))) facts.audio = body.parameters.audio !== false;
   return facts;
 }
 
@@ -1240,7 +1270,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
   const output = (body && body.output) || {};
   const usage = (body && body.usage) || {};
   const facts = {};
-  const model = modelKey(task && (task.upstreamModel || task.model));
+  const model = modelKey(declaredModel(task));
   if ((WAN_MODELS[model] || {}).kind === "all" || (!model && usage.input_video_duration != null)) {
     const inputSeconds = usage.input_video_duration;
     const outputSeconds = usage.output_video_duration ?? usage.duration;
@@ -1463,7 +1493,7 @@ export const protocols = {
       }
       requestBody = normalizeRequest(requestBody);
       const action = videoAction(requestBody);
-      const profile = WAN_MODELS[modelKey(ctx.upstreamModel || model)];
+      const profile = WAN_MODELS[modelKey(declaredModel({ upstreamModel: ctx.upstreamModel, model: model }))];
       const nativeInput = objectValue((requestBody.metadata || {}).input, "metadata.input");
       if (!trimmed(nativeInput.prompt ?? prompt) && (action === "text_to_video" || (profile && (profile.kind === "size" || profile.kind === "t2v"))))
         throw new Error("input is required");

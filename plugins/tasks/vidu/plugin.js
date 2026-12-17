@@ -183,6 +183,32 @@ function listedProfile(action, model) {
   return Object.prototype.hasOwnProperty.call(models, model) ? models[model] : null;
 }
 
+// Capability tables key on the declared model; a channel may map it to another
+// upstream ID, which is only what the outbound request carries. Names match
+// case-insensitively and resolve to the table's declared spelling.
+function declaredViduTableModel(candidate) {
+  const folded = trimmed(candidate).toLowerCase();
+  if (!folded) return "";
+  for (const action of Object.keys(ENDPOINT_MODELS)) {
+    for (const model of Object.keys(ENDPOINT_MODELS[action])) {
+      if (model.toLowerCase() === folded) return model;
+    }
+  }
+  return "";
+}
+
+function declaredViduModel(ctx, req) {
+  const body = req || (ctx && ctx.requestBody) || {};
+  const vendorBody = body.vendorBody || {};
+  const properties = (ctx && ctx.properties) || {};
+  const candidates = [ctx && ctx.upstreamModel, ctx && ctx.model, body.model, vendorBody.model, properties.upstream_model_name, properties.origin_model_name].map(trimmed).filter(Boolean);
+  for (const model of candidates) {
+    const declared = declaredViduTableModel(model);
+    if (declared) return declared;
+  }
+  return candidates[0] || "";
+}
+
 // The longest duration and dearest resolution of a model on an endpoint. A
 // model listed only on other endpoints takes those of all of them, and a
 // model the plugin does not list those of every Vidu model.
@@ -375,7 +401,7 @@ export const native = {
 // channel sends.
 function submitSettings(ctx, action) {
   const req = ctx.requestBody || {};
-  const model = ctx.upstreamModel || req.model;
+  const model = declaredViduModel(ctx, req);
   return req.vendorBody ? nativeSettings(action, model, req.vendorBody) : requestSettings(req, action, model);
 }
 
@@ -386,10 +412,11 @@ export function buildSubmitRequest(ctx) {
   const req = ctx.requestBody;
   const action = actionFor(req);
   const model = ctx.upstreamModel || req.model;
+  const settingsModel = declaredViduModel(ctx, req);
   let body;
   if (req.vendorBody) body = Object.assign({}, req.vendorBody, { model: model });
   else {
-    body = Object.assign({}, req.metadata || {}, { model: model }, requestSettings(req, action, model));
+    body = Object.assign({}, req.metadata || {}, { model: model }, requestSettings(req, action, settingsModel));
     if (trimmed(req.prompt)) body.prompt = req.prompt;
     if (Array.isArray(req.images) && req.images.length) body.images = req.images;
     delete body.action;
@@ -488,7 +515,7 @@ export const protocols = {
       if (Object.prototype.hasOwnProperty.call(req, "size")) requestBody.size = req.size;
       if (Object.prototype.hasOwnProperty.call(req, "metadata")) requestBody.metadata = req.metadata;
       const action = actionFor(requestBody);
-      requestSettings(requestBody, action, ctx.upstreamModel || model);
+      requestSettings(requestBody, action, declaredViduModel(ctx, requestBody));
       return { kind: "submit", model: model, action: action, requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
@@ -580,7 +607,6 @@ protocols.openai_video = {
     }
     // vendorBody carries a native request's own body; clients of this protocol cannot set it.
     delete req.vendorBody;
-    const model = ctx.upstreamModel || ctx.model || req.model;
     const seconds = req.seconds === undefined ? req.duration : req.seconds;
     if (seconds !== undefined) req.duration = Number(seconds);
     if (hasInputReferenceFile) {
@@ -590,7 +616,7 @@ protocols.openai_video = {
       if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
     }
     const action = actionFor(req);
-    const settings = requestSettings(req, action, model);
+    const settings = requestSettings(req, action, declaredViduModel(ctx, req));
     req.duration = settings.duration;
     req.resolution = settings.resolution;
     return {

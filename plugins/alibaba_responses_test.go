@@ -944,7 +944,7 @@ func TestAlibabaImageResults(t *testing.T) {
 	t.Run("invalid completion counts retain the reservation", func(t *testing.T) {
 		adaptor := taskplugin.New(plugin)
 		task := &model.Task{Properties: model.Properties{UpstreamModelName: "wan2.6-t2i"}}
-		for _, count := range []any{-1, 0, 1.5, 1e30, "2"} {
+		for _, count := range []any{-1, 0, 2, 1.5, 1e30, "2"} {
 			encoded, err := common.Marshal(map[string]any{"output": map[string]any{"task_status": "SUCCEEDED", "choices": []any{map[string]any{"message": map[string]any{"content": []any{map[string]any{"image": first}}}}}}, "usage": map[string]any{"image_count": count}})
 			require.NoError(t, err)
 			result, err := adaptor.ParseTaskResult(task, &http.Response{StatusCode: http.StatusOK}, encoded)
@@ -1529,6 +1529,12 @@ func TestAlibabaOpenAIImageCountDerivationAndRender(t *testing.T) {
 			map[string]any{"image_count": float64(1)}, 1, false},
 		{"inconsistent zero count retains the reservation", "qwen-image-3.0-pro", map[string]any{"choices": twoImagesOneChoice}, map[string]any{"output_image_count": 0},
 			nil, 2, true},
+		{"mismatched lower count retains the reservation", "wan2.6-t2i", map[string]any{"choices": twoImagesOneChoice}, map[string]any{"image_count": 1},
+			nil, 2, true},
+		{"mismatched higher count retains the reservation", "qwen-image-3.0-pro", map[string]any{"choices": twoImagesOneChoice}, map[string]any{"output_image_count": 3},
+			nil, 2, true},
+		{"one image payload with a higher count retains the reservation", "qwen-image-3.0-pro", map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"image": first}}}}}}, map[string]any{"image_count": 3},
+			nil, 1, true},
 		{"fractional count retains the reservation", "wan2.6-t2i", map[string]any{"choices": twoImagesOneChoice}, map[string]any{"image_count": 1.5},
 			nil, 2, true},
 	} {
@@ -1588,5 +1594,120 @@ func TestAlibabaOpenAIImageCountDerivationAndRender(t *testing.T) {
 		assert.Equal(t, map[string]any{"b64_json": "QUFB"}, data[1])
 		// metadata keeps the upstream body so clients still see DashScope usage.
 		assert.Equal(t, float64(2), rendered["metadata"].(map[string]any)["usage"].(map[string]any)["image_count"])
+	})
+}
+
+// A channel mapping a declared model to a vendor endpoint ID must keep the
+// declared model's capability profile for validation and usage while sending
+// the mapped ID upstream, on both host protocols and native routes. The
+// reverse alias direction (client alias mapped onto a declared model) keeps
+// its existing behavior.
+func TestAlibabaDeclaredModelMappingToVendorEndpointID(t *testing.T) {
+	plugin := newAlibabaPlugin(t)
+
+	t.Run("openai_image submits the mapped ID with the declared profile", func(t *testing.T) {
+		const model, mapped = "qwen-image-3.0", "vendor/qwen-image-3.0"
+		resolved, err := decodeAlibabaImage(t, plugin, "generate", map[string]any{"model": model, "prompt": "a poster", "n": 2, "size": "2048x2048"})
+		require.NoError(t, err)
+		request := resolved["requestBody"].(map[string]any)
+		upstreamBody, facts, url := submitAlibabaRequest(t, plugin, mapped, request)
+		assert.Equal(t, "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", url)
+		assert.Equal(t, mapped, upstreamBody["model"], "the mapped ID goes upstream")
+		parameters := upstreamBody["parameters"].(map[string]any)
+		assert.Equal(t, float64(2), parameters["n"])
+		assert.Equal(t, "2048*2048", parameters["size"])
+		assert.Equal(t, map[string]any{"image_count": float64(2), "output_image_type": "qima_output_2k", "input_image_count": float64(0)}, facts)
+	})
+
+	t.Run("native image route submits the mapped ID", func(t *testing.T) {
+		const model, mapped = "qwen-image-3.0", "vendor/qwen-image-3.0"
+		intentValue, err := plugin.Engine.CallPath(t.Context(), "native", []string{"createImageTask"}, map[string]any{
+			"path": "/ali/api/v1/services/aigc/multimodal-generation/generation", "requestHeaders": map[string]any{}, "body": map[string]any{"kind": "json", "value": map[string]any{
+				"model": model, "input": map[string]any{"messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"text": "a poster"}}}}}, "parameters": map[string]any{"n": 2},
+			}},
+		})
+		require.NoError(t, err)
+		intent := alibabaObject(t, intentValue)
+		driver := map[string]any{"path": "/ali/api/v1/services/aigc/multimodal-generation/generation", "requestHeaders": map[string]any{}, "requestBody": intent["requestBody"], "model": model, "upstreamModel": mapped, "baseUrl": "https://dashscope.aliyuncs.com", "apiKey": "k", "upstream": map[string]any{"kind": "vendor"}}
+		value, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", driver)
+		require.NoError(t, err)
+		descriptor := alibabaObject(t, value)
+		assert.Equal(t, "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", descriptor["url"])
+		body := descriptor["body"].(map[string]any)
+		assert.Equal(t, mapped, body["model"])
+		factsValue, err := plugin.Engine.Call(t.Context(), "extractUsage", driver)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"image_count": float64(2), "output_image_type": "qima_output_2k", "input_image_count": float64(0)}, alibabaObject(t, factsValue))
+	})
+
+	t.Run("video route keeps the declared profile and sends the mapped ID", func(t *testing.T) {
+		const model, mapped = "wan3.0-video", "vendor/wan3.0-video"
+		intentValue, err := plugin.Engine.CallPath(t.Context(), "native", []string{"createVideoTask"}, map[string]any{
+			"path": "/api/v1/services/aigc/video-generation/video-synthesis", "requestHeaders": map[string]any{}, "body": map[string]any{"kind": "json", "value": map[string]any{
+				"model": model, "input": map[string]any{"prompt": "a cat"}, "parameters": map[string]any{"resolution": "480P", "duration": 5},
+			}},
+		})
+		require.NoError(t, err)
+		intent := alibabaObject(t, intentValue)
+		driver := map[string]any{"path": "/api/v1/services/aigc/video-generation/video-synthesis", "requestHeaders": map[string]any{}, "requestBody": intent["requestBody"], "model": model, "upstreamModel": mapped, "baseUrl": "https://dashscope.aliyuncs.com", "apiKey": "k", "upstream": map[string]any{"kind": "vendor"}}
+		value, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", driver)
+		require.NoError(t, err)
+		descriptor := alibabaObject(t, value)
+		assert.Equal(t, "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", descriptor["url"])
+		body := descriptor["body"].(map[string]any)
+		assert.Equal(t, mapped, body["model"])
+		assert.Equal(t, "480P", body["parameters"].(map[string]any)["resolution"])
+		factsValue, err := plugin.Engine.Call(t.Context(), "extractUsage", driver)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"seconds": float64(5), "resolution": "480P"}, alibabaObject(t, factsValue))
+	})
+
+	t.Run("completion usage resolves the declared profile from a mapped task", func(t *testing.T) {
+		value, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", map[string]any{
+			"model": "qwen-image-3.0", "upstreamModel": "vendor/qwen-image-3.0",
+		}, map[string]any{}, map[string]any{
+			"usage":  map[string]any{"image_count": 2, "output_image_type": "qima_output_1k", "input_image_count": 1},
+			"output": map[string]any{"choices": []any{}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"image_count": float64(2), "output_image_type": "qima_output_1k", "input_image_count": float64(1)}, alibabaObject(t, value))
+	})
+
+	t.Run("mapped model names match case-insensitively and apply the mapped profile limits", func(t *testing.T) {
+		const model, mapped = "qwen-image-3.0", "QWEN-IMAGE-PLUS"
+		_, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+			"model": model, "upstreamModel": mapped, "requestBody": map[string]any{"model": model, "prompt": "a poster", "n": 2},
+			"baseUrl": "https://dashscope.aliyuncs.com", "apiKey": "k", "usagePurpose": "facts",
+		})
+		require.ErrorContains(t, err, "n must be 1 for this model", "the mapped qwen-image-plus profile restricts n")
+		value, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+			"model": model, "upstreamModel": mapped, "requestBody": map[string]any{"model": model, "prompt": "a poster", "n": 1},
+			"baseUrl": "https://dashscope.aliyuncs.com", "apiKey": "k", "usagePurpose": "facts",
+		})
+		require.NoError(t, err)
+		descriptor := alibabaObject(t, value)
+		body := descriptor["body"].(map[string]any)
+		assert.Equal(t, mapped, body["model"], "the mapped model keeps its original spelling outbound")
+		factsValue, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+			"model": model, "upstreamModel": mapped, "requestBody": map[string]any{"model": model, "prompt": "a poster", "n": 1}, "usagePurpose": "facts",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"image_count": float64(1)}, alibabaObject(t, factsValue), "qwen-image-plus is not Qwen-Image-3.0")
+	})
+
+	t.Run("alias mapped onto a declared model still resolves its profile", func(t *testing.T) {
+		value, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+			"model": "bailian-alias", "upstreamModel": "qwen-image-3.0", "requestBody": map[string]any{"model": "bailian-alias", "prompt": "a poster", "n": 1},
+			"baseUrl": "https://dashscope.aliyuncs.com", "apiKey": "k", "usagePurpose": "facts",
+		})
+		require.NoError(t, err)
+		descriptor := alibabaObject(t, value)
+		body := descriptor["body"].(map[string]any)
+		assert.Equal(t, "qwen-image-3.0", body["model"])
+		factsValue, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+			"model": "bailian-alias", "upstreamModel": "qwen-image-3.0", "requestBody": map[string]any{"model": "bailian-alias", "prompt": "a poster", "n": 1}, "usagePurpose": "facts",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"image_count": float64(1), "output_image_type": "qima_output_2k", "input_image_count": float64(0)}, alibabaObject(t, factsValue))
 	})
 }

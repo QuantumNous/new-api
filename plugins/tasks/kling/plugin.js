@@ -210,6 +210,31 @@ function submitModel(ctx, req) {
   return trimmed((ctx && ctx.upstreamModel) || (ctx && ctx.model) || (req && req.model));
 }
 
+// A channel may map a declared model to a name outside the table; capability
+// lookups follow the declared model, while the outbound request carries the
+// mapped name. Names match case-insensitively and resolve to the declared key.
+function declaredKlingTableModel(candidate) {
+  const folded = trimmed(candidate).toLowerCase();
+  if (!folded) return "";
+  for (const model of KLING4_MODELS) {
+    if (model.toLowerCase() === folded) return model;
+  }
+  for (const key of Object.keys(KLING_MODELS)) {
+    if (key.toLowerCase() === folded) return key;
+  }
+  return "";
+}
+
+function declaredKlingModel(ctx, req) {
+  const vendorBody = (req && req.vendorBody) || {};
+  const properties = (ctx && ctx.properties) || {};
+  for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model, req && req.model, vendorBody.model_name, properties.upstream_model_name, properties.origin_model_name]) {
+    const declared = declaredKlingTableModel(model);
+    if (declared) return declared;
+  }
+  return submitModel(ctx, req);
+}
+
 function klingModel(model) {
   return Object.prototype.hasOwnProperty.call(KLING_MODELS, model) ? KLING_MODELS[model] : DEFAULT_KLING_MODEL;
 }
@@ -293,7 +318,7 @@ function isKling4(model) {
 // A native body goes to the API family of the route the client called; the
 // host protocols pick it by model.
 function usesKling4(ctx, req) {
-  return req.vendorBody ? Boolean(req.endpoint) : isKling4(submitModel(ctx, req));
+  return req.vendorBody ? Boolean(req.endpoint) : isKling4(declaredKlingModel(ctx, req));
 }
 
 // 1080p is Kling's default and the dearer; a resolution Kling does not list
@@ -592,7 +617,7 @@ export function extractUsage(ctx) {
   if (usesKling4(ctx, req)) return { units: kling4ReservedUnits(kling4Submission(ctx).body) };
   // A native body reads like the metadata of a host-protocol request.
   const source = req.vendorBody ? { metadata: req.vendorBody } : req;
-  return { units: unitsPerSecond(submitModel(ctx, req), outboundMode(source), source.metadata || {}) * outboundDuration(source) };
+  return { units: unitsPerSecond(declaredKlingModel(ctx, req), outboundMode(source), source.metadata || {}) * outboundDuration(source) };
 }
 
 export function buildQueryRequest(ctx) {
