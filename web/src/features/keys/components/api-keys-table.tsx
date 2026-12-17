@@ -42,7 +42,10 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { searchUserOptions } from '@/features/users/api'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getApiKeys, searchApiKeys } from '../api'
@@ -232,11 +235,10 @@ export function ApiKeysTable() {
   // with per-user token counts.
   const { data: userOptions } = useQuery({
     queryKey: ['admin-user-options'],
-    queryFn: () => searchUserOptions(true),
+    queryFn: async () => requireServerSuccess(await searchUserOptions(true)),
     enabled: isRoot,
     staleTime: 60_000,
-    select: (res) =>
-      res.success && res.data ? res.data : { options: [], total: 0 },
+    select: (res) => res.data ?? { options: [], total: 0 },
   })
 
   useEffect(() => {
@@ -359,6 +361,7 @@ export function ApiKeysTable() {
     data: apiKeys,
     columns,
     enableRowSelection: true,
+    getRowId: (row) => String(row.id),
     columnFilters,
     columnVisibilityStorageKey: API_KEYS_COLUMN_VISIBILITY_STORAGE_KEY,
     globalFilter,
@@ -371,6 +374,10 @@ export function ApiKeysTable() {
     totalCount: data?.total || 0,
     ensurePageInRange,
   })
+
+  useEffect(() => {
+    table.resetRowSelection()
+  }, [userId, table])
 
   const columnVisibility = table.getState().columnVisibility
   useEffect(() => {

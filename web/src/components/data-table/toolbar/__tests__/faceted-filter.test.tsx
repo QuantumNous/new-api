@@ -23,7 +23,7 @@ import {
   type ColumnDef,
   type ColumnFiltersState,
 } from '@tanstack/react-table'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { useState } from 'react'
@@ -76,20 +76,27 @@ function FacetedFilterHarness() {
 }
 
 describe('DataTableFacetedFilter', () => {
-  it('keeps the clear action outside the scrollable option list and clears the selection', async () => {
+  it('keeps the clear action inside the option list and clears the selection with the keyboard', async () => {
+    const user = userEvent.setup()
     render(
       <I18nextProvider i18n={i18n}>
         <FacetedFilterHarness />
       </I18nextProvider>
     )
 
-    await userEvent.click(screen.getByRole('button', { name: /Owner/ }))
+    await user.click(screen.getByRole('button', { name: /Owner/ }))
     const clearAction = await screen.findByText('Clear filters')
     const optionList = document.querySelector('[data-slot="command-list"]')
     expect(optionList).not.toBeNull()
-    expect(optionList?.contains(clearAction)).toBe(false)
+    expect(optionList?.contains(clearAction)).toBe(true)
+    expect(
+      clearAction.closest('[data-slot="faceted-filter-clear"]')
+    ).toHaveClass('sticky', 'bottom-0')
 
-    fireEvent.click(clearAction)
-    expect(screen.queryByText('Clear filters')).not.toBeInTheDocument()
+    await user.click(await screen.findByPlaceholderText('Owner'))
+    await user.keyboard('{End}{Enter}')
+    await waitFor(() =>
+      expect(screen.queryByText('Clear filters')).not.toBeInTheDocument()
+    )
   })
 })

@@ -6975,6 +6975,7 @@
     "Token obtained from your Gotify application": "Gotifyアプリケーションから取得したトークン",
     "Token operation details": "トークン操作の詳細",
     "Token or per-call pricing": "トークン単位またはリクエスト単位の課金",
+    "Token ownership changed. Refresh and try again.": "トークンの所有者が変更されました。更新して再試行してください。",
     "Token price for audio input.": "音声入力のトークン価格。",
     "Token price for audio output.": "音声出力のトークン価格。",
     "Token price for cache reads.": "キャッシュ読み取りのトークン価格。",

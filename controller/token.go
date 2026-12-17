@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -621,7 +622,15 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 	}
-	err = cleanToken.Update()
+	if previous.UserId != cleanToken.UserId {
+		err = cleanToken.UpdateTransfer(previous.UserId)
+		if errors.Is(err, model.ErrTokenOwnershipChanged) {
+			common.ApiErrorT(c, "Token ownership changed. Refresh and try again.")
+			return
+		}
+	} else {
+		err = cleanToken.Update()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

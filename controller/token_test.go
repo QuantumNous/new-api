@@ -243,6 +243,37 @@ func getSQLiteColumnType(t *testing.T, db *gorm.DB, tableName string, columnName
 	return ""
 }
 
+func tableHasColumn(t *testing.T, db *gorm.DB, dialect string, tableName string, columnName string) bool {
+	t.Helper()
+
+	switch dialect {
+	case "sqlite":
+		var columns []sqliteColumnInfo
+		require.NoError(t, db.Raw("PRAGMA table_info("+tableName+")").Scan(&columns).Error)
+		for _, column := range columns {
+			if column.Name == columnName {
+				return true
+			}
+		}
+		return false
+	case "mysql":
+		var count int64
+		require.NoError(t, db.Raw(`SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
+			tableName, columnName).Scan(&count).Error)
+		return count > 0
+	case "postgres":
+		var count int64
+		require.NoError(t, db.Raw(`SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
+			tableName, columnName).Scan(&count).Error)
+		return count > 0
+	default:
+		t.Fatalf("unsupported dialect %q", dialect)
+		return false
+	}
+}
+
 func getTokenKeyColumnType(t *testing.T, db *gorm.DB, dialect string) string {
 	t.Helper()
 
@@ -358,6 +389,7 @@ func runTokenMigrationCompatibilityTest(t *testing.T, db *gorm.DB, dialect strin
 	if got := getTokenAutoGroupsColumnType(t, db, dialect); got != "text" {
 		t.Fatalf("expected migrated auto_groups column type text, got %q", got)
 	}
+	assert.False(t, tableHasColumn(t, db, dialect, "tokens", "username"), "read-only join field must not add a username column")
 
 	var migratedToken model.Token
 	if err := db.First(&migratedToken, "name = ?", "legacy-token").Error; err != nil {
@@ -414,6 +446,7 @@ func TestTokenAutoMigrateUsesVarchar128KeyColumn(t *testing.T) {
 	if got := getSQLiteColumnType(t, db, "tokens", "auto_groups"); got != "text" {
 		t.Fatalf("expected auto_groups column type text, got %q", got)
 	}
+	assert.False(t, tableHasColumn(t, db, "sqlite", "tokens", "username"), "read-only join field must not add a username column")
 }
 
 func TestTokenMigrationFromChar48ToVarchar128(t *testing.T) {
@@ -1186,6 +1219,71 @@ func TestRootAdminTokenScope(t *testing.T) {
 		}
 	})
 
+	t.Run("ordinary edit preserves a concurrently transferred owner", func(t *testing.T) {
+		token := seedToken(t, db, owner.Id, "stale-owner-edit", "stale-owner-edit-key")
+		const callbackName = "root-admin:simulate-concurrent-owner-edit"
+		fired := false
+		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+			if fired || tx.Statement.Table != "tokens" {
+				return
+			}
+			fired = true
+			if err := tx.Exec("UPDATE tokens SET user_id = ? WHERE id = ?", other.Id, token.Id).Error; err != nil {
+				_ = tx.AddError(err)
+			}
+		}))
+		t.Cleanup(func() {
+			require.NoError(t, db.Callback().Update().Remove(callbackName))
+		})
+
+		body := map[string]any{
+			"id": token.Id, "name": "edited-after-transfer", "expired_time": -1, "remain_quota": 0,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+		}
+		ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+		UpdateToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, other.Id, stored.UserId)
+		assert.Equal(t, "edited-after-transfer", stored.Name)
+	})
+
+	t.Run("rejects a transfer when the owner changed concurrently", func(t *testing.T) {
+		token := seedToken(t, db, owner.Id, "stale-transfer", "stale-transfer-key")
+		const callbackName = "root-admin:simulate-concurrent-transfer-conflict"
+		fired := false
+		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+			if fired || tx.Statement.Table != "tokens" {
+				return
+			}
+			fired = true
+			if err := tx.Exec("UPDATE tokens SET user_id = ? WHERE id = ?", root.Id, token.Id).Error; err != nil {
+				_ = tx.AddError(err)
+			}
+		}))
+		t.Cleanup(func() {
+			require.NoError(t, db.Callback().Update().Remove(callbackName))
+		})
+
+		body := map[string]any{
+			"id": token.Id, "user_id": other.Id, "name": "lost-transfer", "expired_time": -1, "remain_quota": 0,
+			"unlimited_quota": true, "model_limits_enabled": false, "model_limits": "", "allow_ips": "", "group": "default",
+		}
+		ctx, recorder := newRootAdminContext(t, http.MethodPut, "/api/token/", body, root.Id, root.Username)
+		UpdateToken(ctx)
+		response := decodeAPIResponse(t, recorder)
+		assert.False(t, response.Success)
+		assert.Equal(t, "Token ownership changed. Refresh and try again.", response.Message)
+
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		assert.Equal(t, root.Id, stored.UserId)
+		assert.Equal(t, "stale-transfer", stored.Name)
+	})
+
 	t.Run("clears the previous owner auto order on transfer", func(t *testing.T) {
 		token := seedToken(t, db, owner.Id, "auto-transfer", "auto-transfer-key")
 		token.Group = "auto"
@@ -1615,8 +1713,8 @@ func TestTokenAdminQueriesDatabaseMatrix(t *testing.T) {
 			}
 			assert.Equal(t, map[string]int64{"matrix-root": 0, "matrix-owner": 1, "matrix-other": 1}, counts)
 
-			// Root ownership transfer goes through the explicit Update() select
-			// list, so verify the new owner is persisted on every engine.
+			// Root ownership transfer uses the explicit conditional transfer
+			// path, so verify the new owner is persisted on every engine.
 			transferBody := map[string]any{
 				"id": ownerToken.Id, "user_id": other.Id, "name": "matrix-owner-token", "expired_time": -1,
 				"remain_quota": 0, "unlimited_quota": true, "model_limits_enabled": false, "model_limits": "",
@@ -1630,6 +1728,7 @@ func TestTokenAdminQueriesDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, other.Id, transferred.UserId)
 			assert.Equal(t, "matrix-other", transferred.Username)
+			assert.False(t, tableHasColumn(t, db, dialect.kind, "tokens", "username"))
 
 			deletedRows, err := model.BatchDeleteTokensAdmin([]int{otherToken.Id, deletedToken.Id, 999999})
 			require.NoError(t, err)

@@ -330,6 +330,83 @@ describe('API keys mutate drawer Auto group integration', () => {
 })
 
 describe('API keys mutate drawer root target user', () => {
+  test('clears custom auto group overrides when the target user changes in create mode', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 7, username: 'root', role: ROLE.SUPER_ADMIN },
+      },
+    })
+    const createdPayloads: Array<Record<string, unknown>> = []
+    const autoGroupUrls: string[] = []
+    installApiFixtures(createdPayloads, autoGroupUrls)
+    await renderCreateDrawer()
+
+    const autoOrderControl = getControlByLabel('Auto group order')
+    const addGroupTrigger = autoOrderControl.querySelector<HTMLButtonElement>(
+      'button[role="combobox"]'
+    )
+    if (!addGroupTrigger) {
+      throw new Error('Expected Auto group order combobox')
+    }
+    selectComboboxOption(addGroupTrigger, 'Priority access')
+    expect(
+      document.querySelector('button[aria-label="Remove vip"]')
+    ).toBeTruthy()
+    expect(findButton('Restore global Auto', true).disabled).toBe(false)
+
+    const targetInput = getControlByLabel('Target User') as HTMLInputElement
+    fireEvent.focus(targetInput)
+    const alice = await screen.findByRole('option', { name: 'alice' })
+    fireEvent.mouseDown(alice)
+    await waitFor(() =>
+      expect(autoGroupUrls).toContain('/api/token/auto-groups?user_id=9')
+    )
+    await waitFor(() => {
+      expect(
+        document.querySelector('button[aria-label="Remove vip"]')
+      ).toBeNull()
+      expect(findButton('Restore global Auto', true).disabled).toBe(true)
+    })
+
+    changeInput(getControlByLabel('Name'), 'alice-inherited')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.user_id).toBe(9)
+    expect(createdPayloads[0]?.auto_groups).toEqual([])
+  })
+
+  test('surfaces failed target user options while keeping owner fallbacks', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 7, username: 'root', role: ROLE.SUPER_ADMIN },
+      },
+    })
+    installApiFixtures([])
+    const getFixture = apiClient.get
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === '/api/user/options') {
+        return {
+          data: { success: false, message: 'Options unavailable' },
+        }
+      }
+      return getFixture(url)
+    })
+    await renderCreateDrawer()
+
+    await waitFor(() =>
+      expect(
+        renderedDrawer?.queryClient.getQueryState([
+          'admin-user-options',
+          'target',
+        ])?.status
+      ).toBe('error')
+    )
+    const targetInput = getControlByLabel('Target User') as HTMLInputElement
+    expect(targetInput.value).toBe('root')
+  })
+
   test('creates the key for the selected user and reloads auto groups for that owner', async () => {
     useAuthStore.setState({
       auth: {
@@ -361,6 +438,93 @@ describe('API keys mutate drawer root target user', () => {
 })
 
 describe('API keys mutate drawer root ownership transfer', () => {
+  test('uses the fetched detail owner instead of a stale list snapshot and skips unchanged transfers', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 7, username: 'root', role: ROLE.SUPER_ADMIN },
+      },
+    })
+    const updatePayloads: Array<Record<string, unknown>> = []
+    const autoGroupUrls: string[] = []
+    installApiFixtures([], autoGroupUrls)
+
+    const staleRow: ApiKey = {
+      id: 5,
+      user_id: 9,
+      username: 'alice',
+      name: 'alice-existing',
+      key: '',
+      status: 1,
+      remain_quota: 0,
+      used_quota: 0,
+      unlimited_quota: true,
+      expired_time: -1,
+      created_time: 1,
+      accessed_time: 0,
+      group: 'default',
+      auto_groups: [],
+      cross_group_retry: false,
+      model_limits_enabled: false,
+      model_limits: '',
+      allow_ips: '',
+      allow_user_quota_query: true,
+    }
+    const detailRow: ApiKey = {
+      ...staleRow,
+      user_id: 7,
+      username: 'root',
+    }
+    const getFixture = apiClient.get
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === '/api/token/5') {
+        return { data: { success: true, data: detailRow } }
+      }
+      return getFixture(url)
+    })
+    const put = vi.spyOn(api, 'put').mockImplementation(async (_url, data) => {
+      updatePayloads.push(data as Record<string, unknown>)
+      return { data: { success: true, data: detailRow } }
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider>
+            <ApiKeysMutateDrawer
+              open
+              currentRow={staleRow}
+              onOpenChange={() => undefined}
+            />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+
+    await waitFor(
+      () => expect(findButton('Save changes', true)).toBeEnabled(),
+      { timeout: 1500 }
+    )
+    const targetInput = getControlByLabel('Target User') as HTMLInputElement
+    await waitFor(() => expect(targetInput.value).toBe('root'))
+    await waitFor(() =>
+      expect(autoGroupUrls).toContain('/api/token/auto-groups?user_id=7')
+    )
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(updatePayloads).toHaveLength(1))
+    expect(updatePayloads[0]).not.toHaveProperty('user_id')
+    expect(updatePayloads[0]).toMatchObject({
+      id: 5,
+      name: 'alice-existing',
+    })
+    await waitFor(() => expect(put).toHaveBeenCalled())
+  })
+
   test('starts on the current owner and transfers to the selected user', async () => {
     useAuthStore.setState({
       auth: {

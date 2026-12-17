@@ -6975,6 +6975,7 @@
     "Token obtained from your Gotify application": "Токен, полученный из вашего приложения Gotify",
     "Token operation details": "Подробности операции с токенами",
     "Token or per-call pricing": "По токенам или за запрос",
+    "Token ownership changed. Refresh and try again.": "Владелец токена изменился. Обновите страницу и повторите попытку.",
     "Token price for audio input.": "Цена токенов для аудиовхода.",
     "Token price for audio output.": "Цена токенов для аудиовыхода.",
     "Token price for cache reads.": "Цена токенов для чтения кэша.",

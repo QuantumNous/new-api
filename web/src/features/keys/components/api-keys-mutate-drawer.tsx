@@ -132,6 +132,7 @@ export function ApiKeysMutateDrawer({
   const [targetUserId, setTargetUserId] = useState<number>(
     () => currentRow?.user_id ?? authUser?.id ?? 0
   )
+  const [targetUserEdited, setTargetUserEdited] = useState(false)
   // Root validates auto-groups against the owner selected in the drawer.
   const autoGroupUserId = getAutoGroupUserId(isRoot, targetUserId)
 
@@ -139,12 +140,36 @@ export function ApiKeysMutateDrawer({
   // transfer ownership on update.
   const { data: userOptions } = useQuery({
     queryKey: ['admin-user-options', 'target'],
-    queryFn: () => searchUserOptions(false),
+    queryFn: async () => requireServerSuccess(await searchUserOptions(false)),
     enabled: open && isRoot,
     staleTime: 0,
-    select: (res) =>
-      res.success && res.data ? res.data : { options: [], total: 0 },
+    select: (res) => res.data ?? { options: [], total: 0 },
   })
+
+  const {
+    data: apiKeyData,
+    isFetched: apiKeyFetched,
+    isFetching: apiKeyFetching,
+  } = useQuery({
+    queryKey: ['api-key', currentRowId],
+    queryFn: async () =>
+      requireServerSuccess(await getApiKey(currentRowId ?? 0)),
+    enabled: open && isUpdate && currentRowId !== undefined,
+    staleTime: 0,
+  })
+
+  // Prefer the fetched detail owner over the stale list snapshot.
+  const detailOwner =
+    isUpdate && apiKeyData?.success ? apiKeyData.data : undefined
+  const detailOwnerId = detailOwner?.user_id
+  const targetOwnerId = isUpdate
+    ? (detailOwnerId ?? currentRow?.user_id)
+    : undefined
+  const targetOwnerName =
+    detailOwner?.username ||
+    (targetOwnerId && currentRow?.user_id === targetOwnerId
+      ? currentRow.username
+      : undefined)
   const targetUserOptions = useMemo(() => {
     const options = (userOptions?.options ?? []).map((option) => ({
       value: String(option.user_id),
@@ -153,10 +178,10 @@ export function ApiKeysMutateDrawer({
     // Keep the current owner and the operator selectable even if the list
     // request failed.
     const fallbacks = [
-      currentRow?.user_id
+      targetOwnerId
         ? {
-            value: String(currentRow.user_id),
-            label: currentRow.username || String(currentRow.user_id),
+            value: String(targetOwnerId),
+            label: targetOwnerName || String(targetOwnerId),
           }
         : null,
       authUser
@@ -169,7 +194,7 @@ export function ApiKeysMutateDrawer({
       }
     }
     return options
-  }, [userOptions, authUser, currentRow])
+  }, [userOptions, authUser, targetOwnerId, targetOwnerName])
 
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -196,18 +221,6 @@ export function ApiKeysMutateDrawer({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     enabled: open,
-    staleTime: 0,
-  })
-
-  const {
-    data: apiKeyData,
-    isFetched: apiKeyFetched,
-    isFetching: apiKeyFetching,
-  } = useQuery({
-    queryKey: ['api-key', currentRowId],
-    queryFn: async () =>
-      requireServerSuccess(await getApiKey(currentRowId ?? 0)),
-    enabled: open && isUpdate && currentRowId !== undefined,
     staleTime: 0,
   })
 
@@ -331,13 +344,29 @@ export function ApiKeysMutateDrawer({
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
 
-  // Root starts a create on their own account and an edit on the token's
-  // current owner; the selection persists while the drawer stays open.
+  // Reset an explicit owner choice whenever the drawer session or token changes.
   useEffect(() => {
-    if (!open || !isRoot) return
-    const nextUserId = isUpdate ? currentRow?.user_id : authUser?.id
+    setTargetUserEdited(false)
+  }, [open, currentRowId, isRoot])
+
+  // Root starts a create on their own account and an edit on the token's
+  // fetched owner (falling back to the list snapshot); an explicit selection
+  // persists while the drawer stays open.
+  useEffect(() => {
+    if (!open || !isRoot || targetUserEdited) return
+    const nextUserId = isUpdate
+      ? (detailOwnerId ?? currentRow?.user_id)
+      : authUser?.id
     if (nextUserId) setTargetUserId(nextUserId)
-  }, [open, isRoot, isUpdate, currentRow?.user_id, authUser?.id])
+  }, [
+    open,
+    isRoot,
+    isUpdate,
+    detailOwnerId,
+    currentRow?.user_id,
+    authUser?.id,
+    targetUserEdited,
+  ])
 
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
@@ -363,11 +392,18 @@ export function ApiKeysMutateDrawer({
       const basePayload = transformFormDataToPayload(data)
 
       if (isUpdate && currentRow) {
+        const transferUserId =
+          isRoot &&
+          targetOwnerId &&
+          targetUserId > 0 &&
+          targetUserId !== targetOwnerId
+            ? targetUserId
+            : undefined
         const result = await updateApiKey({
           ...basePayload,
           id: currentRow.id,
-          // Root may transfer the key to another user.
-          ...(isRoot && { user_id: targetUserId }),
+          // Only send an owner when root explicitly changes it.
+          ...(transferUserId !== undefined && { user_id: transferUserId }),
         })
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
@@ -499,11 +535,12 @@ export function ApiKeysMutateDrawer({
                     value={String(targetUserId)}
                     onValueChange={(value) => {
                       const nextUserId = Number(value) || 0
-                      if (isUpdate && nextUserId !== targetUserId) {
+                      if (nextUserId !== targetUserId) {
                         form.setValue('auto_groups', [], { shouldDirty: true })
                         form.setValue('auto_groups_mode', 'inherit', {
                           shouldDirty: true,
                         })
+                        setTargetUserEdited(true)
                       }
                       setTargetUserId(nextUserId)
                     }}

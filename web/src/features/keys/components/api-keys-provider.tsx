@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -65,6 +66,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const userRole = useAuthStore((state) => state.auth.user?.role)
   const isRoot = useMemo(() => userRole === ROLE.SUPER_ADMIN, [userRole])
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     return () => clearTimeout(copiedTimerRef.current)
@@ -78,7 +80,10 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((prev) => prev + 1)
-  }, [])
+    // Keep root owner options and token counts in sync with successful
+    // token mutations.
+    void queryClient.invalidateQueries({ queryKey: ['admin-user-options'] })
+  }, [queryClient])
 
   const resolveRealKey = useCallback(
     async (id: number): Promise<string | null> => {
