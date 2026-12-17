@@ -163,6 +163,27 @@ func TestRenderGeminiMapsAndClampsInsteadOfRejecting(t *testing.T) {
 			wantEffort: EffortHigh,
 			wantCodes:  []string{"gemini_thinking_unsupported"},
 		},
+		{
+			name:       "low on gemini nano banana 3 moves to minimal",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortLow},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "medium on gemini nano banana 3 is kept",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortMedium},
+			wantLevel:  "medium",
+			wantEffort: EffortMedium,
+		},
+		{
+			name:       "enabled suffix on gemini nano banana 2.1 defaults to medium",
+			model:      "gemini-nano-banana-2.1",
+			intent:     Intent{Mode: ModeEnabled, Source: SourceSuffix},
+			wantEffort: EffortMedium,
+		},
 	}
 
 	for _, tt := range tests {

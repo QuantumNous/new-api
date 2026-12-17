@@ -36,4 +36,11 @@ var builtinBillingExpr = map[string]string{
 	// requests each, the same pricing page. The calls carry no tokens.
 	constant.DeepSeekSearchModel: `tier("request", fixed(0.00075))`,
 	constant.DeepSeekFetchModel:  `tier("request", fixed(0.00075))`,
+	// https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-3
+	// https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1
+	// https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image
+	// (Standard, 2026-12-08): text and thinking share c; image output bills img_o.
+	"gemini-nano-banana-3":        `tier("standard", p * 1.5 + c * 7.5 + img_o * 30)`,
+	"gemini-nano-banana-2.1":      `tier("standard", p * 1.5 + c * 7.5 + img_o * 30)`,
+	"gemini-3.1-flash-lite-image": `tier("standard", p * 0.25 + c * 1.5 + img_o * 30)`,
 }
