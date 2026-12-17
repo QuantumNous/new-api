@@ -59,6 +59,9 @@ const logTypeRowTint: Record<number, string> = {
   [LOG_TYPE_ENUM.REFUND]: 'bg-blue-50/30 dark:bg-blue-950/15',
 }
 
+// A no-output upstream failure is tinted apart from ordinary errors.
+const emptyFailureRowTint = 'bg-amber-50 dark:bg-amber-950/30'
+
 // Warning tint for logs where a quota conversion saturated (admin-only marker).
 // Takes precedence over the per-type tint since it flags a billing anomaly.
 const quotaSaturationRowTint = 'bg-amber-50/60 dark:bg-amber-950/25'
@@ -263,11 +266,14 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
           | undefined
         let tintClass =
           isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
-        if (isCommon && isAdmin) {
+        if (isCommon) {
           const other = parseLogOther(
             ((row.original as Record<string, unknown>).other as string) ?? ''
           )
-          if (other?.admin_info?.quota_saturation) {
+          if (other?.empty_failure) {
+            tintClass = emptyFailureRowTint
+          }
+          if (isAdmin && other?.admin_info?.quota_saturation) {
             tintClass = quotaSaturationRowTint
           }
         }

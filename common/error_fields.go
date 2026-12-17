@@ -34,7 +34,7 @@ func PublicErrorFieldsJSON(raw string) string {
 		case gjson.JSON:
 			value.ForEach(func(key, child gjson.Result) bool {
 				switch strings.ToLower(key.Str) {
-				case "error", "errors", "plugin_errors", "database_error", "error_message", "errormessage",
+				case "error", "errors", "end_error", "plugin_errors", "database_error", "error_message", "errormessage",
 					"last_error", "lasterror", "error_description", "reason", "fail_reason", "failreason",
 					"status_reason", "reject_reason", "message", "detail", "description", "content_parts":
 					visit(child, true)
