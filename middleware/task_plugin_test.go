@@ -2170,6 +2170,7 @@ func TestRouteTaskPluginEndpointUsesSelectedChannel(t *testing.T) {
 						decoderRejects, syncOnly bool
 						originPin, retry         bool
 						legacy, mapped, shared   bool
+						mappedUpstream           string
 						wantStatus               int
 					}{
 						{name: "ordinary images bypass plugin decoder", decoderRejects: true},
@@ -2189,6 +2190,7 @@ func TestRouteTaskPluginEndpointUsesSelectedChannel(t *testing.T) {
 						{name: "plugin channel pin wins", pinPlugin: true, wantPlugin: true},
 						{name: "ordinary model spelling is preserved", model: "CHANNEL-ROUTE-MODEL", decoderRejects: true},
 						{name: "mapped plugin alias remains usable", model: "friendly-image", mapped: true, pluginOnly: true, wantPlugin: true},
+						{name: "declared model mapped to vendor endpoint ID stays on the plugin", legacy: true, pluginOnly: true, mappedUpstream: "qwen/qwen-image-3.0", wantPlugin: true},
 						{name: "ordinary alias is not rewritten by plugin", model: "friendly-image", mapped: true, decoderRejects: true},
 						{name: "ordinary multipart edits are preserved", path: "/v1/images/edits", multipart: true, decoderRejects: true},
 						{name: "plugin multipart edits remain usable", path: "/v1/images/edits", multipart: true, pluginOnly: true, wantPlugin: true},
@@ -2242,6 +2244,9 @@ func TestRouteTaskPluginEndpointUsesSelectedChannel(t *testing.T) {
 							}
 							if tc.mapped {
 								plugin.ModelMapping = common.GetPointer(`{"friendly-image":"channel-route-model"}`)
+							}
+							if tc.mappedUpstream != "" {
+								plugin.ModelMapping = common.GetPointer(fmt.Sprintf(`{%q:%q}`, modelName, tc.mappedUpstream))
 							}
 							if tc.unrelated {
 								plugin.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "unrelated"})
@@ -2326,6 +2331,9 @@ func TestRouteTaskPluginEndpointUsesSelectedChannel(t *testing.T) {
 										assert.NotNil(t, c.MustGet("task_request"))
 									} else {
 										assert.Equal(t, map[string]any{"normalized": true}, c.MustGet("task_request"))
+									}
+									if tc.mappedUpstream != "" {
+										assert.Equal(t, fmt.Sprintf(`{%q:%q}`, modelName, tc.mappedUpstream), c.GetString("model_mapping"))
 									}
 									if tc.mapped {
 										assert.Equal(t, "channel-route-model", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).MappedModel)

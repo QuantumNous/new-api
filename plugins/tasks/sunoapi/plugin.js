@@ -42,6 +42,19 @@ function trimmed(value) {
   return String(value || "").trim();
 }
 
+
+// Model checks key on the declared suno_music/suno_lyrics model; a channel may
+// map it to another upstream ID, which only travels in the request body.
+function declaredSunoModel(ctx) {
+  const req = (ctx && ctx.requestBody) || {};
+  const properties = (ctx && ctx.properties) || {};
+  const candidates = [ctx && ctx.upstreamModel, ctx && ctx.model, req.model, properties.upstream_model_name, properties.origin_model_name].map(trimmed).filter(Boolean);
+  for (const model of candidates) {
+    const name = model.toLowerCase();
+    if (name === "suno_music" || name === "suno_lyrics") return name;
+  }
+  return (candidates[0] || "").toLowerCase();
+}
 function responsesText(req) {
   const texts = [];
   const input = req.input;
@@ -135,7 +148,7 @@ export function parseSubmitResponse(ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  const model = trimmed(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model).toLowerCase();
+  const model = declaredSunoModel(ctx);
   const action = actionName(ctx).toLowerCase() || (model === "suno_lyrics" ? "lyrics" : "music");
   return { clips: action === "lyrics" ? 1 : 2, action: action };
 }
@@ -235,7 +248,7 @@ function escapedAttribute(value) {
 }
 
 function responseContent(ctx, task) {
-  const declared = trimmed(ctx.upstreamModel || ctx.model).toLowerCase();
+  const declared = declaredSunoModel(ctx);
   const songs = artifactData(task);
   const lyrics = [];
   for (const song of songs) {
@@ -280,7 +293,7 @@ export const protocols = {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
       const req = ctx.body.value;
       if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      const declared = trimmed(ctx.upstreamModel || ctx.model).toLowerCase();
+      const declared = declaredSunoModel(ctx);
       if (declared !== "suno_music" && declared !== "suno_lyrics") throw new Error("model must be suno_music or suno_lyrics");
       if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))

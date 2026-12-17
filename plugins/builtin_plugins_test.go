@@ -502,3 +502,141 @@ func TestBuiltInPluginsAddressNewAPIUpstreamOnNativeRoutes(t *testing.T) {
 		}
 	})
 }
+
+func loadBuiltInTestPlugin(t *testing.T, key string) *jsplugin.LoadedPlugin {
+	t.Helper()
+	source, err := Source(key)
+	require.NoError(t, err)
+	registry := jsplugin.NewRegistry()
+	plugin, err := registry.RegisterFactory(source, jsplugin.Options{Key: key})
+	require.NoError(t, err)
+	return plugin
+}
+
+func callBuiltInPluginHook(t *testing.T, plugin *jsplugin.LoadedPlugin, hook string, args ...any) map[string]any {
+	t.Helper()
+	value, err := plugin.Engine.Call(t.Context(), hook, args...)
+	require.NoError(t, err)
+	encoded, err := common.Marshal(value)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	return decoded
+}
+
+// A channel may map a declared model to a vendor endpoint ID. Capability
+// profiles, validation and usage facts must follow the declared model while
+// outbound requests carry the mapped ID.
+func TestBuiltInTaskPluginsUseDeclaredModelUnderUpstreamMapping(t *testing.T) {
+	t.Run("doubao video input ratio uses the declared profile", func(t *testing.T) {
+		plugin := loadBuiltInTestPlugin(t, "doubao")
+		facts := callBuiltInPluginHook(t, plugin, "extractUsage", map[string]any{
+			"model":         "doubao-seedance-2-0-mini-260615",
+			"upstreamModel": "ark/doubao-seedance-2-0-mini-260615",
+			"usagePurpose":  "billing_ratios",
+			"requestBody": map[string]any{"metadata": map[string]any{
+				"resolution": "720p",
+				"content":    []any{map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://cdn.example/video.mp4"}}},
+			}},
+		})
+		assert.InDelta(t, 14.0/23.0, facts["video_input_ratio"], 1e-9)
+		caseFacts := callBuiltInPluginHook(t, plugin, "extractUsage", map[string]any{
+			"model":         "doubao-seedance-2-5-260628",
+			"upstreamModel": "DOUBAO-SEEDANCE-2-0-MINI-260615",
+			"usagePurpose":  "billing_ratios",
+			"requestBody": map[string]any{"metadata": map[string]any{
+				"resolution": "720p",
+				"content":    []any{map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://cdn.example/video.mp4"}}},
+			}},
+		})
+		assert.InDelta(t, 14.0/23.0, caseFacts["video_input_ratio"], 1e-9, "the mapped declared model matches case-insensitively")
+	})
+
+	t.Run("hailuo selects the H3 API for a mapped declared model", func(t *testing.T) {
+		plugin := loadBuiltInTestPlugin(t, "hailuo")
+		descriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "MiniMax-H3", "upstreamModel": "minimax/MiniMax-H3",
+			"requestBody": map[string]any{"prompt": "a cat"},
+			"baseUrl":     "https://hailuo.example", "apiKey": "key",
+		})
+		assert.Equal(t, "https://hailuo.example/v2/video_generation", descriptor["url"])
+		assert.Equal(t, "minimax/MiniMax-H3", descriptor["body"].(map[string]any)["model"])
+		caseDescriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "MiniMax-Hailuo-2.3", "upstreamModel": "MINIMAX-H3",
+			"requestBody": map[string]any{"prompt": "a cat"},
+			"baseUrl":     "https://hailuo.example", "apiKey": "key",
+		})
+		assert.Equal(t, "https://hailuo.example/v2/video_generation", caseDescriptor["url"], "the mapped declared model matches case-insensitively")
+		assert.Equal(t, "MINIMAX-H3", caseDescriptor["body"].(map[string]any)["model"])
+	})
+
+	t.Run("kling uses the declared model's units and Kling 4.0 API family", func(t *testing.T) {
+		plugin := loadBuiltInTestPlugin(t, "kling")
+		facts := callBuiltInPluginHook(t, plugin, "extractUsage", map[string]any{
+			"model": "kling-v3", "upstreamModel": "kuaishou/kling-v3",
+			"requestBody": map[string]any{"prompt": "a cat", "duration": float64(5), "metadata": map[string]any{"mode": "pro"}},
+		})
+		assert.Equal(t, float64(4), facts["units"])
+		descriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "kling-4.0", "upstreamModel": "kuaishou/kling-4.0",
+			"requestBody": map[string]any{"prompt": "a cat", "duration": float64(5)},
+			"baseUrl":     "https://kling.example", "apiKey": "key",
+		})
+		assert.Equal(t, "https://kling.example/text-to-video/kuaishou/kling-4.0", descriptor["url"])
+		caseFacts := callBuiltInPluginHook(t, plugin, "extractUsage", map[string]any{
+			"model": "kling-v2-5-turbo", "upstreamModel": "KLING-V3",
+			"requestBody": map[string]any{"prompt": "a cat", "duration": float64(5), "metadata": map[string]any{"mode": "pro"}},
+		})
+		assert.Equal(t, float64(4), caseFacts["units"], "the mapped declared model matches case-insensitively")
+		caseDescriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "kling-v3", "upstreamModel": "KLING-4.0",
+			"requestBody": map[string]any{"prompt": "a cat", "duration": float64(5)},
+			"baseUrl":     "https://kling.example", "apiKey": "key",
+		})
+		assert.Equal(t, "https://kling.example/text-to-video/KLING-4.0", caseDescriptor["url"])
+	})
+
+	t.Run("vidu derives settings from the declared model", func(t *testing.T) {
+		plugin := loadBuiltInTestPlugin(t, "vidu")
+		descriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "viduq1", "upstreamModel": "vidu/viduq1",
+			"requestBody": map[string]any{"prompt": "a cat"},
+			"baseUrl":     "https://vidu.example", "apiKey": "key",
+		})
+		assert.Equal(t, "vidu/viduq1", descriptor["body"].(map[string]any)["model"])
+		assert.Equal(t, "1080p", descriptor["body"].(map[string]any)["resolution"])
+		caseDescriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "viduq3-pro", "upstreamModel": "VIDUQ1",
+			"requestBody": map[string]any{"prompt": "a cat"},
+			"baseUrl":     "https://vidu.example", "apiKey": "key",
+		})
+		assert.Equal(t, "VIDUQ1", caseDescriptor["body"].(map[string]any)["model"])
+		assert.Equal(t, "1080p", caseDescriptor["body"].(map[string]any)["resolution"], "the mapped declared model matches case-insensitively")
+	})
+
+	t.Run("vertex ai selects the Interactions API for a mapped Omni model", func(t *testing.T) {
+		plugin := loadBuiltInTestPlugin(t, "vertex-ai")
+		descriptor := callBuiltInPluginHook(t, plugin, "buildSubmitRequest", map[string]any{
+			"model": "gemini-omni-1.2-flash", "upstreamModel": "google/gemini-omni-1.2-flash",
+			"authHeader": "Bearer token", "auth": map[string]any{"authHeader": "Bearer token", "projectId": "my-project"},
+			"requestBody": map[string]any{"prompt": "a cat", "duration": 6, "size": "720x1280", "metadata": map[string]any{"resolution": "360p"}},
+		})
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/interactions", descriptor["url"])
+		assert.Equal(t, "google/gemini-omni-1.2-flash", descriptor["body"].(map[string]any)["model"])
+	})
+
+	t.Run("suno protocol decoder reads the declared model", func(t *testing.T) {
+		plugin := loadBuiltInTestPlugin(t, "sunoapi")
+		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+			"model": "suno_lyrics", "upstreamModel": "suno/suno_lyrics", "stream": false,
+			"body": map[string]any{"kind": "json", "value": map[string]any{"model": "suno_lyrics", "input": "write a song about rain"}},
+		})
+		require.NoError(t, err)
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &decoded))
+		assert.Equal(t, "submit", decoded["kind"])
+		assert.Equal(t, "LYRICS", decoded["action"])
+	})
+}

@@ -304,6 +304,33 @@ function isH3(model) {
   return H3_MODELS.includes(model);
 }
 
+// Capability checks follow the declared model; a channel may map it to another
+// upstream ID, which is only what the outbound request carries. Names match
+// case-insensitively and resolve to the plugin's declared spelling.
+function declaredHailuoTableModel(candidate) {
+  const folded = trimmed(candidate).toLowerCase();
+  if (!folded) return "";
+  for (const model of H3_MODELS) {
+    if (model.toLowerCase() === folded) return model;
+  }
+  for (const model of V1_MODELS) {
+    if (model.toLowerCase() === folded) return model;
+  }
+  return "";
+}
+
+function declaredHailuoModel(ctx, req) {
+  const body = req || (ctx && ctx.requestBody) || {};
+  const vendorBody = body.vendorBody || {};
+  const properties = (ctx && ctx.properties) || {};
+  const candidates = [ctx && ctx.upstreamModel, ctx && ctx.model, body.model, vendorBody.model, properties.upstream_model_name, properties.origin_model_name].map(trimmed).filter(Boolean);
+  for (const model of candidates) {
+    const declared = declaredHailuoTableModel(model);
+    if (declared) return declared;
+  }
+  return candidates[0] || "";
+}
+
 // MiniMax-H3 renders 4 to 15 seconds; the host protocols default to 5.
 function h3Duration(raw, model) {
   if (raw === undefined || raw === null || raw === "") return H3_DEFAULT_DURATION;
@@ -655,10 +682,11 @@ export const native = {
 
 export function buildSubmitRequest(ctx) {
   const req = ctx.requestBody || {};
-  const model = ctx.upstreamModel;
+  const declared = declaredHailuoModel(ctx, req);
+  const model = ctx.upstreamModel || declared;
   const metadata = req.metadata || {};
-  if (isH3(model)) {
-    const h3 = h3Request(req, model);
+  if (isH3(declared)) {
+    const h3 = h3Request(req, declared);
     const content = h3.content;
     const h3Body = req.vendorBody
       ? Object.assign({}, req.vendorBody, { model: model })
@@ -678,7 +706,7 @@ export function buildSubmitRequest(ctx) {
   if (req.vendorBody) {
     const vendorBody = req.vendorBody;
     const duration = vendorBody.duration === undefined || vendorBody.duration === null ? undefined : Number(vendorBody.duration);
-    validateHailuoCombo(model, duration, undefined, hasHailuoImage({ metadata: vendorBody }, false));
+    validateHailuoCombo(declared, duration, undefined, hasHailuoImage({ metadata: vendorBody }, false));
     body = Object.assign({}, vendorBody, { model: model });
   } else {
     body = Object.assign(
@@ -686,7 +714,7 @@ export function buildSubmitRequest(ctx) {
         model: model,
         prompt: req.prompt || undefined,
         duration: outboundDuration(req),
-        resolution: outboundResolution(req, model),
+        resolution: outboundResolution(req, declared),
       },
       definedFields(metadata, V1_METADATA_FIELDS)
     );
@@ -702,14 +730,15 @@ export function buildSubmitRequest(ctx) {
 
 export function parseSubmitResponse(ctx, resp) {
   const body = resp.body || {};
-  const apiError = isH3(ctx.upstreamModel) ? h3APIError(body) : null;
+  const declared = declaredHailuoModel(ctx);
+  const apiError = isH3(declared) ? h3APIError(body) : null;
   if (apiError) throw new Error(apiError.message);
   const base = body.base_resp;
   // /v1 always wraps the create response in a base_resp envelope; /v2 returns a
   // bare task_id and only adds base_resp when the call is rejected.
   if (base) {
     if (base.status_code !== 0) throw new Error(base.status_msg || "hailuo submit failed");
-  } else if (!isH3(ctx.upstreamModel)) {
+  } else if (!isH3(declared)) {
     throw new Error("hailuo submit failed");
   }
   if (!body.task_id) throw new Error("missing task_id");
@@ -719,7 +748,7 @@ export function parseSubmitResponse(ctx, resp) {
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
   const req = ctx.requestBody || {};
-  const model = ctx.upstreamModel || req.model;
+  const model = declaredHailuoModel(ctx, req);
   if (isH3(model)) {
     const h3 = h3Request(req, model);
     const content = h3.content;
@@ -747,7 +776,7 @@ export function buildQueryRequest(ctx) {
   // persisted task properties.
   const taskID = encodeURIComponent(ctx.taskId);
   let path = "/v1/query/video_generation?task_id=" + taskID;
-  if (isH3(ctx.upstreamModel || ctx.model)) path = "/v2/query/video_generation/" + taskID;
+  if (isH3(declaredHailuoModel(ctx))) path = "/v2/query/video_generation/" + taskID;
   else if (viaGateway(ctx)) path = "/v1/query/video_generation/" + taskID;
   return {
     url: apiRoot(ctx) + path,
@@ -1012,7 +1041,7 @@ protocols.openai_video = {
     }
     const hasImage = hasHailuoImage(req, hasInputReferenceFile);
     const duration = req.duration === undefined ? undefined : Number(req.duration);
-    const comboModel = ctx.upstreamModel || ctx.model;
+    const comboModel = declaredHailuoModel(ctx, req);
     validateHailuoCombo(comboModel, duration, outboundResolution(req, comboModel), hasImage);
     // vendorBody carries a native request's own body; clients of this protocol cannot set it.
     delete req.vendorBody;

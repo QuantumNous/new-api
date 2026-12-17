@@ -1729,20 +1729,21 @@ func TestServeTaskPluginImageProtocolAppliesChannelOverrides(t *testing.T) {
 	keep := strings.Replace(force, `"mode":"set"`, `"keep_origin":true,"mode":"set"`, 1)
 	bailian := strings.Replace(force, `"value":"seedream"`, `"value":"bailian"`, 1)
 	for _, tc := range []struct {
-		name, clientFormat string
-		pluginKey          string
-		model              string
-		overrides          []string
-		prompts            []string
-		multipart          bool
-		async              bool
-		inlineImage        string
-		wantParameters     map[string]any
-		wantB64            bool
-		wantCount          float64
-		wantStatus         int
-		wantCode           string
-		wantNoRetry        bool
+		name, clientFormat  string
+		pluginKey           string
+		model               string
+		overrides           []string
+		prompts             []string
+		multipart           bool
+		async               bool
+		inlineImage         string
+		mappedUpstreamModel string
+		wantParameters      map[string]any
+		wantB64             bool
+		wantCount           float64
+		wantStatus          int
+		wantCode            string
+		wantNoRetry         bool
 	}{
 		{name: "original model fills missing format", overrides: []string{force}, wantB64: true},
 		{name: "force replaces URL", clientFormat: "url", overrides: []string{force}, wantB64: true},
@@ -1772,6 +1773,7 @@ func TestServeTaskPluginImageProtocolAppliesChannelOverrides(t *testing.T) {
 		{name: "alibaba/force replaces URL", pluginKey: "alibaba", clientFormat: "url", overrides: []string{`{"response_format":"b64_json"}`}, wantB64: true},
 		{name: "alibaba/keep origin preserves URL", pluginKey: "alibaba", model: "bailian-image", clientFormat: "url", overrides: []string{strings.Replace(bailian, `"mode":"set"`, `"keep_origin":true,"mode":"set"`, 1)}},
 		{name: "alibaba/Qwen parameters and usage", pluginKey: "alibaba", overrides: []string{`{"response_format":"b64_json","n":2,"size":"1024x1024"}`}, wantB64: true, wantCount: 2, wantParameters: map[string]any{"n": 2, "size": "1024*1024"}},
+		{name: "alibaba/declared model mapped to vendor endpoint ID", pluginKey: "alibaba", model: "qwen-image-3.0", mappedUpstreamModel: "qwen/qwen-image-3.0", overrides: []string{`{"response_format":"b64_json","n":2,"size":"1024x1024"}`}, wantB64: true, wantCount: 2, wantParameters: map[string]any{"n": 2, "size": "1024*1024"}},
 		{name: "alibaba/nested provider parameters and usage", pluginKey: "alibaba", overrides: []string{`{"response_format":"b64_json","operations":[{"mode":"set","path":"parameters.n","value":2},{"mode":"set","path":"parameters.size","value":"1024x1024"},{"mode":"set","path":"parameters.watermark","value":false}]}`}, wantB64: true, wantCount: 2, wantParameters: map[string]any{"n": 2, "size": "1024*1024", "watermark": false}},
 		{name: "alibaba/multipart Qwen edit", pluginKey: "alibaba", model: "qwen-image-edit-plus", multipart: true, overrides: []string{`{"response_format":"b64_json","n":2,"seed":7,"watermark":false}`}, wantB64: true, wantCount: 2, wantParameters: map[string]any{"n": 2, "seed": 7, "watermark": false}},
 		{name: "alibaba/legacy Wan async result", pluginKey: "alibaba", model: "wan2.2-t2i-flash", async: true, overrides: []string{`{"response_format":"b64_json","n":2,"size":"1024x1024"}`}, wantB64: true, wantCount: 2, wantParameters: map[string]any{"n": 2, "size": "1024*1024"}},
@@ -1797,6 +1799,9 @@ func TestServeTaskPluginImageProtocolAppliesChannelOverrides(t *testing.T) {
 				if clientModel == "bailian-image" {
 					upstreamModel = "qwen-image-3.0-pro"
 				}
+			}
+			if tc.mappedUpstreamModel != "" {
+				upstreamModel = tc.mappedUpstreamModel
 			}
 			plugin := loaded[pluginKey]
 			pinned := pluginruntime.PinnedEndpoint{Plugin: plugin, Model: clientModel, Protocol: pluginruntime.ProtocolOpenAIImage}

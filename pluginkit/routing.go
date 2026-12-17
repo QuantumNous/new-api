@@ -310,8 +310,11 @@ type ProtocolRequestContext struct {
 	Operation string `json:"operation"`
 	Model     string `json:"model"`
 	// UpstreamModel is the declared machine identity when Model is a
-	// channel-mapping alias; empty otherwise. Decode hooks that key rate
-	// tables or request shaping by model must use it over Model.
+	// channel-mapping alias; empty otherwise. Channel mapping can also map
+	// a declared model to a vendor endpoint ID, which reaches driver hooks
+	// as upstreamModel while Model stays the declared model. Hooks that key
+	// model tables or request shaping must resolve the declared model from
+	// either identity and use it over the mapped provider ID.
 	UpstreamModel string `json:"upstreamModel,omitempty"`
 	Stream        bool   `json:"stream"`
 }

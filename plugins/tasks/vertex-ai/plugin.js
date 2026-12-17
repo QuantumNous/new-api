@@ -23,6 +23,9 @@ const OMNI_USAGE_SCHEMA = {
     description: { en: "Video output token unit price", zh: "视频输出 Token 单价" },
   },
 };
+const VEO_MODELS = ["veo-3.0-generate-001", "veo-3.0-fast-generate-001", "veo-3.1-generate-preview", "veo-3.1-fast-generate-preview"];
+const OMNI_MODELS = ["gemini-omni-1.2-flash", "gemini-omni-1.1-flash-preview", "gemini-omni-flash-preview"];
+const VERTEX_MODELS = VEO_MODELS.concat(OMNI_MODELS);
 // Input and text output are only known on completion, which reports them.
 function omniUsageFacts(seconds, resolution) {
   return { input_tokens: 0, output_tokens: 0, video_tokens: seconds * OMNI_VIDEO_TOKENS_PER_SECOND[resolution] };
@@ -40,15 +43,7 @@ export const meta = {
   version: "1.3.1",
   channelTypes: [41],
   author: { name: "QuantumNous" },
-  models: [
-    "veo-3.0-generate-001",
-    "veo-3.0-fast-generate-001",
-    "veo-3.1-generate-preview",
-    "veo-3.1-fast-generate-preview",
-    "gemini-omni-1.2-flash",
-    "gemini-omni-1.1-flash-preview",
-    "gemini-omni-flash-preview",
-  ],
+  models: VERTEX_MODELS,
   fetchMode: "per_task",
   auth: { type: "oauth2_jwt" },
   upstreams: ["vendor", "new_api"],
@@ -79,7 +74,7 @@ export const meta = {
   ],
   usageProfiles: [
     {
-      models: ["gemini-omni-1.2-flash", "gemini-omni-1.1-flash-preview", "gemini-omni-flash-preview"],
+      models: OMNI_MODELS,
       schema: OMNI_USAGE_SCHEMA,
       examples: [
         { label: "3s 360p", facts: omniUsageFacts(3, "360p") },
@@ -133,8 +128,25 @@ function requestHeaders(ctx) {
   if (!viaGateway(ctx)) headers["x-goog-user-project"] = ctx.auth.projectId;
   return headers;
 }
+// The model whose API family applies: the first identity in host priority
+// order ([upstreamModel, model], then persisted properties) that the plugin
+// declares. A mapped declared model therefore beats the client-facing model,
+// while a declared model mapped to an opaque upstream ID still resolves to
+// the declared model.
+function declaredVertexModel(ctx) {
+  const properties = (ctx && ctx.properties) || {};
+  const candidates = [ctx && ctx.upstreamModel, ctx && ctx.model, properties.upstream_model_name, properties.origin_model_name].map(trimmed).filter(Boolean);
+  for (const name of candidates) {
+    const folded = name.toLowerCase();
+    for (const model of VERTEX_MODELS) {
+      if (model.toLowerCase() === folded) return model;
+    }
+  }
+  return candidates[0] || "";
+}
+
 function omniModel(ctx) {
-  return trimmed(ctx.upstreamModel || ctx.model).startsWith("gemini-omni-");
+  return declaredVertexModel(ctx).toLowerCase().startsWith("gemini-omni-");
 }
 // Gemini Omni runs through the Interactions API, which Vertex serves on the
 // global endpoint only, and returns the video inline in the interaction.

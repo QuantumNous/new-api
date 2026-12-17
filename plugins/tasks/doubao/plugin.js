@@ -423,11 +423,28 @@ function hasVideo(content) {
 
 // Capability profile of the executing Seedance model. Channel mapping may send
 // a declared model to an Ark endpoint ID; the declared name still describes it.
-function videoProfile(ctx) {
-  for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model].map(trimmed)) {
-    if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return VIDEO_MODELS[model];
+// Names match case-insensitively and resolve to the table's declared spelling.
+function declaredModelKey(table, candidate) {
+  const folded = trimmed(candidate).toLowerCase();
+  if (!folded) return "";
+  for (const key of Object.keys(table)) {
+    if (key.toLowerCase() === folded) return key;
   }
-  return DEFAULT_VIDEO_PROFILE;
+  return "";
+}
+
+function declaredVideoModel(ctx) {
+  const properties = (ctx && ctx.properties) || {};
+  for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model, properties.upstream_model_name, properties.origin_model_name]) {
+    const declared = declaredModelKey(VIDEO_MODELS, model);
+    if (declared) return declared;
+  }
+  return trimmed((ctx && ctx.upstreamModel) || (ctx && ctx.model) || properties.upstream_model_name || properties.origin_model_name);
+}
+
+function videoProfile(ctx) {
+  const model = declaredVideoModel(ctx);
+  return Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model) ? VIDEO_MODELS[model] : DEFAULT_VIDEO_PROFILE;
 }
 
 // Resolution tier the reservation is estimated at: the requested tier or the
@@ -484,20 +501,26 @@ function videoInputRatio(model, resolution, content) {
 // ID; the declared name the client sent still describes that endpoint.
 function imageModelCandidates(ctx) {
   const req = (ctx && ctx.requestBody) || {};
-  return [ctx && ctx.upstreamModel, ctx && ctx.model, req.model].map(trimmed).filter(Boolean);
+  const properties = (ctx && ctx.properties) || {};
+  return [ctx && ctx.upstreamModel, ctx && ctx.model, req.model, properties.upstream_model_name, properties.origin_model_name].map(trimmed).filter(Boolean);
+}
+
+function declaredImageModel(ctx) {
+  for (const model of imageModelCandidates(ctx)) {
+    const declared = declaredModelKey(IMAGE_MODELS, model);
+    if (declared) return declared;
+  }
+  return "";
 }
 
 function imageProfile(ctx) {
-  for (const model of imageModelCandidates(ctx)) {
-    if (Object.prototype.hasOwnProperty.call(IMAGE_MODELS, model)) return IMAGE_MODELS[model];
-  }
-  return DEFAULT_IMAGE_PROFILE;
+  return IMAGE_MODELS[declaredImageModel(ctx)] || DEFAULT_IMAGE_PROFILE;
 }
 
 // Image work is identified by a declared model, or by the decode action for
 // endpoint IDs that reach the image route without any declared name.
 function imageTask(ctx) {
-  return imageModelCandidates(ctx).some((model) => Object.prototype.hasOwnProperty.call(IMAGE_MODELS, model)) || IMAGE_ACTIONS.includes(ctx && ctx.action);
+  return Boolean(declaredImageModel(ctx)) || IMAGE_ACTIONS.includes(ctx && ctx.action);
 }
 
 function imageSizePixels(value) {
@@ -951,7 +974,7 @@ export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
   if (ctx.usagePurpose === "billing_ratios") {
-    const ratio = videoInputRatio(ctx.upstreamModel || ctx.model, metadata.resolution, metadata.content);
+    const ratio = videoInputRatio(declaredVideoModel(ctx), metadata.resolution, metadata.content);
     return ratio === 1 ? null : { video_input_ratio: ratio };
   }
   const profile = videoProfile(ctx);
