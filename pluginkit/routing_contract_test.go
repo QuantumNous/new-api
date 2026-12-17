@@ -387,6 +387,25 @@ func TestNativeErrorOptInsRequireErrorHook(t *testing.T) {
 		), Options{})
 		require.ErrorContains(t, err, "earlyNativeError requires native.error")
 	})
+	t.Run("rejected on non-task plugin", func(t *testing.T) {
+		_, err := CompilePlugin(`
+export const meta = {
+  apiVersion: 1, key: "provider-early", name: "Provider", version: "1.0.0",
+  author: {name: "Test"}, earlyNativeError: true,
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}],
+};
+export const native = { error() { return {code: 1}; } };
+`, Options{})
+		require.ErrorContains(t, err, "meta earlyNativeError belongs to the task part")
+	})
+	t.Run("non-boolean earlyNativeError rejected", func(t *testing.T) {
+		_, err := CompilePlugin(routingTestPluginSource(
+			"early-bad-type", 0, `["gpt-5.5"]`,
+			`earlyNativeError: "yes", routes: [{method: "POST", path: "/v1/jobs", type: "submit", decode: "decodeJob", render: "jobCreated"}],`,
+			`export const native = { decodeJob(){}, jobCreated(){}, error(){ return {code: 1}; } };`,
+		), Options{})
+		require.ErrorContains(t, err, "earlyNativeError must be a boolean")
+	})
 }
 
 func TestRouteRequestContextKeepsFormAndMultipartValuesAcrossDecoderWrites(t *testing.T) {

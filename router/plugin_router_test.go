@@ -1332,3 +1332,163 @@ func TestNewAPIReservedKeysMatchHostRoutes(t *testing.T) {
 	}
 	assert.Equal(t, slices.Sorted(maps.Keys(keys)), pluginkit.NewAPIReservedKeys())
 }
+
+func TestEarlyNativeErrorInProductionPluginRouter(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+
+	activeUser := model.User{Username: "early-active", AffCode: "early-active", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+	require.NoError(t, model.DB.Create(&activeUser).Error)
+	bannedUser := model.User{Username: "early-banned", AffCode: "early-banned", Status: common.UserStatusDisabled, Group: "default", Quota: 100}
+	require.NoError(t, model.DB.Create(&bannedUser).Error)
+	allowedIPs := "10.9.8.0/24"
+	for _, token := range []model.Token{
+		{UserId: activeUser.Id, Key: "earlyiplimit", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs},
+		{UserId: bannedUser.Id, Key: "earlybanned", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true},
+	} {
+		require.NoError(t, model.DB.Create(&token).Error)
+	}
+
+	compile := func(source string) *jsplugin.LoadedPlugin {
+		t.Helper()
+		plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{})
+		require.NoError(t, err)
+		return plugin
+	}
+	earlyA := compile(`
+export const meta = {
+  apiVersion: 1, key: "early-a", name: "Early A", version: "1.0.0", author: {name: "test"},
+  models: ["early-a-model"], fetchMode: "per_task", earlyNativeError: true,
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}],
+  routes: [
+    {method: "POST", path: "/only-a/submit", type: "submit", decode: "decode", render: "render"},
+    {method: "POST", path: "/shared-early/submit", type: "submit", decode: "decode", render: "render"},
+    {method: "GET", path: "/only-a/models", type: "read", source: "models", render: "render"},
+  ],
+};
+export function buildSubmitRequest() { return {url: "https://example.com"}; }
+export function parseSubmitResponse() { return {taskId: "one"}; }
+export function buildQueryRequest() { return {url: "https://example.com"}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+export const native = {
+  decode() { throw new Error("downstream must not run"); },
+  render() { return {ok: true}; },
+  error(ctx, err) {
+    return {vendor: "early-a", path: ctx.path, bodyIsNull: ctx.body === null, code: err.code, status: err.httpStatus};
+  },
+};`)
+	plainB := compile(`
+export const meta = {
+  apiVersion: 1, key: "early-b", name: "Plain B", version: "1.0.0", author: {name: "test"},
+  models: ["early-b-model"], fetchMode: "per_task",
+  routes: [{method: "POST", path: "/shared-early/submit", type: "submit", decode: "decode", render: "render"}],
+};
+export function buildSubmitRequest() { return {url: "https://example.com"}; }
+export function parseSubmitResponse() { return {taskId: "one"}; }
+export function buildQueryRequest() { return {url: "https://example.com"}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+export const native = {
+  decode() { return {kind: "submit", model: "early-b-model", requestBody: {}}; },
+  render() { return {ok: true}; },
+  error() { return {vendor: "early-b"}; },
+};`)
+	wrapperC := compile(`
+export const meta = {
+  apiVersion: 1, key: "early-c", name: "Wrapper C", version: "1.0.0", author: {name: "test"},
+  models: ["early-c-model"], fetchMode: "per_task", earlyNativeError: true,
+  routes: [{method: "POST", path: "/only-c/submit", type: "submit", decode: "decode", render: "render"}],
+};
+export function buildSubmitRequest() { return {url: "https://example.com"}; }
+export function parseSubmitResponse() { return {taskId: "one"}; }
+export function buildQueryRequest() { return {url: "https://example.com"}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+export const native = {
+  decode() { return {kind: "submit", model: "early-c-model", requestBody: {}}; },
+  render() { return {ok: true}; },
+  error() { return {__status: 200, __body: {bypassed: true}}; },
+};`)
+
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{earlyA, plainB, wrapperC}, productionPluginRouteHandlers)
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+
+	for _, tc := range []struct {
+		name     string
+		method   string
+		path     string
+		auth     string
+		status   int
+		wantJSON string
+		wantHost bool
+	}{
+		{
+			name:     "unique task route missing token uses plugin JSON envelope",
+			method:   http.MethodPost,
+			path:     "/only-a/submit",
+			status:   http.StatusUnauthorized,
+			wantJSON: `{"vendor":"early-a","path":"/only-a/submit","bodyIsNull":true,"code":"authentication_error","status":401}`,
+		},
+		{
+			name:     "unique task route IP restricted token uses plugin JSON envelope with 403",
+			method:   http.MethodPost,
+			path:     "/only-a/submit",
+			auth:     "Bearer sk-earlyiplimit",
+			status:   http.StatusForbidden,
+			wantJSON: `{"vendor":"early-a","path":"/only-a/submit","bodyIsNull":true,"code":"permission_denied","status":403}`,
+		},
+		{
+			name:     "unique task route banned user uses plugin JSON envelope with 403",
+			method:   http.MethodPost,
+			path:     "/only-a/submit",
+			auth:     "Bearer sk-earlybanned",
+			status:   http.StatusForbidden,
+			wantJSON: `{"vendor":"early-a","path":"/only-a/submit","bodyIsNull":true,"code":"permission_denied","status":403}`,
+		},
+		{
+			name:     "shared task route keeps host new_api_error even when first candidate opts in",
+			method:   http.MethodPost,
+			path:     "/shared-early/submit",
+			status:   http.StatusUnauthorized,
+			wantHost: true,
+		},
+		{
+			name:     "dedicated /{key} copy of shared route uses plugin JSON envelope",
+			method:   http.MethodPost,
+			path:     "/early-a/shared-early/submit",
+			status:   http.StatusUnauthorized,
+			wantJSON: `{"vendor":"early-a","path":"/early-a/shared-early/submit","bodyIsNull":true,"code":"authentication_error","status":401}`,
+		},
+		{
+			name:     "reply wrapper trying to turn 401 into 200 falls back to host 401",
+			method:   http.MethodPost,
+			path:     "/only-c/submit",
+			status:   http.StatusUnauthorized,
+			wantHost: true,
+		},
+		{
+			name:     "read route on hybrid plugin keeps host new_api_error",
+			method:   http.MethodGet,
+			path:     "/only-a/models",
+			status:   http.StatusUnauthorized,
+			wantHost: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+			req.RemoteAddr = "192.0.2.10:1234"
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			rec := httptest.NewRecorder()
+			outer.ServeHTTP(rec, req)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			if tc.wantHost {
+				assert.Contains(t, rec.Body.String(), `"type":"new_api_error"`)
+				assert.NotContains(t, rec.Body.String(), `"vendor"`)
+				assert.NotContains(t, rec.Body.String(), `"bypassed"`)
+			} else {
+				assert.JSONEq(t, tc.wantJSON, rec.Body.String())
+				assert.NotContains(t, rec.Body.String(), `"new_api_error"`)
+			}
+		})
+	}
+}

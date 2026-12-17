@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -29,6 +30,8 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
@@ -1604,11 +1607,13 @@ func TestTaskPluginErrorFallbackIsSanitized(t *testing.T) {
 	}
 }
 
-func TestAbortWithOpenAiMessageEarlyNativeErrorOptIn(t *testing.T) {
-	optIn := compileTaskRoutePlugin(t, `
+func TestEarlyNativeAuthError(t *testing.T) {
+	makePlugin := func(t *testing.T, key, earlyField, errorBody string, opts jsplugin.Options) *jsplugin.LoadedPlugin {
+		t.Helper()
+		source := fmt.Sprintf(`
 export const meta = {
-  apiVersion: 1, key: "early-native-opt-in", name: "Early", version: "1.0.0",
-  author: {name: "Test"}, models: ["early"], fetchMode: "per_task", earlyNativeError: true,
+  apiVersion: 1, key: %q, name: "Early", version: "1.0.0",
+  author: {name: "Test"}, models: ["early"], fetchMode: "per_task", %s
   routes: [{method: "POST", path: "/early/submit", type: "submit", decode: "decode", render: "created"}],
 };
 export function buildSubmitRequest() { return {url: "https://example.com"}; }
@@ -1618,53 +1623,207 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 export const native = {
   decode: function() { return {kind: "submit", model: "early", requestBody: {}}; },
   created: function(_ctx, task) { return {id: task.task_id}; },
-  error: function(ctx, error) {
-    return {vendor: true, path: ctx.path, code: 2, status: "error", message: "Invalid API key", httpStatus: error.httpStatus};
-  },
+  error: function(ctx, error) { %s },
 };
-`)
-	legacy := compileTaskRoutePlugin(t, `
-export const meta = {
-  apiVersion: 1, key: "early-native-legacy", name: "Legacy", version: "1.0.0",
-  author: {name: "Test"}, models: ["legacy"], fetchMode: "per_task",
-  routes: [{method: "POST", path: "/legacy/submit", type: "submit", decode: "decode", render: "created"}],
-};
-export function buildSubmitRequest() { return {url: "https://example.com"}; }
-export function parseSubmitResponse() { return {taskId: "one"}; }
-export function buildQueryRequest() { return {url: "https://example.com"}; }
-export function parseTaskResult() { return {status: "SUCCESS"}; }
-export const native = {
-  decode: function() { return {kind: "submit", model: "legacy", requestBody: {}}; },
-  created: function(_ctx, task) { return {id: task.task_id}; },
-  error: function() { return {should_not: "run"}; },
-};
-`)
+export function spin() { while (true) {} }
+`, key, earlyField, errorBody)
+		plugin, err := jsplugin.CompilePlugin(source, opts)
+		require.NoError(t, err)
+		return plugin
+	}
 
-	t.Run("opt-in without Prepare uses native.error", func(t *testing.T) {
+	optIn := makePlugin(t, "early-native-opt-in", "earlyNativeError: true,", `
+    return {
+      vendor: true,
+      method: ctx.method,
+      path: ctx.path,
+      bodyIsNull: ctx.body === null,
+      paramsEmpty: Object.keys(ctx.params).length === 0,
+      queryEmpty: Object.keys(ctx.query).length === 0,
+      headersEmpty: Object.keys(ctx.requestHeaders).length === 0,
+      code: error.code,
+      message: error.message,
+      httpStatus: error.httpStatus,
+      retryable: error.retryable,
+      requestId: error.requestId,
+      hasUpstream: "upstream" in error,
+    };`, jsplugin.Options{})
+	legacy := makePlugin(t, "early-native-legacy", "", `return {should_not: "run"};`, jsplugin.Options{})
+
+	newEarlyContext := func(pinned jsplugin.PinnedRoute) (*gin.Context, *httptest.ResponseRecorder) {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
-		c.Request = httptest.NewRequest(http.MethodPost, "/early/submit", nil)
+		c.Request = httptest.NewRequest(http.MethodPost, "/early/submit?key=secret-query", strings.NewReader(`{"secret":true}`))
+		c.Request.Header.Set("Authorization", "Bearer sk-secret-token")
+		c.Request.Header.Set("X-Vendor-Hint", "do-not-leak")
+		c.Params = gin.Params{{Key: "task_id", Value: "secret-param"}}
 		c.Set(common.RequestIdKey, "early-req")
-		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: optIn, Route: optIn.Meta.Routes[0]})
+		c.Set(jsplugin.ContextKeyPinnedRoute, pinned)
+		return c, recorder
+	}
 
-		abortWithOpenAiMessage(c, http.StatusUnauthorized, "Invalid token")
+	for _, tc := range []struct {
+		name        string
+		status      int
+		message     string
+		wantCode    string
+		wantMessage string
+	}{
+		{"401 uses minimal context and generic error", http.StatusUnauthorized, "Invalid token", "authentication_error", "Authentication failed"},
+		{"403 uses minimal context and generic error", http.StatusForbidden, "group internal-vip denied", "permission_denied", "Access denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding := jsplugin.RouteBinding{Plugin: optIn, Route: optIn.Meta.Routes[0]}
+			c, recorder := newEarlyContext(jsplugin.PinnedRoute{Plugin: optIn, Route: optIn.Meta.Routes[0], Candidates: []jsplugin.RouteBinding{binding}})
 
-		assert.Equal(t, http.StatusUnauthorized, recorder.Code)
-		assert.JSONEq(t, `{"vendor":true,"path":"/early/submit","code":2,"status":"error","message":"Invalid API key","httpStatus":401}`, recorder.Body.String())
-		assert.NotContains(t, recorder.Body.String(), "new_api_error")
+			abortTokenAuthMessage(c, tc.status, tc.message)
+
+			assert.True(t, c.IsAborted())
+			assert.Equal(t, tc.status, recorder.Code)
+			assert.JSONEq(t, fmt.Sprintf(`{
+				"vendor": true,
+				"method": "POST",
+				"path": "/early/submit",
+				"bodyIsNull": true,
+				"paramsEmpty": true,
+				"queryEmpty": true,
+				"headersEmpty": true,
+				"code": %q,
+				"message": %q,
+				"httpStatus": %d,
+				"retryable": false,
+				"requestId": "early-req",
+				"hasUpstream": false
+			}`, tc.wantCode, tc.wantMessage, tc.status), recorder.Body.String())
+			assert.NotContains(t, recorder.Body.String(), "secret")
+			assert.NotContains(t, recorder.Body.String(), "internal-vip")
+		})
+	}
+
+	t.Run("request decode failure after Prepare still passes body kind none", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/early/submit", strings.NewReader(`{invalid`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.RequestIdKey, "decode-req")
+		bodyCheck := makePlugin(t, "early-body-check", "earlyNativeError: true,", `return {body: ctx.body, status: error.httpStatus};`, jsplugin.Options{})
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: bodyCheck, Route: bodyCheck.Meta.Routes[0]})
+
+		PrepareTaskPluginRoute()(c)
+
+		assert.True(t, c.IsAborted())
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.JSONEq(t, `{"body":{"kind":"none"},"status":400}`, recorder.Body.String())
 	})
 
-	t.Run("legacy without Prepare keeps new_api_error", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(recorder)
-		c.Request = httptest.NewRequest(http.MethodPost, "/legacy/submit", nil)
-		c.Set(common.RequestIdKey, "legacy-req")
-		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: legacy, Route: legacy.Meta.Routes[0]})
+	t.Run("shared route read route non-auth status and legacy stay on new_api_error", func(t *testing.T) {
+		sharedPinned := jsplugin.PinnedRoute{
+			Plugin: optIn,
+			Route:  optIn.Meta.Routes[0],
+			Candidates: []jsplugin.RouteBinding{
+				{Plugin: optIn, Route: optIn.Meta.Routes[0]},
+				{Plugin: legacy, Route: legacy.Meta.Routes[0]},
+			},
+		}
+		readPinned := jsplugin.PinnedRoute{
+			Plugin: optIn,
+			Route:  jsplugin.Route{Method: http.MethodGet, Path: "/early/models", Type: jsplugin.RouteTypeRead, Source: "models", Render: "created"},
+		}
+		legacyPinned := jsplugin.PinnedRoute{Plugin: legacy, Route: legacy.Meta.Routes[0]}
+		uniquePinned := jsplugin.PinnedRoute{Plugin: optIn, Route: optIn.Meta.Routes[0]}
 
-		abortWithOpenAiMessage(c, http.StatusUnauthorized, "Invalid token")
+		for _, tc := range []struct {
+			name     string
+			pinned   jsplugin.PinnedRoute
+			status   int
+			useToken bool
+		}{
+			{"shared route 401", sharedPinned, http.StatusUnauthorized, true},
+			{"read route 401", readPinned, http.StatusUnauthorized, true},
+			{"legacy plugin 401", legacyPinned, http.StatusUnauthorized, true},
+			{"token auth 500", uniquePinned, http.StatusInternalServerError, true},
+			{"token auth 400", uniquePinned, http.StatusBadRequest, true},
+			{"rate limit 429 via generic abort", uniquePinned, http.StatusTooManyRequests, false},
+			{"generic abort 401 before Prepare", uniquePinned, http.StatusUnauthorized, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, recorder := newEarlyContext(tc.pinned)
+				if tc.useToken {
+					abortTokenAuthMessage(c, tc.status, "Host error")
+				} else {
+					abortWithOpenAiMessage(c, tc.status, "Host error")
+				}
+				assert.True(t, c.IsAborted())
+				assert.Equal(t, tc.status, recorder.Code)
+				assert.JSONEq(t, `{"error":{"message":"Host error (request id: early-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
+			})
+		}
+	})
 
+	t.Run("reply wrappers invalid values and errors fall back to new_api_error keeping 401", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"status rewrite 200", `return {__status: 200, __body: {ok: true}};`},
+			{"redirect wrapper 302", `return {__status: 302, __headers: {Location: "https://evil.example"}};`},
+			{"same status wrapper 401", `return {__status: 401, __body: {code: 2}};`},
+			{"headers wrapper alone", `return {__headers: {"Retry-After": "5"}, code: 2};`},
+			{"body wrapper alone", `return {__body: {code: 2}};`},
+			{"null", `return null;`},
+			{"undefined", `return undefined;`},
+			{"string", `return "unauthorized";`},
+			{"array", `return [1, 2];`},
+			{"empty object", `return {};`},
+			{"NaN member", `return {code: NaN};`},
+			{"oversized object", `return {code: "x".repeat(70000)};`},
+			{"thrown error", `throw new Error("secret hook exception");`},
+			{"timeout loop", `while (true) {}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bad := makePlugin(t, "early-bad", "earlyNativeError: true,", tc.body, jsplugin.Options{})
+				c, recorder := newEarlyContext(jsplugin.PinnedRoute{Plugin: bad, Route: bad.Meta.Routes[0]})
+
+				abortTokenAuthMessage(c, http.StatusUnauthorized, "Invalid token")
+
+				assert.True(t, c.IsAborted())
+				assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+				assert.Empty(t, recorder.Header().Get("Location"))
+				assert.Empty(t, recorder.Header().Get("Retry-After"))
+				assert.JSONEq(t, `{"error":{"message":"Invalid token (request id: early-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
+				assert.NotContains(t, recorder.Body.String(), "secret hook exception")
+			})
+		}
+	})
+
+	t.Run("busy runtime pool falls back within short deadline", func(t *testing.T) {
+		busy := makePlugin(t, "early-busy", "earlyNativeError: true,", `return {code: "AUTH"};`, jsplugin.Options{Concurrency: 1})
+		spinCtx, cancelSpin := context.WithCancel(context.Background())
+		spinDone := make(chan struct{})
+		go func() {
+			defer close(spinDone)
+			_, _ = busy.Engine.Call(spinCtx, "spin")
+		}()
+		t.Cleanup(func() {
+			cancelSpin()
+			<-spinDone
+		})
+		// Wait until the single slot is occupied before triggering early error.
+		require.Eventually(t, func() bool {
+			probeCtx, cancelProbe := context.WithTimeout(context.Background(), 5*time.Millisecond)
+			defer cancelProbe()
+			_, err := busy.Engine.HasCallablePath(probeCtx, "native", "error")
+			return err != nil
+		}, time.Second, 5*time.Millisecond)
+
+		c, recorder := newEarlyContext(jsplugin.PinnedRoute{Plugin: busy, Route: busy.Meta.Routes[0]})
+		started := time.Now()
+		abortTokenAuthMessage(c, http.StatusUnauthorized, "Invalid token")
+
+		assert.True(t, c.IsAborted())
 		assert.Equal(t, http.StatusUnauthorized, recorder.Code)
-		assert.JSONEq(t, `{"error":{"message":"Invalid token (request id: legacy-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
+		assert.Less(t, time.Since(started), 2*time.Second)
+		assert.JSONEq(t, `{"error":{"message":"Invalid token (request id: early-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
 	})
 }
 
@@ -2184,12 +2343,34 @@ func setupTaskPluginRouteDB(t *testing.T) {
 	t.Helper()
 	previousDB := model.DB
 	previousType := common.MainDatabaseType()
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	dialect := common.DatabaseType(os.Getenv("TEST_TASK_DB_DIALECT"))
+	var driver gorm.Dialector
+	switch dialect {
+	case "", common.DatabaseTypeSQLite:
+		dialect = common.DatabaseTypeSQLite
+		driver = sqlite.Open(":memory:")
+	case common.DatabaseTypeMySQL:
+		require.NotEmpty(t, os.Getenv("TEST_MYSQL_DSN"))
+		driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
+	case common.DatabaseTypePostgreSQL:
+		require.NotEmpty(t, os.Getenv("TEST_POSTGRES_DSN"))
+		driver = postgres.New(postgres.Config{DSN: os.Getenv("TEST_POSTGRES_DSN"), PreferSimpleProtocol: true})
+	default:
+		t.Fatalf("unsupported test dialect %q", dialect)
+	}
+	database, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("troute_%d_", time.Now().UnixNano())}})
 	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	if dialect == common.DatabaseTypeSQLite {
+		sqlDB.SetMaxOpenConns(1)
+	}
 	require.NoError(t, database.AutoMigrate(&model.Task{}))
 	model.DB = database
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.SetMainDatabaseType(dialect)
 	t.Cleanup(func() {
+		_ = database.Migrator().DropTable(&model.Task{})
+		_ = sqlDB.Close()
 		model.DB = previousDB
 		common.SetMainDatabaseType(previousType)
 	})

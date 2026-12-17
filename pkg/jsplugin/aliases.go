@@ -144,6 +144,7 @@ const (
 
 var (
 	ErrCallAdmissionTimeout     = pluginkit.ErrCallAdmissionTimeout
+	ErrCallTimeout              = pluginkit.ErrCallTimeout
 	ProviderHooks               = pluginkit.ProviderHooks
 	TransformStages             = pluginkit.TransformStages
 	ASCIIFold                   = pluginkit.ASCIIFold

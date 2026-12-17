@@ -55,6 +55,7 @@ const (
 	maxTaskPluginFiles          = 32
 	maxTaskPluginFieldNameBytes = 256
 	maxTaskPluginFilenameBytes  = 255
+	earlyNativeErrorTimeout     = 250 * time.Millisecond
 )
 
 // NativeRouteCredential accepts, on the native routes of the built-in plugins
@@ -1633,28 +1634,101 @@ func WriteNativeReply(c *gin.Context, status int, value any) error {
 	return nil
 }
 
-// routeRequestContextForNativeError returns the prepared route request when
-// present, otherwise a minimal context from the HTTP request so early
-// native.error (before PrepareTaskPluginRoute) can still run.
-func routeRequestContextForNativeError(c *gin.Context) (pluginruntime.RouteRequestContext, bool) {
-	if value, exists := c.Get(pluginruntime.ContextKeyRouteRequest); exists {
-		if requestContext, ok := value.(pluginruntime.RouteRequestContext); ok {
-			return requestContext, true
+// respondEarlyNativeAuthError lets a uniquely owned native task route that
+// opted into meta.earlyNativeError customize the JSON envelope of a TokenAuth
+// 401/403 response. The host keeps the HTTP status, bounds queueing and
+// execution under one short deadline, rejects reply wrappers and invalid
+// values, and falls back to new_api_error on any violation or failure.
+func respondEarlyNativeAuthError(c *gin.Context, statusCode int) bool {
+	if c == nil || (statusCode != http.StatusUnauthorized && statusCode != http.StatusForbidden) {
+		return false
+	}
+	if _, prepared := c.Get(pluginruntime.ContextKeyRouteRequest); prepared {
+		return false
+	}
+	pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute)
+	pinned, ok := pinnedValue.(pluginruntime.PinnedRoute)
+	if !exists || !ok || pinned.Plugin == nil || !pinned.Plugin.Meta.EarlyNativeError {
+		return false
+	}
+	switch pinned.Route.Type {
+	case pluginruntime.RouteTypeSubmit, pluginruntime.RouteTypeQuery, pluginruntime.RouteTypeDynamic:
+	default:
+		return false
+	}
+	if len(pinned.Candidates) > 1 || (len(pinned.Candidates) == 1 && pinned.Candidates[0].Plugin != pinned.Plugin) {
+		return false
+	}
+
+	path, method := "/", ""
+	baseCtx := context.Background()
+	if c.Request != nil {
+		if c.Request.URL != nil && c.Request.URL.Path != "" {
+			path = c.Request.URL.Path
+		}
+		method = c.Request.Method
+		baseCtx = c.Request.Context()
+	}
+	earlyContext := pluginruntime.RouteRequestContext{
+		Path:    path,
+		Method:  method,
+		Params:  map[string]string{},
+		Query:   map[string][]string{},
+		Headers: map[string]string{},
+		Body:    nil,
+	}
+	sanitized := sanitizedTaskPluginError(statusCode, "")
+	sanitized.RequestID = c.GetString(common.RequestIdKey)
+
+	started := time.Now()
+	callCtx, cancel := context.WithTimeout(baseCtx, earlyNativeErrorTimeout)
+	defer cancel()
+	body, callErr := pinned.Plugin.Engine.CallMember(callCtx, "native", "error", earlyContext.JSValue(), sanitized)
+
+	var encoded []byte
+	reason := ""
+	if callErr != nil {
+		reason = "hook_failed"
+		if errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, pluginruntime.ErrCallTimeout) {
+			reason = "timeout"
+		}
+	} else {
+		obj, isObject := body.(map[string]any)
+		if !isObject || len(obj) == 0 {
+			reason = "invalid_body"
+		} else if _, hasStatus := obj["__status"]; hasStatus {
+			reason = "wrapper_forbidden"
+		} else if _, hasHeaders := obj["__headers"]; hasHeaders {
+			reason = "wrapper_forbidden"
+		} else if _, hasBody := obj["__body"]; hasBody {
+			reason = "wrapper_forbidden"
+		} else if data, marshalErr := common.Marshal(obj); marshalErr != nil || len(data) > pluginruntime.MaxRejectedBodyBytes {
+			reason = "invalid_body"
+		} else {
+			encoded = data
 		}
 	}
-	if c == nil || c.Request == nil {
-		return pluginruntime.RouteRequestContext{}, false
+	if reason != "" {
+		logger.LogWarn(
+			c,
+			common.LogText("task_plugin subsystem=route event=early_error_fallback plugin=%q reason=%q status=%d elapsed_ms=%d",
+				pinned.Plugin.Meta.Key,
+				reason,
+				statusCode,
+				time.Since(started).Milliseconds()),
+		)
+		return false
 	}
-	path := c.Request.URL.Path
-	if path == "" {
-		path = "/"
-	}
-	return pluginruntime.RouteRequestContext{
-		Path:   path,
-		Method: c.Request.Method,
-		Params: map[string]string{},
-		Query:  map[string][]string{},
-	}, true
+
+	c.Data(statusCode, "application/json; charset=utf-8", encoded)
+	logger.LogDebug(
+		c,
+		"task_plugin subsystem=route event=early_error_rendered plugin=%q status=%d elapsed_ms=%d",
+		pinned.Plugin.Meta.Key,
+		statusCode,
+		time.Since(started).Milliseconds(),
+	)
+	return true
 }
 
 // RespondTaskPluginError gives a pinned plugin a sanitized error DTO and writes
@@ -1677,8 +1751,9 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	}
 	sanitized.RequestID = c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
-	requestContext, hasRequest := routeRequestContextForNativeError(c)
-	if err == nil && hasRenderer && hasRequest {
+	requestValue, hasRequest := c.Get(pluginruntime.ContextKeyRouteRequest)
+	requestContext, requestOK := requestValue.(pluginruntime.RouteRequestContext)
+	if err == nil && hasRenderer && hasRequest && requestOK {
 		if pinned.Route.UpstreamError == pluginruntime.RouteUpstreamErrorStructured {
 			sanitized.Upstream = taskErr.Upstream
 		}
