@@ -20,10 +20,10 @@ Project context comes from `web/components.json` (framework, aliases, installed 
 
 ## Running the CLI
 
-Run the shadcn CLI from the frontend app root:
+Run the shadcn CLI from the frontend app root, pinned to the version resolved in `web/bun.lock`:
 
 ```bash
-cd web && bunx shadcn@latest info --json
+cd web && bunx shadcn@4.19.0 info --json
 ```
 
 ---
@@ -32,7 +32,7 @@ cd web && bunx shadcn@latest info --json
 
 ### Project context
 
-Run **`shadcn info --json`** (here: `cd web && bunx shadcn@latest info --json`) for framework, Tailwind version, aliases, base (`radix` | `base`), icon library, installed components, and resolved paths.
+Run **`shadcn info --json`** (here: `cd web && bunx shadcn@4.19.0 info --json`) for framework, Tailwind version, aliases, base (`radix` | `base`), icon library, installed components, and resolved paths.
 
 ### CLI commands
 
