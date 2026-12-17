@@ -272,6 +272,7 @@ func TestRouteRetainResultDecodeAndValidation(t *testing.T) {
 
 func TestRouteMissingAndUpstreamError(t *testing.T) {
 	routeExports := `export const native = {
+		error: function(ctx, err) { return err.upstream; },
 		decodeJob: function(ctx) { return {kind: "submit", model: "gpt-5.5", requestBody: ctx.body.value}; },
 		decodeQuery: function() { return {kind: "query", taskIds: ["task_a"]}; },
 		jobCreated: function(ctx, task) { return task; },
@@ -290,9 +291,9 @@ func TestRouteMissingAndUpstreamError(t *testing.T) {
 			missing:    RouteMissingCollect,
 		},
 		{
-			name:       "submit route passes upstream errors",
-			metaFields: `routes: [{method: "POST", path: "/v1/batch", type: "submit", decode: "decodeJob", render: "jobCreated", upstreamError: "passthrough"}],`,
-			upstream:   RouteUpstreamErrorPassthrough,
+			name:       "submit route receives structured errors",
+			metaFields: `routes: [{method: "POST", path: "/v1/batch", type: "submit", decode: "decodeJob", render: "jobCreated", upstreamError: "structured"}],`,
+			upstream:   RouteUpstreamErrorStructured,
 		},
 		{
 			name:        "submit route rejects missing",
@@ -301,12 +302,32 @@ func TestRouteMissingAndUpstreamError(t *testing.T) {
 		},
 		{
 			name:        "query route rejects upstreamError",
-			metaFields:  `routes: [{method: "GET", path: "/v1/batch/:task_id", type: "query", render: "jobStatus", upstreamError: "passthrough"}],`,
+			metaFields:  `routes: [{method: "GET", path: "/v1/batch/:task_id", type: "query", render: "jobStatus", upstreamError: "structured"}],`,
 			errContains: "must not declare upstreamError",
 		},
 		{
 			name:        "dynamic route rejects upstreamError",
-			metaFields:  `routes: [{method: "POST", path: "/v1/batch", type: "dynamic", decode: "decodeQuery", render: "jobStatus", upstreamError: "passthrough"}],`,
+			metaFields:  `routes: [{method: "POST", path: "/v1/batch", type: "dynamic", decode: "decodeQuery", render: "jobStatus", upstreamError: "structured"}],`,
+			errContains: "must not declare upstreamError",
+		},
+		{
+			name:        "raw passthrough is not supported",
+			metaFields:  `routes: [{method:"POST",path:"/v1/jobs",type:"submit",decode:"decodeJob",render:"jobCreated",upstreamError:"passthrough"}],`,
+			errContains: `upstreamError must be "structured"`,
+		},
+		{
+			name:        "query rejects collect",
+			metaFields:  `routes: [{method:"GET",path:"/v1/jobs/:task_id",type:"query",render:"jobStatus",missing:"collect"}],`,
+			errContains: "must not declare missing",
+		},
+		{
+			name:        "read rejects collect",
+			metaFields:  `routes: [{method:"GET",path:"/v1/jobs",type:"read",source:"models",render:"jobStatus",missing:"collect"}],`,
+			errContains: "must not declare missing",
+		},
+		{
+			name:        "read rejects structured errors",
+			metaFields:  `routes: [{method:"GET",path:"/v1/jobs",type:"read",source:"models",render:"jobStatus",upstreamError:"structured"}],`,
 			errContains: "must not declare upstreamError",
 		},
 		{
@@ -333,7 +354,15 @@ func TestRouteMissingAndUpstreamError(t *testing.T) {
 	}
 }
 
-func TestEarlyNativeErrorRequiresNativeError(t *testing.T) {
+func TestNativeErrorOptInsRequireErrorHook(t *testing.T) {
+	t.Run("structured requires a callable native.error", func(t *testing.T) {
+		_, err := CompilePlugin(routingTestPluginSource(
+			"structured-missing", 0, `["gpt-5.5"]`,
+			`routes: [{method:"POST",path:"/v1/jobs",type:"submit",decode:"decodeJob",render:"jobCreated",upstreamError:"structured"}],`,
+			`export const native = {decodeJob(){}, jobCreated(){}, error: true};`,
+		), Options{})
+		require.ErrorContains(t, err, "upstreamError requires native.error")
+	})
 	t.Run("accepted with native.error", func(t *testing.T) {
 		plugin, err := CompilePlugin(routingTestPluginSource(
 			"early-ok", 0, `["gpt-5.5"]`,

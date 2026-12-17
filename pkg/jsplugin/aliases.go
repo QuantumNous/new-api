@@ -125,8 +125,8 @@ const (
 	ReplyHook                = pluginkit.ReplyHook
 	ReportHook               = pluginkit.ReportHook
 
-	RouteMissingCollect           = pluginkit.RouteMissingCollect
-	RouteUpstreamErrorPassthrough = pluginkit.RouteUpstreamErrorPassthrough
+	RouteMissingCollect          = pluginkit.RouteMissingCollect
+	RouteUpstreamErrorStructured = pluginkit.RouteUpstreamErrorStructured
 
 	RouteTypeDynamic       = pluginkit.RouteTypeDynamic
 	RouteTypeQuery         = pluginkit.RouteTypeQuery

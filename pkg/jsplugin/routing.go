@@ -94,17 +94,6 @@ type PinnedEndpoint struct {
 	Candidates  []ProtocolBinding
 }
 
-// PinnedRoutePassesUpstreamError reports whether the request's submit route
-// asked to hand the vendor's non-2xx response to its error presenter.
-func PinnedRoutePassesUpstreamError(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	value, exists := c.Get(ContextKeyPinnedRoute)
-	pinned, ok := value.(PinnedRoute)
-	return exists && ok && pinned.Route.UpstreamError == RouteUpstreamErrorPassthrough
-}
-
 // DiscardsImmediateResult reports whether this submission delivers a terminal
 // result inline and omits its task data from storage.
 func DiscardsImmediateResult(c *gin.Context) bool {

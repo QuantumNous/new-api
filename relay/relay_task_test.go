@@ -2,11 +2,13 @@ package relay
 
 import (
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -777,7 +779,7 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 				assert.Equal(t, tc.wantCode, taskErr.Code)
 				assert.Equal(t, tc.status, taskErr.StatusCode)
 				assert.Contains(t, taskErr.Message, "upstream body")
-				assert.Nil(t, taskErr.UpstreamReply)
+				assert.Nil(t, taskErr.Upstream)
 				assert.Nil(t, result)
 				return
 			}
@@ -789,46 +791,45 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 	}
 }
 
-func TestRelayTaskSubmitPassthroughKeepsUpstreamReply(t *testing.T) {
-	service.InitHttpClient()
-	const source = `
-export const meta = {apiVersion:1,key:"status-echo",name:"Status Echo",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task"};
-export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
-export function parseSubmitResponse(ctx, response) { return {taskId: response.body.id}; }
-export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
-export function parseTaskResult() { return {status:"SUCCESS"}; }
-`
-	saveBillingConfig(t)
-	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
-		"billing_setting.billing_mode": `{"declared-model":"tiered_expr"}`,
-		"billing_setting.billing_expr": `{"declared-model":"tier(\"flat\", 3)"}`,
-	}))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Retry-After", "5")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"code":2000,"status":"error","message":"slow down"}`))
-	}))
-	defer server.Close()
-
-	c, info := newTaskSubmitContext(t, "declared-model", "")
-	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
-	c.Set("group", "default")
-	info.UserGroup, info.UsingGroup = "default", "default"
-	info.OriginModelName = "declared-model"
-	info.Billing = &imageReservation{limit: 1 << 30}
-	pinMappingOrderPlugin(t, c, source)
-	c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{
-		Route: pluginruntime.Route{Type: pluginruntime.RouteTypeSubmit, UpstreamError: pluginruntime.RouteUpstreamErrorPassthrough},
-	})
-
-	result, taskErr := RelayTaskSubmit(c, info)
-	require.NotNil(t, taskErr)
-	assert.Nil(t, result)
-	assert.Equal(t, http.StatusTooManyRequests, taskErr.StatusCode)
-	require.NotNil(t, taskErr.UpstreamReply)
-	assert.Equal(t, "5", taskErr.UpstreamReply.RetryAfter)
-	assert.JSONEq(t, `{"code":2000,"status":"error","message":"slow down"}`, string(taskErr.UpstreamReply.Body))
+func TestStructuredTaskUpstreamError(t *testing.T) {
+	const date = "Sun, 06 Nov 1994 08:49:37 GMT"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		header []string
+		code   any
+		retry  string
+	}{
+		{"integer", 400, `{"code": 2101 ,"message":"private"}`, []string{"005"}, int32(2101), "5"},
+		{"negative integer", 422, `{"code":-1}`, nil, int32(-1), ""},
+		{"zero", 422, `{"error":{"code":0}}`, []string{date}, int32(0), date},
+		{"public name", 400, `{"error":{"code":"invalid_value"}}`, []string{"0"}, "invalid_value", "0"},
+		{"private name", 400, `{"code":"credential123"}`, []string{"-1"}, nil, ""},
+		{"fraction", 400, `{"code":1.00000000000000001}`, []string{"+3"}, nil, ""},
+		{"overflow", 422, `{"code":2147483648}`, []string{"4294967296"}, nil, ""},
+		{"exact key", 400, `{"Code":7}`, []string{"1", "2"}, nil, ""},
+		{"invalid", 400, `{"code":1} trailing`, []string{"secret"}, nil, ""},
+		{"object", 400, `{"code":{"secret":"private"}}`, nil, nil, ""},
+		{"null", 400, `{"code":null}`, nil, nil, ""},
+		{"auth", 401, `{"code":1}`, nil, nil, ""},
+		{"forbidden", 403, `{"code":2}`, nil, nil, ""},
+		{"server", 503, `{"code":3}`, []string{"5"}, nil, "5"},
+		{"oversize", 400, `{"code":7}` + strings.Repeat(" ", pluginruntime.MaxRejectedBodyBytes), []string{"2"}, nil, "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReader(tc.body)
+			resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": tc.header}, Body: io.NopCloser(body)}
+			got := structuredTaskUpstreamError(resp)
+			assert.Equal(t, &dto.TaskUpstreamError{Status: tc.status, Code: tc.code, RetryAfter: tc.retry}, got)
+			assert.LessOrEqual(t, len(tc.body)-body.Len(), pluginruntime.MaxRejectedBodyBytes+1)
+		})
+	}
+	broken := io.MultiReader(strings.NewReader(`{"code":7}`), iotest.ErrReader(io.ErrUnexpectedEOF))
+	got := structuredTaskUpstreamError(&http.Response{StatusCode: 400, Body: io.NopCloser(broken)})
+	assert.Equal(t, &dto.TaskUpstreamError{Status: 400}, got)
+	assert.Equal(t, &dto.TaskUpstreamError{Status: 400}, structuredTaskUpstreamError(&http.Response{StatusCode: 400}))
+	assert.Nil(t, structuredTaskUpstreamError(nil))
 }
 
 // A retry prices the plugin it lands on from scratch and holds that price

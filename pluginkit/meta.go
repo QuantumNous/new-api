@@ -645,13 +645,19 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 			}
 		}
 	}
+	requiresError := ""
 	if meta.EarlyNativeError {
+		requiresError = "earlyNativeError"
+	} else if slices.ContainsFunc(meta.Routes, func(r Route) bool { return r.UpstreamError == RouteUpstreamErrorStructured }) {
+		requiresError = "upstreamError"
+	}
+	if requiresError != "" {
 		has, hasErr := engine.HasCallablePath(context.Background(), "native", "error")
 		if hasErr != nil {
 			return nil, hasErr
 		}
 		if !has {
-			return nil, fmt.Errorf("plugin %s meta earlyNativeError requires native.error", meta.Key)
+			return nil, fmt.Errorf("plugin %s meta %s requires native.error", meta.Key, requiresError)
 		}
 	}
 	for _, claim := range meta.Protocols {
@@ -1968,8 +1974,8 @@ func decodeRoutes(value any) ([]Route, error) {
 		}
 		if value, exists := object["upstreamError"]; exists {
 			text, ok := value.(string)
-			if !ok || text != RouteUpstreamErrorPassthrough {
-				return nil, fmt.Errorf("plugin meta route %d upstreamError must be %q", index, RouteUpstreamErrorPassthrough)
+			if !ok || text != RouteUpstreamErrorStructured {
+				return nil, fmt.Errorf("plugin meta route %d upstreamError must be %q", index, RouteUpstreamErrorStructured)
 			}
 			route.UpstreamError = text
 		}

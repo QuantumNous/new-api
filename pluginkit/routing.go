@@ -19,8 +19,8 @@ const (
 	RouteTypeDynamic RouteType = "dynamic"
 	RouteTypeRead    RouteType = "read"
 
-	RouteMissingCollect           = "collect"
-	RouteUpstreamErrorPassthrough = "passthrough"
+	RouteMissingCollect          = "collect"
+	RouteUpstreamErrorStructured = "structured"
 )
 
 type Route struct {
@@ -481,7 +481,7 @@ func validateRoute(route *Route) error {
 	if route.Missing != "" && (route.Type != RouteTypeDynamic || route.Missing != RouteMissingCollect) {
 		return fmt.Errorf("%s route %s %s must not declare missing %q", route.Type, route.Method, route.Path, route.Missing)
 	}
-	if route.UpstreamError != "" && (route.Type != RouteTypeSubmit || route.UpstreamError != RouteUpstreamErrorPassthrough) {
+	if route.UpstreamError != "" && (route.Type != RouteTypeSubmit || route.UpstreamError != RouteUpstreamErrorStructured) {
 		return fmt.Errorf("%s route %s %s must not declare upstreamError %q", route.Type, route.Method, route.Path, route.UpstreamError)
 	}
 	switch route.Type {

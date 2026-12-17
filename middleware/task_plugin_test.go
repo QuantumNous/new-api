@@ -1396,102 +1396,30 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 	assert.JSONEq(t, `{"ids":["task-b"],"missed":["missing-task","foreign-task","discarded-task"]}`, collected.Body.String())
 }
 
-func TestRespondTaskPluginErrorPassesUpstreamReply(t *testing.T) {
-	plugin := compileTaskRoutePlugin(t, `
-export const meta = {apiVersion:1,key:"upstream-error",name:"Upstream",version:"1.0.0",author:{name:"Test"},models:["model"],fetchMode:"per_task",routes:[{method:"POST",path:"/vendor/submit",type:"submit",decode:"decode",render:"created",upstreamError:"passthrough"}]};
-export const native = {
-  decode: function() { return {kind:"submit", model:"model", requestBody:{}}; },
-  created: function() { return {}; },
-  error: function(ctx, error) {
-    if (error.upstream) {
-      const reply = {__status: error.upstream.status, __body: error.upstream.body};
-      if (error.upstream.retryAfter) reply.__headers = {"Retry-After": error.upstream.retryAfter};
-      return reply;
-    }
-    return {leaked: false, code: error.httpStatus, message: error.message};
-  }
-};
-export function buildSubmitRequest(){return {}} export function parseSubmitResponse(){return {taskId:"one"}} export function buildQueryRequest(){return {}} export function parseTaskResult(){return {status:"SUCCESS"}}
-`)
-	taskErr := &dto.TaskError{
-		Code:       "fail_to_fetch_task",
-		Message:    `{"code":2000,"status":"error","message":"slow down"}`,
-		StatusCode: http.StatusTooManyRequests,
-		UpstreamReply: &dto.TaskUpstreamReply{
-			StatusCode: http.StatusTooManyRequests,
-			Body:       []byte(`{"code":2000,"status":"error","message":"slow down"}`),
-			RetryAfter: "5",
-		},
-	}
-	call := func(passthrough bool) *httptest.ResponseRecorder {
-		recorder := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(recorder)
-		c.Request = httptest.NewRequest(http.MethodPost, "/vendor/submit", nil)
-		route := plugin.Meta.Routes[0]
-		if !passthrough {
-			route.UpstreamError = ""
-		}
-		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
-		c.Set(jsplugin.ContextKeyRouteRequest, jsplugin.RouteRequestContext{Method: http.MethodPost, Path: "/vendor/submit"})
-		require.True(t, RespondTaskPluginError(c, taskErr))
-		return recorder
-	}
-
-	passed := call(true)
-	assert.Equal(t, http.StatusTooManyRequests, passed.Code)
-	assert.Equal(t, "5", passed.Header().Get("Retry-After"))
-	assert.JSONEq(t, `{"code":2000,"status":"error","message":"slow down"}`, passed.Body.String())
-
-	kept := call(false)
-	assert.Equal(t, http.StatusTooManyRequests, kept.Code)
-	assert.Empty(t, kept.Header().Get("Retry-After"))
-	assert.JSONEq(t, `{"leaked":false,"code":429,"message":"{\"code\":2000,\"status\":\"error\",\"message\":\"slow down\"}"}`, kept.Body.String())
-}
-
-func TestRespondTaskPluginErrorPreservesUpstreamBody(t *testing.T) {
-	plugin := compileTaskRoutePlugin(t, `
-export const meta = {apiVersion:1,key:"upstream-body",name:"Upstream",version:"1.0.0",author:{name:"Test"},models:["model"],fetchMode:"per_task",routes:[{method:"POST",path:"/vendor/submit",type:"submit",decode:"decode",render:"created",upstreamError:"passthrough"}]};
-export const native = {
-  decode: function() { return {kind:"submit", model:"model"}; },
-  created: function() { return {}; },
-  error: function(ctx, error) { return {__status: error.upstream.status, __body: error.upstream.body}; }
-};
-export function buildSubmitRequest(){return {}} export function parseSubmitResponse(){return {taskId:"one"}} export function buildQueryRequest(){return {}} export function parseTaskResult(){return {status:"SUCCESS"}}
-`)
-	for _, testCase := range []struct {
-		name string
-		body []byte
-		want string
+func TestRespondTaskPluginErrorUsesOnlyCurrentRouteAndAttempt(t *testing.T) {
+	plugin := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("upstream-error", `["model"]`,
+		`[{method:"POST",path:"/vendor/submit",type:"submit",decode:"createJob",render:"jobStatus",upstreamError:"structured"}]`,
+		`error(ctx, err) { return {message:err.message, upstream:err.upstream || null}; },`))
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/vendor/submit", nil)
+	c.Set(jsplugin.ContextKeyRouteRequest, jsplugin.RouteRequestContext{Method: http.MethodPost, Path: "/vendor/submit"})
+	route := plugin.Meta.Routes[0]
+	for _, tc := range []struct {
+		mode     string
+		upstream *dto.TaskUpstreamError
+		want     string
 	}{
-		{name: "json object", body: []byte(`{"ok":true}`), want: `{"ok":true}`},
-		{name: "json null", body: []byte(`null`), want: `null`},
-		{name: "json false", body: []byte(`false`), want: `false`},
-		{name: "json zero", body: []byte(`0`), want: `0`},
-		{name: "json empty string", body: []byte(`""`), want: `""`},
-		{name: "json empty array", body: []byte(`[]`), want: `[]`},
-		{name: "json with surrounding whitespace", body: []byte(" {\"ok\":true}\n"), want: `{"ok":true}`},
-		{name: "empty", body: nil, want: `""`},
-		{name: "whitespace", body: []byte(" \n\t"), want: "\" \\n\\t\""},
-		{name: "plain text", body: []byte("slow down"), want: `"slow down"`},
+		{jsplugin.RouteUpstreamErrorStructured, &dto.TaskUpstreamError{Status: 400, Code: int32(0)}, `{"message":"Invalid request","upstream":{"status":400,"code":0}}`},
+		{"", &dto.TaskUpstreamError{Status: 400}, `{"message":"Invalid request","upstream":null}`},
+		{jsplugin.RouteUpstreamErrorStructured, nil, `{"message":"Invalid request","upstream":null}`},
 	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			context, _ := gin.CreateTestContext(recorder)
-			context.Request = httptest.NewRequest(http.MethodPost, "/vendor/submit", nil)
-			context.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: plugin.Meta.Routes[0]})
-			context.Set(jsplugin.ContextKeyRouteRequest, jsplugin.RouteRequestContext{Method: http.MethodPost, Path: "/vendor/submit"})
-			require.True(t, RespondTaskPluginError(context, &dto.TaskError{
-				Code:       "invalid_request",
-				Message:    "Invalid request",
-				StatusCode: http.StatusBadRequest,
-				UpstreamReply: &dto.TaskUpstreamReply{
-					StatusCode: http.StatusBadRequest,
-					Body:       testCase.body,
-				},
-			}))
-			assert.Equal(t, http.StatusBadRequest, recorder.Code)
-			assert.JSONEq(t, testCase.want, recorder.Body.String())
-		})
+		route.UpstreamError = tc.mode
+		recorder.Body.Reset()
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
+		require.True(t, RespondTaskPluginError(c, &dto.TaskError{StatusCode: 400, Upstream: tc.upstream}))
+		assert.Equal(t, 400, recorder.Code)
+		assert.JSONEq(t, tc.want, recorder.Body.String())
 	}
 }
 

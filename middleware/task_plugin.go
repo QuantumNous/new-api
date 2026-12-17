@@ -1633,23 +1633,6 @@ func WriteNativeReply(c *gin.Context, status int, value any) error {
 	return nil
 }
 
-// taskUpstreamErrorValue is the vendor response a passthrough submit route's
-// error presenter reads. A JSON body stays a value; anything else stays text.
-func taskUpstreamErrorValue(reply *dto.TaskUpstreamReply) map[string]any {
-	// JSON, including null, is the parsed value. Anything else, including an
-	// empty or whitespace-only body, stays the original text.
-	body := any(string(reply.Body))
-	var decoded any
-	if common.Unmarshal(reply.Body, &decoded) == nil {
-		body = decoded
-	}
-	value := map[string]any{"status": reply.StatusCode, "body": body}
-	if reply.RetryAfter != "" {
-		value["retryAfter"] = reply.RetryAfter
-	}
-	return value
-}
-
 // routeRequestContextForNativeError returns the prepared route request when
 // present, otherwise a minimal context from the HTTP request so early
 // native.error (before PrepareTaskPluginRoute) can still run.
@@ -1692,21 +1675,14 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 		// routes.
 		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
 	}
-	requestID := c.GetString(common.RequestIdKey)
+	sanitized.RequestID = c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
 	requestContext, hasRequest := routeRequestContextForNativeError(c)
 	if err == nil && hasRenderer && hasRequest {
-		errorValue := map[string]any{
-			"code":       sanitized.Code,
-			"message":    sanitized.Message,
-			"httpStatus": sanitized.HTTPStatus,
-			"retryable":  sanitized.Retryable,
-			"requestId":  requestID,
+		if pinned.Route.UpstreamError == pluginruntime.RouteUpstreamErrorStructured {
+			sanitized.Upstream = taskErr.Upstream
 		}
-		if pinned.Route.UpstreamError == pluginruntime.RouteUpstreamErrorPassthrough && taskErr.UpstreamReply != nil {
-			errorValue["upstream"] = taskUpstreamErrorValue(taskErr.UpstreamReply)
-		}
-		body, callErr := pinned.Plugin.Engine.CallMember(c.Request.Context(), "native", "error", requestContext.JSValue(), errorValue)
+		body, callErr := pinned.Plugin.Engine.CallMember(c.Request.Context(), "native", "error", requestContext.JSValue(), sanitized)
 		if callErr == nil {
 			callErr = WriteNativeReply(c, sanitized.HTTPStatus, body)
 		}
@@ -1722,10 +1698,9 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 		}
 		logger.LogWarn(
 			c,
-			common.LogText("task_plugin subsystem=route event=error_renderer_failed plugin=%q reason=hook_failed status=%d err=%q",
+			common.LogText("task_plugin subsystem=route event=error_renderer_failed plugin=%q reason=hook_failed status=%d",
 				pinned.Plugin.Meta.Key,
-				sanitized.HTTPStatus,
-				callErr.Error()),
+				sanitized.HTTPStatus),
 		)
 	}
 	logger.LogWarn(
