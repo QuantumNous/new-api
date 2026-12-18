@@ -149,6 +149,7 @@ func TestVertexEmbeddingResponse(t *testing.T) {
 		body       string
 		wantVecs   int
 		wantPrompt int
+		wantText   int
 		wantImage  int
 		wantErr    bool
 	}{
@@ -158,6 +159,16 @@ func TestVertexEmbeddingResponse(t *testing.T) {
 			body:       `{"embedding":{"values":[0.1,0.2]},"usageMetadata":{"promptTokenCount":260,"promptTokensDetails":[{"modality":"TEXT","tokenCount":2},{"modality":"IMAGE","tokenCount":258}]},"truncated":false}`,
 			wantVecs:   1,
 			wantPrompt: 260,
+			wantText:   2,
+			wantImage:  258,
+		},
+		{
+			name:       "image-only embedContent does not duplicate image tokens into text tokens",
+			request:    &dto.EmbeddingRequest{Input: []any{map[string]any{"type": "image_url"}}},
+			body:       `{"embedding":{"values":[0.1,0.2]},"usageMetadata":{"promptTokenCount":258,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":258}]}}`,
+			wantVecs:   1,
+			wantPrompt: 258,
+			wantText:   0,
 			wantImage:  258,
 		},
 		{
@@ -167,6 +178,7 @@ func TestVertexEmbeddingResponse(t *testing.T) {
 			body:       `{"embeddings":[{"values":[0.1]},{"values":[0.2]}],"usageMetadata":{"promptTokenCount":4}}`,
 			wantVecs:   2,
 			wantPrompt: 4,
+			wantText:   4,
 		},
 		{
 			name:       "batchEmbedContents falls back to per-embedding statistics when usageMetadata is absent",
@@ -175,6 +187,7 @@ func TestVertexEmbeddingResponse(t *testing.T) {
 			body:       `{"embeddings":[{"values":[0.1],"statistics":{"token_count":3,"tokensDetails":[{"modality":"TEXT","tokenCount":3}]}},{"values":[0.2],"statistics":{"token_count":5,"tokensDetails":[{"modality":"IMAGE","tokenCount":5}]}}]}`,
 			wantVecs:   2,
 			wantPrompt: 8,
+			wantText:   3,
 			wantImage:  5,
 		},
 		{
@@ -212,6 +225,7 @@ func TestVertexEmbeddingResponse(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, tt.wantPrompt, got.PromptTokens)
 			assert.Equal(t, 0, got.CompletionTokens)
+			assert.Equal(t, tt.wantText, got.PromptTokensDetails.TextTokens)
 			assert.Equal(t, tt.wantImage, got.PromptTokensDetails.ImageTokens)
 
 			var out dto.OpenAIEmbeddingResponse
@@ -232,6 +246,7 @@ func TestVertexGeminiNativeEmbedding(t *testing.T) {
 		batch     bool
 		request   dto.Request
 		wantSent  string
+		wantErr   string
 		response  string
 		wantURL   string
 		wantTotal int
@@ -286,6 +301,27 @@ func TestVertexGeminiNativeEmbedding(t *testing.T) {
 			wantTotal: common.MaxQuota,
 			wantClamp: true,
 		},
+		{
+			name: "negative outputDimensionality on single native request is rejected",
+			path: "/v1beta/models/gemini-embedding-2:embedContent",
+			request: &dto.GeminiEmbeddingRequest{
+				Content:              dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "hi"}}},
+				OutputDimensionality: -1,
+			},
+			wantErr: "outputDimensionality must be a positive integer",
+		},
+		{
+			name:  "negative outputDimensionality on batch native item is rejected",
+			path:  "/v1beta/models/gemini-embedding-001:batchEmbedContents",
+			batch: true,
+			request: &dto.GeminiBatchEmbeddingRequest{
+				Requests: []*dto.GeminiEmbeddingRequest{
+					{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "ok"}}}},
+					{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "bad"}}}, OutputDimensionality: -8},
+				},
+			},
+			wantErr: "outputDimensionality must be a positive integer",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -301,6 +337,14 @@ func TestVertexGeminiNativeEmbedding(t *testing.T) {
 			adaptor.Init(info)
 
 			converted, err := adaptor.ConvertGeminiEmbeddingRequest(c, info, tt.request)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				return
+			}
 			require.NoError(t, err)
 			sent, err := common.Marshal(converted)
 			require.NoError(t, err)

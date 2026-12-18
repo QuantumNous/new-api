@@ -225,7 +225,7 @@ func vertexEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 // prompt estimation when usageMetadata is absent.
 func vertexEmbeddingUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *vertexEmbedContentResponse) *dto.Usage {
 	if resp != nil && resp.UsageMetadata != nil && resp.UsageMetadata.PromptTokenCount > 0 {
-		return relayconvert.UsageFromGeminiMetadata(&dto.GeminiUsageMetadata{
+		return usageFromVertexEmbeddingMetadata(&dto.GeminiUsageMetadata{
 			PromptTokenCount:    resp.UsageMetadata.PromptTokenCount,
 			TotalTokenCount:     resp.UsageMetadata.PromptTokenCount,
 			PromptTokensDetails: resp.UsageMetadata.PromptTokensDetails,
@@ -276,7 +276,7 @@ func vertexEmbeddingUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *ver
 						})
 					}
 				}
-				return relayconvert.UsageFromGeminiMetadata(&dto.GeminiUsageMetadata{
+				return usageFromVertexEmbeddingMetadata(&dto.GeminiUsageMetadata{
 					PromptTokenCount:    promptTokens,
 					TotalTokenCount:     promptTokens,
 					PromptTokensDetails: details,
@@ -285,6 +285,32 @@ func vertexEmbeddingUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *ver
 		}
 	}
 	return service.ResponseText2Usage(c, "", info.UpstreamModelName, info.GetEstimatePromptTokens())
+}
+
+// usageFromVertexEmbeddingMetadata wraps relayconvert.UsageFromGeminiMetadata
+// and clears the default TextTokens fallback when Vertex reported an explicit
+// non-text modality breakdown (for example image-only or video-only inputs).
+func usageFromVertexEmbeddingMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTokens int) *dto.Usage {
+	usage := relayconvert.UsageFromGeminiMetadata(metadata, fallbackPromptTokens)
+	if usage == nil || metadata == nil || len(metadata.PromptTokensDetails) == 0 {
+		return usage
+	}
+	hasText := false
+	hasNonText := false
+	for _, detail := range metadata.PromptTokensDetails {
+		if detail.TokenCount <= 0 {
+			continue
+		}
+		if detail.Modality == "TEXT" {
+			hasText = true
+		} else if detail.Modality != "" {
+			hasNonText = true
+		}
+	}
+	if !hasText && hasNonText {
+		usage.PromptTokensDetails.TextTokens = 0
+	}
+	return usage
 }
 
 // isVertexNativeEmbedding reports whether the request targets Gemini native
@@ -306,7 +332,7 @@ func (a *Adaptor) ConvertGeminiEmbeddingRequest(c *gin.Context, info *relaycommo
 		if req == nil {
 			return nil, invalidEmbeddingRequest("embedding request is empty")
 		}
-		return geminiToVertexEmbedContent(req), nil
+		return geminiToVertexEmbedContent(req)
 	case *dto.GeminiBatchEmbeddingRequest:
 		if req == nil || len(req.Requests) == 0 {
 			return nil, invalidEmbeddingRequest("batch embedding requests are empty")
@@ -318,7 +344,11 @@ func (a *Adaptor) ConvertGeminiEmbeddingRequest(c *gin.Context, info *relaycommo
 			if item == nil {
 				return nil, invalidEmbeddingRequest("batch embedding request contains empty item")
 			}
-			batch.Requests = append(batch.Requests, geminiToVertexEmbedContent(item))
+			converted, err := geminiToVertexEmbedContent(item)
+			if err != nil {
+				return nil, err
+			}
+			batch.Requests = append(batch.Requests, converted)
 		}
 		return batch, nil
 	default:
@@ -328,7 +358,10 @@ func (a *Adaptor) ConvertGeminiEmbeddingRequest(c *gin.Context, info *relaycommo
 
 // geminiToVertexEmbedContent maps one Gemini Developer API embedding request
 // onto Vertex AI's embedContent schema.
-func geminiToVertexEmbedContent(req *dto.GeminiEmbeddingRequest) vertexEmbedContentRequest {
+func geminiToVertexEmbedContent(req *dto.GeminiEmbeddingRequest) (vertexEmbedContentRequest, error) {
+	if req.OutputDimensionality < 0 {
+		return vertexEmbedContentRequest{}, invalidEmbeddingRequest("outputDimensionality must be a positive integer")
+	}
 	var cfg *vertexEmbedContentConfig
 	if req.TaskType != "" || req.Title != "" || req.OutputDimensionality > 0 {
 		cfg = &vertexEmbedContentConfig{
@@ -343,7 +376,7 @@ func geminiToVertexEmbedContent(req *dto.GeminiEmbeddingRequest) vertexEmbedCont
 	return vertexEmbedContentRequest{
 		Content:            req.Content,
 		EmbedContentConfig: cfg,
-	}
+	}, nil
 }
 
 // vertexNativeEmbeddingHandler forwards Vertex AI's embedding response body
