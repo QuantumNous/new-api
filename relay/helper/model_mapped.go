@@ -21,8 +21,9 @@ import (
 // configuration, concurrent requests and process restarts select the same
 // candidate. This is token-level stickiness: it keeps one token's upstream model
 // name stable, but it does not guarantee upstream cache hits in every case -
-// adding/removing/reordering candidates, a different token, or a hash collision
-// can all select a different upstream model name.
+// adding/removing/reordering candidates or a different token may select a
+// different upstream model name, while a hash collision makes different
+// identities select the same candidate.
 func selectCandidate(info *relaycommon.RelayInfo, candidates []string) string {
 	if len(candidates) == 1 {
 		return candidates[0]
@@ -54,14 +55,25 @@ func foldMappingValue(info *relaycommon.RelayInfo, raw rootcommon.RawMessage) (s
 		}
 		return value, true
 	case '[':
-		var items []string
+		var items []rootcommon.RawMessage
 		if err := rootcommon.Unmarshal(raw, &items); err != nil {
 			return "", false
 		}
 		candidates := make([]string, 0, len(items))
 		for _, item := range items {
-			if item != "" {
-				candidates = append(candidates, item)
+			// Only JSON strings are valid candidates. Decoding straight into a
+			// Go string would silently accept JSON null as "" (and then drop it),
+			// so check the JSON token type first.
+			trimmedItem := bytes.TrimSpace(item)
+			if len(trimmedItem) == 0 || trimmedItem[0] != '"' {
+				return "", false
+			}
+			var candidate string
+			if err := rootcommon.Unmarshal(item, &candidate); err != nil {
+				return "", false
+			}
+			if candidate != "" {
+				candidates = append(candidates, candidate)
 			}
 		}
 		if len(candidates) == 0 {

@@ -150,8 +150,15 @@ func TestModelMappedHelperInvalidMappingValues(t *testing.T) {
 	for _, mapping := range []string{
 		`{"A":[1,2]}`,
 		`{"A":[true]}`,
+		`{"A":[null]}`,
+		`{"A":["a",null]}`,
+		`{"A":["a",1]}`,
+		`{"A":[["a"]]}`,
 		`{"A":123}`,
 		`{"A":true}`,
+		// Top-level null is rejected as an unsupported mapping value. Note this
+		// is stricter than the legacy map[string]string decode, which turned
+		// top-level null into "" (no mapping).
 		`{"A":null}`,
 		`{"A":{"k":"v"}}`,
 	} {
