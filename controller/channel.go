@@ -1157,10 +1157,30 @@ func EditTagChannels(c *gin.Context) {
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
 	}
-	if channelTag.Models != nil {
+	if channelTag.Models != nil && *channelTag.Models != "" {
 		if err := validateModelNameLength((&model.Channel{Models: *channelTag.Models}).GetModels()); err != nil {
 			common.ApiError(c, err)
 			return
+		}
+	} else if channelTag.Groups != nil && *channelTag.Groups != "" {
+		// A group change rewrites abilities from the stored models of every
+		// channel under the resulting tag, which may already hold channels.
+		tags := []string{channelTag.Tag}
+		if channelTag.NewTag != nil && *channelTag.NewTag != "" && *channelTag.NewTag != channelTag.Tag {
+			tags = append(tags, *channelTag.NewTag)
+		}
+		for _, tag := range tags {
+			tagChannels, err := model.GetChannelsByTag(tag, false, false)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			for _, tagChannel := range tagChannels {
+				if err := validateModelNameLength(tagChannel.GetModels()); err != nil {
+					common.ApiError(c, err)
+					return
+				}
+			}
 		}
 	}
 	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)

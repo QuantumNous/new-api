@@ -618,28 +618,28 @@ func checkAndPersistChannelUpstreamModelUpdates(
 		return false, 0, fetchErr
 	}
 
-	if allowAutoApply && settings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
-		// Names that do not fit abilities.model stay in the detected list for
-		// the operator instead of failing the whole write.
-		var addable, tooLong []string
-		for _, name := range pendingAddModels {
-			if validateModelNameLength([]string{name}) != nil {
-				tooLong = append(tooLong, name)
-			} else {
-				addable = append(addable, name)
-			}
+	// Names over 255 characters cannot be saved in abilities. Drop them here
+	// so they reach neither the model list, the detected list nor notifications.
+	fittingAddModels := make([]string, 0, len(pendingAddModels))
+	for _, name := range pendingAddModels {
+		if validateModelNameLength([]string{name}) == nil {
+			fittingAddModels = append(fittingAddModels, name)
 		}
+	}
+	if dropped := len(pendingAddModels) - len(fittingAddModels); dropped > 0 {
+		common.SysLog(common.LogText("upstream model update: skipped %d model names over 255 characters for channel #%d", dropped, channel.Id))
+	}
+	pendingAddModels = fittingAddModels
+
+	if allowAutoApply && settings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
 		originModels := normalizeModelNames(channel.GetModels())
-		mergedModels := mergeModelNames(originModels, addable)
+		mergedModels := mergeModelNames(originModels, pendingAddModels)
 		if len(mergedModels) > len(originModels) {
 			channel.Models = strings.Join(mergedModels, ",")
 			autoAdded = len(mergedModels) - len(originModels)
 			modelsChanged = true
 		}
-		settings.UpstreamModelUpdateLastDetectedModels = tooLong
-		if settings.UpstreamModelUpdateLastDetectedModels == nil {
-			settings.UpstreamModelUpdateLastDetectedModels = []string{}
-		}
+		settings.UpstreamModelUpdateLastDetectedModels = []string{}
 	} else {
 		settings.UpstreamModelUpdateLastDetectedModels = pendingAddModels
 	}

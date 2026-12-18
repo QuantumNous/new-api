@@ -100,7 +100,7 @@ func TestCopyChannelRejectsLongModelName(t *testing.T) {
 	assert.EqualValues(t, 1, count)
 }
 
-func TestUpstreamAutoSyncSkipsLongModelName(t *testing.T) {
+func TestUpstreamAutoSyncDropsLongModelName(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	long := strings.Repeat("m", 300)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -126,7 +126,7 @@ func TestUpstreamAutoSyncSkipsLongModelName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "gpt-4.1,new-model", reloaded.Models)
 	persisted := reloaded.GetOtherSettings()
-	assert.Equal(t, []string{long}, persisted.UpstreamModelUpdateLastDetectedModels)
+	assert.Empty(t, persisted.UpstreamModelUpdateLastDetectedModels)
 	assert.NotZero(t, persisted.UpstreamModelUpdateLastCheckTime)
 }
 
@@ -146,5 +146,70 @@ func TestUpdateChannelChecksStoredModelsWhenRequestOmitsModels(t *testing.T) {
 	var stored model.Channel
 	require.NoError(t, db.First(&stored, 1).Error)
 	assert.Equal(t, "c1", stored.Name)
+	assert.Equal(t, "default", stored.Group)
+}
+
+func TestUpstreamDetectionDropsLongModelName(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	long := strings.Repeat("m", 300)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"},{"id":"new-model"},{"id":"` + long + `"}]}`))
+	}))
+	defer server.Close()
+
+	channel := newAdvancedCustomModelListChannel(server.URL, "secret-key", "/v1/models", nil)
+	channel.Models = "gpt-4.1"
+	settings := channel.GetOtherSettings()
+	settings.UpstreamModelUpdateCheckEnabled = true
+	channel.SetOtherSettings(settings)
+	require.NoError(t, db.Create(channel).Error)
+
+	_, _, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, false)
+	require.NoError(t, err)
+	reloaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"new-model"}, reloaded.GetOtherSettings().UpstreamModelUpdateLastDetectedModels)
+}
+
+func TestEditTagChannelsChecksStoredModelsOnGroupChange(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	tag := "batch"
+	require.NoError(t, db.Create(&model.Channel{
+		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
+		Name: "c1", Group: "default", Models: "gpt-4o," + strings.Repeat("m", 300), Tag: &tag,
+	}).Error)
+
+	for _, models := range []string{``, `,"models":""`, `,"models":null`} {
+		body := performChannelEdit(t, EditTagChannels, "/api/channel/tag", `{"tag":"batch","groups":"default,extra"`+models+`}`)
+		assert.Contains(t, body, "Model name is too long", models)
+	}
+	body := performChannelEdit(t, EditTagChannels, "/api/channel/tag", `{"tag":"batch","groups":"default,extra","models":"gpt-4o"}`)
+	assert.Contains(t, body, `"success":true`)
+
+	var stored model.Channel
+	require.NoError(t, db.First(&stored, 1).Error)
+	assert.Equal(t, "default,extra", stored.Group)
+	assert.Equal(t, "gpt-4o", stored.Models)
+}
+
+func TestEditTagChannelsChecksChannelsUnderTheNewTag(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	oldTag, newTag := "old", "existing"
+	require.NoError(t, db.Create(&model.Channel{
+		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
+		Name: "c1", Group: "default", Models: "gpt-4o", Tag: &oldTag,
+	}).Error)
+	require.NoError(t, db.Create(&model.Channel{
+		Id: 2, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
+		Name: "c2", Group: "default", Models: "gpt-4o," + strings.Repeat("m", 300), Tag: &newTag,
+	}).Error)
+
+	body := performChannelEdit(t, EditTagChannels, "/api/channel/tag", `{"tag":"old","new_tag":"existing","groups":"default,extra"}`)
+	assert.Contains(t, body, "Model name is too long")
+
+	var stored model.Channel
+	require.NoError(t, db.First(&stored, 1).Error)
+	assert.Equal(t, "old", *stored.Tag)
 	assert.Equal(t, "default", stored.Group)
 }
