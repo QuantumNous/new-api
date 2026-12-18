@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,10 +13,12 @@ type RWMap[K comparable, V any] struct {
 }
 
 func (m *RWMap[K, V]) UnmarshalJSON(b []byte) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.data = make(map[K]V)
-	return common.Unmarshal(b, &m.data)
+	var parsed map[K]V
+	if err := common.Unmarshal(b, &parsed); err != nil {
+		return err
+	}
+	m.replace(parsed, nil)
+	return nil
 }
 
 func (m *RWMap[K, V]) MarshalJSON() ([]byte, error) {
@@ -74,21 +77,32 @@ func (m *RWMap[K, V]) Len() int {
 }
 
 func LoadFromJsonString[K comparable, V any](m *RWMap[K, V], jsonStr string) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.data = make(map[K]V)
-	return common.Unmarshal([]byte(jsonStr), &m.data)
+	return LoadFromJsonStringWithCallback(m, jsonStr, nil)
 }
 
+// LoadFromJsonStringWithCallback treats a blank option as an empty map.
+// onSuccess runs under the write lock and must not call back into m.
 func LoadFromJsonStringWithCallback[K comparable, V any](m *RWMap[K, V], jsonStr string, onSuccess func()) error {
+	parsed := make(map[K]V)
+	if strings.TrimSpace(jsonStr) != "" {
+		if err := common.Unmarshal([]byte(jsonStr), &parsed); err != nil {
+			return err
+		}
+	}
+	m.replace(parsed, onSuccess)
+	return nil
+}
+
+func (m *RWMap[K, V]) replace(parsed map[K]V, onSuccess func()) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	m.data = make(map[K]V)
-	err := common.Unmarshal([]byte(jsonStr), &m.data)
-	if err == nil && onSuccess != nil {
+	if parsed == nil {
+		parsed = make(map[K]V)
+	}
+	m.data = parsed
+	if onSuccess != nil {
 		onSuccess()
 	}
-	return err
 }
 
 func (m *RWMap[K, V]) MarshalJSONString() string {
