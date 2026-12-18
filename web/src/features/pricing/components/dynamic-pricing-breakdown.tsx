@@ -368,7 +368,11 @@ export function DynamicPricingBreakdown({
         <div className='text-muted-foreground mb-1 text-[10px] font-medium tracking-wider uppercase'>
           {t('Raw expression')}
         </div>
-        <code className='text-muted-foreground bg-background/80 block max-h-28 overflow-auto rounded-md border px-2 py-1.5 font-mono text-xs break-all'>
+        <code
+          tabIndex={0}
+          aria-label={t('Raw expression')}
+          className='text-muted-foreground bg-background/80 block max-h-28 overflow-auto rounded-md border px-2 py-1.5 font-mono text-xs break-all'
+        >
           {expr}
         </code>
       </section>
