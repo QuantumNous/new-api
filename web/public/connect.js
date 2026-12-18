@@ -77,23 +77,27 @@
     return { code: record.code, origin: record.origin };
   }
   function navigateDeepLinkWithDownloadFallback(deepLink, downloadUrl, win, options) {
-    let fallbackScheduled = true;
-    const clearFallback = () => {
-      fallbackScheduled = false;
-    };
+    let handedOff = false;
+    let cancelled = false;
     const timer = win.setTimeout(() => {
-      if (!fallbackScheduled) return;
-      options.onFallbackDownload?.();
-      win.location.assign(downloadUrl);
+      if (handedOff || cancelled) return;
+      options.onFallbackDownload?.(downloadUrl);
     }, options.missingAppTimeoutMs);
     const onBlur = () => {
+      if (handedOff || cancelled) return;
+      handedOff = true;
       win.clearTimeout(timer);
-      clearFallback();
       win.removeEventListener?.("blur", onBlur);
+      options.onHandoff?.();
     };
     win.addEventListener("blur", onBlur);
     options.onOpening?.();
     win.location.href = deepLink;
+    return () => {
+      cancelled = true;
+      win.clearTimeout(timer);
+      win.removeEventListener?.("blur", onBlur);
+    };
   }
   function createYeschoyConnect(defaults = {}) {
     const issuePath = defaults.issuePath ?? CONNECT_CODES_ISSUE_PATH;
@@ -102,6 +106,7 @@
     const getOrigin = defaults.getOrigin ?? (() => typeof window !== "undefined" ? pageHttpsOrigin(window.location) : null);
     const dispatchPhase = defaults.dispatchPhase ?? (() => {
     });
+    let cancelPendingNavigation = null;
     async function open(options = {}) {
       const fetchImpl = options.fetchImpl ?? fetch;
       const origin = options.origin ?? getOrigin();
@@ -111,16 +116,22 @@
       const path = options.issuePath ?? issuePath;
       const fallbackUrl = options.downloadUrl ?? downloadUrl;
       const timeoutMs = options.missingAppTimeoutMs ?? missingAppTimeoutMs;
+      cancelPendingNavigation?.();
+      cancelPendingNavigation = null;
       dispatchPhase("issuing");
       const issued = await issueConnectCode(fetchImpl, origin, path);
       const deepLink = buildConnectDeepLink(issued.origin, issued.code);
       if (typeof window === "undefined") {
         throw new YeschoyConnectError("browser_only");
       }
-      navigateDeepLinkWithDownloadFallback(deepLink, fallbackUrl, window, {
+      cancelPendingNavigation = navigateDeepLinkWithDownloadFallback(deepLink, fallbackUrl, window, {
         missingAppTimeoutMs: timeoutMs,
         onOpening: () => dispatchPhase("opening"),
-        onFallbackDownload: () => dispatchPhase("redirect_download")
+        onHandoff: () => {
+          cancelPendingNavigation = null;
+          dispatchPhase("handed_off");
+        },
+        onFallbackDownload: () => dispatchPhase("missing_app")
       });
     }
     function bindAuto(root = document) {

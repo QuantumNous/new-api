@@ -24,10 +24,7 @@ import { Button } from '@/components/ui/button'
 import { resolveAuthentication } from '@/lib/auth-session'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  DesktopConnectIssueError,
-  issueDesktopConnectCode,
-} from './api'
+import { DesktopConnectIssueError, issueDesktopConnectCode } from './api'
 import {
   buildConnectDeepLink,
   buildSignInUrlForConnect,
@@ -42,6 +39,8 @@ type ConnectPhase =
   | 'ready'
   | 'issuing'
   | 'opening'
+  | 'handed_off'
+  | 'missing_app'
   | 'error'
 
 export type DesktopConnectPageProps = {
@@ -66,8 +65,16 @@ export function DesktopConnectPage({
   const [statusMessage, setStatusMessage] = useState('')
   const [isError, setIsError] = useState(false)
   const autoStarted = useRef(false)
+  const cleanupPendingHandoffRef = useRef<(() => void) | null>(null)
   const searchForRedirect =
     typeof window !== 'undefined' ? window.location.search : ''
+
+  useEffect(() => {
+    return () => {
+      cleanupPendingHandoffRef.current?.()
+      cleanupPendingHandoffRef.current = null
+    }
+  }, [])
 
   const markNeedLogin = useCallback(() => {
     setPhase('need_login')
@@ -111,13 +118,7 @@ export function DesktopConnectPage({
     } else if (!storeSignedIn && phase === 'ready') {
       markNeedLogin()
     }
-  }, [
-    initialSignedIn,
-    markNeedLogin,
-    markReady,
-    phase,
-    storeSignedIn,
-  ])
+  }, [initialSignedIn, markNeedLogin, markReady, phase, storeSignedIn])
 
   const openDesktop = useCallback(async () => {
     if (phase === 'issuing' || phase === 'opening') return
@@ -130,6 +131,9 @@ export function DesktopConnectPage({
       return
     }
 
+    cleanupPendingHandoffRef.current?.()
+    cleanupPendingHandoffRef.current = null
+
     setPhase('issuing')
     setIsError(false)
     setStatusMessage(t('Requesting connection…'))
@@ -140,14 +144,54 @@ export function DesktopConnectPage({
       setPhase('opening')
       setStatusMessage(t('Opening the desktop app…'))
 
-      const fallbackTimer = window.setTimeout(() => {
-        window.location.assign(DEFAULT_DESKTOP_DOWNLOAD_URL)
-      }, 2000)
-      const onBlur = () => {
-        window.clearTimeout(fallbackTimer)
-        window.removeEventListener('blur', onBlur)
+      let handedOff = false
+      let cancelled = false
+
+      const markHandedOff = () => {
+        if (handedOff || cancelled) return
+        handedOff = true
+        cleanup()
+        setPhase('handed_off')
+        setIsError(false)
+        setStatusMessage(
+          t(
+            'Sent to YesChoy desktop. Switch to the app to continue, or click again if it did not open.'
+          )
+        )
       }
-      window.addEventListener('blur', onBlur)
+
+      const onVisibilityChange = () => {
+        if (document.hidden) {
+          markHandedOff()
+        }
+      }
+
+      // Never auto-redirect away on timeout: Windows Chrome/Edge external-protocol
+      // confirmation dialogs often keep the page focused while the user clicks Open.
+      const hintTimer = window.setTimeout(() => {
+        if (handedOff || cancelled) return
+        setPhase('missing_app')
+        setIsError(false)
+        setStatusMessage(
+          t(
+            'If your browser asks for confirmation, click Open. If nothing popped up or you have not installed the app yet, use the download link below or try again.'
+          )
+        )
+      }, 2000)
+
+      const cleanup = () => {
+        cancelled = true
+        window.clearTimeout(hintTimer)
+        window.removeEventListener('blur', markHandedOff)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+        if (cleanupPendingHandoffRef.current === cleanup) {
+          cleanupPendingHandoffRef.current = null
+        }
+      }
+
+      cleanupPendingHandoffRef.current = cleanup
+      window.addEventListener('blur', markHandedOff)
+      document.addEventListener('visibilitychange', onVisibilityChange)
       window.location.href = deepLink
     } catch (error) {
       const reason =
@@ -168,8 +212,7 @@ export function DesktopConnectPage({
         ),
       }
       setStatusMessage(
-        messageByReason[reason] ??
-          t('Connection did not finish. Try again.')
+        messageByReason[reason] ?? t('Connection did not finish. Try again.')
       )
     }
   }, [markNeedLogin, phase, t])
@@ -225,7 +268,9 @@ export function DesktopConnectPage({
             void openDesktop()
           }}
         >
-          {(phase === 'issuing' || phase === 'opening' || phase === 'checking') && (
+          {(phase === 'issuing' ||
+            phase === 'opening' ||
+            phase === 'checking') && (
             <LoaderCircle className='size-4 animate-spin' aria-hidden='true' />
           )}
           {buttonLabel}
