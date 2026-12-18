@@ -21,7 +21,6 @@ import (
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/stripe/stripe-go/v81/webhook"
-	"github.com/thanhpk/randstr"
 )
 
 var stripeAdaptor = &StripeAdaptor{}
@@ -112,17 +111,20 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		return
 	}
 
-	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
-	referenceId := "ref_" + common.Sha1([]byte(reference))
-	successURL, cancelURL := stripeCheckoutReturnURLs(referenceId, originHost, req.SuccessURL, req.CancelURL)
-
-	payLink, err := genStripeLink(referenceId, user.StripeCustomer, user.Email, req.Amount, successURL, cancelURL)
+	successURL, cancelURL := req.SuccessURL, req.CancelURL
+	if originHost != "" {
+		returnOrder := &model.TopUp{OriginHost: originHost}
+		successURL = paymentReturnURLForTopUp(returnOrder, "/usage-logs")
+		cancelURL = paymentReturnURLForTopUp(returnOrder, "/wallet")
+	}
+	checkout, err := createStripeTopUpSession(user.StripeCustomer, user.Email, req.Amount, successURL, cancelURL)
 	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create Checkout Session user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
+		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create Checkout Session user_id=%d amount=%d error=%q", id, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
 
+	referenceId := stripeTradeNo(checkout.ID)
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          req.Amount,
@@ -144,7 +146,7 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
 		"data": gin.H{
-			"pay_link": payLink,
+			"pay_link": checkout.URL,
 		},
 	})
 }
@@ -201,17 +203,24 @@ func StripeWebhook(c *gin.Context) {
 	}
 
 	callerIp := c.ClientIP()
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 验签成功 event_type=%s client_ip=%s path=%q", string(event.Type), callerIp, c.Request.RequestURI))
+	logger.LogInfo(ctx, common.LogText("Stripe webhook signature verified event_type=%s client_ip=%s path=%q", string(event.Type), callerIp, c.Request.RequestURI))
+	// A Stripe signature does not make a payer-supplied client_reference_id authoritative.
+	if event.Data == nil {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	sessionID, _ := event.Data.Object["id"].(string)
+	tradeNo := stripeTradeNo(sessionID)
 	var processingErr error
 	switch event.Type {
 	case stripe.EventTypeCheckoutSessionCompleted:
-		processingErr = sessionCompleted(ctx, event, callerIp)
+		processingErr = sessionCompleted(ctx, event, tradeNo, callerIp)
 	case stripe.EventTypeCheckoutSessionExpired:
-		sessionExpired(ctx, event)
+		sessionExpired(ctx, event, tradeNo)
 	case stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded:
-		processingErr = sessionAsyncPaymentSucceeded(ctx, event, callerIp)
+		processingErr = sessionAsyncPaymentSucceeded(ctx, event, tradeNo, callerIp)
 	case stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
-		sessionAsyncPaymentFailed(ctx, event, callerIp)
+		sessionAsyncPaymentFailed(ctx, tradeNo, callerIp)
 	default:
 		logger.LogInfo(ctx, common.LogText("Stripe webhook ignored event event_type=%s client_ip=%s", string(event.Type), callerIp))
 	}
@@ -224,9 +233,8 @@ func StripeWebhook(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) error {
+func sessionCompleted(ctx context.Context, event stripe.Event, referenceId, callerIp string) error {
 	customerId := event.GetObjectValue("customer")
-	referenceId := event.GetObjectValue("client_reference_id")
 	status := event.GetObjectValue("status")
 	if "complete" != status {
 		logger.LogWarn(ctx, fmt.Sprintf("Stripe checkout.completed 状态异常，忽略处理 trade_no=%s status=%s client_ip=%s", referenceId, status, callerIp))
@@ -244,9 +252,8 @@ func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) 
 
 // sessionAsyncPaymentSucceeded handles delayed payment methods (bank transfer, SEPA, etc.)
 // that confirm payment after the checkout session completes.
-func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, callerIp string) error {
+func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, referenceId, callerIp string) error {
 	customerId := event.GetObjectValue("customer")
-	referenceId := event.GetObjectValue("client_reference_id")
 	logger.LogInfo(ctx, common.LogText("Stripe async payment succeeded trade_no=%s client_ip=%s", referenceId, callerIp))
 
 	return fulfillOrder(ctx, event, referenceId, customerId, callerIp)
@@ -254,8 +261,7 @@ func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, calle
 
 // sessionAsyncPaymentFailed marks orders as failed when delayed payment methods
 // ultimately fail (e.g. bank transfer not received, SEPA rejected).
-func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp string) {
-	referenceId := event.GetObjectValue("client_reference_id")
+func sessionAsyncPaymentFailed(ctx context.Context, referenceId, callerIp string) {
 	logger.LogWarn(ctx, common.LogText("Stripe async payment failed trade_no=%s client_ip=%s", referenceId, callerIp))
 
 	if len(referenceId) == 0 {
@@ -324,8 +330,7 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 	return nil
 }
 
-func sessionExpired(ctx context.Context, event stripe.Event) {
-	referenceId := event.GetObjectValue("client_reference_id")
+func sessionExpired(ctx context.Context, event stripe.Event, referenceId string) {
 	status := event.GetObjectValue("status")
 	if "expired" != status {
 		logger.LogWarn(ctx, common.LogText("Stripe checkout.expired has unexpected status, ignored trade_no=%s status=%s", referenceId, status))
@@ -361,24 +366,19 @@ func sessionExpired(ctx context.Context, event stripe.Event) {
 	logger.LogInfo(ctx, common.LogText("Stripe top-up order expired trade_no=%s", referenceId))
 }
 
-// genStripeLink generates a Stripe Checkout session URL for payment.
-// It creates a new checkout session with the specified parameters and returns the payment URL.
-//
-// Parameters:
-//   - referenceId: unique reference identifier for the transaction
-//   - customerId: existing Stripe customer ID (empty string if new customer)
-//   - email: customer email address for new customer creation
-//   - amount: quantity of units to purchase
-//   - successURL: custom URL to redirect after successful payment (empty for default)
-//   - cancelURL: custom URL to redirect when payment is canceled (empty for default)
-//
-// Returns the checkout session URL or an error if the session creation fails.
-func genStripeLink(referenceId string, customerId string, email string, amount int64, successURL string, cancelURL string) (string, error) {
-	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
-		return "", errors.New("invalid Stripe API key")
+// The order key binds one local order to one server-created Checkout Session
+// without exposing the session ID in wallet history.
+func stripeTradeNo(sessionID string) string {
+	if sessionID == "" {
+		return ""
 	}
+	return fmt.Sprintf("stripe_%x", common.Sha256Raw([]byte(sessionID))[:16])
+}
 
-	stripe.Key = setting.StripeApiSecret
+func createStripeTopUpSession(customerId, email string, amount int64, successURL, cancelURL string) (*stripe.CheckoutSession, error) {
+	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
+		return nil, errors.New("invalid Stripe API key")
+	}
 
 	// Use custom URLs if provided, otherwise use defaults
 	if successURL == "" {
@@ -389,9 +389,8 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		ClientReferenceID: stripe.String(referenceId),
-		SuccessURL:        stripe.String(successURL),
-		CancelURL:         stripe.String(cancelURL),
+		SuccessURL: stripe.String(successURL),
+		CancelURL:  stripe.String(cancelURL),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(setting.StripePriceId),
@@ -402,8 +401,12 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 		AllowPromotionCodes: stripe.Bool(setting.StripePromotionCodesEnabled),
 	}
 
-	if "" == customerId {
-		if "" != email {
+	return createStripeCheckoutSession(params, customerId, email)
+}
+
+func createStripeCheckoutSession(params *stripe.CheckoutSessionParams, customerId, email string) (*stripe.CheckoutSession, error) {
+	if customerId == "" {
+		if email != "" {
 			params.CustomerEmail = stripe.String(email)
 		}
 
@@ -412,12 +415,15 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 		params.Customer = stripe.String(customerId)
 	}
 
-	result, err := session.New(params)
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
+	checkout, err := client.New(params)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	return result.URL, nil
+	if checkout.ID == "" || checkout.URL == "" {
+		return nil, errors.New("Stripe returned an incomplete Checkout Session")
+	}
+	return checkout, nil
 }
 
 func GetChargedAmount(count float64, user model.User) float64 {

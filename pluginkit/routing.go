@@ -17,6 +17,10 @@ const (
 	RouteTypeSubmit  RouteType = "submit"
 	RouteTypeQuery   RouteType = "query"
 	RouteTypeDynamic RouteType = "dynamic"
+	RouteTypeRead    RouteType = "read"
+
+	RouteMissingCollect          = "collect"
+	RouteUpstreamErrorStructured = "structured"
 )
 
 type Route struct {
@@ -26,6 +30,10 @@ type Route struct {
 	Action      string    `json:"action,omitempty"`
 	Decode      string    `json:"decode,omitempty"`
 	Render      string    `json:"render,omitempty"`
+	Source      string    `json:"source,omitempty"`
+	Build       string    `json:"build,omitempty"`
+	MatchParam  string    `json:"matchParam,omitempty"`
+	AuthHeader  string    `json:"authHeader,omitempty"`
 	TaskIDParam string    `json:"taskIdParam,omitempty"`
 	// RetainResult, when explicitly false on a submit or dynamic route, tells
 	// the host not to persist the upstream snapshot of an immediate terminal
@@ -35,7 +43,9 @@ type Route struct {
 	// Models restricts this route to the listed models. The host matches the
 	// canonical top-level "model" body field before any JS hook runs; empty
 	// means unrestricted. Must be a subset of meta.models.
-	Models []string `json:"models,omitempty"`
+	Models        []string `json:"models,omitempty"`
+	Missing       string   `json:"missing,omitempty"`
+	UpstreamError string   `json:"upstreamError,omitempty"`
 }
 
 // ProtocolClaim is one entry of meta.protocols. Models narrows the protocol's
@@ -468,7 +478,35 @@ func validateRoute(route *Route) error {
 	if namespace, reserved := intersectingReservedNamespace(route.Path); reserved {
 		return fmt.Errorf("plugin route path %q intersects reserved namespace %s", route.Path, namespace)
 	}
+	if route.Missing != "" && (route.Type != RouteTypeDynamic || route.Missing != RouteMissingCollect) {
+		return fmt.Errorf("%s route %s %s must not declare missing %q", route.Type, route.Method, route.Path, route.Missing)
+	}
+	if route.UpstreamError != "" && (route.Type != RouteTypeSubmit || route.UpstreamError != RouteUpstreamErrorStructured) {
+		return fmt.Errorf("%s route %s %s must not declare upstreamError %q", route.Type, route.Method, route.Path, route.UpstreamError)
+	}
 	switch route.Type {
+	case RouteTypeRead:
+		if route.Method != http.MethodGet || route.Render == "" {
+			return fmt.Errorf("read route %s must use GET and declare render", route.Path)
+		}
+		switch route.Source {
+		case "models":
+			if route.Build != "" {
+				return fmt.Errorf("models read route %s must not declare build", route.Path)
+			}
+		case "upstream":
+			if !memberNamePattern.MatchString(route.Build) {
+				return fmt.Errorf("upstream read route %s must declare a valid build member", route.Path)
+			}
+		default:
+			return fmt.Errorf("read route %s source must be models or upstream", route.Path)
+		}
+		if route.AuthHeader != "" && route.AuthHeader != "api-key" {
+			return fmt.Errorf("read route %s authHeader must be api-key", route.Path)
+		}
+		if route.MatchParam != "" && !pathHasParameter(route.Path, route.MatchParam) {
+			return fmt.Errorf("read route %s matchParam must name a path parameter", route.Path)
+		}
 	case RouteTypeSubmit:
 		if route.Decode == "" || route.Render == "" || route.TaskIDParam != "" {
 			return fmt.Errorf("submit route %s %s must declare decode and render and must not declare taskIdParam", route.Method, route.Path)

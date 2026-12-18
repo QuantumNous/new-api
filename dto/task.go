@@ -6,13 +6,14 @@ import (
 
 type TaskError struct {
 	// NoRetry prevents duplicate upstream work after a response has been accepted.
-	NoRetry    bool   `json:"-"`
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Data       any    `json:"data"`
-	StatusCode int    `json:"-"`
-	LocalError bool   `json:"-"`
-	Error      error  `json:"-"`
+	NoRetry    bool               `json:"-"`
+	Code       string             `json:"code"`
+	Message    string             `json:"message"`
+	Data       any                `json:"data"`
+	StatusCode int                `json:"-"`
+	LocalError bool               `json:"-"`
+	Error      error              `json:"-"`
+	Upstream   *TaskUpstreamError `json:"-"`
 }
 
 type TaskData interface {

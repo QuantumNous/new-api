@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { RichContent } from '@/components/rich-content'
+import { HtmlContent } from '@/components/html-content'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { resolveProductName } from '@/lib/product-brand'
@@ -59,8 +59,8 @@ export function Footer(props: FooterProps) {
           </span>
         </a>
         {footerHtml ? (
-          <RichContent
-            mode='html'
+          <HtmlContent
+            variant='embedded'
             content={footerHtml}
             className='custom-footer text-muted-foreground min-w-0 text-center text-sm sm:text-left'
           />

@@ -33,7 +33,7 @@ export const meta = {
 let exchanges = 0;
 export function exchangeKey(ctx) {
   exchanges++;
-  return {token: {value: ctx.apiKey + "-" + exchanges}, expiresAt: Math.floor(Date.now() / 1000) + 3600};
+  return {token: {value: ctx.apiKey + "-" + exchanges}};
 }
 export function signRequest(ctx) { return {headers: {"X-Token": ctx.token.value}}; }
 export function convertResponse(ctx, res) {
@@ -43,6 +43,52 @@ export function convertResponse(ctx, res) {
   return {body: {object: "list", data: ids.map((id) => ({id: id, object: "model"}))}};
 }
 `
+
+func TestReadResourceRenewsOnceAndPreservesEscapedPath(t *testing.T) {
+	// A token without an expiry stays cached until a rejection invalidates it.
+	plugin, err := jsplugin.NewRegistry().Register(pagedModelsPlugin, jsplugin.Options{})
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: constant.ChannelTypeTaskPlugin, ChannelId: 910_004,
+		ChannelBaseUrl: "https://example.invalid/base%2Ftenant/", ApiKey: "test-read",
+	}}
+	var seen []string
+	client := ManagementClient{
+		Override: func(http.Header, string) error { return nil },
+		Send: func(r *http.Request) (*http.Response, error) {
+			assert.Equal(t, "/base%2Ftenant/voices/a%2Fb?lang=en", r.URL.RequestURI())
+			assert.Equal(t, http.MethodGet, r.Method)
+			seen = append(seen, r.Header.Get("X-Token"))
+			rec := httptest.NewRecorder()
+			switch len(seen) {
+			case 2, 3:
+				_, _ = rec.WriteString(`{"items":[]}`)
+			default:
+				rec.WriteHeader(http.StatusUnauthorized)
+			}
+			return rec.Result(), nil
+		},
+	}
+	const path = "/voices/a%2Fb?lang=en"
+	for range 2 {
+		status, body, err := ReadResource(t.Context(), plugin, info, path, client)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, status)
+		assert.JSONEq(t, `{"items":[]}`, string(body))
+	}
+	// Even the token rejected on the second attempt must be dropped.
+	for range 2 {
+		status, body, err := ReadResource(t.Context(), plugin, info, path, client)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusUnauthorized, status)
+		assert.Empty(t, body)
+	}
+	assert.Equal(t, []string{
+		"test-read-1", "test-read-2", "test-read-2",
+		"test-read-2", "test-read-3",
+		"test-read-4", "test-read-5",
+	}, seen)
+}
 
 // A model list fetch follows the plugin's pages, and a 401 exchanges the key
 // again once and sends the rejected page again.

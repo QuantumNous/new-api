@@ -370,6 +370,7 @@ func paymentError(c *gin.Context, err error) {
 	if errors.Is(err, model.ErrTopUpQuotaLimitExceeded) {
 		err = common.NewMessage("Top-up quota limit exceeded")
 	}
+	err = common.PublicError(err)
 	body := gin.H{"message": "error", "data": err.Error()}
 	var message *common.Message
 	if errors.As(err, &message) {

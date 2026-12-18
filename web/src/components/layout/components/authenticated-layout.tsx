@@ -66,6 +66,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
           <div className='flex min-h-0 w-full flex-1'>
             <AppSidebar />
             <SidebarInset
+              id='content'
               className={cn(
                 '@container/content dopa-console-page',
                 'h-[calc(100svh-var(--app-header-height,0px)-var(--reward-banner-height,0px))]',

@@ -402,7 +402,7 @@ func validateArtifacts(value any) ([]Artifact, error) {
 
 // gatewayCredentialHeaders carry the client's gateway credentials. Driver
 // hooks receive every other request header.
-var gatewayCredentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Goog-Api-Key", "Mj-Api-Secret"}
+var gatewayCredentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie", "Api-Key", "X-Api-Key", "X-Goog-Api-Key", "Mj-Api-Secret"}
 
 // ClientRequestHeaders is the client's request headers as decoders and driver
 // hooks receive them: the first value of each under its canonical name,

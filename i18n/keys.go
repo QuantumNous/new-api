@@ -53,6 +53,7 @@ const (
 	MsgRelayRequestRejected              = "relay.request_rejected"
 	MsgRelayRequestPluginFailed          = "relay.request_plugin_failed"
 	MsgRelayResponseRejected             = "relay.response_rejected"
+	MsgRelayUpstreamNoOutput             = "relay.upstream_no_output"
 )
 
 // Fork-owned OAuth provider errors and authorization-page copy are translated

@@ -412,6 +412,8 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
 	finishReason := constant.FinishReasonStop
+	sawToolCall := false
+	finishEmitted := false
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 
@@ -421,18 +423,25 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		response.Id = id
 		response.Created = createAt
 		response.Model = info.UpstreamModelName
-		if response.IsToolCall() {
-			finishReason = constant.FinishReasonToolCalls
-			if info.RelayFormat == types.RelayFormatClaude {
-				for choiceIdx := range response.Choices {
-					response.Choices[choiceIdx].FinishReason = nil
-				}
-			}
-		}
+
+		hasUpstreamFinish := isStop
+		upstreamNonStopReason := ""
+		hasDelta := false
 		for choiceIdx := range response.Choices {
-			choiceKey := response.Choices[choiceIdx].Index
-			for toolIdx := range response.Choices[choiceIdx].Delta.ToolCalls {
-				tool := &response.Choices[choiceIdx].Delta.ToolCalls[toolIdx]
+			choice := &response.Choices[choiceIdx]
+			if choice.FinishReason != nil && *choice.FinishReason != "" {
+				hasUpstreamFinish = true
+				if upstreamNonStopReason == "" {
+					upstreamNonStopReason = *choice.FinishReason
+				}
+				choice.FinishReason = nil
+			}
+			choiceKey := choice.Index
+			if len(choice.Delta.ToolCalls) > 0 {
+				sawToolCall = true
+			}
+			for toolIdx := range choice.Delta.ToolCalls {
+				tool := &choice.Delta.ToolCalls[toolIdx]
 				if tool.ID == "" {
 					continue
 				}
@@ -450,10 +459,22 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				m[tool.ID] = idx
 				tool.SetIndex(idx)
 			}
+			if choice.Delta.GetContentString() != "" ||
+				choice.Delta.GetReasoningContent() != "" ||
+				len(choice.Delta.ToolCalls) > 0 ||
+				len(choice.Delta.Annotations) > 0 {
+				hasDelta = true
+			}
+		}
+
+		if upstreamNonStopReason != "" {
+			finishReason = upstreamNonStopReason
+		} else if sawToolCall && finishReason == constant.FinishReasonStop {
+			finishReason = constant.FinishReasonToolCalls
 		}
 
 		logger.LogDebug(c, "info.SendResponseCount = %d", info.SendResponseCount)
-		if info.SendResponseCount == 0 {
+		if info.SendResponseCount == 0 && (hasDelta || hasUpstreamFinish) {
 			// send first response
 			emptyResponse := helper.GenerateStartEmptyResponse(id, createAt, info.UpstreamModelName, nil)
 			// Claude message_start is emitted from this first OpenAI chunk.
@@ -469,16 +490,11 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 					}
 					emptyResponse.Choices[0].Delta.ToolCalls = copiedToolCalls
 				}
-				finishReason = constant.FinishReasonToolCalls
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
 					logger.LogError(c, err.Error())
 				}
-
 				response.ClearToolCalls()
-				if response.IsFinished() {
-					response.Choices[0].FinishReason = nil
-				}
 			} else {
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
@@ -487,13 +503,16 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			}
 		}
 
-		err := handleStream(c, info, response)
-		if err != nil {
-			logger.LogError(c, err.Error())
+		if hasDelta && !finishEmitted {
+			err := handleStream(c, info, response)
+			if err != nil {
+				logger.LogError(c, err.Error())
+			}
 		}
-		if isStop {
+		if hasUpstreamFinish && !finishEmitted {
 			if info.RelayFormat != types.RelayFormatClaude {
 				_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
+				finishEmitted = true
 			}
 		}
 		return true
@@ -501,6 +520,10 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 
 	if err != nil {
 		return usage, err
+	}
+
+	if info.RelayFormat != types.RelayFormatClaude && info.SendResponseCount > 0 && !finishEmitted && !isGeminiDownstreamStop(c, info) {
+		_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
 	}
 
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)

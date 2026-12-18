@@ -170,7 +170,7 @@ export function EasyConnectFlow(props: EasyConnectFlowProps) {
 
   const modelsQuery = useQuery({
     queryKey: ['user-models'],
-    queryFn: getUserModels,
+    queryFn: () => getUserModels(),
     staleTime: 60 * 1000,
   })
   const groupsQuery = useQuery({

@@ -52,7 +52,7 @@ export function useGuideEnvironment(
   const address = useGuideAddress()
   const modelsQuery = useQuery({
     queryKey: ['guide', 'user-models'],
-    queryFn: getUserModels,
+    queryFn: () => getUserModels(),
     staleTime: 60_000,
   })
   const groupsQuery = useQuery({

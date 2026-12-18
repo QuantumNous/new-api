@@ -1,9 +1,11 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/gin-gonic/gin"
 )
 
@@ -24,6 +26,40 @@ func NewMessage(key string, params ...map[string]any) *Message {
 	}
 	return message
 }
+
+// PublicError is the error suitable for a response or a stored failure
+// shown to users. Call it at the presentation boundary so retry, auditing
+// and server logging still receive the original error.
+func PublicError(err error) error {
+	if message, ok := errors.AsType[*Message](err); ok {
+		// The public message can wrap a private database cause, and its
+		// interpolation parameters are sent separately in the JSON response.
+		if PublicErrorText(message.Key) != message.Key {
+			return NewMessage(kitutil.NetworkErrorMessage)
+		}
+		for _, value := range message.Params {
+			if cause, ok := value.(error); ok && kitutil.IsNetworkError(cause) {
+				return NewMessage(kitutil.NetworkErrorMessage)
+			}
+			detail := fmt.Sprint(value)
+			if PublicErrorText(detail) != detail {
+				return NewMessage(kitutil.NetworkErrorMessage)
+			}
+		}
+		if kitutil.IsNetworkError(err) {
+			return message
+		}
+		return err
+	}
+	if kitutil.IsNetworkError(err) {
+		return NewMessage(kitutil.NetworkErrorMessage)
+	}
+	return err
+}
+
+// PublicErrorText handles a failure that a provider or an older record
+// supplies as text.
+func PublicErrorText(message string) string { return kitutil.PublicErrorText(message) }
 
 // Error renders the English text, so a Message can be returned as an error and
 // reach the web console through ApiError.

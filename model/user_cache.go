@@ -236,12 +236,14 @@ func syncCreditUserQuotaCache(fences *userQuotaMutationFences, userId int, quota
 	// rather than publishing a stale purchase-only balance.
 	if fences != nil && fences.cashbackIssued {
 		recordCashbackCreditLog(userId, fences.cashbackRewardID, fences.cashbackQuota, "immediate")
+		rearmWalletQuotaReminderIfRecovered(userId)
 		return
 	}
 	if quota <= 0 {
 		return
 	}
 	syncUserQuotaDeltaCache(fences, userId, quota, operation)
+	rearmWalletQuotaReminderIfRecovered(userId)
 }
 
 // Helper functions to get individual fields if needed

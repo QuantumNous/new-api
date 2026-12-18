@@ -124,21 +124,27 @@ const (
 	ProviderConverter        = pluginkit.ProviderConverter
 	ReplyHook                = pluginkit.ReplyHook
 	ReportHook               = pluginkit.ReportHook
-	RouteTypeDynamic         = pluginkit.RouteTypeDynamic
-	RouteTypeQuery           = pluginkit.RouteTypeQuery
-	RouteTypeSubmit          = pluginkit.RouteTypeSubmit
-	TransformErrorCanceled   = pluginkit.TransformErrorCanceled
-	TransformErrorFailed     = pluginkit.TransformErrorFailed
-	TransformErrorMemory     = pluginkit.TransformErrorMemory
-	TransformErrorResult     = pluginkit.TransformErrorResult
-	TransformErrorThrow      = pluginkit.TransformErrorThrow
-	TransformErrorTimeout    = pluginkit.TransformErrorTimeout
-	UpstreamKindNewAPI       = pluginkit.UpstreamKindNewAPI
-	UpstreamKindVendor       = pluginkit.UpstreamKindVendor
+
+	RouteMissingCollect          = pluginkit.RouteMissingCollect
+	RouteUpstreamErrorStructured = pluginkit.RouteUpstreamErrorStructured
+
+	RouteTypeDynamic       = pluginkit.RouteTypeDynamic
+	RouteTypeQuery         = pluginkit.RouteTypeQuery
+	RouteTypeRead          = pluginkit.RouteTypeRead
+	RouteTypeSubmit        = pluginkit.RouteTypeSubmit
+	TransformErrorCanceled = pluginkit.TransformErrorCanceled
+	TransformErrorFailed   = pluginkit.TransformErrorFailed
+	TransformErrorMemory   = pluginkit.TransformErrorMemory
+	TransformErrorResult   = pluginkit.TransformErrorResult
+	TransformErrorThrow    = pluginkit.TransformErrorThrow
+	TransformErrorTimeout  = pluginkit.TransformErrorTimeout
+	UpstreamKindNewAPI     = pluginkit.UpstreamKindNewAPI
+	UpstreamKindVendor     = pluginkit.UpstreamKindVendor
 )
 
 var (
 	ErrCallAdmissionTimeout     = pluginkit.ErrCallAdmissionTimeout
+	ErrCallTimeout              = pluginkit.ErrCallTimeout
 	ProviderHooks               = pluginkit.ProviderHooks
 	TransformStages             = pluginkit.TransformStages
 	ASCIIFold                   = pluginkit.ASCIIFold

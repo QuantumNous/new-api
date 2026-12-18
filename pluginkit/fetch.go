@@ -94,11 +94,11 @@ type runtimeCall struct {
 
 func (c *runtimeCall) release() {
 	if c.holdsSlot {
-		<-c.engine.semaphore
+		c.engine.releaseCallSlot()
 		c.holdsSlot = false
 	}
 	if c.parked {
-		<-c.engine.parked
+		c.engine.unpark()
 		c.parked = false
 	}
 }
@@ -315,17 +315,16 @@ func fetchRequest(r *moejs.Realm, argument moejs.Value, allowPost bool) (request
 }
 
 // yieldSlot lends the call's execution slot to other calls while it waits on
-// the network. Parked runtimes are bounded by the engine's parked tokens;
-// without one the call keeps its slot and waits holding it.
+// the network. Parked runtimes are bounded by maxParkedLimit; without room the
+// call keeps its slot and waits holding it.
 func (c *runtimeCall) yieldSlot() {
-	select {
-	case c.engine.parked <- struct{}{}:
-	default:
+	if !c.holdsSlot || c.parked {
 		return
 	}
-	c.parked = true
-	<-c.engine.semaphore
-	c.holdsSlot = false
+	if c.engine.tryYieldSlot() {
+		c.parked = true
+		c.holdsSlot = false
+	}
 }
 
 // reclaimSlot takes an execution slot back for the call's JavaScript, waiting
@@ -334,15 +333,12 @@ func (c *runtimeCall) reclaimSlot() bool {
 	if c.holdsSlot {
 		return true
 	}
-	timer := time.NewTimer(fetchTimeout)
-	defer timer.Stop()
-	select {
-	case c.engine.semaphore <- struct{}{}:
+	if err := c.engine.acquireCallSlot(c.ctx, fetchTimeout); err == nil {
 		c.holdsSlot = true
-	case <-c.ctx.Done():
-	case <-timer.C:
 	}
-	<-c.engine.parked
-	c.parked = false
+	if c.parked {
+		c.engine.unpark()
+		c.parked = false
+	}
 	return c.holdsSlot
 }

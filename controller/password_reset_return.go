@@ -52,8 +52,13 @@ func invalidPasswordResetReturnContext(c *gin.Context) {
 }
 
 func passwordResetEmailLink(c *gin.Context, email, token string) string {
+	domainContext, found := middleware.GetCustomDomainContext(c)
+	return passwordResetEmailLinkWithDomainContext(domainContext, found, system_setting.ServerAddress, email, token)
+}
+
+func passwordResetEmailLinkWithDomainContext(domainContext service.CustomDomainContext, hasDomainContext bool, serverAddress, email, token string) string {
 	query := url.Values{"email": {email}, "token": {token}}
-	if domainContext, found := middleware.GetCustomDomainContext(c); found &&
+	if hasDomainContext &&
 		(domainContext.Kind == service.CustomDomainKindCustom ||
 			(domainContext.Kind == service.CustomDomainKindMain && !domainContext.IsCallbackHost)) {
 		expiresAt := time.Now().Add(time.Duration(common.VerificationValidMinutes) * time.Minute)
@@ -62,7 +67,7 @@ func passwordResetEmailLink(c *gin.Context, email, token string) string {
 			return strings.TrimRight(common.CustomDomainMainOrigin, "/") + "/api/reset_password/return?" + query.Encode()
 		}
 	}
-	baseOrigin := system_setting.ServerAddress
+	baseOrigin := serverAddress
 	if common.CustomDomainEnabled {
 		baseOrigin = common.CustomDomainMainOrigin
 	}

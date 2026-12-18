@@ -104,7 +104,7 @@ func TestStripeWebhookRetriesWhenCashbackContextTableIsMissing(t *testing.T) {
 	user := model.User{Username: "stripe-cashback-retry", Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&user).Error)
 	topUp := model.TopUp{
-		UserId: user.Id, Amount: 1, Money: 1, TradeNo: "stripe-cashback-retry",
+		UserId: user.Id, Amount: 1, Money: 1, TradeNo: stripeTradeNo("cs_test_cashback_retry"),
 		PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe,
 		CreateTime: now, Status: common.TopUpStatusPending,
 	}
@@ -113,7 +113,7 @@ func TestStripeWebhookRetriesWhenCashbackContextTableIsMissing(t *testing.T) {
 	require.NoError(t, db.Create(&topUp).Error)
 	assert.False(t, db.Migrator().HasTable(&model.CashbackOrderContext{}))
 
-	payload := []byte(`{"id":"evt_cashback_retry","type":"checkout.session.completed","data":{"object":{"object":"checkout.session","client_reference_id":"stripe-cashback-retry","status":"complete","payment_status":"paid","customer":"cus_cashback","amount_total":100,"currency":"usd"}}}`)
+	payload := []byte(`{"id":"evt_cashback_retry","type":"checkout.session.completed","data":{"object":{"id":"cs_test_cashback_retry","object":"checkout.session","status":"complete","payment_status":"paid","customer":"cus_cashback","amount_total":100,"currency":"usd"}}}`)
 	signed := stripewebhook.GenerateTestSignedPayload(&stripewebhook.UnsignedPayload{
 		Payload: payload, Secret: setting.StripeWebhookSecret, Timestamp: time.Now(),
 	})

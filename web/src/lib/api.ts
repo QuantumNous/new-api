@@ -54,8 +54,12 @@ type UserModelsResponse = {
   data?: string[]
 }
 
-export async function getUserModels(): Promise<UserModelsResponse> {
-  const res = await api.get('/api/user/models')
+export async function getUserModels(
+  group?: string
+): Promise<UserModelsResponse> {
+  const res = group
+    ? await api.get('/api/user/models', { params: { group } })
+    : await api.get('/api/user/models')
   return res.data
 }
 
