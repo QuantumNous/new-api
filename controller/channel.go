@@ -582,6 +582,18 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 }
 
 // validateChannel 通用的渠道校验函数
+// validateModelNameLength rejects names longer than abilities.model
+// (varchar(255)). Saving a channel writes channels before abilities, so a
+// longer name leaves the channel saved while its abilities write fails.
+func validateModelNameLength(models []string) error {
+	for _, m := range models {
+		if len(m) > 255 {
+			return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
+		}
+	}
+	return nil
+}
+
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
@@ -692,13 +704,10 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if err := service.CheckSubmittedPluginCredentials(channel.Type, channel.GetSetting().TaskPluginKey, channel.Key, ""); err != nil {
 			return err
 		}
+	}
 
-		// 检查模型名称长度是否超过 255
-		for _, m := range channel.GetModels() {
-			if len(m) > 255 {
-				return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
-			}
-		}
+	if err := validateModelNameLength(channel.GetModels()); err != nil {
+		return err
 	}
 
 	// VertexAI 特殊校验
@@ -1145,6 +1154,12 @@ func EditTagChannels(c *gin.Context) {
 			return
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
+	}
+	if channelTag.Models != nil {
+		if err := validateModelNameLength((&model.Channel{Models: *channelTag.Models}).GetModels()); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
 	if err != nil {
