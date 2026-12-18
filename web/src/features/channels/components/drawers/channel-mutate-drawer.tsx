@@ -180,10 +180,13 @@ import {
   getKeyPromptForType,
   parseModelsString,
   formatModelsArray,
-  mergeModelMappingPairs,
+  mergeModelMappingPairsDetailed,
   type ModelMappingPair,
   extractRedirectModels,
   extractMappingSourceModels,
+  extractModelMappingCandidates,
+  summarizeModelMappingCandidates,
+  parseModelMapping,
   hasModelConfigChanged,
   findMissingModelsInMapping,
   validateModelMappingJson,
@@ -262,9 +265,14 @@ type ChannelMutateDrawerProps = {
   currentRow?: Channel | null
 }
 
+type ModelMappingGuardrailEntry = {
+  source: string
+  targets: string[]
+}
+
 type ModelMappingGuardrail = {
   invalidJson: boolean
-  entries: Array<{ source: string; target: string }>
+  entries: ModelMappingGuardrailEntry[]
   missingSourceModels: string[]
   exposedTargetModels: string[]
 }
@@ -285,23 +293,19 @@ const getModelMappingSyncBaseline = (
 ): { aliases: Set<string>; targets: Set<string> } => {
   const aliases = new Set<string>()
   const targets = new Set<string>()
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(mapping.trim() || '{}')
-  } catch {
-    return { aliases, targets }
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  const parsed = parseModelMapping(mapping)
+  if (!parsed) {
     return { aliases, targets }
   }
   const models = new Set(parseModelsString(modelsValue))
-  for (const [rawFrom, rawTo] of Object.entries(parsed)) {
-    if (typeof rawTo !== 'string') continue
+  for (const [rawFrom, value] of Object.entries(parsed)) {
     const from = rawFrom.trim()
-    const to = rawTo.trim()
-    if (!from || !to) continue
+    const candidates = extractModelMappingCandidates(value)
+    if (!from || candidates.length === 0) continue
     if (models.has(from)) aliases.add(from)
-    if (!models.has(to)) targets.add(to)
+    for (const to of candidates) {
+      if (!models.has(to)) targets.add(to)
+    }
   }
   return { aliases, targets }
 }
@@ -309,10 +313,9 @@ const getModelMappingSyncBaseline = (
 const formatModelNames = (models: string[]): string =>
   models.map((model) => `"${model}"`).join(', ')
 
-const MODEL_MAPPING_PREVIEW_FALLBACK: Array<{
-  source: string
-  target: string
-}> = [{ source: 'client-model', target: 'upstream-model' }]
+const MODEL_MAPPING_PREVIEW_FALLBACK: ModelMappingGuardrailEntry[] = [
+  { source: 'client-model', targets: ['upstream-model'] },
+]
 
 const ADVANCED_CUSTOM_ROUTE_TYPE_PREVIEW_LIMIT = 3
 const UPSTREAM_DETECTED_MODEL_PREVIEW_LIMIT = 8
@@ -1004,58 +1007,40 @@ export function ChannelMutateDrawer({
       return createEmptyModelMappingGuardrail()
     }
 
-    try {
-      const parsed = JSON.parse(currentModelMapping)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-      }
-
-      const entries = Object.entries(parsed).reduce<
-        Array<{ source: string; target: string }>
-      >((acc, [rawSource, rawTarget]) => {
-        const source = String(rawSource).trim()
-        const target = String(rawTarget ?? '').trim()
-
-        if (!source || !target) {
-          return acc
-        }
-
-        acc.push({ source, target })
-        return acc
-      }, [])
-
-      const missingSourceModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.source) &&
-                !currentModelsArray.includes(entry.source)
-            )
-            .map((entry) => entry.source)
-        ),
-      ]
-
-      const exposedTargetModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.target) &&
-                currentModelsArray.includes(entry.target)
-            )
-            .map((entry) => entry.target)
-        ),
-      ]
-
-      return {
-        invalidJson: false,
-        entries,
-        missingSourceModels,
-        exposedTargetModels,
-      }
-    } catch {
+    const parsed = parseModelMapping(currentModelMapping)
+    if (!parsed) {
       return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
+    }
+
+    const entries: ModelMappingGuardrailEntry[] = []
+    for (const [rawSource, value] of Object.entries(parsed)) {
+      const source = rawSource.trim()
+      const targets = extractModelMappingCandidates(value)
+      if (!source || targets.length === 0) continue
+      entries.push({ source, targets })
+    }
+
+    const missingSourceModels = [
+      ...new Set(
+        entries
+          .filter((entry) => !currentModelsArray.includes(entry.source))
+          .map((entry) => entry.source)
+      ),
+    ]
+
+    const exposedTargetModels = [
+      ...new Set(
+        entries
+          .flatMap((entry) => entry.targets)
+          .filter((target) => currentModelsArray.includes(target))
+      ),
+    ]
+
+    return {
+      invalidJson: false,
+      entries,
+      missingSourceModels,
+      exposedTargetModels,
     }
   }, [currentModelMapping, currentModelsArray])
 
@@ -1071,16 +1056,21 @@ export function ChannelMutateDrawer({
   const upstreamAliases = useMemo(() => {
     const aliases: Record<string, string> = {}
     for (const entry of modelMappingGuardrail.entries) {
-      aliases[entry.target] ??= entry.source
+      for (const target of entry.targets) {
+        aliases[target] ??= entry.source
+      }
     }
     return aliases
   }, [modelMappingGuardrail.entries])
 
   // Transform models to multi-select options. Redirected models carry their
-  // upstream target as a hint so the picker shows which names are aliases.
+  // upstream targets as a hint so the picker shows which names are aliases.
   const modelOptions = useMemo(() => {
     const targetBySource = new Map(
-      modelMappingGuardrail.entries.map((entry) => [entry.source, entry.target])
+      modelMappingGuardrail.entries.map((entry) => [
+        entry.source,
+        summarizeModelMappingCandidates(entry.targets),
+      ])
     )
     const allModels = new Set([
       ...allModelsList,
@@ -1526,17 +1516,14 @@ export function ChannelMutateDrawer({
     (mapping: string) => {
       const aliasSet = new Set<string>()
       const targetSet = new Set<string>()
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(mapping.trim() || '{}')
-      } catch {
-        return
-      }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
-      for (const [from, to] of Object.entries(parsed)) {
-        if (typeof to !== 'string' || !from.trim() || !to.trim()) continue
-        aliasSet.add(from.trim())
-        targetSet.add(to.trim())
+      const parsed = parseModelMapping(mapping)
+      if (!parsed) return
+      for (const [rawFrom, value] of Object.entries(parsed)) {
+        const from = rawFrom.trim()
+        const targets = extractModelMappingCandidates(value)
+        if (!from || targets.length === 0) continue
+        aliasSet.add(from)
+        for (const target of targets) targetSet.add(target)
       }
       let models = parseModelsString(form.getValues('models') || '')
       models = models.filter(
@@ -1562,7 +1549,7 @@ export function ChannelMutateDrawer({
   const applyMappingPairs = useCallback(
     (pairs: ModelMappingPair[], sync: boolean) => {
       const current = form.getValues('model_mapping') || ''
-      const merged = mergeModelMappingPairs(current, pairs)
+      const merged = mergeModelMappingPairsDetailed(current, pairs).value
       if (merged === null) return
       form.setValue('model_mapping', merged, { shouldDirty: true })
       if (sync) {
@@ -2608,7 +2595,7 @@ export function ChannelMutateDrawer({
                     <div className='space-y-2 font-mono'>
                       {mappingPreviewPairs.map((pair) => (
                         <div
-                          key={`${pair.source}-${pair.target}`}
+                          key={pair.source}
                           className='grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-3'
                         >
                           <span className='min-w-0 wrap-anywhere'>
@@ -2618,8 +2605,11 @@ export function ChannelMutateDrawer({
                             className='mt-1 size-4 shrink-0'
                             aria-hidden='true'
                           />
-                          <span className='min-w-0 wrap-anywhere'>
-                            {pair.target}
+                          <span
+                            className='min-w-0 wrap-anywhere'
+                            title={pair.targets.join(', ')}
+                          >
+                            {summarizeModelMappingCandidates(pair.targets)}
                           </span>
                         </div>
                       ))}
@@ -5389,6 +5379,7 @@ export function ChannelMutateDrawer({
           open
           upstreamModels={upstreamModelList}
           channelModels={currentModelsArray}
+          currentMapping={formValues.model_mapping || ''}
           initialSource={batchMapping.source}
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setBatchMapping(null)

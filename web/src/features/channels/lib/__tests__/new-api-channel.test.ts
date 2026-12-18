@@ -258,3 +258,44 @@ describe('New API channel task plugin extensions', () => {
     )
   })
 })
+
+describe('channel form model_mapping validation', () => {
+  const parseMapping = (model_mapping: string) =>
+    channelFormSchema.safeParse({
+      ...newAPIForm('https://new-api.example'),
+      model_mapping,
+    })
+
+  test('accepts string and string-array mapping values', () => {
+    expect(parseMapping('').success).toBe(true)
+    expect(parseMapping('{"alias":"up-1"}').success).toBe(true)
+    expect(parseMapping('{"alias":["up-1","up-2"]}').success).toBe(true)
+    expect(parseMapping('{"alias":[]}').success).toBe(true)
+  })
+
+  test('rejects non-string items and unsupported values', () => {
+    for (const invalid of [
+      '{"alias":1}',
+      '{"alias":null}',
+      '{"alias":{}}',
+      '{"alias":[null]}',
+      '{"alias":["up-1",1]}',
+      '{"alias":[["up-1"]]}',
+      '[]',
+      'not json',
+    ]) {
+      const result = parseMapping(invalid)
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(
+          result.error.issues.some(
+            (issue) =>
+              issue.path[0] === 'model_mapping' &&
+              issue.message ===
+                'Model mapping must be a JSON object with string or string-array values'
+          )
+        ).toBe(true)
+      }
+    }
+  })
+})

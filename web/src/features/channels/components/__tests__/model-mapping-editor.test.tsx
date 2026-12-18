@@ -75,7 +75,9 @@ test('language changes preserve draft mappings and explain the same direction in
 
   await user.click(screen.getByRole('tab', { name: 'JSON' }))
   expect(
-    screen.getByText('JSON 的键是请求模型名称，值是上游模型名称。')
+    screen.getByText(
+      'JSON 的键是请求模型名称，值是上游模型名称或候选模型名称数组。'
+    )
   ).toBeVisible()
   expect(screen.getByRole('textbox', { name: '模型映射' })).toHaveValue(
     '{\n  "client-alias": "provider-model"\n}'
@@ -233,6 +235,132 @@ test('a draft request can ask for the request field of an existing row', async (
   expect(
     screen.getAllByRole('combobox', { name: 'Request Model Name' })
   ).toHaveLength(1)
+})
+
+test('candidate arrays render as read-only rows and round-trip to JSON without data loss', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const value = JSON.stringify(
+    {
+      'client-alias': ['up-2', 'up-1', 'up-2', ''],
+      'string-alias': 'up-3',
+    },
+    null,
+    2
+  )
+  render(<ModelMappingEditor value={value} onChange={onChange} />)
+
+  expect(screen.getByText('client-alias')).toBeVisible()
+  expect(screen.getByText('up-2 +2')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Candidate arrays are read-only here; edit them in JSON mode.'
+    )
+  ).toBeVisible()
+  expect(
+    screen.getAllByRole('combobox', { name: 'Request Model Name' })
+  ).toHaveLength(1)
+  expect(
+    screen.getByRole('combobox', { name: 'Request Model Name' })
+  ).toHaveValue('string-alias')
+  expect(
+    screen.getByRole('combobox', { name: 'Upstream Model Name' })
+  ).toHaveValue('up-3')
+
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    value
+  )
+})
+
+test('editing a string row keeps a candidate array intact and an array row can be deleted', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <ModelMappingEditor
+      value={JSON.stringify({ arr: ['a', 'b'], single: 'old' }, null, 2)}
+      onChange={onChange}
+    />
+  )
+
+  const target = screen.getByRole('combobox', { name: 'Upstream Model Name' })
+  await user.clear(target)
+  await user.type(target, 'new')
+  expect(JSON.parse(onChange.mock.calls.at(-1)?.[0] as string)).toEqual({
+    arr: ['a', 'b'],
+    single: 'new',
+  })
+
+  await user.click(screen.getAllByRole('button', { name: 'Delete mapping' })[0])
+  expect(JSON.parse(onChange.mock.calls.at(-1)?.[0] as string)).toEqual({
+    single: 'new',
+  })
+})
+
+test('the row filter searches every candidate in a mapping array', async () => {
+  const user = userEvent.setup()
+  const rows: Record<string, string | string[]> = Object.fromEntries(
+    [1, 2, 3, 4, 5].map((n) => [`alpha-${n}`, `up-${n}`])
+  )
+  rows['array-key'] = ['first-candidate', 'hidden-candidate']
+  render(<ModelMappingEditor value={JSON.stringify(rows)} onChange={vi.fn()} />)
+
+  await user.type(
+    screen.getByRole('textbox', { name: 'Filter mappings' }),
+    'hidden-candidate'
+  )
+  expect(screen.getByText('Showing 1 of 6 mappings')).toBeVisible()
+  expect(screen.getByText('array-key')).toBeVisible()
+  expect(screen.getByText('first-candidate +1')).toBeVisible()
+})
+
+test('a draft request for an array-mapped source switches to JSON mode without duplicating it', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const handled = vi.fn()
+  const value = JSON.stringify({ alias: ['a', 'b'] }, null, 2)
+  render(
+    <ModelMappingEditor
+      value={value}
+      onChange={onChange}
+      draftRequest={{ from: 'alias', to: '', token: 1 }}
+      onDraftRequestHandled={handled}
+    />
+  )
+
+  await waitFor(() => expect(handled).toHaveBeenCalledTimes(1))
+  expect(screen.getByRole('tab', { name: 'JSON' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    value
+  )
+
+  await user.click(screen.getByRole('tab', { name: 'Visual' }))
+  expect(screen.getAllByText('alias')).toHaveLength(1)
+})
+
+test('empty candidate arrays are kept in JSON and flagged in Visual mode', async () => {
+  const user = userEvent.setup()
+  render(<ModelMappingEditor value='{"alias":[]}' onChange={vi.fn()} />)
+
+  expect(
+    screen.getByText('No valid candidates; this mapping has no effect')
+  ).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    '{\n  "alias": []\n}'
+  )
+})
+
+test('candidate arrays with non-string items show the validation error', async () => {
+  render(<ModelMappingEditor value='{"alias":["a",null]}' onChange={vi.fn()} />)
+  expect(
+    await screen.findByText(
+      'Model mapping values must be strings or arrays of strings'
+    )
+  ).toBeVisible()
 })
 
 test('commit fires once an edit settles on Enter or when focus leaves, not per keystroke', async () => {
