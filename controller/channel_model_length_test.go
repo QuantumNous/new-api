@@ -99,3 +99,52 @@ func TestCopyChannelRejectsLongModelName(t *testing.T) {
 	require.NoError(t, db.Model(&model.Channel{}).Count(&count).Error)
 	assert.EqualValues(t, 1, count)
 }
+
+func TestUpstreamAutoSyncSkipsLongModelName(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	long := strings.Repeat("m", 300)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"},{"id":"new-model"},{"id":"` + long + `"}]}`))
+	}))
+	defer server.Close()
+
+	channel := newAdvancedCustomModelListChannel(server.URL, "secret-key", "/v1/models", nil)
+	channel.Models = "gpt-4.1"
+	settings := channel.GetOtherSettings()
+	settings.UpstreamModelUpdateCheckEnabled = true
+	settings.UpstreamModelUpdateAutoSyncEnabled = true
+	channel.SetOtherSettings(settings)
+	require.NoError(t, db.Create(channel).Error)
+
+	modelsChanged, autoAdded, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, true)
+	require.NoError(t, err)
+	assert.True(t, modelsChanged)
+	assert.Equal(t, 1, autoAdded)
+
+	reloaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-4.1,new-model", reloaded.Models)
+	persisted := reloaded.GetOtherSettings()
+	assert.Equal(t, []string{long}, persisted.UpstreamModelUpdateLastDetectedModels)
+	assert.NotZero(t, persisted.UpstreamModelUpdateLastCheckTime)
+}
+
+func TestUpdateChannelChecksStoredModelsWhenRequestOmitsModels(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.Channel{
+		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
+		Name: "c1", Group: "default", Models: "gpt-4o," + strings.Repeat("m", 300),
+	}).Error)
+
+	for _, models := range []string{``, `,"models":""`, `,"models":null`} {
+		body := performChannelEdit(t, UpdateChannel, "/api/channel/", `{"id":1,"type":1,"name":"c1-renamed","group":"default,extra"`+models+`}`)
+		assert.Contains(t, body, `"success":false`, models)
+		assert.Contains(t, body, "Model name is too long", models)
+	}
+
+	var stored model.Channel
+	require.NoError(t, db.First(&stored, 1).Error)
+	assert.Equal(t, "c1", stored.Name)
+	assert.Equal(t, "default", stored.Group)
+}

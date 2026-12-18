@@ -619,14 +619,27 @@ func checkAndPersistChannelUpstreamModelUpdates(
 	}
 
 	if allowAutoApply && settings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
+		// Names that do not fit abilities.model stay in the detected list for
+		// the operator instead of failing the whole write.
+		var addable, tooLong []string
+		for _, name := range pendingAddModels {
+			if validateModelNameLength([]string{name}) != nil {
+				tooLong = append(tooLong, name)
+			} else {
+				addable = append(addable, name)
+			}
+		}
 		originModels := normalizeModelNames(channel.GetModels())
-		mergedModels := mergeModelNames(originModels, pendingAddModels)
+		mergedModels := mergeModelNames(originModels, addable)
 		if len(mergedModels) > len(originModels) {
 			channel.Models = strings.Join(mergedModels, ",")
 			autoAdded = len(mergedModels) - len(originModels)
 			modelsChanged = true
 		}
-		settings.UpstreamModelUpdateLastDetectedModels = []string{}
+		settings.UpstreamModelUpdateLastDetectedModels = tooLong
+		if settings.UpstreamModelUpdateLastDetectedModels == nil {
+			settings.UpstreamModelUpdateLastDetectedModels = []string{}
+		}
 	} else {
 		settings.UpstreamModelUpdateLastDetectedModels = pendingAddModels
 	}

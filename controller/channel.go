@@ -1281,6 +1281,14 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// Channel.Update skips an empty models field and rewrites abilities from
+	// the stored models, so check the stored names too.
+	if channel.Models == "" {
+		if err := validateModelNameLength(originChannel.GetModels()); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]
