@@ -586,6 +586,9 @@ func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.Cha
 		"settings": channel.OtherSettings,
 	}
 	if updateModels {
+		if err := validateModelNameLength(channel.GetModels()); err != nil {
+			return err
+		}
 		updates["models"] = channel.Models
 	}
 	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -583,11 +584,12 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 
 // validateChannel 通用的渠道校验函数
 // validateModelNameLength rejects names longer than abilities.model
-// (varchar(255)). Saving a channel writes channels before abilities, so a
-// longer name leaves the channel saved while its abilities write fails.
+// (varchar(255), counted in characters). Saving a channel writes channels
+// before abilities, so a longer name leaves the channel saved while its
+// abilities write fails. Call it on write paths only.
 func validateModelNameLength(models []string) error {
 	for _, m := range models {
-		if len(m) > 255 {
+		if utf8.RuneCountInString(m) > 255 {
 			return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
 		}
 	}
@@ -704,10 +706,10 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if err := service.CheckSubmittedPluginCredentials(channel.Type, channel.GetSetting().TaskPluginKey, channel.Key, ""); err != nil {
 			return err
 		}
-	}
 
-	if err := validateModelNameLength(channel.GetModels()); err != nil {
-		return err
+		if err := validateModelNameLength(channel.GetModels()); err != nil {
+			return err
+		}
 	}
 
 	// VertexAI 特殊校验
@@ -1266,6 +1268,10 @@ func UpdateChannel(c *gin.Context) {
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
 	// 使用统一的校验函数
 	if err := validateChannel(&channel.Channel, false); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := validateModelNameLength(channel.GetModels()); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1876,6 +1882,11 @@ func CopyChannel(c *gin.Context) {
 	if err := clone.ValidateSettings(); err != nil {
 		common.SysError(common.LogText("failed to validate cloned channel: %s", err.Error()))
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "Failed to copy channel: invalid channel settings"})
+		return
+	}
+
+	if err := validateModelNameLength(clone.GetModels()); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 

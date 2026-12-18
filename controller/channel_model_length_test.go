@@ -15,33 +15,87 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestValidateChannelRejectsLongModelNameOnEdit(t *testing.T) {
-	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Models: "gpt-4o," + strings.Repeat("m", 256)}
-	require.ErrorContains(t, validateChannel(channel, false), "Model name is too long")
+func TestValidateModelNameLengthCountsCharacters(t *testing.T) {
+	require.NoError(t, validateModelNameLength([]string{strings.Repeat("m", 255)}))
+	require.ErrorContains(t, validateModelNameLength([]string{strings.Repeat("m", 256)}), "Model name is too long")
+	// 255 characters fit varchar(255) even when they take more than 255 bytes.
+	require.NoError(t, validateModelNameLength([]string{strings.Repeat("界", 255)}))
+	require.ErrorContains(t, validateModelNameLength([]string{strings.Repeat("界", 256)}), "Model name is too long")
+}
 
-	channel.Models = "gpt-4o," + strings.Repeat("m", 255)
+// validateChannel also backs the read-only model preview, which must keep
+// working for a saved channel that already holds a long model name.
+func TestValidateChannelLeavesModelNameLengthToWritePaths(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Models: "gpt-4o," + strings.Repeat("m", 300)}
 	require.NoError(t, validateChannel(channel, false))
 }
 
-func TestEditTagChannelsRejectsLongModelName(t *testing.T) {
+func performChannelEdit(t *testing.T, handler gin.HandlerFunc, path string, body string) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	handler(c)
+	return recorder.Body.String()
+}
+
+func TestChannelEditsRejectLongModelName(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	tag := "batch"
 	require.NoError(t, db.Create(&model.Channel{
 		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
 		Name: "c1", Group: "default", Models: "gpt-4o", Tag: &tag,
 	}).Error)
+	long := strings.Repeat("m", 300)
 
-	body := `{"tag":"batch","models":"gpt-4o,` + strings.Repeat("m", 300) + `"}`
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPut, "/api/channel/tag", bytes.NewBufferString(body))
-	c.Request.Header.Set("Content-Type", "application/json")
+	body := performChannelEdit(t, UpdateChannel, "/api/channel/",
+		`{"id":1,"type":1,"name":"c1","models":"gpt-4o,`+long+`","group":"default"}`)
+	assert.Contains(t, body, `"success":false`)
+	assert.Contains(t, body, "Model name is too long")
 
-	EditTagChannels(c)
+	body = performChannelEdit(t, EditTagChannels, "/api/channel/tag",
+		`{"tag":"batch","models":"gpt-4o,`+long+`"}`)
+	assert.Contains(t, body, `"success":false`)
+	assert.Contains(t, body, "Model name is too long")
 
-	assert.Contains(t, recorder.Body.String(), `"success":false`)
-	assert.Contains(t, recorder.Body.String(), "Model name is too long")
 	var stored model.Channel
 	require.NoError(t, db.First(&stored, 1).Error)
 	assert.Equal(t, "gpt-4o", stored.Models)
+}
+
+func TestUpstreamModelUpdateRejectsLongModelName(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	channel := &model.Channel{
+		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
+		Name: "c1", Group: "default", Models: "gpt-4o",
+	}
+	require.NoError(t, db.Create(channel).Error)
+
+	channel.Models = "gpt-4o," + strings.Repeat("m", 300)
+	err := updateChannelUpstreamModelSettings(channel, channel.GetOtherSettings(), true)
+	require.ErrorContains(t, err, "Model name is too long")
+
+	var stored model.Channel
+	require.NoError(t, db.First(&stored, 1).Error)
+	assert.Equal(t, "gpt-4o", stored.Models)
+}
+
+func TestCopyChannelRejectsLongModelName(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.Channel{
+		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
+		Name: "c1", Group: "default", Models: "gpt-4o," + strings.Repeat("m", 300),
+	}).Error)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy/1", nil)
+	c.Params = gin.Params{{Key: "id", Value: "1"}}
+	CopyChannel(c)
+
+	assert.Contains(t, recorder.Body.String(), "Model name is too long")
+	var count int64
+	require.NoError(t, db.Model(&model.Channel{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
 }
