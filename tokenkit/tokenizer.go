@@ -36,7 +36,7 @@ const longChunkBytes = 1024
 func countLongSegment(segment string) int {
 	encoder := o200kBase()
 	total := 0
-	for start := 0; start < len(segment); start += longChunkBytes {
+	for start := 0; start < len(segment); {
 		end := min(start+longChunkBytes, len(segment))
 		// A segment may hold multi-byte letters, so keep chunks on rune bounds.
 		for end > start && end < len(segment) && !utf8.RuneStart(segment[end]) {
@@ -44,6 +44,7 @@ func countLongSegment(segment string) int {
 		}
 		n, _ := encoder.Count(segment[start:end])
 		total += n
+		start = end
 	}
 	return total
 }
