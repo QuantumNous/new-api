@@ -119,6 +119,20 @@ func TestEstimateCountsLongSegments(t *testing.T) {
 	}
 }
 
+// A long segment is counted over its whole length: a sparse letter prefix must
+// not set the tokens-per-byte ratio for a digit-heavy remainder.
+func TestEstimateCountsMixedDensitySegment(t *testing.T) {
+	encoder := codec.NewO200kBase()
+	text := strings.Repeat("A", 100) + strings.Repeat("7", 9900)
+	exact, _ := encoder.Count(text)
+	digitsOnly, _ := encoder.Count(strings.Repeat("7", 9900))
+	require.NotZero(t, digitsOnly)
+
+	got := Estimate("auto", text)
+	assert.InEpsilon(t, exact, got, 0.02)
+	assert.Greater(t, got, digitsOnly, "the digit-heavy remainder must add tokens")
+}
+
 // The estimate of a segment grows with its length instead of staying at one
 // word.
 func TestEstimateScalesWithSegmentLength(t *testing.T) {
