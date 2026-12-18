@@ -78,3 +78,24 @@ func TestInitChannelCacheRoutesWhenAbilitiesQueryFails(t *testing.T) {
 	require.True(t, failed)
 	assert.True(t, IsChannelEnabledForGroupModel("default", "m", 1))
 }
+
+func TestInitChannelCacheKeepsCacheWhenChannelsQueryFails(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	ch := &Channel{Id: 1, Key: "k", Status: common.ChannelStatusEnabled, Name: "c1", Group: "default", Models: "m"}
+	require.NoError(t, ch.Insert())
+	InitChannelCache()
+	require.True(t, IsChannelEnabledForGroupModel("default", "m", 1))
+
+	failed := false
+	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register("test:fail_channels", func(db *gorm.DB) {
+		if _, ok := db.Statement.Dest.(*[]*Channel); ok {
+			failed = true
+			_ = db.AddError(errors.New("channels read failed"))
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, DB.Callback().Query().Remove("test:fail_channels")) })
+
+	require.NotPanics(t, InitChannelCache)
+	require.True(t, failed)
+	assert.True(t, IsChannelEnabledForGroupModel("default", "m", 1))
+}
