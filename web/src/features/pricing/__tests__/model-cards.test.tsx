@@ -617,6 +617,8 @@ describe('model cards', () => {
     rerender(<DynamicPricingBreakdown billingExpr={expression} />)
     const breakdownCode = screen.getByText(expression)
     expect(breakdownCode).toHaveClass('max-h-28', 'overflow-auto')
+    expect(breakdownCode).toHaveAttribute('tabindex', '0')
+    expect(breakdownCode).toHaveAttribute('aria-label', 'Raw expression')
   })
 
   it('keeps browsing and missing metric values available after the metrics request fails', async () => {
