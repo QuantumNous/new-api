@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -224,7 +225,21 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 	adaptor.Init(info)
 
 	var requestBody io.Reader
-	jsonData, err := common.Marshal(req)
+	// Channels whose native embedding payload differs from the Gemini Developer
+	// API (such as Vertex AI) can supply their own converted request.
+	var convertedRequest any = req
+	if converter, ok := adaptor.(interface {
+		ConvertGeminiEmbeddingRequest(*gin.Context, *relaycommon.RelayInfo, dto.Request) (any, error)
+	}); ok {
+		if convertedRequest, err = converter.ConvertGeminiEmbeddingRequest(c, info, req); err != nil {
+			var apiErr *types.NewAPIError
+			if errors.As(err, &apiErr) {
+				return apiErr
+			}
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+	}
+	jsonData, err := common.Marshal(convertedRequest)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
