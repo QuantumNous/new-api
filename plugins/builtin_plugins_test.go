@@ -189,10 +189,18 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 			}
 			require.True(t, foundResponses, "openai_responses claim must be present")
 			assert.Equal(t, []string{"stream", "sync", "background"}, responsesClaim.Supports)
+			responsesModels := plugin.Meta.Models
+			if len(responsesClaim.Models) > 0 {
+				responsesModels = responsesClaim.Models
+			}
 			for _, model := range plugin.Meta.Models {
 				binding, claimed := registry.Generation().LookupEndpoint("POST", "/v1/responses", model)
-				require.True(t, claimed, model)
-				assert.Same(t, plugin, binding.Plugin)
+				if slices.Contains(responsesModels, model) {
+					require.True(t, claimed, model)
+					assert.Same(t, plugin, binding.Plugin)
+				} else {
+					assert.False(t, claimed, model)
+				}
 			}
 			for _, hook := range []string{"decodeRequest", "renderEvents", "renderFinal"} {
 				callable, callableErr := plugin.Engine.HasCallablePath(t.Context(), "protocols", "openai_responses", hook)
