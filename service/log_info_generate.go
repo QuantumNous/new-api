@@ -110,7 +110,16 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("cache_tokens", cacheTokens)
 	other.SetPublic("cache_ratio", cacheRatio)
 	other.SetPublic("model_price", modelPrice)
-	other.SetPublic("user_group_ratio", userGroupRatio)
+	if relayInfo.PriceData.GroupRatioInfo.HasUserOverride {
+		other.SetPublic("user_group_ratio", relayInfo.PriceData.GroupRatioInfo.UserOverrideRatio)
+	}
+	if relayInfo.PriceData.GroupRatioInfo.HasSpecialRatio {
+		other.SetPublic("group_override_ratio", relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	other.SetPublic("normal_group_ratio", relayInfo.PriceData.GroupRatioInfo.NormalGroupRatio)
+	if relayInfo.PriceData.GroupRatioInfo.RatioSource != "" {
+		other.SetPublic("ratio_source", relayInfo.PriceData.GroupRatioInfo.RatioSource)
+	}
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
@@ -341,8 +350,14 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData hosttypes.P
 	other := model.NewLogOther()
 	other.SetPublic("model_price", priceData.ModelPrice)
 	other.SetPublic("group_ratio", priceData.GroupRatioInfo.GroupRatio)
-	if priceData.GroupRatioInfo.HasSpecialRatio {
+	other.SetPublic("normal_group_ratio", priceData.GroupRatioInfo.NormalGroupRatio)
+	if priceData.GroupRatioInfo.HasUserOverride {
+		other.SetPublic("user_group_ratio", priceData.GroupRatioInfo.UserOverrideRatio)
+	} else if priceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", priceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	if priceData.GroupRatioInfo.RatioSource != "" {
+		other.SetPublic("ratio_source", priceData.GroupRatioInfo.RatioSource)
 	}
 	appendRequestPath(nil, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)

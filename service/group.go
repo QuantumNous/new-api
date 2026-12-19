@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -131,4 +132,38 @@ func GetUserGroupRatio(userGroup, group string) float64 {
 		return ratio
 	}
 	return ratio_setting.GetGroupRatio(group)
+}
+
+// ResolveGroupRatio applies the existing user-group/billing-group ratio first
+// and then applies a per-user override as a direct replacement. The override
+// is intentionally not multiplied with the normal ratio.
+func ResolveGroupRatio(userID int, userGroup, billingGroup string) types.GroupRatioInfo {
+	info := types.GroupRatioInfo{
+		GroupRatio:        1,
+		GroupSpecialRatio: -1,
+		RatioSource:       "group_ratio",
+	}
+
+	normalRatio := ratio_setting.GetGroupRatio(billingGroup)
+	if specialRatio, ok := ratio_setting.GetGroupGroupRatio(userGroup, billingGroup); ok {
+		normalRatio = specialRatio
+		info.GroupSpecialRatio = specialRatio
+		info.HasSpecialRatio = true
+		info.RatioSource = "group_override"
+	}
+	info.NormalGroupRatio = normalRatio
+	info.GroupRatio = normalRatio
+
+	overrideRatio, hasOverride, err := model.GetUserGroupRatioOverride(userID, billingGroup)
+	if err != nil {
+		common.SysLog(common.LogText("failed to load user group ratio override user_id=%d billing_group=%s: %v", userID, billingGroup, err))
+		return info
+	}
+	if hasOverride {
+		info.GroupRatio = overrideRatio
+		info.UserOverrideRatio = overrideRatio
+		info.HasUserOverride = true
+		info.RatioSource = "user_override"
+	}
+	return info
 }
