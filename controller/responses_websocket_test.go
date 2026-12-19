@@ -40,6 +40,7 @@ var responsesWSTestUserSequence atomic.Int64
 
 func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	t.Helper()
+	require.NoError(t, i18n.Init())
 	previousDB := model.DB
 	previousLogDB := model.LOG_DB
 	previousType := common.MainDatabaseType()
@@ -748,71 +749,266 @@ func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
 	assert.Empty(t, keys, "client cancellation must not affect model health")
 }
 
-func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
-	complete := make(chan struct{})
-	defer close(complete)
-	allowCreated := make(chan struct{}, 1)
-	defer close(allowCreated)
-	receivedCreate := make(chan struct{}, 1)
-	fixture := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
-		_, create, err := ws.ReadMessage()
-		if !assert.NoError(t, err) || !assert.Contains(t, string(create), `"type":"response.create"`) {
-			return
-		}
-		receivedCreate <- struct{}{}
-		<-allowCreated
-		if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"active","status":"in_progress"}}`))) {
-			return
-		}
-		_, cancel, err := ws.ReadMessage()
-		if !assert.NoError(t, err) || !assert.JSONEq(t, `{"type":"response.cancel","response_id":"wrong"}`, string(cancel)) {
-			return
-		}
-		if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"response_not_found","message":"No such response"}}`))) {
-			return
-		}
-		<-complete
-		if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"active","status":"completed","usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`))) {
-			return
-		}
-		_, _, _ = ws.ReadMessage()
-	})
-	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
-	select {
-	case <-receivedCreate:
-	case <-time.After(3 * time.Second):
-		t.Fatal("upstream did not receive the initial request")
+func TestResponsesWebSocketControlErrorDoesNotFinishActiveRequest(t *testing.T) {
+	for _, eventType := range []string{"response.cancel", "response.interrupt"} {
+		t.Run(eventType, func(t *testing.T) {
+			control := fmt.Sprintf(`{"type":%q,"response_id":"wrong"}`, eventType)
+			complete := make(chan struct{})
+			defer close(complete)
+			allowCreated := make(chan struct{}, 1)
+			defer close(allowCreated)
+			receivedCreate := make(chan struct{}, 1)
+			fixture := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
+				_, create, err := ws.ReadMessage()
+				if !assert.NoError(t, err) || !assert.Contains(t, string(create), `"type":"response.create"`) {
+					return
+				}
+				receivedCreate <- struct{}{}
+				<-allowCreated
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"active","status":"in_progress"}}`))) {
+					return
+				}
+				_, receivedControl, err := ws.ReadMessage()
+				if !assert.NoError(t, err) || !assert.JSONEq(t, control, string(receivedControl)) {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"response_not_found","message":"No such response"}}`))) {
+					return
+				}
+				<-complete
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"active","status":"completed","usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`))) {
+					return
+				}
+				_, _, _ = ws.ReadMessage()
+			})
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
+			select {
+			case <-receivedCreate:
+			case <-time.After(3 * time.Second):
+				t.Fatal("upstream did not receive the initial request")
+			}
+			// Queue cancellation before the upstream accepts the response. The following
+			// conflict is an acknowledgement that the client loop processed both frames.
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(control)))
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"before-acceptance"}`)))
+			assert.Equal(t, float64(http.StatusConflict), readResponsesWSTestEvent(t, fixture.client)["status"])
+			allowCreated <- struct{}{}
+			assert.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
+			cancelError := readResponsesWSTestEvent(t, fixture.client)
+			assert.Equal(t, "error", cancelError["type"])
+			assert.Equal(t, float64(http.StatusBadRequest), cancelError["status"])
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"overlapping","stream_id":"other","event_id":"busy"}`)))
+			conflict := readResponsesWSTestEvent(t, fixture.client)
+			assert.Equal(t, "error", conflict["type"])
+			assert.Equal(t, float64(http.StatusConflict), conflict["status"])
+			assert.Equal(t, "other", conflict["stream_id"])
+			assert.Equal(t, "busy", conflict["event_id"])
+			complete <- struct{}{}
+			assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+			fixture.closeAndWait(t)
+			assertResponsesWSAccounting(t, fixture, []int{1000})
+		})
 	}
-	// Queue cancellation before the upstream accepts the response. The following
-	// conflict is an acknowledgement that the client loop processed both frames.
-	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel","response_id":"wrong"}`)))
-	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"before-acceptance"}`)))
-	assert.Equal(t, float64(http.StatusConflict), readResponsesWSTestEvent(t, fixture.client)["status"])
-	allowCreated <- struct{}{}
-	assert.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
-	cancelError := readResponsesWSTestEvent(t, fixture.client)
-	assert.Equal(t, "error", cancelError["type"])
-	assert.Equal(t, float64(http.StatusBadRequest), cancelError["status"])
-	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"overlapping","stream_id":"other","event_id":"busy"}`)))
-	conflict := readResponsesWSTestEvent(t, fixture.client)
-	assert.Equal(t, "error", conflict["type"])
-	assert.Equal(t, float64(http.StatusConflict), conflict["status"])
-	assert.Equal(t, "other", conflict["stream_id"])
-	assert.Equal(t, "busy", conflict["event_id"])
-	complete <- struct{}{}
-	assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
-	fixture.closeAndWait(t)
-	assertResponsesWSAccounting(t, fixture, []int{1000})
+}
+
+func TestResponsesWebSocketInterruptLifecycle(t *testing.T) {
+	for _, terminalType := range []string{"response.completed", "response.incomplete"} {
+		t.Run(terminalType, func(t *testing.T) {
+			finish := make(chan struct{}, 1)
+			defer close(finish)
+			interrupt := `{"type":"response.interrupt","event_id":"interrupt_1","response_id":"first","mode":"discard_partial_items","extension":{"keep":false}}`
+			fixture := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
+				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"first","status":"in_progress"}}`))) {
+					return
+				}
+				_, control, err := ws.ReadMessage()
+				if !assert.NoError(t, err) || !assert.Equal(t, interrupt, string(control), "forward the original interrupt without rewriting its fields") {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.interrupt.accepted","response_id":"first"}`))) {
+					return
+				}
+				<-finish
+				terminal := fmt.Sprintf(`{"type":%q,"response":{"id":"first","status":%q,"usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`, terminalType, strings.TrimPrefix(terminalType, "response."))
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(terminal))) {
+					return
+				}
+				_, next, err := ws.ReadMessage()
+				if !assert.NoError(t, err) || !assert.Contains(t, string(next), `"type":"response.create"`, "a late interrupt must not reach upstream") {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"second","status":"in_progress"}}`))) {
+					return
+				}
+				<-finish
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"second","status":"completed","usage":{"input_tokens":500,"output_tokens":10,"total_tokens":510}}}`))) {
+					return
+				}
+				_, _, err = ws.ReadMessage()
+				assert.True(t, websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseAbnormalClosure), "unexpected upstream control after completion: %v", err)
+			})
+
+			// Unknown targets on an idle connection still fail without starting a request.
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(interrupt)))
+			idleError := readResponsesWSTestEvent(t, fixture.client)
+			assert.Equal(t, float64(http.StatusBadRequest), idleError["status"])
+			assert.Equal(t, "interrupt_1", idleError["event_id"])
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
+			require.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
+			for _, invalid := range []string{
+				`{"type":"response.interrupt","event_id":"bad_interrupt"}`,
+				`{"type":"response.interrupt","event_id":"bad_interrupt","response_id":" "}`,
+				`{"type":"response.interrupt","event_id":"bad_interrupt","response_id":123}`,
+			} {
+				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(invalid)))
+				invalidError := readResponsesWSTestEvent(t, fixture.client)
+				assert.Equal(t, float64(http.StatusBadRequest), invalidError["status"])
+				assert.Equal(t, "bad_interrupt", invalidError["event_id"])
+			}
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(interrupt)))
+			accepted := readResponsesWSTestEvent(t, fixture.client)
+			require.Equal(t, "response.interrupt.accepted", accepted["type"])
+			assert.Equal(t, "first", accepted["response_id"])
+			// An interrupt acknowledgement is not a terminal event or a refund.
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"overlapping"}`)))
+			assert.Equal(t, float64(http.StatusConflict), readResponsesWSTestEvent(t, fixture.client)["status"])
+			finish <- struct{}{}
+			require.Equal(t, terminalType, readResponsesWSTestEvent(t, fixture.client)["type"])
+
+			// Ignore late interrupts for the previous terminal response both while
+			// idle and while a subsequent response owns the persistent connection.
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(interrupt)))
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"next"}`)))
+			require.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(interrupt)))
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"overlapping"}`)))
+			assert.Equal(t, float64(http.StatusConflict), readResponsesWSTestEvent(t, fixture.client)["status"])
+			finish <- struct{}{}
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+			fixture.closeAndWait(t)
+			assert.Equal(t, int32(1), fixture.connections.Load())
+			assertResponsesWSAccounting(t, fixture, []int{1000, 500})
+		})
+	}
+}
+
+func TestResponsesWebSocketInterruptAcknowledgementMatchesControl(t *testing.T) {
+	for _, tc := range []struct {
+		name, controlType, firstControl, acknowledgement string
+		resolved                                         bool
+	}{
+		{name: "response ID", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","response_id":"active"}`, resolved: true},
+		{name: "failed acknowledgement", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.failed","response_id":"active","error":{"code":"interrupt_not_supported"}}`, resolved: true},
+		{name: "codex frame with server event ID", firstControl: `{"type":"response.interrupt","response_id":"active","mode":"discard_partial_items"}`, acknowledgement: `{"type":"response.interrupt.accepted","event_id":"evt_srv_1","response_id":"active"}`, resolved: true},
+		{name: "codex frame with failed server event ID", firstControl: `{"type":"response.interrupt","response_id":"active","mode":"discard_partial_items"}`, acknowledgement: `{"type":"response.interrupt.failed","event_id":"evt_srv_2","response_id":"active"}`, resolved: true},
+		{name: "control event ID", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1"}`, resolved: true},
+		{name: "matching IDs", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"active","stream_id":"stream"}`, resolved: true},
+		{name: "server event ID with matching response", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"evt_srv_3","response_id":"active"}`, resolved: true},
+		{name: "different response", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"other"}`},
+		{name: "different control event without response", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"other"}`},
+		{name: "different stream", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"active","stream_id":"other"}`},
+		{name: "uncorrelated", controlType: "response.interrupt", acknowledgement: `{"type":"response.interrupt.accepted"}`},
+		{name: "pending cancel", controlType: "response.cancel", acknowledgement: `{"type":"response.interrupt.accepted","event_id":"control_1","response_id":"active"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finish := make(chan struct{}, 1)
+			defer close(finish)
+			first := tc.firstControl
+			if first == "" {
+				first = fmt.Sprintf(`{"type":%q,"event_id":"control_1","response_id":"active","stream_id":"stream"}`, tc.controlType)
+			}
+			second := `{"type":"response.interrupt","event_id":"control_2","response_id":"active","stream_id":"stream"}`
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"active","status":"in_progress"}}`))) {
+					return
+				}
+				_, control, err := ws.ReadMessage()
+				if !assert.NoError(t, err) || !assert.Equal(t, first, string(control)) {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(tc.acknowledgement))) {
+					return
+				}
+				if tc.resolved {
+					_, control, err = ws.ReadMessage()
+					if !assert.NoError(t, err) || !assert.Equal(t, second, string(control)) {
+						return
+					}
+				}
+				<-finish
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"active","status":"completed"}}`))) {
+					return
+				}
+				_, _, err = ws.ReadMessage()
+				assert.True(t, websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseAbnormalClosure), "unrelated acknowledgement must not forward a second control: %v", err)
+			})
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","stream_id":"stream"}`)))
+			require.Equal(t, "response.created", readResponsesWSTestEvent(t, fixture.client)["type"])
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(first)))
+			require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(3*time.Second)))
+			_, acknowledgement, err := fixture.client.ReadMessage()
+			require.NoError(t, err)
+			assert.Equal(t, tc.acknowledgement, string(acknowledgement))
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(second)))
+			if !tc.resolved {
+				rejected := readResponsesWSTestEvent(t, fixture.client)
+				require.Equal(t, "error", rejected["type"])
+				assert.Equal(t, float64(http.StatusBadRequest), rejected["status"])
+				assert.Equal(t, "control_2", rejected["event_id"])
+			}
+			finish <- struct{}{}
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+			fixture.closeAndWait(t)
+			assertResponsesWSAccounting(t, fixture, []int{1000})
+		})
+	}
+}
+
+func TestResponsesWebSocketPreAcceptanceInterruptDoesNotBillPromptOnDisconnect(t *testing.T) {
+	for _, event := range []string{
+		`{"type":"response.interrupt.accepted","response_id":"previous"}`,
+		`{"type":"response.interrupt.failed","response_id":"previous","error":{"code":"interrupt_not_supported"}}`,
+	} {
+		t.Run(event, func(t *testing.T) {
+			fixture := newResponsesWSBillingTest(t, `tier("base", p * 2000)`, func(ws *websocket.Conn, _ *http.Request) {
+				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+					return
+				}
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(event))) {
+					return
+				}
+				_, _, _ = ws.ReadMessage()
+			})
+			constant.CountToken = true
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello world"}`)))
+			require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(3*time.Second)))
+			_, got, err := fixture.client.ReadMessage()
+			require.NoError(t, err)
+			assert.Equal(t, event, string(got))
+			fixture.closeAndWait(t)
+			assertResponsesWSAccounting(t, fixture, []int{0})
+		})
+	}
 }
 
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream, wantType, wantMessage string
 		status                                int
+		beforeRejection                       string
 	}{
 		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
 		// A frame without an error object is still reported as a request error.
 		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantType: "invalid_request_error", wantMessage: "upstream rejected"},
+		{name: "interrupt before rejection", beforeRejection: `{"type":"response.interrupt","response_id":"previous"}`, upstream: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
+		{name: "interrupt acknowledgement before rejection", beforeRejection: `{"type":"response.interrupt.accepted","response_id":"previous"}`, upstream: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
+		{name: "interrupt failure before rejection", beforeRejection: `{"type":"response.interrupt.failed","response_id":"previous","error":{"code":"interrupt_not_supported"}}`, upstream: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			preConsumed := make(chan int, 1)
@@ -827,6 +1023,9 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 					return
 				}
 				preConsumed <- token.RemainQuota
+				if tc.beforeRejection != "" && !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(tc.beforeRejection))) {
+					return
+				}
 				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(tc.upstream))) {
 					return
 				}
@@ -845,6 +1044,12 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 				}
 			}))
 			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi","max_output_tokens":10}`)))
+			if tc.beforeRejection != "" {
+				require.NoError(t, fixture.client.SetReadDeadline(time.Now().Add(3*time.Second)))
+				_, acknowledgement, err := fixture.client.ReadMessage()
+				require.NoError(t, err)
+				assert.Equal(t, tc.beforeRejection, string(acknowledgement), "interrupt events must still reach the client unchanged")
+			}
 			rejection := readResponsesWSTestEvent(t, fixture.client)
 			assert.Equal(t, "error", rejection["type"])
 			assert.Equal(t, float64(tc.status), rejection["status"])
