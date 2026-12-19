@@ -400,6 +400,14 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           })
         )
       : usedFull
+  // A balance of limits has no amount to tell what is left: the fullest
+  // window does, where the quota the gateway recorded says nothing.
+  const windowsOnlyPercent =
+    detail?.amount == null && !detail?.unlimited ? usedPercent : null
+  const usedBadgeDisplay =
+    windowsOnlyPercent !== null
+      ? t('{{percent}}% used', { percent: windowsOnlyPercent })
+      : usedDisplay
   let remainingFull = withSuffix(
     formatCurrencyFromUSD(balance, balanceFormatOptions)
   )
@@ -435,8 +443,14 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           })
         : remainingFull
   }
-  const usedLabel = `${t('Used:')} ${usedFull}`
-  const remainingLabel = `${t('Remaining:')} ${remainingFull}`
+  const usedLabel =
+    windowsOnlyPercent !== null
+      ? usedBadgeDisplay
+      : `${t('Used:')} ${usedFull}`
+  const remainingLabel =
+    windowsOnlyPercent !== null
+      ? remainingFull
+      : `${t('Remaining:')} ${remainingFull}`
   const maskedUsedLabel = `${t('Used:')} ${SENSITIVE_MASK}`
   const maskedRemainingLabel = `${t('Remaining:')} ${SENSITIVE_MASK}`
 
@@ -448,11 +462,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           <TooltipTrigger
             render={
               <StatusBadge
-                label={
-                  sensitiveVisible
-                    ? `${t('Used:')} ${usedDisplay}`
-                    : maskedUsedLabel
-                }
+                label={sensitiveVisible ? usedBadgeDisplay : maskedUsedLabel}
                 variant='neutral'
                 size='sm'
                 copyable={false}
@@ -580,7 +590,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           <TooltipTrigger
             render={
               <StatusBadge
-                label={sensitiveVisible ? usedDisplay : SENSITIVE_MASK}
+                label={sensitiveVisible ? usedBadgeDisplay : SENSITIVE_MASK}
                 variant='neutral'
                 size='sm'
                 copyable={false}
