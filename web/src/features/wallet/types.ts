@@ -287,3 +287,41 @@ export interface BillingHistoryResponse {
 export interface CompleteOrderRequest {
   trade_no: string
 }
+
+export interface ReferralRewardRecord {
+  id: number
+  top_up_id: number | null
+  redemption_id: number | null
+  source_type: 'topup' | 'redemption'
+  trade_no: string
+  inviter_id: number
+  invitee_id: number
+  inviter_name: string
+  invitee_name: string
+  recharge_quota: number
+  reward_quota: number
+  rate: number
+  status: 'credited'
+  created_at: number
+}
+
+export interface ReferralRewardsPage {
+  items: ReferralRewardRecord[]
+  total: number
+}
+
+export interface InvitedUserRecord {
+  id: number
+  email: string
+  username: string
+  reward_quota: number
+  created_at: number
+}
+
+export interface InvitedUsersPage {
+  items: InvitedUserRecord[]
+  total: number
+}
+
+export type ReferralRewardsResponse = ApiResponse<ReferralRewardsPage>
+export type InvitedUsersResponse = ApiResponse<InvitedUsersPage>
