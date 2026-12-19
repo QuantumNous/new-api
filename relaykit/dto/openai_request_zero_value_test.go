@@ -339,3 +339,21 @@ func TestImageRequestPreserveGPTImage26Fields(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(raw), string(encoded))
 }
+
+// 契约:xAI grok-imagine 的 aspect_ratio/resolution 是已知字段,不能落进 Extra 被序列化丢掉;缺省时不进上游请求体。
+func TestImageRequestPreserveXAIImageTierFields(t *testing.T) {
+	raw := []byte(`{"model":"grok-imagine-image-pro","prompt":"p","aspect_ratio":"9:20","resolution":"2k"}`)
+
+	var req ImageRequest
+	require.NoError(t, kitutil.Unmarshal(raw, &req))
+	assert.Empty(t, req.Extra)
+
+	encoded, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(raw), string(encoded))
+
+	absent, err := kitutil.Marshal(ImageRequest{Model: "grok-imagine-image-pro", Prompt: "p"})
+	require.NoError(t, err)
+	assert.False(t, ojson.GetBytes(absent, "aspect_ratio").Exists())
+	assert.False(t, ojson.GetBytes(absent, "resolution").Exists())
+}

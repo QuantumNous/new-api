@@ -341,6 +341,21 @@ func resolveBillingModelName(origin string) string {
 	return matched
 }
 
+// imageBillingBodyKeys are the JSON keys ResolveImageBillingRequestInput
+// freezes into the billing body.
+var imageBillingBodyKeys = []string{"model", "n", "size", "quality", "resolution", "parameters"}
+
+// usesImageBillingParamKey reports whether an expression param()s one of the
+// frozen image billing keys.
+func usesImageBillingParamKey(paramKeys map[string]bool) bool {
+	for _, key := range imageBillingBodyKeys {
+		if paramKeys[key] {
+			return true
+		}
+	}
+	return false
+}
+
 func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
 	if !ok {
@@ -386,7 +401,14 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
-	if usedVars["image_count"] {
+	// The image billing input freezes the validated scalar parameters of an
+	// image request, resolution included. A multipart image edit has no JSON
+	// body for param() to read — the form carries the tier fields into the
+	// validated request object — so when the raw body came back empty and the
+	// expression param()s one of the frozen keys, the image billing body is
+	// built instead: pricing by resolution alone would otherwise select the
+	// wrong tier. image_count keeps its existing behavior on both forms.
+	if usedVars["image_count"] || (usedVars["param"] && len(requestInput.Body) == 0 && usesImageBillingParamKey(billingexpr.UsedParamKeysByHash(exprStr, exprHash))) {
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
 		if err != nil {
 			return hosttypes.PriceData{}, err

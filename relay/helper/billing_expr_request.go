@@ -61,7 +61,13 @@ func ResolveImageBillingRequestInput(c *gin.Context, info *relaycommon.RelayInfo
 	if err != nil {
 		return input, err
 	}
-	body := map[string]any{"model": request.Model, "n": count, "size": request.Size, "quality": request.Quality}
+	// resolution selects the priced tier of models such as grok-imagine, the
+	// way size and quality do for the others.
+	resolution := ""
+	if request.Resolution != nil {
+		resolution = *request.Resolution
+	}
+	body := map[string]any{"model": request.Model, "n": count, "size": request.Size, "quality": request.Quality, "resolution": resolution}
 	if request.BillingParameters != nil {
 		body["parameters"] = request.BillingParameters
 	}
