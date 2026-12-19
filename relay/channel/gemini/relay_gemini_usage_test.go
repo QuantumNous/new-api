@@ -758,7 +758,10 @@ func TestGeminiStreamHandlerWithoutUsageMetadataEstimatesInlineOutput(t *testing
 				Body: io.NopCloser(strings.NewReader(streamBody.String())),
 			}
 
+			// Count frames as sent, like the real handlers, so an error frame
+			// after audio chunks keeps the audio usage.
 			usage, newAPIError := geminiStreamHandler(c, info, resp, func(_ string, _ *dto.GeminiChatResponse) bool {
+				info.SendResponseCount++
 				return true
 			})
 			require.Nil(t, newAPIError)
@@ -1026,6 +1029,78 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tt.want, counts)
+		})
+	}
+}
+
+// An upstream that fails after its 200 headers writes {"error":{...}} into
+// the stream. Before the client received anything, the handler returns the
+// upstream error (so the request is not billed and may retry); after content,
+// the stream keeps its usage.
+func TestGeminiTextGenerationStreamHandlerErrorFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() {
+		constant.StreamingTimeout = oldStreamingTimeout
+	})
+
+	errorFrame := `data: {"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}` + "\n"
+	textFrame := `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]},"index":0}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}` + "\n"
+
+	tests := []struct {
+		name           string
+		body           string
+		wantStatusCode int
+		wantMessage    string
+		wantCompletion int
+	}{
+		{
+			name:           "error frame first",
+			body:           errorFrame,
+			wantStatusCode: http.StatusServiceUnavailable,
+			wantMessage:    "This model is currently experiencing high demand.",
+		},
+		{
+			name:           "error code that is not an HTTP status",
+			body:           `data: {"error":{"code":14,"message":"stream ended before the final frame"}}` + "\n",
+			wantStatusCode: http.StatusBadGateway,
+			wantMessage:    "stream ended before the final frame",
+		},
+		{
+			name:           "error frame after content",
+			body:           textFrame + errorFrame,
+			wantCompletion: 5,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", nil)
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "gemini-3-flash-preview",
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName: "gemini-3-flash-preview",
+				},
+			}
+			info.SetEstimatePromptTokens(10)
+			resp := &http.Response{Body: io.NopCloser(strings.NewReader(tt.body))}
+
+			usage, newAPIError := GeminiTextGenerationStreamHandler(c, info, resp)
+
+			if tt.wantStatusCode == 0 {
+				require.Nil(t, newAPIError)
+				require.NotNil(t, usage)
+				assert.Equal(t, tt.wantCompletion, usage.CompletionTokens)
+				return
+			}
+			require.NotNil(t, newAPIError)
+			assert.Equal(t, tt.wantStatusCode, newAPIError.StatusCode)
+			assert.Equal(t, tt.wantMessage, newAPIError.Error())
+			assert.Zero(t, info.SendResponseCount)
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, recorder.Body.String())
 		})
 	}
 }
