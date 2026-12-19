@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -581,6 +582,19 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 	return nil
 }
 
+// validateModelNameLength rejects names longer than abilities.model
+// (varchar(255), counted in characters). Saving a channel writes channels
+// before abilities, so a longer name leaves the channel saved while its
+// abilities write fails. Call it on write paths only.
+func validateModelNameLength(models []string) error {
+	for _, m := range models {
+		if utf8.RuneCountInString(m) > 255 {
+			return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
+		}
+	}
+	return nil
+}
+
 // validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
@@ -693,11 +707,8 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 			return err
 		}
 
-		// 检查模型名称长度是否超过 255
-		for _, m := range channel.GetModels() {
-			if len(m) > 255 {
-				return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
-			}
+		if err := validateModelNameLength(channel.GetModels()); err != nil {
+			return err
 		}
 	}
 
@@ -1146,6 +1157,32 @@ func EditTagChannels(c *gin.Context) {
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
 	}
+	if channelTag.Models != nil && *channelTag.Models != "" {
+		if err := validateModelNameLength((&model.Channel{Models: *channelTag.Models}).GetModels()); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	} else if channelTag.Groups != nil && *channelTag.Groups != "" {
+		// A group change rewrites abilities from the stored models of every
+		// channel under the resulting tag, which may already hold channels.
+		tags := []string{channelTag.Tag}
+		if channelTag.NewTag != nil && *channelTag.NewTag != "" && *channelTag.NewTag != channelTag.Tag {
+			tags = append(tags, *channelTag.NewTag)
+		}
+		for _, tag := range tags {
+			tagChannels, err := model.GetChannelsByTag(tag, false, false)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			for _, tagChannel := range tagChannels {
+				if err := validateModelNameLength(tagChannel.GetModels()); err != nil {
+					common.ApiError(c, err)
+					return
+				}
+			}
+		}
+	}
 	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1254,11 +1291,23 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := validateModelNameLength(channel.GetModels()); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	// Channel.Update skips an empty models field and rewrites abilities from
+	// the stored models, so check the stored names too.
+	if channel.Models == "" {
+		if err := validateModelNameLength(originChannel.GetModels()); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
@@ -1861,6 +1910,11 @@ func CopyChannel(c *gin.Context) {
 	if err := clone.ValidateSettings(); err != nil {
 		common.SysError(common.LogText("failed to validate cloned channel: %s", err.Error()))
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "Failed to copy channel: invalid channel settings"})
+		return
+	}
+
+	if err := validateModelNameLength(clone.GetModels()); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 
