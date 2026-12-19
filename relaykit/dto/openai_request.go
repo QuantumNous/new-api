@@ -3,7 +3,9 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -243,6 +245,9 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						}
 					case ContentTypeInputAudio:
 						meta.FileType = types.FileTypeAudio
+						if audio := m.GetInputAudio(); audio != nil {
+							meta.AudioFormat = audio.Format
+						}
 					case ContentTypeFile:
 						meta.FileType = types.FileTypeFile
 					case ContentTypeVideoUrl:
@@ -1190,7 +1195,8 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	if r.Input != nil {
 		inputs := r.ParseInput()
 		for _, input := range inputs {
-			if input.Type == "input_image" {
+			switch input.Type {
+			case "input_image":
 				if input.ImageUrl != "" {
 					fileMeta = append(fileMeta, &types.FileMeta{
 						FileType: types.FileTypeImage,
@@ -1198,14 +1204,31 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						Detail:   input.Detail,
 					})
 				}
-			} else if input.Type == "input_file" {
+			case "input_file":
 				if input.FileUrl != "" {
 					fileMeta = append(fileMeta, &types.FileMeta{
 						FileType: types.FileTypeFile,
 						Source:   types.NewFileSourceFromData(input.FileUrl, ""),
 					})
 				}
-			} else {
+			case ContentTypeInputAudio:
+				var source types.FileSource
+				if input.AudioUrl != "" {
+					mimeType := input.AudioFormat
+					if mimeType != "" && !strings.Contains(mimeType, "/") {
+						mimeType = "audio/" + mimeType
+					}
+					source = types.NewFileSourceFromData(input.AudioUrl, mimeType)
+				}
+				if source != nil || input.FileId != "" {
+					fileMeta = append(fileMeta, &types.FileMeta{
+						FileType:        types.FileTypeAudio,
+						Source:          source,
+						AudioFormat:     input.AudioFormat,
+						AudioSampleRate: input.AudioSampleRate,
+					})
+				}
+			default:
 				texts = append(texts, input.Text)
 			}
 		}
@@ -1284,19 +1307,23 @@ type Input struct {
 }
 
 type MediaInput struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	FileUrl  string `json:"file_url,omitempty"`
-	ImageUrl string `json:"image_url,omitempty"`
-	Detail   string `json:"detail,omitempty"` // 仅 input_image 有效
+	Type            string `json:"type"`
+	Text            string `json:"text,omitempty"`
+	FileUrl         string `json:"file_url,omitempty"`
+	ImageUrl        string `json:"image_url,omitempty"`
+	AudioUrl        string `json:"audio_url,omitempty"`
+	FileId          string `json:"file_id,omitempty"`
+	AudioFormat     string `json:"audio_format,omitempty"`
+	AudioSampleRate int    `json:"audio_sample_rate,omitempty"`
+	Detail          string `json:"detail,omitempty"` // 仅 input_image 有效
 }
 
 // ParseInput parses the Responses API `input` field into a normalized slice of MediaInput.
 // Reference implementation mirrors Message.ParseContent:
 //   - input can be a string, treated as an input_text item
 //   - input can be an array of objects with a `type` field
-//     supported types: input_text, output_text, input_image, input_file
-//   - tool-call items contribute their name, arguments or input, and output as input_text
+//     supported types: input_text, output_text, input_image, input_file, input_audio
+//   - tool-call items contribute their name, arguments or input, and output as input_text or media parts
 func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	if r.Input == nil {
 		return nil
@@ -1388,6 +1415,8 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 							}
 						}
 						mediaInputs = append(mediaInputs, MediaInput{Type: "input_file", FileUrl: fileUrl})
+					case ContentTypeInputAudio:
+						mediaInputs = append(mediaInputs, parseResponsesInputAudio(item))
 					}
 				}
 			}
@@ -1395,4 +1424,112 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	}
 
 	return mediaInputs
+}
+
+// parseResponsesInputAudio extracts audio metadata from both the flat Responses
+// input_audio shape (audio_url / file_id / format object or string) and the
+// legacy nested Chat-style input_audio shape ({input_audio: {data, format}}).
+func parseResponsesInputAudio(item map[string]any) MediaInput {
+	media := MediaInput{Type: ContentTypeInputAudio}
+	nested, _ := item["input_audio"].(map[string]any)
+
+	for _, container := range []map[string]any{item, nested} {
+		if container == nil {
+			continue
+		}
+		if media.AudioUrl == "" {
+			switch v := container["audio_url"].(type) {
+			case string:
+				media.AudioUrl = strings.TrimSpace(v)
+			case map[string]any:
+				if url, ok := v["url"].(string); ok {
+					media.AudioUrl = strings.TrimSpace(url)
+				}
+			}
+		}
+		if media.AudioUrl == "" {
+			if data, ok := container["data"].(string); ok {
+				media.AudioUrl = strings.TrimSpace(data)
+			}
+		}
+		if media.AudioUrl == "" {
+			if url, ok := container["url"].(string); ok {
+				media.AudioUrl = strings.TrimSpace(url)
+			}
+		}
+		if media.FileId == "" {
+			if fileID, ok := container["file_id"].(string); ok {
+				media.FileId = strings.TrimSpace(fileID)
+			}
+		}
+		switch f := container["format"].(type) {
+		case string:
+			if media.AudioFormat == "" {
+				media.AudioFormat = strings.TrimSpace(f)
+			}
+		case map[string]any:
+			if media.AudioFormat == "" {
+				if t, ok := f["type"].(string); ok {
+					media.AudioFormat = strings.TrimSpace(t)
+				} else if name, ok := f["format"].(string); ok {
+					media.AudioFormat = strings.TrimSpace(name)
+				}
+			}
+			if media.AudioSampleRate == 0 {
+				media.AudioSampleRate = parseAudioSampleRate(f["sample_rate"])
+			}
+			if media.AudioSampleRate == 0 {
+				media.AudioSampleRate = parseAudioSampleRate(f["rate"])
+			}
+		}
+		if media.AudioSampleRate == 0 {
+			media.AudioSampleRate = parseAudioSampleRate(container["sample_rate"])
+		}
+	}
+
+	return media
+}
+
+func parseAudioSampleRate(v any) int {
+	const (
+		minSampleRate = 1000
+		maxSampleRate = 384000
+	)
+	var rate int
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n < minSampleRate || n > maxSampleRate {
+			return 0
+		}
+		rate = int(n)
+	case int:
+		rate = n
+	case int64:
+		if n < minSampleRate || n > maxSampleRate {
+			return 0
+		}
+		rate = int(n)
+	case uint:
+		if n < minSampleRate || n > maxSampleRate {
+			return 0
+		}
+		rate = int(n)
+	case uint64:
+		if n < minSampleRate || n > maxSampleRate {
+			return 0
+		}
+		rate = int(n)
+	case json.Number:
+		f, err := strconv.ParseFloat(string(n), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < minSampleRate || f > maxSampleRate {
+			return 0
+		}
+		rate = int(f)
+	default:
+		return 0
+	}
+	if rate < minSampleRate || rate > maxSampleRate {
+		return 0
+	}
+	return rate
 }
