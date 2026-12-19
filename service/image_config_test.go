@@ -46,6 +46,12 @@ func TestImageConfigReadsJPEGSizeFromFrameHeader(t *testing.T) {
 		},
 	}
 	mixed := mixedChromaJPEG(t, 470, 1024)
+	malformed := map[string][]byte{
+		"no frame header":                  {0xFF, 0xD8, 0xFF, 0xD9},
+		"frame header cut inside the size": {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04},
+		"frame header cut after the size":  {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x00, 0x01, 0xD6, 0x03},
+		"frame header without components":  {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x01, 0x00, 0x02},
+	}
 
 	for name, decode := range decoders {
 		t.Run(name+"/mixed chroma sampling", func(t *testing.T) {
@@ -56,19 +62,11 @@ func TestImageConfigReadsJPEGSizeFromFrameHeader(t *testing.T) {
 			assert.Equal(t, 1024, config.Height)
 		})
 
-		t.Run(name+"/no frame header keeps the JPEG error", func(t *testing.T) {
-			_, _, err := decode([]byte{0xFF, 0xD8, 0xFF, 0xD9})
-			require.ErrorContains(t, err, "failed to decode JPEG image config")
-		})
-
-		t.Run(name+"/frame header cut inside the size keeps the JPEG error", func(t *testing.T) {
-			_, _, err := decode([]byte{0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04})
-			require.ErrorContains(t, err, "failed to decode JPEG image config")
-		})
-
-		t.Run(name+"/frame header cut after the size keeps the JPEG error", func(t *testing.T) {
-			_, _, err := decode([]byte{0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x00, 0x01, 0xD6, 0x03})
-			require.ErrorContains(t, err, "failed to decode JPEG image config")
-		})
+		for input, data := range malformed {
+			t.Run(name+"/"+input+" keeps the JPEG error", func(t *testing.T) {
+				_, _, err := decode(data)
+				require.ErrorContains(t, err, "failed to decode JPEG image config")
+			})
+		}
 	}
 }
