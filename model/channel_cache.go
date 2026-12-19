@@ -39,7 +39,11 @@ func InitChannelCache() {
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	var channels []*Channel
-	DB.Find(&channels)
+	if err := DB.Find(&channels).Error; err != nil {
+		// Publishing a cache built from no channels would drop every route.
+		common.SysError(common.LogText("channel cache: failed to load channels, keeping the previous cache: %v", err))
+		return
+	}
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
@@ -49,7 +53,11 @@ func InitChannelCache() {
 		}
 	}
 	var abilities []*Ability
-	DB.Find(&abilities)
+	abilitiesErr := DB.Find(&abilities).Error
+	if abilitiesErr != nil {
+		// Routes below come from channels; abilities only names the groups.
+		common.SysError(common.LogText("channel cache: failed to load abilities, building routes from channels only: %v", abilitiesErr))
+	}
 	groups := make(map[string]bool)
 	for _, ability := range abilities {
 		groups[ability.Group] = true
@@ -62,14 +70,20 @@ func InitChannelCache() {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
 		}
-		groups := strings.SplitSeq(channel.Group, ",")
-		for group := range groups {
-			models := channel.GetModels()
-			for _, model := range models {
-				if _, ok := newGroup2model2channels[group][model]; !ok {
-					newGroup2model2channels[group][model] = make([]int, 0)
+		for group := range strings.SplitSeq(channel.Group, ",") {
+			// Channels and abilities are read in two queries without a shared
+			// snapshot, and a channel write updates the two tables separately.
+			// An edit between the reads can leave a group out of abilities.
+			model2channels := newGroup2model2channels[group]
+			if model2channels == nil {
+				if abilitiesErr == nil {
+					common.SysLog(common.LogText("channel cache: group %q of channel #%d has no abilities rows", group, channel.Id))
 				}
-				newGroup2model2channels[group][model] = append(newGroup2model2channels[group][model], channel.Id)
+				model2channels = make(map[string][]int)
+				newGroup2model2channels[group] = model2channels
+			}
+			for _, model := range channel.GetModels() {
+				model2channels[model] = append(model2channels[model], channel.Id)
 			}
 		}
 	}
