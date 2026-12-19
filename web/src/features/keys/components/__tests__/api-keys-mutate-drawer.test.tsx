@@ -239,6 +239,26 @@ describe('API keys mutate drawer Auto group integration', () => {
     }
   })
 
+  test('rejects a quantity above the batch limit without creating any key', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    const quantity = getControlByLabel('Quantity')
+    expect(quantity.max).toBe('100')
+
+    changeInput(getControlByLabel('Name'), 'batch')
+    changeInput(quantity, '1000000')
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() =>
+      expect(
+        document.body.textContent?.includes('Count must be between 1 and 100')
+      ).toBe(true)
+    )
+    expect(createdPayloads).toHaveLength(0)
+  })
+
   test('preserves an unsaved custom order and mode after Auto to ordinary to Auto changes', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)

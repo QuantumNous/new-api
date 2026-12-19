@@ -73,6 +73,15 @@ export const API_KEY_STATUS_OPTIONS = Object.values(API_KEY_STATUSES).map(
 export const DEFAULT_GROUP = '' as const
 
 // ============================================================================
+// Validation Rules
+// ============================================================================
+
+export const API_KEY_VALIDATION = {
+  TOKEN_COUNT_MIN: 1,
+  TOKEN_COUNT_MAX: 100,
+} as const
+
+// ============================================================================
 // Error Messages (i18n keys: use t(ERROR_MESSAGES.xxx) when displaying)
 // ============================================================================
 
@@ -85,6 +94,7 @@ export const ERROR_MESSAGES = {
   DELETE_FAILED: 'Failed to delete API key',
   BATCH_DELETE_FAILED: 'Failed to delete API keys',
   STATUS_UPDATE_FAILED: 'Failed to update API key status',
+  COUNT_INVALID: 'Count must be between {{min}} and {{max}}',
 } as const
 
 // ============================================================================

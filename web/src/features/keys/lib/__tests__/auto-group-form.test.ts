@@ -182,6 +182,27 @@ describe('API key Auto group form mapping', () => {
   })
 })
 
+describe('API key batch quantity validation', () => {
+  const parseQuantity = (tokenCount: number) =>
+    getApiKeyFormSchema(t).safeParse({
+      ...getApiKeyFormDefaultValues(false),
+      name: 'batch',
+      tokenCount,
+    })
+
+  test.each([1, 100])('accepts %i', (tokenCount) => {
+    expect(parseQuantity(tokenCount).success).toBe(true)
+  })
+
+  test.each([0, 101])('rejects %i', (tokenCount) => {
+    const result = parseQuantity(tokenCount)
+
+    expect(result.success).toBe(false)
+    if (result.success) return
+    expect(result.error.issues[0]?.path[0]).toBe('tokenCount')
+  })
+})
+
 describe('API key user quota query form mapping', () => {
   test('lets a new key query the user quota by default', () => {
     for (const defaultUseAutoGroup of [true, false]) {

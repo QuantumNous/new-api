@@ -21,7 +21,7 @@ import { z } from 'zod'
 
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
-import { DEFAULT_GROUP } from '../constants'
+import { API_KEY_VALIDATION, DEFAULT_GROUP, ERROR_MESSAGES } from '../constants'
 import type { ApiKey, ApiKeyFormData } from '../types'
 
 // ============================================================================
@@ -31,6 +31,10 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
+  const tokenCountInvalid = t(ERROR_MESSAGES.COUNT_INVALID, {
+    min: API_KEY_VALIDATION.TOKEN_COUNT_MIN,
+    max: API_KEY_VALIDATION.TOKEN_COUNT_MAX,
+  })
 
   return z
     .object({
@@ -45,7 +49,11 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
-      tokenCount: z.number().min(1).optional(),
+      tokenCount: z
+        .number()
+        .min(API_KEY_VALIDATION.TOKEN_COUNT_MIN, tokenCountInvalid)
+        .max(API_KEY_VALIDATION.TOKEN_COUNT_MAX, tokenCountInvalid)
+        .optional(),
     })
     .superRefine((data, ctx) => {
       if (data.group === 'auto') {
