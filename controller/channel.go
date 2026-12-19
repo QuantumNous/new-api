@@ -582,7 +582,6 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 	return nil
 }
 
-// validateChannel 通用的渠道校验函数
 // validateModelNameLength rejects names longer than abilities.model
 // (varchar(255), counted in characters). Saving a channel writes channels
 // before abilities, so a longer name leaves the channel saved while its
@@ -596,6 +595,7 @@ func validateModelNameLength(models []string) error {
 	return nil
 }
 
+// validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")

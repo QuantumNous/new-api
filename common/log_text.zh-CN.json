@@ -375,7 +375,6 @@
   "channel pin overridden: winning_source=%s winning_channel_id=%d overridden_source=%s overridden_channel_id=%d": "请求被多处指定了渠道，已按优先级采用其中一个: winning_source=%s winning_channel_id=%d overridden_source=%s overridden_channel_id=%d",
   "channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v": "渠道测试响应异常: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
   "channels synced from database": "已从数据库同步渠道",
-  "upstream model update: skipped %d model names over 255 characters for channel #%d": "上游模型更新: 渠道 #%[2]d 跳过了 %[1]d 个超过 255 个字符的模型名",
   "channels update done": "所有渠道的余额更新完成",
   "charging the difference after pre-consume: %s (actual %s, pre-consumed %s)": "预扣费后补扣费：%s（实际消耗：%s，预扣费：%s）",
   "claude response usage is not complete, maybe upstream error": "Claude 响应里的用量信息不完整，可能是上游出错",

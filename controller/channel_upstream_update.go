@@ -586,9 +586,6 @@ func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.Cha
 		"settings": channel.OtherSettings,
 	}
 	if updateModels {
-		if err := validateModelNameLength(channel.GetModels()); err != nil {
-			return err
-		}
 		updates["models"] = channel.Models
 	}
 	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
@@ -617,19 +614,6 @@ func checkAndPersistChannelUpstreamModelUpdates(
 		}
 		return false, 0, fetchErr
 	}
-
-	// Names over 255 characters cannot be saved in abilities. Drop them here
-	// so they reach neither the model list, the detected list nor notifications.
-	fittingAddModels := make([]string, 0, len(pendingAddModels))
-	for _, name := range pendingAddModels {
-		if validateModelNameLength([]string{name}) == nil {
-			fittingAddModels = append(fittingAddModels, name)
-		}
-	}
-	if dropped := len(pendingAddModels) - len(fittingAddModels); dropped > 0 {
-		common.SysLog(common.LogText("upstream model update: skipped %d model names over 255 characters for channel #%d", dropped, channel.Id))
-	}
-	pendingAddModels = fittingAddModels
 
 	if allowAutoApply && settings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
 		originModels := normalizeModelNames(channel.GetModels())

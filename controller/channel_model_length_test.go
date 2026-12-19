@@ -64,23 +64,6 @@ func TestChannelEditsRejectLongModelName(t *testing.T) {
 	assert.Equal(t, "gpt-4o", stored.Models)
 }
 
-func TestUpstreamModelUpdateRejectsLongModelName(t *testing.T) {
-	db := setupModelListControllerTestDB(t)
-	channel := &model.Channel{
-		Id: 1, Type: constant.ChannelTypeOpenAI, Key: "k", Status: common.ChannelStatusEnabled,
-		Name: "c1", Group: "default", Models: "gpt-4o",
-	}
-	require.NoError(t, db.Create(channel).Error)
-
-	channel.Models = "gpt-4o," + strings.Repeat("m", 300)
-	err := updateChannelUpstreamModelSettings(channel, channel.GetOtherSettings(), true)
-	require.ErrorContains(t, err, "Model name is too long")
-
-	var stored model.Channel
-	require.NoError(t, db.First(&stored, 1).Error)
-	assert.Equal(t, "gpt-4o", stored.Models)
-}
-
 func TestCopyChannelRejectsLongModelName(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.Create(&model.Channel{
@@ -100,36 +83,6 @@ func TestCopyChannelRejectsLongModelName(t *testing.T) {
 	assert.EqualValues(t, 1, count)
 }
 
-func TestUpstreamAutoSyncDropsLongModelName(t *testing.T) {
-	db := setupModelListControllerTestDB(t)
-	long := strings.Repeat("m", 300)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"},{"id":"new-model"},{"id":"` + long + `"}]}`))
-	}))
-	defer server.Close()
-
-	channel := newAdvancedCustomModelListChannel(server.URL, "secret-key", "/v1/models", nil)
-	channel.Models = "gpt-4.1"
-	settings := channel.GetOtherSettings()
-	settings.UpstreamModelUpdateCheckEnabled = true
-	settings.UpstreamModelUpdateAutoSyncEnabled = true
-	channel.SetOtherSettings(settings)
-	require.NoError(t, db.Create(channel).Error)
-
-	modelsChanged, autoAdded, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, true)
-	require.NoError(t, err)
-	assert.True(t, modelsChanged)
-	assert.Equal(t, 1, autoAdded)
-
-	reloaded, err := model.GetChannelById(channel.Id, true)
-	require.NoError(t, err)
-	assert.Equal(t, "gpt-4.1,new-model", reloaded.Models)
-	persisted := reloaded.GetOtherSettings()
-	assert.Empty(t, persisted.UpstreamModelUpdateLastDetectedModels)
-	assert.NotZero(t, persisted.UpstreamModelUpdateLastCheckTime)
-}
-
 func TestUpdateChannelChecksStoredModelsWhenRequestOmitsModels(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.Create(&model.Channel{
@@ -147,29 +100,6 @@ func TestUpdateChannelChecksStoredModelsWhenRequestOmitsModels(t *testing.T) {
 	require.NoError(t, db.First(&stored, 1).Error)
 	assert.Equal(t, "c1", stored.Name)
 	assert.Equal(t, "default", stored.Group)
-}
-
-func TestUpstreamDetectionDropsLongModelName(t *testing.T) {
-	db := setupModelListControllerTestDB(t)
-	long := strings.Repeat("m", 300)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"},{"id":"new-model"},{"id":"` + long + `"}]}`))
-	}))
-	defer server.Close()
-
-	channel := newAdvancedCustomModelListChannel(server.URL, "secret-key", "/v1/models", nil)
-	channel.Models = "gpt-4.1"
-	settings := channel.GetOtherSettings()
-	settings.UpstreamModelUpdateCheckEnabled = true
-	channel.SetOtherSettings(settings)
-	require.NoError(t, db.Create(channel).Error)
-
-	_, _, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, false)
-	require.NoError(t, err)
-	reloaded, err := model.GetChannelById(channel.Id, true)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"new-model"}, reloaded.GetOtherSettings().UpstreamModelUpdateLastDetectedModels)
 }
 
 func TestEditTagChannelsChecksStoredModelsOnGroupChange(t *testing.T) {
