@@ -482,6 +482,15 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 			NodeName:  nodeName,
 		})
 	}
+	if common.DataExportEnabled {
+		quota := params.Quota
+		if params.LogType == LogTypeRefund {
+			quota = -quota
+		}
+		gopool.Go(func() {
+			LogQuotaData(log.UserId, username, log.ModelName, quota, common.GetTimestamp(), log.PromptTokens+log.CompletionTokens)
+		})
+	}
 }
 
 // LogFilter holds usage-log search criteria. Personal queries scope the logs
