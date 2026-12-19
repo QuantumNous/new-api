@@ -663,4 +663,49 @@ describe('metadata editing', () => {
     )
     client.clear()
   })
+
+  it('merges loaded endpoint templates into existing endpoints instead of replacing them', async () => {
+    const existingEndpoints = JSON.stringify(
+      {
+        custom: { path: '/v1/custom', method: 'POST' },
+      },
+      null,
+      2
+    )
+    const modelWithEndpoints = { ...model, endpoints: existingEndpoints }
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/models/7') {
+        return { data: { success: true, data: modelWithEndpoints } }
+      }
+      return { data: { success: true, data: { items: [] } } }
+    })
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <ModelsProvider>
+          <ModelMutateDrawer
+            open
+            onOpenChange={() => {}}
+            currentRow={modelWithEndpoints}
+          />
+        </ModelsProvider>
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    await waitFor(() =>
+      expect(screen.getByDisplayValue('custom')).toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Load template...' }))
+    await user.click(await screen.findByRole('option', { name: 'openai' }))
+    await waitFor(() =>
+      expect(screen.getByDisplayValue('openai')).toBeInTheDocument()
+    )
+    expect(screen.getByDisplayValue('custom')).toBeInTheDocument()
+    client.clear()
+  })
 })
