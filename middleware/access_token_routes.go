@@ -313,6 +313,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,
+	"GET /pg/video/models":      accessTokenSessionRule,
+	"POST /pg/video/upload":     accessTokenSessionRule,
+	"POST /pg/tasks/:key":       accessTokenSessionRule,
 }
 
 var (
