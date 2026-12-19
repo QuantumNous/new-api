@@ -394,6 +394,29 @@ func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, clau
 	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
 }
 
+// hasClaudeStreamOutput reports whether a Claude Messages SSE data payload
+// starts a content block or carries generated content. Message metadata and
+// control events do not count as the first response.
+func hasClaudeStreamOutput(data string) bool {
+	var event dto.ClaudeResponse
+	if err := common.UnmarshalJsonStr(data, &event); err != nil {
+		return false
+	}
+	switch event.Type {
+	case "content_block_start":
+		return event.ContentBlock != nil && event.ContentBlock.Type != ""
+	case "content_block_delta":
+		if event.Delta == nil {
+			return false
+		}
+		switch event.Delta.Type {
+		case "text_delta", "thinking_delta", "input_json_delta":
+			return true
+		}
+	}
+	return false
+}
+
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
 	stream := NewStream(c, info)
 	var err *types.NewAPIError
@@ -402,7 +425,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		if err != nil {
 			sr.Stop(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasClaudeStreamOutput))
 	info.StreamStatus.RequireTerminal()
 	return stream.Finish(c, info, err)
 }
