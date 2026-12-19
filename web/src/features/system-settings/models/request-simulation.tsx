@@ -305,6 +305,7 @@ export function RequestSimulation(props: RequestSimulationProps) {
               value={headers}
               onChange={setHeaders}
               valueType='string'
+              keyLabel={t('Header Name')}
               keyPlaceholder={t('Header')}
               valuePlaceholder={t('Value')}
             />
