@@ -21,7 +21,6 @@ import { useState, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { getSelf } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerMessage,
@@ -75,7 +74,6 @@ export function useAffiliate() {
         toast.success(
           getServerMessage(response) || i18next.t('Transfer successful')
         )
-        await getSelf()
         return true
       }
 
