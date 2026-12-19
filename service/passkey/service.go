@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -92,9 +93,12 @@ func BuildWebAuthnForRPID(r *http.Request, selectedRPID string) (*webauthn.WebAu
 	return webauthn.New(config)
 }
 
-// BuildLoginWebAuthn gives a known credential's binding precedence over a
-// browser's last-successful-domain hint. All choices remain server controlled.
-func BuildLoginWebAuthn(r *http.Request, hint, credentialRPID string) (*webauthn.WebAuthn, []string, error) {
+// BuildLoginWebAuthn gives the known credentials' domain bindings precedence
+// over a browser's last-successful-domain hint. A credential without a recorded
+// domain leaves every configured domain available. All choices remain server
+// controlled; callers narrow the credential list with CredentialsForRPID once
+// the selected domain is known.
+func BuildLoginWebAuthn(r *http.Request, hint string, credentials []model.PasskeyCredential) (*webauthn.WebAuthn, []string, error) {
 	settings := system_setting.PasskeySettingsSnapshot()
 	origins, err := resolveOrigins(r, &settings)
 	if err != nil {
@@ -105,9 +109,18 @@ func BuildLoginWebAuthn(r *http.Request, hint, credentialRPID string) (*webauthn
 		return nil, nil, err
 	}
 	configured := append([]string{primary}, settings.RelyingPartyIDs()...)
+	bound := []string{}
+	restricted := len(credentials) > 0
+	for _, credential := range credentials {
+		if credential.RPID == nil || *credential.RPID == "" {
+			restricted = false
+			break
+		}
+		bound = append(bound, *credential.RPID)
+	}
 	available := []string{}
 	for _, id := range configured {
-		if credentialRPID != "" && id != credentialRPID {
+		if restricted && !slices.Contains(bound, id) {
 			continue
 		}
 		allowedOrigins := originsForRPID(origins, id)
@@ -121,11 +134,8 @@ func BuildLoginWebAuthn(r *http.Request, hint, credentialRPID string) (*webauthn
 	if len(available) == 0 {
 		return nil, nil, ErrRPIDUnavailable
 	}
-	selected := credentialRPID
-	if selected == "" {
-		selected = hint
-	}
-	if selected == "" {
+	selected := hint
+	if selected == "" || (restricted && !slices.Contains(available, selected)) {
 		selected = available[0]
 	}
 	if !slices.Contains(available, selected) {

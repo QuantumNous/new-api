@@ -1,6 +1,7 @@
 package passkey
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,12 +12,12 @@ import (
 )
 
 type WebAuthnUser struct {
-	user       *model.User
-	credential *model.PasskeyCredential
+	user        *model.User
+	credentials []model.PasskeyCredential
 }
 
-func NewWebAuthnUser(user *model.User, credential *model.PasskeyCredential) *WebAuthnUser {
-	return &WebAuthnUser{user: user, credential: credential}
+func NewWebAuthnUser(user *model.User, credentials []model.PasskeyCredential) *WebAuthnUser {
+	return &WebAuthnUser{user: user, credentials: credentials}
 }
 
 func (u *WebAuthnUser) WebAuthnID() []byte {
@@ -49,11 +50,14 @@ func (u *WebAuthnUser) WebAuthnDisplayName() string {
 }
 
 func (u *WebAuthnUser) WebAuthnCredentials() []webauthn.Credential {
-	if u == nil || u.credential == nil {
+	if u == nil {
 		return nil
 	}
-	cred := u.credential.ToWebAuthnCredential()
-	return []webauthn.Credential{cred}
+	result := make([]webauthn.Credential, len(u.credentials))
+	for i := range u.credentials {
+		result[i] = u.credentials[i].ToWebAuthnCredential()
+	}
+	return result
 }
 
 func (u *WebAuthnUser) ModelUser() *model.User {
@@ -63,9 +67,26 @@ func (u *WebAuthnUser) ModelUser() *model.User {
 	return u.user
 }
 
-func (u *WebAuthnUser) PasskeyCredential() *model.PasskeyCredential {
-	if u == nil {
-		return nil
+// FindCredentialByRawID returns the stored credential that a WebAuthn response
+// identifies, or nil when the account does not own it.
+func FindCredentialByRawID(credentials []model.PasskeyCredential, rawID []byte) *model.PasskeyCredential {
+	encoded := base64.StdEncoding.EncodeToString(rawID)
+	for i := range credentials {
+		if credentials[i].CredentialID == encoded {
+			return &credentials[i]
+		}
 	}
-	return u.credential
+	return nil
+}
+
+// CredentialsForRPID keeps the credentials usable under rpID. A credential with
+// no recorded RP ID predates domain binding and is usable under any RP ID.
+func CredentialsForRPID(credentials []model.PasskeyCredential, rpID string) []model.PasskeyCredential {
+	usable := make([]model.PasskeyCredential, 0, len(credentials))
+	for _, credential := range credentials {
+		if credential.RPID == nil || *credential.RPID == "" || *credential.RPID == rpID {
+			usable = append(usable, credential)
+		}
+	}
+	return usable
 }
