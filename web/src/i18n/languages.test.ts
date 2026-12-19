@@ -45,5 +45,7 @@ describe('convertDetectedLanguage', () => {
     expect(convertDetectedLanguage('en')).toBe('en')
     expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
     expect(convertDetectedLanguage('ja')).toBe('ja')
+    expect(convertDetectedLanguage('th')).toBe('th')
+    expect(convertDetectedLanguage('th-TH')).toBe('th-TH')
   })
 })
