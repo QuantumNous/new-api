@@ -493,3 +493,103 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A channel test task is already running or queued")
 }
+
+// TestChannelTestRequestShapeMatchesDetectedPath pins the invariant that the
+// endpoint a channel test calls and the request body it builds are detected by
+// the same rules. They used to be two separate copies of the model-name
+// heuristics, which disagreed for names such as "bge-reranker-v2-m3": the path
+// was "/v1/embeddings" (matched "bge-") while the body was a RerankRequest, so
+// the test failed with "invalid embedding request type" before any upstream
+// call. "hs-embed-1" hit the same class of bug from the other side (path rule
+// accepted "embed", body rule only accepted "embedding").
+func TestChannelTestRequestShapeMatchesDetectedPath(t *testing.T) {
+	tests := []struct {
+		name        string
+		model       string
+		channelType int
+		wantPath    string
+	}{
+		{name: "rerank model with bge prefix", model: "bge-reranker-v2-m3", wantPath: "/v1/rerank"},
+		{name: "rerank model with vl name", model: "qwen3-vl-reranker-2b", wantPath: "/v1/rerank"},
+		{name: "bge embedding model", model: "bge-m3", wantPath: "/v1/embeddings"},
+		{name: "bge embedding model with size suffix", model: "bge-base-zh-v1.5", wantPath: "/v1/embeddings"},
+		{name: "openai embedding model", model: "text-embedding-3-small", wantPath: "/v1/embeddings"},
+		{name: "custom model with embed in name", model: "hs-embed-1", wantPath: "/v1/embeddings"},
+		{name: "m3e embedding model", model: "m3e-base", wantPath: "/v1/embeddings"},
+		{name: "plain chat model", model: "gpt-4o-mini", wantPath: "/v1/chat/completions"},
+		{name: "responses only model", model: "codex-mini-latest", wantPath: "/v1/responses"},
+		{
+			name:     "codx name colliding with embedding rule",
+			model:    "codex-embed",
+			wantPath: "/v1/responses",
+		},
+		{
+			name:        "seedream codex on volcengine",
+			model:       "seedream-codex",
+			channelType: constant.ChannelTypeVolcEngine,
+			wantPath:    "/v1/responses",
+		},
+		{
+			name:        "volcengine image model",
+			model:       "seedream-3",
+			channelType: constant.ChannelTypeVolcEngine,
+			wantPath:    "/v1/images/generations",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &model.Channel{Type: tt.channelType}
+
+			endpoint := autoDetectTestEndpoint(channel, tt.model)
+			info, ok := common.GetDefaultEndpointInfo(endpoint)
+			require.True(t, ok, "autoDetectTestEndpoint returned an endpoint without default info: %v", endpoint)
+			require.Equal(t, tt.wantPath, info.Path, "autoDetectTestEndpoint")
+
+			request := buildTestRequest(tt.model, "", channel, false)
+			assert.Equal(t, info.Path, requestPathOfTestRequest(t, request),
+				"buildTestRequest must agree with autoDetectTestEndpoint for %q", tt.model)
+		})
+	}
+}
+
+// requestPathOfTestRequest maps a test request body back to the endpoint it is
+// meant for, so a mismatch with the detected path is caught by the test above.
+func requestPathOfTestRequest(t *testing.T, request dto.Request) string {
+	t.Helper()
+	switch request.(type) {
+	case *dto.RerankRequest:
+		return "/v1/rerank"
+	case *dto.EmbeddingRequest:
+		return "/v1/embeddings"
+	case *dto.ImageRequest:
+		return "/v1/images/generations"
+	case *dto.OpenAIResponsesRequest:
+		return "/v1/responses"
+	case *dto.GeneralOpenAIRequest:
+		return "/v1/chat/completions"
+	default:
+		t.Fatalf("unexpected test request type %T", request)
+		return ""
+	}
+}
+
+// TestBuildTestRequestImageSize pins the size of the automatic image test
+// request: VolcEngine Seedream enforces a per-model minimum pixel count (4.5
+// needs at least 3,686,400 pixels), so a fixed 1024x1024 is rejected upstream.
+// The automatic request therefore omits size for VolcEngine and keeps the
+// previous default everywhere else.
+func TestBuildTestRequestImageSize(t *testing.T) {
+	volcengine := &model.Channel{Type: constant.ChannelTypeVolcEngine}
+	openai := &model.Channel{Type: constant.ChannelTypeOpenAI}
+
+	request := buildTestRequest("doubao-seedream-4-0-250828", "", volcengine, false)
+	imageRequest, ok := request.(*dto.ImageRequest)
+	require.True(t, ok, "volcengine seedream must build an ImageRequest, got %T", request)
+	assert.Empty(t, imageRequest.Size, "volcengine seedream must leave size to the upstream default")
+
+	request = buildTestRequest("dall-e-3", string(constant.EndpointTypeImageGeneration), openai, false)
+	imageRequest, ok = request.(*dto.ImageRequest)
+	require.True(t, ok, "explicit image endpoint must build an ImageRequest, got %T", request)
+	assert.Equal(t, "1024x1024", imageRequest.Size, "other providers keep the previous default size")
+}
