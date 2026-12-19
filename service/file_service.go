@@ -469,6 +469,12 @@ func decodeImageConfig(data []byte) (image.Config, string, error) {
 	if err == nil {
 		return config, format, nil
 	}
+	if format == "jpeg" {
+		if w, h, ok := parseJPEGDimensions(data); ok {
+			return image.Config{Width: w, Height: h}, format, nil
+		}
+		return image.Config{}, "", fmt.Errorf("failed to decode JPEG image config: %w", err)
+	}
 
 	reader.Seek(0, io.SeekStart)
 	config, err = webp.DecodeConfig(reader)
@@ -584,6 +590,56 @@ func findISPE(data []byte) (int, int, bool) {
 			}
 		}
 		offset += boxSize
+	}
+	return 0, 0, false
+}
+
+// parseJPEGDimensions reads the width and height from the JPEG frame header
+// (SOFn). image/jpeg rejects some valid files before it reports their size,
+// such as Cloudflare output whose Cb and Cr components use different sampling
+// factors, while the size only needs this header. Returns (width, height, ok).
+func parseJPEGDimensions(data []byte) (int, int, bool) {
+	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+		return 0, 0, false
+	}
+	offset := 2
+	for offset+4 <= len(data) {
+		marker := data[offset+1]
+		switch {
+		case data[offset] != 0xFF || marker == 0x00:
+			// Stray bytes between segments; image/jpeg skips them too.
+			offset++
+			continue
+		case marker == 0xFF:
+			// Fill byte before a marker.
+			offset++
+			continue
+		case marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8):
+			// TEM, RSTn and SOI carry no length.
+			offset += 2
+			continue
+		case marker == 0xD9 || marker == 0xDA:
+			// End of image or start of scan before any frame header.
+			return 0, 0, false
+		}
+		segmentLen := int(binary.BigEndian.Uint16(data[offset+2 : offset+4]))
+		if segmentLen < 2 {
+			return 0, 0, false
+		}
+		// SOF0-SOF15 except DHT (C4), JPG (C8) and DAC (CC).
+		if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+			// Segment: length(2) precision(1) height(2) width(2) ...
+			if segmentLen < 7 || offset+9 > len(data) {
+				return 0, 0, false
+			}
+			height := int(binary.BigEndian.Uint16(data[offset+5 : offset+7]))
+			width := int(binary.BigEndian.Uint16(data[offset+7 : offset+9]))
+			if width == 0 || height == 0 {
+				return 0, 0, false
+			}
+			return width, height, true
+		}
+		offset += 2 + segmentLen
 	}
 	return 0, 0, false
 }
