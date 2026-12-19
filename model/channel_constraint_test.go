@@ -253,3 +253,124 @@ func TestTaskPluginChannelResponsesWebSocket(t *testing.T) {
 	ok, _ = ChannelSatisfiesFilters(channel("ws-missing", true), "m1", filters)
 	assert.False(t, ok)
 }
+
+func TestGetRandomSatisfiedChannelPrioritySelection(t *testing.T) {
+	p100, p50, p10 := int64(100), int64(50), int64(10)
+	w0, w5, w10 := uint(0), uint(5), uint(10)
+
+	prevEnabled := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	channelSyncLock.Lock()
+	prevIDM := channelsIDM
+	prevG2M := group2model2channels
+	channelsIDM = map[int]*Channel{
+		1: {Id: 1, Priority: &p100, Weight: &w10, Status: common.ChannelStatusEnabled},
+		2: {Id: 2, Priority: &p100, Weight: &w0, Status: common.ChannelStatusEnabled},
+		3: {Id: 3, Priority: &p50, Weight: &w5, Status: common.ChannelStatusEnabled},
+		4: {Id: 4, Priority: &p10, Weight: &w0, Status: common.ChannelStatusEnabled},
+	}
+	group2model2channels = map[string]map[string][]int{
+		"default": {
+			"sorted":   {1, 2, 3, 4},
+			"unsorted": {3, 4, 1, 2},
+			"zero":     {2, 4},
+			"missing":  {1, 999999},
+		},
+	}
+	channelSyncLock.Unlock()
+	t.Cleanup(func() {
+		channelSyncLock.Lock()
+		channelsIDM = prevIDM
+		group2model2channels = prevG2M
+		channelSyncLock.Unlock()
+		common.MemoryCacheEnabled = prevEnabled
+	})
+
+	tests := []struct {
+		name    string
+		model   string
+		retry   int
+		wantID  int
+		wantErr string
+	}{
+		{name: "sorted negative retry clamps to top tier", model: "sorted", retry: -1, wantID: 1},
+		{name: "sorted retry 0 picks weighted non-zero in top tier", model: "sorted", retry: 0, wantID: 1},
+		{name: "sorted retry 1 picks second tier", model: "sorted", retry: 1, wantID: 3},
+		{name: "sorted retry 2 picks lowest tier", model: "sorted", retry: 2, wantID: 4},
+		{name: "sorted retry past end clamps to lowest tier", model: "sorted", retry: 9, wantID: 4},
+		{name: "unsorted fallback retry 0 picks highest tier", model: "unsorted", retry: 0, wantID: 1},
+		{name: "unsorted fallback retry 1 picks second tier", model: "unsorted", retry: 1, wantID: 3},
+		{name: "unsorted fallback retry clamps to lowest tier", model: "unsorted", retry: 5, wantID: 4},
+		{name: "zero-weight tier resolves cleanly", model: "zero", retry: 1, wantID: 4},
+		{name: "missing channel id returns consistency error", model: "missing", retry: 0, wantErr: "channel #999999 does not exist"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := GetRandomSatisfiedChannel("default", tc.model, tc.retry, nil)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.wantID, got.Id)
+		})
+	}
+}
+
+func BenchmarkGetRandomSatisfiedChannel(b *testing.B) {
+	prevEnabled := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	channelSyncLock.Lock()
+	prevIDM := channelsIDM
+	prevG2M := group2model2channels
+	channelsIDM = make(map[int]*Channel, 128)
+	ids16 := make([]int, 16)
+	ids128 := make([]int, 128)
+	for i := range 128 {
+		id := i + 1
+		prio := int64((128 - i) / 4) // 32 distinct priorities, sorted descending
+		w := uint(10)
+		channelsIDM[id] = &Channel{Id: id, Priority: &prio, Weight: &w, Status: common.ChannelStatusEnabled}
+		ids128[i] = id
+		if i < 16 {
+			ids16[i] = id
+		}
+	}
+	group2model2channels = map[string]map[string][]int{
+		"default": {
+			"m16":  ids16,
+			"m128": ids128,
+		},
+	}
+	channelSyncLock.Unlock()
+	b.Cleanup(func() {
+		channelSyncLock.Lock()
+		channelsIDM = prevIDM
+		group2model2channels = prevG2M
+		channelSyncLock.Unlock()
+		common.MemoryCacheEnabled = prevEnabled
+	})
+
+	for _, tc := range []struct {
+		name  string
+		model string
+		retry int
+	}{
+		{"16ch_retry0", "m16", 0},
+		{"128ch_retry0", "m128", 0},
+		{"128ch_retry10", "m128", 10},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				ch, err := GetRandomSatisfiedChannel("default", tc.model, tc.retry, nil)
+				if err != nil || ch == nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
