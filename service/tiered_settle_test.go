@@ -1176,3 +1176,122 @@ func TestSamePriceCacheReadsRemainInInput(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitCacheAndReasoningBilling(t *testing.T) {
+	// Bailian Qwen style: explicit cache 10% ($0.0115/M), implicit cache 20% ($0.023/M),
+	// standard input $0.115/M, standard output $0.287/M, thinking-mode whole output $1.147/M.
+	const qwenExpr = `(r > 0 || param("enable_thinking") == true) ` +
+		`? tier("thinking", p * 0.115 + cr * 0.023 + cr_exp * 0.0115 + cc * 0.14375 + (c + r) * 1.147) ` +
+		`: tier("standard", p * 0.115 + cr * 0.023 + cr_exp * 0.0115 + cc * 0.14375 + c * 0.287)`
+
+	t.Run("implicit cache without thinking stays in cr and standard tier", func(t *testing.T) {
+		usage := &dto.Usage{
+			PromptTokens:     10000,
+			CompletionTokens: 2000,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 4000, // no cache_type => implicit
+			},
+		}
+		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(qwenExpr))
+		assert.Equal(t, float64(6000), params.P)
+		assert.Equal(t, float64(4000), params.CR)
+		assert.Equal(t, float64(0), params.CRExp)
+		assert.Equal(t, float64(2000), params.C)
+		assert.Equal(t, float64(0), params.R)
+		assert.Equal(t, float64(10000), params.Len)
+
+		res, err := billingexpr.ComputeTieredQuota(makeSnapshot(qwenExpr, 1, 10000, 2000), params)
+		require.NoError(t, err)
+		assert.Equal(t, "standard", res.MatchedTier)
+		require.NotNil(t, res.BillingTokens)
+		// (6000*0.115 + 4000*0.023 + 2000*0.287) / 1e6 * 500000 = (690 + 92 + 574) * 0.5 = 678
+		assert.Equal(t, 678, res.ActualQuotaAfterGroup)
+	})
+
+	t.Run("explicit ephemeral cache splits into cr_exp and thinking tokens trigger thinking tier", func(t *testing.T) {
+		usage := &dto.Usage{
+			PromptTokens:     10000,
+			CompletionTokens: 2000,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 4000,
+				CacheType:    "ephemeral",
+			},
+			CompletionTokenDetails: dto.OutputTokenDetails{
+				ReasoningTokens: 1500,
+			},
+		}
+		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(qwenExpr))
+		assert.Equal(t, float64(6000), params.P)
+		assert.Equal(t, float64(0), params.CR)
+		assert.Equal(t, float64(4000), params.CRExp)
+		assert.Equal(t, float64(500), params.C)
+		assert.Equal(t, float64(1500), params.R)
+		assert.Equal(t, float64(10000), params.Len)
+
+		res, err := billingexpr.ComputeTieredQuota(makeSnapshot(qwenExpr, 1, 10000, 2000), params)
+		require.NoError(t, err)
+		assert.Equal(t, "thinking", res.MatchedTier)
+		// (6000*0.115 + 4000*0.0115 + (500+1500)*1.147) / 1e6 * 500000 = (690 + 46 + 2294) * 0.5 = 1515
+		assert.Equal(t, 1515, res.ActualQuotaAfterGroup)
+	})
+
+	t.Run("top-level usage.cache_type and separate reasoning unit rate also work", func(t *testing.T) {
+		const splitReasoningExpr = `tier("base", p * 1 + cr_exp * 0.1 + c * 2 + r * 5)`
+		usage := &dto.Usage{
+			PromptTokens:     1000,
+			CompletionTokens: 500,
+			CacheType:        "ephemeral",
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 400,
+			},
+			CompletionTokenDetails: dto.OutputTokenDetails{
+				ReasoningTokens: 300,
+			},
+		}
+		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(splitReasoningExpr))
+		assert.Equal(t, float64(600), params.P)
+		assert.Equal(t, float64(400), params.CRExp)
+		assert.Equal(t, float64(200), params.C)
+		assert.Equal(t, float64(300), params.R)
+
+		res, err := billingexpr.ComputeTieredQuota(makeSnapshot(splitReasoningExpr, 1, 1000, 500), params)
+		require.NoError(t, err)
+		// (600*1 + 400*0.1 + 200*2 + 300*5) * 0.5 = (600 + 40 + 400 + 1500) * 0.5 = 1270
+		assert.Equal(t, 1270, res.ActualQuotaAfterGroup)
+	})
+
+	t.Run("existing expressions without cr_exp or r stay completely unchanged", func(t *testing.T) {
+		const legacyExpr = `tier("base", p * 1 + cr * 0.2 + c * 2)`
+		usage := &dto.Usage{
+			PromptTokens:     1000,
+			CompletionTokens: 500,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 400,
+				CacheType:    "ephemeral",
+			},
+			CompletionTokenDetails: dto.OutputTokenDetails{
+				ReasoningTokens: 300,
+			},
+		}
+		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(legacyExpr))
+		assert.Equal(t, float64(600), params.P)
+		assert.Equal(t, float64(400), params.CR)
+		assert.Equal(t, float64(0), params.CRExp)
+		assert.Equal(t, float64(500), params.C)
+		assert.Equal(t, float64(0), params.R)
+	})
+
+	t.Run("invalid reasoning count falls back to aggregate completion tokens", func(t *testing.T) {
+		const splitReasoningExpr = `tier("base", p * 1 + c * 2 + r * 5)`
+		usage := &dto.Usage{
+			PromptTokens:     1000,
+			CompletionTokens: 200,
+			CompletionTokenDetails: dto.OutputTokenDetails{
+				ReasoningTokens: 250, // exceeds CompletionTokens
+			},
+		}
+		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(splitReasoningExpr))
+		assert.Equal(t, float64(200), params.C)
+		assert.Equal(t, float64(0), params.R)
+	})
+}
