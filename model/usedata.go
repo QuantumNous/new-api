@@ -55,6 +55,10 @@ func UpdateQuotaData() {
 var CacheQuotaData = make(map[string]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
+// quotaDataSaveLock 串行化落库，避免周期任务和退出保存并发写入同一批统计行。
+// 它不参与请求路径，请求只持有 CacheQuotaDataLock 做内存合并。
+var quotaDataSaveLock = sync.Mutex{}
+
 func logQuotaDataCache(quotaData *QuotaData) {
 	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
 		quotaData.UserID,
@@ -106,14 +110,21 @@ func LogQuotaData(params QuotaDataLogParams) {
 }
 
 func SaveQuotaDataCache() {
+	quotaDataSaveLock.Lock()
+	defer quotaDataSaveLock.Unlock()
+
+	// 只在一瞬间持有缓存锁换取待落库的快照，数据库写入期间请求仍可继续合并，
+	// 不会因 quota_data 写入变慢而延迟请求结束。
 	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
+	pending := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+
 	// 如果缓存中有数据，就保存到数据库中
 	// 1. 先查询数据库中是否有数据
 	// 2. 如果有数据，就更新数据
 	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range CacheQuotaData {
+	for _, quotaData := range pending {
 		quotaDataDB := &QuotaData{}
 		DB.Table("quota_data").
 			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
@@ -128,8 +139,7 @@ func SaveQuotaDataCache() {
 			DB.Table("quota_data").Create(quotaData)
 		}
 	}
-	CacheQuotaData = make(map[string]*QuotaData)
-	common.SysLog(common.LogText("saved dashboard data, %d records", size))
+	common.SysLog(common.LogText("saved dashboard data, %d records", len(pending)))
 }
 
 func increaseQuotaData(quotaData *QuotaData) {

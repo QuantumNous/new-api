@@ -1,7 +1,9 @@
 package model
 
 import (
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
@@ -190,4 +192,86 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, 60, rows[0].TokenUsed)
 	require.Equal(t, "default", rows[1].UseGroup)
 	require.Equal(t, 25, rows[1].Quota)
+}
+
+// TestLogQuotaDataDoesNotWaitForQuotaDataWrite covers issue #8536: a slow
+// quota_data write must not delay the request path. The test holds the only
+// database connection so SaveQuotaDataCache blocks on its first query, then
+// verifies LogQuotaData still returns, and that the entry logged during the
+// save is not lost by the cache handoff.
+func TestLogQuotaDataDoesNotWaitForQuotaDataWrite(t *testing.T) {
+	truncateTables(t)
+	CacheQuotaDataLock.Lock()
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+
+	params := QuotaDataLogParams{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: 3700,
+		UseGroup:  "vip",
+		TokenID:   11,
+		ChannelID: 1,
+		NodeName:  "node-a",
+		Quota:     100,
+		TokenUsed: 40,
+	}
+	LogQuotaData(params)
+
+	tx := DB.Begin()
+	require.NoError(t, tx.Error)
+	require.NoError(t, tx.Exec("SELECT 1").Error)
+
+	saveDone := make(chan struct{})
+	var rollbackOnce sync.Once
+	rollback := func() {
+		rollbackOnce.Do(func() {
+			_ = tx.Rollback()
+		})
+	}
+	t.Cleanup(func() {
+		rollback()
+		<-saveDone
+	})
+
+	go func() {
+		SaveQuotaDataCache()
+		close(saveDone)
+	}()
+
+	// The save swaps the cache before touching the database, so an empty cache
+	// means it is now blocked on the database write with no shared lock held.
+	require.Eventuallyf(t, func() bool {
+		CacheQuotaDataLock.Lock()
+		defer CacheQuotaDataLock.Unlock()
+		return len(CacheQuotaData) == 0
+	}, time.Second, 10*time.Millisecond, "save never took its snapshot while the database was busy")
+
+	params.Quota = 50
+	logged := make(chan struct{})
+	go func() {
+		LogQuotaData(params)
+		close(logged)
+	}()
+	select {
+	case <-logged:
+	case <-time.After(2 * time.Second):
+		rollback()
+		<-saveDone
+		<-logged
+		t.Fatal("LogQuotaData waited for an in-flight quota_data write")
+	}
+
+	rollback()
+	<-saveDone
+	// The request that logged during the blocked save lands in the next flush.
+	SaveQuotaDataCache()
+
+	var rows []QuotaData
+	require.NoError(t, DB.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, 2, rows[0].Count)
+	require.Equal(t, 150, rows[0].Quota)
+	require.Equal(t, 80, rows[0].TokenUsed)
 }
