@@ -57,7 +57,7 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 
 type Log struct {
 	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
+	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_logs_response_user,priority:2"`
 	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string `json:"content"`
@@ -76,6 +76,7 @@ type Log struct {
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
+	ResponseId        string `json:"response_id,omitempty" gorm:"type:varchar(128);index:idx_logs_response_user,priority:1;default:''"`
 	Other             string `json:"other"`
 }
 
@@ -151,6 +152,61 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
+}
+
+// GetConsumeLogByGenerationId returns the user's latest consume log whose response id (the "id" the
+// client got in the response body) or, failing that, request id equals id. An upstream may reuse a response
+// id, so that lookup filters by user and type in SQL (index idx_logs_response_user); request ids are made
+// by new-api and unique, so that lookup uses its own index and checks the owner afterwards.
+func GetConsumeLogByGenerationId(userId int, id string) (*Log, error) {
+	order := "id desc"
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		order = clickHouseLogOrder("")
+	}
+	var logs []*Log
+	err := LOG_DB.Model(&Log{}).Where("response_id = ? AND user_id = ? AND type = ?", id, userId, LogTypeConsume).
+		Order(order).Limit(1).Find(&logs).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(logs) > 0 {
+		return logs[0], nil
+	}
+	// A request id can also be on error logs of failed retries: filter before the limit.
+	err = LOG_DB.Model(&Log{}).Where("request_id = ? AND user_id = ? AND type = ?", id, userId, LogTypeConsume).
+		Order(order).Limit(1).Find(&logs).Error
+	if err != nil || len(logs) == 0 {
+		return nil, err
+	}
+	return logs[0], nil
+}
+
+// GetTaskChargedQuota returns what a task has been charged so far: its submission
+// consume log plus the settlement adjustments, minus refunds. Settlement and refund
+// logs carry the task id in "other", not the request id. ok is false when no log of
+// the task is found.
+func GetTaskChargedQuota(userId int, taskId string, since int64) (quota int, ok bool, err error) {
+	// No ESCAPE clause: ClickHouse has none. A "_" in the id matches itself or one more
+	// character, which the quotes around the id keep harmless; "%" and "\\" are refused.
+	if taskId == "" || strings.ContainsAny(taskId, `%\\`) {
+		return 0, false, nil
+	}
+	pattern := `%"task_id":"` + taskId + `"%`
+	var logs []*Log
+	err = LOG_DB.Model(&Log{}).Select("type", "quota").
+		Where("user_id = ? AND created_at >= ? AND type IN ? AND other LIKE ?", userId, since, []int{LogTypeConsume, LogTypeRefund}, pattern).
+		Limit(1000).Find(&logs).Error
+	if err != nil || len(logs) == 0 {
+		return 0, false, err
+	}
+	for _, log := range logs {
+		if log.Type == LogTypeRefund {
+			quota -= log.Quota
+		} else {
+			quota += log.Quota
+		}
+	}
+	return quota, true, nil
 }
 
 func RecordLog(userId int, logType int, content *common.Message) {
@@ -390,6 +446,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		}(),
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
+		ResponseId:        c.GetString(common.ResponseIdKey),
 		Other:             otherStr,
 	}
 	err := createLog(log)

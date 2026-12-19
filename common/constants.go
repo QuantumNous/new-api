@@ -196,6 +196,8 @@ var CohereSafetySetting string
 const (
 	RequestIdKey         = "X-Oneapi-Request-Id"
 	UpstreamRequestIdKey = "X-Upstream-Request-Id"
+	// ResponseIdKey holds the id of the generated response (see middleware.GenerationInfo).
+	ResponseIdKey = "response_id"
 )
 
 const (

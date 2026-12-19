@@ -80,6 +80,9 @@ const (
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"
+	// ContextKeyCostDeferred marks a request whose charge settles after the response
+	// (task plugins): usage.cost is not added, GET /v1/generation reports the charge.
+	ContextKeyCostDeferred ContextKey = "cost_deferred"
 
 	// ContextKeyAuditLogged marks that the current request has already recorded
 	// a manage/operation audit log inside the handler. When set, the admin-audit
