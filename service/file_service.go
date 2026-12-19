@@ -30,18 +30,6 @@ func getContextCacheKey(url string) string {
 	return fmt.Sprintf("file_cache_%s", common.GenerateHMAC(url))
 }
 
-// getBase64ContextCacheKey 生成 base64 context 缓存的 key
-// 使用 length + MIME + 前 128 字符作为输入，避免对整个 base64 数据做 hash
-func getBase64ContextCacheKey(data string, mimeType string) string {
-	keyMaterial := fmt.Sprintf("%d:%s:", len(data), mimeType)
-	if len(data) > 128 {
-		keyMaterial += data[:128]
-	} else {
-		keyMaterial += data
-	}
-	return fmt.Sprintf("b64_cache_%s", common.GenerateHMAC(keyMaterial))
-}
-
 // LoadFileSource 加载文件源数据
 // 这是统一的入口，会自动处理缓存和不同的来源类型
 func LoadFileSource(c *gin.Context, source types.FileSource, reason ...string) (*types.CachedFileData, error) {
@@ -91,15 +79,6 @@ func LoadFileSource(c *gin.Context, source types.FileSource, reason ...string) (
 		}
 		cachedData, err = loadFromURL(c, s.URL, reason...)
 	case *types.Base64Source:
-		if c != nil {
-			contextKey = getBase64ContextCacheKey(s.Base64Data, s.MimeType)
-			if cached, exists := c.Get(contextKey); exists {
-				data := cached.(*types.CachedFileData)
-				source.SetCache(data)
-				registerSourceForCleanup(c, source)
-				return data, nil
-			}
-		}
 		cachedData, err = loadFromBase64(s.Base64Data, s.MimeType)
 	default:
 		return nil, fmt.Errorf("unsupported file source type: %T", source)
