@@ -65,5 +65,10 @@ func TestImageConfigReadsJPEGSizeFromFrameHeader(t *testing.T) {
 			_, _, err := decode([]byte{0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04})
 			require.ErrorContains(t, err, "failed to decode JPEG image config")
 		})
+
+		t.Run(name+"/frame header cut after the size keeps the JPEG error", func(t *testing.T) {
+			_, _, err := decode([]byte{0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x00, 0x01, 0xD6, 0x03})
+			require.ErrorContains(t, err, "failed to decode JPEG image config")
+		})
 	}
 }

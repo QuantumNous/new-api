@@ -629,7 +629,7 @@ func parseJPEGDimensions(data []byte) (int, int, bool) {
 		// SOF0-SOF15 except DHT (C4), JPG (C8) and DAC (CC).
 		if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
 			// Segment: length(2) precision(1) height(2) width(2) ...
-			if segmentLen < 7 || offset+9 > len(data) {
+			if segmentLen < 7 || offset+2+segmentLen > len(data) {
 				return 0, 0, false
 			}
 			height := int(binary.BigEndian.Uint16(data[offset+5 : offset+7]))
