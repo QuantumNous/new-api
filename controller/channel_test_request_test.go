@@ -18,7 +18,10 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -311,6 +314,77 @@ func TestCloudflareEmbeddingResponseCompatibility(t *testing.T) {
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 			assert.JSONEq(t, tt.body, w.Body.String())
+		})
+	}
+}
+
+func TestChannelAutoEndpointResponsesPolicy(t *testing.T) {
+	userID := setupChannelCreateTest(t)
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4o-mini":1,"gpt-4o":1}`))
+	settings := model_setting.GetGlobalSettings()
+	old := *settings
+	fetch := system_setting.GetFetchSetting()
+	priorFetch := *fetch
+	t.Cleanup(func() {
+		*settings = old
+		*fetch = priorFetch
+	})
+	fetch.AllowPrivateIp = true
+	fetch.AllowedPorts = []string{"1-65535"}
+	service.InitHttpClient()
+	settings.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{
+		Enabled: true, ChannelIDs: []int{7}, ModelPatterns: []string{"^gpt-4o-mini$"},
+	}
+	for _, tc := range []struct {
+		name                    string
+		id                      int
+		model, endpoint         string
+		globalPass, channelPass bool
+		path                    string
+	}{
+		{"matching policy", 7, "gpt-4o-mini", "", false, false, "/v1/responses"},
+		{"manual Responses", 8, "gpt-4o-mini", string(constant.EndpointTypeOpenAIResponse), false, false, "/v1/responses"},
+		{"manual chat", 7, "gpt-4o-mini", string(constant.EndpointTypeOpenAI), false, false, "/v1/chat/completions"},
+		{"other channel", 8, "gpt-4o-mini", "", false, false, "/v1/chat/completions"},
+		{"other model", 7, "gpt-4o", "", false, false, "/v1/chat/completions"},
+		{"global pass-through", 7, "gpt-4o-mini", "", true, false, "/v1/chat/completions"},
+		{"channel pass-through", 7, "gpt-4o-mini", "", false, true, "/v1/chat/completions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings.PassThroughRequestEnabled = tc.globalPass
+			var paths []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				paths = append(paths, r.URL.Path)
+				var body map[string]any
+				assert.NoError(t, common.DecodeJson(r.Body, &body))
+				assert.Equal(t, tc.model, body["model"])
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/v1/responses" {
+					assert.Contains(t, body, "input")
+					assert.NotContains(t, body, "messages")
+					_, _ = io.WriteString(w, `{"id":"resp_test","object":"response","status":"completed","model":"gpt-4o-mini","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+					return
+				}
+				assert.Contains(t, body, "messages")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"code":"unsupported_endpoint","message":"use Responses"}}`)
+			}))
+			ch := &model.Channel{Id: tc.id, Type: constant.ChannelTypeOpenAI, BaseURL: &upstream.URL, Key: "test", Models: tc.model}
+			if tc.channelPass {
+				ch.Setting = lo.ToPtr(`{"pass_through_body_enabled":true}`)
+			}
+			result := testChannel(t.Context(), ch, userID, "", tc.endpoint, false)
+			upstream.Close()
+			require.Equal(t, []string{tc.path}, paths, "%v", result.localErr)
+			if tc.path == "/v1/responses" {
+				require.NoError(t, result.localErr)
+				require.Nil(t, result.newAPIError)
+			} else {
+				require.Error(t, result.localErr)
+			}
 		})
 	}
 }
