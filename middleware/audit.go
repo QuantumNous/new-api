@@ -251,6 +251,19 @@ func TokenOperationAudit() gin.HandlerFunc {
 			// supplies the result without retaining an unbounded response body.
 			entry.Success = entry.Status < 400 && common.GetContextKeyBool(c, constant.ContextKeyTokenAuditSucceeded)
 		}
+		// A root administrator acting on another user's token supplies a more
+		// specific action before returning success. The operation still produces
+		// exactly one audit entry, recorded here.
+		if adminAction := common.GetContextKeyString(c, constant.ContextKeyTokenAuditAdminAction); adminAction != "" {
+			entry.Action = adminAction
+			entry.Content = common.GetContextKeyString(c, constant.ContextKeyTokenAuditAdminContent)
+			if entry.Content == "" {
+				entry.Content = adminAction
+			}
+			if entry.Other.Op != nil {
+				entry.Other.Op.Action = adminAction
+			}
+		}
 		model.RecordAuditLog(c, entry)
 	}
 }

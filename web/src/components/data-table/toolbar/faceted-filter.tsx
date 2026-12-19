@@ -63,7 +63,7 @@ type DataTableFacetedFilterProps<TData, TValue> = {
   translateOptionLabels?: boolean
 }
 
-function DataTableFacetedFilterInner<TData, TValue>(
+export function DataTableFacetedFilter<TData, TValue>(
   props: DataTableFacetedFilterProps<TData, TValue>
 ) {
   const { t } = useTranslation()
@@ -147,7 +147,10 @@ function DataTableFacetedFilterInner<TData, TValue>(
               ))}
             </CommandGroup>
             {selectedValues.size > 0 && (
-              <>
+              <div
+                data-slot='faceted-filter-clear'
+                className='bg-popover sticky bottom-0'
+              >
                 <CommandSeparator />
                 <CommandGroup>
                   <CommandItem
@@ -159,7 +162,7 @@ function DataTableFacetedFilterInner<TData, TValue>(
                     {clearLabel}
                   </CommandItem>
                 </CommandGroup>
-              </>
+              </div>
             )}
           </CommandList>
         </Command>
@@ -167,10 +170,6 @@ function DataTableFacetedFilterInner<TData, TValue>(
     </Popover>
   )
 }
-
-export const DataTableFacetedFilter = React.memo(
-  DataTableFacetedFilterInner
-) as typeof DataTableFacetedFilterInner
 
 type FacetedFilterOptionItemProps = {
   option: FacetedFilterOption
