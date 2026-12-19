@@ -802,3 +802,61 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+// A zero-priced expression is classified as free only when free-model
+// pre-consume is disabled, and only when the expression is structurally priced
+// at zero. A completion-priced expression estimates to zero (the estimate runs
+// with completion tokens at 0) but must keep the wallet gate.
+func TestModelPriceHelperTieredZeroPricedExpression(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"free-test":"tiered_expr","output-only-test":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"free-test":"tier(\"base\", p * 0 + c * 0)","output-only-test":"tier(\"base\", c * 2)"}`,
+		"group_ratio_setting.group_ratio": `{"default":1.5,"zero-ratio":0}`,
+	}))
+
+	quotaSetting := operation_setting.GetQuotaSetting()
+	original := quotaSetting.EnableFreeModelPreConsume
+	quotaSetting.EnableFreeModelPreConsume = false
+	t.Cleanup(func() { quotaSetting.EnableFreeModelPreConsume = original })
+
+	for _, tc := range []struct {
+		name           string
+		model          string
+		group          string
+		wantFree       bool
+		wantZeroPriced bool
+	}{
+		{name: "zero-priced expression is free", model: "free-test", group: "default", wantFree: true, wantZeroPriced: true},
+		{name: "completion-priced expression keeps the gate", model: "output-only-test", group: "default", wantFree: false, wantZeroPriced: false},
+		// A zero-ratio group makes the request free on its own, but the
+		// expression verdict must still be recorded: the request can be routed
+		// to a paid group later, and then the snapshot is the only thing that
+		// keeps a genuinely free expression exempt from the wallet gate.
+		{name: "zero-ratio group still records the zero-priced expression", model: "free-test", group: "zero-ratio", wantFree: true, wantZeroPriced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				OriginModelName:     tc.model,
+				UserGroup:           tc.group,
+				UsingGroup:          tc.group,
+				BillingRequestInput: &billingexpr.RequestInput{},
+			}
+
+			price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantFree, price.FreeModel)
+			require.NotNil(t, info.TieredBillingSnapshot)
+			assert.Equal(t, tc.wantZeroPriced, info.TieredBillingSnapshot.ZeroPricedExpression)
+		})
+	}
+}
