@@ -3533,7 +3533,6 @@
     "JSON is invalid at line {{line}}, column {{column}}.": "JSON недействителен в строке {{line}}, столбце {{column}}.",
     "JSON is invalid at position {{position}}.": "JSON недействителен в позиции {{position}}.",
     "JSON is invalid. Please check the syntax.": "JSON недействителен. Проверьте синтаксис.",
-    "JSON keys are request model names; values are upstream model names.": "Ключи JSON — имена моделей в запросах; значения — имена моделей у провайдера.",
     "JSON map of group → description exposed when users create API keys.": "JSON-карта группы → описание, отображаемое при создании пользователями ключей API.",
     "JSON map of group → ratio applied when the user selects the group explicitly.": "JSON-карта группы → соотношение, применяемое, когда пользователь явно выбирает группу.",
     "JSON map of model → multiplier applied to quota billing.": "JSON-карта модели → множитель, применяемый к тарификации по квоте.",
@@ -3953,11 +3952,9 @@
     "Model Mapping": "Сопоставление моделей",
     "Model Mapping (JSON)": "Сопоставление моделей (JSON)",
     "Model Mapping must be a JSON object like": "Сопоставление моделей должно быть JSON-объектом, например",
-    "Model mapping must be a JSON object with string values": "Сопоставление моделей должно быть JSON-объектом со строковыми значениями",
     "Model mapping must be a valid JSON object": "Сопоставление моделей должно быть действительным объектом JSON",
     "Model mapping must be valid JSON": "Сопоставление моделей должно быть допустимым JSON",
     "Model mapping must be valid JSON format": "Сопоставление моделей должно быть в действительном формате JSON",
-    "Model mapping values must be strings": "Значения сопоставления моделей должны быть строками",
     "Model mappings are being edited in the floating panel.": "Сопоставления моделей редактируются в плавающей панели.",
     "Model metadata": "Метаданные модели",
     "Model metadata saved": "Метаданные модели сохранены",
@@ -7833,6 +7830,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Model mapping values must be strings or arrays of strings": "Значения сопоставления моделей должны быть строками или массивами строк",
+    "Model mapping must be a JSON object with string or string-array values": "Сопоставление моделей должно быть JSON-объектом со строковыми значениями или массивами строк",
+    "JSON keys are request model names; values are an upstream model name or an array of candidate model names.": "Ключи JSON — имена моделей в запросах; значения — имя модели у провайдера или массив имён моделей-кандидатов.",
+    "No valid candidates; this mapping has no effect": "Нет действительных кандидатов; это сопоставление не действует",
+    "Candidate arrays are read-only here; edit them in JSON mode.": "Массивы кандидатов здесь доступны только для чтения; редактируйте их в режиме JSON.",
+    "{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.": "Пропущено сопоставлений: {{count}}, так как имя запроса уже использует массив кандидатов. Отредактируйте их в режиме JSON.",
+    "Skipped mappings": "Пропущенные сопоставления"
   }
 }
