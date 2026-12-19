@@ -70,6 +70,8 @@ const defaultBillingSettings: BillingSettings = {
   'payment_setting.amount_options': '',
   'payment_setting.amount_discount': '',
   'payment_setting.epay_sign_type': 'MD5',
+  'payment_setting.epay_alipay_channel_id': '',
+  'payment_setting.epay_wxpay_channel_id': '',
   'payment_setting.epay_merchant_private_key': '',
   'payment_setting.epay_platform_public_key': '',
   'payment_setting.compliance_confirmed': false,
