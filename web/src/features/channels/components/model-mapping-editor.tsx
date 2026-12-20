@@ -244,14 +244,15 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     }
     const entries: [string, string | string[]][] = []
     updatedRows.forEach((row) => {
-      if (!row.from.trim()) return
       if (row.targets) {
-        // Emit the raw array as-is: order, duplicates and empty strings matter
-        // because they change the backend's deterministic selection.
-        entries.push([row.from.trim(), [...row.targets]])
-      } else {
-        entries.push([row.from.trim(), row.to.trim()])
+        // Preserve the parsed source key and raw array as-is: exact keys and
+        // candidate order, duplicates, padding and empty strings matter to
+        // the relay's exact lookup and deterministic selection.
+        entries.push([row.from, [...row.targets]])
+        return
       }
+      if (!row.from.trim()) return
+      entries.push([row.from.trim(), row.to.trim()])
     })
     return JSON.stringify(Object.fromEntries(entries), null, 2)
   }

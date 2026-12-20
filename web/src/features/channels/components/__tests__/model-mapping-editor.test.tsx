@@ -368,6 +368,21 @@ test('candidate arrays keyed by __proto__ survive row edits and JSON mode', asyn
   )
 })
 
+test('array rows keep their exact source names when switching to JSON mode', async () => {
+  const user = userEvent.setup()
+  const input = JSON.stringify({ alias: [' mid '], ' mid ': ['up'] })
+  render(<ModelMappingEditor value={input} onChange={vi.fn()} />)
+
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const textarea = screen.getByRole('textbox', {
+    name: 'Model Mapping',
+  }) as HTMLTextAreaElement
+  expect(JSON.parse(textarea.value)).toEqual({
+    alias: [' mid '],
+    ' mid ': ['up'],
+  })
+})
+
 test('an invalid JSON draft is kept when a draft request opens an array mapping', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
