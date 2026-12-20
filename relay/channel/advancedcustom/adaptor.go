@@ -155,6 +155,10 @@ func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.Rela
 	return a.convertOpenAICompatibleEmbeddingRequest(c, info, request)
 }
 
+func (a *Adaptor) ConvertAudioSpeechRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
+	return a.ConvertAudioRequest(c, info, request)
+}
+
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
 	converter, err := a.resolveForConversion(c, info)
 	if err != nil {

@@ -216,7 +216,13 @@ func buildLegacyParamOverride(paramOverride map[string]any) map[string]any {
 }
 
 func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, error) {
-	paramOverride := getParamOverrideMap(info)
+	return ApplyParamOverrideMapWithRelayInfo(jsonData, info, getParamOverrideMap(info))
+}
+
+// ApplyParamOverrideMapWithRelayInfo applies a selected subset of the channel
+// overrides. Audio conversion uses it to run OpenAI and provider fields in
+// separate phases without applying the same operation twice.
+func ApplyParamOverrideMapWithRelayInfo(jsonData []byte, info *RelayInfo, paramOverride map[string]any) ([]byte, error) {
 	if len(paramOverride) == 0 {
 		return jsonData, nil
 	}

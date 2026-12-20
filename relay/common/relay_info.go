@@ -278,6 +278,13 @@ func (info *RelayInfo) RequestedImageCount() int {
 	return 1
 }
 
+// ResetRuntimeHeadersOverride 清除上一次渠道尝试由参数规则生成的请求头。
+// 必须在选择下一渠道前调用，之后渠道亲和模板仍可写入本次尝试的请求头。
+func (info *RelayInfo) ResetRuntimeHeadersOverride() {
+	info.RuntimeHeadersOverride = nil
+	info.UseRuntimeHeadersOverride = false
+}
+
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
 	info.FinalRequestRelayFormat = ""
