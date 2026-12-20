@@ -152,7 +152,7 @@ func applySelectedModelChanges(originModels []string, addModels []string, remove
 	return subtractModelNames(mergeModelNames(originModels, normalizedAdd), normalizedRemove)
 }
 
-func normalizeChannelModelMapping(channel *model.Channel) map[string]string {
+func normalizeChannelModelMapping(channel *model.Channel) map[string][]string {
 	if channel == nil || channel.ModelMapping == nil {
 		return nil
 	}
@@ -160,18 +160,28 @@ func normalizeChannelModelMapping(channel *model.Channel) map[string]string {
 	if rawMapping == "" || rawMapping == "{}" {
 		return nil
 	}
-	parsed := make(map[string]string)
-	if err := common.UnmarshalJsonStr(rawMapping, &parsed); err != nil {
+	parsed, err := model.ParseModelMappingTargets(rawMapping)
+	if err != nil {
 		return nil
 	}
-	normalized := make(map[string]string, len(parsed))
-	for source, target := range parsed {
+	normalized := make(map[string][]string, len(parsed))
+	for source, targets := range parsed {
 		normalizedSource := strings.TrimSpace(source)
-		normalizedTarget := strings.TrimSpace(target)
-		if normalizedSource == "" || normalizedTarget == "" {
+		if normalizedSource == "" {
 			continue
 		}
-		normalized[normalizedSource] = normalizedTarget
+		normalizedTargets := make([]string, 0, len(targets))
+		for _, target := range targets {
+			normalizedTarget := strings.TrimSpace(target)
+			if normalizedTarget == "" {
+				continue
+			}
+			normalizedTargets = append(normalizedTargets, normalizedTarget)
+		}
+		if len(normalizedTargets) == 0 {
+			continue
+		}
+		normalized[normalizedSource] = normalizedTargets
 	}
 	if len(normalized) == 0 {
 		return nil
@@ -183,7 +193,7 @@ func collectPendingUpstreamModelChangesFromModels(
 	localModels []string,
 	upstreamModels []string,
 	ignoredModels []string,
-	modelMapping map[string]string,
+	modelMapping map[string][]string,
 ) (pendingAddModels []string, pendingRemoveModels []string) {
 	localSet := make(map[string]struct{})
 	localModels = normalizeModelNames(localModels)
@@ -200,9 +210,11 @@ func collectPendingUpstreamModelChangesFromModels(
 
 	redirectSourceSet := make(map[string]struct{}, len(modelMapping))
 	redirectTargetSet := make(map[string]struct{}, len(modelMapping))
-	for source, target := range modelMapping {
+	for source, targets := range modelMapping {
 		redirectSourceSet[source] = struct{}{}
-		redirectTargetSet[target] = struct{}{}
+		for _, target := range targets {
+			redirectTargetSet[target] = struct{}{}
+		}
 	}
 
 	coveredUpstreamSet := make(map[string]struct{}, len(localSet)+len(redirectTargetSet))
