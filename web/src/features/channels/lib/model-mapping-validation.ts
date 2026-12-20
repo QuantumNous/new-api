@@ -49,21 +49,23 @@ export function parseModelMapping(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null
     }
-    const mapping: Record<string, ModelMappingValue> = {}
+    const entries: [string, ModelMappingValue][] = []
     for (const [key, item] of Object.entries(parsed)) {
       if (!isModelMappingValue(item)) return null
-      mapping[key] = item
+      entries.push([key, item])
     }
-    return mapping
+    return Object.fromEntries(entries)
   } catch {
     return null
   }
 }
 
 /**
- * Extract the effective upstream candidates from one mapping value. Empty items
- * are ignored, so an empty array or an array of only empty strings means "no
- * mapping". Candidate order is preserved.
+ * Extract the effective upstream candidates from one mapping value. String
+ * values keep the legacy trimmed behavior. Array items are used as-is and only
+ * exact empty strings are ignored, matching the relay: an array of only empty
+ * strings means "no mapping", while a whitespace-only candidate is still sent.
+ * Candidate order is preserved.
  *
  * Do not use this for editor round-tripping: the editor must keep the raw array
  * (order, duplicates and empty strings) intact.
@@ -71,8 +73,11 @@ export function parseModelMapping(
 export function extractModelMappingCandidates(
   value: ModelMappingValue
 ): string[] {
-  const raw = typeof value === 'string' ? [value] : value
-  return raw.map((item) => item.trim()).filter(Boolean)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? [trimmed] : []
+  }
+  return value.filter((item) => item !== '')
 }
 
 /** Compact UI summary for candidate names: first candidate plus "+N". */

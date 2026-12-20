@@ -130,7 +130,7 @@ export function mergeModelMappingPairsDetailed(
   current: string,
   pairs: readonly ModelMappingPair[]
 ): ModelMappingMergeResult {
-  const mapping: Record<string, ModelMappingValue> = {}
+  const mapping = new Map<string, ModelMappingValue>()
   const trimmed = current.trim()
   if (trimmed) {
     let parsed: unknown
@@ -144,21 +144,24 @@ export function mergeModelMappingPairsDetailed(
     }
     for (const [key, value] of Object.entries(parsed)) {
       if (!isModelMappingValue(value)) return { value: null, conflicts: [] }
-      mapping[key] = value
+      mapping.set(key, value)
     }
   }
   const conflicts: ModelMappingPair[] = []
   for (const pair of pairs) {
-    if (Array.isArray(mapping[pair.from])) {
+    if (Array.isArray(mapping.get(pair.from))) {
       conflicts.push(pair)
       continue
     }
-    mapping[pair.from] = pair.to
+    mapping.set(pair.from, pair.to)
   }
-  if (Object.keys(mapping).length === 0) {
+  if (mapping.size === 0) {
     return { value: '', conflicts }
   }
-  return { value: JSON.stringify(mapping, null, 2), conflicts }
+  return {
+    value: JSON.stringify(Object.fromEntries(mapping), null, 2),
+    conflicts,
+  }
 }
 
 /**

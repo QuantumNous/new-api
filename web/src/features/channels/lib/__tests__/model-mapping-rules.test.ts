@@ -171,4 +171,25 @@ describe('mergeModelMappingPairsDetailed', () => {
       ])
     ).toEqual({ value: null, conflicts: [] })
   })
+
+  test('keeps __proto__ candidate arrays as ordinary keys when merging', () => {
+    const result = mergeModelMappingPairsDetailed(
+      '{"__proto__":["up-a","up-b"]}',
+      [{ from: 'other', to: 'target' }]
+    )
+    expect(result.conflicts).toEqual([])
+    const parsed = JSON.parse(result.value as string) as Record<string, unknown>
+    expect(Object.keys(parsed)).toEqual(['__proto__', 'other'])
+    expect(parsed['__proto__']).toEqual(['up-a', 'up-b'])
+    expect(parsed.other).toBe('target')
+  })
+
+  test('adds a __proto__ request name as an ordinary key', () => {
+    const value = mergeModelMappingPairs('{"plain":"old"}', [
+      { from: '__proto__', to: 'target' },
+    ])
+    const parsed = JSON.parse(value as string) as Record<string, unknown>
+    expect(Object.keys(parsed)).toEqual(['plain', '__proto__'])
+    expect(parsed['__proto__']).toBe('target')
+  })
 })

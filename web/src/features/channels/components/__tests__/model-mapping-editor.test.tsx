@@ -341,6 +341,67 @@ test('a draft request for an array-mapped source switches to JSON mode without d
   expect(screen.getAllByText('alias')).toHaveLength(1)
 })
 
+test('candidate arrays keyed by __proto__ survive row edits and JSON mode', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <ModelMappingEditor
+      value='{"__proto__":["up-a","up-b"],"plain":"old"}'
+      onChange={onChange}
+    />
+  )
+
+  expect(screen.getByText('__proto__')).toBeVisible()
+  expect(screen.getByText('up-a +1')).toBeVisible()
+  const target = screen.getByRole('combobox', { name: 'Upstream Model Name' })
+  await user.clear(target)
+  await user.type(target, 'new')
+  const emitted = onChange.mock.calls.at(-1)?.[0] as string
+  const parsed = JSON.parse(emitted) as Record<string, unknown>
+  expect(Object.keys(parsed)).toEqual(['__proto__', 'plain'])
+  expect(parsed['__proto__']).toEqual(['up-a', 'up-b'])
+  expect(parsed.plain).toBe('new')
+
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    emitted
+  )
+})
+
+test('an invalid JSON draft is kept when a draft request opens an array mapping', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const handled = vi.fn()
+  const value = JSON.stringify({ alias: ['a', 'b'] }, null, 2)
+  const view = render(<ModelMappingEditor value={value} onChange={onChange} />)
+
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const editor = screen.getByRole('textbox', { name: 'Model Mapping' })
+  await user.click(editor)
+  await user.keyboard('{End}')
+  await user.type(editor, 'x')
+  expect(editor).toHaveValue(`${value}x`)
+  const callsBefore = onChange.mock.calls.length
+
+  view.rerender(
+    <ModelMappingEditor
+      value={value}
+      onChange={onChange}
+      draftRequest={{ from: 'alias', to: '', token: 1 }}
+      onDraftRequestHandled={handled}
+    />
+  )
+  await waitFor(() => expect(handled).toHaveBeenCalledTimes(1))
+  expect(onChange.mock.calls).toHaveLength(callsBefore)
+  expect(screen.getByRole('tab', { name: 'JSON' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toHaveValue(
+    `${value}x`
+  )
+})
+
 test('empty candidate arrays are kept in JSON and flagged in Visual mode', async () => {
   const user = userEvent.setup()
   render(<ModelMappingEditor value='{"alias":[]}' onChange={vi.fn()} />)

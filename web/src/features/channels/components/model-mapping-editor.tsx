@@ -37,6 +37,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   extractModelMappingCandidates,
   isModelMappingValue,
+  parseModelMapping,
   summarizeModelMappingCandidates,
 } from '../lib'
 
@@ -241,18 +242,18 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     if (updatedRows.length === 0) {
       return ''
     }
-    const obj: Record<string, string | string[]> = {}
+    const entries: [string, string | string[]][] = []
     updatedRows.forEach((row) => {
       if (!row.from.trim()) return
       if (row.targets) {
         // Emit the raw array as-is: order, duplicates and empty strings matter
         // because they change the backend's deterministic selection.
-        obj[row.from.trim()] = [...row.targets]
+        entries.push([row.from.trim(), [...row.targets]])
       } else {
-        obj[row.from.trim()] = row.to.trim()
+        entries.push([row.from.trim(), row.to.trim()])
       }
     })
-    return JSON.stringify(obj, null, 2)
+    return JSON.stringify(Object.fromEntries(entries), null, 2)
   }
 
   const applyDraftRequest = useEffectEvent(() => {
@@ -266,7 +267,10 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         // Candidate-array rows have no editable inputs in Visual mode. Switch
         // to the JSON editor while keeping the current configuration intact,
         // so a draft request never silently does nothing or duplicates the row.
-        if (getDuplicateSources(rows).length === 0) {
+        if (
+          getDuplicateSources(rows).length === 0 &&
+          parseModelMapping(jsonValue) !== null
+        ) {
           const json = convertRowsToJson(rows)
           setJsonValue(json)
           lastEmittedRef.current = json

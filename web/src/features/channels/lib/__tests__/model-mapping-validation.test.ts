@@ -64,16 +64,27 @@ test('parseModelMapping returns null for non-object or invalid values', () => {
   expect(parseModelMapping('{"a":{}}')).toBeNull()
 })
 
-test('candidates are trimmed, empty items dropped, and order/duplicates kept', () => {
+test('parseModelMapping keeps __proto__ as an ordinary key', () => {
+  const parsed = parseModelMapping('{"__proto__":["up-a","up-b"]}')
+  expect(parsed).not.toBeNull()
+  expect(Object.keys(parsed as object)).toEqual(['__proto__'])
+  expect(Object.entries(parsed as object)).toEqual([
+    ['__proto__', ['up-a', 'up-b']],
+  ])
+})
+
+test('string candidates are trimmed and array candidates keep their raw names', () => {
   expect(extractModelMappingCandidates(' up ')).toEqual(['up'])
+  expect(extractModelMappingCandidates('   ')).toEqual([])
   expect(extractModelMappingCandidates('')).toEqual([])
   expect(extractModelMappingCandidates([' b ', 'a', '', '  ', 'b'])).toEqual([
-    'b',
+    ' b ',
     'a',
+    '  ',
     'b',
   ])
   expect(extractModelMappingCandidates([])).toEqual([])
-  expect(extractModelMappingCandidates(['', '  '])).toEqual([])
+  expect(extractModelMappingCandidates([''])).toEqual([])
 })
 
 test('summary shows the first candidate plus the remaining count', () => {
@@ -88,13 +99,15 @@ test('source models only count keys with at least one effective candidate', () =
     alias: ['a', 'b'],
     plain: 'c',
     empty: [],
-    blanks: ['', '   '],
+    blankStrings: ['', ''],
     ' padded ': [' d '],
+    spaces: ['   '],
   })
   expect(extractMappingSourceModels(mapping)).toEqual([
     'alias',
     'plain',
     'padded',
+    'spaces',
   ])
   expect(extractMappingSourceModels('{"empty":[]}')).toEqual([])
   expect(extractMappingSourceModels('invalid')).toEqual([])
