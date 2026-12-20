@@ -723,6 +723,43 @@ func TestConvertRequestResponsesToGeminiKeepsCustomToolHistory(t *testing.T) {
 	})
 }
 
+func TestConvertRequestResponsesToGeminiReportsOmittedFields(t *testing.T) {
+	include := mustRawMessage(t, []string{"reasoning.encrypted_content"})
+	key := mustRawMessage(t, "synthetic-cache-prefix")
+	for _, tc := range []struct {
+		name              string
+		include, cacheKey json.RawMessage
+		paths             []string
+	}{
+		{name: "absent"},
+		{name: "null", include: json.RawMessage("null"), cacheKey: json.RawMessage("null")},
+		{name: "empty", include: json.RawMessage("[ ]"), cacheKey: mustRawMessage(t, "")},
+		{name: "include", include: include, paths: []string{"include"}},
+		{name: "cache key", cacheKey: key, paths: []string{"prompt_cache_key"}},
+		{name: "both", include: include, cacheKey: key, paths: []string{"include", "prompt_cache_key"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := ConvertRequest(nil, nil, types.RelayFormatGemini, &dto.OpenAIResponsesRequest{
+				Model:          "gemini-test",
+				Input:          mustRawMessage(t, "hello"),
+				Include:        tc.include,
+				PromptCacheKey: tc.cacheKey,
+			})
+			require.NoError(t, err)
+			gemini, ok := result.Value.(*dto.GeminiChatRequest)
+			require.True(t, ok)
+			assert.Empty(t, gemini.CachedContent)
+			var paths []string
+			for _, diagnostic := range result.Diagnostics {
+				paths = append(paths, diagnostic.Path)
+				assert.Equal(t, types.ConversionDiagnosticWarning, diagnostic.Severity)
+				assert.NotContains(t, diagnostic.Message, "synthetic-cache-prefix")
+			}
+			assert.ElementsMatch(t, tc.paths, paths)
+		})
+	}
+}
+
 func TestConvertRequestResponsesToGeminiUsesDirectConverter(t *testing.T) {
 	info := &convmeta.Values{
 		Options:             &convmeta.Options{Gemini: convmeta.GeminiOptions{FunctionCallThoughtSignatureEnabled: true}},

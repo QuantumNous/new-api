@@ -28,6 +28,25 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 	if err := ValidateRequestChatUnsupportedFields(req); err != nil {
 		return nil, err
 	}
+	if rawJSONPresent(req.Include) {
+		var include []string
+		if err := kitutil.Unmarshal(req.Include, &include); err != nil || len(include) > 0 {
+			convdiag.Add(c, types.ConversionDiagnostic{
+				Code:     "include_omitted",
+				Path:     "include",
+				Message:  "Gemini GenerateContent cannot select additional Responses output fields",
+				Severity: types.ConversionDiagnosticWarning,
+			})
+		}
+	}
+	if kitutil.JsonRawMessageToString(req.PromptCacheKey) != "" {
+		convdiag.Add(c, types.ConversionDiagnostic{
+			Code:     "prompt_cache_key_omitted",
+			Path:     "prompt_cache_key",
+			Message:  "Gemini cachedContent requires a cached content resource name and cannot use a Responses prompt cache key",
+			Severity: types.ConversionDiagnosticWarning,
+		})
+	}
 
 	geminiRequest := &dto.GeminiChatRequest{
 		GenerationConfig: dto.GeminiChatGenerationConfig{
