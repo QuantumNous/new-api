@@ -50,6 +50,10 @@ func TestPluginLoginRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/plugin_credentials", authz.ChannelRead, controller.GetPluginCredentials)
 }
 
+func TestMappingPreviewPermission(t *testing.T) {
+	assertChannelRoutePermission(t, http.MethodPost, "/upstream_updates/preview_mapping", authz.ChannelRead, controller.PreviewChannelModelMapping)
+}
+
 func TestChannelStatusRoutesRegisterWithoutConflict(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()

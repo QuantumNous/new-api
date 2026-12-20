@@ -30,9 +30,10 @@ import { Label } from '@/components/ui/label'
 import {
   ModelMappingEditor,
   type ModelMappingDraftRequest,
+  type MappingManagementProps,
 } from './model-mapping-editor'
 
-type ModelRedirectPanelProps = {
+type ModelRedirectPanelProps = MappingManagementProps & {
   defaultPosition: FloatingWindowPosition
   width: number
   onClose: () => void
@@ -96,6 +97,8 @@ export function ModelRedirectPanel(props: ModelRedirectPanelProps) {
       }
     >
       <ModelMappingEditor
+        managedMappings={props.managedMappings}
+        onMappingAction={props.onMappingAction}
         value={props.mappingValue}
         onChange={props.onMappingChange}
         onCommit={props.onMappingCommit}

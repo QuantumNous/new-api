@@ -59,6 +59,7 @@ type ModelCategoryProps = {
   onChange: (models: string[]) => void
   onRedirectModel?: (model: string) => void
   aliases?: Record<string, string>
+  showUpstreamTargets?: boolean
 }
 
 function ModelCategory(props: ModelCategoryProps) {
@@ -133,12 +134,24 @@ function ModelCategory(props: ModelCategoryProps) {
               {props.aliases?.[model] && (
                 <Badge
                   variant='outline'
-                  aria-label={t('Published as {{model}}', {
-                    model: props.aliases[model],
-                  })}
-                  title={t('Published as {{model}}', {
-                    model: props.aliases[model],
-                  })}
+                  aria-label={
+                    props.showUpstreamTargets
+                      ? t('Upstream target {{model}}', {
+                          model: props.aliases[model],
+                        })
+                      : t('Published as {{model}}', {
+                          model: props.aliases[model],
+                        })
+                  }
+                  title={
+                    props.showUpstreamTargets
+                      ? t('Upstream target {{model}}', {
+                          model: props.aliases[model],
+                        })
+                      : t('Published as {{model}}', {
+                          model: props.aliases[model],
+                        })
+                  }
                   className='max-w-40 shrink-0 truncate font-normal'
                 >
                   {props.aliases[model]}
@@ -190,8 +203,12 @@ type UpstreamModelSelectionProps = {
   summaryText?: string
   /** Renders a per-model action that starts a redirect for that model. */
   onRedirectModel?: (model: string) => void
-  /** Upstream model name to the request name it is published under. */
+  /**
+   * Maps upstream names to aliases, or aliases to upstream targets when
+   * showUpstreamTargets is enabled.
+   */
   aliases?: Record<string, string>
+  showUpstreamTargets?: boolean
 }
 
 export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
@@ -287,21 +304,19 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
             {props.summaryText ??
               t('Fetched {{count}} models', { count: props.models.length })}
           </span>
-          {search.trim().length > 0 && (
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              disabled={!categorized.filtered.length}
-              onClick={() =>
-                props.onChange([
-                  ...new Set([...props.selected, ...categorized.filtered]),
-                ])
-              }
-            >
-              {t('Select all matching models')}
-            </Button>
-          )}
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={!categorized.filtered.length}
+            onClick={() =>
+              props.onChange([
+                ...new Set([...props.selected, ...categorized.filtered]),
+              ])
+            }
+          >
+            {search.trim() ? t('Select all matching models') : t('Select all')}
+          </Button>
         </div>
       )}
       {showChanges ? (
@@ -351,6 +366,7 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
                 onChange={props.onChange}
                 onRedirectModel={props.onRedirectModel}
                 aliases={props.aliases}
+                showUpstreamTargets={props.showUpstreamTargets}
               />
             ))}
           </TabsContent>
@@ -369,6 +385,7 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
                   onChange={props.onChange}
                   onRedirectModel={props.onRedirectModel}
                   aliases={props.aliases}
+                  showUpstreamTargets={props.showUpstreamTargets}
                 />
               )
             )}
@@ -391,6 +408,7 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
                 onChange={props.onChange}
                 onRedirectModel={props.onRedirectModel}
                 aliases={props.aliases}
+                showUpstreamTargets={props.showUpstreamTargets}
               />
             </TabsContent>
           )}
@@ -407,6 +425,7 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
               onChange={props.onChange}
               onRedirectModel={props.onRedirectModel}
               aliases={props.aliases}
+              showUpstreamTargets={props.showUpstreamTargets}
             />
           ))}
           {!categorized.filtered.length && (

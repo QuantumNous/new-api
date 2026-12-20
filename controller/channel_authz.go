@@ -3,6 +3,9 @@ package controller
 import "github.com/QuantumNous/new-api/model"
 
 func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, requestData map[string]any) bool {
+	if len(channel.MappingActions) > 0 || (origin.ModelMappingManaged != nil && channel.ModelMapping != nil && channel.GetModelMapping() != origin.GetModelMapping()) {
+		return true
+	}
 	if _, ok := requestData["type"]; ok && channel.Type != origin.Type {
 		return true
 	}
@@ -61,6 +64,7 @@ func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, re
 // channelHasSensitiveChanges with a precise old-vs-new comparison; this set is
 // used to exclude them from the fail-closed scan for unknown fields.
 var channelSensitiveFields = map[string]struct{}{
+	"mapping_actions":     {},
 	"type":                {},
 	"key":                 {},
 	"base_url":            {},
@@ -82,16 +86,18 @@ var channelOperationalFields = map[string]struct{}{
 // channelReadOnlyFields lists server-managed/accounting fields that the general
 // channel edit endpoint must ignore even if a client sends them.
 var channelReadOnlyFields = map[string]struct{}{
-	"created_time":         {},
-	"test_time":            {},
-	"response_time":        {},
-	"balance":              {},
-	"balance_updated_time": {},
-	"used_quota":           {},
-	"balance_detail":       {},
+	"model_mapping_managed": {},
+	"created_time":          {},
+	"test_time":             {},
+	"response_time":         {},
+	"balance":               {},
+	"balance_updated_time":  {},
+	"used_quota":            {},
+	"balance_detail":        {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
+	channel.ModelMappingManaged = nil
 	if _, ok := requestData["created_time"]; ok {
 		channel.CreatedTime = 0
 	}

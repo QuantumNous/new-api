@@ -117,7 +117,24 @@ const (
 	AwsApiTypeMantle      AwsApiType = "mantle"
 )
 
+// UpstreamModelMappingRule derives published names from provider model IDs.
+type UpstreamModelMappingRule struct {
+	Enabled      bool     `json:"enabled"`
+	Type         string   `json:"type"`
+	Value        string   `json:"value,omitempty"`
+	Values       []string `json:"values,omitempty"`
+	Find         string   `json:"find,omitempty"`
+	ReplaceWith  string   `json:"replace_with,omitempty"`
+	KeepOriginal bool     `json:"keep_original,omitempty"`
+}
+
 type ChannelOtherSettings struct {
+	UpstreamModelMappingRule             *UpstreamModelMappingRule `json:"upstream_model_mapping_rule,omitempty"`
+	UpstreamModelUpdateAutoRemoveManaged bool                      `json:"upstream_model_update_auto_remove_managed,omitempty"`
+	// Only scheduled observations count towards automatic removal. Values are final upstream IDs.
+	UpstreamModelMappingMissing           map[string]string     `json:"upstream_model_mapping_missing,omitempty"`
+	UpstreamModelMappingPending           map[string]string     `json:"upstream_model_mapping_pending,omitempty"`
+	UpstreamModelMappingConflicts         []string              `json:"upstream_model_mapping_conflicts,omitempty"`
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析

@@ -53,7 +53,15 @@ export type ModelMappingDraftRequest = {
   token: number
 }
 
-type ModelMappingEditorProps = {
+export type MappingManagementProps = {
+  managedMappings?: import('../types').ManagedModelMappings
+  onMappingAction?: (
+    action: 'adopt' | 'release' | 'exclude',
+    alias: string,
+    target: string
+  ) => void
+}
+type ModelMappingEditorProps = MappingManagementProps & {
   value: string
   onChange: (value: string) => void
   disabled?: boolean
@@ -73,6 +81,7 @@ type ModelMappingEditorProps = {
 
 type MappingRow = {
   id: string
+  conflictsWithManaged?: boolean
   from: string
   to: string
 }
@@ -268,7 +277,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     if (updatedRows.length === 0) {
       return ''
     }
-    const obj: Record<string, string> = {}
+    const obj: Record<string, string> = Object.create(null)
     updatedRows.forEach((row) => {
       if (row.from.trim()) {
         obj[row.from.trim()] = row.to.trim()
@@ -316,7 +325,16 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     newValue: string
   ) => {
     const updatedRows = rows.map((row) =>
-      row.id === id ? { ...row, [field]: newValue } : row
+      row.id === id
+        ? {
+            ...row,
+            [field]: newValue,
+            conflictsWithManaged:
+              field === 'from'
+                ? Object.hasOwn(props.managedMappings ?? {}, newValue.trim())
+                : row.conflictsWithManaged,
+          }
+        : row
     )
     syncRows(updatedRows)
   }
@@ -410,7 +428,10 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               size='sm'
               className='h-auto p-0'
               onClick={handleFillTemplate}
-              disabled={props.disabled}
+              disabled={
+                props.disabled ||
+                Object.keys(props.managedMappings ?? {}).length > 0
+              }
             >
               {t('Fill Template')}
             </Button>
@@ -479,7 +500,11 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                     placeholder='gpt-3.5-turbo'
                     emptyText='No matching items'
                     allowCustomValue
-                    disabled={props.disabled}
+                    disabled={
+                      props.disabled ||
+                      (!row.conflictsWithManaged &&
+                        Object.hasOwn(props.managedMappings ?? {}, row.from))
+                    }
                     aria-label={t('Request Model Name')}
                   />
                   <ComboboxInput
@@ -492,7 +517,11 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                     placeholder='gpt-3.5-turbo-0125'
                     emptyText='No matching items'
                     allowCustomValue
-                    disabled={props.disabled}
+                    disabled={
+                      props.disabled ||
+                      (!row.conflictsWithManaged &&
+                        Object.hasOwn(props.managedMappings ?? {}, row.from))
+                    }
                     aria-label={t('Upstream Model Name')}
                   />
                   <Button
@@ -500,12 +529,88 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                     variant='ghost'
                     size='icon'
                     onClick={() => handleDeleteRow(row.id)}
-                    disabled={props.disabled}
+                    disabled={
+                      props.disabled ||
+                      (!row.conflictsWithManaged &&
+                        Object.hasOwn(props.managedMappings ?? {}, row.from))
+                    }
                     className='h-10 w-10'
                     aria-label={t('Delete mapping')}
                   >
                     <Trash2 className='h-4 w-4' aria-hidden='true' />
                   </Button>
+                  {props.managedMappings &&
+                    !row.conflictsWithManaged &&
+                    row.from &&
+                    row.to && (
+                      <div className='text-muted-foreground col-span-full flex flex-wrap items-center gap-2 text-xs'>
+                        {Object.hasOwn(props.managedMappings, row.from) ? (
+                          <>
+                            <span>
+                              {props.managedMappings[row.from]?.source ===
+                              'batch'
+                                ? t('Batch mapping')
+                                : t('Automatic mapping')}
+                            </span>
+                            {props.onMappingAction && !jsonError && (
+                              <>
+                                <Button
+                                  size='sm'
+                                  type='button'
+                                  variant='outline'
+                                  disabled={props.disabled}
+                                  onClick={() =>
+                                    props.onMappingAction?.(
+                                      'release',
+                                      row.from,
+                                      row.to
+                                    )
+                                  }
+                                >
+                                  {t('Convert to manual mapping')}
+                                </Button>
+                                <Button
+                                  size='sm'
+                                  type='button'
+                                  variant='ghost'
+                                  disabled={props.disabled}
+                                  onClick={() =>
+                                    props.onMappingAction?.(
+                                      'exclude',
+                                      row.from,
+                                      row.to
+                                    )
+                                  }
+                                >
+                                  {t('Exclude from automatic mapping')}
+                                </Button>
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span>{t('Manual mapping')}</span>
+                            {props.onMappingAction && !jsonError && (
+                              <Button
+                                size='sm'
+                                type='button'
+                                variant='ghost'
+                                disabled={props.disabled}
+                                onClick={() =>
+                                  props.onMappingAction?.(
+                                    'adopt',
+                                    row.from,
+                                    row.to
+                                  )
+                                }
+                              >
+                                {t('Track upstream changes')}
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                 </div>
               ))}
               {visibleRows.length === 0 && (
@@ -534,6 +639,13 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
           </Button>
         </TabsContent>
         <TabsContent value='json' className='space-y-2'>
+          {Object.keys(props.managedMappings ?? {}).length > 0 && (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Release managed aliases before editing JSON. Manual mappings can still be edited in the table.'
+              )}
+            </p>
+          )}
           <p className='text-muted-foreground text-sm'>
             {t(
               'JSON keys are request model names; values are upstream model names.'
@@ -543,7 +655,10 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
             value={jsonValue}
             onChange={handleJsonChange}
             placeholder='{"request-model": "upstream-model"}'
-            disabled={props.disabled}
+            disabled={
+              props.disabled ||
+              Boolean(Object.keys(props.managedMappings ?? {}).length)
+            }
             className={jsonError ? 'border-destructive' : undefined}
             aria-invalid={Boolean(jsonError)}
             ariaLabel={t('Model Mapping')}

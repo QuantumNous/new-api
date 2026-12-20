@@ -27,6 +27,99 @@ import zh from '@/i18n/locales/zh.json'
 
 import { ModelMappingEditor } from '../model-mapping-editor'
 
+test('managed entries show their origin and require release before editing', async () => {
+  const user = userEvent.setup()
+  const onAction = vi.fn()
+  const { rerender } = render(
+    <ModelMappingEditor
+      value='{"A/demo":"demo"}'
+      onChange={vi.fn()}
+      managedMappings={{ 'A/demo': { source: 'batch', target: 'demo' } }}
+      onMappingAction={onAction}
+    />
+  )
+  expect(screen.getByText('Batch mapping')).toBeVisible()
+  expect(
+    screen.getByRole('combobox', { name: 'Request Model Name' })
+  ).toBeDisabled()
+  expect(
+    screen.getByRole('combobox', { name: 'Upstream Model Name' })
+  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Fill Template' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Delete mapping' })).toBeDisabled()
+  await user.click(
+    screen.getByRole('button', { name: 'Convert to manual mapping' })
+  )
+  expect(onAction).toHaveBeenCalledWith('release', 'A/demo', 'demo')
+  rerender(
+    <ModelMappingEditor
+      value='{"A/demo":"demo"}'
+      onChange={vi.fn()}
+      managedMappings={{}}
+    />
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Request Model Name' })
+  ).toBeEnabled()
+  expect(
+    screen.getByRole('combobox', { name: 'Upstream Model Name' })
+  ).toBeEnabled()
+})
+
+test('a draft matching an automatic alias can be corrected without unlocking the original row', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <ModelMappingEditor
+      value='{"A/demo":"demo"}'
+      onChange={onChange}
+      managedMappings={{ 'A/demo': { source: 'rule', target: 'demo' } }}
+      onMappingAction={vi.fn()}
+    />
+  )
+  const original = screen.getByDisplayValue('A/demo')
+  await user.click(screen.getByRole('button', { name: 'Add Mapping' }))
+  await user.keyboard('A/demo')
+  expect(screen.getByText(/Duplicate source model mappings/)).toBeVisible()
+  expect(screen.getByText('Automatic mapping')).toBeVisible()
+  expect(original).toBeDisabled()
+  expect(
+    screen.queryByRole('button', { name: 'Convert to manual mapping' })
+  ).not.toBeInTheDocument()
+
+  await user.keyboard('-alt')
+  expect(
+    screen.queryByText(/Duplicate source model mappings/)
+  ).not.toBeInTheDocument()
+  expect(screen.getByDisplayValue('A/demo-alt')).toBeEnabled()
+  await user.type(screen.getByDisplayValue(''), 'other')
+  expect(onChange).toHaveBeenLastCalledWith(
+    '{\n  "A/demo": "demo",\n  "A/demo-alt": "other"\n}'
+  )
+})
+
+test('JSON editing stays disabled until the last managed alias is released', async () => {
+  const user = userEvent.setup()
+  const props = {
+    value: '{"A/demo":"demo","custom":"other"}',
+    onChange: vi.fn(),
+  }
+  const view = render(
+    <ModelMappingEditor
+      {...props}
+      managedMappings={{ 'A/demo': { source: 'rule', target: 'demo' } }}
+    />
+  )
+  expect(screen.getByDisplayValue('other')).toBeEnabled()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toBeDisabled()
+  expect(screen.getByText(/Release managed aliases/)).toBeVisible()
+
+  view.rerender(<ModelMappingEditor {...props} managedMappings={{}} />)
+  expect(screen.getByRole('textbox', { name: 'Model Mapping' })).toBeEnabled()
+  expect(screen.queryByText(/Release managed aliases/)).not.toBeInTheDocument()
+})
+
 test('external mapping changes update the editor without emitting an edit', () => {
   const onChange = vi.fn()
   const view = render(

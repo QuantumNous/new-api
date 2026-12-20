@@ -24,6 +24,45 @@ import {
 } from '../model-mapping-rules'
 
 describe('deriveModelMappingPairs', () => {
+  test('protects upstream names from generated aliases', () => {
+    expect(
+      deriveModelMappingPairs(
+        ['vendor/gpt', 'gpt', 'vendor/o3'],
+        'upstream',
+        { type: 'strip-prefix', values: 'vendor/' },
+        true
+      )
+    ).toEqual({
+      pairs: [{ from: 'o3', to: 'vendor/o3' }],
+      unchanged: ['gpt'],
+      conflicts: ['vendor/gpt'],
+    })
+  })
+
+  test('keeps request-side names when skipping ambiguous pairs', () => {
+    expect(
+      deriveModelMappingPairs(
+        ['gpt'],
+        'request',
+        { type: 'add-prefix', value: 'vendor/' },
+        true
+      )
+    ).toEqual({
+      pairs: [{ from: 'gpt', to: 'vendor/gpt' }],
+      unchanged: [],
+      conflicts: [],
+    })
+  })
+
+  test('dollar substitution patterns are literal upstream alias text', () => {
+    expect(
+      deriveModelMappingPairs(['gpt-6'], 'upstream', {
+        type: 'replace',
+        find: 'gpt',
+        replaceWith: '$&',
+      }).pairs
+    ).toEqual([{ from: '$&-6', to: 'gpt-6' }])
+  })
   test('stripping one of several suffixes from upstream names yields request-to-upstream pairs and skips unchanged models', () => {
     expect(
       deriveModelMappingPairs(
@@ -98,6 +137,22 @@ describe('deriveModelMappingPairs', () => {
 })
 
 describe('mergeModelMappingPairs', () => {
+  test('protected merges preserve manual targets and remain idempotent', () => {
+    const pairs = [
+      { from: 'mine', to: 'raw' },
+      { from: 'A/raw', to: 'raw' },
+    ]
+    const result = mergeModelMappingPairs(
+      '{"mine":"custom"}',
+      pairs,
+      'preserve-existing'
+    )
+    if (result === null) throw new Error('Expected a merged mapping')
+    expect(JSON.parse(result)).toEqual({ mine: 'custom', 'A/raw': 'raw' })
+    expect(mergeModelMappingPairs(result, pairs, 'preserve-existing')).toBe(
+      result
+    )
+  })
   test('appends new request names and updates existing ones in place', () => {
     expect(
       mergeModelMappingPairs('{"gpt-4o":"old","o3":"o3-all"}', [

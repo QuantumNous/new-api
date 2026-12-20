@@ -27,14 +27,27 @@ import {
   getServerErrorMessage,
 } from '@/lib/server-error-message'
 
+import {
+  deriveModelMappingPairs,
+  type ModelMappingRule,
+} from '../lib/model-mapping-rules'
 import { normalizeModelList } from '../lib/upstream-update-utils'
+import type { ChannelOtherSettings } from '../types'
 
 const upstreamUpdateRequestConfig = {
   skipBusinessError: true,
   skipErrorHandler: true,
 } satisfies ApiRequestConfig
 
-type UpstreamUpdateChannel = { id: number; name?: string }
+type UpstreamUpdateChannel = {
+  id: number
+  models?: string
+  model_mapping?: string | null
+  keep_original?: boolean
+  name?: string
+  settings?: string | null
+  model_mapping_managed?: string | null
+}
 
 type UpstreamUpdateResult = {
   addedModels: string[]
@@ -56,6 +69,11 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   const [channel, setChannel] = useState<UpstreamUpdateChannel | null>(null)
   const [addModels, setAddModels] = useState<string[]>([])
   const [removeModels, setRemoveModels] = useState<string[]>([])
+  const [managedTargets, setManagedTargets] = useState<Record<string, string>>(
+    {}
+  )
+  const [aliases, setAliases] = useState<Record<string, string>>({})
+  const [conflicts, setConflicts] = useState<string[]>([])
   const [preferredTab, setPreferredTab] = useState<'add' | 'remove'>('add')
   const [applyLoading, setApplyLoading] = useState(false)
   const [detectLoading, setDetectLoading] = useState(false)
@@ -89,6 +107,39 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       setApplyError(null)
       setResult(null)
       setChannel(record)
+      setAliases({})
+      try {
+        const saved: ChannelOtherSettings = JSON.parse(record.settings || '{}')
+        const rule = saved.upstream_model_mapping_rule
+        if (rule) setChannel({ ...record, keep_original: rule.keep_original })
+        if (rule?.enabled) {
+          let naming: ModelMappingRule
+          switch (rule.type) {
+            case 'replace':
+              naming = {
+                type: rule.type,
+                find: rule.find ?? '',
+                replaceWith: rule.replace_with ?? '',
+              }
+              break
+            case 'strip-prefix':
+            case 'strip-suffix':
+              naming = { type: rule.type, values: rule.values?.join(',') ?? '' }
+              break
+            default:
+              naming = { type: rule.type, value: rule.value ?? '' }
+          }
+          const { pairs } = deriveModelMappingPairs(normAdd, 'upstream', naming)
+          setAliases(
+            Object.fromEntries(pairs.map(({ from, to }) => [to, from]))
+          )
+        }
+        setManagedTargets(saved.upstream_model_mapping_pending ?? {})
+        setConflicts(saved.upstream_model_mapping_conflicts ?? [])
+      } catch {
+        setManagedTargets({})
+        setConflicts([])
+      }
       setAddModels(normAdd)
       setRemoveModels(normRemove)
       setPreferredTab(tab)
@@ -141,6 +192,8 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       try {
         const res = await api.post<
           UpstreamUpdateResponse<{
+            published_models?: string[]
+            unpublished_models?: string[]
             added_models: string[] | null
             removed_models: string[] | null
             remaining_models: string[] | null
@@ -153,6 +206,16 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
             add_models: normSelectedAdd,
             ignore_models: [],
             remove_models: normSelectedRemove,
+            managed_targets: managedTargets,
+            aliases,
+            ...(channel.models !== undefined && {
+              preview: {
+                models: channel.models,
+                model_mapping: channel.model_mapping,
+                model_mapping_managed: channel.model_mapping_managed,
+                keep_original: !!channel.keep_original,
+              },
+            }),
           },
           upstreamUpdateRequestConfig
         )
@@ -161,8 +224,12 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
         }
         const data = res.data.data
         setResult({
-          addedModels: normalizeModelList(data.added_models ?? []),
-          removedModels: normalizeModelList(data.removed_models ?? []),
+          addedModels: normalizeModelList(
+            data.published_models ?? data.added_models ?? []
+          ),
+          removedModels: normalizeModelList(
+            data.unpublished_models ?? data.removed_models ?? []
+          ),
           remainingModels: normalizeModelList(data.remaining_models ?? []),
           remainingRemoveModels: normalizeModelList(
             data.remaining_remove_models ?? []
@@ -182,6 +249,8 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       channel,
       addModels,
       removeModels,
+      managedTargets,
+      aliases,
       detectLoading,
       detectError,
       applyError,
@@ -242,6 +311,13 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       try {
         const res = await api.post<
           UpstreamUpdateResponse<{
+            model_mapping_managed?: string | null
+            models?: string
+            model_mapping?: string | null
+            keep_original?: boolean
+            managed_targets?: Record<string, string>
+            aliases?: Record<string, string>
+            conflicts?: string[]
             add_models: string[] | null
             remove_models: string[] | null
           }>
@@ -254,6 +330,16 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
         if (!res.data?.success || !res.data.data) {
           throw createServerError(res.data, t('Detection failed'))
         }
+        setChannel({
+          ...ch,
+          models: res.data.data.models ?? ch.models,
+          model_mapping: res.data.data.model_mapping,
+          keep_original: res.data.data.keep_original,
+          model_mapping_managed: res.data.data.model_mapping_managed,
+        })
+        setManagedTargets(res.data.data.managed_targets ?? {})
+        setAliases(res.data.data.aliases ?? {})
+        setConflicts(res.data.data.conflicts ?? [])
         const added = normalizeModelList(res.data.data.add_models ?? [])
         setAddModels(added)
         setRemoveModels(normalizeModelList(res.data.data.remove_models ?? []))
@@ -306,6 +392,9 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   return useMemo(
     () => ({
       showModal,
+      managedTargets,
+      aliases,
+      conflicts,
       channel,
       addModels,
       removeModels,
@@ -327,6 +416,9 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
     }),
     [
       showModal,
+      managedTargets,
+      aliases,
+      conflicts,
       channel,
       addModels,
       removeModels,

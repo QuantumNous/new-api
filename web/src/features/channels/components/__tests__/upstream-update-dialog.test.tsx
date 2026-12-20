@@ -80,6 +80,84 @@ function UpstreamUpdateHarness(props: { refresh?: () => Promise<void> }) {
 }
 
 describe('upstream update preview', () => {
+  test.each([
+    ['manual', 2],
+    ['manual,new', 1],
+  ] as const)(
+    'counts only newly published names when existing models are %s',
+    async (models, count) => {
+      const user = userEvent.setup()
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            models,
+            keep_original: true,
+            aliases: { new: 'A/new' },
+            add_models: ['new'],
+            remove_models: [],
+          },
+        },
+      })
+      render(<UpstreamUpdateHarness />)
+      await user.click(screen.getByRole('button', { name: 'Detect' }))
+      await user.click(
+        await screen.findByRole('button', { name: 'Review selected changes' })
+      )
+      const confirm = within(await screen.findByRole('alertdialog'))
+      expect(confirm.getByText('A/new → new')).toBeVisible()
+      expect(
+        confirm.getByText(`Add ${count} models and remove 0 models`)
+      ).toBeVisible()
+      expect(confirm.queryAllByText('new')).toHaveLength(count - 1)
+    }
+  )
+
+  test.each([
+    ['A/old,old', '{"A/old":"old"}', 'old', true],
+    ['A/old', '{"A/old":"old"}', 'old', false],
+    ['A/old,old', '{"A/old":"old","old":"other"}', 'other', false],
+    ['A/old,old,B', '{"A/old":"old","B":"other"}', 'old', true],
+    ['A/old,old,B', '{"A/old":"old","B":"old"}', 'old', false],
+  ] as const)(
+    'removal of A/old respects existing names %s and mappings %s',
+    async (models, mapping, target, removesOriginal) => {
+      const user = userEvent.setup()
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            add_models: [],
+            models,
+            model_mapping: mapping,
+            remove_models: ['A/old'],
+            managed_targets: { 'A/old': target },
+            model_mapping_managed: JSON.stringify({
+              'A/old': { source: 'rule', target: 'old', owns_original: true },
+              ...(models.endsWith(',B') && {
+                B: { source: 'batch', target: 'old' },
+              }),
+            }),
+          },
+        },
+      })
+      render(<UpstreamUpdateHarness />)
+      await user.click(screen.getByRole('button', { name: 'Detect' }))
+      expect(
+        await screen.findByRole('checkbox', { name: 'A/old' })
+      ).not.toBeChecked()
+      expect(screen.getByLabelText(`Upstream target ${target}`)).toBeVisible()
+      await user.click(screen.getByRole('checkbox', { name: 'A/old' }))
+      await user.click(
+        screen.getByRole('button', { name: 'Review selected changes' })
+      )
+      const confirm = within(await screen.findByRole('alertdialog'))
+      expect(confirm.getByText(`A/old → ${target}`)).toBeVisible()
+      expect(confirm.queryAllByText('old')).toHaveLength(
+        removesOriginal ? 1 : 0
+      )
+    }
+  )
   test('detecting changes opens a preview without applying them', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue(detectionResponse)
     const { result } = renderHook(() =>
@@ -177,6 +255,8 @@ describe('upstream update preview', () => {
         add_models: ['gpt-new'],
         remove_models: ['gpt-old'],
         ignore_models: [],
+        managed_targets: {},
+        aliases: {},
       },
       expect.anything()
     )

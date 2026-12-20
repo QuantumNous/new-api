@@ -49,6 +49,7 @@ import {
   type ModelMappingPair,
   type ModelMappingRule,
 } from '../lib'
+import type { UpstreamModelMappingRule } from '../types'
 import { UpstreamModelSelection } from './upstream-model-selection'
 
 /** Where the selectable names come from. */
@@ -58,6 +59,9 @@ export type ModelMappingBatchResult = {
   pairs: ModelMappingPair[]
   /** Publish the request names and drop the raw upstream names from the model list. */
   syncModels: boolean
+  scope?: 'selected' | 'all-upstream'
+  trackUpstream?: boolean
+  rule?: UpstreamModelMappingRule
 }
 
 type ModelMappingBatchDialogProps = {
@@ -66,6 +70,9 @@ type ModelMappingBatchDialogProps = {
   upstreamModels?: string[]
   channelModels: string[]
   initialSource?: ModelMappingBatchSource
+  existingRule?: UpstreamModelMappingRule | null
+  canManage?: boolean
+  onFetch?: () => void
   onApply: (result: ModelMappingBatchResult) => void
 }
 
@@ -77,17 +84,26 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
   const [source, setSource] = useState<ModelMappingBatchSource>(() =>
     hasUpstream ? (props.initialSource ?? 'upstream') : 'channel'
   )
-  // Opening a batch action never opts models into a change on the user's behalf.
-  const [selected, setSelected] = useState<string[]>([])
+  // New batches start with no selection. Saved rules cover all upstream models.
+  const [picked, setSelected] = useState<string[]>([])
+  const [all, setAll] = useState(Boolean(props.existingRule))
+  const [track, setTrack] = useState(true)
+  const [keep, setKeep] = useState(props.existingRule?.keep_original ?? false)
+  const selected = all ? upstreamModels : picked
   const [direction, setDirection] = useState<ModelMappingDirection>(
-    source === 'upstream' ? 'upstream' : 'request'
+    props.existingRule || source === 'upstream' ? 'upstream' : 'request'
   )
   const [ruleType, setRuleType] = useState<ModelMappingRule['type']>(
-    direction === 'upstream' ? 'strip-suffix' : 'add-suffix'
+    props.existingRule?.type ??
+      (direction === 'upstream' ? 'strip-suffix' : 'add-suffix')
   )
-  const [affix, setAffix] = useState('')
-  const [find, setFind] = useState('')
-  const [replaceWith, setReplaceWith] = useState('')
+  const [affix, setAffix] = useState(
+    props.existingRule?.value ?? props.existingRule?.values?.join(',') ?? ''
+  )
+  const [find, setFind] = useState(props.existingRule?.find ?? '')
+  const [replaceWith, setReplaceWith] = useState(
+    props.existingRule?.replace_with ?? ''
+  )
   const [syncModels, setSyncModels] = useState(true)
   const candidates =
     source === 'upstream' ? upstreamModels : props.channelModels
@@ -101,11 +117,34 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
     return { type: 'replace', find, replaceWith }
   }, [ruleType, affix, find, replaceWith])
   const derivation = useMemo(
-    () => deriveModelMappingPairs(selected, direction, rule),
-    [selected, direction, rule]
+    () => deriveModelMappingPairs(selected, direction, rule, all),
+    [selected, direction, rule, all]
   )
-  const hasRule =
-    ruleType === 'replace' ? find.length > 0 : affix.trim().length > 0
+  const canTrack =
+    props.canManage === true ||
+    (props.canManage !== false &&
+      hasUpstream &&
+      derivation.pairs.every((pair) => upstreamModels.includes(pair.to)))
+  const persistentRule: UpstreamModelMappingRule = {
+    type: ruleType,
+    enabled: true,
+    keep_original: keep,
+  }
+  if ('values' in rule) {
+    persistentRule.values = rule.values
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean)
+  }
+  if ('value' in rule) persistentRule.value = rule.value
+  if ('find' in rule) {
+    persistentRule.find = find
+    persistentRule.replace_with = replaceWith
+  }
+  const hasAffix = persistentRule.values
+    ? persistentRule.values.length > 0
+    : affix.trim().length > 0
+  const hasRule = ruleType === 'replace' ? find.trim().length > 0 : hasAffix
   const isPrefix = ruleType === 'add-prefix' || ruleType === 'strip-prefix'
   const isStrip = ruleType === 'strip-prefix' || ruleType === 'strip-suffix'
   const ruleOptions: Array<{ value: ModelMappingRule['type']; label: string }> =
@@ -138,16 +177,26 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
           </Button>
           <Button
             type='button'
-            disabled={!hasRule || derivation.pairs.length === 0}
+            disabled={
+              !hasRule || (all ? !hasUpstream : derivation.pairs.length === 0)
+            }
             onClick={() => {
               props.onApply({
                 pairs: derivation.pairs,
+                ...(all
+                  ? { scope: 'all-upstream' as const, rule: persistentRule }
+                  : {}),
+                ...(!all && canTrack && track ? { trackUpstream: true } : {}),
                 syncModels: direction === 'upstream' && syncModels,
               })
               props.onOpenChange(false)
             }}
           >
-            {t('Add {{count}} mapping(s)', { count: derivation.pairs.length })}
+            {all
+              ? t('Apply rule')
+              : t('Add {{count}} mapping(s)', {
+                  count: derivation.pairs.length,
+                })}
           </Button>
         </>
       }
@@ -162,6 +211,7 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
           className='sm:grid-cols-2'
           onValueChange={(value) => {
             if (value !== 'upstream' && value !== 'request') return
+            setAll(false)
             setDirection(value)
             setRuleType(value === 'upstream' ? 'strip-suffix' : 'add-suffix')
             setAffix('')
@@ -209,6 +259,46 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
           </FieldLabel>
         </RadioGroup>
       </FieldSet>
+      {direction === 'upstream' && props.canManage !== false && (
+        <FieldSet>
+          <FieldLegend variant='label'>{t('Scope')}</FieldLegend>
+          <RadioGroup
+            aria-label={t('Scope')}
+            value={all ? 'all' : 'selected'}
+            onValueChange={(v) => {
+              setAll(v === 'all')
+              if (v === 'all') {
+                setSelected([])
+                setSource('upstream')
+                setRuleType('add-prefix')
+                setAffix('')
+              }
+            }}
+            className='sm:grid-cols-2'
+          >
+            <FieldLabel>
+              <RadioGroupItem value='selected' />
+              {t('Selected models only')}
+            </FieldLabel>
+            <FieldLabel>
+              <RadioGroupItem value='all' disabled={!hasUpstream} />
+              {t('All upstream models')}
+            </FieldLabel>
+          </RadioGroup>
+          {!hasUpstream && props.onFetch && (
+            <Button type='button' variant='outline' onClick={props.onFetch}>
+              {t('Fetch upstream models')}
+            </Button>
+          )}
+          {all && (
+            <FieldDescription>
+              {t(
+                'Apply this rule to current and future upstream models. Manual aliases are preserved.'
+              )}
+            </FieldDescription>
+          )}
+        </FieldSet>
+      )}
       <div className='grid gap-6 md:grid-cols-2'>
         <section
           aria-labelledby={`${id}-models`}
@@ -219,7 +309,7 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
               ? t('1. Select upstream models')
               : t('1. Select models users call')}
           </h3>
-          {hasUpstream && (
+          {!all && hasUpstream && (
             <Tabs
               value={source}
               onValueChange={(value) => {
@@ -252,19 +342,29 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
               </TabsList>
             </Tabs>
           )}
-          <UpstreamModelSelection
-            key={source}
-            models={candidates}
-            selected={selected}
-            existingModels={candidates}
-            onChange={setSelected}
-            showChanges={false}
-            summaryText={
-              source === 'channel'
-                ? t('Current models: {{count}}', { count: candidates.length })
-                : undefined
-            }
-          />
+          {all ? (
+            <div className='max-h-64 overflow-auto text-sm'>
+              {upstreamModels.map((name) => (
+                <div key={name} className='py-1 break-all'>
+                  {name}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <UpstreamModelSelection
+              key={source}
+              models={candidates}
+              selected={selected}
+              existingModels={candidates}
+              onChange={setSelected}
+              showChanges={false}
+              summaryText={
+                source === 'channel'
+                  ? t('Current models: {{count}}', { count: candidates.length })
+                  : undefined
+              }
+            />
+          )}
         </section>
         <section
           aria-labelledby={`${id}-naming`}
@@ -406,7 +506,31 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
               </p>
             )}
           </section>
-          {direction === 'upstream' && (
+          {all && (
+            <Field orientation='horizontal'>
+              <Checkbox
+                id={`${id}-keep`}
+                checked={keep}
+                onCheckedChange={(v) => setKeep(v === true)}
+              />
+              <FieldLabel htmlFor={`${id}-keep`}>
+                {t('Keep original model names')}
+              </FieldLabel>
+            </Field>
+          )}
+          {!all && canTrack && (
+            <Field orientation='horizontal'>
+              <Checkbox
+                id={`${id}-track`}
+                checked={track}
+                onCheckedChange={(v) => setTrack(v === true)}
+              />
+              <FieldLabel htmlFor={`${id}-track`}>
+                {t('Track upstream changes')}
+              </FieldLabel>
+            </Field>
+          )}
+          {!all && direction === 'upstream' && (
             <Field orientation='horizontal'>
               <Checkbox
                 id={`${id}-sync`}

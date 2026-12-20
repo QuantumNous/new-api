@@ -26,12 +26,122 @@ import fr from '@/i18n/locales/fr.json'
 
 import { ModelMappingBatchDialog } from '../model-mapping-batch-dialog'
 
+test('channel selections can opt out of batch tracking without using local names as the entire upstream', async () => {
+  const user = userEvent.setup()
+  const onApply = vi.fn()
+  render(
+    <ModelMappingBatchDialog
+      open
+      canManage
+      onOpenChange={vi.fn()}
+      channelModels={['gpt-4o']}
+      onApply={onApply}
+    />
+  )
+  await user.click(
+    screen.getByRole('radio', { name: 'Create aliases for users' })
+  )
+  expect(
+    screen.getByRole('radio', { name: 'All upstream models' })
+  ).toHaveAttribute('aria-disabled', 'true')
+  await user.click(
+    screen.getByRole('radio', { name: 'Change upstream model names' })
+  )
+  const track = screen.getByRole('checkbox', { name: 'Track upstream changes' })
+  expect(track).toBeChecked()
+  await user.click(track)
+  await user.click(screen.getByRole('checkbox', { name: 'gpt-4o' }))
+  await user.type(screen.getByRole('textbox', { name: 'Suffix' }), '-all')
+  await user.click(screen.getByRole('button', { name: 'Add 1 mapping(s)' }))
+  expect(onApply.mock.calls[0]?.[0]).not.toHaveProperty('trackUpstream')
+})
+
+test('automatic rules skip all collisions', () => {
+  const props = {
+    open: true,
+    channelModels: [],
+    upstreamModels: ['a/same', 'b/same'],
+    onApply: vi.fn(),
+    onOpenChange: vi.fn(),
+  }
+  render(
+    <ModelMappingBatchDialog
+      {...props}
+      canManage
+      existingRule={{
+        type: 'strip-prefix',
+        values: ['a/', 'b/'],
+        enabled: true,
+      }}
+    />
+  )
+  expect(
+    screen.queryByRole('list', { name: 'Preview' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByText(/2 model.s. skipped because/)).toBeVisible()
+})
+
+test('management permission is required for tracking', () => {
+  render(
+    <ModelMappingBatchDialog
+      open
+      channelModels={[]}
+      upstreamModels={['one']}
+      onApply={vi.fn()}
+      onOpenChange={vi.fn()}
+      canManage={false}
+    />
+  )
+  expect(
+    screen.queryByRole('radio', { name: 'All upstream models' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('checkbox', { name: 'Track upstream changes' })
+  ).not.toBeInTheDocument()
+})
+
+test('all upstream names stay in scope across categories and exclude local models', async () => {
+  const user = userEvent.setup()
+  const onApply = vi.fn()
+  render(
+    <ModelMappingBatchDialog
+      open
+      canManage
+      onOpenChange={vi.fn()}
+      upstreamModels={['gpt-4o', 'claude-sonnet']}
+      channelModels={['manual']}
+      onApply={onApply}
+    />
+  )
+  await user.click(screen.getByRole('radio', { name: 'All upstream models' }))
+  await user.type(screen.getByRole('textbox', { name: 'Prefix' }), 'A/')
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Keep original model names' })
+  )
+  const preview = screen.getByRole('list', { name: 'Preview' })
+  expect(preview).toHaveTextContent('A/gpt-4o')
+  expect(preview).toHaveTextContent('A/claude-sonnet')
+  expect(preview).not.toHaveTextContent('manual')
+  await user.click(screen.getByRole('button', { name: 'Apply rule' }))
+  expect(onApply).toHaveBeenCalledWith(
+    expect.objectContaining({
+      scope: 'all-upstream',
+      rule: expect.objectContaining({
+        type: 'add-prefix',
+        value: 'A/',
+        keep_original: true,
+      }),
+    })
+  )
+})
+
 test('creating user aliases starts unselected, previews request-to-upstream pairs, and skips unchanged names', async () => {
   const user = userEvent.setup()
   const onApply = vi.fn()
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={vi.fn()}
       upstreamModels={['gpt-4o-all', 'o3']}
       channelModels={['gpt-4o-all']}
@@ -69,6 +179,7 @@ test('creating user aliases starts unselected, previews request-to-upstream pair
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'gpt-4o', to: 'gpt-4o-all' }],
     syncModels: true,
+    trackUpstream: true,
   })
 })
 
@@ -78,6 +189,7 @@ test('changing upstream names preserves the request name and leaves model-list s
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={vi.fn()}
       channelModels={['gemini-2.5-flash']}
       onApply={onApply}
@@ -95,6 +207,7 @@ test('changing upstream names preserves the request name and leaves model-list s
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'gemini-2.5-flash', to: 'gemini-2.5-flash-all' }],
     syncModels: false,
+    trackUpstream: true,
   })
 })
 
@@ -104,6 +217,7 @@ test('switching the model list clears selection without changing the chosen task
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={vi.fn()}
       upstreamModels={['gpt-4o-all']}
       channelModels={['claude-all']}
@@ -125,6 +239,7 @@ test('switching the model list clears selection without changing the chosen task
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'claude', to: 'claude-all' }],
     syncModels: true,
+    trackUpstream: true,
   })
 })
 
@@ -134,6 +249,7 @@ test('creating aliases from channel models reports conflicts and allows opting o
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={vi.fn()}
       channelModels={['claude-all', 'claude-latest']}
       onApply={onApply}
@@ -161,6 +277,7 @@ test('creating aliases from channel models reports conflicts and allows opting o
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'claude', to: 'claude-all' }],
     syncModels: false,
+    trackUpstream: true,
   })
 })
 
@@ -170,6 +287,7 @@ test('the alias task can add a prefix and only shows fields for the selected rul
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={vi.fn()}
       upstreamModels={['gpt-4o']}
       channelModels={[]}
@@ -189,6 +307,7 @@ test('the alias task can add a prefix and only shows fields for the selected rul
   await user.click(screen.getByRole('button', { name: 'Add 1 mapping(s)' }))
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'team/gpt-4o', to: 'gpt-4o' }],
+    trackUpstream: true,
     syncModels: true,
   })
 })
@@ -204,6 +323,7 @@ test('replacement previews include every selected model even when several share 
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={vi.fn()}
       channelModels={models}
       onApply={onApply}
@@ -222,6 +342,7 @@ test('replacement previews include every selected model even when several share 
   expect(onApply).toHaveBeenCalledWith({
     pairs: models.map((from) => ({ from, to: from.replaceAll('-', '') })),
     syncModels: false,
+    trackUpstream: true,
   })
 })
 
@@ -232,6 +353,7 @@ test('cancelling after configuring a rule does not apply mappings', async () => 
   render(
     <ModelMappingBatchDialog
       open
+      canManage
       onOpenChange={onOpenChange}
       channelModels={['gpt-4o']}
       onApply={onApply}
@@ -251,6 +373,7 @@ test('long translated source labels wrap inside their row without covering the m
     <I18nextProvider i18n={i18n}>
       <ModelMappingBatchDialog
         open
+        canManage
         onOpenChange={vi.fn()}
         upstreamModels={['gpt-4o-all']}
         channelModels={['gpt-4o']}

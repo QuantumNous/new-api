@@ -1940,6 +1940,30 @@ test('an invalid edit switches categories and replaces configured styling with t
   ).not.toBeInTheDocument()
 })
 
+test('reselecting a removed local model does not apply the active upstream rule', async () => {
+  const user = userEvent.setup()
+  editingChannel.settings = JSON.stringify({
+    upstream_model_mapping_rule: {
+      type: 'add-prefix',
+      value: 'A/',
+      enabled: true,
+    },
+  })
+  const post = vi.spyOn(api, 'post')
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await user.click(
+    await screen.findByRole('tab', { name: 'Removed Models (1)' })
+  )
+  const checkbox = screen.getByRole('checkbox', { name: 'custom-model' })
+  await user.click(checkbox)
+  expect(checkbox).not.toBeChecked()
+  await user.click(checkbox)
+  expect(checkbox).toBeChecked()
+  expect(post).not.toHaveBeenCalled()
+})
+
 test('ordinary edits discover models with saved settings and keep removed draft models available for reselection', async () => {
   const user = userEvent.setup()
   const post = vi.spyOn(api, 'post')
@@ -2595,6 +2619,72 @@ test('redirecting a model from the model picker publishes it, adds a mapping row
       screen.getByRole('combobox', { name: 'Upstream Model Name' })
     ).toHaveFocus()
   )
+})
+
+test('an all-upstream preview stays local until confirmed and sends the original inputs for server reconciliation', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        state: {
+          models: ['custom-model', 'A/upstream-model'],
+          mapping: { 'A/upstream-model': 'upstream-model' },
+          managed: {
+            'A/upstream-model': { source: 'rule', target: 'upstream-model' },
+          },
+        },
+        plan: { aliases: { 'upstream-model': 'A/upstream-model' } },
+        unpriced: ['A/upstream-model'],
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Batch redirect' })
+  )
+  const dialog = within(
+    screen.getByRole('dialog', { name: 'Batch add mappings' })
+  )
+  await user.click(dialog.getByRole('radio', { name: 'All upstream models' }))
+  await user.type(dialog.getByRole('textbox', { name: 'Prefix' }), 'A/')
+  await user.click(dialog.getByRole('button', { name: 'Apply rule' }))
+  const review = within(
+    await screen.findByRole('alertdialog', {
+      name: 'Review automatic mappings',
+    })
+  )
+  expect(review.getByText(/Aliases without pricing/)).toBeVisible()
+  expect(post.mock.calls[0]?.[1]).toMatchObject({
+    channel_id: 42,
+    upstream_models: ['upstream-model'],
+    models: 'custom-model',
+  })
+  expect(put).not.toHaveBeenCalled()
+  await user.click(review.getByRole('button', { name: 'Apply rule' }))
+  expect(
+    await screen.findByRole('button', { name: 'A/upstream-model' })
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(payload).toMatchObject({
+    models: 'custom-model',
+    mapping_actions: [{ action: 'apply_rule', upstream: ['upstream-model'] }],
+  })
+  expect(JSON.parse(payload.settings)).toMatchObject({
+    upstream_model_mapping_rule: {
+      type: 'add-prefix',
+      value: 'A/',
+      enabled: true,
+      keep_original: false,
+    },
+  })
 })
 
 test('fetched upstream models can be redirected in bulk with the model list synced', async () => {

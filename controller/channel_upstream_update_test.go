@@ -3,16 +3,23 @@ package controller
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,6 +56,8 @@ func TestParseOpenAIModelIDsStrictResponseContract(t *testing.T) {
 		{name: "missing data", body: `{"object":"list"}`, wantError: "data is required"},
 		{name: "null data", body: `{"data":null}`, wantError: "data is required"},
 		{name: "empty data", body: `{"data":[]}`, wantError: "no valid model IDs"},
+		{name: "partial page", body: `{"data":[{"id":"gpt"}],"has_more":true}`, wantError: "Failed to fetch models"},
+		{name: "continuation token", body: `{"data":[{"id":"gpt"}],"next_page_token":"next"}`, wantError: "Failed to fetch models"},
 		{name: "all IDs empty", body: `{"data":[{"id":""},{"id":"   "}]}`, wantError: "no valid model IDs"},
 		{
 			name: "filters empty IDs and normalizes valid IDs",
@@ -59,7 +68,7 @@ func TestParseOpenAIModelIDsStrictResponseContract(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			models, err := parseOpenAIModelIDs([]byte(test.body))
+			models, err := parseOpenAIModelIDs([]byte(test.body), &model.Channel{Type: constant.ChannelTypeAdvancedCustom})
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
 				require.Nil(t, models)
@@ -328,6 +337,400 @@ func TestFetchModelsAdvancedCustomEditPreviewUsesSavedKeyAndExplicitClears(t *te
 	headers := <-receivedHeaders
 	require.Equal(t, "Bearer enabled-saved-key", headers.Get("Authorization"))
 	require.Empty(t, headers.Get("X-Saved"))
+}
+
+func TestManagedMappingPreservesOriginalAndRollsBackFailedEdit(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}))
+	ch := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "fixture", Name: "managed", Status: common.ChannelStatusEnabled, Group: "default", Models: "A/current,current", ModelMapping: common.GetPointer(`{"A/current":"current"}`), ModelMappingManaged: common.GetPointer(`{"A/current":{"target":"current","source":"rule","owns_original":true}}`)}
+	require.NoError(t, ch.Insert())
+	before, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`CREATE TRIGGER reject_model BEFORE INSERT ON abilities WHEN NEW.model='invalid' BEGIN SELECT RAISE(ABORT, 'reject'); END`).Error)
+	edit := *before
+	edit.Models = "invalid"
+	edit.ModelMappingManaged = nil
+	err = edit.UpdateWithLockedKeyChange(before, func(locked *model.Channel) error { locked.Key = "replacement"; return nil }, true)
+	require.Error(t, err)
+	saved, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, before.Key, saved.Key)
+	assert.Equal(t, before.Models, saved.Models)
+	assert.Equal(t, before.ModelMappingManaged, saved.ModelMappingManaged)
+	metadata := model.Model{ModelName: "A/current"}
+	require.NoError(t, db.Create(&metadata).Error)
+	_, err = model.DeleteModelMetadata([]int{metadata.Id}, true, false)
+	require.NoError(t, err)
+	saved, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "current", saved.Models)
+	assert.Nil(t, saved.ModelMappingManaged)
+	assert.JSONEq(t, "{}", saved.GetModelMapping())
+	var abilities []string
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Pluck("model", &abilities).Error)
+	assert.Equal(t, []string{"current"}, abilities)
+}
+
+func TestManagedMappingBatchLifecycle(t *testing.T) {
+	setupModelListControllerTestDB(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer enabled", r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"data":[{"id":"raw"}]}`))
+	}))
+	defer server.Close()
+	ch := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &server.URL, Key: "disabled\nenabled", Name: "multi", Group: "default", Models: "A/raw,mine", ModelMapping: common.GetPointer(`{"A/raw":"raw","mine":"raw"}`), ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeyMode: constant.MultiKeyModePolling, MultiKeyStatusList: map[int]int{0: common.ChannelStatusManuallyDisabled}}}
+	require.NoError(t, prepareChannelModelEdit(&ch, &model.Channel{}, []ModelMappingAction{{Action: "track", Alias: "A/raw", Target: "raw"}}))
+	assert.Equal(t, 0, ch.ChannelInfo.MultiKeyPollingIndex)
+	require.NoError(t, ch.Insert())
+	before, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	edit := *before
+	require.NoError(t, prepareChannelModelEdit(&edit, before, []ModelMappingAction{{Action: "release", Alias: "A/raw", Target: "raw"}, {Action: "adopt", Alias: "mine", Target: "raw"}}))
+	require.NotNil(t, edit.ModelMappingManaged)
+	assert.JSONEq(t, `{"mine":{"target":"raw","source":"batch"}}`, *edit.ModelMappingManaged)
+	excluded := edit
+	require.NoError(t, prepareChannelModelEdit(&excluded, &edit, []ModelMappingAction{{Action: "exclude", Alias: "mine", Target: "raw"}}))
+	assert.Equal(t, "A/raw", excluded.Models)
+	assert.JSONEq(t, `{"A/raw":"raw"}`, excluded.GetModelMapping())
+	assert.Nil(t, excluded.ModelMappingManaged)
+	assert.Equal(t, []string{"raw"}, excluded.GetOtherSettings().UpstreamModelUpdateIgnoredModels)
+}
+
+func TestManagedMappingRulePreviewAndDistribution(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"data":[{"id":"gpt-6.3"}]}`)) }))
+	defer server.Close()
+	for _, prefix := range []string{"渠道A/", "渠道B/"} {
+		alias := prefix + "gpt-6.3"
+		rule := &dto.UpstreamModelMappingRule{Type: "add-prefix", Value: prefix, Enabled: true}
+		channel := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &server.URL, Name: prefix, Key: "fixture", Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-6.3,custom", ModelMapping: common.GetPointer(`{"custom":"gpt-6.3"}`)}
+		require.NoError(t, channel.Insert())
+		before, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		body, err := common.Marshal(gin.H{"channel_id": channel.Id, "rule": rule, "upstream_models": []string{"gpt-6.3"}})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+		PreviewChannelModelMapping(ctx)
+		var res struct {
+			Success bool
+			Data    struct{ State model.ChannelModelState }
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &res))
+		require.True(t, res.Success, rec.Body.String())
+		assert.Equal(t, []string{"custom", alias}, res.Data.State.Models)
+		var count int64
+		require.NoError(t, db.Model(&model.Ability{}).Where("model=?", alias).Count(&count).Error)
+		assert.Zero(t, count)
+		channel.SetOtherSettings(dto.ChannelOtherSettings{UpstreamModelMappingRule: rule})
+		require.ErrorContains(t, prepareChannelModelEdit(&channel, before, []ModelMappingAction{{Action: "apply_rule", Upstream: []string{"stale"}}}), "Reload")
+		require.NoError(t, prepareChannelModelEdit(&channel, before, []ModelMappingAction{{Action: "apply_rule", Upstream: []string{"gpt-6.3"}}}))
+		require.NoError(t, channel.UpdateFrom(before))
+		selected, err := model.GetChannel("default", alias, 0, nil)
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		assert.Equal(t, channel.Id, selected.Id)
+		ctx.Set("model_mapping", selected.GetModelMapping())
+		info := &relaycommon.RelayInfo{OriginModelName: alias}
+		require.NoError(t, helper.ModelMappedHelper(ctx, info, nil))
+		assert.Equal(t, "gpt-6.3", info.UpstreamModelName)
+		require.ErrorContains(t, model.CommitChannelModelSync(before, &channel, true), "Reload")
+		legacy := *selected
+		legacy.OtherSettings = "{}"
+		require.NoError(t, prepareChannelModelEdit(&legacy, selected, nil))
+		assert.NotNil(t, legacy.GetOtherSettings().UpstreamModelMappingRule)
+		restore := *selected
+		restore.OtherSettings = `{"upstream_model_mapping_rule":null}`
+		require.NoError(t, prepareChannelModelEdit(&restore, selected, []ModelMappingAction{{Action: "restore"}}))
+		assert.Nil(t, restore.ModelMappingManaged)
+		assert.ElementsMatch(t, []string{"custom", "gpt-6.3"}, restore.GetModels())
+		assert.JSONEq(t, `{"custom":"gpt-6.3"}`, restore.GetModelMapping())
+	}
+	raw, err := model.GetChannel("default", "gpt-6.3", 0, nil)
+	require.NoError(t, err)
+	assert.Nil(t, raw)
+}
+
+func TestManagedMappingOnlySelectedAndExplicitEmptyList(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.Log{}, &model.AuditLog{}))
+	require.NoError(t, authz.Init(db))
+	service.InitHttpClient()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"one"},{"id":"two"}]}`))
+	}))
+	defer server.Close()
+	rule := &dto.UpstreamModelMappingRule{Type: "add-prefix", Value: "A/", Enabled: true}
+	ch := model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &server.URL, Name: "selection", Key: "fixture", Status: common.ChannelStatusEnabled, Group: "default", Models: "old"}
+	ch.SetOtherSettings(dto.ChannelOtherSettings{UpstreamModelMappingRule: rule})
+	require.NoError(t, ch.Insert())
+	upstream := []string{"one", "two"}
+	selection := []string{"one"}
+	preview, err := common.Marshal(gin.H{"channel_id": ch.Id, "models": "", "rule": rule, "upstream_models": upstream, "selected": selection})
+	require.NoError(t, err)
+	response, raw := callChannelAPI(t, PreviewChannelModelMapping, http.MethodPost, "/", string(preview))
+	require.True(t, response.Success, raw)
+	var result struct {
+		State model.ChannelModelState
+		Plan  service.ChannelModelMappingPlan
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &result))
+	assert.Equal(t, []string{"A/one"}, result.State.Models)
+	assert.Equal(t, map[string]string{"one": "A/one"}, result.Plan.Aliases)
+	request, err := common.Marshal(gin.H{"id": ch.Id, "models": "", "mapping_actions": []ModelMappingAction{{Action: "apply_rule", Upstream: upstream, Selected: selection}}})
+	require.NoError(t, err)
+	response, raw = callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel", string(request))
+	require.True(t, response.Success, raw)
+	saved, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "A/one", saved.Models)
+	assert.JSONEq(t, `{"A/one":"one"}`, saved.GetModelMapping())
+	edit := *saved
+	require.NoError(t, prepareChannelModelEdit(&edit, saved, []ModelMappingAction{{Action: "apply_rule", Upstream: upstream, Selected: []string{"two"}}}))
+	assert.Equal(t, "A/one,A/two", edit.Models)
+	request, err = common.Marshal(gin.H{"id": ch.Id, "models": nil, "mapping_actions": []ModelMappingAction{{Action: "apply_rule", Upstream: upstream, Selected: []string{"two"}}}})
+	require.NoError(t, err)
+	response, raw = callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel", string(request))
+	require.True(t, response.Success, raw)
+	updated, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, edit.Models, updated.Models)
+	require.Error(t, prepareChannelModelEdit(&edit, saved, []ModelMappingAction{{Action: "apply_rule", Upstream: upstream, Selected: []string{"unknown"}}}))
+}
+
+func TestManagedMappingChainAndKeyStatus(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	ch := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "one\ntwo", Status: common.ChannelStatusEnabled, Group: "default", Models: "A,B", ModelMapping: common.GetPointer(`{"A":"B","B":"vendor/gpt"}`), ModelMappingManaged: common.GetPointer(`{"A":{"source":"batch","target":"B"}}`)}
+	ch.ChannelInfo.IsMultiKey = true
+	ch.ChannelInfo.MultiKeySize = 2
+	require.NoError(t, ch.Insert())
+	before, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	ch.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
+	require.NoError(t, db.Model(&ch).Update("channel_info", ch.ChannelInfo).Error)
+	require.ErrorContains(t, model.CommitChannelModelSync(before, before, false), "Reload")
+	require.NoError(t, ch.ReconcileModelList(db, "B", nil))
+	assert.Equal(t, []string{"vendor/gpt"}, ch.GetOtherSettings().UpstreamModelUpdateIgnoredModels)
+	ch.Setting = common.GetPointer("{")
+	_, _, err = channelModelChanges(&ch, dto.ChannelOtherSettings{UpstreamModelMappingRule: &dto.UpstreamModelMappingRule{Enabled: true, Type: "add-prefix", Value: "A/"}})
+	require.ErrorContains(t, err, "passthrough")
+	assert.Equal(t, "{", *ch.Setting)
+}
+
+func TestManagedMappingRuleSafety(t *testing.T) {
+	for _, tt := range []struct {
+		rule dto.UpstreamModelMappingRule
+		want string
+	}{
+		{dto.UpstreamModelMappingRule{Type: "add-prefix", Value: "A/"}, "A/vendor/gpt-v1"},
+		{dto.UpstreamModelMappingRule{Type: "add-suffix", Value: "-a"}, "vendor/gpt-v1-a"},
+		{dto.UpstreamModelMappingRule{Type: "strip-prefix", Values: []string{"x/", "vendor/"}}, "gpt-v1"},
+		{dto.UpstreamModelMappingRule{Type: "strip-suffix", Values: []string{"-v1"}}, "vendor/gpt"},
+		{dto.UpstreamModelMappingRule{Type: "replace", Find: "vendor", ReplaceWith: "$&"}, "$&/gpt-v1"},
+	} {
+		tt.rule.Enabled = true
+		s, err := (&model.Channel{}).ReadModelState()
+		require.NoError(t, err)
+		_, err = applyChannelRule(s, dto.ChannelOtherSettings{UpstreamModelMappingRule: &tt.rule}, []string{"vendor/gpt-v1"}, nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{tt.want}, s.Models)
+		assert.Equal(t, "vendor/gpt-v1", s.Managed[tt.want].Target)
+	}
+	state, err := (&model.Channel{Models: "manual", ModelMapping: common.GetPointer(`{"manual":"custom"}`)}).ReadModelState()
+	require.NoError(t, err)
+	rule := &dto.UpstreamModelMappingRule{Enabled: true, Type: "strip-prefix", Values: []string{"a/", "b/"}}
+	settings := dto.ChannelOtherSettings{UpstreamModelMappingRule: rule, UpstreamModelUpdateIgnoredModels: []string{"regex:^skip"}}
+	plan, err := applyChannelRule(state, settings, []string{"a/manual", "a/same", "b/same", "skip", "plain"}, nil, false)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a/manual", "a/same", "b/same"}, plan.Conflicts)
+	assert.Equal(t, []string{"manual"}, state.Models)
+	assert.Equal(t, "custom", state.Mapping["manual"])
+	rule.Enabled = false
+	plan, err = service.BuildChannelModelMappingPlan(state, []string{"new"}, settings)
+	require.NoError(t, err)
+	assert.Empty(t, plan.Add)
+	rule.Enabled = true
+	rule.KeepOriginal = true
+	_, err = applyChannelRule(state, settings, []string{"a/one"}, nil, false)
+	require.NoError(t, err)
+	assert.True(t, state.Managed["one"].OwnsOriginal)
+	assert.True(t, state.RemoveManaged("one"))
+	assert.Equal(t, []string{"manual"}, state.Models)
+	require.Error(t, service.ValidateUpstreamModelMappingRule(&dto.UpstreamModelMappingRule{Type: "add-prefix", Value: strings.Repeat("x", 256)}))
+}
+
+func TestManagedMappingRejectsMissingProviderIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[{"name":"one","slug":"one"},{}]}`))
+	}))
+	defer server.Close()
+	ch := &model.Channel{Type: constant.ChannelTypeOllama, Key: "fixture", BaseURL: &server.URL, ModelMappingManaged: common.GetPointer(`{}`)}
+	models, err := fetchChannelUpstreamModelIDs(ch)
+	require.ErrorContains(t, err, "Invalid upstream model name")
+	assert.Empty(t, models)
+	_, models, err = service.FetchCodexModels(t.Context(), server.Client(), server.URL, &service.CodexOAuthKey{AccessToken: "fixture", AccountID: "example"}, "test")
+	require.ErrorContains(t, err, "Invalid upstream model name")
+	assert.Empty(t, models)
+}
+
+func TestManagedMappingRejectsIncompleteGeminiCatalog(t *testing.T) {
+	var secondPage atomic.Value
+	secondPage.Store(`{}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") == "next" {
+			_, _ = w.Write([]byte(secondPage.Load().(string)))
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini"}],"nextPageToken":"next"}`))
+	}))
+	defer server.Close()
+	ch := &model.Channel{Type: constant.ChannelTypeGemini, Key: "fixture", BaseURL: &server.URL}
+	for _, body := range []string{`{}`, `{"models":null}`, `{"models":[{"name":42}]}`, `{"models":[{"name":" models/ "}]}`, `{"models":[{"name":"models/gemini"}],"nextPageToken":"next"}`} {
+		secondPage.Store(body)
+		models, err := fetchChannelUpstreamModelIDs(ch)
+		require.Error(t, err)
+		assert.Empty(t, models)
+	}
+	secondPage.Store(`{"models":[{"name":" models/other "}]}`)
+	models, err := fetchChannelUpstreamModelIDs(ch)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gemini", "other"}, models)
+}
+
+func TestManagedMappingRechecksRemoval(t *testing.T) {
+	setupModelListControllerTestDB(t)
+	var response atomic.Value
+	response.Store(`{"data":[{"id":"other"}]}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(response.Load().(string))) }))
+	defer server.Close()
+	settings := dto.ChannelOtherSettings{UpstreamModelUpdateCheckEnabled: true, UpstreamModelUpdateAutoSyncEnabled: true, UpstreamModelUpdateAutoRemoveManaged: true}
+	ch := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "fixture", BaseURL: &server.URL, Name: "managed", Group: "default", Models: "A/raw,other", ModelMapping: common.GetPointer(`{"A/raw":"raw"}`), ModelMappingManaged: common.GetPointer(`{"A/raw":{"source":"batch","target":"raw"}}`)}
+	ch.SetOtherSettings(settings)
+	require.NoError(t, ch.Insert())
+	_, _, err := checkAndPersistChannelUpstreamModelUpdates(&ch, &settings, true, true)
+	require.NoError(t, err)
+	require.Contains(t, settings.UpstreamModelMappingMissing, "A/raw")
+	request, err := common.Marshal(gin.H{"id": ch.Id, "remove_models": []string{"A/raw"}, "preview": gin.H{"models": ch.Models, "model_mapping": ch.ModelMapping, "model_mapping_managed": `{"A/raw":{"source":"batch","target":"raw","owns_original":true}}`}})
+	require.NoError(t, err)
+	reply, raw := callChannelAPI(t, ApplyChannelUpstreamModelUpdates, http.MethodPost, "/", string(request))
+	assert.False(t, reply.Success, raw)
+	assert.Contains(t, raw, "Channel changed")
+	response.Store(`{"data":[{"id":"other"},{}]}`)
+	_, _, err = checkAndPersistChannelUpstreamModelUpdates(&ch, &settings, true, true)
+	require.Error(t, err)
+	assert.Empty(t, settings.UpstreamModelMappingMissing)
+	assert.Contains(t, ch.GetModels(), "A/raw")
+	response.Store(`{"data":[{"id":"other"}],"has_more":true}`)
+	_, _, err = checkAndPersistChannelUpstreamModelUpdates(&ch, &settings, true, true)
+	require.Error(t, err)
+	assert.Empty(t, settings.UpstreamModelMappingMissing)
+	assert.Contains(t, ch.GetModels(), "A/raw")
+	response.Store(`{"data":[]}`)
+	_, _, err = checkAndPersistChannelUpstreamModelUpdates(&ch, &settings, true, true)
+	require.Error(t, err)
+	assert.Empty(t, settings.UpstreamModelMappingMissing)
+	response.Store(`{"data":[{"id":"other"}]}`)
+	changed, _, err := checkAndPersistChannelUpstreamModelUpdates(&ch, &settings, true, true)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	response.Store(`{"data":[{"id":"other"},{"id":"raw"}]}`)
+	_, removed, _, _, changed, err := applyChannelUpstreamModelUpdates(&ch, nil, nil, []string{"A/raw"})
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Empty(t, removed)
+	assert.Contains(t, ch.GetModels(), "A/raw")
+	assert.Empty(t, ch.GetOtherSettings().UpstreamModelMappingMissing)
+}
+
+func TestManagedMappingIndirectReferences(t *testing.T) {
+	s, err := (&model.Channel{Models: "gpt@thinking:on"}).ReadModelState()
+	require.NoError(t, err)
+	settings := dto.ChannelOtherSettings{UpstreamModelMappingRule: &dto.UpstreamModelMappingRule{Enabled: true, Type: "strip-prefix", Values: []string{"vendor/"}}}
+	plan, err := service.BuildChannelModelMappingPlan(s, []string{"vendor/gpt"}, settings)
+	require.NoError(t, err)
+	assert.Empty(t, plan.Add)
+	assert.Equal(t, []string{"vendor/gpt"}, plan.Conflicts)
+	s.Mapping["gpt"] = "vendor/gpt"
+	s.Managed["gpt"] = model.ManagedModelMapping{Source: model.MappingBatch, Target: "vendor/gpt"}
+	assert.False(t, s.RemoveManaged("gpt"))
+	plan, err = service.BuildChannelModelMappingPlan(s, []string{"vendor/gpt"}, settings)
+	require.NoError(t, err)
+	assert.Empty(t, plan.Remove)
+	empty, err := (&model.Channel{}).ReadModelState()
+	require.NoError(t, err)
+	settings.UpstreamModelMappingRule.KeepOriginal = true
+	empty.Mapping["custom"] = "gpt"
+	settings.UpstreamModelUpdateIgnoredModels = []string{model.IgnoredModelID("regex:.*")}
+	plan, err = service.BuildChannelModelMappingPlan(empty, []string{"gpt", "gpt@thinking:on", "regex:.*"}, settings)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"regex:.*"}, plan.Ignored)
+	assert.Equal(t, []string{"gpt", "gpt@thinking:on"}, plan.Add)
+	empty.Models = []string{"custom", "gpt"}
+	plan, err = service.BuildChannelModelMappingPlan(empty, []string{"other"}, settings)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gpt"}, plan.Remove)
+	assert.Empty(t, plan.Targets)
+}
+
+func TestManagedMappingRemovalLimits(t *testing.T) {
+	for _, tt := range []struct{ total, missing, want int }{{1, 1, 0}, {4, 2, 2}, {10, 3, 0}, {11, 3, 3}, {100, 20, 0}} {
+		s, err := (&model.Channel{}).ReadModelState()
+		require.NoError(t, err)
+		settings := dto.ChannelOtherSettings{UpstreamModelUpdateCheckEnabled: true, UpstreamModelUpdateAutoSyncEnabled: true, UpstreamModelUpdateAutoRemoveManaged: true}
+		upstream := []string{"other"}
+		for i := range tt.total {
+			target := fmt.Sprint(i)
+			alias := "A/" + target
+			s.Managed[alias] = model.ManagedModelMapping{Source: model.MappingBatch, Target: target}
+			s.Mapping[alias] = target
+			s.Models = append(s.Models, alias)
+			if i >= tt.missing {
+				upstream = append(upstream, target)
+			}
+		}
+		p, err := service.BuildChannelModelMappingPlan(s, upstream, settings)
+		require.NoError(t, err)
+		assert.Empty(t, service.ManagedRemovals(s, p, &settings))
+		assert.Len(t, service.ManagedRemovals(s, p, &settings), tt.want)
+	}
+}
+
+func TestManagedMappingSync(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt"},{"id":"next"}]}`))
+	}))
+	defer upstream.Close()
+	ch := &model.Channel{Name: "managed", Type: constant.ChannelTypeOpenAI, Key: "fixture", BaseURL: &upstream.URL, Group: "default", Status: common.ChannelStatusEnabled, Models: "mine,A/old,manual", ModelMapping: common.GetPointer(`{"mine":"gpt","A/old":"old","manual":"old"}`), ModelMappingManaged: common.GetPointer(`{"A/old":{"source":"batch","target":"old"}}`)}
+	settings := dto.ChannelOtherSettings{UpstreamModelUpdateCheckEnabled: true, UpstreamModelUpdateAutoSyncEnabled: true, UpstreamModelUpdateAutoRemoveManaged: true, UpstreamModelMappingRule: &dto.UpstreamModelMappingRule{Enabled: true, Type: "add-prefix", Value: "A/"}}
+	ch.SetOtherSettings(settings)
+	require.NoError(t, ch.Insert())
+	changed, n, err := checkAndPersistChannelUpstreamModelUpdates(ch, &settings, true, true)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, 2, n)
+	assert.Equal(t, []string{"A/old"}, settings.UpstreamModelUpdateLastRemovedModels)
+	_, _, err = checkAndPersistChannelUpstreamModelUpdates(ch, &settings, true, false)
+	require.NoError(t, err)
+	assert.Contains(t, ch.GetModels(), "A/old")
+	changed, n, err = checkAndPersistChannelUpstreamModelUpdates(ch, &settings, true, true)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Zero(t, n)
+	stored, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"mine", "manual", "A/gpt", "A/next"}, stored.GetModels())
+	assert.JSONEq(t, `{"mine":"gpt","manual":"old","A/gpt":"gpt","A/next":"next"}`, stored.GetModelMapping())
+	require.NotNil(t, stored.ModelMappingManaged)
+	assert.NotContains(t, *stored.ModelMappingManaged, "A/old")
+	var names []string
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Pluck("model", &names).Error)
+	assert.ElementsMatch(t, stored.GetModels(), names)
+	changed, n, err = checkAndPersistChannelUpstreamModelUpdates(ch, &settings, true, true)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Zero(t, n)
 }
 
 func TestFailedAdvancedCustomDetectionDoesNotStageFullRemoval(t *testing.T) {

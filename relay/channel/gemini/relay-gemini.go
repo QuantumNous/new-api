@@ -782,20 +782,24 @@ func FetchGeminiModels(baseURL, apiKey string, setting dto.ChannelSettings) ([]s
 			return nil, fmt.Errorf("failed to parse response: %v", err)
 		}
 
+		if modelsResponse.Models == nil {
+			return nil, fmt.Errorf("invalid Gemini model list: models is required")
+		}
 		for _, model := range modelsResponse.Models {
 			modelNameValue, ok := model.Name.(string)
-			if !ok {
-				continue
+			modelName := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(modelNameValue), "models/"))
+			if !ok || modelName == "" {
+				return nil, fmt.Errorf("invalid Gemini model name")
 			}
-			modelName := strings.TrimPrefix(modelNameValue, "models/")
 			allModels = append(allModels, modelName)
 		}
 
 		nextPageToken = modelsResponse.NextPageToken
 		if nextPageToken == "" {
-			break
+			return allModels, nil
 		}
 	}
 
-	return allModels, nil
+	// A partial catalog must never be used to infer model removals.
+	return nil, fmt.Errorf("Gemini model list exceeded %d pages", maxPages)
 }

@@ -28,10 +28,9 @@ export type ModelMappingPair = {
 export type ModelMappingDirection = 'upstream' | 'request'
 
 /**
- * A naming rule applied to the selected names to derive the other side of the
- * mapping. `strip-*` rules accept several comma-separated affixes and remove
- * the first one that matches. The backend matches mapping keys exactly, so
- * rules are expanded on the client into explicit pairs before saving.
+ * Strip rules remove the first matching affix in the comma-separated list.
+ * The client expands one-time batches into pairs. The server applies enabled
+ * rules to current and future upstream models.
  */
 export type ModelMappingRule =
   | { type: 'strip-prefix'; values: string }
@@ -44,17 +43,23 @@ export type ModelMappingDerivation = {
   pairs: ModelMappingPair[]
   /** Selected models the rule left unchanged; they produce no mapping. */
   unchanged: string[]
-  /** Selected models whose request name is already taken by an earlier pair. */
+  /**
+   * Models skipped because their request names collide. In upstream mode,
+   * skipAmbiguous rejects every alias that duplicates another alias or an
+   * original model name.
+   */
   conflicts: string[]
 }
 
 export function deriveModelMappingPairs(
   models: readonly string[],
   direction: ModelMappingDirection,
-  rule: ModelMappingRule
+  rule: ModelMappingRule,
+  skipAmbiguous = false
 ): ModelMappingDerivation {
   const seen = new Set<string>()
   const requestNames = new Set<string>()
+  const ambiguous = new Set<string>()
   const result: ModelMappingDerivation = {
     pairs: [],
     unchanged: [],
@@ -83,7 +88,7 @@ export function deriveModelMappingPairs(
     } else if (rule.type === 'add-suffix') {
       derived = `${model}${rule.value}`
     } else if (rule.find) {
-      derived = model.replaceAll(rule.find, rule.replaceWith)
+      derived = model.replaceAll(rule.find, () => rule.replaceWith)
     }
     derived = derived.trim()
     if (!derived || derived === model) {
@@ -95,25 +100,35 @@ export function deriveModelMappingPairs(
         ? { from: derived, to: model }
         : { from: model, to: derived }
     if (requestNames.has(pair.from)) {
+      if (skipAmbiguous) ambiguous.add(pair.from)
       result.conflicts.push(model)
       continue
     }
     requestNames.add(pair.from)
     result.pairs.push(pair)
   }
+  if (skipAmbiguous && direction === 'upstream') {
+    result.pairs = result.pairs.filter((pair) => {
+      if (!ambiguous.has(pair.from) && !seen.has(pair.from)) return true
+      result.conflicts.push(pair.to)
+      return false
+    })
+  }
   return result
 }
 
 /**
- * Merges pairs into a model-mapping JSON document. Existing request names keep
- * their position and receive the new upstream name; new pairs are appended.
- * Returns `null` when the current document is not a valid mapping object.
+ * Merges pairs into a model-mapping JSON document. By default, each pair
+ * overwrites any mapping for its request name. With preserve-existing,
+ * a pair is skipped if its request name is already mapped.
+ * Returns null if the current document is not a valid mapping object.
  */
 export function mergeModelMappingPairs(
   current: string,
-  pairs: readonly ModelMappingPair[]
+  pairs: readonly ModelMappingPair[],
+  conflictPolicy: 'overwrite' | 'preserve-existing' = 'overwrite'
 ): string | null {
-  const mapping: Record<string, string> = {}
+  const mapping: Record<string, string> = Object.create(null)
   const trimmed = current.trim()
   if (trimmed) {
     let parsed: unknown
@@ -131,6 +146,12 @@ export function mergeModelMappingPairs(
     }
   }
   for (const pair of pairs) {
+    if (
+      conflictPolicy === 'preserve-existing' &&
+      Object.hasOwn(mapping, pair.from)
+    ) {
+      continue
+    }
     mapping[pair.from] = pair.to
   }
   if (Object.keys(mapping).length === 0) return ''

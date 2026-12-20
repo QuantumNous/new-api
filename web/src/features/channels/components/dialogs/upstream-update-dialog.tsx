@@ -83,9 +83,47 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
   const isPreview =
     !props.upstream.detectLoading && !props.upstream.detectError && !result
   const channelLabel = `#${props.upstream.channel?.id} ${props.upstream.channel?.name ?? ''}`
+  const unpublished = new Set(selectedRemove)
+  const existing = new Set(props.upstream.channel?.models?.split(','))
+  const published = selectedAdd.flatMap((name) => {
+    const alias = props.upstream.aliases[name]
+    if (!alias) return [name]
+    const pair = `${alias} → ${name}`
+    return props.upstream.channel?.keep_original && !existing.has(name)
+      ? [pair, name]
+      : [pair]
+  })
+  try {
+    const mapping = JSON.parse(props.upstream.channel?.model_mapping || '{}')
+    const owned: import('../../types').ManagedModelMappings = JSON.parse(
+      props.upstream.channel?.model_mapping_managed || '{}'
+    )
+    const otherTargets = new Set(
+      Object.entries(owned)
+        .filter(
+          ([alias, entry]) =>
+            !unpublished.has(alias) && mapping[alias] === entry.target
+        )
+        .map(([, entry]) => entry.target)
+    )
+    for (const alias of selectedRemove) {
+      const entry = owned[alias]
+      if (
+        entry?.owns_original &&
+        mapping[alias] === entry.target &&
+        existing.has(entry.target) &&
+        !Object.hasOwn(mapping, entry.target) &&
+        !otherTargets.has(entry.target)
+      ) {
+        unpublished.add(entry.target)
+      }
+    }
+  } catch {
+    /* The server rejects malformed ownership records on apply. */
+  }
   const summary = t('Add {{added}} models and remove {{removed}} models', {
-    added: selectedAdd.length,
-    removed: selectedRemove.length,
+    added: published.length,
+    removed: unpublished.size,
   })
 
   return (
@@ -206,6 +244,14 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
                 </AlertDescription>
               </Alert>
             )}
+            {props.upstream.conflicts.length > 0 && (
+              <Alert>
+                <AlertDescription>
+                  {t('Mapping conflicts')} ·{' '}
+                  {props.upstream.conflicts.join(', ')}
+                </AlertDescription>
+              </Alert>
+            )}
             {hasChanges && (
               <p className='text-sm font-medium' aria-live='polite'>
                 {summary}
@@ -234,6 +280,7 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
                 </TabsList>
                 <TabsContent value='add'>
                   <UpstreamModelSelection
+                    aliases={props.upstream.aliases}
                     models={props.upstream.addModels}
                     selected={selectedAdd}
                     onChange={(models) =>
@@ -253,6 +300,8 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
                     </AlertDescription>
                   </Alert>
                   <UpstreamModelSelection
+                    aliases={props.upstream.managedTargets}
+                    showUpstreamTargets
                     models={props.upstream.removeModels}
                     selected={selectedRemove}
                     onChange={(models) =>
@@ -302,8 +351,15 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
           setConfirmOpen(false)
         }}
       >
-        <ModelChangeList title={t('Add Models')} models={selectedAdd} />
-        <ModelChangeList title={t('Remove Models')} models={selectedRemove} />
+        <ModelChangeList title={t('Add Models')} models={published} />
+        <ModelChangeList
+          title={t('Remove Models')}
+          models={[...unpublished].map((name) =>
+            props.upstream.managedTargets[name]
+              ? `${name} → ${props.upstream.managedTargets[name]}`
+              : name
+          )}
+        />
       </ConfirmDialog>
     </>
   )

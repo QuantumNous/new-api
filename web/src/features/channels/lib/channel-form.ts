@@ -31,7 +31,13 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
-import type { Channel } from '../types'
+import {
+  mappingActionSchema,
+  mappingRuleSchema,
+  type ModelMappingAction,
+  type UpstreamModelMappingRule,
+  type Channel,
+} from '../types'
 import {
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   advancedCustomConfigUsesRelativeUpstreamPath,
@@ -294,7 +300,11 @@ export const channelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
-    // Upstream model update settings (stored in settings JSON)
+    // Mapping actions go at the top level of the request. The upstream rule
+    // and update options go in the settings JSON.
+    mapping_actions: z.array(mappingActionSchema).optional(),
+    upstream_model_mapping_rule: mappingRuleSchema.nullish(),
+    upstream_model_update_auto_remove_managed: z.boolean().optional(),
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
     upstream_model_update_ignored_models: z.string().optional(),
@@ -503,6 +513,9 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   disable_task_polling_sleep: false,
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
+  upstream_model_update_auto_remove_managed: false,
+  upstream_model_mapping_rule: null,
+  mapping_actions: [],
   upstream_model_update_ignored_models: '',
   advanced_custom: '',
   plugin_config: {},
@@ -591,6 +604,8 @@ export function transformChannelToFormDefaults(
   let disableTaskPollingSleep = false
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
+  let rule: UpstreamModelMappingRule | null = null
+  let autoRemove = false
   let upstreamModelUpdateIgnoredModels = ''
   let advancedCustom = ''
   let pluginConfig: Record<string, unknown> = {}
@@ -618,6 +633,8 @@ export function transformChannelToFormDefaults(
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true
+      rule = parsed.upstream_model_mapping_rule ?? null
+      autoRemove = parsed.upstream_model_update_auto_remove_managed === true
       upstreamModelUpdateAutoSyncEnabled =
         parsed.upstream_model_update_auto_sync_enabled === true
       upstreamModelUpdateIgnoredModels = Array.isArray(
@@ -691,6 +708,9 @@ export function transformChannelToFormDefaults(
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
+    upstream_model_mapping_rule: rule,
+    upstream_model_update_auto_remove_managed: autoRemove,
+    mapping_actions: [],
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
     advanced_custom: advancedCustom,
     plugin_config: pluginConfig,
@@ -877,6 +897,21 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.upstream_model_update_auto_sync_enabled =
       settingsObj.upstream_model_update_check_enabled === true &&
       formData.upstream_model_update_auto_sync_enabled === true
+    if (formData.upstream_model_mapping_rule) {
+      settingsObj.upstream_model_mapping_rule =
+        formData.upstream_model_mapping_rule
+    } else if (
+      formData.upstream_model_mapping_rule === null &&
+      settingsObj.upstream_model_mapping_rule
+    ) {
+      settingsObj.upstream_model_mapping_rule = null
+    }
+    if (
+      settingsObj.upstream_model_update_auto_sync_enabled &&
+      formData.upstream_model_update_auto_remove_managed
+    ) {
+      settingsObj.upstream_model_update_auto_remove_managed = true
+    } else delete settingsObj.upstream_model_update_auto_remove_managed
     settingsObj.upstream_model_update_ignored_models = [
       ...new Set(
         String(formData.upstream_model_update_ignored_models || '')
@@ -942,6 +977,7 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
   multi_key_mode?: 'random' | 'polling'
   batch_add_set_key_prefix_2_name?: boolean
   channel: Partial<Channel>
+  mapping_actions?: ModelMappingAction[]
 } {
   const mode = formData.multi_key_mode || 'single'
 
@@ -971,13 +1007,16 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
 
   // Clean up empty strings to null for optional fields
   Object.keys(channel).forEach((key) => {
-    if (channel[key as keyof typeof channel] === '') {
+    if (key !== 'models' && channel[key as keyof typeof channel] === '') {
       ;(channel as Record<string, unknown>)[key] = null
     }
   })
 
   return {
     mode,
+    ...(formData.mapping_actions?.length
+      ? { mapping_actions: formData.mapping_actions }
+      : {}),
     multi_key_mode:
       mode === 'multi_to_single' ? formData.multi_key_type : undefined,
     batch_add_set_key_prefix_2_name:
@@ -1029,6 +1068,11 @@ export function transformFormDataToUpdatePayload(
   })
 
   // Send explicit empty strings for nullable fields so GORM updates can clear them.
+  if (
+    formData.mapping_actions?.some((action) => action.action === 'apply_rule')
+  ) {
+    payload.models = formData.models
+  }
   payload.base_url = normalizeBaseUrl(formData.base_url) || ''
   payload.openai_organization = formData.openai_organization || ''
   payload.test_model = formData.test_model || ''
@@ -1039,7 +1083,12 @@ export function transformFormDataToUpdatePayload(
   payload.param_override = formData.param_override || ''
   payload.header_override = formData.header_override || ''
 
-  return payload
+  return Object.assign(
+    payload,
+    formData.mapping_actions?.length
+      ? { mapping_actions: formData.mapping_actions }
+      : {}
+  )
 }
 
 // ============================================================================

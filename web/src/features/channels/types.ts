@@ -63,6 +63,56 @@ export type ChannelBalanceWindow = z.infer<typeof channelBalanceWindowSchema>
 export type ChannelBalanceResult = z.infer<typeof channelBalanceResultSchema>
 export type ChannelBalanceDetail = z.infer<typeof channelBalanceDetailSchema>
 
+export const mappingRuleSchema = z.object({
+  enabled: z.boolean(),
+  type: z.enum([
+    'add-prefix',
+    'add-suffix',
+    'strip-prefix',
+    'strip-suffix',
+    'replace',
+  ]),
+  value: z.string().optional(),
+  values: z.array(z.string()).optional(),
+  find: z.string().optional(),
+  replace_with: z.string().optional(),
+  keep_original: z.boolean().optional(),
+})
+export type UpstreamModelMappingRule = z.infer<typeof mappingRuleSchema>
+export type ManagedModelMappings = Record<
+  string,
+  { source: 'batch' | 'rule'; target: string; owns_original?: boolean }
+>
+export const mappingActionSchema = z.object({
+  action: z.enum([
+    'track',
+    'release',
+    'exclude',
+    'adopt',
+    'apply_rule',
+    'restore',
+  ]),
+  alias: z.string().optional(),
+  target: z.string().optional(),
+  upstream: z.array(z.string()).optional(),
+  selected: z.array(z.string()).min(1).optional(),
+})
+export type ModelMappingAction = z.infer<typeof mappingActionSchema>
+export type ModelMappingPreview = {
+  state: {
+    models: string[]
+    mapping: Record<string, string>
+    managed: ManagedModelMappings
+  }
+  plan: {
+    aliases: Record<string, string>
+    conflicts: string[] | null
+    ignored: string[] | null
+  }
+  unpriced: string[] | null
+  passthrough: boolean
+}
+
 export const channelSchema = z.object({
   id: z.number(),
   type: z.number(),
@@ -84,6 +134,7 @@ export const channelSchema = z.object({
   group: z.string().default('default'),
   used_quota: z.number().default(0),
   model_mapping: z.string().nullish(),
+  model_mapping_managed: z.string().nullish(),
   status_code_mapping: z.string().nullish(),
   priority: z.number().nullish(),
   auto_ban: z.number().nullish(),
@@ -128,6 +179,10 @@ export interface ChannelSettings {
 }
 
 export interface ChannelOtherSettings {
+  upstream_model_mapping_rule?: UpstreamModelMappingRule
+  upstream_model_update_auto_remove_managed?: boolean
+  upstream_model_mapping_pending?: Record<string, string>
+  upstream_model_mapping_conflicts?: string[]
   azure_responses_version?: string
   vertex_key_type?: 'json' | 'api_key'
   vertex_project_id?: string
@@ -425,6 +480,7 @@ export interface ChannelFormData {
 // ============================================================================
 
 export interface AddChannelRequest {
+  mapping_actions?: ModelMappingAction[]
   mode: 'single' | 'batch' | 'multi_to_single'
   multi_key_mode?: 'random' | 'polling'
   batch_add_set_key_prefix_2_name?: boolean

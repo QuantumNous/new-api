@@ -15,6 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestManagedMappingFields(t *testing.T) {
+	edit := PatchChannel{Channel: model.Channel{ModelMappingManaged: common.GetPointer("{}")}}
+	clearChannelReadOnlyFields(&edit, map[string]any{"model_mapping_managed": "{}"})
+	assert.Nil(t, edit.ModelMappingManaged)
+	edit.MappingActions = []ModelMappingAction{{Action: "adopt", Alias: "demo", Target: "raw"}}
+	assert.True(t, channelHasSensitiveChanges(&edit, &model.Channel{}, map[string]any{"mapping_actions": edit.MappingActions}))
+}
+
 func TestChannelHasSensitiveChanges(t *testing.T) {
 	baseURL := "https://api.example.com"
 	headerOverride := `{"Authorization":"Bearer {api_key}"}`
