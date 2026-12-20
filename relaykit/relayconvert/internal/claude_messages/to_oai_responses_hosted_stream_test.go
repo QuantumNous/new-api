@@ -94,3 +94,35 @@ func TestClaudeHostedStreamBridgeRequiresPairingForMissingResultID(t *testing.T)
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "no tool_use_id"))
 }
+
+func TestClaudeHostedStreamBridgeTreatsWhitespaceEmptyWebSearchInputAsEmpty(t *testing.T) {
+	state := oaichat.NewChatToResponsesStreamState("resp_1", "claude-opus-4-8")
+	bridge := NewClaudeHostedStreamBridge()
+	index := func(value int) *int { return &value }
+	partial := "{\n }"
+
+	require.Empty(t, convertHostedFrame(t, bridge, state, dto.ClaudeResponse{
+		Type:         "content_block_start",
+		Index:        index(0),
+		ContentBlock: &dto.ClaudeMediaMessage{Type: "server_tool_use", Name: "web_search"},
+	}))
+	require.Empty(t, convertHostedFrame(t, bridge, state, dto.ClaudeResponse{
+		Type:  "content_block_delta",
+		Index: index(0),
+		Delta: &dto.ClaudeMediaMessage{Type: "input_json_delta", PartialJson: &partial},
+	}))
+	events := convertHostedFrame(t, bridge, state, dto.ClaudeResponse{
+		Type:  "content_block_stop",
+		Index: index(0),
+	})
+	require.NotEmpty(t, events)
+	found := false
+	for _, event := range events {
+		if event.Type == "response.output_item.added" {
+			found = true
+			require.NotNil(t, event.Payload.Item)
+			assert.Empty(t, event.Payload.Item.Action)
+		}
+	}
+	assert.True(t, found)
+}

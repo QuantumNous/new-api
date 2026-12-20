@@ -154,7 +154,7 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 		}
 		if outputType == "web_search_call" {
 			trimmed := strings.TrimSpace(string(action))
-			if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+			if trimmed == "" || trimmed == "null" || strings.Join(strings.Fields(trimmed), "") == "{}" {
 				action = nil
 			}
 		}
