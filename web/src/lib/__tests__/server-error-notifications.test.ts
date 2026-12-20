@@ -29,6 +29,7 @@ import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { saveModelPricing } from '@/features/model-pricing/api'
+import { sendChatCompletion } from '@/features/playground/api'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { handleServerError } from '@/lib/handle-server-error'
 import { api } from '@/lib/http-client'
@@ -304,23 +305,23 @@ it.each([200, 401])(
       access_expires_at: 2_000_000_000,
     }
     const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
-    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(
-      function (this: XMLHttpRequest) {
-        Object.defineProperties(this, {
-          status: { value: refreshStatus, configurable: true },
-          statusText: { value: 'Refresh response', configurable: true },
-          responseText: {
-            value: JSON.stringify({
-              success: refreshStatus === 200,
-              data: fresh,
-            }),
-            configurable: true,
-          },
-          readyState: { value: 4, configurable: true },
-        })
-        this.onloadend?.(new ProgressEvent('loadend'))
-      }
-    )
+    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      Object.defineProperties(this, {
+        status: { value: refreshStatus, configurable: true },
+        statusText: { value: 'Refresh response', configurable: true },
+        responseText: {
+          value: JSON.stringify({
+            success: refreshStatus === 200,
+            data: fresh,
+          }),
+          configurable: true,
+        },
+        readyState: { value: 4, configurable: true },
+      })
+      this.onloadend?.(new ProgressEvent('loadend'))
+    })
     let requests = 0
     api.defaults.adapter = async (config) => {
       requests++
@@ -367,6 +368,237 @@ it.each([200, 401])(
     client.clear()
   }
 )
+
+it('keeps platform authentication intact when non-streaming Playground receives an upstream 401', async () => {
+  window.history.replaceState({}, '', '/playground')
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'valid-access',
+    token_type: 'Bearer',
+    access_expires_at: 2_000_000_000,
+    user: { id: 1, username: 'test-user', role: 1 },
+    session: {
+      sid: 'playground-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2_000_000_000,
+    },
+  })
+  const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
+  const send = vi.spyOn(XMLHttpRequest.prototype, 'send')
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
+  const adapter = vi.fn<AxiosAdapter>(async (config) => {
+    throw new AxiosError(
+      'Request failed with status code 401',
+      'ERR_BAD_REQUEST',
+      config,
+      undefined,
+      {
+        data: {
+          error: {
+            message: 'Incorrect API key provided',
+            type: 'invalid_request_error',
+            param: '',
+            code: 'invalid_api_key',
+          },
+        },
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+      }
+    )
+  })
+  api.defaults.adapter = adapter
+
+  await expect(
+    sendChatCompletion({
+      model: 'gpt-4o',
+      group: 'default',
+      messages: [{ role: 'user', content: 'hello' }],
+      stream: false,
+    })
+  ).rejects.toMatchObject({
+    message: 'Incorrect API key provided',
+    response: {
+      status: 401,
+      data: {
+        error: {
+          code: 'invalid_api_key',
+        },
+      },
+    },
+  })
+
+  expect(adapter).toHaveBeenCalledTimes(1)
+  expect(open).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
+  expect(useAuthStore.getState().auth.accessToken).toBe('valid-access')
+  expect(window.location.pathname).toBe('/playground')
+})
+
+it('refreshes an expired platform session on Playground and preserves the new session if the retry gets an upstream 401', async () => {
+  window.history.replaceState({}, '', '/playground')
+  const original: AuthBundle = {
+    access_token: 'expired-access',
+    token_type: 'Bearer',
+    access_expires_at: 1,
+    user: { id: 1, username: 'test-user', role: 1 },
+    session: {
+      sid: 'playground-refresh-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2_000_000_000,
+    },
+  }
+  useAuthStore.getState().auth.setBundle(original)
+  const fresh: AuthBundle = {
+    ...original,
+    access_token: 'fresh-access',
+    access_expires_at: 2_000_000_000,
+  }
+  const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
+  vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+    this: XMLHttpRequest
+  ) {
+    Object.defineProperties(this, {
+      status: { value: 200, configurable: true },
+      statusText: { value: 'OK', configurable: true },
+      responseText: {
+        value: JSON.stringify({ success: true, data: fresh }),
+        configurable: true,
+      },
+      readyState: { value: 4, configurable: true },
+    })
+    this.onloadend?.(new ProgressEvent('loadend'))
+  })
+  const adapter = vi.fn<AxiosAdapter>(async (config) => {
+    if (!config.authRetry) {
+      throw new AxiosError('HTTP 401', 'ERR_BAD_REQUEST', config, undefined, {
+        data: {
+          success: false,
+          code: 'AUTH_TOKEN_EXPIRED',
+          message: 'Unauthorized, not logged in and no access token provided',
+        },
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+      })
+    }
+    expect(config.headers.get('Authorization')).toBe('Bearer fresh-access')
+    throw new AxiosError('HTTP 401', 'ERR_BAD_REQUEST', config, undefined, {
+      data: {
+        error: {
+          message: 'Upstream API key rejected',
+          type: 'upstream_error',
+          param: '',
+          code: 'invalid_api_key',
+        },
+      },
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: {},
+      config,
+    })
+  })
+  api.defaults.adapter = adapter
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
+
+  await expect(
+    sendChatCompletion({
+      model: 'gpt-4o',
+      group: 'default',
+      messages: [{ role: 'user', content: 'hello' }],
+      stream: false,
+    })
+  ).rejects.toMatchObject({
+    message: 'Upstream API key rejected',
+  })
+
+  expect(open).toHaveBeenCalledTimes(1)
+  expect(open.mock.calls[0][1]).toBe('/api/user/auth/refresh')
+  expect(adapter).toHaveBeenCalledTimes(2)
+  expect(notify).not.toHaveBeenCalled()
+  expect(useAuthStore.getState().auth.accessToken).toBe('fresh-access')
+  expect(window.location.pathname).toBe('/playground')
+})
+
+it('still clears platform authentication when a retried request receives a platform 401', async () => {
+  window.history.replaceState({}, '', '/sign-in')
+  const original: AuthBundle = {
+    access_token: 'expired-access',
+    token_type: 'Bearer',
+    access_expires_at: 1,
+    user: { id: 1, username: 'test-user', role: 1 },
+    session: {
+      sid: 'revoked-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2_000_000_000,
+    },
+  }
+  useAuthStore.getState().auth.setBundle(original)
+  const fresh: AuthBundle = {
+    ...original,
+    access_token: 'fresh-access',
+    access_expires_at: 2_000_000_000,
+  }
+  const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
+  vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+    this: XMLHttpRequest
+  ) {
+    Object.defineProperties(this, {
+      status: { value: 200, configurable: true },
+      statusText: { value: 'OK', configurable: true },
+      responseText: {
+        value: JSON.stringify({ success: true, data: fresh }),
+        configurable: true,
+      },
+      readyState: { value: 4, configurable: true },
+    })
+    this.onloadend?.(new ProgressEvent('loadend'))
+  })
+  const adapter = vi.fn<AxiosAdapter>(async (config) => {
+    throw new AxiosError('HTTP 401', 'ERR_BAD_REQUEST', config, undefined, {
+      data: {
+        success: false,
+        code: config.authRetry ? 'AUTH_USER_DISABLED' : 'AUTH_TOKEN_EXPIRED',
+        message: config.authRetry
+          ? 'User has been banned'
+          : 'Unauthorized, not logged in and no access token provided',
+        error: { message: 'nested detail should not bypass success:false' },
+      },
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: {},
+      config,
+    })
+  })
+  api.defaults.adapter = adapter
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
+
+  await expect(api.get('/protected')).rejects.toThrow()
+
+  expect(open).toHaveBeenCalledTimes(1)
+  expect(adapter).toHaveBeenCalledTimes(2)
+  expect(useAuthStore.getState().auth.accessToken).toBeNull()
+  expect(notify.mock.calls.map(([message]) => message)).toEqual([
+    'Session expired!',
+  ])
+})
 
 it('never refreshes or replays a failed single-use authorization request', async () => {
   useAuthStore.getState().auth.setBundle({
