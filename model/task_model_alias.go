@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -129,8 +130,8 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		if mappingJSON == "" || mappingJSON == "{}" {
 			continue
 		}
-		modelMap := make(map[string]string)
-		if err := common.UnmarshalJsonStr(mappingJSON, &modelMap); err != nil {
+		modelMap, err := decodeTaskAliasModelMapping(mappingJSON)
+		if err != nil {
 			common.SysError(common.LogText("task alias view: channel %d model_mapping: %s", channel.Id, err.Error()))
 			continue
 		}
@@ -208,6 +209,30 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		}
 	}
 	return view
+}
+
+// decodeTaskAliasModelMapping reads one channel's model_mapping for task
+// aliases. Only string values carry a task alias; candidate arrays and other
+// values belong to the relay request path and are ignored here so they do not
+// drop the string aliases on the same channel.
+func decodeTaskAliasModelMapping(mappingJSON string) (map[string]string, error) {
+	rawMap := make(map[string]common.RawMessage)
+	if err := common.UnmarshalJsonStr(mappingJSON, &rawMap); err != nil {
+		return nil, err
+	}
+	modelMap := make(map[string]string, len(rawMap))
+	for alias, raw := range rawMap {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '"' {
+			continue
+		}
+		var mapped string
+		if err := common.Unmarshal(raw, &mapped); err != nil {
+			continue
+		}
+		modelMap[alias] = mapped
+	}
+	return modelMap, nil
 }
 
 // followChannelModelMapping walks one channel's mapping the same way
