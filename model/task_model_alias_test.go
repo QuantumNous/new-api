@@ -22,16 +22,33 @@ func TestDecodeTaskAliasModelMappingKeepsStringValues(t *testing.T) {
 	}, arrayEdges)
 }
 
-func TestDecodeTaskAliasModelMappingIgnoresNonStringValues(t *testing.T) {
+func TestDecodeTaskAliasModelMappingIgnoresValidStringArrays(t *testing.T) {
 	mapping, arrayEdges, err := decodeTaskAliasModelMapping(
-		`{"array":["a"],"null":null,"number":1,"bool":true,"object":{"a":"b"},"nested":[["a"]]}`,
+		`{"array":["a",""],"empty":[],"null":null}`,
 	)
+	require.Error(t, err)
+	assert.Nil(t, mapping)
+	assert.Nil(t, arrayEdges)
+
+	mapping, arrayEdges, err = decodeTaskAliasModelMapping(`{"array":["a",""],"empty":[]}`)
 	require.NoError(t, err)
 	assert.Empty(t, mapping)
-	assert.Equal(t, map[string]bool{
-		"array":  true,
-		"nested": true,
-	}, arrayEdges)
+	assert.Equal(t, map[string]bool{"array": true}, arrayEdges)
+}
+
+func TestDecodeTaskAliasModelMappingRejectsInvalidValues(t *testing.T) {
+	for _, doc := range []string{
+		`{"null":null}`,
+		`{"number":1}`,
+		`{"bool":true}`,
+		`{"object":{"a":"b"}}`,
+		`{"array":["a",null]}`,
+		`{"array":["a",1]}`,
+		`{"nested":[["a"]]}`,
+	} {
+		_, _, err := decodeTaskAliasModelMapping(doc)
+		require.Error(t, err, doc)
+	}
 }
 
 func TestDecodeTaskAliasModelMappingRejectsNonObjectDocuments(t *testing.T) {

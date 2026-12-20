@@ -383,6 +383,79 @@ test('array rows keep their exact source names when switching to JSON mode', asy
   })
 })
 
+test('scalar links chained to array keys survive Visual-to-JSON round trips', async () => {
+  const user = userEvent.setup()
+  const input = JSON.stringify({ alias: ' mid ', ' mid ': ['up'] })
+  const view = render(<ModelMappingEditor value={input} onChange={vi.fn()} />)
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const textarea = screen.getByRole('textbox', {
+    name: 'Model Mapping',
+  }) as HTMLTextAreaElement
+  expect(JSON.parse(textarea.value)).toEqual({
+    alias: ' mid ',
+    ' mid ': ['up'],
+  })
+
+  const sibling = JSON.stringify({ alias: [' mid '], ' mid ': 'up' })
+  view.rerender(<ModelMappingEditor value={sibling} onChange={vi.fn()} />)
+  await user.click(screen.getByRole('tab', { name: 'Visual' }))
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(
+    JSON.parse(
+      (
+        screen.getByRole('textbox', {
+          name: 'Model Mapping',
+        }) as HTMLTextAreaElement
+      ).value
+    )
+  ).toEqual({
+    alias: [' mid '],
+    ' mid ': 'up',
+  })
+})
+
+test('deleted whitespace-keyed array entries are not restored as drafts', async () => {
+  const user = userEvent.setup()
+  const view = render(
+    <ModelMappingEditor
+      value={JSON.stringify({ alias: [' '], ' ': ['up'] })}
+      onChange={vi.fn()}
+    />
+  )
+
+  view.rerender(
+    <ModelMappingEditor
+      value={JSON.stringify({ alias: [' '] })}
+      onChange={vi.fn()}
+    />
+  )
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const textarea = screen.getByRole('textbox', {
+    name: 'Model Mapping',
+  }) as HTMLTextAreaElement
+  expect(JSON.parse(textarea.value)).toEqual({ alias: [' '] })
+})
+
+test('duplicate source checks follow the serialized source identity', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const input = JSON.stringify({ a: ['x'], ' a ': ['y'], other: 'z' })
+  render(<ModelMappingEditor value={input} onChange={onChange} />)
+
+  expect(screen.queryByText(/Duplicate source model/)).not.toBeInTheDocument()
+  const target = screen.getByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  await user.clear(target)
+  await user.type(target, 'new')
+  const emitted = onChange.mock.calls.at(-1)?.[0] as string
+  expect(JSON.parse(emitted)).toEqual({
+    a: ['x'],
+    ' a ': ['y'],
+    other: 'new',
+  })
+})
+
 test('an invalid JSON draft is kept when a draft request opens an array mapping', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()

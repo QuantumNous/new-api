@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -230,37 +231,39 @@ func decodeTaskAliasModelMapping(mappingJSON string) (map[string]string, map[str
 	for alias, raw := range rawMap {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 {
-			continue
+			return nil, nil, errors.New("empty model_mapping value")
 		}
 		switch trimmed[0] {
 		case '"':
 			var mapped string
 			if err := common.Unmarshal(raw, &mapped); err != nil {
-				continue
+				return nil, nil, err
 			}
 			modelMap[alias] = mapped
 		case '[':
 			var items []common.RawMessage
 			if err := common.Unmarshal(raw, &items); err != nil {
-				arrayEdges[alias] = true
-				continue
+				return nil, nil, err
 			}
+			hasEffectiveCandidate := false
 			for _, item := range items {
 				trimmedItem := bytes.TrimSpace(item)
 				if len(trimmedItem) == 0 || trimmedItem[0] != '"' {
-					arrayEdges[alias] = true
-					break
+					return nil, nil, errors.New("model_mapping array items must be strings")
 				}
 				var candidate string
 				if err := common.Unmarshal(item, &candidate); err != nil {
-					arrayEdges[alias] = true
-					break
+					return nil, nil, err
 				}
 				if candidate != "" {
-					arrayEdges[alias] = true
-					break
+					hasEffectiveCandidate = true
 				}
 			}
+			if hasEffectiveCandidate {
+				arrayEdges[alias] = true
+			}
+		default:
+			return nil, nil, errors.New("model_mapping values must be strings or string arrays")
 		}
 	}
 	return modelMap, arrayEdges, nil

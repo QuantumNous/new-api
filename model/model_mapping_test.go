@@ -1,6 +1,8 @@
 package model
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,6 +51,24 @@ func TestResolveModelMappingUpstreamsAppliesBaseModelFallback(t *testing.T) {
 	upstreams, cycle := resolveModelMappingUpstreams(targets, "qwen3-max@thinking:on@temperature:0.2")
 	require.False(t, cycle)
 	assert.Equal(t, []string{"upstream-a"}, upstreams)
+}
+
+func TestResolveModelMappingUpstreamsHandlesConvergingCandidates(t *testing.T) {
+	var builder strings.Builder
+	builder.WriteString("{")
+	for i := 0; i < 30; i++ {
+		if i > 0 {
+			builder.WriteString(",")
+		}
+		fmt.Fprintf(&builder, `"m%d":["m%d","m%d"]`, i, i+1, i+1)
+	}
+	builder.WriteString(`,"m30":"tail"}`)
+	targets, err := ParseModelMappingTargets(builder.String())
+	require.NoError(t, err)
+
+	upstreams, cycle := resolveModelMappingUpstreams(targets, "m0")
+	require.False(t, cycle)
+	assert.Equal(t, []string{"tail"}, upstreams)
 }
 
 func TestResolveModelMappingUpstreamsHandlesSelfMapAndCycles(t *testing.T) {

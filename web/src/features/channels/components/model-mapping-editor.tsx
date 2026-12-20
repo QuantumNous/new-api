@@ -84,18 +84,27 @@ type MappingRow = {
   to: string
   /** Raw candidate array; order, duplicates and empty strings are kept as-is. */
   targets?: string[]
+  /** Parsed scalar source/target kept until the matching field is edited. */
+  rawFrom?: string
+  rawTo?: string
 }
 
 const DUPLICATE_MAPPING_SENTINEL = '{ "duplicate_source_models": '
 /** Show the row filter once the table is long enough to need scanning. */
 const MAPPING_FILTER_THRESHOLD = 6
 
+function getSerializedSource(row: MappingRow): string {
+  if (row.targets) return row.from
+  if (!row.from.trim()) return ''
+  return row.rawFrom ?? row.from.trim()
+}
+
 function getDuplicateSources(rows: MappingRow[]): string[] {
   const seen = new Set<string>()
   const duplicates = new Set<string>()
 
   for (const row of rows) {
-    const source = row.from.trim()
+    const source = getSerializedSource(row)
     if (!source) continue
     if (seen.has(source)) {
       duplicates.add(source)
@@ -186,13 +195,13 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               : createRowId()
           return targets !== undefined
             ? { id, from, to: toString, targets }
-            : { id, from, to: toString }
+            : { id, from, to: toString, rawFrom: from, rawTo: toString }
         })
         // Rows without a request name are not serialized yet; keep them so a
         // draft survives edits to other rows.
         const mappedIds = new Set(mapped.map((row) => row.id))
         const drafts = previousRows.filter(
-          (row) => !row.from.trim() && !mappedIds.has(row.id)
+          (row) => !row.targets && !row.from.trim() && !mappedIds.has(row.id)
         )
         return [...mapped, ...drafts]
       })
@@ -252,7 +261,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         return
       }
       if (!row.from.trim()) return
-      entries.push([row.from.trim(), row.to.trim()])
+      entries.push([row.rawFrom ?? row.from.trim(), row.rawTo ?? row.to.trim()])
     })
     return JSON.stringify(Object.fromEntries(entries), null, 2)
   }
@@ -347,9 +356,16 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     field: MappingField,
     newValue: string
   ) => {
-    const updatedRows = rows.map((row) =>
-      row.id === id ? { ...row, [field]: newValue } : row
-    )
+    const updatedRows = rows.map((row) => {
+      if (row.id !== id) return row
+      const updated = { ...row, [field]: newValue }
+      if (field === 'from') {
+        delete updated.rawFrom
+      } else {
+        delete updated.rawTo
+      }
+      return updated
+    })
     syncRows(updatedRows)
   }
 

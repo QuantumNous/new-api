@@ -69,8 +69,12 @@ func ParseModelMappingTargets(mappingJSON string) (map[string][]string, error) {
 // stops at the current name, and a cycle on any reachable path reports cyclic.
 func resolveModelMappingUpstreams(targets map[string][]string, start string) ([]string, bool) {
 	var upstreams []string
+	completed := make(map[string]bool)
 	var walk func(current string, path map[string]bool) bool
 	walk = func(current string, path map[string]bool) bool {
+		if completed[current] {
+			return false
+		}
 		candidates := targets[current]
 		if len(candidates) == 0 {
 			if base := hostreasoning.BaseModelName(current); base != current {
@@ -81,6 +85,7 @@ func resolveModelMappingUpstreams(targets map[string][]string, start string) ([]
 			if current != start && !slices.Contains(upstreams, current) {
 				upstreams = append(upstreams, current)
 			}
+			completed[current] = true
 			return false
 		}
 		for _, candidate := range candidates {
@@ -93,12 +98,16 @@ func resolveModelMappingUpstreams(targets map[string][]string, start string) ([]
 			if path[candidate] {
 				return true
 			}
+			if completed[candidate] {
+				continue
+			}
 			path[candidate] = true
 			if walk(candidate, path) {
 				return true
 			}
 			delete(path, candidate)
 		}
+		completed[current] = true
 		return false
 	}
 	return upstreams, walk(start, map[string]bool{start: true})
