@@ -232,7 +232,7 @@ export const meta = {
     en: "Alibaba Cloud Bailian image and video generation (Wan, Qwen-Image, Z-Image)",
     zh: "阿里云百炼图片与视频生成（万相、千问图像、Z-Image）",
   },
-  version: "1.5.0",
+  version: "1.5.1",
   author: { name: "QuantumNous" },
   channelTypes: [17],
   // Literal metadata also supports the dashboard's static script preview.
@@ -485,17 +485,28 @@ function modelProfile(model) {
   return WAN_MODELS[key];
 }
 
+// A known mapped model takes precedence. An opaque upstream ID keeps the
+// declared model's image limits and billing profile.
+function imageModelKey(ctx) {
+  if (!ctx) return "";
+  for (const name of [ctx.upstreamModel, ctx.model || (ctx.requestBody || {}).model]) {
+    const key = modelKey(name);
+    if (Object.prototype.hasOwnProperty.call(IMAGE_MODELS, key)) return key;
+    if (Object.prototype.hasOwnProperty.call(WAN_MODELS, key)) break;
+  }
+  return "";
+}
+
 function imageModel(ctx) {
-  const key = modelKey(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model);
-  return Object.prototype.hasOwnProperty.call(IMAGE_MODELS, key) ? IMAGE_MODELS[key] : undefined;
+  return IMAGE_MODELS[imageModelKey(ctx)];
 }
 
 function qwenImage3(ctx) {
-  return QWEN_IMAGE3_MODELS.includes(modelKey(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model));
+  return QWEN_IMAGE3_MODELS.includes(imageModelKey(ctx));
 }
 
 function zImage(ctx) {
-  return Z_IMAGE_MODELS.includes(modelKey(ctx.upstreamModel || ctx.model || (ctx.requestBody || {}).model));
+  return Z_IMAGE_MODELS.includes(imageModelKey(ctx));
 }
 
 // Host file placeholders stand in for uploaded edit images; the host inlines
@@ -521,10 +532,11 @@ function sizePixels(size) {
 
 function convertImage(ctx) {
   const req = ctx.requestBody || {};
-  const model = ctx.upstreamModel || req.model;
-  const profile = imageModel(ctx);
+  const model = ctx.upstreamModel || req.model || ctx.model;
+  const imageKey = imageModelKey(ctx);
+  const profile = IMAGE_MODELS[imageKey];
   if (!profile) throw new Error("unsupported image model: " + model);
-  const limits = QWEN_IMAGE_LIMITS[modelKey(model)];
+  const limits = QWEN_IMAGE_LIMITS[imageKey];
   const metadata = objectValue(req.metadata, "metadata");
   if (metadata.model !== undefined && metadata.model !== model) throw new Error("can't change model with metadata");
   const mode = metadata.upstream_mode ?? (profile === "qwen" ? "sync" : "async");
@@ -665,7 +677,7 @@ function convertImage(ctx) {
   if (parameters.size !== undefined) {
     if (typeof parameters.size !== "string") throw new Error("size must be a string");
     parameters.size = parameters.size.replace(/x/i, "*");
-    const supports4K = modelKey(model) === "wan2.7-image-pro" && !imageCount && !parameters.enable_sequential;
+    const supports4K = imageKey === "wan2.7-image-pro" && !imageCount && !parameters.enable_sequential;
     if (["1K", "2K", "4K"].includes(parameters.size)) {
       if ((profile !== "image26" && profile !== "image27") || parameters.enable_interleave) throw new Error("this model requires a width*height image size");
       if (parameters.size === "4K" && !supports4K) throw new Error("4K is only supported by wan2.7-image-pro text-to-image without sequential output");
@@ -674,7 +686,7 @@ function convertImage(ctx) {
       if (!dims) throw new Error("size must be width*height or a supported resolution preset");
       const width = dims.width,
         height = dims.height;
-      const legacySize = profile === "legacy" && modelKey(model) !== "wan2.5-t2i-preview";
+      const legacySize = profile === "legacy" && imageKey !== "wan2.5-t2i-preview";
       const maxPixels =
         profile === "image27"
           ? supports4K

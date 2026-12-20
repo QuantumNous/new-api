@@ -214,6 +214,70 @@ func TestConvertRequestToTargetRecordsConversionChain(t *testing.T) {
 	assert.Equal(t, []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses}, info.ConversionChain)
 }
 
+func TestConvertRequestChatToResponsesCustomTools(t *testing.T) {
+	const flatTool = `{"type":"custom","name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark","definition":"start: \"x\""}}`
+	const nestedTool = `{"type":"custom","custom":{"name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`
+	const flatChoice = `{"type":"custom","name":"ApplyPatch"}`
+	const nestedChoice = `{"type":"custom","custom":{"name":"ApplyPatch"}}`
+
+	for _, tc := range []struct {
+		name, tool, choice, wantTool, wantChoice string
+	}{
+		{"flat tool and choice", flatTool, flatChoice, flatTool, flatChoice},
+		{"nested tool and flat choice", nestedTool, flatChoice, flatTool, flatChoice},
+		{"flat tool and nested choice", flatTool, nestedChoice, flatTool, flatChoice},
+		{
+			"nested takes precedence over flat",
+			`{"type":"custom","name":"FlatPatch","custom":{"name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`,
+			`{"type":"custom","name":"FlatPatch","custom":{"name":"ApplyPatch"}}`,
+			flatTool,
+			flatChoice,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{
+				"model":"gpt-test","messages":[{"role":"user","content":"edit"}],
+				"tools":[`+tc.tool+`],"tool_choice":`+tc.choice+`
+			}`, &req))
+
+			result, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, &req)
+			require.NoError(t, err)
+			responses, ok := result.Value.(*dto.OpenAIResponsesRequest)
+			require.True(t, ok)
+			assert.JSONEq(t, "["+tc.wantTool+"]", string(responses.Tools))
+			assert.JSONEq(t, tc.wantChoice, string(responses.ToolChoice))
+		})
+	}
+}
+
+func TestConvertRequestRejectsInvalidChatCustomTools(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  types.RelayFormat
+		fields  string
+		wantErr string
+	}{
+		{"missing name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","format":{"type":"text"}}]`, "tools[0]"},
+		{"non-string name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","name":123}]`, "tools[0]"},
+		{"empty nested custom does not fall back to flat", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","custom":{},"name":"edit"}]`, "tools[0]"},
+		{"blank choice", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","custom":{"name":"edit"}}],"tool_choice":{"type":"custom","name":" "}`, "tool_choice"},
+		{"non-string choice name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","name":"edit"}],"tool_choice":{"type":"custom","name":123}`, "tool_choice"},
+		{"unsupported tool", types.RelayFormatOpenAIResponses, `"tools":[{"type":"unknown","name":"edit"}]`, "unsupported type"},
+		{"flat custom tool rejected for claude", types.RelayFormatClaude, `"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}}]`, "without a native payload"},
+		{"flat custom choice rejected for claude", types.RelayFormatClaude, `"tools":[{"type":"custom","custom":{"name":"ApplyPatch"}}],"tool_choice":{"type":"custom","name":"ApplyPatch"}`, "tool_choice"},
+		{"flat custom tool rejected for gemini", types.RelayFormatGemini, `"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}}]`, "without a native payload"},
+		{"flat custom choice rejected for gemini", types.RelayFormatGemini, `"tools":[{"type":"custom","custom":{"name":"ApplyPatch"}}],"tool_choice":{"type":"custom","name":"ApplyPatch"}`, "tool_choice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gpt-test",`+tc.fields+`}`, &req))
+			_, err := ConvertRequest(t.Context(), nil, tc.target, &req)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestConvertRequestClaudeToResponsesUsesDirectPath(t *testing.T) {
 	info := &convmeta.Values{
 		ConversionChain: []types.RelayFormat{types.RelayFormatClaude},

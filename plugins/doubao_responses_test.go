@@ -56,6 +56,68 @@ func TestDoubaoResponsesProtocol(t *testing.T) {
 	})
 }
 
+func TestDoubaoVideoReferenceImage(t *testing.T) {
+	_, plugin := newDoubaoPlugin(t)
+	const model = "doubao-seedance-2-0-260128"
+	const url = "https://cdn.example/frame.png"
+	first := map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}, "role": "first_frame"}
+	last := map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}, "role": "last_frame"}
+	draft := map[string]any{"type": "draft_task", "draft_task": map[string]any{"id": "draft_public"}}
+	for _, tc := range []struct {
+		name       string
+		body       map[string]any
+		originTask []any
+		wantAction string
+		want       map[string]any
+		wantErr    string
+	}{
+		{name: "input_reference", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "input_reference": url}}, wantAction: "image_to_video", want: first},
+		{name: "multipart image", body: map[string]any{"kind": "multipart", "fields": map[string][]string{"prompt": {"a cat"}, "image": {url}}}, wantAction: "image_to_video", want: first},
+		{name: "null input_reference falls back to image", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "input_reference": nil, "image": url}}, wantAction: "image_to_video", want: first},
+		{name: "null reference stays text to video", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "input_reference": nil}}, wantAction: "text_to_video"},
+		{name: "no reference stays text to video", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat"}}, wantAction: "text_to_video"},
+		{name: "malformed array reference", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "image": []any{url}}}, wantErr: "input_reference or image must be a non-empty string"},
+		{name: "false reference rejected", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "input_reference": false}}, wantErr: "input_reference or image must be a non-empty string"},
+		{name: "zero reference rejected", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "image": 0}}, wantErr: "input_reference or image must be a non-empty string"},
+		{name: "empty reference rejected", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "input_reference": ""}}, wantErr: "input_reference or image must be a non-empty string"},
+		{name: "blank reference rejected", body: map[string]any{"kind": "json", "value": map[string]any{"prompt": "a cat", "image": "   "}}, wantErr: "input_reference or image must be a non-empty string"},
+		{name: "explicit role wins", body: map[string]any{"kind": "json", "value": map[string]any{
+			"prompt": "a cat", "image": "https://cdn.example/ignored.png", "metadata": map[string]any{"content": []any{last}},
+		}}, wantAction: "image_to_video", want: last},
+		{name: "draft task wins", body: map[string]any{"kind": "json", "value": map[string]any{
+			"prompt": "a cat", "input_reference": url, "metadata": map[string]any{"content": []any{draft}},
+		}}, originTask: []any{map[string]any{"taskId": "draft_public", "upstreamTaskId": "cgt_upstream"}},
+			wantAction: "image_to_video", want: map[string]any{"type": "draft_task", "draft_task": map[string]any{"id": "cgt_upstream"}}},
+		{name: "image list wins", body: map[string]any{"kind": "json", "value": map[string]any{
+			"prompt": "a cat", "input_reference": url, "images": []any{url},
+		}}, wantAction: "image_to_video", want: map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intent, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{"model": model, "body": tc.body})
+			require.NoError(t, err)
+			driver := map[string]any{
+				"model": model, "baseUrl": doubaoBaseURL, "requestBody": alibabaObject(t, intent)["requestBody"],
+			}
+			if tc.originTask != nil {
+				driver["originTasks"] = tc.originTask
+			}
+			sent, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", driver)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			descriptor := alibabaObject(t, sent)
+			assert.Equal(t, tc.wantAction, descriptor["action"])
+			wantContent := []any{map[string]any{"type": "text", "text": "a cat"}}
+			if tc.want != nil {
+				wantContent = []any{tc.want, map[string]any{"type": "text", "text": "a cat"}}
+			}
+			assert.Equal(t, wantContent, descriptor["body"].(map[string]any)["content"])
+		})
+	}
+}
+
 func newDoubaoPlugin(t *testing.T) (*jsplugin.Registry, *jsplugin.LoadedPlugin) {
 	t.Helper()
 	source, err := builtinplugins.Source("doubao")

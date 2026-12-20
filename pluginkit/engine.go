@@ -97,26 +97,35 @@ func newHookError(hook, rawMessage string, wrapped error) *HookError {
 var forbiddenSyntax = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_$])(async|await|import)([^A-Za-z0-9_$]|$)`)
 
 type Options struct {
-	Key         string
-	Version     string
-	Timeout     time.Duration
-	Concurrency int
-	Now         func() time.Time
-	Log         func(string)
+	Key          string
+	Version      string
+	Timeout      time.Duration
+	Concurrency  int
+	MaxParked    int
+	IdlePoolSize int
+	Now          func() time.Time
+	Log          func(string)
 }
 
 type Engine struct {
-	key       string
-	version   string
-	timeout   time.Duration
-	now       func() time.Time
-	log       func(string)
-	module    *moejs.Module
-	pool      chan *runtimeInstance
-	semaphore chan struct{}
-	// parked bounds the runtimes that lent their slot to other calls while
-	// utils.fetch waits on the network; its capacity is the concurrency.
-	parked  chan struct{}
+	key     string
+	version string
+	timeout time.Duration
+	now     func() time.Time
+	log     func(string)
+	module  *moejs.Module
+	// Fixed per-engine overrides from Options; 0 follows Host defaults.
+	concurrency int
+	maxParked   int
+	idlePool    int
+	// slotMu guards active JS execution slots, off-slot parked calls (while
+	// utils.fetch or utils.mediaText waits), and FIFO admission waiters.
+	slotMu  sync.Mutex
+	active  int
+	parked  int
+	waiters []chan struct{}
+	poolMu  sync.Mutex
+	idle    []*runtimeInstance
 	hooksMu sync.RWMutex
 	hooks   map[hookKey]moejs.Hook
 	// exports holds the exports that were not undefined once the module
@@ -169,27 +178,23 @@ func Compile(source string, options Options) (*Engine, error) {
 	if timeout <= 0 {
 		timeout = DefaultCallTimeout
 	}
-	concurrency := options.Concurrency
-	if concurrency <= 0 {
-		concurrency = DefaultConcurrency
-	}
 	now := options.Now
 	if now == nil {
 		now = time.Now
 	}
 
 	engine := &Engine{
-		key:       options.Key,
-		version:   options.Version,
-		timeout:   timeout,
-		now:       now,
-		log:       options.Log,
-		module:    module,
-		semaphore: make(chan struct{}, concurrency),
-		parked:    make(chan struct{}, concurrency),
-		pool:      make(chan *runtimeInstance, concurrency),
-		hooks:     make(map[hookKey]moejs.Hook),
-		exports:   make(map[string]struct{}),
+		key:         options.Key,
+		version:     options.Version,
+		timeout:     timeout,
+		now:         now,
+		log:         options.Log,
+		module:      module,
+		concurrency: max(options.Concurrency, 0),
+		maxParked:   max(options.MaxParked, 0),
+		idlePool:    max(options.IdlePoolSize, 0),
+		hooks:       make(map[hookKey]moejs.Hook),
+		exports:     make(map[string]struct{}),
 	}
 	instance, err := engine.newRuntime(context.Background())
 	if err != nil {
@@ -216,12 +221,10 @@ func (e *Engine) Export(ctx context.Context, exportName string) (any, error) {
 // the text JSON.stringify writes for them, which keeps the member order of
 // their objects; one text per member, nil when the export has no such member.
 func (e *Engine) exportWithMemberJSON(ctx context.Context, exportName string, members ...string) (any, []json.RawMessage, error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return nil, nil, err
 	}
+	defer e.releaseCallSlot()
 
 	instance, err := e.getRuntime(ctx)
 	if err != nil {
@@ -279,12 +282,10 @@ func (e *Engine) HasExport(exportName string) bool {
 // HasCallablePath reports whether an exported value, or a nested member below
 // it, exists and is callable.
 func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members ...string) (bool, error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return false, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return false, err
 	}
+	defer e.releaseCallSlot()
 	hook, err := e.hook(exportName, members)
 	if err != nil {
 		return false, nil
@@ -589,29 +590,125 @@ func (e *Engine) hook(exportName string, members []string) (moejs.Hook, error) {
 	return hook, nil
 }
 
+func (e *Engine) concurrencyLimit() int {
+	if e.concurrency > 0 {
+		return e.concurrency
+	}
+	return hostConcurrency()
+}
+
+func (e *Engine) maxParkedLimit() int {
+	if e.maxParked > 0 {
+		return e.maxParked
+	}
+	return hostMaxParked(e.concurrencyLimit())
+}
+
+func (e *Engine) idlePoolLimit() int {
+	if e.idlePool > 0 {
+		return e.idlePool
+	}
+	return hostIdlePoolSize(e.concurrencyLimit())
+}
+
 func (e *Engine) acquireCallSlot(ctx context.Context, admissionTimeout time.Duration) error {
-	if admissionTimeout <= 0 {
-		select {
-		case e.semaphore <- struct{}{}:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	limit := e.concurrencyLimit()
+	e.slotMu.Lock()
+	e.wakeWaitersLocked(limit)
+	if e.active < limit && len(e.waiters) == 0 {
+		e.active++
+		e.slotMu.Unlock()
+		return nil
+	}
+	waiter := make(chan struct{})
+	e.waiters = append(e.waiters, waiter)
+	e.slotMu.Unlock()
+
+	var timeoutC <-chan time.Time
+	if admissionTimeout > 0 {
+		timer := time.NewTimer(admissionTimeout)
+		defer timer.Stop()
+		timeoutC = timer.C
 	}
 
-	timer := time.NewTimer(admissionTimeout)
-	defer timer.Stop()
 	select {
-	case e.semaphore <- struct{}{}:
+	case <-waiter:
 		return nil
 	case <-ctx.Done():
+		e.cancelWaiter(waiter)
 		return ctx.Err()
-	case <-timer.C:
+	case <-timeoutC:
+		e.cancelWaiter(waiter)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: plugin %s@%s", ErrCallAdmissionTimeout, e.key, e.version)
 	}
+}
+
+func (e *Engine) cancelWaiter(waiter chan struct{}) {
+	e.slotMu.Lock()
+	if index := slices.Index(e.waiters, waiter); index >= 0 {
+		e.waiters = slices.Delete(e.waiters, index, index+1)
+		if len(e.waiters) == 0 && cap(e.waiters) > 64 {
+			e.waiters = nil
+		}
+	} else {
+		// A concurrent release already popped waiter and transferred its slot.
+		e.releaseSlotLocked()
+	}
+	e.slotMu.Unlock()
+}
+
+func (e *Engine) releaseCallSlot() {
+	e.slotMu.Lock()
+	e.releaseSlotLocked()
+	e.slotMu.Unlock()
+}
+
+func (e *Engine) releaseSlotLocked() {
+	e.active--
+	e.wakeWaitersLocked(e.concurrencyLimit())
+}
+
+func (e *Engine) wakeWaitersLocked(limit int) {
+	woken := 0
+	for e.active < limit && woken < len(e.waiters) {
+		waiter := e.waiters[woken]
+		e.waiters[woken] = nil
+		e.active++
+		close(waiter)
+		woken++
+	}
+	if woken > 0 {
+		remaining := copy(e.waiters, e.waiters[woken:])
+		clear(e.waiters[remaining:])
+		e.waiters = e.waiters[:remaining]
+		if len(e.waiters) == 0 && cap(e.waiters) > 64 {
+			e.waiters = nil
+		}
+	}
+}
+
+func (e *Engine) tryYieldSlot() bool {
+	e.slotMu.Lock()
+	if e.parked >= e.maxParkedLimit() {
+		e.slotMu.Unlock()
+		return false
+	}
+	e.parked++
+	e.releaseSlotLocked()
+	e.slotMu.Unlock()
+	return true
+}
+
+func (e *Engine) unpark() {
+	e.slotMu.Lock()
+	e.parked--
+	e.slotMu.Unlock()
 }
 
 // interruptCause is what stopped a runtime: the context cause
@@ -756,25 +853,31 @@ func pluginValue(rt *moejs.Runtime, v any, depth int) (converted any, changed bo
 	return decoded, true
 }
 
-// Idle runtimes are bounded by the execution limit and survive GC. Start with
+// Idle runtimes are bounded by the idle pool limit and survive GC. Start with
 // one instance and grow only when concurrent work actually needs more.
 func (e *Engine) putRuntime(instance *runtimeInstance) {
-	select {
-	case e.pool <- instance:
-	default:
+	limit := e.idlePoolLimit()
+	e.poolMu.Lock()
+	if len(e.idle) < limit {
+		e.idle = append(e.idle, instance)
 	}
+	e.poolMu.Unlock()
 }
 
 func (e *Engine) getRuntime(ctx context.Context) (*runtimeInstance, error) {
-	select {
-	case instance := <-e.pool:
+	e.poolMu.Lock()
+	if n := len(e.idle); n > 0 {
+		instance := e.idle[n-1]
+		e.idle[n-1] = nil
+		e.idle = e.idle[:n-1]
+		e.poolMu.Unlock()
 		instance.logContext.context = ctx
 		// What an earlier call allocated never counts against this one.
 		instance.runtime.ResetAllocation()
 		return instance, nil
-	default:
-		return e.newRuntime(ctx)
 	}
+	e.poolMu.Unlock()
+	return e.newRuntime(ctx)
 }
 
 // runtimeWatchdog interrupts a runtime with timeoutError once it has run for
