@@ -1,6 +1,7 @@
 package siwcrelay
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -109,6 +110,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusUnauthorized || attempt != 0 {
+			if resp.StatusCode == http.StatusOK {
+				normalizeEventStream(resp)
+			}
 			if resp.StatusCode == http.StatusOK && !info.IsStream {
 				return bufferResponse(resp)
 			}
@@ -119,6 +123,23 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io
 		if err != nil {
 			return nil, err
 		}
+	}
+}
+
+// SIWC sometimes omits Content-Type on successful Responses streams.
+// Check the SSE prefix without consuming any bytes or losing the original Close.
+func normalizeEventStream(resp *http.Response) {
+	if resp.Header.Get("Content-Type") != "" {
+		return
+	}
+	reader := bufio.NewReader(resp.Body)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{reader, resp.Body}
+	prefix, _ := reader.Peek(6)
+	if bytes.HasPrefix(prefix, []byte("event:")) || bytes.HasPrefix(prefix, []byte("data:")) || bytes.HasPrefix(prefix, []byte(":")) {
+		resp.Header.Set("Content-Type", "text/event-stream")
 	}
 }
 

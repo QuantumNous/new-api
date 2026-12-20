@@ -36,3 +36,25 @@ func TestBufferSIWCResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeEventStream(t *testing.T) {
+	for _, tt := range []struct{ contentType, body, want string }{
+		{"", "event: response.created\n\n", "text/event-stream"},
+		{"", "data: {}\n\n", "text/event-stream"},
+		{"", ": ping\n\n", "text/event-stream"},
+		{"", "{}", ""},
+		{"", "<html>error</html>", ""},
+		{"application/json", "data: {}\n\n", "application/json"},
+	} {
+		resp := &http.Response{Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tt.body))}
+		if tt.contentType != "" {
+			resp.Header.Set("Content-Type", tt.contentType)
+		}
+		normalizeEventStream(resp)
+		assert.Equal(t, tt.want, resp.Header.Get("Content-Type"))
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, tt.body, string(body))
+		require.NoError(t, resp.Body.Close())
+	}
+}
