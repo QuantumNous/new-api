@@ -289,6 +289,9 @@ func validateOptionValue(key string, value string) error {
 	if key == setting.DesktopNoticesKey {
 		return setting.ValidateDesktopNotices(value)
 	}
+	if strings.HasPrefix(key, setting.DesktopRewardsSettingKeyPrefix) {
+		return setting.ValidateDesktopRewardsOption(key, value)
+	}
 	return nil
 }
 

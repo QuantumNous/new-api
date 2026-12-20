@@ -35,7 +35,9 @@
         "pricing_path",
         "tool_keys_path",
         "wallet_url",
-        "announcements_path"
+        "announcements_path",
+        "rewards_path",
+        "reward_attestation_path"
       ],
       "properties": {
         "schema_version": { "const": 2 },
@@ -75,7 +77,11 @@
           "format": "uri",
           "pattern": "^https://"
         },
-        "announcements_path": { "const": "/api/desktop/v2/notices" }
+        "announcements_path": { "const": "/api/desktop/v2/notices" },
+        "rewards_path": { "const": "/api/desktop/v2/rewards" },
+        "reward_attestation_path": {
+          "const": "/api/desktop/v2/reward-attestations"
+        }
       }
     }
   }

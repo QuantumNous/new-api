@@ -462,7 +462,9 @@ func dashboardSessionRouteAllowed(c *gin.Context, identity service.AuthIdentity)
 			"/api/token/search",
 			"/api/token/auto-groups",
 			"/api/token/:id",
-			"/api/desktop/v2/notices":
+			"/api/desktop/v2/notices",
+			"/api/desktop/v2/rewards",
+			"/api/desktop/v2/reward-attestations":
 			return true
 		}
 	case http.MethodPost:
@@ -470,7 +472,8 @@ func dashboardSessionRouteAllowed(c *gin.Context, identity service.AuthIdentity)
 		case "/api/token/",
 			"/api/token/:id/key",
 			"/api/token/batch",
-			"/api/token/batch/keys":
+			"/api/token/batch/keys",
+			"/api/desktop/v2/rewards/:stage/claim":
 			return true
 		}
 	case http.MethodPut:

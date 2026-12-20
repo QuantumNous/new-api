@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -368,6 +369,13 @@ func AddToken(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	// 桌面会话按客户端固定形状建 Key 时登记来源，供试用奖励判定资格。
+	// 登记失败只记日志，绝不让密钥创建本身失败。
+	if identity, desktopSession := middleware.GetDesktopSessionAuthIdentity(c); desktopSession {
+		if markErr := service.RegisterDesktopIssuedKeyFromToken(identity, c.Request.UserAgent(), &cleanToken, c.GetHeader(service.DesktopRewardAttestationHeader), common.GetTimestamp()); markErr != nil {
+			common.SysError(common.LogText("desktop issued key registration failed (token_id=%d): %s", cleanToken.Id, markErr.Error()))
+		}
 	}
 	params["id"] = cleanToken.Id
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)

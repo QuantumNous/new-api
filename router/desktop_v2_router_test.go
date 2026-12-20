@@ -52,6 +52,8 @@ func TestDesktopV2BootstrapAdvertisesExistingOwnersWithoutChangingV1(t *testing.
 	assert.Contains(t, v2.Body.String(), `"official_usd_cny_rate":6.75`)
 	assert.Contains(t, v2.Body.String(), `"wallet_url":"https://yeschoy.com/wallet/"`)
 	assert.Contains(t, v2.Body.String(), `"announcements_path":"/api/desktop/v2/notices"`)
+	assert.Contains(t, v2.Body.String(), `"rewards_path":"/api/desktop/v2/rewards"`)
+	assert.Contains(t, v2.Body.String(), `"reward_attestation_path":"/api/desktop/v2/reward-attestations"`)
 }
 
 func TestDesktopV2SensitiveRoutesRequireExpectedAuthority(t *testing.T) {
@@ -86,6 +88,22 @@ func TestDesktopV2SensitiveRoutesRequireExpectedAuthority(t *testing.T) {
 	router.ServeHTTP(notices, httptest.NewRequest(http.MethodGet, "/api/desktop/v2/notices", nil))
 	assert.Equal(t, http.StatusUnauthorized, notices.Code)
 	assert.NotContains(t, notices.Body.String(), `"notices"`)
+
+	rewards := httptest.NewRecorder()
+	router.ServeHTTP(rewards, httptest.NewRequest(http.MethodGet, "/api/desktop/v2/rewards", nil))
+	assert.Equal(t, http.StatusUnauthorized, rewards.Code)
+
+	rewardClaim := httptest.NewRecorder()
+	router.ServeHTTP(rewardClaim, httptest.NewRequest(http.MethodPost, "/api/desktop/v2/rewards/first_connect/claim", nil))
+	assert.Equal(t, http.StatusUnauthorized, rewardClaim.Code)
+
+	rewardAttestation := httptest.NewRecorder()
+	router.ServeHTTP(rewardAttestation, httptest.NewRequest(http.MethodGet, "/api/desktop/v2/reward-attestations", nil))
+	assert.Equal(t, http.StatusUnauthorized, rewardAttestation.Code)
+
+	unknownStage := httptest.NewRecorder()
+	router.ServeHTTP(unknownStage, httptest.NewRequest(http.MethodPost, "/api/desktop/v2/rewards/third_call/claim", nil))
+	assert.Equal(t, http.StatusUnauthorized, unknownStage.Code)
 }
 
 func TestDesktopV2UnsupportedMethodsDoNotFallThroughToCapabilities(t *testing.T) {

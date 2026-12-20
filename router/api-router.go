@@ -531,6 +531,9 @@ func registerDesktopRoutes(apiRouter *gin.RouterGroup) {
 	desktopV2Route.POST("/sessions/refresh", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.RefreshDesktopSession)
 	desktopV2Route.DELETE("/sessions/current", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.RevokeCurrentDesktopSession)
 	desktopV2Route.GET("/notices", middleware.UserAuth(), middleware.DisableCache(), controller.GetDesktopNotices)
+	desktopV2Route.GET("/rewards", middleware.ScopedCriticalRateLimit("desktop-reward-read", 15, 60), middleware.UserAuth(), middleware.UserScopedRateLimit("desktop-reward-read", 15, 60), middleware.DisableCache(), controller.GetDesktopRewards)
+	desktopV2Route.POST("/rewards/:stage/claim", middleware.ScopedCriticalRateLimit("desktop-reward-claim", 5, 60), middleware.UserAuth(), middleware.UserScopedRateLimit("desktop-reward-claim", 5, 60), middleware.DisableCache(), controller.ClaimDesktopReward)
+	desktopV2Route.GET("/reward-attestations", middleware.ScopedCriticalRateLimit("desktop-reward-attest", 10, 60), middleware.UserAuth(), middleware.UserScopedRateLimit("desktop-reward-attest", 10, 60), middleware.DisableCache(), controller.CreateDesktopRewardAttestation)
 	desktopV2Route.POST("/connect-codes", middleware.TryUserAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.IssueDesktopConnectCode)
 	desktopV2Route.POST("/connect-codes/exchange", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.ExchangeDesktopConnectCode)
 }

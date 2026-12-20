@@ -77,6 +77,8 @@ type desktopV2BootstrapData struct {
 	ToolKeysPath                 string  `json:"tool_keys_path"`
 	WalletURL                    string  `json:"wallet_url"`
 	AnnouncementsPath            string  `json:"announcements_path"`
+	RewardsPath                  string  `json:"rewards_path"`
+	RewardAttestationPath        string  `json:"reward_attestation_path"`
 }
 
 type desktopDeviceAuthorizationCreateRequest struct {
@@ -125,6 +127,8 @@ func GetDesktopBootstrapV2(c *gin.Context) {
 			ToolKeysPath:                 "/api/token/",
 			WalletURL:                    serverAddress + "/wallet/",
 			AnnouncementsPath:            "/api/desktop/v2/notices",
+			RewardsPath:                  "/api/desktop/v2/rewards",
+			RewardAttestationPath:        "/api/desktop/v2/reward-attestations",
 		},
 	})
 }

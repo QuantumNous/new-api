@@ -47,6 +47,10 @@ def test_contract_and_v1_compatibility(tmp_path: Path) -> None:
     assert properties["models_path"] == {"const": "/api/user/models"}
     assert properties["pricing_path"] == {"const": "/api/pricing"}
     assert properties["tool_keys_path"] == {"const": "/api/token/"}
+    assert properties["rewards_path"] == {"const": "/api/desktop/v2/rewards"}
+    assert properties["reward_attestation_path"] == {
+        "const": "/api/desktop/v2/reward-attestations"
+    }
     go_test(
         "./router",
         "TestDesktopV2BootstrapAdvertisesExistingOwnersWithoutChangingV1",
