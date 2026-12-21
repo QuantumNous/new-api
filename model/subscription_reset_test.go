@@ -1,12 +1,22 @@
 package model
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func seedSubscriptionResetPlan(t *testing.T, plan *SubscriptionPlan) {
@@ -24,6 +34,79 @@ func getSubscriptionResetSub(t *testing.T, id int) UserSubscription {
 	var sub UserSubscription
 	require.NoError(t, DB.Where("id = ?", id).First(&sub).Error)
 	return sub
+}
+
+func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				// Use separate connections to a WAL file, with the production transaction mode.
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "refund.db") + "?_pragma=busy_timeout(1000)&_pragma=journal_mode(WAL)&_txlock=immediate")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "refund_test_"}})
+			require.NoError(t, err)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			previousDB, previousType := DB, common.MainDatabaseType()
+			DB = db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			t.Cleanup(func() {
+				DB = previousDB
+				common.SetMainDatabaseType(previousType)
+				assert.NoError(t, db.Migrator().DropTable(&SubscriptionPreConsumeRecord{}, &UserSubscription{}))
+				assert.NoError(t, pool.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&UserSubscription{}, &SubscriptionPreConsumeRecord{}))
+			sub := UserSubscription{UserId: 1, AmountTotal: 100, AmountUsed: 70, Status: "active"}
+			seedSubscriptionResetSub(t, &sub)
+			record := SubscriptionPreConsumeRecord{
+				RequestId: "refund-once", UserId: sub.UserId, UserSubscriptionId: sub.Id,
+				PreConsumed: 20, Status: "consumed",
+			}
+			require.NoError(t, db.Create(&record).Error)
+
+			// A failed status write must also roll back the quota adjustment.
+			writeErr := errors.New("refund status write failed")
+			failStatus := true
+			require.NoError(t, db.Callback().Update().Before("gorm:update").Register("fail_refund_status", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Model.(*SubscriptionPreConsumeRecord); ok && failStatus {
+					tx.AddError(writeErr)
+				}
+			}))
+			require.ErrorIs(t, RefundSubscriptionPreConsume(record.RequestId), writeErr)
+			assert.EqualValues(t, 70, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+			require.NoError(t, db.First(&record, record.Id).Error)
+			assert.Equal(t, "consumed", record.Status)
+
+			failStatus = false
+			var results [2]error
+			var workers sync.WaitGroup
+			for i := range results {
+				workers.Go(func() { results[i] = RefundSubscriptionPreConsume(record.RequestId) })
+			}
+			workers.Wait()
+			for _, err := range results {
+				require.NoError(t, err)
+			}
+			assert.EqualValues(t, 50, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+			require.NoError(t, db.First(&record, record.Id).Error)
+			assert.Equal(t, "refunded", record.Status)
+		})
+	}
 }
 
 func TestAdminResetUserSubscriptionsByPlanResetsAllActiveMatchesAndAdvancesTime(t *testing.T) {
