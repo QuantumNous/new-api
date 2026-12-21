@@ -310,6 +310,27 @@ func (token *Token) Insert() error {
 	return err
 }
 
+// CreateUserTokenWithLimit inserts a token after checking the owner's token
+// limit while holding a lock on the owner row, so concurrent writers cannot
+// exceed MaxUserTokens.
+func CreateUserTokenWithLimit(token *Token) error {
+	maxTokens := operation_setting.GetMaxUserTokens()
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := lockForUpdate(tx).Select("id").First(&user, token.UserId).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&Token{}).Where("user_id = ?", token.UserId).Count(&count).Error; err != nil {
+			return err
+		}
+		if int(count) >= maxTokens {
+			return common.NewMessage("Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
+		}
+		return tx.Create(token).Error
+	})
+}
+
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (token *Token) Update() (err error) {
 	// 写库前失效缓存并设置 fence，防止并发读者把过期快照重新写回缓存。

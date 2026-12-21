@@ -607,6 +607,13 @@ func TestTokenAllowUserQuotaQueryOnCreateAndUpdate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupTokenControllerTestDB(t)
+			if tc.stored == nil {
+				require.NoError(t, db.AutoMigrate(&model.User{}))
+				require.NoError(t, db.Create(&model.User{
+					Id: 1, Username: "quota-query-user", Password: "password", Role: common.RoleCommonUser,
+					Status: common.UserStatusEnabled, Group: "default", AffCode: "quota-query-aff", AuthVersion: 1,
+				}).Error)
+			}
 			body := map[string]any{"name": "quota-query", "expired_time": -1, "unlimited_quota": true, "status": common.TokenStatusEnabled}
 			if tc.field != nil {
 				body["allow_user_quota_query"] = tc.field
