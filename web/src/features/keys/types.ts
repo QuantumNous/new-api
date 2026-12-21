@@ -22,6 +22,14 @@ import { z } from 'zod'
 // API Key Schema & Types
 // ============================================================================
 
+export const sharedUserSchema = z.object({
+  id: z.number(),
+  username: z.string(),
+  display_name: z.string(),
+})
+
+export type SharedUser = z.infer<typeof sharedUserSchema>
+
 export const apiKeySchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -47,6 +55,9 @@ export const apiKeySchema = z.object({
   model_limits: z.string().nullish().default(''),
   allow_ips: z.string().nullish().default(''),
   allow_user_quota_query: z.boolean().optional().default(false),
+  shared_user: sharedUserSchema.nullish(),
+  shared: z.boolean().optional(),
+  owner_username: z.string().optional(),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -96,6 +107,7 @@ export interface ApiKeyFormData {
   group: string
   auto_groups: string[]
   cross_group_retry: boolean
+  shared_user_id?: number
 }
 
 export interface TokenAutoGroupsConfig {

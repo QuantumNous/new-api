@@ -40,7 +40,13 @@ import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import type { ApiKey } from '../types'
 import { useApiKeys } from './api-keys-provider'
 
-export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
+export function ApiKeyCell({
+  apiKey,
+  shared = false,
+}: {
+  apiKey: ApiKey
+  shared?: boolean
+}) {
   const { t } = useTranslation()
   const {
     resolveRealKey,
@@ -60,19 +66,20 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
     (open: boolean) => {
       setPopoverOpen(open)
       if (open && !resolvedFullKey) {
-        resolveRealKey(apiKey.id)
+        resolveRealKey(apiKey.id, shared)
       }
     },
-    [resolvedFullKey, resolveRealKey, apiKey.id]
+    [resolvedFullKey, resolveRealKey, apiKey.id, shared]
   )
 
   const handleCopy = useCallback(async () => {
-    const realKey = resolvedFullKey || (await resolveRealKey(apiKey.id))
+    const realKey =
+      resolvedFullKey || (await resolveRealKey(apiKey.id, shared))
     if (!realKey) return
 
     const ok = await copyToClipboard(realKey)
     if (ok) markKeyCopied(apiKey.id)
-  }, [resolvedFullKey, resolveRealKey, apiKey.id, markKeyCopied])
+  }, [resolvedFullKey, resolveRealKey, apiKey.id, shared, markKeyCopied])
 
   let copyIcon = <Copy className='size-3.5' />
   let copyTooltip = t('Copy API key')

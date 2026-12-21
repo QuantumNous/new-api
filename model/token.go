@@ -333,6 +333,9 @@ func (token *Token) Delete() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))
 	}
+	if err := DeleteTokenShares([]int{token.Id}); err != nil {
+		common.SysLog(common.LogText("failed to delete token shares for token %d: %s", token.Id, err.Error()))
+	}
 	return DB.Delete(token).Error
 }
 
@@ -464,6 +467,15 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	}
 
 	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	shareIds := make([]int, 0, len(tokens))
+	for _, t := range tokens {
+		shareIds = append(shareIds, t.Id)
+	}
+	if err := tx.Where("token_id IN (?)", shareIds).Delete(&TokenShare{}).Error; err != nil {
 		tx.Rollback()
 		return 0, err
 	}

@@ -92,6 +92,7 @@ import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
 } from './api-key-group-combobox'
+import { ApiKeyShareUserCombobox } from './api-key-share-user-combobox'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
 
@@ -741,6 +742,28 @@ export function ApiKeysMutateDrawer({
                           <FormDescription>
                             {t(
                               'Do not over-trust this feature. IP may be spoofed. Please use with nginx, CDN and other gateways.'
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    <FormField
+                      control={form.control}
+                      name='shared_user'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Shared user (read-only)')}</FormLabel>
+                          <FormControl>
+                            <ApiKeyShareUserCombobox
+                              value={field.value}
+                              onValueChange={field.onChange}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t(
+                              'The selected user can view and copy this key and check its quota, but cannot modify or manage it. Usage is still billed to your account.'
                             )}
                           </FormDescription>
                           <FormMessage />
