@@ -2,6 +2,7 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -190,4 +191,55 @@ func TestClaudeMessagesRequestToOpenAIChatSkipsEmptyTextBlocks(t *testing.T) {
 	raw, err := kitutil.Marshal(got)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), `{"type":"text"}`)
+}
+
+func TestClaudeMessagesRequestToOpenAIChatSkipsEmptyDocumentAndSystemText(t *testing.T) {
+	info := &convmeta.Values{
+		UpstreamModelName:   "anthropic/claude-sonnet-5",
+		ChannelMetaAttached: true,
+		Options:             &convmeta.Options{OpenRouterDialect: true},
+	}
+	cacheControl := json.RawMessage(`{"type":"ephemeral"}`)
+	got, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		System: []dto.ClaudeMediaMessage{
+			{Type: "text", Text: lo.ToPtr("")},
+			{Type: "text", Text: lo.ToPtr("system prompt"), CacheControl: cacheControl},
+		},
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: ""}},
+				{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: "document text"}},
+			}},
+		},
+	}, info)
+	require.NoError(t, err)
+
+	require.Len(t, got.Messages, 2)
+	assert.Equal(t, "system", got.Messages[0].Role)
+	systemParts := got.Messages[0].ParseContent()
+	require.Len(t, systemParts, 1)
+	assert.Equal(t, "system prompt", systemParts[0].Text)
+	assert.JSONEq(t, string(cacheControl), string(systemParts[0].CacheControl))
+
+	assert.Equal(t, "user", got.Messages[1].Role)
+	userParts := got.Messages[1].ParseContent()
+	require.Len(t, userParts, 1)
+	assert.Equal(t, "document text", userParts[0].Text)
+
+	raw, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `{"type":"text"}`)
+
+	// All-empty OpenRouter system blocks do not emit an empty system message.
+	got, err = ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		System:    []dto.ClaudeMediaMessage{{Type: "text", Text: lo.ToPtr("")}},
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, info)
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	assert.Equal(t, "user", got.Messages[0].Role)
 }
