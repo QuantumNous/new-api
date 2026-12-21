@@ -33,6 +33,7 @@ export function useNow(options: UseNowOptions = {}): number {
 
   useEffect(() => {
     if (!enabled) return
+    setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), intervalMs)
     return () => window.clearInterval(timer)
   }, [enabled, intervalMs])

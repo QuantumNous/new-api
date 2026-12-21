@@ -60,7 +60,7 @@ test('useNow starts no interval and stays at the mount time while disabled', () 
   expect(result.current).toBe(start)
 })
 
-test('useNow starts its interval once enabled after mount', () => {
+test('useNow reads the clock again as soon as it is enabled, then ticks', () => {
   const { result, rerender } = renderHook(
     ({ enabled }: { enabled: boolean }) => useNow({ enabled }),
     { initialProps: { enabled: false } }
@@ -70,8 +70,9 @@ test('useNow starts its interval once enabled after mount', () => {
   expect(result.current).toBe(mountedAt)
 
   rerender({ enabled: true })
-  act(() => vi.advanceTimersByTime(1000))
+  expect(result.current).toBe(mountedAt + 5000)
 
+  act(() => vi.advanceTimersByTime(1000))
   expect(result.current).toBe(mountedAt + 6000)
   expect(vi.getTimerCount()).toBe(1)
 })

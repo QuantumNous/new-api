@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
+import { formatTimestampToDate } from '@/lib/format'
+
 import { CodexUsageDialog } from '../dialogs/codex-usage-dialog'
+
+const FIVE_HOUR_RESET_AT = 1_762_000_000
 
 function usageOf(fiveHourPercent: number, weeklyPercent: number) {
   return {
@@ -31,7 +35,7 @@ function usageOf(fiveHourPercent: number, weeklyPercent: number) {
         primary_window: {
           used_percent: fiveHourPercent,
           limit_window_seconds: 5 * 60 * 60,
-          reset_at: 1_762_000_000,
+          reset_at: FIVE_HOUR_RESET_AT,
           reset_after_seconds: 39 * 60 + 12,
         },
         secondary_window: {
@@ -73,6 +77,9 @@ test('shows each rate limit window with its length, reset time and countdown', (
 
   expect(screen.getAllByText('Reset at:')).toHaveLength(2)
   expect(screen.getAllByText('Resets in:')).toHaveLength(2)
+  expect(
+    screen.getByText(formatTimestampToDate(FIVE_HOUR_RESET_AT))
+  ).toBeInTheDocument()
 })
 
 test('colors each window by the shared thresholds', () => {
