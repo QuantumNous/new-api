@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -1021,6 +1022,7 @@ func CreateUser(c *gin.Context) {
 	var user model.User
 	err := common.DecodeJson(c.Request.Body, &user)
 	user.Username = strings.TrimSpace(user.Username)
+	user.Group = strings.TrimSpace(user.Group)
 	if err != nil || user.Username == "" || user.Password == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -1031,6 +1033,10 @@ func CreateUser(c *gin.Context) {
 	}
 	if !common.IsValidateRole(user.Role) {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if user.Group != "" && !ratio_setting.ContainsGroupRatio(user.Group) {
+		common.ApiErrorT(c, "Group does not exist")
 		return
 	}
 	if user.DisplayName == "" {
@@ -1056,6 +1062,7 @@ func CreateUser(c *gin.Context) {
 		Password:    user.Password,
 		DisplayName: user.DisplayName,
 		Role:        user.Role, // 保持管理员设置的角色
+		Group:       user.Group,
 	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {

@@ -10,6 +10,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,6 +235,52 @@ func TestCreateUserRejectsNonStandardRole(t *testing.T) {
 			var count int64
 			require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", username).Count(&count).Error)
 			assert.Zero(t, count)
+		})
+	}
+}
+
+func TestCreateUserGroupAssignment(t *testing.T) {
+	originalGroupRatios := ratio_setting.GroupRatio2JSONString()
+	originalUsableGroups := setting.UserUsableGroups2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"internal":3}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalGroupRatios))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalUsableGroups))
+	})
+
+	for i, test := range []struct {
+		name        string
+		groupJSON   string
+		wantGroup   string
+		wantSuccess bool
+	}{
+		{name: "omitted group uses the default", groupJSON: "", wantGroup: "default", wantSuccess: true},
+		{name: "empty group uses the default", groupJSON: `,"group":""`, wantGroup: "default", wantSuccess: true},
+		{name: "configured group is stored", groupJSON: `,"group":"vip"`, wantGroup: "vip", wantSuccess: true},
+		{name: "admin assigns a group that users cannot select", groupJSON: `,"group":"internal"`, wantGroup: "internal", wantSuccess: true},
+		{name: "unknown group is rejected", groupJSON: `,"group":"missing"`, wantSuccess: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, identity, _ := setupAdminUserTest(t)
+			username := fmt.Sprintf("group-user-%d", i)
+			body := fmt.Sprintf(`{"username":%q,"password":"member-password-1","role":1%s}`, username, test.groupJSON)
+			response := adminUserRequest(http.MethodPost, "/api/user/", body, "", identity, common.RoleAdminUser, nil, CreateUser)
+			var result securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, http.StatusOK, response.Code)
+			if !test.wantSuccess {
+				assert.False(t, result.Success)
+				assert.Equal(t, "Group does not exist", result.Message)
+				var count int64
+				require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", username).Count(&count).Error)
+				assert.Zero(t, count)
+				return
+			}
+			require.True(t, result.Success, response.Body.String())
+			var created model.User
+			require.NoError(t, model.DB.Where("username = ?", username).First(&created).Error)
+			assert.Equal(t, test.wantGroup, created.Group)
 		})
 	}
 }
