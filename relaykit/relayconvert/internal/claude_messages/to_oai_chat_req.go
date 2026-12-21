@@ -2,6 +2,7 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -141,20 +142,30 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				}) {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
-						message := dto.MediaContent{
-							Type:         "text",
-							Text:         system.GetText(),
-							CacheControl: system.CacheControl,
+						message, ok := newTextMediaContent(system.GetText(), system.CacheControl)
+						if !ok {
+							continue
 						}
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
-					openAIMessage.SetMediaContent(systemMediaMessages)
+					if len(systemMediaMessages) > 0 {
+						openAIMessage.SetMediaContent(systemMediaMessages)
+						openAIMessages = append(openAIMessages, openAIMessage)
+					}
 				} else if breakpoints.hasMarker(systems) {
 					parts := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
-						parts = append(parts, dto.MediaContent{Type: "text", Text: system.GetText(), PromptCacheBreakpoint: breakpoints.marker(system)})
+						message, ok := newTextMediaContent(system.GetText(), nil)
+						if !ok {
+							continue
+						}
+						message.PromptCacheBreakpoint = breakpoints.marker(system)
+						parts = append(parts, message)
 					}
-					openAIMessage.SetMediaContent(parts)
+					if len(parts) > 0 {
+						openAIMessage.SetMediaContent(parts)
+						openAIMessages = append(openAIMessages, openAIMessage)
+					}
 				} else {
 					var systemStr strings.Builder
 					for _, system := range systems {
@@ -163,8 +174,8 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						}
 					}
 					openAIMessage.SetStringContent(systemStr.String())
+					openAIMessages = append(openAIMessages, openAIMessage)
 				}
-				openAIMessages = append(openAIMessages, openAIMessage)
 			}
 		}
 	}
@@ -212,13 +223,10 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				}
 				switch mediaMsg.Type {
 				case "text", "input_text":
-					text := mediaMsg.GetText()
-					if text == "" {
-						// MediaContent.Text uses omitempty, so an empty text part would
-						// marshal as {"type":"text"} without the required text field.
+					message, ok := newTextMediaContent(mediaMsg.GetText(), nil)
+					if !ok {
 						continue
 					}
-					message := dto.MediaContent{Type: "text", Text: text}
 					if keepCacheControl {
 						message.CacheControl = prefix.Keep(mediaMsg.CacheControl)
 					}
@@ -248,7 +256,10 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				case "document":
 					if mediaMsg.Source != nil && mediaMsg.Source.Type == "text" {
 						// A plain-text document keeps its content as a Chat text part.
-						mediaMessages = append(mediaMessages, dto.MediaContent{Type: "text", Text: kitutil.Interface2String(mediaMsg.Source.Data), PromptCacheBreakpoint: prefix.Keep(breakpoints.marker(mediaMsg))})
+						if message, ok := newTextMediaContent(kitutil.Interface2String(mediaMsg.Source.Data), nil); ok {
+							message.PromptCacheBreakpoint = prefix.Keep(breakpoints.marker(mediaMsg))
+							mediaMessages = append(mediaMessages, message)
+						}
 						continue
 					}
 					if mediaMsg.Source == nil || mediaMsg.Source.Type != "base64" || mediaMsg.Source.MediaType != "application/pdf" {
@@ -348,6 +359,20 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 	openAIRequest.Messages = openAIMessages
 	return &openAIRequest, nil
+}
+
+// newTextMediaContent builds a Chat text content part and reports whether it should be emitted.
+// MediaContent.Text uses omitempty, so an empty text part would marshal as {"type":"text"}
+// without the required text field.
+func newTextMediaContent(text string, cacheControl json.RawMessage) (dto.MediaContent, bool) {
+	if text == "" {
+		return dto.MediaContent{}, false
+	}
+	return dto.MediaContent{
+		Type:         "text",
+		Text:         text,
+		CacheControl: cacheControl,
+	}, true
 }
 
 // claudeToolResultToChat maps a structured tool_result content array onto Chat Completions,
