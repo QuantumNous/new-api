@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,7 +35,11 @@ func CreateAdminUserToken(c *gin.Context) {
 		return
 	}
 	request.Name = strings.TrimSpace(request.Name)
-	if request.Name == "" || len(request.Name) > 50 {
+	if request.Name == "" {
+		common.ApiErrorT(c, "Token name is required")
+		return
+	}
+	if len(request.Name) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
@@ -53,16 +56,6 @@ func CreateAdminUserToken(c *gin.Context) {
 	user, err := model.GetUserById(userID, false)
 	if err != nil {
 		common.ApiError(c, err)
-		return
-	}
-	maxTokens := operation_setting.GetMaxUserTokens()
-	count, err := model.CountUserTokens(user.Id)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if int(count) >= maxTokens {
-		common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
 		return
 	}
 	key, err := common.GenerateKey()
@@ -86,7 +79,7 @@ func CreateAdminUserToken(c *gin.Context) {
 		Group:               request.Group,
 		AllowUserQuotaQuery: request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery,
 	}
-	if err := token.Insert(); err != nil {
+	if err := model.CreateUserTokenWithLimit(&token); err != nil {
 		common.ApiError(c, err)
 		return
 	}

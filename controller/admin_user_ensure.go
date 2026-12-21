@@ -51,10 +51,13 @@ func EnsureAdminUser(c *gin.Context) {
 		return
 	}
 
-	var existing model.User
-	err := model.DB.Where(column+" = ?", identityID).First(&existing).Error
+	existing, err := findAdminIdentityUser(column, identityID)
 	if err == nil {
-		common.ApiSuccess(c, adminUserResponse(&existing, provider, identityID, false))
+		if existing.DeletedAt.Valid {
+			common.ApiErrorT(c, "External identity is linked to a deleted user")
+			return
+		}
+		common.ApiSuccess(c, adminUserResponse(existing, provider, identityID, false))
 		return
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -69,12 +72,12 @@ func EnsureAdminUser(c *gin.Context) {
 		Role:        common.RoleCommonUser,
 		Status:      common.UserStatusEnabled,
 	}
-	if len(user.Email) > 50 {
+	if utf8.RuneCountInString(user.Email) > 50 {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": "email is too long"})
 		return
 	}
 	usernameTaken := true
-	if user.Username != "" && len(user.Username) <= model.UserNameMaxLength {
+	if user.Username != "" && utf8.RuneCountInString(user.Username) <= model.UserNameMaxLength {
 		exists, err := model.CheckUserExistOrDeleted(user.Username, "")
 		if err != nil {
 			common.ApiError(c, err)
@@ -82,23 +85,68 @@ func EnsureAdminUser(c *gin.Context) {
 		}
 		usernameTaken = exists
 	}
-	if usernameTaken {
-		user.Username = fallbackExternalUsername(provider)
+	generatedUsername := usernameTaken
+	if generatedUsername {
+		user.Username, err = fallbackExternalUsername(provider)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
-	if user.DisplayName == "" {
+	autoDisplayName := user.DisplayName == ""
+	if autoDisplayName {
 		user.DisplayName = user.Username
 	}
 	if utf8.RuneCountInString(user.DisplayName) > 20 {
 		user.DisplayName = string([]rune(user.DisplayName)[:20])
 	}
 
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := user.InsertWithTx(tx, 0); err != nil {
-			return err
+	for attempt := 0; ; attempt++ {
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := user.InsertWithTx(tx, 0); err != nil {
+				return err
+			}
+			if err := tx.Model(&user).Update(column, identityID).Error; err != nil {
+				return err
+			}
+			return model.ClaimExternalIdentityWithTx(tx, provider, identityID, user.Id)
+		})
+		if err == nil {
+			break
 		}
-		return tx.Model(&user).Update(column, identityID).Error
-	})
-	if err != nil {
+		if errors.Is(err, model.ErrExternalIdentityAlreadyClaimed) {
+			existing, lookupErr := findAdminIdentityUser(column, identityID)
+			if lookupErr == nil {
+				if existing.DeletedAt.Valid {
+					common.ApiErrorT(c, "External identity is linked to a deleted user")
+					return
+				}
+				common.ApiSuccess(c, adminUserResponse(existing, provider, identityID, false))
+				return
+			}
+			if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				common.ApiError(c, lookupErr)
+				return
+			}
+			common.ApiError(c, err)
+			return
+		}
+		if generatedUsername && attempt < 4 {
+			taken, checkErr := model.CheckUserExistOrDeleted(user.Username, "")
+			if checkErr == nil && taken {
+				nextUsername, fallbackErr := fallbackExternalUsername(provider)
+				if fallbackErr != nil {
+					common.ApiError(c, fallbackErr)
+					return
+				}
+				user.Id = 0
+				user.Username = nextUsername
+				if autoDisplayName {
+					user.DisplayName = nextUsername
+				}
+				continue
+			}
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -106,15 +154,26 @@ func EnsureAdminUser(c *gin.Context) {
 	common.ApiSuccess(c, adminUserResponse(&user, provider, identityID, true))
 }
 
-func fallbackExternalUsername(provider string) string {
+func findAdminIdentityUser(column, identityID string) (*model.User, error) {
+	var user model.User
+	if err := model.DB.Unscoped().Where(column+" = ?", identityID).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func fallbackExternalUsername(provider string) (string, error) {
 	for i := 0; ; i++ {
 		candidate := provider + "_" + strconv.Itoa(model.GetMaxUserId()+1+i)
 		if len(candidate) > model.UserNameMaxLength {
 			continue
 		}
 		exists, err := model.CheckUserExistOrDeleted(candidate, "")
-		if err == nil && !exists {
-			return candidate
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
 		}
 	}
 }
