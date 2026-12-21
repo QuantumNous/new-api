@@ -503,6 +503,7 @@ func SearchChannels(c *gin.Context) {
 
 	for _, datum := range pagedData {
 		clearChannelInfo(datum)
+		clearChannelSensitiveReadFields(c, datum)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
