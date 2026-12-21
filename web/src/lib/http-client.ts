@@ -76,11 +76,13 @@ api.get = ((url: string, config: ApiRequestConfig = {}) => {
 
 function redirectToSignIn(): void {
   if (
-    typeof window !== 'undefined' &&
-    window.location.pathname !== '/sign-in'
+    typeof window === 'undefined' ||
+    window.location.pathname === '/sign-in'
   ) {
-    window.location.replace('/sign-in')
+    return
   }
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+  window.location.replace(`/sign-in?redirect=${encodeURIComponent(current)}`)
 }
 
 api.interceptors.response.use(

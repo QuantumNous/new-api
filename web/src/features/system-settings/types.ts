@@ -203,6 +203,10 @@ export type AuthSettings = {
   'passkey.allow_insecure_origin': boolean
   'passkey.user_verification': 'required' | 'preferred' | 'discouraged'
   'passkey.attachment_preference': '' | 'platform' | 'cross-platform'
+  'oauth2_server.issuer': string
+  'oauth2_server.default_token_expire_days': number
+  'oauth2_server.allow_never_expire': boolean
+  'oauth2_server.clients': string
 }
 
 export type ContentSettings = {

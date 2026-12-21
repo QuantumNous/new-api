@@ -240,6 +240,31 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "OIDC"})
 			return
 		}
+	case "oauth2_server.issuer":
+		value := option.Value.(string)
+		if value != "" {
+			if _, err := system_setting.ResolveOAuth2Issuer(value); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+	case "oauth2_server.default_token_expire_days":
+		days, err := strconv.Atoi(strings.TrimSpace(option.Value.(string)))
+		if err != nil || days < 0 || days > 3650 {
+			common.ApiErrorT(c, "OAuth2 default token expiry must be between 0 and 3650 days.")
+			return
+		}
+	case "oauth2_server.allow_never_expire":
+		value := option.Value.(string)
+		if value != "true" && value != "false" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	case "oauth2_server.clients":
+		if _, err := system_setting.ValidateOAuth2ClientsJSON(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "LinuxDOOAuthEnabled":
 		if option.Value == "true" && common.LinuxDOClientId == "" {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "LinuxDO OAuth"})
