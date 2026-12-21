@@ -14,6 +14,15 @@ const ExternalIdentityProviderTelegram = "telegram"
 
 var ErrExternalIdentityAlreadyClaimed = errors.New("external identity is already claimed")
 
+var externalIdentityProviderByColumn = map[string]string{
+	"github_id":   "github",
+	"discord_id":  "discord",
+	"oidc_id":     "oidc",
+	"wechat_id":   "wechat",
+	"telegram_id": "telegram",
+	"linux_do_id": "linuxdo",
+}
+
 // ExternalIdentityClaim is the durable ownership record for an identity issued
 // by an external provider. The two unique indexes make both the provider
 // subject and the user's provider slot single-owner without relying on a
