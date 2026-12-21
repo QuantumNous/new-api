@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -214,4 +215,26 @@ func migrateTokenKeyUniqueness(db *gorm.DB) error {
 		}
 		return nil
 	})
+}
+
+// sqliteTokenMigration keeps an existing SQLite allow_ips column unchanged.
+// Dropping its historical default makes GORM rebuild the table, which loses
+// user-created indexes and triggers.
+type sqliteTokenMigration struct {
+	Token
+	AllowIps *string `gorm:"-:migration"`
+}
+
+func (sqliteTokenMigration) TableName() string {
+	return "tokens"
+}
+
+// tokenMigrationModel returns the model AutoMigrate uses for tokens. On SQLite,
+// leaving an existing allow_ips column in place relies on its type affinity and
+// avoids a table rebuild.
+func tokenMigrationModel() any {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) && DB.Migrator().HasColumn(&Token{}, "allow_ips") {
+		return &sqliteTokenMigration{}
+	}
+	return &Token{}
 }

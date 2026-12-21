@@ -1,12 +1,15 @@
 package model
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -292,4 +295,159 @@ func TestMigrateTokenKeyUniquenessPostgreSQL(t *testing.T) {
 			assert.EqualValues(t, 1, totalRows)
 		})
 	}
+}
+
+type legacyAllowIpsToken struct {
+	Token
+	AllowIps *string `gorm:"default:''"`
+}
+
+func (legacyAllowIpsToken) TableName() string {
+	return "tokens"
+}
+
+func sqliteTokenColumnInfo(t *testing.T, db *gorm.DB, columnName string) sqliteTokenColumn {
+	t.Helper()
+
+	var columns []sqliteTokenColumn
+	require.NoError(t, db.Raw("PRAGMA table_info(tokens)").Scan(&columns).Error)
+	for _, column := range columns {
+		if column.Name == columnName {
+			return column
+		}
+	}
+	t.Fatalf("column %s not found in tokens schema", columnName)
+	return sqliteTokenColumn{}
+}
+
+type sqliteTokenColumn struct {
+	Cid       int
+	Name      string
+	Type      string
+	NotNull   int
+	DfltValue sql.NullString `gorm:"column:dflt_value"`
+	Pk        int
+}
+
+func sqliteSchemaSQL(t *testing.T, db *gorm.DB, objectType string, name string) string {
+	t.Helper()
+
+	var schemaSQL string
+	err := db.Raw("SELECT sql FROM sqlite_master WHERE type = ? AND name = ?", objectType, name).Scan(&schemaSQL).Error
+	require.NoError(t, err)
+	return schemaSQL
+}
+
+func TestTokenAllowIpsSQLiteFreshSchema(t *testing.T) {
+	previousDB := DB
+	previousMain := common.MainDatabaseType()
+	previousLog := common.LogDatabaseType()
+	t.Cleanup(func() {
+		DB = previousDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+	})
+
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "fresh.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	DB = db
+
+	require.NoError(t, DB.AutoMigrate(tokenMigrationModel()))
+
+	column := sqliteTokenColumnInfo(t, DB, "allow_ips")
+	assert.Equal(t, "text", strings.ToLower(column.Type))
+	assert.False(t, column.DfltValue.Valid, "a fresh schema must not give allow_ips a default")
+
+	allowIps := strings.Repeat("198.51.100.1\n", 27)
+	require.Greater(t, len(allowIps), 191)
+	token := Token{UserId: 1, Key: "fresh-long-allow-ips", Status: common.TokenStatusEnabled, AllowIps: &allowIps}
+	require.NoError(t, DB.Create(&token).Error)
+	var fetched Token
+	require.NoError(t, DB.First(&fetched, token.Id).Error)
+	require.NotNil(t, fetched.AllowIps)
+	assert.Equal(t, allowIps, *fetched.AllowIps)
+}
+
+func TestTokenAllowIpsSQLiteMigrationPreservesObjects(t *testing.T) {
+	previousDB := DB
+	previousMain := common.MainDatabaseType()
+	previousLog := common.LogDatabaseType()
+	t.Cleanup(func() {
+		DB = previousDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+	})
+
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "upgrade.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	DB = db
+
+	require.NoError(t, DB.AutoMigrate(&legacyAllowIpsToken{}))
+	before := sqliteTokenColumnInfo(t, DB, "allow_ips")
+	assert.True(t, before.DfltValue.Valid, "legacy allow_ips column should keep its default")
+
+	legacyRows := []legacyAllowIpsToken{
+		{Token: Token{UserId: 1, Key: "legacy-null", Name: "legacy-null"}, AllowIps: nil},
+		{Token: Token{UserId: 1, Key: "legacy-empty", Name: "legacy-empty"}, AllowIps: common.GetPointer("")},
+		{Token: Token{UserId: 1, Key: "legacy-full", Name: "legacy-full"}, AllowIps: common.GetPointer(strings.Repeat("1", 191))},
+	}
+	for i := range legacyRows {
+		require.NoError(t, DB.Create(&legacyRows[i]).Error)
+	}
+	require.NoError(t, DB.Exec("UPDATE tokens SET allow_ips = NULL WHERE key = ?", "legacy-null").Error)
+
+	require.NoError(t, DB.Exec("CREATE TABLE token_audit (token_id integer)").Error)
+	require.NoError(t, DB.Exec("CREATE INDEX tokens_allow_ips_custom_idx ON tokens(name, allow_ips)").Error)
+	require.NoError(t, DB.Exec(`CREATE TRIGGER tokens_allow_ips_custom_trg
+AFTER UPDATE OF allow_ips ON tokens
+BEGIN
+	INSERT INTO token_audit(token_id) VALUES (NEW.id);
+END`).Error)
+
+	for range 2 {
+		require.NoError(t, DB.AutoMigrate(tokenMigrationModel()))
+	}
+
+	after := sqliteTokenColumnInfo(t, DB, "allow_ips")
+	assert.Equal(t, before.Type, after.Type, "existing allow_ips column type must remain unchanged")
+	assert.Equal(t, before.DfltValue, after.DfltValue, "existing allow_ips default must remain unchanged")
+	assert.True(t, DB.Migrator().HasColumn(&Token{}, "auto_groups"))
+	assert.True(t, DB.Migrator().HasColumn(&Token{}, "allow_user_quota_query"))
+	assert.True(t, DB.Migrator().HasIndex("tokens", "tokens_allow_ips_custom_idx"))
+	assert.NotEmpty(t, sqliteSchemaSQL(t, DB, "trigger", "tokens_allow_ips_custom_trg"))
+
+	var nullToken Token
+	require.NoError(t, DB.Where("key = ?", "legacy-null").First(&nullToken).Error)
+	assert.Nil(t, nullToken.AllowIps)
+	var emptyToken Token
+	require.NoError(t, DB.Where("key = ?", "legacy-empty").First(&emptyToken).Error)
+	require.NotNil(t, emptyToken.AllowIps)
+	assert.Equal(t, "", *emptyToken.AllowIps)
+	var fullToken Token
+	require.NoError(t, DB.Where("key = ?", "legacy-full").First(&fullToken).Error)
+	require.NotNil(t, fullToken.AllowIps)
+	assert.Equal(t, strings.Repeat("1", 191), *fullToken.AllowIps)
+
+	allowIps := strings.Repeat("198.51.100.1\n", 27)
+	require.Greater(t, len(allowIps), 191)
+	longToken := Token{UserId: 2, Key: "upgraded-long", Name: "upgraded-long", AllowIps: &allowIps}
+	require.NoError(t, DB.Create(&longToken).Error)
+	var fetched Token
+	require.NoError(t, DB.First(&fetched, longToken.Id).Error)
+	require.NotNil(t, fetched.AllowIps)
+	assert.Equal(t, allowIps, *fetched.AllowIps)
+
+	require.NoError(t, DB.Model(&fullToken).Update("allow_ips", allowIps).Error)
+	var auditCount int64
+	require.NoError(t, DB.Table("token_audit").Count(&auditCount).Error)
+	assert.EqualValues(t, 1, auditCount, "custom trigger must still fire after migration")
+
+	duplicate := Token{UserId: 3, Key: "legacy-full", Name: "duplicate-key"}
+	assert.Error(t, DB.Create(&duplicate).Error, "token key uniqueness must remain enforced")
 }

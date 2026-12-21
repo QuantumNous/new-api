@@ -6959,6 +6959,7 @@
     "Token ID or user ID is empty": "ID токена или ID пользователя пуст",
     "Token identifier": "Идентификатор токена",
     "Token IDs cannot be empty": "ID токенов не могут быть пустыми",
+    "Token IP whitelist must not exceed {{max}} bytes": "Белый список IP токена не должен превышать {{max}} байт",
     "Token Limits": "Ограничения токенов",
     "Token management": "Управление токенами",
     "Token Management": "Управление токенами",

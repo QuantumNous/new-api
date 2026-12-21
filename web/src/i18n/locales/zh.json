@@ -6959,6 +6959,7 @@
     "Token ID or user ID is empty": "令牌 ID 或用户 ID 为空",
     "Token identifier": "令牌标识",
     "Token IDs cannot be empty": "令牌 ID 不能为空",
+    "Token IP whitelist must not exceed {{max}} bytes": "令牌 IP 白名单不能超过 {{max}} 字节",
     "Token Limits": "令牌限制",
     "Token management": "令牌管理",
     "Token Management": "令牌管理",
