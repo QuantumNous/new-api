@@ -2,7 +2,9 @@ package model
 
 import (
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -58,6 +60,87 @@ func TestClearTelegramBindingReleasesIdentityClaim(t *testing.T) {
 	var count int64
 	require.NoError(t, DB.Model(&ExternalIdentityClaim{}).Where("user_id = ?", user.Id).Count(&count).Error)
 	assert.Zero(t, count)
+}
+
+func TestProviderRebindingReplacesIdentityClaim(t *testing.T) {
+	truncateTables(t)
+
+	user := User{
+		Username: "rebind-user", Password: "password", Status: common.UserStatusEnabled,
+		AuthVersion: 1, AffCode: "rebind-user", GitHubId: "github-old",
+	}
+	require.NoError(t, DB.Create(&user).Error)
+	session := UserSession{
+		SID: "rebind-session", UserID: user.Id, Version: 1, UserAuthVersion: 1,
+		Status: UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}
+	require.NoError(t, DB.Create(&session).Error)
+	identity := AuthSessionIdentity{
+		UserID: user.Id, SessionID: session.SID, UserAuthVersion: 1, SessionVersion: 1,
+	}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return ClaimExternalIdentityWithTx(tx, "github", "github-old", user.Id)
+	}))
+
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return UpdateUserBindColumnForSessionWithTx(tx, identity, "github_id", "github-new")
+	}))
+	var refreshed User
+	require.NoError(t, DB.First(&refreshed, user.Id).Error)
+	assert.Equal(t, "github-new", refreshed.GitHubId)
+	var claims []ExternalIdentityClaim
+	require.NoError(t, DB.Where("provider = ?", "github").Find(&claims).Error)
+	require.Len(t, claims, 1)
+	assert.Equal(t, "github-new", claims[0].Subject)
+	assert.Equal(t, user.Id, claims[0].UserId)
+
+	other := User{Username: "rebind-other", Password: "password", Status: common.UserStatusEnabled, AffCode: "rebind-other"}
+	require.NoError(t, DB.Create(&other).Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return ClaimExternalIdentityWithTx(tx, "github", "github-old", other.Id)
+	}))
+
+	another := User{Username: "rebind-another", Password: "password", Status: common.UserStatusEnabled, AffCode: "rebind-another"}
+	require.NoError(t, DB.Create(&another).Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return ClaimExternalIdentityWithTx(tx, "github", "github-owned-by-other", another.Id)
+	}))
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		return UpdateUserBindColumnForSessionWithTx(tx, identity, "github_id", "github-owned-by-other")
+	})
+	assert.ErrorIs(t, err, ErrExternalIdentityAlreadyClaimed)
+	require.NoError(t, DB.First(&refreshed, user.Id).Error)
+	assert.Equal(t, "github-new", refreshed.GitHubId)
+}
+
+func TestLegacyGitHubMigrationReplacesIdentityClaim(t *testing.T) {
+	truncateTables(t)
+
+	user := User{
+		Username: "legacy-claim-user", Password: "password", Status: common.UserStatusEnabled,
+		AuthVersion: 1, AffCode: "legacy-claim-user", GitHubId: "legacy-login",
+	}
+	require.NoError(t, DB.Create(&user).Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return ClaimExternalIdentityWithTx(tx, "github", "legacy-login", user.Id)
+	}))
+
+	written, err := func() (bool, error) {
+		var written bool
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			var err error
+			written, err = MigrateLegacyGitHubBindingWithTx(tx, user.Id, "legacy-login", "900001")
+			return err
+		})
+		return written, err
+	}()
+	require.NoError(t, err)
+	require.True(t, written)
+	var claims []ExternalIdentityClaim
+	require.NoError(t, DB.Where("provider = ?", "github").Find(&claims).Error)
+	require.Len(t, claims, 1)
+	assert.Equal(t, "900001", claims[0].Subject)
+	assert.Equal(t, user.Id, claims[0].UserId)
 }
 
 func TestInitializeExternalIdentityClaimsIsIdempotent(t *testing.T) {

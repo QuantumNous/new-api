@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -227,6 +228,55 @@ func TestCreateAdminUserTokenValidatesNameAndEnforcesLimit(t *testing.T) {
 	var tokenUserCount int64
 	require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", tokenUser.Id).Count(&tokenUserCount).Error)
 	assert.EqualValues(t, 1, tokenUserCount)
+}
+
+func TestRegisterCreatesDefaultTokenAtomicallyWithinLimit(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}))
+	previousGenerateDefaultToken := constant.GenerateDefaultToken
+	previousMaxTokens := operation_setting.GetTokenSetting().MaxUserTokens
+	previousRegister, previousPasswordRegister := common.RegisterEnabled, common.PasswordRegisterEnabled
+	previousEmailVerification := common.EmailVerificationEnabled
+	constant.GenerateDefaultToken = true
+	operation_setting.GetTokenSetting().MaxUserTokens = 1
+	common.RegisterEnabled, common.PasswordRegisterEnabled = true, true
+	common.EmailVerificationEnabled = false
+	t.Cleanup(func() {
+		constant.GenerateDefaultToken = previousGenerateDefaultToken
+		operation_setting.GetTokenSetting().MaxUserTokens = previousMaxTokens
+		common.RegisterEnabled, common.PasswordRegisterEnabled = previousRegister, previousPasswordRegister
+		common.EmailVerificationEnabled = previousEmailVerification
+	})
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.POST("/api/user/register", Register)
+	register := func(body string) securityEnrollmentResponse {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(body)))
+		return decodeSecurityEnrollmentResponse(t, response)
+	}
+
+	body := register(`{"username":"register-token-user","password":"registration-pass-123"}`)
+	require.True(t, body.Success, body.Message)
+	var stored model.User
+	require.NoError(t, model.DB.Where("username = ?", "register-token-user").First(&stored).Error)
+	var tokens []model.Token
+	require.NoError(t, model.DB.Where("user_id = ?", stored.Id).Find(&tokens).Error)
+	require.Len(t, tokens, 1)
+	assert.NotEmpty(t, tokens[0].Name)
+	assert.True(t, tokens[0].UnlimitedQuota)
+	assert.True(t, tokens[0].AllowUserQuotaQuery)
+
+	operation_setting.GetTokenSetting().MaxUserTokens = 0
+	body = register(`{"username":"register-cap-user","password":"registration-pass-123"}`)
+	assert.False(t, body.Success)
+	assert.Equal(t, "Maximum number of tokens reached ({{max}})", body.MessageKey)
+	var userCount, tokenCount int64
+	require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", "register-cap-user").Count(&userCount).Error)
+	assert.Zero(t, userCount)
+	require.NoError(t, model.DB.Model(&model.Token{}).Count(&tokenCount).Error)
+	assert.EqualValues(t, 1, tokenCount)
 }
 
 func TestCreateAdminUserTokenLimitIsAtomic(t *testing.T) {

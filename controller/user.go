@@ -303,34 +303,29 @@ func Register(c *gin.Context) {
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
-	if err := cleanUser.Insert(inviterId); err != nil {
-		if errors.Is(err, model.ErrEmailAlreadyTaken) {
-			common.ApiErrorT(c, "Email address is already in use")
-			return
-		}
-		common.ApiError(c, err)
-		return
-	}
-
-	// 获取插入后的用户ID
-	var insertedUser model.User
-	if err := model.DB.Where("username = ?", cleanUser.Username).First(&insertedUser).Error; err != nil {
-		common.ApiErrorT(c, "User registration failed or user ID retrieval failed")
-		return
-	}
-	// 生成默认令牌
+	defaultTokenName := ""
+	defaultTokenKey := ""
 	if constant.GenerateDefaultToken {
-		key, err := common.GenerateKey()
+		defaultTokenKey, err = common.GenerateKey()
 		if err != nil {
 			common.ApiErrorT(c, "Failed to generate default token")
 			common.SysLog(common.LogText("failed to generate token key: %s", err.Error()))
 			return
 		}
-		// 生成默认令牌
+		defaultTokenName = i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username})
+	}
+	var defaultTokenErr error
+	if err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := cleanUser.InsertWithTx(tx, inviterId); err != nil {
+			return err
+		}
+		if !constant.GenerateDefaultToken {
+			return nil
+		}
 		token := model.Token{
-			UserId:             insertedUser.Id, // 使用插入后的用户ID
-			Name:               i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username}),
-			Key:                key,
+			UserId:             cleanUser.Id,
+			Name:               defaultTokenName,
+			Key:                defaultTokenKey,
 			CreatedTime:        common.GetTimestamp(),
 			AccessedTime:       common.GetTimestamp(),
 			ExpiredTime:        -1,     // 永不过期
@@ -342,11 +337,27 @@ func Register(c *gin.Context) {
 		if setting.DefaultUseAutoGroup {
 			token.Group = "auto"
 		}
-		if err := token.Insert(); err != nil {
+		defaultTokenErr = model.CreateUserTokenWithLimitWithTx(tx, &token)
+		return defaultTokenErr
+	}); err != nil {
+		if errors.Is(err, model.ErrEmailAlreadyTaken) {
+			common.ApiErrorT(c, "Email address is already in use")
+			return
+		}
+		if defaultTokenErr != nil {
+			var message *common.Message
+			if errors.As(defaultTokenErr, &message) {
+				common.ApiError(c, message)
+				return
+			}
+			common.SysLog(common.LogText("failed to create default token: %s", defaultTokenErr.Error()))
 			common.ApiErrorT(c, "Failed to create default token")
 			return
 		}
+		common.ApiError(c, err)
+		return
 	}
+	cleanUser.FinishInsert(inviterId)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
