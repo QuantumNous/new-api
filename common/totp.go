@@ -2,11 +2,13 @@ package common
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
@@ -36,14 +38,29 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 
 // ValidateTOTPCode 验证TOTP验证码
 func ValidateTOTPCode(secret, code string) bool {
+	_, ok := ValidateTOTPCodeWithStep(secret, code, time.Now())
+	return ok
+}
+
+// ValidateTOTPCodeWithStep validates a TOTP code against the accepted time
+// steps around at and returns the matching 30-second step. Callers that must
+// reject replays compare the step with the last accepted one.
+func ValidateTOTPCodeWithStep(secret, code string, at time.Time) (int64, bool) {
 	// 清理验证码格式
 	cleanCode := strings.ReplaceAll(code, " ", "")
 	if len(cleanCode) != 6 {
-		return false
+		return 0, false
 	}
 
-	// 验证验证码
-	return totp.Validate(cleanCode, secret)
+	step := at.Unix() / 30
+	for offset := int64(-1); offset <= 1; offset++ {
+		candidate := step + offset
+		expected, err := totp.GenerateCode(secret, time.Unix(candidate*30, 0))
+		if err == nil && subtle.ConstantTimeCompare([]byte(expected), []byte(cleanCode)) == 1 {
+			return candidate, true
+		}
+	}
+	return 0, false
 }
 
 // GenerateBackupCodes 生成备用恢复码

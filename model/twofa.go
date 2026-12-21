@@ -19,6 +19,7 @@ type TwoFA struct {
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
 	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
 	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
+	LastUsedStep   int64          `json:"-" gorm:"not null;default:0"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
@@ -70,6 +71,7 @@ func (t *TwoFA) updateUsageState() error {
 		"failed_attempts": t.FailedAttempts,
 		"locked_until":    t.LockedUntil,
 		"last_used_at":    t.LastUsedAt,
+		"last_used_step":  t.LastUsedStep,
 	}).Error
 }
 
@@ -280,8 +282,10 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
-	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
+	// 验证TOTP码；同一时间步的成功验证码不能再次使用。
+	now := time.Now()
+	step, valid := common.ValidateTOTPCodeWithStep(t.Secret, code, now)
+	if !valid || step <= t.LastUsedStep {
 		// 增加失败次数
 		if err := t.IncrementFailedAttempts(); err != nil {
 			return false, err
@@ -289,14 +293,23 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 		return false, nil
 	}
 
-	// 验证成功，重置失败次数并更新最后使用时间
-	now := time.Now()
+	// 验证成功，重置失败次数并更新最后使用时间和已用时间步
 	t.FailedAttempts = 0
 	t.LockedUntil = nil
 	t.LastUsedAt = &now
+	t.LastUsedStep = step
 
-	if err := t.updateUsageState(); err != nil {
-		return false, err
+	result := DB.Model(&TwoFA{}).Where("id = ? AND last_used_step < ?", t.Id, step).Updates(map[string]any{
+		"failed_attempts": t.FailedAttempts,
+		"locked_until":    t.LockedUntil,
+		"last_used_at":    t.LastUsedAt,
+		"last_used_step":  t.LastUsedStep,
+	})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return false, nil
 	}
 
 	return true, nil
