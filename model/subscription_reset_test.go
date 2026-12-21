@@ -11,6 +11,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -110,7 +112,13 @@ func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
 			}
 			secondErr := RefundSubscriptionPreConsume(record.RequestId)
 			require.NoError(t, <-firstDone)
-			require.NoError(t, secondErr)
+			if dialect == "sqlite" {
+				require.NoError(t, secondErr)
+			} else {
+				// Retry the blocked refund after the lock holder commits.
+				assert.Error(t, secondErr)
+				require.NoError(t, RefundSubscriptionPreConsume(record.RequestId))
+			}
 			assert.EqualValues(t, 50, getSubscriptionResetSub(t, sub.Id).AmountUsed)
 			require.NoError(t, db.First(&record, record.Id).Error)
 			assert.Equal(t, "refunded", record.Status)
@@ -121,14 +129,21 @@ func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
 func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) <-chan struct{} {
 	t.Helper()
 	firstRead := make(chan struct{})
-	secondQuery := make(chan struct{})
 	secondRead := make(chan struct{})
 	var reads atomic.Int32
 
-	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("signal_second_refund_query", func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); ok && reads.Load() == 1 {
-			close(secondQuery)
+	// Bound the competing SELECT on its own connection. Only a database lock
+	// timeout proves contention; slow scheduling must never count as success.
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("limit_refund_lock_wait", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); !ok || reads.Load() != 1 {
+			return
 		}
+		timeoutSQL := "SET LOCAL lock_timeout = '250ms'"
+		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			timeoutSQL = "SET SESSION innodb_lock_wait_timeout = 1"
+		}
+		_, err := tx.Statement.ConnPool.ExecContext(tx.Statement.Context, timeoutSQL)
+		tx.AddError(err)
 	}))
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("hold_first_refund", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); !ok {
@@ -136,20 +151,27 @@ func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) <-chan struct{} {
 		}
 		switch reads.Add(1) {
 		case 1:
-			close(firstRead)
-			select {
-			case <-secondQuery:
-			case <-time.After(5 * time.Second):
-				tx.AddError(errors.New("second refund did not start its record query"))
+			if tx.Error != nil {
 				return
 			}
-			// Without the row lock both refunds read "consumed". With it the
-			// second read must wait for the first transaction to commit.
+			close(firstRead)
 			select {
 			case <-secondRead:
-			case <-time.After(time.Second):
+			case <-time.After(5 * time.Second):
+				tx.AddError(errors.New("second refund did not finish its record query"))
 			}
 		case 2:
+			if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+				var lockErr *mysqldriver.MySQLError
+				if assert.ErrorAs(t, tx.Error, &lockErr) {
+					assert.EqualValues(t, 1205, lockErr.Number)
+				}
+			} else {
+				var lockErr *pgconn.PgError
+				if assert.ErrorAs(t, tx.Error, &lockErr) {
+					assert.Equal(t, "55P03", lockErr.Code)
+				}
+			}
 			close(secondRead)
 		}
 	}))
