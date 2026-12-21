@@ -79,6 +79,22 @@ func clearChannelInfo(channel *model.Channel) {
 	}
 }
 
+// clearChannelSensitiveReadFields removes channel fields that may carry literal
+// credentials from readers without ChannelSensitiveWrite. The write path already
+// classifies these fields as sensitive; reading them must follow the same rule.
+func clearChannelSensitiveReadFields(c *gin.Context, channel *model.Channel) {
+	if channel == nil {
+		return
+	}
+	if authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		return
+	}
+	channel.Setting = nil
+	channel.ParamOverride = nil
+	channel.HeaderOverride = nil
+	channel.OtherSettings = ""
+}
+
 func channelIDsFromChannels(channels []*model.Channel) []int {
 	ids := make([]int, 0, len(channels))
 	for _, channel := range channels {
@@ -291,6 +307,7 @@ func GetAllChannels(c *gin.Context) {
 
 	for _, datum := range channelData {
 		clearChannelInfo(datum)
+		clearChannelSensitiveReadFields(c, datum)
 	}
 
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
@@ -513,6 +530,7 @@ func GetChannel(c *gin.Context) {
 	}
 	if channel != nil {
 		clearChannelInfo(channel)
+		clearChannelSensitiveReadFields(c, channel)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -1481,6 +1499,7 @@ func UpdateChannel(c *gin.Context) {
 	recordManageAudit(c, "channel.update", updateAudit)
 	channel.Key = ""
 	clearChannelInfo(&channel.Channel)
+	clearChannelSensitiveReadFields(c, &channel.Channel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -1908,7 +1927,7 @@ type KeyStatus struct {
 	Status       int    `json:"status"` // 1: enabled, 2: disabled
 	DisabledTime int64  `json:"disabled_time,omitempty"`
 	Reason       string `json:"reason,omitempty"`
-	KeyPreview   string `json:"key_preview"` // first 10 chars of key for identification
+	KeyPreview   string `json:"key_preview"` // masked key for identification, or a plugin credential label
 }
 
 // ManageMultiKeys handles multi-key management operations
@@ -2001,12 +2020,12 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 			}
 
-			// Create key preview (first 10 chars); a plugin credential shows its label.
-			keyPreview := key
+			// A plugin credential shows its label; a plain key keeps only a masked preview.
+			keyPreview := ""
 			if preview, ok := service.PluginCredentialPreview(key); ok {
 				keyPreview = preview
-			} else if len(key) > 10 {
-				keyPreview = key[:10] + "..."
+			} else {
+				keyPreview = model.MaskTokenKey(key)
 			}
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
