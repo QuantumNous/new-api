@@ -181,6 +181,58 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	}
 }
 
+func TestAdminTokenRoutesRequireRootRole(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.Token{}, &model.Option{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+
+	routes := []struct {
+		method, path, body string
+	}{
+		{http.MethodPost, "/api/admin/users/ensure", `{}`},
+		{http.MethodPost, "/api/admin/users/1/tokens", `{}`},
+		{http.MethodDelete, "/api/admin/tokens/999999", ""},
+	}
+
+	for _, role := range []int{common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser} {
+		t.Run(strconv.Itoa(role), func(t *testing.T) {
+			username := "admin-token-route-" + strconv.Itoa(role)
+			user := model.User{
+				Username: username, AffCode: username, Role: role, Group: "default",
+				Status: common.UserStatusEnabled, AuthVersion: 1,
+			}
+			require.NoError(t, model.DB.Create(&user).Error)
+
+			suffix, err := common.GenerateRandomCharsKey(43)
+			require.NoError(t, err)
+			raw := model.AccessTokenPrefix + suffix
+			token := model.UserAccessToken{
+				Name: username, TokenHash: model.AccessTokenFingerprint(raw),
+				TokenHint: model.AccessTokenHint(raw),
+			}
+			require.NoError(t, token.SetScopes([]string{"user:write", "api_key:write"}))
+			require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+
+			for _, route := range routes {
+				request := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+				request.Header.Set("Authorization", "Bearer "+raw)
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, request)
+
+				if role != common.RoleRootUser {
+					assert.Equal(t, http.StatusForbidden, response.Code, route.path)
+					assert.Contains(t, response.Body.String(), "AUTH_INSUFFICIENT_PRIVILEGE", route.path)
+					continue
+				}
+				assert.NotEqual(t, http.StatusForbidden, response.Code, route.path)
+				assert.NotEqual(t, http.StatusUnauthorized, response.Code, route.path)
+			}
+		})
+	}
+}
+
 func TestAccessTokenCatalogCoversEveryPermission(t *testing.T) {
 	catalog := service.AccessTokenCatalog(1, common.RoleRootUser)
 	scopes := map[string]bool{}
