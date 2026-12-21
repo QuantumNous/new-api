@@ -30,6 +30,7 @@ import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { useNow } from '@/hooks/use-now'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -38,6 +39,7 @@ import { createServerError } from '@/lib/server-error-message'
 import { getCodexUsage, updateChannelBalance } from '../../api'
 import { channelsQueryKeys } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
+import { BalanceWindowCard } from '../balance-window-card'
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import {
@@ -91,6 +93,12 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
     handleQueryCodexUsage()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.open, isCodex])
+
+  const windows = currentRow?.balance_detail?.windows ?? []
+  const nowMs = useNow({
+    intervalMs: 1000,
+    enabled: props.open && windows.length > 0,
+  })
 
   if (!currentRow) return null
 
@@ -152,6 +160,8 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
     if (!timestamp) return 'Never'
     return formatTimestampToDate(timestamp)
   }
+
+  const error = currentRow.balance_detail?.error?.trim()
 
   if (isCodex) {
     return (
@@ -224,10 +234,12 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
                   ? formatBalance(balance)
                   : formatBalance(currentRow.balance)}
               </div>
-              <ChannelBalanceDetails
-                result={currentRow.balance_detail}
-                className='mt-2'
-              />
+              {windows.length === 0 ? (
+                <ChannelBalanceDetails
+                  result={currentRow.balance_detail}
+                  className='mt-2'
+                />
+              ) : null}
               <div className='text-muted-foreground mt-2 text-xs'>
                 {t('Last updated:')}{' '}
                 {formatDate(
@@ -235,6 +247,24 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
                 )}
               </div>
             </div>
+            {windows.length > 0 ? (
+              <>
+                <div className='grid gap-3 sm:grid-cols-2'>
+                  {windows.map((window) => (
+                    <BalanceWindowCard
+                      key={JSON.stringify(window)}
+                      window={window}
+                      now={Math.floor(nowMs / 1000)}
+                    />
+                  ))}
+                </div>
+                {error ? (
+                  <p className='text-destructive text-xs wrap-anywhere'>
+                    {t('Last error:')} {error}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
           </>
         )}
 
