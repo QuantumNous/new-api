@@ -182,9 +182,15 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				}
 				switch mediaMsg.Type {
 				case "text", "input_text":
+					text := mediaMsg.GetText()
+					if text == "" {
+						// MediaContent.Text uses omitempty, so an empty text part would
+						// marshal as {"type":"text"} without the required text field.
+						continue
+					}
 					message := dto.MediaContent{
 						Type:         "text",
-						Text:         mediaMsg.GetText(),
+						Text:         text,
 						CacheControl: mediaMsg.CacheControl,
 					}
 					mediaMessages = append(mediaMessages, message)
