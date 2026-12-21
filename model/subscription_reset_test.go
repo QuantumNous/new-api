@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,20 +93,67 @@ func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "consumed", record.Status)
 
 			failStatus = false
-			var results [2]error
-			var workers sync.WaitGroup
-			for i := range results {
-				workers.Go(func() { results[i] = RefundSubscriptionPreConsume(record.RequestId) })
+			// SQLite's immediate transactions already serialize writers at BEGIN.
+			var firstRead <-chan struct{}
+			if dialect != "sqlite" {
+				firstRead = holdFirstRefundAfterRead(t, db)
 			}
-			workers.Wait()
-			for _, err := range results {
-				require.NoError(t, err)
+			firstDone := make(chan error, 1)
+			go func() { firstDone <- RefundSubscriptionPreConsume(record.RequestId) }()
+			if firstRead != nil {
+				select {
+				case <-firstRead:
+				case err := <-firstDone:
+					require.NoError(t, err)
+					t.Fatal("first refund finished without reading the pre-consumption record")
+				}
 			}
+			secondErr := RefundSubscriptionPreConsume(record.RequestId)
+			require.NoError(t, <-firstDone)
+			require.NoError(t, secondErr)
 			assert.EqualValues(t, 50, getSubscriptionResetSub(t, sub.Id).AmountUsed)
 			require.NoError(t, db.First(&record, record.Id).Error)
 			assert.Equal(t, "refunded", record.Status)
 		})
 	}
+}
+
+func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) <-chan struct{} {
+	t.Helper()
+	firstRead := make(chan struct{})
+	secondQuery := make(chan struct{})
+	secondRead := make(chan struct{})
+	var reads atomic.Int32
+
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("signal_second_refund_query", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); ok && reads.Load() == 1 {
+			close(secondQuery)
+		}
+	}))
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("hold_first_refund", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); !ok {
+			return
+		}
+		switch reads.Add(1) {
+		case 1:
+			close(firstRead)
+			select {
+			case <-secondQuery:
+			case <-time.After(5 * time.Second):
+				tx.AddError(errors.New("second refund did not start its record query"))
+				return
+			}
+			// Without the row lock both refunds read "consumed". With it the
+			// second read must wait for the first transaction to commit.
+			select {
+			case <-secondRead:
+			case <-time.After(time.Second):
+			}
+		case 2:
+			close(secondRead)
+		}
+	}))
+	return firstRead
 }
 
 func TestAdminResetUserSubscriptionsByPlanResetsAllActiveMatchesAndAdvancesTime(t *testing.T) {
