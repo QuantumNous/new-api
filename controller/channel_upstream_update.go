@@ -994,6 +994,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 	recordManageAudit(c, "channel.upstream_apply", map[string]any{
 		"id": channel.Id,
 	})
+	clearChannelSensitiveReadFields(c, channel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
