@@ -774,42 +774,54 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		return errors.New("invalid userId or planId")
 	}
 
+	plan, err := getSubscriptionPlanByIdTx(nil, planId)
+	if err != nil {
+		return err
+	}
+	if !plan.Enabled {
+		return common.NewMessage("Subscription plan is not enabled")
+	}
+	if plan.PriceAmount < 0 {
+		return common.NewMessage("Price cannot be negative")
+	}
+	if plan.AllowBalancePay != nil && !*plan.AllowBalancePay {
+		return common.NewMessage("This plan does not allow balance redemption")
+	}
+
+	requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
+	if err != nil {
+		return err
+	}
+	// Reserve against the cache-authoritative wallet quota first. Reading the
+	// database row directly sees a stale balance while BATCH_UPDATE_ENABLED
+	// defers relay deductions, which lets one balance pay for both usage and a
+	// subscription.
+	if requiredQuota > 0 {
+		reserved, err := TryReserveUserQuota(userId, requiredQuota)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			return common.NewMessage("Insufficient balance")
+		}
+	}
+	refundReservation := func() {
+		if requiredQuota <= 0 {
+			return
+		}
+		if err := IncreaseUserQuota(userId, requiredQuota, false); err != nil {
+			common.SysError(common.LogText("failed to refund reserved user quota after subscription balance purchase: %s", err.Error()))
+		}
+	}
+
 	var logPlanTitle string
 	var logMoney float64
 	var chargedQuota int
 	var upgradeGroup string
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		plan, err := getSubscriptionPlanByIdTx(tx, planId)
-		if err != nil {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var userRow User
+		if err := lockForUpdate(tx).Select("id").Where("id = ?", userId).First(&userRow).Error; err != nil {
 			return err
-		}
-		if !plan.Enabled {
-			return common.NewMessage("Subscription plan is not enabled")
-		}
-		if plan.PriceAmount < 0 {
-			return common.NewMessage("Price cannot be negative")
-		}
-		if plan.AllowBalancePay != nil && !*plan.AllowBalancePay {
-			return common.NewMessage("This plan does not allow balance redemption")
-		}
-
-		requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
-		if err != nil {
-			return err
-		}
-
-		var user User
-		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
-			return err
-		}
-		if requiredQuota > 0 && user.Quota < requiredQuota {
-			return common.NewMessage("Insufficient balance")
-		}
-		if requiredQuota > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
-				return err
-			}
 		}
 
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, plan, PaymentMethodBalance)
@@ -844,14 +856,10 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		return nil
 	})
 	if err != nil {
+		refundReservation()
 		return err
 	}
 
-	if chargedQuota > 0 {
-		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
-			common.SysLog(common.LogText("failed to decrease user quota cache after subscription balance purchase: %s", err.Error()))
-		}
-	}
 	if upgradeGroup != "" {
 		refreshSubscriptionUserGroupCache(userId, common.LogText("subscription balance purchase"))
 	}
@@ -1553,8 +1561,9 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 // returns the amount actually applied to AmountUsed. Unlike
 // PostConsumeUserSubscriptionDelta, which refuses overruns during reservation,
 // a positive delta that exceeds the remaining allowance fills the subscription
-// to AmountTotal and logs the uncovered part so subsequent requests do not keep
-// passing small pre-consumes on an unexhausted plan.
+// to AmountTotal so subsequent requests do not keep passing small pre-consumes
+// on an unexhausted plan. When the subscription allows wallet overflow, the
+// uncovered part is charged to the wallet; otherwise it is logged as uncovered.
 func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied int64, err error) {
 	if userSubscriptionId <= 0 {
 		return 0, errors.New("invalid userSubscriptionId")
@@ -1562,6 +1571,8 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 	if delta == 0 {
 		return 0, nil
 	}
+	var subscriptionUserId int
+	var allowWalletOverflow bool
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var sub UserSubscription
 		if err := lockForUpdate(tx).
@@ -1580,13 +1591,24 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 		newUsed := max(sub.AmountUsed+charge, 0)
 		applied = newUsed - sub.AmountUsed
 		sub.AmountUsed = newUsed
+		subscriptionUserId = sub.UserId
+		allowWalletOverflow = sub.AllowWalletOverflow
 		return tx.Save(&sub).Error
 	})
 	if err != nil {
 		return 0, err
 	}
 	if delta > 0 && applied < delta {
-		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, delta-applied))
+		uncovered := delta - applied
+		if allowWalletOverflow {
+			if err := DecreaseUserQuota(subscriptionUserId, int(uncovered), false); err != nil {
+				common.SysError(common.LogText("failed to charge wallet for uncovered subscription delta: %s", err.Error()))
+			} else {
+				common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta charged to wallet", userSubscriptionId, uncovered))
+			}
+		} else {
+			common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, uncovered))
+		}
 	}
 	return applied, nil
 }
