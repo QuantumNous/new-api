@@ -356,6 +356,15 @@ func sqliteSchemaSQL(t *testing.T, db *gorm.DB, objectType string, name string) 
 	return schemaSQL
 }
 
+func sqliteTokenRootPage(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+
+	var rootPage int64
+	err := db.Raw("SELECT rootpage FROM sqlite_master WHERE type = ? AND name = ?", "table", "tokens").Scan(&rootPage).Error
+	require.NoError(t, err)
+	return rootPage
+}
+
 func TestTokenAllowIpsSQLiteFreshSchema(t *testing.T) {
 	previousDB := DB
 	previousMain := common.MainDatabaseType()
@@ -431,7 +440,9 @@ BEGIN
 END`).Error)
 
 	for range 2 {
+		rootPage := sqliteTokenRootPage(t, DB)
 		require.NoError(t, DB.AutoMigrate(tokenMigrationModel()))
+		assert.Equal(t, rootPage, sqliteTokenRootPage(t, DB), "migration must not rebuild the tokens table")
 	}
 
 	after := sqliteTokenColumnInfo(t, DB, "allow_ips")
