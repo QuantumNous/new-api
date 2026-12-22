@@ -178,6 +178,10 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		var pendingMedia []any
 		for _, item := range items {
 			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+			// A replayed reasoning item is not a Chat message or a tool batch boundary.
+			if itemType == responsesOutputTypeReasoning {
+				continue
+			}
 			if len(pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
 				messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
 				pendingMedia = nil

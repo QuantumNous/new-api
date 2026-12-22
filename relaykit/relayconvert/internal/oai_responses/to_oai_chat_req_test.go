@@ -162,6 +162,26 @@ func TestResponsesRequestToChatCompletionsRequestAssistantTextAndFunctionCallCoe
 	assert.JSONEq(t, `{"ok":true}`, got.Messages[1].StringContent())
 }
 
+func TestResponsesRequestToChatSkipsReasoningInToolHistory(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(t.Context(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: json.RawMessage(`[
+			{"role":"user","content":"look up"},
+			{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},
+			{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},
+			{"type":"function_call_output","call_id":"call_1","output":"ok"}
+		]`),
+	})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 3)
+	assert.Equal(t, dto.Message{Role: "user", Content: "look up"}, got.Messages[0])
+	assert.Equal(t, "assistant", got.Messages[1].Role)
+	calls := got.Messages[1].ParseToolCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "call_1", calls[0].ID)
+	assert.Equal(t, dto.Message{Role: "tool", ToolCallId: "call_1", Content: "ok"}, got.Messages[2])
+}
+
 func TestResponsesRequestToChatCompletionsRequestOnlyFunctionCallCreatesAssistant(t *testing.T) {
 	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
@@ -481,6 +501,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
 				{"type": "function_call", "call_id": "call_2", "name": "read_file", "arguments": "{}"},
 				{"type": "function_call_output", "call_id": "call_1", "output": imageOutput},
+				{"type": "reasoning", "id": "rs_2", "summary": []any{}},
 				{"type": "function_call_output", "call_id": "call_2", "output": "file contents"},
 				{"role": "user", "content": "what do you see?"},
 			}),
