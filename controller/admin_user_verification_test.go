@@ -242,7 +242,7 @@ func TestCreateUserRejectsNonStandardRole(t *testing.T) {
 func TestCreateUserGroupAssignment(t *testing.T) {
 	originalGroupRatios := ratio_setting.GroupRatio2JSONString()
 	originalUsableGroups := setting.UserUsableGroups2JSONString()
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"internal":3}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"internal":3," vip ":4,"gold":5}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
 	t.Cleanup(func() {
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalGroupRatios))
@@ -259,6 +259,9 @@ func TestCreateUserGroupAssignment(t *testing.T) {
 		{name: "empty group uses the default", groupJSON: `,"group":""`, wantGroup: "default", wantSuccess: true},
 		{name: "configured group is stored", groupJSON: `,"group":"vip"`, wantGroup: "vip", wantSuccess: true},
 		{name: "admin assigns a group that users cannot select", groupJSON: `,"group":"internal"`, wantGroup: "internal", wantSuccess: true},
+		{name: "configured group with surrounding spaces keeps its exact name", groupJSON: `,"group":" vip "`, wantGroup: " vip ", wantSuccess: true},
+		{name: "padded group resolves to the configured trimmed name", groupJSON: `,"group":" gold "`, wantGroup: "gold", wantSuccess: true},
+		{name: "whitespace-only group uses the default", groupJSON: `,"group":"   "`, wantGroup: "default", wantSuccess: true},
 		{name: "unknown group is rejected", groupJSON: `,"group":"missing"`, wantSuccess: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -1022,7 +1022,6 @@ func CreateUser(c *gin.Context) {
 	var user model.User
 	err := common.DecodeJson(c.Request.Body, &user)
 	user.Username = strings.TrimSpace(user.Username)
-	user.Group = strings.TrimSpace(user.Group)
 	if err != nil || user.Username == "" || user.Password == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -1036,8 +1035,15 @@ func CreateUser(c *gin.Context) {
 		return
 	}
 	if user.Group != "" && !ratio_setting.ContainsGroupRatio(user.Group) {
-		common.ApiErrorT(c, "Group does not exist")
-		return
+		trimmedGroup := strings.TrimSpace(user.Group)
+		if trimmedGroup == "" {
+			user.Group = ""
+		} else if ratio_setting.ContainsGroupRatio(trimmedGroup) {
+			user.Group = trimmedGroup
+		} else {
+			common.ApiErrorT(c, "Group does not exist")
+			return
+		}
 	}
 	if user.DisplayName == "" {
 		user.DisplayName = user.Username

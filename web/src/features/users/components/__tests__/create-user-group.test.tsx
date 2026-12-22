@@ -27,11 +27,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import { UsersMutateDrawer } from '../users-mutate-drawer'
 import { UsersProvider } from '../users-provider'
 
-function renderCreateDrawer() {
+function renderCreateDrawer(availableGroups = ['default', 'vip', 'internal']) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'vip', 'internal'] } }
+      return { data: { success: true, data: availableGroups } }
     }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
@@ -111,4 +111,21 @@ it('creates a user in the default group when the selector is left unchanged', as
       {}
     )
   )
+})
+
+it('omits the group when the deployment does not configure the default group', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  renderCreateDrawer(['vip', 'internal'])
+  const user = await fillRequiredFields()
+
+  const group = await screen.findByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(group).toHaveValue(''))
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  const payload = post.mock.calls[0][1] as Record<string, unknown>
+  expect(payload).toMatchObject({ username: 'new-user', role: 1 })
+  expect(payload.group).toBeUndefined()
 })

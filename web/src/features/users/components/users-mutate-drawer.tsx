@@ -163,6 +163,18 @@ export function UsersMutateDrawer({
     }
   }, [open, isUpdate, currentRow, form, t])
 
+  // The create form preselects the default group, but a deployment may not
+  // configure it. Clear an unavailable selection so the request omits the
+  // group instead of submitting a name the backend rejects.
+  useEffect(() => {
+    if (!open || isUpdate || !groupsData) return
+    const loadedGroups = groupsData.data || []
+    const currentGroup = form.getValues('group')
+    if (currentGroup && !loadedGroups.includes(currentGroup)) {
+      form.setValue('group', '')
+    }
+  }, [open, isUpdate, groupsData, form])
+
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
