@@ -429,7 +429,8 @@ export function NotificationTab({
             >
               {t(
                 'Allow this account to use unpriced models. When ratio-based billing has no configured model ratio, requests deduct site quota using the default input ratio of 37.5.'
-              )}
+              )}{' '}
+              {t('The upstream provider may charge a different amount.')}
               <a
                 href={`https://docs.newapi.ai/${i18n.language.startsWith('zh') ? 'zh' : 'en'}/docs/guide/feature-guide/user/pricing`}
                 target='_blank'

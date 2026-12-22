@@ -27,6 +27,10 @@ import {
 export const Route = createFileRoute(
   '/_authenticated/system-settings/billing/$section'
 )({
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { tab?: 'unset-models' } =>
+    search.tab === 'unset-models' ? { tab: 'unset-models' } : {},
   beforeLoad: ({ params }) => {
     const validSections = BILLING_SECTION_IDS as unknown as string[]
     if (!validSections.includes(params.section)) {

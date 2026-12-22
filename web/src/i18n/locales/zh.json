@@ -6725,6 +6725,7 @@
     "The upstream key has unlimited quota. Turn on \"Allow querying user quota\" for this key on the upstream to see the real balance.": "上游令牌是无限额度，在上游为这个令牌开启“允许查询用户额度”后才能查到真实余额。",
     "The upstream may still bill; you cover the loss yourself": "上游可能收费，你需要自行承担亏损",
     "The upstream natively supports all three protocols; every selected route is forwarded without conversion.": "上游原生支持三种协议，所选路由均不经转换直接转发。",
+    "The upstream provider may charge a different amount.": "实际向上游供应商支付的费用可能不同。",
     "The upstream response is valid JSON, but it does not match the OpenAI credit_summary format. The channel balance was not updated.": "上游响应是有效 JSON，但不符合 OpenAI credit_summary 格式，渠道余额未更新。",
     "The upstream returned a model name different from both the requested and upstream models. Aliases or dated versions may also cause this; this warning alone does not prove model substitution.": "上游返回的模型名与请求模型、上游请求模型均不一致。模型别名或日期版本也可能导致差异，不能仅凭此警示认定模型被替换。",
     "The URL for this chat client.": "此聊天客户端的 URL。",

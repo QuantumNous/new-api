@@ -139,17 +139,17 @@ export function SystemBehaviorSection({
                     </span>
                     {t(
                       'For all users, requests that use ratio-based billing without a configured model ratio deduct site quota using the default input ratio of 37.5.'
-                    )}
+                    )}{' '}
+                    {t('The upstream provider may charge a different amount.')}
                     <span className='mt-1 block'>
                       <Link
                         to='/system-settings/billing/$section'
                         params={{ section: 'model-pricing' }}
+                        search={{ tab: 'unset-models' }}
                         className='text-primary underline underline-offset-4'
                       >
-                        {t('Model Pricing')}
+                        {t('Model Pricing')} → {t('Unset price models')}
                       </Link>
-                      {' → '}
-                      {t('Unset price models')}
                     </span>
                   </FormDescription>
                 </SettingsSwitchContent>
