@@ -88,6 +88,19 @@ func prepareChannelResponse(c *gin.Context, channels ...*model.Channel) {
 		}
 		if !canEditSensitive {
 			redactChannelSettings(channel)
+			continue
+		}
+		// Writers see the actual override. A response-only flag copied into
+		// stored settings must not turn the warning on when it is absent.
+		if channel.Setting == nil || *channel.Setting == "" {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if common.UnmarshalJsonStr(*channel.Setting, &fields) == nil && fields["has_param_override"] != nil {
+			delete(fields, "has_param_override")
+			if data, err := common.Marshal(fields); err == nil {
+				channel.Setting = common.GetPointer(string(data))
+			}
 		}
 	}
 }

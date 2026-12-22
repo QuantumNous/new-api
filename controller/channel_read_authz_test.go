@@ -118,6 +118,28 @@ func TestChannelReadOverrideIndicatorWithoutSettings(t *testing.T) {
 	}
 }
 
+func TestChannelOverrideIndicatorIgnoresStoredDisplayFlag(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	setting := `{"has_param_override":true,"pass_through_body_enabled":true,"system_prompt":"private-prompt"}`
+	channel := &model.Channel{Name: "manual channel", Key: "test", Setting: &setting}
+	require.NoError(t, model.DB.Create(channel).Error)
+	for _, role := range []int{common.RoleAdminUser, common.RoleRootUser} {
+		raw := callChannelReadHandler(t, GetChannel, "/api/channel/", 2, role, gin.Param{Key: "id", Value: fmt.Sprint(channel.Id)})
+		require.Contains(t, raw, "manual channel")
+		assert.NotContains(t, raw, "has_param_override")
+		assert.Contains(t, raw, "pass_through_body_enabled")
+		if role == common.RoleRootUser {
+			assert.Contains(t, raw, "private-prompt")
+		} else {
+			assert.NotContains(t, raw, "private-prompt")
+		}
+	}
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Setting)
+	assert.Equal(t, setting, *stored.Setting)
+}
+
 func TestChannelRedactionPreservesStoredConfiguration(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
