@@ -17,13 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { User } from '../../types'
 import { UsersMutateDrawer } from '../users-mutate-drawer'
 import { UsersProvider } from '../users-provider'
 
@@ -206,4 +207,88 @@ it('keeps an explicit group selection when a refreshed group list drops it', asy
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(post).toHaveBeenCalled())
   expect(submittedPayload(post).group).toBe('vip')
+})
+
+it('omits the automatic group when a refreshed group list fails', async () => {
+  let groupRequests = 0
+  const loadGroups = () => {
+    groupRequests += 1
+    if (groupRequests === 1) {
+      return Promise.resolve({
+        data: { success: true, data: ['default', 'vip'] },
+      })
+    }
+    return Promise.reject(new Error('group list failed'))
+  }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const { client } = renderCreateDrawer(loadGroups)
+  const user = await fillRequiredFields()
+
+  const group = await screen.findByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(group).toHaveValue('default'))
+
+  await client.invalidateQueries({ queryKey: ['groups'] })
+  await waitFor(() => expect(groupRequests).toBe(2))
+  await waitFor(() => expect(group).toHaveValue(''))
+
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  expect(submittedPayload(post).group).toBeUndefined()
+})
+
+it('ignores a late update load after switching to create mode', async () => {
+  const staleUser: User = {
+    id: 2,
+    username: 'stale-user',
+    display_name: 'Stale user',
+    role: 1,
+    status: 1,
+    quota: 0,
+    used_quota: 0,
+    request_count: 0,
+    group: 'vip',
+  }
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  let resolveUser: (value: { data: unknown }) => void = () => undefined
+  const pendingUser = new Promise<{ data: unknown }>((resolve) => {
+    resolveUser = resolve
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default', 'vip'] } }
+    }
+    if (url === '/api/authz/catalog') {
+      return { data: { success: true, data: { resources: [], roles: [] } } }
+    }
+    if (url === `/api/user/${staleUser.id}`) {
+      return await pendingUser
+    }
+    return { data: { success: true, data: null } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const renderDrawer = (currentRow?: User) => (
+    <QueryClientProvider client={client}>
+      <UsersProvider>
+        <UsersMutateDrawer
+          open
+          onOpenChange={() => undefined}
+          currentRow={currentRow}
+        />
+      </UsersProvider>
+    </QueryClientProvider>
+  )
+  const { rerender } = render(renderDrawer(staleUser))
+  rerender(renderDrawer())
+
+  await act(async () => {
+    resolveUser({ data: { success: true, data: staleUser } })
+    await pendingUser
+  })
+
+  expect(screen.getByLabelText('Username')).toHaveValue('')
+  expect(screen.getByLabelText('Password')).toHaveValue('')
 })

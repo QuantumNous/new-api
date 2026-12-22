@@ -130,7 +130,7 @@ export function UsersMutateDrawer({
   const groupSelected = useRef(false)
 
   // Fetch groups
-  const { data: groupsData } = useQuery({
+  const { data: groupsData, isError: groupsError } = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
     staleTime: 5 * 60 * 1000,
@@ -154,8 +154,10 @@ export function UsersMutateDrawer({
   useEffect(() => {
     if (open && isUpdate && currentRow) {
       // For update, fetch fresh data
+      let active = true
       getUser(currentRow.id)
         .then((result) => {
+          if (!active) return
           if (result.success && result.data) {
             loadedPermissions.current = result.data.admin_permissions
             form.reset(transformUserToFormDefaults(result.data))
@@ -163,7 +165,12 @@ export function UsersMutateDrawer({
             handleServerError(result, t('Failed to load'))
           }
         })
-        .catch((error) => handleServerError(error, t('Failed to load')))
+        .catch((error) => {
+          if (active) handleServerError(error, t('Failed to load'))
+        })
+      return () => {
+        active = false
+      }
     } else if (open && !isUpdate) {
       // For create, reset to defaults
       groupSelected.current = false
@@ -177,14 +184,14 @@ export function UsersMutateDrawer({
   // instead of silently falling back to the default group.
   useEffect(() => {
     if (!open || isUpdate || !groupsData || groupSelected.current) return
-    const loadedGroups = groupsData.data || []
+    const loadedGroups = groupsError ? [] : groupsData.data || []
     const automaticGroup = loadedGroups.includes(DEFAULT_GROUP)
       ? DEFAULT_GROUP
       : ''
     if (form.getValues('group') !== automaticGroup) {
       form.setValue('group', automaticGroup)
     }
-  }, [open, isUpdate, groupsData, form])
+  }, [open, isUpdate, groupsData, groupsError, form])
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
