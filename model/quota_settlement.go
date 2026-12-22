@@ -68,6 +68,21 @@ func settlementCacheGenerations(walletID int, token *SettlementToken) (string, s
 	return userGeneration, tokenGeneration
 }
 
+// A failed callback never attempted COMMIT. Once it has succeeded, the
+// transaction error alone cannot tell us whether COMMIT took effect.
+func settlementTransaction(apply func(*gorm.DB) error) error {
+	readyToCommit := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		err := apply(tx)
+		readyToCommit = err == nil
+		return err
+	})
+	if err != nil && readyToCommit {
+		return fmt.Errorf("%w: %w", ErrSettlementCommitUnknown, err)
+	}
+	return err
+}
+
 // SettleWalletQuota charges the full difference, including wallet arrears.
 func SettleWalletQuota(userID, delta int, token *SettlementToken) error {
 	if delta == 0 {
@@ -96,7 +111,7 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 			if err := cacheDecrUserQuota(walletID, delta); err != nil {
 				common.SysError(common.LogText("failed to sync settlement for user %d: %s", walletID, err))
 			}
-		} else if err := DB.Transaction(subscription); err != nil {
+		} else if err := settlementTransaction(subscription); err != nil {
 			return err
 		}
 		if token != nil {
@@ -113,8 +128,8 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 	var userGeneration, tokenGeneration string
 	// Never send a paired adjustment to two independent batch queues.
 	for attempt := range 2 {
-		readyToCommit, tokenWriteFailed := false, false
-		err := DB.Transaction(func(tx *gorm.DB) error {
+		tokenWriteFailed := false
+		err := settlementTransaction(func(tx *gorm.DB) error {
 			var err error
 			switch {
 			case subscription != nil:
@@ -136,14 +151,10 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 				}
 			}
 			userGeneration, tokenGeneration = settlementCacheGenerations(walletID, token)
-			readyToCommit = true
 			return nil
 		})
 		if err == nil {
 			break
-		}
-		if readyToCommit {
-			return fmt.Errorf("%w: %w", ErrSettlementCommitUnknown, err)
 		}
 		// The relay normally calls Settle just once. Retry a failed token
 		// write once, only when COMMIT was never attempted.

@@ -323,12 +323,14 @@ func runSettlementFailureCases(t *testing.T) {
 		actual       int
 		subscription bool
 		lostCommit   bool
+		batch        bool
 		noSession    bool
 	}{
 		{name: "wallet charge", actual: 15_000},
 		{name: "wallet refund", actual: 2_000},
 		{name: "capped subscription", actual: 15_000, subscription: true},
 		{name: "commit acknowledgement lost", actual: 15_000, lostCommit: true},
+		{name: "batch subscription acknowledgement lost", actual: 9_000, subscription: true, batch: true, lostCommit: true},
 		{name: "without session", actual: 15_000, noSession: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,12 +363,20 @@ func runSettlementFailureCases(t *testing.T) {
 			}
 
 			if tc.lostCommit {
+				previousBatch := common.BatchUpdateEnabled
+				common.BatchUpdateEnabled = tc.batch
+				t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
 				t.Run("lost acknowledgement", func(t *testing.T) {
 					hookSettlementCommit(t, loseSettlementAcknowledgement)
 					require.ErrorIs(t, SettleBilling(ctx, info, tc.actual), model.ErrSettlementCommitUnknown)
 				})
 				require.ErrorIs(t, info.Billing.Settle(tc.actual), model.ErrSettlementCommitUnknown)
 				assert.False(t, info.Billing.NeedsRefund())
+				if tc.subscription {
+					assert.EqualValues(t, tc.actual, getSubscriptionUsed(t, info.SubscriptionId))
+					assert.Equal(t, initial, getUserQuota(t, user.Id))
+					return
+				}
 				assert.Equal(t, initial-tc.actual, getUserQuota(t, user.Id))
 				assert.Equal(t, tc.actual, getTokenUsedQuota(t, token.Id))
 				return
