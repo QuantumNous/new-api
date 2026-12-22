@@ -24,6 +24,10 @@ const (
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
 
+// Balance purchases must see a debit in either the queue or SQL, including
+// while batchUpdate is draining a detached map. Relay writers never take this lock.
+var walletBatchFlush sync.RWMutex
+
 func init() {
 	for range BatchUpdateTypeCount {
 		batchUpdateStores = append(batchUpdateStores, make(map[int]int))
@@ -88,6 +92,8 @@ func batchUpdate() {
 		return
 	}
 
+	walletBatchFlush.Lock()
+	defer walletBatchFlush.Unlock()
 	common.SysLog(common.LogText("batch update started"))
 	stores := make([]map[int]int, BatchUpdateTypeCount)
 	for i := range BatchUpdateTypeCount {

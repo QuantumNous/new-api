@@ -155,7 +155,7 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 			_, err := cacheInitToken(token)
 			require.NoError(t, err)
 			// A reservation that has not reached this instance's queue or SQL.
-			result, err := cacheTryReserveUserQuota(user.Id, 20)
+			result, err := cacheTryReserveUserQuota(t.Context(), user.Id, 20)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, result)
 			result, err = cacheTryReserveTokenQuota(token.Id, token.Key, 20)
@@ -313,4 +313,95 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	cached, err = cacheGetTokenByKey(token.Key)
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
+}
+
+func TestBalancePurchaseRespectsOutstandingCharges(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+	unit := common.QuotaPerUnit
+	common.QuotaPerUnit = 100
+	t.Cleanup(func() { common.QuotaPerUnit = unit })
+	large := SubscriptionPlan{Title: "full", PriceAmount: 8, Enabled: true, DurationUnit: SubscriptionDurationMonth, DurationValue: 1}
+	small := SubscriptionPlan{Title: "basic", PriceAmount: 4, Enabled: true, DurationUnit: SubscriptionDurationMonth, DurationValue: 1, MaxPurchasePerUser: 1}
+	require.NoError(t, DB.Create(&large).Error)
+	require.NoError(t, DB.Create(&small).Error)
+
+	t.Run("pending relay charge and exact remaining balance", func(t *testing.T) {
+		user := createReserveTestUser(t, 1000)
+		ok, err := TryReserveUserQuota(user.Id, 600)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, 1000, getUserQuotaFromDB(t, user.Id))
+		require.EqualError(t, PurchaseSubscriptionWithBalance(user.Id, large.Id), "Insufficient balance")
+		require.NoError(t, PurchaseSubscriptionWithBalance(user.Id, small.Id))
+
+		var orders []SubscriptionOrder
+		require.NoError(t, DB.Where("user_id = ?", user.Id).Find(&orders).Error)
+		require.Len(t, orders, 1)
+		assert.Equal(t, small.Id, orders[0].PlanId)
+		var subs []UserSubscription
+		require.NoError(t, DB.Where("user_id = ?", user.Id).Find(&subs).Error)
+		require.Len(t, subs, 1)
+		assert.Equal(t, small.Id, subs[0].PlanId)
+		assert.Equal(t, 600, getUserQuotaFromDB(t, user.Id))
+		cached, err := cacheGetUserBase(user.Id)
+		require.NoError(t, err)
+		assert.Zero(t, cached.Quota)
+		batchUpdate()
+		assert.Zero(t, getUserQuotaFromDB(t, user.Id))
+	})
+
+	t.Run("another instance holds the reservation in shared Redis", func(t *testing.T) {
+		user := createReserveTestUser(t, 1000)
+		require.NoError(t, populateUserCache(user))
+		result, err := cacheTryReserveUserQuota(t.Context(), user.Id, 600)
+		require.NoError(t, err)
+		require.Equal(t, cacheQuotaOK, result)
+		require.EqualError(t, PurchaseSubscriptionWithBalance(user.Id, large.Id), "Insufficient balance")
+		for _, row := range []any{&SubscriptionOrder{}, &UserSubscription{}} {
+			var count int64
+			require.NoError(t, DB.Model(row).Where("user_id = ?", user.Id).Count(&count).Error)
+			assert.Zero(t, count)
+		}
+		assert.Equal(t, 1000, getUserQuotaFromDB(t, user.Id))
+		cached, err := cacheGetUserBase(user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 400, cached.Quota)
+	})
+
+	t.Run("other deployment already charged SQL", func(t *testing.T) {
+		user := createReserveTestUser(t, 1000)
+		require.NoError(t, populateUserCache(user))
+		require.NoError(t, applyUserQuotaDelta(DB, user.Id, -600))
+		require.EqualError(t, PurchaseSubscriptionWithBalance(user.Id, large.Id), "Insufficient balance")
+		assert.Equal(t, 400, getUserQuotaFromDB(t, user.Id))
+		cached, err := cacheGetUserBase(user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 1000, cached.Quota)
+	})
+
+	t.Run("expiry cannot erase a pending debit", func(t *testing.T) {
+		user := createReserveTestUser(t, 1000)
+		ok, err := TryReserveUserQuota(user.Id, 600)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, invalidateUserCache(user.Id))
+		require.EqualError(t, PurchaseSubscriptionWithBalance(user.Id, large.Id), "Insufficient balance")
+		batchUpdate()
+		assert.Equal(t, 400, getUserQuotaFromDB(t, user.Id))
+	})
+
+	t.Run("a rejected second purchase preserves both balances", func(t *testing.T) {
+		user := createReserveTestUser(t, 1000)
+		require.NoError(t, populateUserCache(user))
+		require.NoError(t, PurchaseSubscriptionWithBalance(user.Id, small.Id))
+		require.EqualError(t, PurchaseSubscriptionWithBalance(user.Id, small.Id), "Purchase limit for this plan has been reached")
+		batchUpdate()
+		assert.Equal(t, 600, getUserQuotaFromDB(t, user.Id))
+		cached, err := cacheGetUserBase(user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 600, cached.Quota)
+	})
 }
