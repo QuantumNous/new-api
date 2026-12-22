@@ -157,3 +157,13 @@ func TestSearchShareableUsersExcludesDisabled(t *testing.T) {
 	_, err = GetShareableUserById(disabled.Id)
 	assert.Error(t, err)
 }
+
+func TestSearchShareableUsersTreatsWildcardsLiterally(t *testing.T) {
+	truncateTables(t)
+	user := createShareTestUser(t, common.UserStatusEnabled)
+	for _, keyword := range []string{"%%", "__", "!%"} {
+		users, err := SearchShareableUsers(keyword)
+		require.NoError(t, err)
+		assert.Empty(t, users, "keyword %q should not match %q", keyword, user.Username)
+	}
+}

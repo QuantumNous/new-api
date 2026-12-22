@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -106,15 +107,19 @@ func GetSharedToken(tokenId int, userId int) (*Token, error) {
 // SetTokenShare assigns or replaces the read-only consumer of a token.
 // consumerId 0 clears the share.
 func SetTokenShare(tokenId int, consumerId int) error {
+	return setTokenShare(DB, tokenId, consumerId)
+}
+
+func setTokenShare(db *gorm.DB, tokenId int, consumerId int) error {
 	if consumerId == 0 {
-		return DB.Where("token_id = ?", tokenId).Delete(&TokenShare{}).Error
+		return db.Where("token_id = ?", tokenId).Delete(&TokenShare{}).Error
 	}
 	share := TokenShare{
 		TokenId:     tokenId,
 		UserId:      consumerId,
 		CreatedTime: common.GetTimestamp(),
 	}
-	return DB.Clauses(clause.OnConflict{
+	return db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "token_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"user_id"}),
 	}).Create(&share).Error
@@ -161,6 +166,7 @@ func SearchShareableUsers(keyword string) ([]*TokenShareUser, error) {
 	users := make([]*TokenShareUser, 0)
 	escaped := strings.ReplaceAll(keyword, "!", "!!")
 	escaped = strings.ReplaceAll(escaped, "_", "!_")
+	escaped = strings.ReplaceAll(escaped, "%", "!%")
 	pattern := "%" + escaped + "%"
 	err := DB.Model(&User{}).
 		Select("id", "username", "display_name").

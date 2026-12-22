@@ -471,15 +471,14 @@ func AddToken(c *gin.Context) {
 			return
 		}
 	}
-	err = cleanToken.Insert()
+	if sharedUser != nil {
+		err = cleanToken.InsertWithShare(sharedUser.Id)
+	} else {
+		err = cleanToken.Insert()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
-	}
-	if sharedUser != nil {
-		if err := model.SetTokenShare(cleanToken.Id, sharedUser.Id); err != nil {
-			common.SysError(common.LogText("failed to set token share for token %d: %s", cleanToken.Id, err.Error()))
-		}
 	}
 	params["id"] = cleanToken.Id
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
@@ -606,13 +605,14 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 	}
-	err = cleanToken.Update()
-	if err == nil && request.SharedUserId != nil && statusOnly == "" {
+	if request.SharedUserId != nil && statusOnly == "" {
 		consumerId := 0
 		if sharedUser != nil {
 			consumerId = sharedUser.Id
 		}
-		err = model.SetTokenShare(cleanToken.Id, consumerId)
+		err = cleanToken.UpdateWithShare(consumerId)
+	} else {
+		err = cleanToken.Update()
 	}
 	if err != nil {
 		common.ApiError(c, err)
