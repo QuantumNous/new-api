@@ -143,6 +143,8 @@ type RelayInfo struct {
 	// A realtime response may already have been charged despite a lost
 	// commit acknowledgement. Neither cleanup nor the final bill may replay it.
 	RealtimeCommitUnknown bool
+	// Confirmed response charges count towards the final cumulative bill.
+	RealtimeChargedQuota int
 	// BillingSource indicates whether this request is billed from wallet quota or subscription.
 	// "" or "wallet" => wallet; "subscription" => subscription
 	BillingSource string

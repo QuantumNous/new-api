@@ -150,39 +150,76 @@ func setupTokenSettlementDB(t *testing.T) {
 }
 
 func TestSettlementAfterCacheReload(t *testing.T) {
-	setupTokenSettlementDB(t)
-	const id = 974
-	const key = "reload-during-settlement"
-	seedUser(t, id, 100)
-	seedToken(t, id, id, key, 100)
-	server, _, _, _ := useIndependentAuthSessionRedis(t)
-	previousBatch := common.BatchUpdateEnabled
-	common.BatchUpdateEnabled = true
-	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
-	_, err := model.GetUserCache(id)
-	require.NoError(t, err)
-	_, err = model.GetTokenByKey(key, false)
-	require.NoError(t, err)
-	hookSettlementCommit(t, func() error {
-		server.FlushAll()
-		_, err := model.GetUserCache(id)
-		if err != nil {
-			return err
-		}
-		_, err = model.GetTokenByKey(key, false)
-		return err
-	})
-	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
-	user, err := model.GetUserCache(id)
-	require.NoError(t, err)
-	token, err := model.GetTokenByKey(key, false)
-	require.NoError(t, err)
-	assert.Equal(t, 70, user.Quota)
-	assert.Equal(t, 70, token.RemainQuota)
-	assert.Equal(t, 30, token.UsedQuota)
+	for _, tc := range []struct {
+		name               string
+		stale, unavailable bool
+	}{
+		{name: "reader saw committed balances"},
+		{name: "cold reader saw pre-commit balances", stale: true},
+		{name: "generation lookup failed", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTokenSettlementDB(t)
+			const id = 974
+			const key = "reload-during-settlement"
+			seedUser(t, id, 100)
+			seedToken(t, id, id, key, 100)
+			server, _, _, _ := useIndependentAuthSessionRedis(t)
+			previousBatch := common.BatchUpdateEnabled
+			common.BatchUpdateEnabled = true
+			t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+			_, err := model.GetUserCache(id)
+			require.NoError(t, err)
+			_, err = model.GetTokenByKey(key, false)
+			require.NoError(t, err)
+
+			// Capture the exact hash contents a reader of the old SQL
+			// snapshot could publish after the generation lookup.
+			oldHashes := make(map[string]map[string]string)
+			if tc.stale {
+				for _, k := range server.Keys() {
+					if server.Type(k) == "hash" {
+						oldHashes[k], err = common.RDB.HGetAll(context.Background(), k).Result()
+						require.NoError(t, err)
+					}
+				}
+				server.FlushAll()
+			} else if tc.unavailable {
+				server.SetError("ERR generation lookup failed")
+			}
+			hookSettlementCommit(t, func() error {
+				switch {
+				case tc.unavailable:
+					server.SetError("")
+					return nil
+				case tc.stale:
+					for k, fields := range oldHashes {
+						if err := common.RDB.HSet(context.Background(), k, fields).Err(); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+				server.FlushAll()
+				if _, err := model.GetUserCache(id); err != nil {
+					return err
+				}
+				_, err := model.GetTokenByKey(key, false)
+				return err
+			})
+			require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
+			user, err := model.GetUserCache(id)
+			require.NoError(t, err)
+			token, err := model.GetTokenByKey(key, false)
+			require.NoError(t, err)
+			assert.Equal(t, 70, user.Quota)
+			assert.Equal(t, 70, token.RemainQuota)
+			assert.Equal(t, 30, token.UsedQuota)
+		})
+	}
 }
 
-func TestRealtimeSettlementLostCommit(t *testing.T) {
+func TestRealtimeSettlement(t *testing.T) {
 	setupTokenSettlementDB(t)
 	const id = 975
 	const initial = 100_000
@@ -199,13 +236,32 @@ func TestRealtimeSettlementLostCommit(t *testing.T) {
 	info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
 	require.Nil(t, PreConsumeBilling(ctx, 5, info))
 	usage := &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}}
+	for range 2 {
+		quota, err := PreWssConsumeQuota(ctx, info, usage)
+		require.NoError(t, err)
+		require.Equal(t, 20, quota)
+	}
+	require.Equal(t, 45, getTokenUsedQuota(t, id))
+	total := &dto.RealtimeUsage{TotalTokens: 40, InputTokens: 40, InputTokenDetails: dto.InputTokenDetails{TextTokens: 40}}
+	PostWssConsumeQuota(ctx, info, "upstream-alias", total, nil)
+	assert.Equal(t, initial-40, getUserQuota(t, id))
+	assert.Equal(t, 40, getTokenUsedQuota(t, id))
+	firstLog := getLastLog(t)
+	require.NotNil(t, firstLog)
+	assert.Equal(t, 40, firstLog.Quota)
+	assert.Equal(t, info.OriginModelName, firstLog.ModelName)
+
+	// A second session loses the acknowledgement of its first response.
+	info.Billing = nil
+	info.RealtimeChargedQuota = 0
+	require.Nil(t, PreConsumeBilling(ctx, 5, info))
 	t.Run("lost acknowledgement", func(t *testing.T) {
 		hookSettlementCommit(t, loseSettlementAcknowledgement)
 		_, err := PreWssConsumeQuota(ctx, info, usage)
 		require.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
 	})
 	charged := getTokenUsedQuota(t, id)
-	require.Greater(t, charged, 5)
+	require.Equal(t, 65, charged)
 	_, err := PreWssConsumeQuota(ctx, info, usage)
 	assert.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
 	PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, nil)
@@ -214,6 +270,33 @@ func TestRealtimeSettlementLostCommit(t *testing.T) {
 	log := getLastLog(t)
 	require.NotNil(t, log)
 	assert.Contains(t, log.Other, `"commit_unknown":true`)
+}
+
+func TestRealtimePerRequestSettlement(t *testing.T) {
+	truncate(t)
+	const id = 976
+	seedUser(t, id, 20_000)
+	seedToken(t, id, id, "realtime-flat", 20_000)
+	seedChannel(t, id)
+	ctx := newBillingTestContext(t)
+	info := &relaycommon.RelayInfo{
+		UserId: id, TokenId: id, TokenKey: "realtime-flat", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		OriginModelName: "realtime-flat", StartTime: time.Now(),
+		PriceData: hosttypes.PriceData{UsePrice: true, ModelPrice: 0.01, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+	}
+	info.UserSetting.BillingPreference = "wallet_only"
+	info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
+	require.Nil(t, PreConsumeBilling(ctx, 5_000, info))
+	usage := &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}}
+	charged, err := PreWssConsumeQuota(ctx, info, usage)
+	require.NoError(t, err)
+	assert.Zero(t, charged)
+	PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, nil)
+	assert.Equal(t, 15_000, getUserQuota(t, id))
+	assert.Equal(t, 5_000, getTokenUsedQuota(t, id))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Equal(t, 5_000, log.Quota)
 }
 
 // Inject the error after the SQL update but before the transaction commits.

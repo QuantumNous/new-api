@@ -293,7 +293,8 @@ func (u *realtimeUsageTracker) finish(c *gin.Context, info *relaycommon.RelayInf
 	if u.pending != nil {
 		// The response is already included in total. Retry only its charge.
 		_, _ = service.PreWssConsumeQuota(c, info, u.pending)
-	} else if u.local.TotalTokens != 0 {
+	}
+	if u.local.TotalTokens != 0 && !info.RealtimeCommitUnknown {
 		_, _ = preConsumeUsage(c, info, &u.local, &u.total)
 	}
 	return &u.total

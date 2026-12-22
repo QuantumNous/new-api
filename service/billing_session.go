@@ -59,7 +59,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	if actualQuota < 0 {
 		return errors.New("actual quota cannot be negative")
 	}
-	delta := actualQuota - s.preConsumedQuota
+	delta := actualQuota - s.GetPreConsumedQuota()
 	if s.settlementDelta != 0 && delta != s.settlementDelta {
 		return errors.New("cannot change quota during settlement retry")
 	}
@@ -148,7 +148,7 @@ func (s *BillingSession) needsRefundLocked() bool {
 
 // GetPreConsumedQuota 返回实际预扣的额度。
 func (s *BillingSession) GetPreConsumedQuota() int {
-	return s.preConsumedQuota
+	return s.preConsumedQuota + s.relayInfo.RealtimeChargedQuota
 }
 
 func (s *BillingSession) Reserve(targetQuota int) error {
