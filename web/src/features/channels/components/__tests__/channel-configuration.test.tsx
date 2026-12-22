@@ -2234,6 +2234,40 @@ test('advanced custom edits preview draft connection settings with the saved key
   )
 })
 
+test('routing edits do not require redacted advanced custom routes', async () => {
+  editingChannel = { ...editingChannel, type: 58, setting: null, settings: '' }
+  useAuthStore.setState({
+    auth: {
+      ...originalAuth,
+      user: {
+        id: 10,
+        username: 'operator',
+        role: ROLE.ADMIN,
+        permissions: {
+          admin_permissions: { channel: { read: true, write: true } },
+        },
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  fireEvent.change(screen.getByLabelText('Priority'), {
+    target: { value: '8' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1]
+  expect(payload).toMatchObject({ id: 42, priority: 8 })
+  expect(payload).not.toHaveProperty('settings')
+  expect(payload).not.toHaveProperty('setting')
+  expect(payload).not.toHaveProperty('key')
+})
+
 test('an operator without sensitive write permission can discover saved models and update routing', async () => {
   useAuthStore.setState({
     auth: {

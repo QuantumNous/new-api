@@ -11,43 +11,17 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
-
-func setupChannelReadAuthzTest(t *testing.T) {
-	t.Helper()
-	wasMaster := common.IsMasterNode
-	common.IsMasterNode = true
-	previousRedisEnabled := common.RedisEnabled
-	common.RedisEnabled = false
-	originalDB, originalLogDB := model.DB, model.LOG_DB
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := database.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}))
-	model.DB = database
-	model.LOG_DB = database
-	require.NoError(t, authz.Init(database))
-	t.Cleanup(func() {
-		common.IsMasterNode = wasMaster
-		common.RedisEnabled = previousRedisEnabled
-		model.DB = originalDB
-		model.LOG_DB = originalLogDB
-	})
-}
 
 func seedSensitiveChannel(t *testing.T) *model.Channel {
 	t.Helper()
-	setting := `{"proxy":"http://proxyuser:proxypass@127.0.0.1:8080","system_prompt":"setting-secret"}`
+	setting := `{"task_plugin_key":"review-vendor","proxy":"http://proxyuser:proxypass@127.0.0.1:8080","system_prompt":"setting-secret"}`
 	headerOverride := `{"X-Custom-Auth":"Bearer literal-super-secret"}`
 	paramOverride := `{"api_key":"param-secret"}`
-	otherSettings := `{"plugin_config":{"password":"plugin-secret"},"advanced_custom":{"routes":[{"auth":{"type":"header","name":"X-Key","value":"advanced-secret"}}]}}`
-	baseURL := "https://api.example.com"
+	otherSettings := `{"upstream_model_update_check_enabled":true,"upstream_model_update_last_detected_models":["new-model"],"upstream_model_update_last_removed_models":["old-model"],"plugin_config":{"password":"plugin-secret"},"advanced_custom":{"routes":[{"auth":{"type":"header","name":"X-Key","value":"advanced-secret"}}]}}`
+	baseURL := "https://url-user:url-secret@api.example.com?token=query-secret"
 	channel := &model.Channel{
 		Type:           1,
 		Name:           "secret-channel",
@@ -79,14 +53,19 @@ func callChannelReadHandler(t *testing.T, handler gin.HandlerFunc, target string
 
 func assertNoChannelSecrets(t *testing.T, raw string) {
 	t.Helper()
-	for _, secret := range []string{"proxypass", "setting-secret", "literal-super-secret", "param-secret", "plugin-secret", "advanced-secret"} {
+	for _, secret := range []string{"proxypass", "setting-secret", "literal-super-secret", "param-secret", "plugin-secret", "advanced-secret", "url-secret", "query-secret", "sk-super-secret"} {
 		assert.NotContains(t, raw, secret)
 	}
 }
 
 func TestChannelReadHidesSensitiveFieldsFromReadersWithoutSensitiveWrite(t *testing.T) {
-	setupChannelReadAuthzTest(t)
+	setupTaskPluginBindChannelTest(t)
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
 	channel := seedSensitiveChannel(t)
+	require.NoError(t, authz.SetUserPermissions(3, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionSensitiveWrite: true},
+	}))
 	idParam := gin.Param{Key: "id", Value: fmt.Sprint(channel.Id)}
 
 	for _, tc := range []struct {
@@ -94,6 +73,7 @@ func TestChannelReadHidesSensitiveFieldsFromReadersWithoutSensitiveWrite(t *test
 		handler gin.HandlerFunc
 		target  string
 	}{
+		{name: "search", handler: SearchChannels, target: "/api/channel/search?keyword=secret-channel"},
 		{name: "get", handler: GetChannel, target: fmt.Sprintf("/api/channel/%d", channel.Id)},
 		{name: "list", handler: GetAllChannels, target: "/api/channel/?p=1&page_size=20"},
 	} {
@@ -101,16 +81,70 @@ func TestChannelReadHidesSensitiveFieldsFromReadersWithoutSensitiveWrite(t *test
 			adminRaw := callChannelReadHandler(t, tc.handler, tc.target, 2, common.RoleAdminUser, idParam)
 			assert.Contains(t, adminRaw, "secret-channel")
 			assertNoChannelSecrets(t, adminRaw)
+			assert.Contains(t, adminRaw, "review-vendor")
+			assert.Contains(t, adminRaw, "new-model")
+			assert.Contains(t, adminRaw, "old-model")
 
 			rootRaw := callChannelReadHandler(t, tc.handler, tc.target, 1, common.RoleRootUser, idParam)
 			assert.Contains(t, rootRaw, "proxypass")
 			assert.Contains(t, rootRaw, "literal-super-secret")
+			assert.NotContains(t, rootRaw, "sk-super-secret")
+			editorRaw := callChannelReadHandler(t, tc.handler, tc.target, 3, common.RoleAdminUser, idParam)
+			assert.Contains(t, editorRaw, "literal-super-secret")
+			assert.NotContains(t, editorRaw, "sk-super-secret")
 		})
 	}
 }
 
+func TestChannelRedactionPreservesStoredConfiguration(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	channel := seedSensitiveChannel(t)
+	updated := putUpdateChannel(t, 2, common.RoleAdminUser, fmt.Sprintf(`{"id":%d,"name":"renamed"}`, channel.Id))
+	require.Contains(t, updated.Body.String(), `"success":true`)
+	assertNoChannelSecrets(t, updated.Body.String())
+	assert.Contains(t, updated.Body.String(), "review-vendor")
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Set("id", 2)
+	c.Set("role", common.RoleAdminUser)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/upstream_updates/apply", strings.NewReader(fmt.Sprintf(`{"id":%d,"ignore_models":["new-model"]}`, channel.Id)))
+	ApplyChannelUpstreamModelUpdates(c)
+	require.Contains(t, recorder.Body.String(), `"success":true`)
+	assertNoChannelSecrets(t, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "old-model")
+
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, channel.Setting, stored.Setting)
+	assert.Equal(t, channel.HeaderOverride, stored.HeaderOverride)
+	assert.Contains(t, stored.OtherSettings, "plugin-secret")
+	assert.Equal(t, "renamed", stored.Name)
+	denied := putUpdateChannel(t, 2, common.RoleAdminUser, fmt.Sprintf(`{"id":%d,"setting":"{}"}`, channel.Id))
+	assert.Contains(t, denied.Body.String(), `"success":false`)
+	reloaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, channel.Setting, reloaded.Setting)
+}
+
+func TestChannelReadFailsClosedForMalformedSettings(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	channel := seedSensitiveChannel(t)
+	const invalid = `{"task_plugin_key":"invalid-secret",`
+	require.NoError(t, model.DB.Model(channel).Updates(map[string]any{"setting": invalid, "settings": invalid}).Error)
+	raw := callChannelReadHandler(t, GetChannel, "/api/channel/", 2, common.RoleAdminUser, gin.Param{Key: "id", Value: fmt.Sprint(channel.Id)})
+	assert.Contains(t, raw, "secret-channel")
+	assert.NotContains(t, raw, "invalid-secret")
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Setting)
+	assert.Equal(t, invalid, *stored.Setting)
+	assert.Equal(t, invalid, stored.OtherSettings)
+}
+
 func TestManageMultiKeysDoesNotReturnShortKeyPreview(t *testing.T) {
-	setupChannelReadAuthzTest(t)
+	setupTaskPluginBindChannelTest(t)
 	channel := &model.Channel{
 		Type:   1,
 		Name:   "multi-key-short",
@@ -136,6 +170,8 @@ func TestManageMultiKeysDoesNotReturnShortKeyPreview(t *testing.T) {
 
 	assert.Contains(t, raw, `"success":true`)
 	assert.NotContains(t, raw, "shortkey1")
+	assert.NotContains(t, raw, "shor")
+	assert.Contains(t, raw, `"key_preview":"********"`)
 	assert.NotContains(t, raw, "this-is-a-longer-key-value")
-	assert.Contains(t, raw, "key_preview")
+	assert.Contains(t, raw, "this-is-a-...")
 }

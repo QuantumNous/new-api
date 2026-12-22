@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,29 +71,66 @@ func parseStatusFilter(statusParam string) int {
 	}
 }
 
-func clearChannelInfo(channel *model.Channel) {
-	channel.OtherInfo = common.PublicErrorFieldsJSON(channel.OtherInfo)
-	channel.BalanceDetail = channel.GetBalanceDetail()
-	if channel.ChannelInfo.IsMultiKey {
-		channel.ChannelInfo.MultiKeyDisabledReason = nil
-		channel.ChannelInfo.MultiKeyDisabledTime = nil
+func prepareChannelResponse(c *gin.Context, channels ...*model.Channel) {
+	canEditSensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	for _, channel := range channels {
+		if channel == nil {
+			continue
+		}
+		// Complete keys are only returned by the separately verified key endpoint.
+		channel.Key = ""
+		channel.OtherInfo = common.PublicErrorFieldsJSON(channel.OtherInfo)
+		channel.BalanceDetail = channel.GetBalanceDetail()
+		if channel.ChannelInfo.IsMultiKey {
+			channel.ChannelInfo.MultiKeyDisabledReason = nil
+			channel.ChannelInfo.MultiKeyDisabledTime = nil
+		}
+		if !canEditSensitive {
+			redactChannelSettings(channel)
+		}
 	}
 }
 
-// clearChannelSensitiveReadFields removes channel fields that may carry literal
-// credentials from readers without ChannelSensitiveWrite. The write path already
-// classifies these fields as sensitive; reading them must follow the same rule.
-func clearChannelSensitiveReadFields(c *gin.Context, channel *model.Channel) {
-	if channel == nil {
-		return
-	}
-	if authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
-		return
-	}
-	channel.Setting = nil
+// Only expose the identifiers used by plugin actions and staged model updates.
+// Do not call GetSetting or GetOtherSettings here: they can write back on invalid JSON.
+func redactChannelSettings(channel *model.Channel) {
 	channel.ParamOverride = nil
 	channel.HeaderOverride = nil
+	channel.Other = ""
+	channel.OpenAIOrganization = nil
+	if channel.BaseURL != nil {
+		u, err := url.Parse(*channel.BaseURL)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			channel.BaseURL = nil
+		}
+	}
+
+	setting, settings := channel.Setting, channel.OtherSettings
+	channel.Setting = nil
 	channel.OtherSettings = ""
+	var bindings struct {
+		TaskPluginKey        string   `json:"task_plugin_key,omitempty"`
+		TaskExtendPluginKeys []string `json:"task_extend_plugin_keys,omitempty"`
+	}
+	if setting != nil && common.UnmarshalJsonStr(*setting, &bindings) == nil {
+		if data, err := common.Marshal(bindings); err == nil {
+			channel.Setting = common.GetPointer(string(data))
+		}
+	}
+
+	var updates struct {
+		Enabled       bool     `json:"upstream_model_update_check_enabled,omitempty"`
+		AutoSync      bool     `json:"upstream_model_update_auto_sync_enabled,omitempty"`
+		LastCheckTime int64    `json:"upstream_model_update_last_check_time,omitempty"`
+		Added         []string `json:"upstream_model_update_last_detected_models,omitempty"`
+		Removed       []string `json:"upstream_model_update_last_removed_models,omitempty"`
+		Ignored       []string `json:"upstream_model_update_ignored_models,omitempty"`
+	}
+	if settings != "" && common.UnmarshalJsonStr(settings, &updates) == nil {
+		if data, err := common.Marshal(updates); err == nil {
+			channel.OtherSettings = string(data)
+		}
+	}
 }
 
 func channelIDsFromChannels(channels []*model.Channel) []int {
@@ -305,10 +343,7 @@ func GetAllChannels(c *gin.Context) {
 		}
 	}
 
-	for _, datum := range channelData {
-		clearChannelInfo(datum)
-		clearChannelSensitiveReadFields(c, datum)
-	}
+	prepareChannelResponse(c, channelData...)
 
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
 	var results []struct {
@@ -501,10 +536,7 @@ func SearchChannels(c *gin.Context) {
 
 	pagedData := channelData[startIdx:endIdx]
 
-	for _, datum := range pagedData {
-		clearChannelInfo(datum)
-		clearChannelSensitiveReadFields(c, datum)
-	}
+	prepareChannelResponse(c, pagedData...)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -529,10 +561,7 @@ func GetChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel != nil {
-		clearChannelInfo(channel)
-		clearChannelSensitiveReadFields(c, channel)
-	}
+	prepareChannelResponse(c, channel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -1498,9 +1527,7 @@ func UpdateChannel(c *gin.Context) {
 		updateAudit["base_url_source"] = "plugin_default"
 	}
 	recordManageAudit(c, "channel.update", updateAudit)
-	channel.Key = ""
-	clearChannelInfo(&channel.Channel)
-	clearChannelSensitiveReadFields(c, &channel.Channel)
+	prepareChannelResponse(c, &channel.Channel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -2021,12 +2048,13 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 			}
 
-			// A plugin credential shows its label; a plain key keeps only a masked preview.
-			keyPreview := ""
+			// Never add a suffix to the prefix exposed by older previews.
+			// Keep short keys completely masked, including multibyte keys.
+			keyPreview := "********"
 			if preview, ok := service.PluginCredentialPreview(key); ok {
 				keyPreview = preview
-			} else {
-				keyPreview = model.MaskTokenKey(key)
+			} else if chars := []rune(key); len(chars) > 20 {
+				keyPreview = string(chars[:10]) + "..."
 			}
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{

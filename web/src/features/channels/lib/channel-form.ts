@@ -436,6 +436,10 @@ export const channelFormSchema = z
     }
   })
 
+// Routing-only updates omit connection fields. Retain field validation but
+// skip the provider checks above that require the hidden configuration.
+export const channelRoutingFormSchema = z.object(channelFormSchema.shape)
+
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
 // ============================================================================
