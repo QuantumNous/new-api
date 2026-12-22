@@ -1,14 +1,97 @@
 package model
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+type legacyExternalIdentityClaim struct {
+	Id        int64  `gorm:"primaryKey"`
+	Provider  string `gorm:"type:varchar(32);not null;uniqueIndex:idx_external_identity_subject,priority:1;uniqueIndex:idx_external_identity_user,priority:1"`
+	Subject   string `gorm:"type:varchar(128);not null;uniqueIndex:idx_external_identity_subject,priority:2"`
+	UserId    int    `gorm:"not null;index;uniqueIndex:idx_external_identity_user,priority:2"`
+	CreatedAt time.Time
+}
+
+func TestExternalIdentityClaimSubjectWidthMigration(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       string
+		dialector func(string) gorm.Dialector
+	}{
+		{name: "sqlite", dialector: func(string) gorm.Dialector { return sqlite.Open(":memory:") }},
+		{name: "mysql", env: "TEST_MYSQL_DSN", dialector: func(dsn string) gorm.Dialector { return mysql.Open(dsn) }},
+		{name: "postgres", env: "TEST_POSTGRES_DSN", dialector: func(dsn string) gorm.Dialector {
+			return postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dsn := strings.TrimSpace(os.Getenv(test.env))
+			if test.env != "" && dsn == "" {
+				t.Skip(test.env + " is not configured")
+			}
+			recorder := &migrationSQLRecorder{}
+			db, err := gorm.Open(test.dialector(dsn), &gorm.Config{Logger: recorder})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+
+			table := fmt.Sprintf("external_identity_claim_migration_%d", time.Now().UnixNano())
+			tableDB := db.Table(table)
+			t.Cleanup(func() { _ = db.Migrator().DropTable(table) })
+
+			require.NoError(t, tableDB.Session(&gorm.Session{Logger: recorder}).AutoMigrate(&legacyExternalIdentityClaim{}))
+			require.NoError(t, tableDB.Create(&legacyExternalIdentityClaim{
+				Provider: "telegram", Subject: "legacy-subject", UserId: 1,
+			}).Error)
+
+			require.NoError(t, tableDB.Session(&gorm.Session{Logger: recorder}).AutoMigrate(&ExternalIdentityClaim{}))
+			columnTypes, err := tableDB.Migrator().ColumnTypes(&ExternalIdentityClaim{})
+			require.NoError(t, err)
+			var subjectLength int64
+			for _, columnType := range columnTypes {
+				if columnType.Name() != "subject" {
+					continue
+				}
+				length, ok := columnType.Length()
+				require.True(t, ok)
+				subjectLength = length
+			}
+			assert.EqualValues(t, 255, subjectLength)
+
+			var legacy legacyExternalIdentityClaim
+			require.NoError(t, tableDB.Where("provider = ?", "telegram").First(&legacy).Error)
+			assert.Equal(t, "legacy-subject", legacy.Subject)
+			assert.Equal(t, 1, legacy.UserId)
+
+			subject := strings.Repeat("s", 255)
+			require.NoError(t, tableDB.Create(&ExternalIdentityClaim{
+				Provider: "oidc", Subject: subject, UserId: 2,
+			}).Error)
+			require.Error(t, tableDB.Create(&ExternalIdentityClaim{
+				Provider: "oidc", Subject: subject, UserId: 3,
+			}).Error)
+
+			recorder.reset()
+			require.NoError(t, db.Table(table).Session(&gorm.Session{Logger: recorder}).AutoMigrate(&ExternalIdentityClaim{}))
+			assert.Empty(t, recorder.schemaMutations(), "a second migration must not repeat schema changes")
+		})
+	}
+}
 
 func TestExternalIdentityClaimEnforcesSingleOwnerAtomically(t *testing.T) {
 	truncateTables(t)
