@@ -284,7 +284,7 @@ export function parseChannelSettings(
     return {}
   }
   try {
-    return JSON.parse(settingStr) as ChannelSettings
+    return (JSON.parse(settingStr) as ChannelSettings | null) ?? {}
   } catch {
     return {}
   }

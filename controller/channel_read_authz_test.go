@@ -98,6 +98,26 @@ func TestChannelReadHidesSensitiveFieldsFromReadersWithoutSensitiveWrite(t *test
 	}
 }
 
+func TestChannelReadOverrideIndicatorWithoutSettings(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	for _, tc := range []struct {
+		name, override string
+		want           bool
+	}{
+		{"override only", `{"hidden":"private-value"}`, true},
+		{"blank override", "  \t ", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := &model.Channel{Name: tc.name, Key: "test", ParamOverride: &tc.override}
+			require.NoError(t, model.DB.Create(channel).Error)
+			raw := callChannelReadHandler(t, GetChannel, "/api/channel/", 2, common.RoleAdminUser, gin.Param{Key: "id", Value: fmt.Sprint(channel.Id)})
+			require.Contains(t, raw, tc.name)
+			assert.NotContains(t, raw, "private-value")
+			assert.Equal(t, tc.want, strings.Contains(raw, `has_param_override\":true`))
+		})
+	}
+}
+
 func TestChannelRedactionPreservesStoredConfiguration(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))

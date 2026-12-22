@@ -45,3 +45,10 @@ test('channel warnings still reflect visible and absent overrides', () => {
     hasParamOverride: false,
   })
 })
+
+test('a stored JSON null has no request indicators', () => {
+  expect(getChannelRequestIndicators({ setting: 'null' })).toEqual({
+    isPassThrough: false,
+    hasParamOverride: false,
+  })
+})
