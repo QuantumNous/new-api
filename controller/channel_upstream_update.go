@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -994,6 +995,10 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 	recordManageAudit(c, "channel.upstream_apply", map[string]any{
 		"id": channel.Id,
 	})
+	settings := channel.OtherSettings
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		settings = modelUpdateSettings(settings)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -1005,7 +1010,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 			"remaining_models":        remainingModels,
 			"remaining_remove_models": remainingRemoveModels,
 			"models":                  channel.Models,
-			"settings":                channel.OtherSettings,
+			"settings":                settings,
 		},
 	})
 }
