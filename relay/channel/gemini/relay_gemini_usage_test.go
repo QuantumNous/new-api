@@ -20,6 +20,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGeminiUsesLocalCountOnlyWithoutUpstreamPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		prompt, tools, want, calls int
+	}{
+		{"prompt", 10, 0, 10, 0},
+		{"tool prompt only", 0, 7, 7, 0},
+		{"missing prompt", 0, 0, 42, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			info := &relaycommon.RelayInfo{}
+			calls := 0
+			info.SetPromptTokenCounter(func() int { calls++; return 42 })
+			response := &dto.GeminiChatResponse{UsageMetadata: dto.GeminiUsageMetadata{
+				PromptTokenCount: tc.prompt, ToolUsePromptTokenCount: tc.tools, CandidatesTokenCount: 3,
+			}}
+			usage := buildUsageFromGeminiResponse(ctx, info, response)
+			assert.Equal(t, tc.want, usage.PromptTokens)
+			assert.Equal(t, tc.calls, calls)
+		})
+	}
+}
+
 func TestStreamResponseGeminiChat2OpenAIAttachesUsageMetadata(t *testing.T) {
 	t.Parallel()
 
