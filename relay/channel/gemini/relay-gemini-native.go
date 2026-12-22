@@ -3,7 +3,9 @@ package gemini
 import (
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -17,6 +19,28 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
+
+// Native generateContent forwards every candidate. Converted responses can
+// drop candidates, and the token estimate also includes interim thought images.
+func nativeGeminiImageCount(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) int64 {
+	snap := info.TieredBillingSnapshot
+	if info.PriceData.UsePrice || snap == nil || snap.EstimatedImageCount == nil {
+		return 0
+	}
+	var count int64
+	for _, candidate := range response.Candidates {
+		for _, part := range candidate.Content.Parts {
+			if part.Thought || part.InlineData == nil || strings.TrimSpace(part.InlineData.Data) == "" {
+				continue
+			}
+			mediaType, _, err := mime.ParseMediaType(part.InlineData.MimeType)
+			if err == nil && strings.HasPrefix(mediaType, "image/") {
+				count++
+			}
+		}
+	}
+	return count
+}
 
 func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
@@ -48,6 +72,7 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 
 	// 计算使用量（优先上游 UsageMetadata，缺失时本地估算并保留 Gemini 计费语义）
 	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
+	info.UpdateImageCount(nativeGeminiImageCount(info, &geminiResponse))
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
@@ -97,7 +122,9 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 func GeminiTextGenerationStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	helper.SetEventStreamHeaders(c)
 
-	return geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+	var images int64
+	usage, apiErr := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+		images += nativeGeminiImageCount(info, geminiResponse)
 		err := helper.StringData(c, data)
 		if err != nil {
 			logger.LogError(c, common.LogText("failed to write stream data: %s", err.Error()))
@@ -106,4 +133,14 @@ func GeminiTextGenerationStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		info.SendResponseCount++
 		return true
 	})
+	if apiErr != nil || images == 0 {
+		return usage, apiErr
+	}
+	// A partial stream can prove a higher count but cannot justify a refund.
+	end := info.StreamStatus.EndReason
+	finished := end == relaycommon.StreamEndReasonDone || end == relaycommon.StreamEndReasonEOF
+	if (finished && !isGeminiDownstreamStop(c, info)) || images > int64(info.RequestedImageCount()) {
+		info.UpdateImageCount(images)
+	}
+	return usage, nil
 }
