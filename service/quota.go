@@ -88,6 +88,9 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 // PreWssConsumeQuota charges the usage of one Realtime response and returns
 // the quota it charged.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
+	if relayInfo.RealtimeCommitUnknown {
+		return 0, model.ErrSettlementCommitUnknown
+	}
 	if relayInfo.UsePrice {
 		return 0, nil
 	}
@@ -150,6 +153,9 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 
 	err = PostConsumeQuota(relayInfo, quota, 0, false)
 	if err != nil {
+		if errors.Is(err, model.ErrSettlementCommitUnknown) {
+			relayInfo.RealtimeCommitUnknown = true
+		}
 		return 0, err
 	}
 	logger.LogInfo(ctx, common.LogText("realtime streaming consume quota success, quota: %d", quota))

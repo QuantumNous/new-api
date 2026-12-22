@@ -98,23 +98,122 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 	}
 }
 
-// Let the real database commit, then lose the acknowledgement on the way back.
-type lostCommitPool struct{ *sql.DB }
-type lostCommitTx struct{ *sql.Tx }
+// Run the hook after the real commit, before its caller sees the result.
+type settlementTestPool struct {
+	*sql.DB
+	afterCommit func() error
+}
 
-func (p lostCommitPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+type settlementTestTx struct {
+	*sql.Tx
+	afterCommit func() error
+}
+
+func (p settlementTestPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
 	tx, err := p.DB.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &lostCommitTx{tx}, nil
+	return &settlementTestTx{tx, p.afterCommit}, nil
 }
 
-func (tx lostCommitTx) Commit() error {
+func (tx settlementTestTx) Commit() error {
 	if err := tx.Tx.Commit(); err != nil {
 		return err
 	}
+	return tx.afterCommit()
+}
+
+func hookSettlementCommit(t *testing.T, hook func() error) {
+	t.Helper()
+	db := model.DB
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	original := db.Statement.ConnPool
+	t.Cleanup(func() { db.Statement.ConnPool = original })
+	db.Statement.ConnPool = &settlementTestPool{sqlDB, hook}
+}
+
+func loseSettlementAcknowledgement() error {
 	return errors.New("lost commit acknowledgement")
+}
+
+func setupTokenSettlementDB(t *testing.T) {
+	t.Helper()
+	truncate(t)
+	// Initialize the dialect-specific token key column on the in-memory DB.
+	t.Setenv("LOG_SQL_DSN", "")
+	master := common.IsMasterNode
+	common.IsMasterNode = false
+	t.Cleanup(func() { common.IsMasterNode = master })
+	require.NoError(t, model.InitLogDB())
+}
+
+func TestSettlementAfterCacheReload(t *testing.T) {
+	setupTokenSettlementDB(t)
+	const id = 974
+	const key = "reload-during-settlement"
+	seedUser(t, id, 100)
+	seedToken(t, id, id, key, 100)
+	server, _, _, _ := useIndependentAuthSessionRedis(t)
+	previousBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+	_, err := model.GetUserCache(id)
+	require.NoError(t, err)
+	_, err = model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	hookSettlementCommit(t, func() error {
+		server.FlushAll()
+		_, err := model.GetUserCache(id)
+		if err != nil {
+			return err
+		}
+		_, err = model.GetTokenByKey(key, false)
+		return err
+	})
+	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
+	user, err := model.GetUserCache(id)
+	require.NoError(t, err)
+	token, err := model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	assert.Equal(t, 70, user.Quota)
+	assert.Equal(t, 70, token.RemainQuota)
+	assert.Equal(t, 30, token.UsedQuota)
+}
+
+func TestRealtimeSettlementLostCommit(t *testing.T) {
+	setupTokenSettlementDB(t)
+	const id = 975
+	const initial = 100_000
+	seedUser(t, id, initial)
+	seedChannel(t, id)
+	seedToken(t, id, id, "realtime-settlement", initial)
+	ctx := newBillingTestContext(t)
+	info := &relaycommon.RelayInfo{
+		UserId: id, TokenId: id, TokenKey: "realtime-settlement", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		OriginModelName: "realtime-settlement", UsingGroup: "default", UserGroup: "default", StartTime: time.Now(),
+		PriceData: hosttypes.PriceData{ModelRatio: 1, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+	}
+	info.UserSetting.BillingPreference = "wallet_only"
+	info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
+	require.Nil(t, PreConsumeBilling(ctx, 5, info))
+	usage := &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}}
+	t.Run("lost acknowledgement", func(t *testing.T) {
+		hookSettlementCommit(t, loseSettlementAcknowledgement)
+		_, err := PreWssConsumeQuota(ctx, info, usage)
+		require.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
+	})
+	charged := getTokenUsedQuota(t, id)
+	require.Greater(t, charged, 5)
+	_, err := PreWssConsumeQuota(ctx, info, usage)
+	assert.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
+	PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, nil)
+	assert.Equal(t, initial-charged, getUserQuota(t, id))
+	assert.Equal(t, charged, getTokenUsedQuota(t, id))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Contains(t, log.Other, `"commit_unknown":true`)
 }
 
 // Inject the error after the SQL update but before the transaction commits.
@@ -184,14 +283,10 @@ func runSettlementFailureCases(t *testing.T) {
 			}
 
 			if tc.lostCommit {
-				sqlDB, err := db.DB()
-				require.NoError(t, err)
-				original := db.Statement.ConnPool
-				t.Cleanup(func() { db.Statement.ConnPool = original })
-				db.Statement.ConnPool = &lostCommitPool{sqlDB}
-				err = SettleBilling(ctx, info, tc.actual)
-				db.Statement.ConnPool = original
-				require.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
+				t.Run("lost acknowledgement", func(t *testing.T) {
+					hookSettlementCommit(t, loseSettlementAcknowledgement)
+					require.ErrorIs(t, SettleBilling(ctx, info, tc.actual), model.ErrSettlementCommitUnknown)
+				})
 				require.ErrorIs(t, info.Billing.Settle(tc.actual), model.ErrSettlementCommitUnknown)
 				assert.False(t, info.Billing.NeedsRefund())
 				assert.Equal(t, initial-tc.actual, getUserQuota(t, user.Id))

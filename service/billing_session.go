@@ -50,6 +50,9 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	if s.settled || s.refunded {
 		return nil
 	}
+	if s.relayInfo.RealtimeCommitUnknown {
+		return model.ErrSettlementCommitUnknown
+	}
 	if s.commitErr != nil {
 		return s.commitErr
 	}
@@ -130,7 +133,7 @@ func (s *BillingSession) NeedsRefund() bool {
 }
 
 func (s *BillingSession) needsRefundLocked() bool {
-	if s.settled || s.refunded || s.settlementDelta != 0 {
+	if s.settled || s.refunded || s.settlementDelta != 0 || s.relayInfo.RealtimeCommitUnknown {
 		return false
 	}
 	if s.tokenConsumed > 0 {

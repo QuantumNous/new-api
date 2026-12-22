@@ -1,11 +1,13 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/go-redis/redis/v8"
 	"gorm.io/gorm"
 )
 
@@ -18,6 +20,52 @@ var ErrSettlementCommitUnknown = errors.New("quota settlement commit outcome unk
 type SettlementToken struct {
 	ID  int
 	Key string
+}
+
+// QuotaGeneration belongs to the live counters, not to a request. Concurrent
+// settlements share it. Expiry and rehydration from SQL start a new generation.
+// HSETNX never runs on a missing hash, and metadata refreshes leave it intact.
+const quotaGenerationScript = `
+if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 then
+  return ''
+end
+redis.call('HSETNX', KEYS[1], 'QuotaGeneration', ARGV[2])
+return redis.call('HGET', KEYS[1], 'QuotaGeneration')`
+
+const matchQuotaGeneration = `
+if redis.call('HGET', KEYS[1], 'QuotaGeneration') ~= ARGV[4] then
+  return -1
+end
+`
+
+func settlementCacheGenerations(walletID int, token *SettlementToken) (string, string) {
+	if !common.RedisEnabled || (walletID == 0 && token == nil) {
+		return "", ""
+	}
+	// Both rows may be locked until COMMIT. Bound this single Redis round trip.
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	var wallet, tokenHash *redis.Cmd
+	_, err := common.RDB.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+		if walletID > 0 {
+			wallet = pipe.Eval(ctx, quotaGenerationScript, []string{getUserCacheKey(walletID)}, "Quota", common.GetUUID())
+		}
+		if token != nil {
+			tokenHash = pipe.Eval(ctx, quotaGenerationScript, []string{getTokenCacheKey(token.Key)}, "RemainQuota", common.GetUUID())
+		}
+		return nil
+	})
+	if err != nil {
+		common.SysError(common.LogText("failed to identify quota cache generations: %s", err))
+	}
+	var userGeneration, tokenGeneration string
+	if wallet != nil {
+		userGeneration, _ = wallet.Text()
+	}
+	if tokenHash != nil {
+		tokenGeneration, _ = tokenHash.Text()
+	}
+	return userGeneration, tokenGeneration
 }
 
 // SettleWalletQuota charges the full difference, including wallet arrears.
@@ -55,6 +103,7 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 		}
 	}
 
+	var userGeneration, tokenGeneration string
 	// Never send a paired adjustment to two independent batch queues.
 	for attempt := range 2 {
 		readyToCommit, tokenWriteFailed := false, false
@@ -79,6 +128,7 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 					return err
 				}
 			}
+			userGeneration, tokenGeneration = settlementCacheGenerations(walletID, token)
 			readyToCommit = true
 			return nil
 		})
@@ -103,14 +153,18 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 		return err
 	}
 
-	// Redis already reflects the reservations, so apply the full delta once.
-	if walletID > 0 {
-		if err := cacheDecrUserQuota(walletID, delta); err != nil {
+	// Only counters that predate COMMIT need the adjustment. A reader may
+	// already have loaded the committed balance into a replacement hash.
+	ctx := context.Background()
+	if userGeneration != "" {
+		if err := common.RDB.Eval(ctx, matchQuotaGeneration+userQuotaDeltaScript,
+			[]string{getUserCacheKey(walletID)}, -delta, walletID, userCacheSchemaVersion, userGeneration).Err(); err != nil {
 			common.SysError(common.LogText("failed to sync settlement for user %d: %s", walletID, err))
 		}
 	}
-	if token != nil && common.RedisEnabled {
-		if _, err := cacheApplyTokenQuotaDelta(token.ID, token.Key, -delta); err != nil {
+	if tokenGeneration != "" {
+		if err := common.RDB.Eval(ctx, matchQuotaGeneration+tokenQuotaDeltaScript,
+			[]string{getTokenCacheKey(token.Key)}, -delta, token.ID, common.GetTimestamp(), tokenGeneration).Err(); err != nil {
 			common.SysError(common.LogText("failed to sync settlement for token %d: %s", token.ID, err))
 		}
 	}
