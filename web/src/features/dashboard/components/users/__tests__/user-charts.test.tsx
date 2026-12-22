@@ -193,7 +193,7 @@ test('searching a display name selects distinct accounts and filters both charts
   )
 })
 
-test('custom dates apply exact local timestamps and survive granularity and section changes', async () => {
+test('custom dates apply whole usage hours and survive granularity and section changes', async () => {
   const request = vi
     .spyOn(api, 'get')
     .mockResolvedValue({ data: { success: true, data: usage } })
@@ -212,7 +212,7 @@ test('custom dates apply exact local timestamps and survive granularity and sect
   )
   await user.click(screen.getByRole('button', { name: 'Apply Filters' }))
   const expected = {
-    start_timestamp: new Date(2026, 10, 1, 8, 30, 45).getTime() / 1000,
+    start_timestamp: new Date(2026, 10, 1, 8, 0, 0).getTime() / 1000,
     end_timestamp: end.getTime() / 1000,
   }
   await waitFor(() =>
@@ -222,7 +222,7 @@ test('custom dates apply exact local timestamps and survive granularity and sect
   )
   expect(
     screen.getByRole('status', { name: 'Custom Time Range' })
-  ).toHaveTextContent('2026-11-01 08:30:45')
+  ).toHaveTextContent('2026-11-01 08:00:00')
   await user.click(screen.getByRole('tab', { name: 'Day' }))
   await user.click(screen.getByRole('button', { name: 'Toggle users' }))
   await user.click(screen.getByRole('button', { name: 'Toggle users' }))
@@ -242,6 +242,33 @@ test('custom dates apply exact local timestamps and survive granularity and sect
     'aria-selected',
     'true'
   )
+})
+
+test('a partial hour shows the same full usage hour that both charts query', async () => {
+  const request = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({ data: { success: true, data: usage } })
+  render(
+    <Dashboard
+      initialFilters={{
+        customRange: {
+          start: new Date(2026, 10, 2, 9, 30),
+          end: new Date(2026, 10, 2, 9, 45),
+        },
+      }}
+    />
+  )
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith('/api/data/users', {
+      params: {
+        start_timestamp: new Date(2026, 10, 2, 9).getTime() / 1000,
+        end_timestamp: new Date(2026, 10, 2, 9, 59, 59).getTime() / 1000,
+      },
+    })
+  )
+  const status = screen.getByRole('status', { name: 'Custom Time Range' })
+  expect(status).toHaveTextContent('2026-11-02 09:00:00 – 2026-11-02 09:59:59')
+  expect(status).toHaveTextContent('whole hours')
 })
 
 test('missing or reversed custom dates cannot be applied and cancel keeps the previous range', async () => {
@@ -415,7 +442,7 @@ test('an exact seven-day custom range stays fixed through dialog apply, elapsed 
     expect(request).toHaveBeenLastCalledWith('/api/data/users', {
       params: {
         start_timestamp: Date.parse('2026-11-01T00:00:00Z') / 1000,
-        end_timestamp: Date.parse('2026-11-08T00:00:00Z') / 1000,
+        end_timestamp: Date.parse('2026-11-07T23:59:59Z') / 1000,
       },
     })
   )
@@ -449,13 +476,13 @@ test('editing a quick range creates fixed dates without polling overwriting the 
     expect(request).toHaveBeenLastCalledWith('/api/data/users', {
       params: {
         start_timestamp: new Date(2026, 10, 2, 10, 0, 0).getTime() / 1000,
-        end_timestamp: new Date(2026, 10, 9, 9, 30, 0).getTime() / 1000,
+        end_timestamp: new Date(2026, 10, 9, 9, 59, 59).getTime() / 1000,
       },
     })
   )
   expect(
     screen.getByRole('status', { name: 'Custom Time Range' })
-  ).toHaveTextContent('2026-11-09 09:30:00')
+  ).toHaveTextContent('2026-11-09 09:59:59')
   request.mockClear()
   await act(() => vi.advanceTimersByTimeAsync(60_000))
   expect(request).not.toHaveBeenCalled()

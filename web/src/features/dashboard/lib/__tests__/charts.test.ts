@@ -124,6 +124,35 @@ function unorderedUsage(start: string, interval: number): QuotaDataItem[] {
   ]
 }
 
+test.each(['hour', 'day', 'week'] as const)(
+  'keeps matching dates in different years separate in the user %s trend',
+  (granularity) => {
+    const row = (year: number, count: number) => ({
+      user_id: 1,
+      username: 'alice',
+      created_at: new Date(year, 10, 1, 12).getTime() / 1000,
+      count,
+    })
+    const result = processUserChartData(
+      [row(2026, 4), row(2025, 2), row(2025, 1)],
+      granularity,
+      undefined,
+      10,
+      'requests'
+    )
+    const trend = result.spec_user_trend
+    const values: Array<{ Time: string; value: number }> = trend.data[0].values
+    expect(values.map(({ value }) => value)).toEqual([3, 4])
+    expect(values.map(({ Time }) => Time)).toEqual([
+      expect.stringMatching(/^2025-11-01/),
+      expect.stringMatching(/^2026-11-01/),
+    ])
+    expect(result.spec_user_rank.data[0].values).toEqual([
+      { User: 'user:1', value: 7 },
+    ])
+  }
+)
+
 describe.each(cases)('dashboard $granularity chart chronology', (scenario) => {
   test('orders model buckets across New Year while aggregating repeated labels', () => {
     const data = unorderedUsage(scenario.start, scenario.interval)

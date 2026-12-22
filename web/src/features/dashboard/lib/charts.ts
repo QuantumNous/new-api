@@ -856,7 +856,9 @@ export function processUserChartData(
 
   data.forEach((item) => {
     const ts = Number(item.created_at)
-    const timeKey = formatChartTime(ts, timeGranularity)
+    // A short chart label can recur in a later year.
+    const year = new Date(ts * 1000).getFullYear()
+    const timeKey = `${year}-${formatChartTime(ts, timeGranularity)}`
     timeTimestamps.set(timeKey, Math.min(timeTimestamps.get(timeKey) ?? ts, ts))
     const user = getUserChartIdentity(item)
     if (!topUserSet.has(user)) return
@@ -871,6 +873,8 @@ export function processUserChartData(
   const sortedTimePoints = [...timeTimestamps]
     .sort((a, b) => a[1] - b[1])
     .map(([time]) => time)
+  const shortLabels = new Set(sortedTimePoints.map((time) => time.slice(5)))
+  const showYear = shortLabels.size !== sortedTimePoints.length
   const trendValues: Array<{
     Time: string
     User: string
@@ -881,7 +885,7 @@ export function processUserChartData(
     topUsers.forEach((user) => {
       const q = timeUserMap.get(time)?.get(user) || 0
       trendValues.push({
-        Time: time,
+        Time: showYear ? time : time.slice(5),
         User: user,
         value: q,
       })

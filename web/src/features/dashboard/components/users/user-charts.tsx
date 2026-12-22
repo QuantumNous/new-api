@@ -78,6 +78,21 @@ const USER_CHARTS: {
 
 const TOP_USER_LIMIT_OPTIONS = [5, 10, 20, 50]
 
+// quota_data stores Unix hour starts. Round partial hours outwards but
+// don't include an extra hour when the selected end is already on a boundary.
+function getUserUsageHours({
+  start,
+  end,
+}: NonNullable<UserChartsFilters['customRange']>) {
+  const hour = 3_600_000
+  const first = Math.floor(start.getTime() / hour)
+  const afterLast = Math.max(first + 1, Math.ceil(end.getTime() / hour))
+  return {
+    start: new Date(first * hour),
+    end: new Date(afterLast * hour - 1000),
+  }
+}
+
 interface UserChartsProps {
   filters: UserChartsFilters
   onFiltersChange: (filters: UserChartsFilters) => void
@@ -99,6 +114,7 @@ export function UserCharts(props: UserChartsProps) {
   const topUserLimit = props.filters.topUserLimit
   const onFiltersChange = props.onFiltersChange
   const customRange = props.filters.customRange
+  const usageHours = customRange && getUserUsageHours(customRange)
   const selectedUsers = props.filters.selectedUsers
   const [preferences] = useState(getSavedChartPreferences)
 
@@ -151,9 +167,9 @@ export function UserCharts(props: UserChartsProps) {
   const { data: userData, isLoading } = useQuery({
     // Cache rolling presets by duration, but resolve their dates on each fetch.
     // Polling then advances the window without accumulating a cache per minute.
-    queryKey: ['dashboard', 'user-quota', customRange ?? selectedRange],
+    queryKey: ['dashboard', 'user-quota', usageHours ?? selectedRange],
     queryFn: async () => {
-      const { start, end } = customRange ?? getRollingDateRange(selectedRange)
+      const { start, end } = usageHours ?? getRollingDateRange(selectedRange)
       return requireServerSuccess(
         await getUserQuotaDataByUsers({
           start_timestamp: Math.floor(start.getTime() / 1000),
@@ -267,20 +283,21 @@ export function UserCharts(props: UserChartsProps) {
             })
           }
           titleKey='User Analytics Filters'
-          descriptionKey='Filter user rankings and trends by time range.'
+          descriptionKey='Custom ranges include whole hours.'
           showUsernameFilter={false}
           requireTimeRange
         />
       </div>
-      {customRange && (
+      {usageHours && (
         <p
           className='text-muted-foreground text-sm'
           role='status'
           aria-label={t('Custom Time Range')}
         >
           {t('Custom Time Range')}:{' '}
-          {dayjs(customRange.start).format('YYYY-MM-DD HH:mm:ss')} –{' '}
-          {dayjs(customRange.end).format('YYYY-MM-DD HH:mm:ss')}
+          {dayjs(usageHours.start).format('YYYY-MM-DD HH:mm:ss')} –{' '}
+          {dayjs(usageHours.end).format('YYYY-MM-DD HH:mm:ss')}{' '}
+          {t('Custom ranges include whole hours.')}
         </p>
       )}
       <div className='flex items-center gap-1.5 overflow-x-auto pb-1 sm:gap-2'>
