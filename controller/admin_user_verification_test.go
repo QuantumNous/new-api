@@ -260,8 +260,8 @@ func TestCreateUserGroupAssignment(t *testing.T) {
 		{name: "configured group is stored", groupJSON: `,"group":"vip"`, wantGroup: "vip", wantSuccess: true},
 		{name: "admin assigns a group that users cannot select", groupJSON: `,"group":"internal"`, wantGroup: "internal", wantSuccess: true},
 		{name: "configured group with surrounding spaces keeps its exact name", groupJSON: `,"group":" vip "`, wantGroup: " vip ", wantSuccess: true},
-		{name: "padded group resolves to the configured trimmed name", groupJSON: `,"group":" gold "`, wantGroup: "gold", wantSuccess: true},
-		{name: "whitespace-only group uses the default", groupJSON: `,"group":"   "`, wantGroup: "default", wantSuccess: true},
+		{name: "padded group is rejected instead of normalized", groupJSON: `,"group":" gold "`, wantSuccess: false},
+		{name: "whitespace-only group is rejected", groupJSON: `,"group":"   "`, wantSuccess: false},
 		{name: "unknown group is rejected", groupJSON: `,"group":"missing"`, wantSuccess: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

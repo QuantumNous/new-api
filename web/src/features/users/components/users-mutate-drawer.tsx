@@ -89,7 +89,12 @@ import {
   getGroups,
   getPermissionCatalog,
 } from '../api'
-import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
+import {
+  BINDING_FIELDS,
+  DEFAULT_GROUP,
+  ERROR_MESSAGES,
+  SUCCESS_MESSAGES,
+} from '../constants'
 import {
   userFormSchema,
   type UserFormValues,
@@ -121,6 +126,8 @@ export function UsersMutateDrawer({
   // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
   // routine edits of an administrator do not require step-up verification.
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
+  // Whether the administrator picked a group themselves in create mode.
+  const groupSelected = useRef(false)
 
   // Fetch groups
   const { data: groupsData } = useQuery({
@@ -159,19 +166,23 @@ export function UsersMutateDrawer({
         .catch((error) => handleServerError(error, t('Failed to load')))
     } else if (open && !isUpdate) {
       // For create, reset to defaults
+      groupSelected.current = false
       form.reset(USER_FORM_DEFAULT_VALUES)
     }
   }, [open, isUpdate, currentRow, form, t])
 
-  // The create form preselects the default group, but a deployment may not
-  // configure it. Clear an unavailable selection so the request omits the
-  // group instead of submitting a name the backend rejects.
+  // Preselect the default group only after the loaded catalog confirms it, so
+  // create requests never submit an unverified or unavailable group. An
+  // explicit choice is left alone so a stale group is rejected by the server
+  // instead of silently falling back to the default group.
   useEffect(() => {
-    if (!open || isUpdate || !groupsData) return
+    if (!open || isUpdate || !groupsData || groupSelected.current) return
     const loadedGroups = groupsData.data || []
-    const currentGroup = form.getValues('group')
-    if (currentGroup && !loadedGroups.includes(currentGroup)) {
-      form.setValue('group', '')
+    const automaticGroup = loadedGroups.includes(DEFAULT_GROUP)
+      ? DEFAULT_GROUP
+      : ''
+    if (form.getValues('group') !== automaticGroup) {
+      form.setValue('group', automaticGroup)
     }
   }, [open, isUpdate, groupsData, form])
 
@@ -454,7 +465,10 @@ export function UsersMutateDrawer({
                             value: group,
                             label: group,
                           }))}
-                          onValueChange={field.onChange}
+                          onValueChange={(value) => {
+                            groupSelected.current = true
+                            field.onChange(value)
+                          }}
                           value={field.value}
                           className='w-full'
                           placeholder={t('Select a group')}

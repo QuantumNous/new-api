@@ -58,7 +58,8 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
   password: '',
   role: 1, // Default to common user
   quota_dollars: 0,
-  group: DEFAULT_GROUP,
+  // Selected after the group catalog confirms the default group exists.
+  group: '',
   remark: '',
   // Filled against the backend catalog at render time; see UsersMutateDrawer.
   admin_permissions: {},

@@ -27,10 +27,18 @@ import { useAuthStore } from '@/stores/auth-store'
 import { UsersMutateDrawer } from '../users-mutate-drawer'
 import { UsersProvider } from '../users-provider'
 
-function renderCreateDrawer(availableGroups = ['default', 'vip', 'internal']) {
+type GroupsResponse = { data: unknown }
+type GroupsSource = string[] | (() => Promise<GroupsResponse>)
+
+function renderCreateDrawer(
+  availableGroups: GroupsSource = ['default', 'vip', 'internal']
+) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
+      if (typeof availableGroups === 'function') {
+        return await availableGroups()
+      }
       return { data: { success: true, data: availableGroups } }
     }
     if (url === '/api/authz/catalog') {
@@ -48,6 +56,7 @@ function renderCreateDrawer(availableGroups = ['default', 'vip', 'internal']) {
       </UsersProvider>
     </QueryClientProvider>
   )
+  return { client }
 }
 
 async function fillRequiredFields() {
@@ -55,6 +64,10 @@ async function fillRequiredFields() {
   await user.type(await screen.findByLabelText('Username'), 'new-user')
   await user.type(screen.getByLabelText('Password'), 'new-user-password')
   return user
+}
+
+function submittedPayload(post: ReturnType<typeof vi.spyOn>) {
+  return post.mock.calls[0][1] as Record<string, unknown>
 }
 
 afterEach(() => {
@@ -71,7 +84,7 @@ it('creates a user with the selected group and keeps quota adjustments update-on
   const user = await fillRequiredFields()
 
   const group = await screen.findByRole('combobox', { name: 'Group' })
-  expect(group).toHaveValue('default')
+  await waitFor(() => expect(group).toHaveValue('default'))
   expect(
     screen.queryByRole('button', { name: 'Adjust Quota' })
   ).not.toBeInTheDocument()
@@ -101,7 +114,8 @@ it('creates a user in the default group when the selector is left unchanged', as
   renderCreateDrawer()
   const user = await fillRequiredFields()
 
-  await screen.findByRole('combobox', { name: 'Group' })
+  const group = await screen.findByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(group).toHaveValue('default'))
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
 
   await waitFor(() =>
@@ -121,11 +135,75 @@ it('omits the group when the deployment does not configure the default group', a
   const user = await fillRequiredFields()
 
   const group = await screen.findByRole('combobox', { name: 'Group' })
-  await waitFor(() => expect(group).toHaveValue(''))
+  await user.click(group)
+  await screen.findByRole('option', { name: /^vip/ })
+  await user.keyboard('{Escape}')
+  expect(group).toHaveValue('')
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
 
   await waitFor(() => expect(post).toHaveBeenCalled())
-  const payload = post.mock.calls[0][1] as Record<string, unknown>
-  expect(payload).toMatchObject({ username: 'new-user', role: 1 })
-  expect(payload.group).toBeUndefined()
+  expect(submittedPayload(post)).toMatchObject({
+    username: 'new-user',
+    role: 1,
+  })
+  expect(submittedPayload(post).group).toBeUndefined()
+})
+
+const unavailableGroupRequests: [string, () => Promise<GroupsResponse>][] = [
+  ['loading', () => new Promise<GroupsResponse>(() => {})],
+  ['failed', () => Promise.reject(new Error('group list failed'))],
+]
+
+it.each(unavailableGroupRequests)(
+  'omits the group while the group list request is %s',
+  async (_state, loadGroups) => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    renderCreateDrawer(loadGroups)
+    const user = await fillRequiredFields()
+
+    const group = await screen.findByRole('combobox', { name: 'Group' })
+    expect(group).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(submittedPayload(post)).toMatchObject({
+      username: 'new-user',
+      role: 1,
+    })
+    expect(submittedPayload(post).group).toBeUndefined()
+  }
+)
+
+it('keeps an explicit group selection when a refreshed group list drops it', async () => {
+  let groupRequests = 0
+  const loadGroups = () => {
+    groupRequests += 1
+    return Promise.resolve({
+      data: {
+        success: true,
+        data: groupRequests === 1 ? ['default', 'vip'] : ['default'],
+      },
+    })
+  }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const { client } = renderCreateDrawer(loadGroups)
+  const user = await fillRequiredFields()
+
+  const group = await screen.findByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(group).toHaveValue('default'))
+  await user.click(group)
+  await user.click(await screen.findByRole('option', { name: /^vip/ }))
+  expect(group).toHaveValue('vip')
+
+  await client.invalidateQueries({ queryKey: ['groups'] })
+  await waitFor(() => expect(groupRequests).toBe(2))
+  expect(group).toHaveValue('vip')
+
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  expect(submittedPayload(post).group).toBe('vip')
 })

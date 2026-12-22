@@ -1035,15 +1035,8 @@ func CreateUser(c *gin.Context) {
 		return
 	}
 	if user.Group != "" && !ratio_setting.ContainsGroupRatio(user.Group) {
-		trimmedGroup := strings.TrimSpace(user.Group)
-		if trimmedGroup == "" {
-			user.Group = ""
-		} else if ratio_setting.ContainsGroupRatio(trimmedGroup) {
-			user.Group = trimmedGroup
-		} else {
-			common.ApiErrorT(c, "Group does not exist")
-			return
-		}
+		common.ApiErrorT(c, "Group does not exist")
+		return
 	}
 	if user.DisplayName == "" {
 		user.DisplayName = user.Username
