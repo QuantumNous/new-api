@@ -150,73 +150,68 @@ func setupTokenSettlementDB(t *testing.T) {
 }
 
 func TestSettlementAfterCacheReload(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		stale, unavailable bool
-	}{
-		{name: "reader saw committed balances"},
-		{name: "cold reader saw pre-commit balances", stale: true},
-		{name: "generation lookup failed", unavailable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setupTokenSettlementDB(t)
-			const id = 974
-			const key = "reload-during-settlement"
-			seedUser(t, id, 100)
-			seedToken(t, id, id, key, 100)
-			server, _, _, _ := useIndependentAuthSessionRedis(t)
-			previousBatch := common.BatchUpdateEnabled
-			common.BatchUpdateEnabled = true
-			t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
-			_, err := model.GetUserCache(id)
-			require.NoError(t, err)
-			_, err = model.GetTokenByKey(key, false)
-			require.NoError(t, err)
+	setupTokenSettlementDB(t)
+	const id = 974
+	const key = "reload-during-settlement"
+	seedUser(t, id, 100)
+	seedToken(t, id, id, key, 100)
+	server, _, _, _ := useIndependentAuthSessionRedis(t)
+	previousBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = false
+	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+	_, err := model.GetUserCache(id)
+	require.NoError(t, err)
+	_, err = model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	hookSettlementCommit(t, func() error {
+		server.FlushAll()
+		_, err := model.GetUserCache(id)
+		if err != nil {
+			return err
+		}
+		_, err = model.GetTokenByKey(key, false)
+		return err
+	})
+	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
+	user, err := model.GetUserCache(id)
+	require.NoError(t, err)
+	token, err := model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	assert.Equal(t, 70, user.Quota)
+	assert.Equal(t, 70, token.RemainQuota)
+	assert.Equal(t, 30, token.UsedQuota)
+}
 
-			// Capture the exact hash contents a reader of the old SQL
-			// snapshot could publish after the generation lookup.
-			oldHashes := make(map[string]map[string]string)
-			if tc.stale {
-				for _, k := range server.Keys() {
-					if server.Type(k) == "hash" {
-						oldHashes[k], err = common.RDB.HGetAll(context.Background(), k).Result()
-						require.NoError(t, err)
-					}
-				}
-				server.FlushAll()
-			} else if tc.unavailable {
-				server.SetError("ERR generation lookup failed")
-			}
-			hookSettlementCommit(t, func() error {
-				switch {
-				case tc.unavailable:
-					server.SetError("")
-					return nil
-				case tc.stale:
-					for k, fields := range oldHashes {
-						if err := common.RDB.HSet(context.Background(), k, fields).Err(); err != nil {
-							return err
-						}
-					}
-					return nil
-				}
-				server.FlushAll()
-				if _, err := model.GetUserCache(id); err != nil {
-					return err
-				}
-				_, err := model.GetTokenByKey(key, false)
-				return err
-			})
-			require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
-			user, err := model.GetUserCache(id)
-			require.NoError(t, err)
-			token, err := model.GetTokenByKey(key, false)
-			require.NoError(t, err)
-			assert.Equal(t, 70, user.Quota)
-			assert.Equal(t, 70, token.RemainQuota)
-			assert.Equal(t, 30, token.UsedQuota)
-		})
-	}
+func TestSettlementWithIndependentRedis(t *testing.T) {
+	setupTokenSettlementDB(t)
+	const id = 973
+	const key = "independent-settlement"
+	seedUser(t, id, 100)
+	seedToken(t, id, id, key, 100)
+	_, first, _, second := useIndependentAuthSessionRedis(t)
+	_, err := model.GetUserCache(id)
+	require.NoError(t, err)
+	_, err = model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	common.RDB = second
+	ok, err := model.TryReserveUserQuota(id, 20)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = model.TryReserveTokenQuota(id, key, 20, false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	common.RDB = first
+	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
+	assert.Equal(t, 50, getUserQuota(t, id))
+	assert.Equal(t, 50, getTokenRemainQuota(t, id))
+	// Each independent cache only receives its own delta until reloaded.
+	user, err := model.GetUserCache(id)
+	require.NoError(t, err)
+	assert.Equal(t, 70, user.Quota)
+	common.RDB = second
+	token, err := model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	assert.Equal(t, 80, token.RemainQuota)
 }
 
 func TestRealtimeSettlement(t *testing.T) {

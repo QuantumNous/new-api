@@ -33,10 +33,7 @@ redis.call('HSETNX', KEYS[1], 'QuotaGeneration', ARGV[2])
 return redis.call('HGET', KEYS[1], 'QuotaGeneration')`
 
 const matchQuotaGeneration = `
-if redis.call('EXISTS', KEYS[1]) == 0 then
-  return 0
-end
-if ARGV[4] == '' or redis.call('HGET', KEYS[1], 'QuotaGeneration') ~= ARGV[4] then
+if redis.call('HGET', KEYS[1], 'QuotaGeneration') ~= ARGV[4] then
   return -1
 end
 `
@@ -71,57 +68,6 @@ func settlementCacheGenerations(walletID int, token *SettlementToken) (string, s
 	return userGeneration, tokenGeneration
 }
 
-// A replacement hash may have read SQL on either side of COMMIT. Reconcile
-// its counters rather than guessing whether to replay the delta. WATCH keeps
-// a concurrent reservation or eviction from being overwritten. Rotate the
-// generation so other transactions cannot apply an already included delta.
-func refreshSettlementCounters(ctx context.Context, key string, kind, id int) error {
-	for range 3 {
-		err := common.RDB.Watch(ctx, func(tx *redis.Tx) error {
-			cachedID, err := tx.HGet(ctx, key, "Id").Int()
-			if errors.Is(err, redis.Nil) || err == nil && cachedID != id {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			fields := map[string]any{"QuotaGeneration": common.GetUUID()}
-			pending := pendingBatchUpdateDelta(kind, id)
-			if kind == BatchUpdateTypeTokenQuota {
-				var token Token
-				if err := DB.Select("remain_quota", "used_quota").First(&token, id).Error; err != nil {
-					return err
-				}
-				remain, used := token.RemainQuota+pending, token.UsedQuota-pending
-				if pending > 0 && (remain < token.RemainQuota || used > token.UsedQuota) ||
-					pending < 0 && (remain > token.RemainQuota || used < token.UsedQuota) {
-					return errors.New("pending token quota overflow")
-				}
-				fields["RemainQuota"], fields["UsedQuota"] = remain, used
-			} else {
-				var user User
-				if err := DB.Select("quota").First(&user, id).Error; err != nil {
-					return err
-				}
-				balance := user.Quota + pending
-				if pending > 0 && balance < user.Quota || pending < 0 && balance > user.Quota {
-					return errors.New("pending wallet quota overflow")
-				}
-				fields["Quota"] = balance
-			}
-			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.HSet(ctx, key, fields)
-				return nil
-			})
-			return err
-		}, key)
-		if !errors.Is(err, redis.TxFailedErr) {
-			return err
-		}
-	}
-	return redis.TxFailedErr
-}
-
 // SettleWalletQuota charges the full difference, including wallet arrears.
 func SettleWalletQuota(userID, delta int, token *SettlementToken) error {
 	if delta == 0 {
@@ -142,19 +88,26 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 	if subscription == nil && walletID <= 0 {
 		return errors.New("invalid wallet settlement")
 	}
-	// A refund may cancel part of a queued reservation. Keep both offsets
-	// together until the transaction succeeds or the queue is restored.
-	var walletOffset, tokenOffset int
-	batchedRefund := common.BatchUpdateEnabled && delta < 0 && (walletID > 0 || token != nil)
-	if batchedRefund {
-		batchFlushMu.RLock()
-		defer batchFlushMu.RUnlock()
-		if walletID > 0 {
-			walletOffset = offsetPendingDebit(BatchUpdateTypeUserQuota, walletID, -int(delta))
+	// Keep batch mode on the existing queues. An instance owns only its
+	// own queue and must never reconstruct a Redis balance from that queue.
+	if common.BatchUpdateEnabled {
+		if subscription == nil {
+			addNewRecord(BatchUpdateTypeUserQuota, walletID, -int(delta))
+			if err := cacheDecrUserQuota(walletID, delta); err != nil {
+				common.SysError(common.LogText("failed to sync settlement for user %d: %s", walletID, err))
+			}
+		} else if err := DB.Transaction(subscription); err != nil {
+			return err
 		}
 		if token != nil {
-			tokenOffset = offsetPendingDebit(BatchUpdateTypeTokenQuota, token.ID, -int(delta))
+			addNewRecord(BatchUpdateTypeTokenQuota, token.ID, -int(delta))
+			if common.RedisEnabled {
+				if _, err := cacheApplyTokenQuotaDelta(token.ID, token.Key, -delta); err != nil {
+					common.SysError(common.LogText("failed to sync settlement for token %d: %s", token.ID, err))
+				}
+			}
 		}
+		return nil
 	}
 
 	var userGeneration, tokenGeneration string
@@ -168,16 +121,16 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 				err = subscription(tx)
 			case delta > 0:
 				err = applyUserQuotaDelta(tx, walletID, -int(delta))
-			case -int(delta) > walletOffset:
-				err = increaseUserQuota(tx, walletID, -int(delta)-walletOffset)
+			default:
+				err = increaseUserQuota(tx, walletID, -int(delta))
 			}
 			if err != nil {
 				return err
 			}
-			if token != nil && int(delta)+tokenOffset != 0 {
+			if token != nil {
 				// Soft deletion during an in-flight request must not cancel
 				// its charge. This update leaves the deletion marker intact.
-				if err := applyTokenQuotaDelta(tx.Unscoped(), token.ID, -int(delta)-tokenOffset); err != nil {
+				if err := applyTokenQuotaDelta(tx.Unscoped(), token.ID, -int(delta)); err != nil {
 					tokenWriteFailed = true
 					return err
 				}
@@ -198,44 +151,23 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		if walletOffset > 0 {
-			addNewRecord(BatchUpdateTypeUserQuota, walletID, -walletOffset)
-		}
-		if tokenOffset > 0 {
-			addNewRecord(BatchUpdateTypeTokenQuota, token.ID, -tokenOffset)
-		}
 		return err
 	}
 
-	if !common.RedisEnabled {
-		return nil
+	// Apply a delta only to the same live counters. Never replace a balance
+	// that may include reservations from other requests or other instances.
+	ctx := context.Background()
+	if userGeneration != "" {
+		if err := common.RDB.Eval(ctx, matchQuotaGeneration+userQuotaDeltaScript,
+			[]string{getUserCacheKey(walletID)}, -delta, walletID, userCacheSchemaVersion, userGeneration).Err(); err != nil {
+			common.SysError(common.LogText("failed to sync settlement for user %d: %s", walletID, err))
+		}
 	}
-	if walletID > 0 {
-		syncSettlementCounters(getUserCacheKey(walletID), BatchUpdateTypeUserQuota, walletID, -delta, userGeneration, batchedRefund)
-	}
-	if token != nil {
-		syncSettlementCounters(getTokenCacheKey(token.Key), BatchUpdateTypeTokenQuota, token.ID, -delta, tokenGeneration, batchedRefund)
+	if tokenGeneration != "" {
+		if err := common.RDB.Eval(ctx, matchQuotaGeneration+tokenQuotaDeltaScript,
+			[]string{getTokenCacheKey(token.Key)}, -delta, token.ID, common.GetTimestamp(), tokenGeneration).Err(); err != nil {
+			common.SysError(common.LogText("failed to sync settlement for token %d: %s", token.ID, err))
+		}
 	}
 	return nil
-}
-
-func syncSettlementCounters(key string, kind, id int, delta int64, generation string, flushLocked bool) {
-	ctx := context.Background()
-	script, arg := userQuotaDeltaScript, int64(userCacheSchemaVersion)
-	if kind == BatchUpdateTypeTokenQuota {
-		script, arg = tokenQuotaDeltaScript, common.GetTimestamp()
-	}
-	result, err := common.RDB.Eval(ctx, matchQuotaGeneration+script, []string{key}, delta, id, arg, generation).Int()
-	if err == nil && result >= 0 {
-		return
-	}
-	// An unacknowledged Redis update may itself have succeeded. Re-read
-	// balances rather than retrying the increment.
-	if common.BatchUpdateEnabled && !flushLocked {
-		batchFlushMu.RLock()
-		defer batchFlushMu.RUnlock()
-	}
-	if err := refreshSettlementCounters(ctx, key, kind, id); err != nil {
-		common.SysError(common.LogText("failed to refresh settlement counters for type %d id %d: %s", kind, id, err))
-	}
 }

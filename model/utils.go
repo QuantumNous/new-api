@@ -23,7 +23,6 @@ const (
 
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
-var batchFlushMu sync.RWMutex
 
 func init() {
 	for range BatchUpdateTypeCount {
@@ -72,21 +71,6 @@ func pendingBatchUpdateDelta(type_ int, id int) int {
 	return delta
 }
 
-// offsetPendingDebit nets a refund against an unflushed reservation. A
-// caller holds batchFlushMu for the settlement so a detached batch cannot
-// reach SQL after the refund. Queue locks are held only for the map update.
-func offsetPendingDebit(kind, id, refund int) int {
-	batchUpdateLocks[kind].Lock()
-	defer batchUpdateLocks[kind].Unlock()
-	pending := batchUpdateStores[kind][id]
-	if pending >= 0 {
-		return 0
-	}
-	offset := -max(pending, -refund)
-	batchUpdateStores[kind][id] = pending + offset
-	return offset
-}
-
 func batchUpdate() {
 	// check if there's any data to update
 	hasData := false
@@ -104,8 +88,6 @@ func batchUpdate() {
 		return
 	}
 
-	batchFlushMu.Lock()
-	defer batchFlushMu.Unlock()
 	common.SysLog(common.LogText("batch update started"))
 	stores := make([]map[int]int, BatchUpdateTypeCount)
 	for i := range BatchUpdateTypeCount {
