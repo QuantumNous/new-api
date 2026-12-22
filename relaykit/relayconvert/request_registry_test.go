@@ -1233,6 +1233,7 @@ func TestClaudeResponsesStructuredOutput(t *testing.T) {
 	}{
 		{"current", `{"format":` + format + `,"effort":"high"}`, ""},
 		{"legacy", `{"effort":"high"}`, format},
+		{"null format keeps legacy", `{"format":null,"effort":"high"}`, format},
 		{"prefer current", `{"format":` + format + `,"effort":"high"}`, `{"type":"json_schema","schema":{}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

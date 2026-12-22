@@ -347,13 +347,13 @@ func claudeResponsesTextFormat(req dto.ClaudeRequest) (json.RawMessage, error) {
 	raw := req.OutputFormat
 	if len(req.OutputConfig) > 0 {
 		var config struct {
-			Format json.RawMessage `json:"format"`
+			Format *json.RawMessage `json:"format"`
 		}
 		if err := kitutil.Unmarshal(req.OutputConfig, &config); err != nil {
 			return nil, fmt.Errorf("output_config: %w", err)
 		}
-		if len(config.Format) > 0 {
-			raw = config.Format
+		if config.Format != nil {
+			raw = *config.Format
 		}
 	}
 	if len(raw) == 0 {
