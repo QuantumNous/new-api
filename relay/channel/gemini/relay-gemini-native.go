@@ -136,9 +136,11 @@ func GeminiTextGenerationStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 	if apiErr != nil || images == 0 {
 		return usage, apiErr
 	}
-	// A partial stream can prove a higher count but cannot justify a refund.
-	end := info.StreamStatus.EndReason
-	finished := end == relaycommon.StreamEndReasonDone || end == relaycommon.StreamEndReasonEOF
+	// A clean EOF can still be a truncated Gemini response. Only a finish
+	// reason or an explicit [DONE] justifies lowering the reservation.
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	finished := outcome.EndReason == relaycommon.StreamEndReasonDone ||
+		(outcome.EndReason == relaycommon.StreamEndReasonEOF && outcome.Response == relaycommon.ResponseOutcomeCompleted)
 	if (finished && !isGeminiDownstreamStop(c, info)) || images > int64(info.RequestedImageCount()) {
 		info.UpdateImageCount(images)
 	}

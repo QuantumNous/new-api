@@ -112,6 +112,9 @@ func TestGeminiTextGenerationStreamHandlerBillsReturnedImageCount(t *testing.T) 
 		{"multiple frames", strings.NewReader(frame + frame + final), 1, 3},
 		{"skip drafts", strings.NewReader(draft + draft + final), 1, 1},
 		{"complete stream lowers reservation", strings.NewReader(final), 3, 1},
+		{"bare EOF keeps reservation", strings.NewReader(frame), 3, 3},
+		{"bare EOF can raise reservation", strings.NewReader(frame + frame), 1, 2},
+		{"explicit done lowers reservation", strings.NewReader(frame + "data: [DONE]\n\n"), 3, 1},
 		{"interrupted stream keeps reservation", io.MultiReader(strings.NewReader(frame), iotest.ErrReader(io.ErrUnexpectedEOF)), 3, 3},
 		{"interrupted stream can raise reservation", io.MultiReader(strings.NewReader(frame+frame), iotest.ErrReader(io.ErrUnexpectedEOF)), 1, 2},
 	} {
