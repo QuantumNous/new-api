@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,9 +18,10 @@ func TestValidateTOTPAndUpdateUsageRejectsReplay(t *testing.T) {
 	twoFA := &TwoFA{UserId: 9911, Secret: secret, IsEnabled: true}
 	require.NoError(t, DB.Create(twoFA).Error)
 
-	code, err := totp.GenerateCode(secret, time.Now())
+	now := time.Unix(1800000000, 0)
+	code, err := totp.GenerateCode(secret, now)
 	require.NoError(t, err)
-	ok, err := twoFA.ValidateTOTPAndUpdateUsage(code)
+	ok, err := twoFA.validateTOTPAndUpdateUsageAt(code, now)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Positive(t, twoFA.LastUsedStep)
@@ -40,7 +40,7 @@ func TestValidateTOTPAndUpdateUsageRejectsReplay(t *testing.T) {
 	require.NotNil(t, fresh)
 	assert.Equal(t, twoFA.LastUsedStep, fresh.LastUsedStep)
 
-	ok, err = fresh.ValidateTOTPAndUpdateUsage(code)
+	ok, err = fresh.validateTOTPAndUpdateUsageAt(code, now)
 	require.NoError(t, err)
 	assert.False(t, ok, "a TOTP code already accepted in the same time step must not be accepted again")
 	assert.Equal(t, 1, fresh.FailedAttempts)
@@ -59,10 +59,11 @@ func TestTOTPConcurrentVerification(t *testing.T) {
 	var results [2]bool
 	var errs [2]error
 	var wg sync.WaitGroup
-	code, err := totp.GenerateCode(factor.Secret, time.Now())
+	now := time.Unix(1800000000, 0)
+	code, err := totp.GenerateCode(factor.Secret, now)
 	require.NoError(t, err)
 	for i := range copies {
-		wg.Go(func() { results[i], errs[i] = copies[i].ValidateTOTPAndUpdateUsage(code) })
+		wg.Go(func() { results[i], errs[i] = copies[i].validateTOTPAndUpdateUsageAt(code, now) })
 	}
 	wg.Wait()
 	for _, err := range errs {

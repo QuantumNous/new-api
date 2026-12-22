@@ -278,11 +278,14 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity) erro
 
 // ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
-	if t.IsLocked() {
+	return t.validateTOTPAndUpdateUsageAt(code, time.Now())
+}
+
+func (t *TwoFA) validateTOTPAndUpdateUsageAt(code string, now time.Time) (bool, error) {
+	if t.LockedUntil != nil && now.Before(*t.LockedUntil) {
 		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
-	now := time.Now()
 	step, valid := common.ValidateTOTPCodeWithStep(t.Secret, code, now)
 	if !valid || step <= t.LastUsedStep {
 		return false, t.IncrementFailedAttempts()

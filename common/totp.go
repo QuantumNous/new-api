@@ -37,10 +37,11 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 	})
 }
 
-// ValidateTOTPCode 验证TOTP验证码
+// ValidateTOTPCode keeps the legacy one-step clock tolerance. It does not
+// consume a code. Authentication must use TwoFA.ValidateTOTPAndUpdateUsage.
 func ValidateTOTPCode(secret, code string) bool {
-	_, ok := ValidateTOTPCodeWithStep(secret, code, time.Now())
-	return ok
+	cleanCode := strings.ReplaceAll(code, " ", "")
+	return len(cleanCode) == 6 && totp.Validate(cleanCode, secret)
 }
 
 // ValidateTOTPCodeWithStep returns the current 30-second step only for a
