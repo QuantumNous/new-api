@@ -14,6 +14,9 @@ var Chats = []map[string]string{
 		"Cherry Studio": "cherrystudio://providers/api-keys?v=1&data={cherryConfig}",
 	},
 	{
+		"Cindy": "cindy://provider/import?v=1&data={cindyConfig}",
+	},
+	{
 		"AionUI": "aionui://provider/add?v=1&data={aionuiConfig}",
 	},
 	{

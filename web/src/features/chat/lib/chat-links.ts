@@ -88,6 +88,7 @@ export function chatLinkRequiresApiKey(url: string): boolean {
   return (
     url.includes('{key}') ||
     url.includes('{cherryConfig}') ||
+    url.includes('{cindyConfig}') ||
     url.includes('{aionuiConfig}') ||
     url.includes('{deepchatConfig}') ||
     url.includes('{aqbotConfig}')
@@ -150,6 +151,38 @@ function normalizeApiKey(apiKey: string): string {
   return trimmed.startsWith('sk-') ? trimmed : `sk-${trimmed}`
 }
 
+// Cindy expects unpadded base64url of a UTF-8 custom provider draft.
+function cindyImportUrl(address: string, apiKey: string): string {
+  if (!apiKey || !URL.canParse(address)) return ''
+  const server = new URL(address)
+  if (
+    !['http:', 'https:'].includes(server.protocol) ||
+    server.username ||
+    server.password ||
+    server.search ||
+    server.hash
+  ) {
+    return ''
+  }
+
+  const base = server.href.replace(/\/+$/, '')
+  const baseUrl = base.endsWith('/v1') ? base : `${base}/v1`
+  const payload = {
+    kind: 'custom',
+    name: `New API (${server.host})`.slice(0, 60),
+    auth: { method: 'apiKey', apiKey },
+    endpoints: [{ protocol: 'openai-chat', baseUrl }],
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  if (bytes.length > 24 * 1024) return ''
+  const data = btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '')
+  const link = `cindy://provider/import?v=1&data=${data}`
+  return link.length <= 32 * 1024 ? link : ''
+}
+
 export function resolveChatUrl({
   template,
   apiKey,
@@ -159,6 +192,11 @@ export function resolveChatUrl({
   const safeServerAddress = serverAddress || ''
 
   const safeApiKey = normalizeApiKey(apiKey || '')
+
+  if (url.includes('{cindyConfig}')) {
+    if (url !== 'cindy://provider/import?v=1&data={cindyConfig}') return ''
+    return cindyImportUrl(safeServerAddress, safeApiKey)
+  }
 
   if (url.includes('{cherryConfig}')) {
     const payload = {
