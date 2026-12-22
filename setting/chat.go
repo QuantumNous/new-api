@@ -41,6 +41,9 @@ var Chats = []map[string]string{
 		"AMA 问天": "ama://set-api-key?server={address}&key={key}",
 	},
 	{
+		"Hermes Desktop": "hermes://provider/import?v=1#{hermesConfig}",
+	},
+	{
 		"OpenCat": "opencat://team/join?domain={address}&token={key}",
 	},
 }

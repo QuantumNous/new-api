@@ -84,6 +84,8 @@ export function detectChatLinkType(url: string): ChatLinkType {
   return 'custom-protocol'
 }
 
+const HERMES_IMPORT_TEMPLATE = 'hermes://provider/import?v=1#{hermesConfig}'
+
 export function chatLinkRequiresApiKey(url: string): boolean {
   return (
     url.includes('{key}') ||
@@ -91,6 +93,7 @@ export function chatLinkRequiresApiKey(url: string): boolean {
     url.includes('{cindyConfig}') ||
     url.includes('{aionuiConfig}') ||
     url.includes('{deepchatConfig}') ||
+    url === HERMES_IMPORT_TEMPLATE ||
     url.includes('{aqbotConfig}')
   )
 }
@@ -151,6 +154,13 @@ function normalizeApiKey(apiKey: string): string {
   return trimmed.startsWith('sk-') ? trimmed : `sk-${trimmed}`
 }
 
+function encodeDraft(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '')
+}
+
 // Cindy expects unpadded base64url of a UTF-8 custom provider draft.
 function cindyImportUrl(address: string, apiKey: string): string {
   if (!apiKey || !URL.canParse(address)) return ''
@@ -185,10 +195,7 @@ function cindyImportUrl(address: string, apiKey: string): string {
   }
   const bytes = new TextEncoder().encode(JSON.stringify(payload))
   if (bytes.length > 24 * 1024) return ''
-  const data = btoa(String.fromCharCode(...bytes))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/, '')
+  const data = encodeDraft(bytes)
   const link = `cindy://provider/import?v=1&data=${data}`
   return link.length <= 32 * 1024 ? link : ''
 }
@@ -206,6 +213,47 @@ export function resolveChatUrl({
   if (url.includes('{cindyConfig}')) {
     if (url !== 'cindy://provider/import?v=1&data={cindyConfig}') return ''
     return cindyImportUrl(safeServerAddress, safeApiKey)
+  }
+
+  if (url.includes('{hermesConfig}')) {
+    // Keep the credential-bearing draft out of web links and arbitrary handlers.
+    if (
+      url !== HERMES_IMPORT_TEMPLATE ||
+      !/^sk-[A-Za-z0-9._~-]{1,512}$/.test(safeApiKey)
+    ) {
+      return ''
+    }
+    let server: URL
+    try {
+      server = new URL(safeServerAddress)
+    } catch {
+      return ''
+    }
+    if (
+      server.protocol !== 'https:' ||
+      server.username ||
+      server.password ||
+      server.href.includes('?') ||
+      server.href.includes('#') ||
+      server.href.length > 1024 ||
+      /%2f|%5c/i.test(server.pathname)
+    ) {
+      return ''
+    }
+
+    const baseUrl = server.href.replace(/\/+$/, '').replace(/\/v1$/, '')
+    const draft = JSON.stringify({
+      baseUrl,
+      apiKey: safeApiKey,
+      protocols: [
+        'openai-chat',
+        'openai-responses',
+        'anthropic-messages',
+        'gemini-generate-content',
+      ],
+    })
+    const data = encodeDraft(new TextEncoder().encode(draft))
+    return replaceToken(url, '{hermesConfig}', data)
   }
 
   if (url.includes('{cherryConfig}')) {
