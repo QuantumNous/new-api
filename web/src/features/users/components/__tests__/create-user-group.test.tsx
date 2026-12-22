@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -71,10 +72,11 @@ function submittedPayload(post: ReturnType<typeof vi.spyOn>) {
   return post.mock.calls[0][1] as Record<string, unknown>
 }
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
+  await i18next.changeLanguage('en')
 })
 
 it('creates a user with the selected group and keeps quota adjustments update-only', async () => {
@@ -291,4 +293,103 @@ it('ignores a late update load after switching to create mode', async () => {
 
   expect(screen.getByLabelText('Username')).toHaveValue('')
   expect(screen.getByLabelText('Password')).toHaveValue('')
+})
+
+it('keeps an explicit group selection when the language changes', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  renderCreateDrawer()
+  const user = await fillRequiredFields()
+
+  const group = await screen.findByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(group).toHaveValue('default'))
+  await user.click(group)
+  await user.click(await screen.findByRole('option', { name: /^vip/ }))
+  expect(group).toHaveValue('vip')
+
+  await act(async () => {
+    await i18next.changeLanguage('zh')
+  })
+  expect(group).toHaveValue('vip')
+
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  expect(submittedPayload(post).group).toBe('vip')
+})
+
+it('ignores a late post-quota refresh after switching to create mode', async () => {
+  const staleUser: User = {
+    id: 2,
+    username: 'stale-user',
+    display_name: 'Stale user',
+    role: 1,
+    status: 1,
+    quota: 0,
+    used_quota: 0,
+    request_count: 0,
+    group: 'vip',
+  }
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  let userRequests = 0
+  let resolveRefresh: (value: { data: unknown }) => void = () => undefined
+  const pendingRefresh = new Promise<{ data: unknown }>((resolve) => {
+    resolveRefresh = resolve
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default', 'vip'] } }
+    }
+    if (url === '/api/authz/catalog') {
+      return { data: { success: true, data: { resources: [], roles: [] } } }
+    }
+    if (url === `/api/user/${staleUser.id}`) {
+      userRequests += 1
+      if (userRequests === 1) {
+        return { data: { success: true, data: staleUser } }
+      }
+      return await pendingRefresh
+    }
+    return { data: { success: true, data: null } }
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const renderDrawer = (currentRow?: User) => (
+    <QueryClientProvider client={client}>
+      <UsersProvider>
+        <UsersMutateDrawer
+          open
+          onOpenChange={() => undefined}
+          currentRow={currentRow}
+        />
+      </UsersProvider>
+    </QueryClientProvider>
+  )
+  const { rerender } = render(renderDrawer(staleUser))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Username')).toHaveValue('stale-user')
+  )
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Adjust Quota' }))
+  await user.type(await screen.findByRole('spinbutton'), '1')
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  await waitFor(() => expect(userRequests).toBe(2))
+
+  rerender(renderDrawer())
+  await waitFor(() => expect(screen.getByLabelText('Username')).toHaveValue(''))
+  await act(async () => {
+    resolveRefresh({ data: { success: true, data: staleUser } })
+    await pendingRefresh
+  })
+
+  expect(screen.getByLabelText('Username')).toHaveValue('')
+  expect(screen.getByLabelText('Password')).toHaveValue('')
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue(
+      'default'
+    )
+  )
 })

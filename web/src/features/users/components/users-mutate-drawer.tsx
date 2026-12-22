@@ -128,6 +128,11 @@ export function UsersMutateDrawer({
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
   // Whether the administrator picked a group themselves in create mode.
   const groupSelected = useRef(false)
+  const activeUpdateId = useRef<number | null>(null)
+
+  useEffect(() => {
+    activeUpdateId.current = open && isUpdate ? (currentRow?.id ?? null) : null
+  }, [open, isUpdate, currentRow])
 
   // Fetch groups
   const { data: groupsData, isError: groupsError } = useQuery({
@@ -150,31 +155,35 @@ export function UsersMutateDrawer({
     defaultValues: USER_FORM_DEFAULT_VALUES,
   })
 
+  // Reset create state when the drawer opens in create mode. Kept separate
+  // from the update-load effect so a language change does not clear the
+  // administrator's explicit group selection.
+  useEffect(() => {
+    if (!open || isUpdate) return
+    groupSelected.current = false
+    form.reset(USER_FORM_DEFAULT_VALUES)
+  }, [open, isUpdate, form])
+
   // Load existing data when updating
   useEffect(() => {
-    if (open && isUpdate && currentRow) {
-      // For update, fetch fresh data
-      let active = true
-      getUser(currentRow.id)
-        .then((result) => {
-          if (!active) return
-          if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
-            form.reset(transformUserToFormDefaults(result.data))
-          } else {
-            handleServerError(result, t('Failed to load'))
-          }
-        })
-        .catch((error) => {
-          if (active) handleServerError(error, t('Failed to load'))
-        })
-      return () => {
-        active = false
-      }
-    } else if (open && !isUpdate) {
-      // For create, reset to defaults
-      groupSelected.current = false
-      form.reset(USER_FORM_DEFAULT_VALUES)
+    if (!open || !isUpdate || !currentRow) return
+    // For update, fetch fresh data
+    let active = true
+    getUser(currentRow.id)
+      .then((result) => {
+        if (!active) return
+        if (result.success && result.data) {
+          loadedPermissions.current = result.data.admin_permissions
+          form.reset(transformUserToFormDefaults(result.data))
+        } else {
+          handleServerError(result, t('Failed to load'))
+        }
+      })
+      .catch((error) => {
+        if (active) handleServerError(error, t('Failed to load'))
+      })
+    return () => {
+      active = false
     }
   }, [open, isUpdate, currentRow, form, t])
 
@@ -292,15 +301,22 @@ export function UsersMutateDrawer({
 
   const refreshUserData = async () => {
     if (!currentRow) return
+    const targetId = currentRow.id
     try {
-      const result = requireServerSuccess(await getUser(currentRow.id))
-      if (result.success && result.data) {
+      const result = requireServerSuccess(await getUser(targetId))
+      if (
+        activeUpdateId.current === targetId &&
+        result.success &&
+        result.data
+      ) {
         loadedPermissions.current = result.data.admin_permissions
         form.reset(transformUserToFormDefaults(result.data))
       }
       triggerRefresh()
     } catch (error) {
-      handleServerError(error, t('Failed to load'))
+      if (activeUpdateId.current === targetId) {
+        handleServerError(error, t('Failed to load'))
+      }
     }
   }
 
