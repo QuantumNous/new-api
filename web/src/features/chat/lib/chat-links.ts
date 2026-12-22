@@ -166,12 +166,22 @@ function cindyImportUrl(address: string, apiKey: string): string {
   }
 
   const base = server.href.replace(/\/+$/, '')
-  const baseUrl = base.endsWith('/v1') ? base : `${base}/v1`
+  const root = base.endsWith('/v1') ? base.slice(0, -3) : base
+  const baseUrl = `${root}/v1`
   const payload = {
     kind: 'custom',
     name: `New API (${server.host})`.slice(0, 60),
     auth: { method: 'apiKey', apiKey },
-    endpoints: [{ protocol: 'openai-chat', baseUrl }],
+    endpoints: [
+      { protocol: 'openai-responses', targets: ['codex'], baseUrl },
+      { protocol: 'openai-chat', targets: ['pi'], baseUrl },
+      {
+        protocol: 'anthropic-messages',
+        targets: ['claude-code'],
+        baseUrl: root,
+        modelsUrl: `${baseUrl}/models`,
+      },
+    ],
   }
   const bytes = new TextEncoder().encode(JSON.stringify(payload))
   if (bytes.length > 24 * 1024) return ''
