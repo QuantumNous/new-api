@@ -1034,7 +1034,9 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if user.Group != "" && !ratio_setting.ContainsGroupRatio(user.Group) {
+	if strings.TrimSpace(user.Group) == "" {
+		user.Group = ""
+	} else if !ratio_setting.ContainsGroupRatio(user.Group) {
 		common.ApiErrorT(c, "Group does not exist")
 		return
 	}
