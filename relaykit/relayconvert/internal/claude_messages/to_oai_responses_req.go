@@ -37,11 +37,17 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 		return nil, err
 	}
 
+	text, err := claudeResponsesTextFormat(claudeRequest)
+	if err != nil {
+		return nil, reasoning.AsClientError(err)
+	}
+
 	// Claude context_management is an object containing protocol-specific edit
 	// strategies. Responses expects an array of compaction entries, so copying
 	// the raw Claude value would produce an invalid upstream request.
 	responsesRequest := &dto.OpenAIResponsesRequest{
 		Model:             claudeRequest.Model,
+		Text:              text,
 		Input:             input,
 		Instructions:      instructions,
 		Metadata:          append(json.RawMessage(nil), claudeRequest.Metadata...),
@@ -333,4 +339,40 @@ func claudeSourceURL(source *dto.ClaudeMessageSource) string {
 		return data
 	}
 	return fmt.Sprintf("data:%s;base64,%s", source.MediaType, data)
+}
+
+// Claude supplies a schema without a name. Responses requires a name and
+// opts into constrained decoding through strict.
+func claudeResponsesTextFormat(req dto.ClaudeRequest) (json.RawMessage, error) {
+	raw := req.OutputFormat
+	if len(req.OutputConfig) > 0 {
+		var config struct {
+			Format json.RawMessage `json:"format"`
+		}
+		if err := kitutil.Unmarshal(req.OutputConfig, &config); err != nil {
+			return nil, fmt.Errorf("output_config: %w", err)
+		}
+		if len(config.Format) > 0 {
+			raw = config.Format
+		}
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var format struct {
+		Type   string          `json:"type"`
+		Schema json.RawMessage `json:"schema"`
+	}
+	if err := kitutil.Unmarshal(raw, &format); err != nil {
+		return nil, fmt.Errorf("Claude output format: %w", err)
+	}
+	if format.Type != "json_schema" {
+		return nil, nil
+	}
+	if kitutil.GetJsonType(format.Schema) != "object" {
+		return nil, errors.New("Claude json_schema output requires a schema object")
+	}
+	return kitutil.Marshal(map[string]any{"format": map[string]any{
+		"type": format.Type, "name": "response", "strict": true, "schema": format.Schema,
+	}})
 }

@@ -1224,3 +1224,30 @@ func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeResponsesStructuredOutput(t *testing.T) {
+	const schema = `{"type":"object","properties":{"answer":{"type":"integer"}},"required":["answer"],"additionalProperties":false}`
+	const format = `{"type":"json_schema","schema":` + schema + `}`
+	for _, tc := range []struct {
+		name, config, legacy string
+	}{
+		{"current", `{"format":` + format + `,"effort":"high"}`, ""},
+		{"legacy", `{"effort":"high"}`, format},
+		{"prefer current", `{"format":` + format + `,"effort":"high"}`, `{"type":"json_schema","schema":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &dto.ClaudeRequest{Model: "gpt-test", Messages: []dto.ClaudeMessage{{Role: "user", Content: "hello"}}, OutputConfig: json.RawMessage(tc.config), OutputFormat: json.RawMessage(tc.legacy)}
+			result, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIResponses, req)
+			require.NoError(t, err)
+			converted := result.Value.(*dto.OpenAIResponsesRequest)
+			assert.JSONEq(t, `{"format":{"type":"json_schema","name":"response","strict":true,"schema":`+schema+`}}`, string(converted.Text))
+			require.NotNil(t, converted.Reasoning)
+			assert.Equal(t, "high", converted.Reasoning.Effort)
+		})
+	}
+	for _, format := range []string{`{"type":"json_schema"}`, `{"type":"json_schema","schema":null}`, `{"type":"json_schema","schema":[]}`} {
+		req := &dto.ClaudeRequest{Model: "gpt-test", Messages: []dto.ClaudeMessage{{Role: "user", Content: "hello"}}, OutputFormat: json.RawMessage(format)}
+		_, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIResponses, req)
+		require.Error(t, err)
+	}
+}
