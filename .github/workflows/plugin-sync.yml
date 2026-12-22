@@ -1,0 +1,51 @@
+name: Check plugin sync
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: Explicit tag selected by the manual Docker release
+        type: string
+        required: false
+    outputs:
+      commit:
+        description: Release commit checked against the marketplace
+        value: ${{ jobs.check.outputs.commit }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.host.outputs.commit }}
+    steps:
+      - name: Check out release source
+        id: host
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+      - name: Check out the official plugin marketplace
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: QuantumNous/new-api-plugins
+          ref: main
+          path: new-api-plugins
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            pluginkit/go.sum
+      - name: Verify built-in plugins and API contract
+        env:
+          GOWORK: 'off'
+          PLUGIN_REPOSITORY: ${{ github.workspace }}/new-api-plugins
+        run: go test -mod=readonly -count=1 ./.github/release

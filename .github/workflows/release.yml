@@ -14,8 +14,14 @@ on:
       - '!*-alpha*'
 
 jobs:
+  plugin-sync:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/plugin-sync.yml
+
   linux:
     name: Linux Release
+    needs: plugin-sync
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -70,6 +76,7 @@ jobs:
 
   macos:
     name: macOS Release
+    needs: plugin-sync
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -119,6 +126,7 @@ jobs:
 
   windows:
     name: Windows Release
+    needs: plugin-sync
     runs-on: windows-latest
     defaults:
       run:
