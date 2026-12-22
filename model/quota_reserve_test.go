@@ -138,6 +138,61 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	assert.Equal(t, 7, reloadedToken.UsedQuota)
 }
 
+func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		name := "direct"
+		if batch {
+			name = "batch"
+		}
+		t.Run(name, func(t *testing.T) {
+			truncateTables(t)
+			resetBatchUpdateTestState(t)
+			useUserCacheMiniRedis(t)
+			common.BatchUpdateEnabled = batch
+			user := createReserveTestUser(t, 100)
+			token := createReserveTestToken(t, 100)
+			require.NoError(t, populateUserCache(user))
+			_, err := cacheInitToken(token)
+			require.NoError(t, err)
+			// A reservation that has not reached this instance's queue or SQL.
+			result, err := cacheTryReserveUserQuota(user.Id, 20)
+			require.NoError(t, err)
+			require.Equal(t, cacheQuotaOK, result)
+			result, err = cacheTryReserveTokenQuota(token.Id, token.Key, 20)
+			require.NoError(t, err)
+			require.Equal(t, cacheQuotaOK, result)
+			require.NoError(t, SettleWalletQuota(user.Id, 30, &SettlementToken{ID: token.Id, Key: token.Key}))
+			if batch {
+				assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
+				batchUpdate()
+			}
+			assert.Equal(t, 70, getUserQuotaFromDB(t, user.Id))
+			assert.Equal(t, 70, getTokenFromDB(t, token.Id).RemainQuota)
+			cachedUser, err := cacheGetUserBase(user.Id)
+			require.NoError(t, err)
+			cachedToken, err := cacheGetTokenByKey(token.Key)
+			require.NoError(t, err)
+			assert.Equal(t, 50, cachedUser.Quota)
+			assert.Equal(t, 50, cachedToken.RemainQuota)
+			assert.Equal(t, 50, cachedToken.UsedQuota)
+		})
+	}
+}
+
+func TestSettlementAfterTokenDeletion(t *testing.T) {
+	truncateTables(t)
+	user := createReserveTestUser(t, 100)
+	token := Token{UserId: user.Id, Key: "deleted-in-flight", RemainQuota: 100}
+	require.NoError(t, DB.Create(&token).Error)
+	require.NoError(t, DB.Delete(&token).Error)
+	require.NoError(t, SettleWalletQuota(user.Id, 40, &SettlementToken{ID: token.Id, Key: token.Key}))
+	assert.Equal(t, 60, getUserQuotaFromDB(t, user.Id))
+	var stored Token
+	require.NoError(t, DB.Unscoped().First(&stored, token.Id).Error)
+	assert.True(t, stored.DeletedAt.Valid)
+	assert.Equal(t, 40, stored.UsedQuota)
+}
+
 func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)
