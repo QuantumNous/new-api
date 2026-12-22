@@ -68,6 +68,12 @@ func TestSmokeTestTaskExprValidatesDeclaredUsageVectors(t *testing.T) {
 			expectedError: "result must be finite and non-negative",
 		},
 		{
+			name:          "negative at the long recording limit",
+			schema:        map[string]jsplugin.UsageFieldSchema{"seconds": {Type: "number", Unit: "second", MaxSeconds: 43200}},
+			expression:    `u("seconds") == 43200 ? -1 : 0`,
+			expectedError: "result must be finite and non-negative",
+		},
+		{
 			name:          "negative count boundary",
 			schema:        map[string]jsplugin.UsageFieldSchema{"clips": {Type: "number", Unit: "count"}},
 			expression:    fmt.Sprintf(`u("clips") == %d ? -1 : 0`, dto.MaxImageN),

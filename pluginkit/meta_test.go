@@ -118,6 +118,26 @@ func TestRegistryDecodesAndValidatesUsageSchema(t *testing.T) {
 			expectedError: "unit must be second, count, token, or credit",
 		},
 		{
+			name:          "track duration limit does not relax counts",
+			declaration:   `{type: "number", unit: "count", maxSeconds: 43200}`,
+			expectedError: "maxSeconds requires a number field with second unit",
+		},
+		{
+			name:          "zero duration limit",
+			declaration:   `{type: "number", unit: "second", maxSeconds: 0}`,
+			expectedError: "maxSeconds must be positive",
+		},
+		{
+			name:          "fractional duration limit",
+			declaration:   `{type: "number", unit: "second", maxSeconds: 1.5}`,
+			expectedError: "maxSeconds must be an integer",
+		},
+		{
+			name:          "duration limit exceeds aggregate bound",
+			declaration:   `{type: "number", unit: "second", maxSeconds: 5529601}`,
+			expectedError: "maxSeconds must be between",
+		},
+		{
 			name:          "boolean cannot mix unit",
 			declaration:   `{type: "boolean", unit: "second"}`,
 			expectedError: "cannot combine boolean with unit",
@@ -315,6 +335,16 @@ func TestRegistryValidatesUsageExamples(t *testing.T) {
 			require.ErrorContains(t, err, testCase.expectedError)
 		})
 	}
+
+	t.Run("long recording examples respect their field limit", func(t *testing.T) {
+		schema := `usageSchema: {seconds: {type:"number", unit:"second", maxSeconds:43200}},`
+		_, err := CompilePlugin(routingTestPluginSource("speech", 0, `["model"]`,
+			schema+`usageExamples:[{label:"12h", facts:{seconds:43200}}],`, ""), Options{})
+		require.NoError(t, err)
+		_, err = CompilePlugin(routingTestPluginSource("speech", 0, `["model"]`,
+			schema+`usageExamples:[{label:"too long", facts:{seconds:43201}}],`, ""), Options{})
+		require.ErrorContains(t, err, "exceeds the host limit")
+	})
 
 	t.Run("accepts a complete token example vector", func(t *testing.T) {
 		plugin, err := CompilePlugin(

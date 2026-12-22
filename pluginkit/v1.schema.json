@@ -120,6 +120,7 @@
       "properties": {
         "type": {"enum": ["number", "boolean"]},
         "unit": {"enum": ["second", "count", "token", "credit"]},
+        "maxSeconds": {"type": "integer", "minimum": 1, "maximum": 5529600, "default": 3600, "description": "Inclusive limit on a second field, including the total across independently metered tracks."},
         "unitLabel": {"$ref": "#/$defs/usageLabel", "description": "Optional localized display unit for number fields with count unit. Does not change usage quantities or billing."},
         "enum": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
         "description": {"$ref": "#/$defs/usageLabel"},
@@ -129,7 +130,10 @@
           "description": "Optional display names keyed by declared enum values; the host validates membership. Missing entries display the original value."
         }
       },
-      "allOf": [{"if": {"required": ["unitLabel"]}, "then": {"required": ["type", "unit"], "properties": {"type": {"const": "number"}, "unit": {"const": "count"}}}}],
+      "allOf": [
+        {"if": {"required": ["unitLabel"]}, "then": {"required": ["type", "unit"], "properties": {"type": {"const": "number"}, "unit": {"const": "count"}}}},
+        {"if": {"required": ["maxSeconds"]}, "then": {"required": ["type", "unit"], "properties": {"type": {"const": "number"}, "unit": {"const": "second"}}}}
+      ],
       "oneOf": [
         {"required": ["enum"], "not": {"anyOf": [{"required": ["type"]}, {"required": ["unit"]}]}},
         {"required": ["type", "unit"], "properties": {"type": {"const": "number"}}, "not": {"anyOf": [{"required": ["enum"]}, {"required": ["enumLabels"]}]}},

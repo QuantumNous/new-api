@@ -470,10 +470,27 @@ type AuthMeta struct {
 type UsageFieldSchema struct {
 	Type        string                   `json:"type,omitempty"`
 	Unit        string                   `json:"unit,omitempty"`
+	MaxSeconds  int                      `json:"maxSeconds,omitempty"`
 	UnitLabel   LocalizedText            `json:"unitLabel,omitempty"`
 	Enum        []string                 `json:"enum,omitempty"`
 	Description LocalizedText            `json:"description,omitempty"`
 	EnumLabels  map[string]LocalizedText `json:"enumLabels,omitempty"`
+}
+
+// NumberLimit is the inclusive ceiling used for usage examples, price
+// validation and runtime billing of a numeric field.
+func (field UsageFieldSchema) NumberLimit() int {
+	switch field.Unit {
+	case "count":
+		return MaxUsageCount
+	case "token", "credit":
+		return MaxUsageQuota
+	case "second":
+		if field.MaxSeconds > 0 {
+			return min(field.MaxSeconds, MaxAggregateUsageSeconds)
+		}
+	}
+	return MaxUsageSeconds
 }
 
 type LoadedPlugin struct {
@@ -1637,7 +1654,7 @@ func decodeUsageSchema(value any) (map[string]UsageFieldSchema, error) {
 		}
 		for key := range fieldObject {
 			switch key {
-			case "type", "unit", "unitLabel", "enum", "description", "enumLabels":
+			case "type", "unit", "maxSeconds", "unitLabel", "enum", "description", "enumLabels":
 			default:
 				return nil, fmt.Errorf("plugin meta usageSchema field %q has unknown property %q", name, key)
 			}
@@ -1649,6 +1666,14 @@ func decodeUsageSchema(value any) (map[string]UsageFieldSchema, error) {
 		}
 		if field.Unit, err = stringMetaField(fieldObject, "unit"); err != nil {
 			return nil, err
+		}
+		if _, present := fieldObject["maxSeconds"]; present {
+			if field.MaxSeconds, err = integerMetaField(fieldObject, "maxSeconds"); err != nil {
+				return nil, err
+			}
+			if field.MaxSeconds == 0 {
+				return nil, fmt.Errorf("plugin meta usageSchema field %q maxSeconds must be positive", name)
+			}
 		}
 		if field.UnitLabel, err = localizedTextMetaField(fieldObject, "unitLabel", maxUsageFieldDescriptionRunes); err != nil {
 			return nil, err
@@ -1684,6 +1709,14 @@ func decodeUsageSchema(value any) (map[string]UsageFieldSchema, error) {
 }
 
 func validateUsageFieldSchema(name string, field UsageFieldSchema) error {
+	if field.MaxSeconds != 0 {
+		if field.Type != "number" || field.Unit != "second" {
+			return fmt.Errorf("plugin meta usageSchema field %q maxSeconds requires a number field with second unit", name)
+		}
+		if field.MaxSeconds < 1 || field.MaxSeconds > MaxAggregateUsageSeconds {
+			return fmt.Errorf("plugin meta usageSchema field %q maxSeconds must be between 1 and %d", name, MaxAggregateUsageSeconds)
+		}
+	}
 	if field.UnitLabel != nil {
 		if field.Type != "number" || field.Unit != "count" || field.Enum != nil {
 			return fmt.Errorf("plugin meta usageSchema field %q unitLabel requires a number field with count unit", name)
@@ -1858,13 +1891,7 @@ func validateUsageExampleValue(value any, field UsageFieldSchema) error {
 	if math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
 		return fmt.Errorf("must be a finite non-negative number")
 	}
-	limit := float64(MaxUsageSeconds)
-	if field.Unit == "count" {
-		limit = float64(MaxUsageCount)
-	} else if field.Unit == "token" || field.Unit == "credit" {
-		limit = float64(MaxUsageQuota)
-	}
-	if number > limit {
+	if number > float64(field.NumberLimit()) {
 		return fmt.Errorf("exceeds the host limit")
 	}
 	return nil

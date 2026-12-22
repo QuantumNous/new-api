@@ -53,12 +53,13 @@ func NewAPIReservedKeys() []string {
 }
 
 // Bounds of the usage facts a plugin reports and of its usage examples:
-// second facts at most MaxUsageSeconds, count facts at most MaxUsageCount,
-// token and credit facts at most MaxUsageQuota.
+// seconds default to one hour. Long recordings may have up to 12 hours
+// per independently metered track, bounded by the host's count limit.
 const (
-	MaxUsageSeconds = 3600
-	MaxUsageCount   = dto.MaxImageN
-	MaxUsageQuota   = math.MaxInt32
+	MaxUsageSeconds          = 3600
+	MaxUsageCount            = dto.MaxImageN
+	MaxUsageQuota            = math.MaxInt32
+	MaxAggregateUsageSeconds = 12 * 60 * 60 * MaxUsageCount
 )
 
 // Host is what the gateway running the plugins sets for all of them. A zero
