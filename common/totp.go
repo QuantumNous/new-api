@@ -2,7 +2,6 @@ package common
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +14,8 @@ import (
 )
 
 const (
+	totpPeriod = 30
+
 	// 备用码配置
 	BackupCodeLength = 8 // 备用码长度
 	BackupCodeCount  = 4 // 生成备用码数量
@@ -30,7 +31,7 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 	return totp.Generate(totp.GenerateOpts{
 		Issuer:      issuer,
 		AccountName: accountName,
-		Period:      30,
+		Period:      totpPeriod,
 		Digits:      otp.DigitsSix,
 		Algorithm:   otp.AlgorithmSHA1,
 	})
@@ -42,25 +43,20 @@ func ValidateTOTPCode(secret, code string) bool {
 	return ok
 }
 
-// ValidateTOTPCodeWithStep validates a TOTP code against the accepted time
-// steps around at and returns the matching 30-second step. Callers that must
-// reject replays compare the step with the last accepted one.
+// ValidateTOTPCodeWithStep returns the current 30-second step only for a
+// valid code. Enrollment and subsequent challenges consume the same step.
 func ValidateTOTPCodeWithStep(secret, code string, at time.Time) (int64, bool) {
-	// 清理验证码格式
 	cleanCode := strings.ReplaceAll(code, " ", "")
 	if len(cleanCode) != 6 {
 		return 0, false
 	}
-
-	step := at.Unix() / 30
-	for offset := int64(-1); offset <= 1; offset++ {
-		candidate := step + offset
-		expected, err := totp.GenerateCode(secret, time.Unix(candidate*30, 0))
-		if err == nil && subtle.ConstantTimeCompare([]byte(expected), []byte(cleanCode)) == 1 {
-			return candidate, true
-		}
+	valid, err := totp.ValidateCustom(cleanCode, secret, at, totp.ValidateOpts{
+		Period: totpPeriod, Skew: 0, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+	})
+	if err != nil || !valid {
+		return 0, false
 	}
-	return 0, false
+	return at.Unix() / totpPeriod, true
 }
 
 // GenerateBackupCodes 生成备用恢复码

@@ -63,6 +63,8 @@ func IsTwoFAEnabled(userId int) (bool, error) {
 	return twoFA != nil && twoFA.IsEnabled, nil
 }
 
+// A backup code or failure reset can be working with an older snapshot.
+// Only a successful TOTP verification may advance last_used_step.
 func (t *TwoFA) updateUsageState() error {
 	if t.Id == 0 {
 		return errors.New("2FA record ID is empty")
@@ -71,7 +73,6 @@ func (t *TwoFA) updateUsageState() error {
 		"failed_attempts": t.FailedAttempts,
 		"locked_until":    t.LockedUntil,
 		"last_used_at":    t.LastUsedAt,
-		"last_used_step":  t.LastUsedStep,
 	}).Error
 }
 
@@ -277,41 +278,36 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity) erro
 
 // ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
-	// 检查是否被锁定
 	if t.IsLocked() {
 		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
-	// 验证TOTP码；同一时间步的成功验证码不能再次使用。
 	now := time.Now()
 	step, valid := common.ValidateTOTPCodeWithStep(t.Secret, code, now)
 	if !valid || step <= t.LastUsedStep {
-		// 增加失败次数
-		if err := t.IncrementFailedAttempts(); err != nil {
-			return false, err
-		}
-		return false, nil
+		return false, t.IncrementFailedAttempts()
 	}
 
-	// 验证成功，重置失败次数并更新最后使用时间和已用时间步
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	t.LastUsedAt = &now
-	t.LastUsedStep = step
-
-	result := DB.Model(&TwoFA{}).Where("id = ? AND last_used_step < ?", t.Id, step).Updates(map[string]any{
-		"failed_attempts": t.FailedAttempts,
-		"locked_until":    t.LockedUntil,
-		"last_used_at":    t.LastUsedAt,
-		"last_used_step":  t.LastUsedStep,
-	})
+	// The database is shared even when verifiers use independent caches.
+	// Recheck lockout and step on the write, including concurrent attempts.
+	result := DB.Model(&TwoFA{}).
+		Where("id = ? AND user_id = ? AND is_enabled = ? AND last_used_step < ?", t.Id, t.UserId, true, step).
+		Where("locked_until IS NULL OR locked_until <= ?", now).
+		Updates(map[string]any{
+			"failed_attempts": 0, "locked_until": nil,
+			"last_used_at": now, "last_used_step": step,
+		})
 	if result.Error != nil {
 		return false, result.Error
 	}
 	if result.RowsAffected == 0 {
-		return false, nil
+		return false, t.IncrementFailedAttempts()
 	}
 
+	t.FailedAttempts = 0
+	t.LockedUntil = nil
+	t.LastUsedAt = &now
+	t.LastUsedStep = step
 	return true, nil
 }
 
