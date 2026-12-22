@@ -1530,13 +1530,19 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 
 // Update subscription used amount by delta (positive consume more, negative refund).
 func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error {
+	return PostConsumeSubscriptionQuota(userSubscriptionId, delta, nil)
+}
+
+// PostConsumeSubscriptionQuota keeps the strict allowance check used for
+// reservations and realtime usage, including when a token is charged.
+func PostConsumeSubscriptionQuota(userSubscriptionId int, delta int64, token *SettlementToken) error {
 	if userSubscriptionId <= 0 {
 		return errors.New("invalid userSubscriptionId")
 	}
 	if delta == 0 {
 		return nil
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return settleQuota(delta, token, 0, func(tx *gorm.DB) error {
 		return postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
 	})
 }
@@ -1561,13 +1567,19 @@ func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, del
 // to AmountTotal and logs the uncovered part so subsequent requests do not keep
 // passing small pre-consumes on an unexhausted plan.
 func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied int64, err error) {
+	return SettleSubscriptionQuota(userSubscriptionId, delta, nil)
+}
+
+// SettleSubscriptionQuota caps the plan charge but accounts for the full
+// request on the token, in the same transaction.
+func SettleSubscriptionQuota(userSubscriptionId int, delta int64, token *SettlementToken) (applied int64, err error) {
 	if userSubscriptionId <= 0 {
 		return 0, errors.New("invalid userSubscriptionId")
 	}
 	if delta == 0 {
 		return 0, nil
 	}
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err = settleQuota(delta, token, 0, func(tx *gorm.DB) error {
 		var sub UserSubscription
 		if err := lockForUpdate(tx).
 			Where("id = ?", userSubscriptionId).

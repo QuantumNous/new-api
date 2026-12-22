@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -136,6 +137,101 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	reloadedToken := getTokenFromDB(t, token.Id)
 	assert.Equal(t, 2, reloadedToken.RemainQuota)
 	assert.Equal(t, 7, reloadedToken.UsedQuota)
+}
+
+func TestWalletSettlementWithPendingRedisReservations(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+
+	user := createReserveTestUser(t, 100)
+	token := createReserveTestToken(t, 100)
+	reserved, err := TryReserveTokenQuota(token.Id, token.Key, 20, false)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	reserved, err = TryReserveUserQuota(user.Id, 20)
+	require.NoError(t, err)
+	require.True(t, reserved)
+
+	// Both cache balances include the pending reservation. A failed SQL
+	// attempt must not move either of them or enqueue a second adjustment.
+	writeErr := errors.New("token write failed")
+	fail := true
+	const callback = "fail_token_settlement"
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*Token); ok && fail {
+			tx.AddError(writeErr)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, DB.Callback().Update().Remove(callback)) })
+	settlementToken := &SettlementToken{ID: token.Id, Key: token.Key}
+	require.ErrorIs(t, SettleWalletQuota(user.Id, 30, settlementToken), writeErr)
+	cachedUser, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	cachedToken, err := cacheGetTokenByKey(token.Key)
+	require.NoError(t, err)
+	assert.Equal(t, 80, cachedUser.Quota)
+	assert.Equal(t, 80, cachedToken.RemainQuota)
+	assert.Equal(t, 20, cachedToken.UsedQuota)
+
+	fail = false
+	require.NoError(t, SettleWalletQuota(user.Id, 30, settlementToken))
+	batchUpdate()
+	cachedUser, err = cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	cachedToken, err = cacheGetTokenByKey(token.Key)
+	require.NoError(t, err)
+	assert.Equal(t, 50, cachedUser.Quota)
+	assert.Equal(t, 50, cachedToken.RemainQuota)
+	assert.Equal(t, 50, cachedToken.UsedQuota)
+	assert.Equal(t, cachedUser.Quota, getUserQuotaFromDB(t, user.Id))
+	stored := getTokenFromDB(t, token.Id)
+	assert.Equal(t, cachedToken.RemainQuota, stored.RemainQuota)
+	assert.Equal(t, cachedToken.UsedQuota, stored.UsedQuota)
+}
+
+func TestWalletSettlementRefundBeforeReservationFlush(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+	user := createReserveTestUser(t, common.MaxWalletQuota)
+	token := createReserveTestToken(t, 100)
+	ok, err := TryReserveUserQuota(user.Id, 30)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = TryReserveTokenQuota(token.Id, token.Key, 30, false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	// A missing token rolls the wallet offset back into the queue. Without
+	// it, the next refund would exceed the stored wallet balance limit.
+	require.ErrorIs(t, SettleWalletQuota(user.Id, -20, &SettlementToken{ID: token.Id + 1}), gorm.ErrRecordNotFound)
+	require.NoError(t, SettleWalletQuota(user.Id, -20, &SettlementToken{ID: token.Id, Key: token.Key}))
+	assert.LessOrEqual(t, getUserQuotaFromDB(t, user.Id), common.MaxWalletQuota)
+	assert.GreaterOrEqual(t, getTokenFromDB(t, token.Id).UsedQuota, 0)
+	batchUpdate()
+	assert.Equal(t, common.MaxWalletQuota-10, getUserQuotaFromDB(t, user.Id))
+	stored := getTokenFromDB(t, token.Id)
+	assert.Equal(t, 90, stored.RemainQuota)
+	assert.Equal(t, 10, stored.UsedQuota)
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, common.MaxWalletQuota-10, cached.Quota)
+}
+
+func TestSettlementAfterTokenDeletion(t *testing.T) {
+	truncateTables(t)
+	user := createReserveTestUser(t, 100)
+	token := Token{UserId: user.Id, Key: "deleted-in-flight", RemainQuota: 100}
+	require.NoError(t, DB.Create(&token).Error)
+	require.NoError(t, DB.Delete(&token).Error)
+	require.NoError(t, SettleWalletQuota(user.Id, 40, &SettlementToken{ID: token.Id, Key: token.Key}))
+	assert.Equal(t, 60, getUserQuotaFromDB(t, user.Id))
+	var stored Token
+	require.NoError(t, DB.Unscoped().First(&stored, token.Id).Error)
+	assert.True(t, stored.DeletedAt.Valid)
+	assert.Equal(t, 40, stored.UsedQuota)
 }
 
 func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {

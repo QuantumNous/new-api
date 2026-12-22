@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"net/http/httptest"
@@ -90,6 +93,149 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db, logDB)
+			t.Run("settlement", runSettlementFailureCases)
+		})
+	}
+}
+
+// Let the real database commit, then lose the acknowledgement on the way back.
+type lostCommitPool struct{ *sql.DB }
+type lostCommitTx struct{ *sql.Tx }
+
+func (p lostCommitPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := p.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &lostCommitTx{tx}, nil
+}
+
+func (tx lostCommitTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	return errors.New("lost commit acknowledgement")
+}
+
+// Inject the error after the SQL update but before the transaction commits.
+func failSettlementTokenWrites(t *testing.T, once bool) error {
+	t.Helper()
+	writeErr := errors.New("token write failed")
+	const callback = "fail_settlement_token"
+	updates := model.DB.Callback().Update()
+	failed := false
+	require.NoError(t, updates.After("gorm:update").Before("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*model.Token); ok && (!once || !failed) {
+			failed = true
+			tx.AddError(writeErr)
+		}
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, updates.Remove(callback))
+		assert.True(t, failed)
+	})
+	return writeErr
+}
+
+func runSettlementFailureCases(t *testing.T) {
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.UserSubscription{}))
+	const initial, reserved = 50_000, 5_000
+	for _, tc := range []struct {
+		name         string
+		actual       int
+		subscription bool
+		lostCommit   bool
+		noSession    bool
+	}{
+		{name: "wallet charge", actual: 15_000},
+		{name: "wallet refund", actual: 2_000},
+		{name: "capped subscription", actual: 15_000, subscription: true},
+		{name: "commit acknowledgement lost", actual: 15_000, lostCommit: true},
+		{name: "without session", actual: 15_000, noSession: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := model.User{Username: "settlement-failure", Quota: initial}
+			require.NoError(t, db.Create(&user).Error)
+			t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&user).Error) })
+			token := model.Token{UserId: user.Id, Key: "settlement-failure", RemainQuota: initial}
+			require.NoError(t, db.Create(&token).Error)
+			t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&token).Error) })
+
+			ctx := newBillingTestContext(t)
+			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ForcePreConsume: true}
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
+			if tc.noSession {
+				info.BillingSource = BillingSourceWallet
+			} else if tc.subscription {
+				sub := model.UserSubscription{UserId: user.Id, AmountTotal: 12_000, AmountUsed: reserved}
+				require.NoError(t, db.Create(&sub).Error)
+				t.Cleanup(func() { require.NoError(t, db.Delete(&sub).Error) })
+				require.NoError(t, PreConsumeTokenQuota(info, reserved))
+				session := &BillingSession{
+					relayInfo: info, preConsumedQuota: reserved, tokenConsumed: reserved,
+					funding: &SubscriptionFunding{subscriptionId: sub.Id, preConsumed: reserved},
+				}
+				session.syncRelayInfo()
+				info.Billing = session
+			} else {
+				require.Nil(t, PreConsumeBilling(ctx, reserved, info))
+			}
+
+			if tc.lostCommit {
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				original := db.Statement.ConnPool
+				t.Cleanup(func() { db.Statement.ConnPool = original })
+				db.Statement.ConnPool = &lostCommitPool{sqlDB}
+				err = SettleBilling(ctx, info, tc.actual)
+				db.Statement.ConnPool = original
+				require.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
+				require.ErrorIs(t, info.Billing.Settle(tc.actual), model.ErrSettlementCommitUnknown)
+				assert.False(t, info.Billing.NeedsRefund())
+				assert.Equal(t, initial-tc.actual, getUserQuota(t, user.Id))
+				assert.Equal(t, tc.actual, getTokenUsedQuota(t, token.Id))
+				return
+			}
+
+			t.Run("write failure", func(t *testing.T) {
+				writeErr := failSettlementTokenWrites(t, false)
+				require.ErrorIs(t, SettleBilling(ctx, info, tc.actual), writeErr)
+			})
+			if tc.noSession {
+				assert.Equal(t, initial, getUserQuota(t, user.Id))
+				assert.Zero(t, getTokenUsedQuota(t, token.Id))
+				return
+			}
+			assert.False(t, info.Billing.NeedsRefund())
+			assert.Zero(t, info.SubscriptionPostDelta)
+			assert.Equal(t, initial-reserved, getTokenRemainQuota(t, token.Id))
+			assert.Equal(t, reserved, getTokenUsedQuota(t, token.Id))
+			if tc.subscription {
+				assert.EqualValues(t, reserved, getSubscriptionUsed(t, info.SubscriptionId))
+			} else {
+				assert.Equal(t, initial-reserved, getUserQuota(t, user.Id))
+			}
+
+			info.Billing.Refund(ctx)
+			require.Error(t, info.Billing.Settle(reserved))
+			require.NoError(t, info.Billing.ReserveBeforeSubmit(tc.actual+reserved))
+			assert.Equal(t, reserved, info.Billing.GetPreConsumedQuota())
+			done := make(chan error, 1)
+			go func() { done <- info.Billing.Settle(tc.actual) }()
+			err := info.Billing.Settle(tc.actual)
+			require.NoError(t, <-done)
+			require.NoError(t, err)
+			assert.Equal(t, initial-tc.actual, getTokenRemainQuota(t, token.Id))
+			assert.Equal(t, tc.actual, getTokenUsedQuota(t, token.Id))
+			if tc.subscription {
+				assert.EqualValues(t, 12_000, getSubscriptionUsed(t, info.SubscriptionId))
+				assert.EqualValues(t, 7_000, info.SubscriptionPostDelta)
+				assert.Equal(t, initial, getUserQuota(t, user.Id))
+			} else {
+				assert.Equal(t, initial-tc.actual, getUserQuota(t, user.Id))
+			}
 		})
 	}
 }
@@ -115,6 +261,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		want                                      int
 		unit                                      billingexpr.BillingUnit
 		requestedImages, actualImages             int
+		transientFailure, persistentFailure       bool
 	}{
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
@@ -134,6 +281,8 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		{name: "realtime records actual expression inputs", expression: imageExpression, estimate: 10000, usage: imageUsage, realtime: true, want: 4000, unit: billingexpr.BillingUnitToken},
 		{name: "image cache insufficient wallet never reserves tokens", expression: imageExpression, estimate: 10000, insufficient: true},
 		{name: "image quantity refunds missing images", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, actualImages: 2, want: 40000, unit: billingexpr.BillingUnitRequest},
+		{name: "transient token failure recovers before logging", expression: flat + " * image_count", requestedImages: 1, actualImages: 3, transientFailure: true, want: 15000, unit: billingexpr.BillingUnitRequest},
+		{name: "rolled back charge logs only the reservation", expression: flat + " * image_count", requestedImages: 1, actualImages: 3, persistentFailure: true, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "image quantity keeps request when actual missing", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, want: 60000, unit: billingexpr.BillingUnitRequest},
 		{name: "image quantity zero price stays free", expression: `tier("image", fixed(0)) * image_count`, requestedImages: 3, actualImages: 2, unit: billingexpr.BillingUnitRequest},
 		{name: "image quantity failure refunds reservation", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, refund: true},
@@ -237,6 +386,9 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 					}
 				} else {
 					info.UpdateImageCount(int64(tc.actualImages))
+					if tc.transientFailure || tc.persistentFailure {
+						failSettlementTokenWrites(t, tc.transientFailure)
+					}
 					if tc.tool {
 						info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{"fixed_billing_tool": {CallCount: 1}}}
 					}
@@ -249,7 +401,9 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 					} else {
 						PostTextConsumeQuota(ctx, info, tc.usage, nil)
 					}
-					require.NoError(t, info.Billing.Settle(tc.want), "a repeated settlement must not charge again")
+					if !tc.persistentFailure {
+						require.NoError(t, info.Billing.Settle(tc.want), "a repeated settlement must not charge again")
+					}
 					var log model.Log
 					require.NoError(t, logDB.Where("user_id = ?", user.Id).Take(&log).Error)
 					assert.Equal(t, tc.want, log.Quota)
@@ -257,6 +411,18 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 					assert.NotContains(t, log.Content, "nothing was charged")
 					var other map[string]any
 					require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+					if tc.persistentFailure || tc.transientFailure {
+						assert.EqualValues(t, tc.want, getChannelUsedQuota(t, channel.Id))
+						admin, ok := other["admin_info"].(map[string]any)
+						require.True(t, ok)
+						if tc.persistentFailure {
+							assert.Equal(t, map[string]any{
+								"expected_quota": 15000.0, "pre_consumed_quota": 5000.0, "commit_unknown": false,
+							}, admin["settlement_failure"])
+						} else {
+							assert.NotContains(t, admin, "settlement_failure")
+						}
+					}
 					assert.Equal(t, string(tc.unit), other["billing_unit"])
 					if tc.requestedImages > 0 {
 						count := tc.actualImages
@@ -958,12 +1124,14 @@ func TestPostTextConsumeQuotaBillsOpenAI12hCacheWrites(t *testing.T) {
 				info.TieredBillingSnapshot = makeSnapshot(tc.expr, 1, 0, 0)
 			}
 
+			before := getUserQuota(t, userID)
 			PostTextConsumeQuota(ctx, info, usage, nil)
 
 			log := getLastLog(t)
 			require.NotNil(t, log)
 			// 1000 input + 4000 cached + 3000 30m + 4000 12h writes = $0.1515.
 			assert.Equal(t, 75750, log.Quota)
+			assert.Equal(t, before-75750, getUserQuota(t, userID))
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
 			assert.Equal(t, float64(7000), other["cache_creation_tokens"])
