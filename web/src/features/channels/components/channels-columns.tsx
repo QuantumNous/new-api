@@ -75,6 +75,7 @@ import {
   formatRelativeTime,
   formatResponseTime,
   getBalanceVariant,
+  getChannelRequestIndicators,
   getChannelTypeIcon,
   getChannelTypeLabel,
   getResponseTimeConfig,
@@ -777,9 +778,8 @@ export function useChannelsColumns(
           }
 
           // Regular channel row
-          const settings = parseChannelSettings(channel.setting)
-          const isPassThrough = settings.pass_through_body_enabled === true
-          const hasParamOverride = Boolean(channel.param_override?.trim())
+          const { isPassThrough, hasParamOverride } =
+            getChannelRequestIndicators(channel)
 
           return (
             <div className='flex max-w-full min-w-0 items-center gap-2'>

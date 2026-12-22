@@ -17,7 +17,7 @@ import (
 
 func seedSensitiveChannel(t *testing.T) *model.Channel {
 	t.Helper()
-	setting := `{"task_plugin_key":"review-vendor","proxy":"http://proxyuser:proxypass@127.0.0.1:8080","system_prompt":"setting-secret"}`
+	setting := `{"task_plugin_key":"review-vendor","pass_through_body_enabled":true,"proxy":"http://proxyuser:proxypass@127.0.0.1:8080","system_prompt":"setting-secret"}`
 	headerOverride := `{"X-Custom-Auth":"Bearer literal-super-secret"}`
 	paramOverride := `{"api_key":"param-secret"}`
 	otherSettings := `{"upstream_model_update_check_enabled":true,"upstream_model_update_last_detected_models":["new-model"],"upstream_model_update_last_removed_models":["old-model"],"plugin_config":{"password":"plugin-secret"},"advanced_custom":{"routes":[{"auth":{"type":"header","name":"X-Key","value":"advanced-secret"}}]}}`
@@ -82,6 +82,8 @@ func TestChannelReadHidesSensitiveFieldsFromReadersWithoutSensitiveWrite(t *test
 			assert.Contains(t, adminRaw, "secret-channel")
 			assertNoChannelSecrets(t, adminRaw)
 			assert.Contains(t, adminRaw, "review-vendor")
+			assert.Contains(t, adminRaw, `pass_through_body_enabled\":true`)
+			assert.Contains(t, adminRaw, `has_param_override\":true`)
 			assert.Contains(t, adminRaw, "new-model")
 			assert.Contains(t, adminRaw, "old-model")
 
@@ -148,12 +150,12 @@ func TestManageMultiKeysDoesNotReturnShortKeyPreview(t *testing.T) {
 	channel := &model.Channel{
 		Type:   1,
 		Name:   "multi-key-short",
-		Key:    "shortkey1\nthis-is-a-longer-key-value",
+		Key:    "shortkey1\nthis-is-a-longer-key-value\n多字节验证用例-12345678901234567890",
 		Models: "gpt-4o",
 		Group:  "default",
 		ChannelInfo: model.ChannelInfo{
 			IsMultiKey:   true,
-			MultiKeySize: 2,
+			MultiKeySize: 3,
 		},
 	}
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -171,6 +173,7 @@ func TestManageMultiKeysDoesNotReturnShortKeyPreview(t *testing.T) {
 	assert.Contains(t, raw, `"success":true`)
 	assert.NotContains(t, raw, "shortkey1")
 	assert.NotContains(t, raw, "shor")
+	assert.NotContains(t, raw, "多字节验")
 	assert.Contains(t, raw, `"key_preview":"********"`)
 	assert.NotContains(t, raw, "this-is-a-longer-key-value")
 	assert.Contains(t, raw, "this-is-a-...")

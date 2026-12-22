@@ -110,6 +110,8 @@ export type Channel = z.infer<typeof channelSchema>
 // ============================================================================
 
 export interface ChannelSettings {
+  /** Read-only indicator when the parameter override itself is hidden. */
+  has_param_override?: boolean
   task_plugin_key?: string
   task_extend_plugin_keys?: string[]
   /** Request processing instance ids, in the order they run. */

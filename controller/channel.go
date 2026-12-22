@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -91,9 +92,10 @@ func prepareChannelResponse(c *gin.Context, channels ...*model.Channel) {
 	}
 }
 
-// Only expose the identifiers used by plugin actions and staged model updates.
+// Keep the plugin identities, request indicators and staged model metadata.
 // Do not call GetSetting or GetOtherSettings here: they can write back on invalid JSON.
 func redactChannelSettings(channel *model.Channel) {
+	hasParamOverride := channel.ParamOverride != nil && strings.TrimSpace(*channel.ParamOverride) != ""
 	channel.ParamOverride = nil
 	channel.HeaderOverride = nil
 	channel.Other = ""
@@ -108,12 +110,20 @@ func redactChannelSettings(channel *model.Channel) {
 	setting, settings := channel.Setting, channel.OtherSettings
 	channel.Setting = nil
 	channel.OtherSettings = ""
-	var bindings struct {
-		TaskPluginKey        string   `json:"task_plugin_key,omitempty"`
-		TaskExtendPluginKeys []string `json:"task_extend_plugin_keys,omitempty"`
+	type channelReadSetting struct {
+		PassThroughBodyEnabled bool     `json:"pass_through_body_enabled,omitempty"`
+		HasParamOverride       bool     `json:"has_param_override,omitempty"`
+		TaskPluginKey          string   `json:"task_plugin_key,omitempty"`
+		TaskExtendPluginKeys   []string `json:"task_extend_plugin_keys,omitempty"`
 	}
-	if setting != nil && common.UnmarshalJsonStr(*setting, &bindings) == nil {
-		if data, err := common.Marshal(bindings); err == nil {
+	var visible channelReadSetting
+	if setting != nil && common.UnmarshalJsonStr(*setting, &visible) != nil {
+		// A malformed value may have populated only part of the struct.
+		visible = channelReadSetting{}
+	}
+	visible.HasParamOverride = hasParamOverride
+	if setting != nil || hasParamOverride {
+		if data, err := common.Marshal(visible); err == nil {
 			channel.Setting = common.GetPointer(string(data))
 		}
 	}
@@ -2053,8 +2063,8 @@ func ManageMultiKeys(c *gin.Context) {
 			keyPreview := "********"
 			if preview, ok := service.PluginCredentialPreview(key); ok {
 				keyPreview = preview
-			} else if chars := []rune(key); len(chars) > 20 {
-				keyPreview = string(chars[:10]) + "..."
+			} else if utf8.RuneCountInString(key) > 20 && utf8.ValidString(key[:10]) {
+				keyPreview = key[:10] + "..."
 			}
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{

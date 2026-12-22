@@ -290,6 +290,18 @@ export function parseChannelSettings(
   }
 }
 
+export function getChannelRequestIndicators(
+  channel: Pick<Channel, 'setting' | 'param_override'>
+) {
+  const settings = parseChannelSettings(channel.setting)
+  return {
+    isPassThrough: settings.pass_through_body_enabled === true,
+    hasParamOverride:
+      settings.has_param_override === true ||
+      Boolean(channel.param_override?.trim()),
+  }
+}
+
 /**
  * Parse channel other settings JSON
  */
