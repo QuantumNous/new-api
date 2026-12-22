@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/ai360"
 	"github.com/QuantumNous/new-api/relay/channel/lingyiwanwu"
+	"github.com/QuantumNous/new-api/relay/channel/opencode"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
@@ -245,6 +246,11 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 		}
 		if header.Get("X-OpenRouter-Title") == "" {
 			header.Set("X-OpenRouter-Title", "New API")
+		}
+	}
+	if info.ChannelType == constant.ChannelTypeOpenCode && c != nil && c.Request != nil {
+		if session := strings.TrimSpace(c.Request.Header.Get("x-opencode-session")); session != "" {
+			header.Set("X-Opencode-Session", session)
 		}
 	}
 	return nil
@@ -807,6 +813,8 @@ func (a *Adaptor) GetModelList() []string {
 		return xinference.ModelList
 	case constant.ChannelTypeOpenRouter:
 		return openrouter.ModelList
+	case constant.ChannelTypeOpenCode:
+		return opencode.ModelList
 	default:
 		return ModelList
 	}
@@ -824,6 +832,8 @@ func (a *Adaptor) GetChannelName() string {
 		return xinference.ChannelName
 	case constant.ChannelTypeOpenRouter:
 		return openrouter.ChannelName
+	case constant.ChannelTypeOpenCode:
+		return opencode.ChannelName
 	default:
 		return ChannelName
 	}
