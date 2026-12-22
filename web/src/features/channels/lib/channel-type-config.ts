@@ -56,7 +56,6 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
     icon: 'OpenCode',
     hints: {
       key: 'OpenCode API Key',
-      models: 'Use model IDs from OpenCode',
     },
   },
   [CHANNEL_TYPE_SGLANG]: {

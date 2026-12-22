@@ -165,6 +165,7 @@ describe('OpenCode channel', () => {
     expect(getChannelTypeIcon(CHANNEL_TYPE_OPENCODE)).toBe('OpenCode')
     expect(getChannelTypeConfig(CHANNEL_TYPE_OPENCODE).icon).toBe('OpenCode')
     expect(getChannelTypeConfig(CHANNEL_TYPE_OPENCODE).name).toBe('OpenCode')
+    expect(getKeyPromptForType(CHANNEL_TYPE_OPENCODE)).toBe('OpenCode API Key')
   })
 })
 

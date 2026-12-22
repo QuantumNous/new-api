@@ -112,7 +112,6 @@ export const STATIC_I18N_KEYS = [
   'vLLM API key, or EMPTY if authentication is disabled',
   'OpenCode',
   'OpenCode API Key',
-  'Use model IDs from OpenCode',
   'Connect to OpenCode model inference services',
 
   'Price per image',

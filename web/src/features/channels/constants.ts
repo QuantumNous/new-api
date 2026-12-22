@@ -583,6 +583,7 @@ export const TYPE_TO_KEY_PROMPT: Record<number, string> = {
   60: 'Enter API key for this channel',
   62: 'vLLM API key, or EMPTY if authentication is disabled',
   63: 'SGLang API key, or EMPTY if authentication is disabled',
+  64: 'OpenCode API Key',
 }
 
 export const CHANNEL_TYPE_WARNINGS: Record<number, string> = {
