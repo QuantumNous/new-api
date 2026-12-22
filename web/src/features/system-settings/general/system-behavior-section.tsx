@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { Link } from '@tanstack/react-router'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -133,7 +134,23 @@ export function SystemBehaviorSection({
                 <SettingsSwitchContent>
                   <FormLabel>{t('Self-Use Mode')}</FormLabel>
                   <FormDescription>
-                    {t('Optimize system for self-hosted single-user usage')}
+                    <span className='block'>
+                      {t('Optimize system for self-hosted single-user usage')}
+                    </span>
+                    {t(
+                      'For all users, requests that use ratio-based billing without a configured model ratio deduct site quota using the default input ratio of 37.5.'
+                    )}
+                    <span className='mt-1 block'>
+                      <Link
+                        to='/system-settings/billing/$section'
+                        params={{ section: 'model-pricing' }}
+                        className='text-primary underline underline-offset-4'
+                      >
+                        {t('Model Pricing')}
+                      </Link>
+                      {' → '}
+                      {t('Unset price models')}
+                    </span>
                   </FormDescription>
                 </SettingsSwitchContent>
                 <FormControl>
