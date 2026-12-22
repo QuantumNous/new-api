@@ -107,6 +107,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 			}
 			return false
 		}
+		info.SendResponseCount++
 		return true
 	}
 	failResponsesStream := func(err error) bool {
@@ -153,6 +154,11 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return sendChunk(geminiResponse)
 	})
 	if streamAPIError != nil {
+		// Nothing reached the client yet: return the error instead of a
+		// response.failed event, so the request is not billed.
+		if info.SendResponseCount == 0 {
+			return usage, streamAPIError
+		}
 		if failResponsesStream(streamAPIError) && streamErr == nil {
 			return usage, nil
 		}
