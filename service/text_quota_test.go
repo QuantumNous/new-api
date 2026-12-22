@@ -1705,3 +1705,55 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
 }
+
+// TestPassthroughPerCallBillingFlagKeepsPriceWithoutUsage verifies that a
+// successful raw-passthrough per-call response keeps its configured price even
+// though it carries no token usage, while ordinary relays with missing usage
+// remain uncharged.
+func TestPassthroughPerCallBillingFlagKeepsPriceWithoutUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newRelayInfo := func(usePrice bool) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			OriginModelName: "mineru",
+			PriceData: hosttypes.PriceData{
+				ModelPrice: 0.1,
+				UsePrice:   usePrice,
+				GroupRatioInfo: hosttypes.GroupRatioInfo{
+					GroupRatio: 1,
+				},
+			},
+			StartTime: time.Now(),
+		}
+	}
+
+	// Ordinary UsePrice relay with no usage: quota stays zero (legacy behaviour).
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	summary := calculateTextQuotaSummary(c, newRelayInfo(true), &dto.Usage{})
+	require.Zero(t, summary.Quota)
+
+	// Successful per-call passthrough: keep the per-call price.
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("passthrough_per_call_billable", true)
+	summary = calculateTextQuotaSummary(c, newRelayInfo(true), &dto.Usage{})
+	require.Equal(t, 50000, summary.Quota)
+
+	// The flag must not turn a ratio-priced missing-usage relay into a paid
+	// call: with a nonzero model ratio the minimum-charge rule would otherwise
+	// charge one quota even though nothing was billable.
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("passthrough_per_call_billable", true)
+	ratioInfo := newRelayInfo(false)
+	ratioInfo.PriceData.ModelRatio = 1
+	summary = calculateTextQuotaSummary(c, ratioInfo, &dto.Usage{})
+	require.Zero(t, summary.Quota)
+
+	// A fixed-price passthrough keeps its configured price even when the model
+	// also carries a nonzero ratio (UsePrice takes precedence).
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("passthrough_per_call_billable", true)
+	flatWithRatio := newRelayInfo(true)
+	flatWithRatio.PriceData.ModelRatio = 1
+	summary = calculateTextQuotaSummary(c, flatWithRatio, &dto.Usage{})
+	require.Equal(t, 50000, summary.Quota)
+}
