@@ -76,7 +76,7 @@ func responsesArgumentsToClaudeInput(arguments string) map[string]any {
 	if strings.TrimSpace(arguments) == "" {
 		return input
 	}
-	if err := kitutil.Unmarshal([]byte(arguments), &input); err == nil && input != nil {
+	if err := kitutil.UnmarshalUseNumber([]byte(arguments), &input); err == nil && input != nil {
 		return input
 	}
 	return map[string]any{"input": arguments}
