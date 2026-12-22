@@ -96,13 +96,15 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		if !hmac.Equal([]byte(payload.SecretHash), []byte(secretHash)) {
 			return ErrTwoFASetupInvalid
 		}
-		if !common.ValidateTOTPCode(pending.Secret, cleanCode) {
-			return ErrTwoFACodeInvalid
-		}
-		if _, err := IncrementUserAuthVersionWithTx(tx, identity.UserID); err != nil {
+		accepted, err := pending.consumeTOTP(tx, cleanCode)
+		if err != nil {
 			return err
 		}
-		return tx.Model(&pending).Updates(map[string]any{"is_enabled": true, "failed_attempts": 0, "locked_until": nil}).Error
+		if !accepted {
+			return ErrTwoFACodeInvalid
+		}
+		_, err = IncrementUserAuthVersionWithTx(tx, identity.UserID)
+		return err
 	})
 	if errors.Is(err, ErrAuthFlowInvalid) || errors.Is(err, ErrAuthFlowExpired) || errors.Is(err, ErrAuthFlowConsumed) {
 		return ErrTwoFASetupInvalid
