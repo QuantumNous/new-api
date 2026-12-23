@@ -287,7 +287,7 @@ func TestStripeCreditedQuotaIncludesGroupRatio(t *testing.T) {
 	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeUSD
 	setting.StripeUnitPrice, setting.StripeMinTopUp = 1, 1
 	operation_setting.GetPaymentSetting().AmountDiscount = nil
-	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2,"free":0}`))
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"vip":2,"free":0,"bonus":4}`))
 	for _, amount := range []int64{2147, 2148} {
 		q, err := quoteStripeTopUp(amount, "vip")
 		require.NoError(t, err)
@@ -300,6 +300,12 @@ func TestStripeCreditedQuotaIncludesGroupRatio(t *testing.T) {
 	q, err = quoteStripeTopUp(1, "vip")
 	require.NoError(t, err)
 	assert.Equal(t, 3, q.creditQuota)
+	common.QuotaPerUnit = 0.25
+	q, err = quoteStripeTopUp(1, "bonus")
+	require.NoError(t, err)
+	assert.Equal(t, 1, q.creditQuota)
+	_, err = quoteStripeTopUp(1, "free")
+	require.Error(t, err)
 	common.QuotaPerUnit = common.MaxWalletQuota
 	_, err = quoteStripeTopUp(1, "vip")
 	require.Error(t, err)
@@ -407,7 +413,7 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_local"
 	common.QuotaPerUnit, setting.StripeUnitPrice, setting.StripeMinTopUp = 500000, 1, 1
-	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{100: 0.9, 1500000: 0.8}
+	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{100: 0.9, 200: 0.9, 1500000: 0.8}
 	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1,"vip":1.5}`))
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}))
@@ -417,11 +423,14 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	// Capture the SDK's actual form and calculate the subtotal as Stripe would.
 	forms := make(chan url.Values, 8)
 	var sessions atomic.Int64
+	expired := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/prices/price_local":
 			_, _ = io.WriteString(w, `{"id":"price_local","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"usd","unit_amount":100,"product":"prod_test","tax_behavior":"exclusive"}`)
+		case "GET /v1/prices/price_fraction":
+			_, _ = io.WriteString(w, `{"id":"price_fraction","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"usd","unit_amount":null,"unit_amount_decimal":"0.5","product":"prod_test","tax_behavior":"exclusive"}`)
 		case "POST /v1/checkout/sessions":
 			if r.ParseForm() != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -433,8 +442,13 @@ func TestStripeCheckoutQuote(t *testing.T) {
 			if r.PostForm.Get("line_items[0][price]") == "price_local" {
 				unit = 100
 			}
-			_, _ = fmt.Fprintf(w, `{"id":"cs_test_%d","currency":"usd","amount_subtotal":%d,"url":"https://example.invalid/pay"}`, sessions.Add(1), unit*quantity)
+			_, _ = fmt.Fprintf(w, `{"id":"cs_test_%d","status":"open","currency":"usd","amount_subtotal":%d,"url":"https://example.invalid/pay"}`, sessions.Add(1), unit*quantity)
 		default:
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/expire") {
+				expired <- r.URL.Path
+				_, _ = io.WriteString(w, `{"status":"expired"}`)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -454,18 +468,24 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, display, group string
+		price                float64
 		amount               int64
 		quote, inlineCents   string
 		credit               int
 	}{
-		{"discount", operation_setting.QuotaDisplayTypeUSD, "default", 100, "90.00", "9000", 50000000},
-		{"group and discount", operation_setting.QuotaDisplayTypeUSD, "vip", 100, "135.00", "13500", 75000000},
-		{"token minimum", operation_setting.QuotaDisplayTypeTokens, "default", 500000, "1.00", "", 500000},
-		{"fractional unit", operation_setting.QuotaDisplayTypeTokens, "default", 750000, "1.50", "150", 750000},
-		{"token discount", operation_setting.QuotaDisplayTypeTokens, "default", 1500000, "2.40", "240", 1500000},
+		{"discount", operation_setting.QuotaDisplayTypeUSD, "default", 1, 100, "90.00", "9000", 50000000},
+		{"group and discount", operation_setting.QuotaDisplayTypeUSD, "vip", 1, 100, "135.00", "13500", 75000000},
+		{"token minimum", operation_setting.QuotaDisplayTypeTokens, "default", 1, 500000, "1.00", "", 500000},
+		{"fractional unit", operation_setting.QuotaDisplayTypeTokens, "default", 1, 750000, "1.50", "150", 750000},
+		{"token discount", operation_setting.QuotaDisplayTypeTokens, "default", 1, 1500000, "2.40", "240", 1500000},
+		{"fractional price", operation_setting.QuotaDisplayTypeUSD, "default", 0.005, 200, "0.90", "90", 100000000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			operation_setting.GetGeneralSetting().QuotaDisplayType = tc.display
+			if tc.price != 1 {
+				setting.StripeUnitPrice, setting.StripePriceId = tc.price, "price_fraction"
+				t.Cleanup(func() { setting.StripeUnitPrice, setting.StripePriceId = 1, "price_local" })
+			}
 			require.NoError(t, db.Model(&user).Update("group", tc.group).Error)
 			require.JSONEq(t, fmt.Sprintf(`{"message":"success","data":%q}`, tc.quote), request(RequestStripeAmount, tc.amount))
 			require.Contains(t, request(RequestStripePay, tc.amount), "https://example.invalid/pay")
@@ -508,6 +528,8 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	setting.StripeUnitPrice = 2
 	assert.Contains(t, request(RequestStripePay, 750000), "Failed to start payment")
 	assert.Contains(t, request(RequestStripePay, 500000), "Failed to start payment")
+	require.Len(t, expired, 1)
+	assert.Equal(t, fmt.Sprintf("/v1/checkout/sessions/cs_test_%d/expire", sessions.Load()), <-expired)
 	// The wallet can fit the raw token amount but not the group-adjusted credit.
 	setting.StripeUnitPrice = 1
 	require.NoError(t, db.Model(&user).Updates(map[string]any{"group": "vip", "quota": common.MaxWalletQuota - 600000}).Error)
@@ -516,7 +538,7 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	}
 	var count int64
 	require.NoError(t, db.Model(&model.TopUp{}).Where("user_id = ?", user.Id).Count(&count).Error)
-	assert.Equal(t, int64(5), count)
+	assert.Equal(t, int64(6), count)
 }
 
 func TestStripeMinorAmount(t *testing.T) {

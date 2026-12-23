@@ -56,7 +56,7 @@ func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
 	if minimum := minimumTopUp(setting.StripeMinTopUp); amount < minimum {
 		return stripeTopUpQuote{}, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum})
 	}
-	q, err := parseTopUpQuantity(amount)
+	q, err := unroundedTopUpQuantity(amount)
 	if err != nil {
 		return stripeTopUpQuote{}, err
 	}
@@ -399,19 +399,26 @@ func stripeTradeNo(sessionID string) string {
 	return fmt.Sprintf("stripe_%x", common.Sha256Raw([]byte(sessionID))[:16])
 }
 
-// Stripe uses minor units. ISK and UGX require two trailing zeroes even
-// though their charges must be whole units. See https://docs.stripe.com/currencies.
-func stripeMinorAmount(amount decimal.Decimal, currency stripe.Currency) (int64, error) {
+// A Stripe Price may specify fractional minor units. Only a charge must
+// be integral. See https://docs.stripe.com/currencies.
+func stripeMinorUnits(amount decimal.Decimal, currency stripe.Currency) decimal.Decimal {
 	switch currency {
-	case "":
-		return 0, errors.New("missing Stripe currency")
 	case "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf":
+		return amount
 	default:
-		if (currency == "isk" || currency == "ugx") && !amount.IsInteger() {
-			return 0, errors.New("Stripe currency requires whole units")
-		}
-		amount = amount.Shift(2)
+		return amount.Shift(2)
 	}
+}
+
+func stripeMinorAmount(amount decimal.Decimal, currency stripe.Currency) (int64, error) {
+	if currency == "" {
+		return 0, errors.New("missing Stripe currency")
+	}
+	// ISK and UGX require two trailing zeroes even for whole-unit charges.
+	if (currency == "isk" || currency == "ugx") && !amount.IsInteger() {
+		return 0, errors.New("Stripe currency requires whole units")
+	}
+	amount = stripeMinorUnits(amount, currency)
 	if !amount.IsPositive() || !amount.IsInteger() || amount.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
 		return 0, errors.New("amount cannot be represented in Stripe currency")
 	}
@@ -437,8 +444,11 @@ func (q stripeTopUpQuote) lineItem(ctx context.Context) (*stripe.CheckoutSession
 		p.CustomUnitAmount != nil || p.TransformQuantity != nil || p.Product == nil || p.Product.ID == "" {
 		return nil, errors.New("Stripe top-up requires an active one-time per-unit price")
 	}
-	unit, err := stripeMinorAmount(q.unitPrice, p.Currency)
-	if err != nil || p.UnitAmount != unit {
+	unit := decimal.NewFromInt(p.UnitAmount)
+	if p.UnitAmountDecimal > 0 && !math.IsInf(p.UnitAmountDecimal, 0) {
+		unit = decimal.NewFromFloat(p.UnitAmountDecimal)
+	}
+	if !stripeMinorUnits(q.unitPrice, p.Currency).Equal(unit) {
 		return nil, errors.New("Stripe price differs from the configured top-up unit price")
 	}
 	total, err := stripeMinorAmount(q.total, p.Currency)
@@ -489,6 +499,14 @@ func createStripeTopUpSession(ctx context.Context, customerId, email string, quo
 	// Compare before customer-entered promotion codes and taxes.
 	expected, err := stripeMinorAmount(quote.total, checkout.Currency)
 	if err != nil || checkout.AmountSubtotal != expected {
+		if checkout.Status == stripe.CheckoutSessionStatusOpen {
+			client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
+			expire := &stripe.CheckoutSessionExpireParams{}
+			expire.Context = ctx
+			if _, expireErr := client.Expire(checkout.ID, expire); expireErr != nil {
+				return nil, fmt.Errorf("failed to expire Stripe Checkout with mismatched subtotal: %w", expireErr)
+			}
+		}
 		return nil, errors.New("Stripe Checkout subtotal differs from the top-up quote")
 	}
 	return checkout, nil
