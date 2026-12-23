@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,8 @@ func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
 
 	// 获取支付方式
-	payMethods := operation_setting.PayMethods
+	payMethods := slices.Clone(operation_setting.PayMethods)
+	stripeMin := minimumTopUp(setting.StripeMinTopUp)
 	if !complianceConfirmed {
 		payMethods = []map[string]string{}
 	}
@@ -38,8 +40,13 @@ func GetTopUpInfo(c *gin.Context) {
 	if isStripeTopUpEnabled() {
 		// 检查是否已经包含 Stripe
 		hasStripe := false
-		for _, method := range payMethods {
-			if method["type"] == "stripe" {
+		for i, method := range payMethods {
+			if method["type"] == model.PaymentMethodStripe {
+				configured, err := strconv.ParseInt(method["min_topup"], 10, 64)
+				if err != nil || configured < stripeMin {
+					payMethods[i] = maps.Clone(method)
+					payMethods[i]["min_topup"] = strconv.FormatInt(stripeMin, 10)
+				}
 				hasStripe = true
 				break
 			}
@@ -50,7 +57,7 @@ func GetTopUpInfo(c *gin.Context) {
 				"name":      "Stripe",
 				"type":      "stripe",
 				"color":     "#635BFF",
-				"min_topup": strconv.Itoa(setting.StripeMinTopUp),
+				"min_topup": strconv.FormatInt(stripeMin, 10),
 			}
 			payMethods = append(payMethods, stripeMethod)
 		}
@@ -117,7 +124,7 @@ func GetTopUpInfo(c *gin.Context) {
 		"creem_products":          setting.CreemProducts,
 		"pay_methods":             payMethods,
 		"min_topup":               minimumTopUp(operation_setting.MinTopUp),
-		"stripe_min_topup":        setting.StripeMinTopUp,
+		"stripe_min_topup":        stripeMin,
 		"waffo_min_topup":         setting.WaffoMinTopUp,
 		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,
 		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,

@@ -126,6 +126,45 @@ func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(`{"message":"error","data":"Top-up amount cannot exceed %d","message_key":"Top-up amount cannot exceed {{max}}","message_params":{"max":%d}}`, maxAmount, maxAmount), recorder.Body.String())
 }
 
+func TestStripeMinimumInTokenMode(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldMethods, oldMin := operation_setting.PayMethods, setting.StripeMinTopUp
+	oldKey, oldSecret, oldPrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	t.Cleanup(func() {
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		operation_setting.PayMethods, setting.StripeMinTopUp = oldMethods, oldMin
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = oldKey, oldSecret, oldPrice
+	})
+	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_local"
+	setting.StripeMinTopUp = 2
+	for _, tc := range []struct{ configured, want string }{
+		{"", "1000000"}, {"1", "1000000"}, {"2000000", "2000000"},
+	} {
+		operation_setting.PayMethods = nil
+		if tc.configured != "" {
+			operation_setting.PayMethods = []map[string]string{{"type": "stripe", "min_topup": tc.configured}}
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		GetTopUpInfo(c)
+		var response struct {
+			Data struct {
+				StripeMin int64               `json:"stripe_min_topup"`
+				Methods   []map[string]string `json:"pay_methods"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		assert.Equal(t, int64(1000000), response.Data.StripeMin)
+		require.NotEmpty(t, response.Data.Methods)
+		assert.Equal(t, tc.want, response.Data.Methods[0]["min_topup"])
+		if tc.configured != "" {
+			assert.Equal(t, tc.configured, operation_setting.PayMethods[0]["min_topup"])
+		}
+	}
+}
+
 func TestWaffoTopUpQuotes(t *testing.T) {
 	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
 	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
