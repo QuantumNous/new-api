@@ -155,7 +155,7 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 			_, err := cacheInitToken(token)
 			require.NoError(t, err)
 			// A reservation that has not reached this instance's queue or SQL.
-			result, err := cacheTryReserveUserQuota(user.Id, 20)
+			result, _, err := cacheTryReserveUserQuota(user.Id, 20)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, result)
 			result, err = cacheTryReserveTokenQuota(token.Id, token.Key, 20)
@@ -273,6 +273,32 @@ func TestSynchronousReserveCompensatesCacheWhenPersistenceFails(t *testing.T) {
 	require.NoError(t, cacheErr)
 	assert.Equal(t, 12, cachedToken.RemainQuota)
 	assert.Zero(t, cachedToken.UsedQuota)
+}
+
+func TestFailedWalletReservationDoesNotCreditReloadedBalance(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	server := useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 100)
+	require.NoError(t, populateUserCache(user))
+
+	// The replacement hash never saw the debit. Adding the reservation
+	// back to it would create spendable credit after an SQL failure.
+	const callback = "test:reload_wallet_before_failed_update"
+	updates := DB.Callback().Update()
+	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		server.FlushAll()
+		require.NoError(t, populateUserCache(user))
+		tx.AddError(gorm.ErrInvalidTransaction)
+	}))
+	t.Cleanup(func() { require.NoError(t, updates.Remove(callback)) })
+	ok, err := TryReserveUserQuota(user.Id, 60)
+	require.ErrorIs(t, err, gorm.ErrInvalidTransaction)
+	assert.False(t, ok)
+	balance, err := GetUserQuota(user.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, 100, balance)
+	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
 }
 
 func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.T) {
