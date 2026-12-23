@@ -337,6 +337,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var usage = &dto.Usage{}
 	var inlineOutput geminiInlineOutput
 	var hasBillableUsageMetadata bool
+	var downstreamStopped bool
 	var streamErr error
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	var grounding geminiGroundingCounter
@@ -385,6 +386,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 		if !callback(data, &geminiResponse) {
 			if isGeminiDownstreamStop(c, info) {
+				downstreamStopped = true
 				sr.Stop(nil)
 				return
 			}
@@ -417,7 +419,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// EOF without a finish reason can be a truncated response.
 		finished := end.EndReason == relaycommon.StreamEndReasonDone ||
 			(end.EndReason == relaycommon.StreamEndReasonEOF && end.Response == relaycommon.ResponseOutcomeCompleted)
-		if (finished && !end.HasErrors) || inlineOutput.rendered > int64(info.RequestedImageCount()) {
+		// The scanner can reach DONE or EOF with images still queued for a disconnected client.
+		canReduce := finished && !end.HasErrors && !downstreamStopped
+		if canReduce || inlineOutput.rendered > int64(info.RequestedImageCount()) {
 			info.UpdateImageCount(inlineOutput.rendered)
 		}
 	}
