@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
@@ -132,6 +133,9 @@ func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance
 			if utf8.RuneCountInString(name) > maxRequestPluginModelRunes {
 				return nil, common.NewMessage("Request plugin instance {{name}} has a model name longer than {{max}} characters", map[string]any{"name": instance.Name, "max": maxRequestPluginModelRunes})
 			}
+			if instance.PluginScope == nil && match.ValidateModelRule(name) != nil {
+				return nil, common.NewMessage("Request plugin instance {{name}} has an invalid model regex {{rule}}", map[string]any{"name": instance.Name, "rule": name})
+			}
 			if !slices.Contains(models, name) {
 				models = append(models, name)
 			}
@@ -165,7 +169,7 @@ func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance
 				declared = plugin.Meta.Scope
 			}
 			confirmsDeclared := declared != nil && instance.PluginScope.Equal(declared.Models, declared.ChannelTypes)
-			keepsSaved := saved.PluginScope != nil && saved.PluginScope.Equal(instance.PluginScope.Models, instance.PluginScope.ChannelTypes)
+			keepsSaved := saved.Plugin == instance.Plugin && saved.PluginScope != nil && saved.PluginScope.Equal(instance.PluginScope.Models, instance.PluginScope.ChannelTypes)
 			if !confirmsDeclared && !keepsSaved {
 				return nil, common.NewMessage("Plugin {{plugin}} changed where it runs; review it again before saving", map[string]any{"plugin": instance.Plugin})
 			}

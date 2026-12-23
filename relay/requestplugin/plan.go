@@ -215,10 +215,8 @@ func (p *Plan) scope(stage, group, model string, channelType int, bound []string
 		if plugin := p.plugins[instance.Plugin]; plugin == nil && stage != StageIngress || plugin != nil && !slices.Contains(plugin.TransformHooks(), stage) {
 			return
 		}
-		// The models are matched without the @ modifiers of the client's
-		// name, and as written for a model whose real name has an @. Those
-		// of a plugin scope instance come from its scope alone.
-		if instance.PluginScope == nil && len(instance.Models) > 0 && !slices.Contains(instance.Models, base) && !slices.Contains(instance.Models, model) {
+		// A plugin scope instance takes its models from its scope alone.
+		if instance.PluginScope == nil && !instance.MatchesModel(model, base) {
 			return
 		}
 		scoped = append(scoped, instance)

@@ -5573,6 +5573,7 @@
     "Request plugin instance {{name}} has an empty group": "リクエスト処理インスタンス {{name}} に空のグループがあります",
     "Request plugin instance {{name}} has an empty model name": "リクエスト処理インスタンス {{name}} に空のモデル名があります",
     "Request plugin instance {{name}} has an invalid config: {{error}}": "リクエスト処理インスタンス {{name}} の設定が無効です：{{error}}",
+    "Request plugin instance {{name}} has an invalid model regex {{rule}}": "リクエスト処理インスタンス {{name}} のモデルの正規表現 {{rule}} が無効です",
     "Request plugin instance {{name}} lists more than {{max}} models": "リクエスト処理インスタンス {{name}} で選んだモデルが {{max}} 個を超えています",
     "Request plugin instance id {{id}} is used more than once": "リクエスト処理インスタンス ID {{id}} が重複しています",
     "Request plugin instance names must be 1 to 64 characters": "リクエスト処理インスタンスの名前は 1〜64 文字にしてください",

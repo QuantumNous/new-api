@@ -131,6 +131,90 @@ func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(`{"message":"error","data":"Top-up amount cannot exceed %d","message_key":"Top-up amount cannot exceed {{max}}","message_params":{"max":%d}}`, maxAmount, maxAmount), recorder.Body.String())
 }
 
+func TestStripeMinimumInTokenMode(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldMethods, oldMin := operation_setting.PayMethods, setting.StripeMinTopUp
+	oldKey, oldSecret, oldPrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	t.Cleanup(func() {
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		operation_setting.PayMethods, setting.StripeMinTopUp = oldMethods, oldMin
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = oldKey, oldSecret, oldPrice
+	})
+	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_local"
+	setting.StripeMinTopUp = 2
+	for _, tc := range []struct{ configured, want string }{
+		{"", "1000000"}, {"1", "1000000"}, {"2000000", "2000000"},
+	} {
+		operation_setting.PayMethods = nil
+		if tc.configured != "" {
+			operation_setting.PayMethods = []map[string]string{{"type": "stripe", "min_topup": tc.configured}}
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		GetTopUpInfo(c)
+		var response struct {
+			Data struct {
+				StripeMin int64               `json:"stripe_min_topup"`
+				Methods   []map[string]string `json:"pay_methods"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		assert.Equal(t, int64(1000000), response.Data.StripeMin)
+		require.NotEmpty(t, response.Data.Methods)
+		assert.Equal(t, tc.want, response.Data.Methods[0]["min_topup"])
+		if tc.configured != "" {
+			assert.Equal(t, tc.configured, operation_setting.PayMethods[0]["min_topup"])
+		}
+	}
+}
+
+func TestWaffoTopUpQuotes(t *testing.T) {
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldPancakePrice, oldPancakeMin := setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp
+	oldUnit, oldMin, oldCurrency := setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency
+	oldDiscounts, oldRatio := operation_setting.GetPaymentSetting().AmountDiscount, common.TopupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency = oldUnit, oldMin, oldCurrency
+		setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = oldPancakePrice, oldPancakeMin
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
+	})
+	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
+	setting.WaffoUnitPrice, setting.WaffoMinTopUp = 1, 200000
+	setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = 1, 500000
+	operation_setting.GetPaymentSetting().AmountDiscount = nil
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1}`))
+	db := setupModelListControllerTestDB(t)
+	user := model.User{Username: "waffo-currency", Group: "default"}
+	require.NoError(t, db.Create(&user).Error)
+	request := func(handler gin.HandlerFunc, amount int) string {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":%d}`, amount)))
+		handler(c)
+		return rec.Body.String()
+	}
+	info := request(GetTopUpInfo, 0)
+	assert.Contains(t, info, `"waffo_min_topup":200000`)
+	assert.Contains(t, info, `"waffo_pancake_min_topup":500000`)
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 499999), "cannot be less than 500000")
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 500000), `"data":"1.00"`)
+	setting.WaffoCurrency = "USD"
+	assert.Contains(t, request(RequestWaffoAmount, 199999), "cannot be less than 200000")
+	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"1.50"`)
+	setting.WaffoCurrency = "JPY"
+	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"2"`)
+	assert.Contains(t, request(RequestWaffoAmount, 200000), "Payment amount is too low")
+}
+
 func TestRequestAmountRejectsTopUpThatWouldOverflowWallet(t *testing.T) {
 	oldQuotaPerUnit := common.QuotaPerUnit
 	oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
@@ -264,16 +348,6 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		var order model.TopUp
 		require.NoError(t, db.Last(&order).Error)
 		assert.Equal(t, 1.5, order.Money)
-		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
-		require.NoError(t, err)
-		var items []struct {
-			Amount  float64 `json:"amount"`
-			TradeNo string  `json:"trade_no"`
-		}
-		require.NoError(t, common.Unmarshal(history, &items))
-		require.Len(t, items, 1)
-		assert.Equal(t, 1.5, items[0].Amount)
-		assert.Equal(t, order.TradeNo, items[0].TradeNo)
 		if manual {
 			// The credit must not depend on a later change of the display type or rate.
 			common.QuotaPerUnit = 1000000
@@ -289,6 +363,19 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		assert.True(t, done)
 		require.NoError(t, db.First(&user, user.Id).Error)
 		assert.Equal(t, before+750000, user.Quota)
+		require.NoError(t, db.First(&order, order.Id).Error)
+		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
+		require.NoError(t, err)
+		var items []struct {
+			Amount      float64 `json:"amount"`
+			CreditQuota int     `json:"credit_quota"`
+			TradeNo     string  `json:"trade_no"`
+		}
+		require.NoError(t, common.Unmarshal(history, &items))
+		require.Len(t, items, 1)
+		assert.Equal(t, 1.5, items[0].Amount)
+		assert.Equal(t, 750000, items[0].CreditQuota)
+		assert.Equal(t, order.TradeNo, items[0].TradeNo)
 	}
 	common.QuotaPerUnit = 500000
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
@@ -305,7 +392,7 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
 	oldKey, oldSecret, oldPrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
 	oldUnit, oldMin := setting.StripeUnitPrice, setting.StripeMinTopUp
-	oldDiscounts, oldMethods := operation_setting.GetPaymentSetting().AmountDiscount, operation_setting.PayMethods
+	oldDiscounts := operation_setting.GetPaymentSetting().AmountDiscount
 	oldRatio, oldBackend := common.TopupGroupRatio2JSONString(), stripe.GetBackend(stripe.APIBackend)
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
@@ -313,7 +400,7 @@ func TestStripeCheckoutQuote(t *testing.T) {
 		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
 		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = oldKey, oldSecret, oldPrice
 		setting.StripeUnitPrice, setting.StripeMinTopUp = oldUnit, oldMin
-		operation_setting.GetPaymentSetting().AmountDiscount, operation_setting.PayMethods = oldDiscounts, oldMethods
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
 		stripe.SetBackend(stripe.APIBackend, oldBackend)
 		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
 	})
@@ -397,7 +484,12 @@ func TestStripeCheckoutQuote(t *testing.T) {
 			var order model.TopUp
 			require.NoError(t, db.Where("user_id = ?", user.Id).Last(&order).Error)
 			assert.Equal(t, stripeTradeNo(fmt.Sprintf("cs_test_%d", sessions.Load())), order.TradeNo)
+			// History and fulfillment must both honor the original quote.
+			common.QuotaPerUnit = 1000000
+			t.Cleanup(func() { common.QuotaPerUnit = 500000 })
 			history := topUpHistory([]*model.TopUp{&order})
+			require.NotNil(t, history[0].CreditQuota)
+			assert.Equal(t, tc.credit, *history[0].CreditQuota)
 			assert.Equal(t, tc.quote, fmt.Sprintf("%.2f", history[0].Money))
 			assert.Equal(t, float64(tc.credit)/500000, history[0].Amount)
 			before := user.Quota
@@ -408,11 +500,6 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	}
 
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
-	operation_setting.PayMethods = []map[string]string{{"type": "stripe", "min_topup": "1"}}
-	info := request(GetTopUpInfo, 0)
-	assert.Contains(t, info, `"stripe_min_topup":500000`)
-	assert.Contains(t, info, `"min_topup":"500000"`)
-	assert.Equal(t, "1", operation_setting.PayMethods[0]["min_topup"])
 	assert.Contains(t, request(RequestStripeAmount, 5000000000), `"10000.00"`)
 	for _, handler := range []gin.HandlerFunc{RequestStripeAmount, RequestStripePay} {
 		assert.Contains(t, request(handler, 499999), "cannot be less than 500000")

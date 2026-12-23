@@ -861,6 +861,9 @@ func TestScopeManifestField(t *testing.T) {
 	}{
 		"models and channel types":   {manifest: `, scope: {models: ["gpt-4o", "claude"], channelTypes: [1, 14]}`, exports: ingress, scope: &TransformScope{Models: []string{"gpt-4o", "claude"}, ChannelTypes: []int{1, 14}}},
 		"models alone":               {manifest: `, scope: {models: ["gpt-4o"]}`, exports: ingress, scope: &TransformScope{Models: []string{"gpt-4o"}}},
+		"mixed model rules":          {manifest: `, scope: {models: ["claude", "re:^gpt-", "re:(?i)^vendor/[a-z]{2,4}$"]}`, exports: ingress, scope: &TransformScope{Models: []string{"claude", "re:^gpt-", "re:(?i)^vendor/[a-z]{2,4}$"}}},
+		"empty expression":           {manifest: `, scope: {models: ["re:"]}`, exports: ingress, message: "scope.models has an invalid model regex"},
+		"invalid expression":         {manifest: `, scope: {models: ["claude", "re:["], channelTypes: [1]}`, exports: ingress, message: "scope.models has an invalid model regex"},
 		"channel types alone":        {manifest: `, scope: {channelTypes: [3]}`, exports: ingress, scope: &TransformScope{ChannelTypes: []int{3}}},
 		"not declared":               {exports: ingress},
 		"every request":              {manifest: `, scope: {}`, exports: ingress, message: "plugin meta scope must list at least one model or channel type"},

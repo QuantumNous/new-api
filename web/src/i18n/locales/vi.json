@@ -5573,6 +5573,7 @@
     "Request plugin instance {{name}} has an empty group": "Phiên bản xử lý yêu cầu {{name}} có nhóm trống",
     "Request plugin instance {{name}} has an empty model name": "Phiên bản xử lý yêu cầu {{name}} có tên mô hình trống",
     "Request plugin instance {{name}} has an invalid config: {{error}}": "Phiên bản xử lý yêu cầu {{name}} có cấu hình không hợp lệ: {{error}}",
+    "Request plugin instance {{name}} has an invalid model regex {{rule}}": "Biểu thức chính quy {{rule}} cho tên mô hình không hợp lệ trong phiên bản plugin xử lý yêu cầu {{name}}",
     "Request plugin instance {{name}} lists more than {{max}} models": "Phiên bản xử lý yêu cầu {{name}} chọn hơn {{max}} mô hình",
     "Request plugin instance id {{id}} is used more than once": "ID phiên bản xử lý yêu cầu {{id}} bị dùng nhiều lần",
     "Request plugin instance names must be 1 to 64 characters": "Tên phiên bản xử lý yêu cầu phải dài từ 1 đến 64 ký tự",

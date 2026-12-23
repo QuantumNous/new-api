@@ -5573,6 +5573,7 @@
     "Request plugin instance {{name}} has an empty group": "У экземпляра обработки запросов {{name}} есть пустая группа",
     "Request plugin instance {{name}} has an empty model name": "У экземпляра обработки запросов {{name}} есть пустое имя модели",
     "Request plugin instance {{name}} has an invalid config: {{error}}": "У экземпляра обработки запросов {{name}} неверные настройки: {{error}}",
+    "Request plugin instance {{name}} has an invalid model regex {{rule}}": "В экземпляре плагина обработки запросов {{name}} задано недопустимое регулярное выражение для модели {{rule}}",
     "Request plugin instance {{name}} lists more than {{max}} models": "Экземпляр обработки запросов {{name}} выбирает больше {{max}} моделей",
     "Request plugin instance id {{id}} is used more than once": "ID экземпляра обработки запросов {{id}} используется несколько раз",
     "Request plugin instance names must be 1 to 64 characters": "Имя экземпляра обработки запросов должно содержать от 1 до 64 символов",
