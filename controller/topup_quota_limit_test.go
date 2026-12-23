@@ -393,6 +393,9 @@ func TestTokenTopUpSettlement(t *testing.T) {
 }
 
 func TestStripeCheckoutQuote(t *testing.T) {
+	oldAdaptor := stripeAdaptor
+	stripeAdaptor = &StripeAdaptor{}
+	t.Cleanup(func() { stripeAdaptor = oldAdaptor })
 	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
 	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
@@ -422,13 +425,19 @@ func TestStripeCheckoutQuote(t *testing.T) {
 
 	// Capture the SDK's actual form and calculate the subtotal as Stripe would.
 	forms := make(chan url.Values, 8)
-	var sessions atomic.Int64
+	var sessions, yenReads atomic.Int64
 	expired := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/prices/price_local":
 			_, _ = io.WriteString(w, `{"id":"price_local","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"usd","unit_amount":100,"product":"prod_test","tax_behavior":"exclusive"}`)
+		case "GET /v1/prices/price_restricted":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"No read permission"}}`)
+		case "GET /v1/prices/price_yen":
+			yenReads.Add(1)
+			_, _ = io.WriteString(w, `{"id":"price_yen","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"jpy","unit_amount":85,"product":"prod_test"}`)
 		case "GET /v1/prices/price_fraction":
 			_, _ = io.WriteString(w, `{"id":"price_fraction","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"usd","unit_amount":null,"unit_amount_decimal":"0.5","product":"prod_test","tax_behavior":"exclusive"}`)
 		case "POST /v1/checkout/sessions":
@@ -525,6 +534,22 @@ func TestStripeCheckoutQuote(t *testing.T) {
 		assert.Contains(t, request(handler, 499999), "cannot be less than 500000")
 		assert.Contains(t, request(handler, 5000000001), "cannot exceed 5000000000")
 	}
+	// Without Prices read permission the direct Price still works, while
+	// adjusted charges cannot be quoted or paid.
+	setting.StripeUnitPrice, setting.StripePriceId = 1.50, "price_restricted"
+	require.JSONEq(t, `{"message":"success","data":"1.50"}`, request(RequestStripeAmount, 500000))
+	assert.Contains(t, request(RequestStripeAmount, 750000), "Failed to start payment")
+	// With whole-yen prices, 1.5 units at 85 JPY cannot be charged as 127.50.
+	setting.StripeUnitPrice, setting.StripePriceId = 85, "price_yen"
+	for _, tokens := range []int64{750000, 1250000} {
+		assert.Contains(t, request(RequestStripeAmount, tokens), "Invalid top-up amount")
+	}
+	assert.Equal(t, int64(1), yenReads.Load())
+	assert.Contains(t, request(RequestStripePay, 750000), "Failed to start payment")
+	require.JSONEq(t, `{"message":"success","data":"85.00"}`, request(RequestStripeAmount, 500000))
+	setting.StripeUnitPrice, setting.StripePriceId = 1, "price_local"
+	require.JSONEq(t, `{"message":"success","data":"1.50"}`, request(RequestStripeAmount, 750000))
+
 	setting.StripeUnitPrice = 2
 	assert.Contains(t, request(RequestStripePay, 750000), "Failed to start payment")
 	assert.Contains(t, request(RequestStripePay, 500000), "Failed to start payment")

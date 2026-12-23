@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -42,6 +43,10 @@ type StripePayRequest struct {
 }
 
 type StripeAdaptor struct {
+	currencyMu sync.Mutex
+	priceID    string
+	currency   stripe.Currency
+	retryAfter time.Time
 }
 
 type stripeTopUpQuote struct {
@@ -101,7 +106,31 @@ func checkedStripeQuote(c *gin.Context, id int, amount int64, group string) (str
 	return quote, true
 }
 
-func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
+// A Price's currency is immutable. Keep only the current ID on this node
+// so editing a quantity does not trigger a Stripe call on every keystroke.
+// Checkout still verifies the actual subtotal independently of this cache.
+func (a *StripeAdaptor) previewCurrency(ctx context.Context) stripe.Currency {
+	a.currencyMu.Lock()
+	defer a.currencyMu.Unlock()
+	id := setting.StripePriceId
+	if id == a.priceID && (a.currency != "" || time.Now().Before(a.retryAfter)) {
+		return a.currency
+	}
+	// Share the lookup across previews even if the first one is superseded.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	p, err := stripeTopUpPrice(ctx, id)
+	a.priceID = id
+	if err != nil || p == nil || p.Currency == "" {
+		a.currency = ""
+		a.retryAfter = time.Now().Add(10 * time.Second)
+		return ""
+	}
+	a.currency = p.Currency
+	return a.currency
+}
+
+func (a *StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 	id := c.GetInt("id")
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
@@ -111,6 +140,21 @@ func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 	quote, ok := checkedStripeQuote(c, id, req.Amount, group)
 	if !ok {
 		return
+	}
+	if !quote.total.IsInteger() && isStripeTopUpEnabled() {
+		currency := a.previewCurrency(c.Request.Context())
+		// A direct Price ID works with a Checkout-only restricted key.
+		// An adjusted line item already requires read access to the Price.
+		if currency == "" && !quote.usesConfiguredPrice() {
+			paymentError(c, common.NewMessage("Failed to start payment"))
+			return
+		}
+		if currency != "" {
+			if _, err := stripeMinorAmount(quote.total, currency); err != nil {
+				paymentError(c, common.NewMessage("Invalid top-up amount"))
+				return
+			}
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": quote.total.StringFixed(2)})
 }
@@ -425,18 +469,30 @@ func stripeMinorAmount(amount decimal.Decimal, currency stripe.Currency) (int64,
 	return amount.IntPart(), nil
 }
 
+func stripeTopUpPrice(ctx context.Context, id string) (*stripe.Price, error) {
+	key := setting.StripeApiSecret
+	if id == "" || (!strings.HasPrefix(key, "sk_") && !strings.HasPrefix(key, "rk_")) {
+		return nil, errors.New("invalid Stripe price configuration")
+	}
+	client := price.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	params := &stripe.PriceParams{}
+	params.Context = ctx
+	return client.Get(id, params)
+}
+
+func (q stripeTopUpQuote) usesConfiguredPrice() bool {
+	return q.amount > 0 && q.unitPrice.Mul(decimal.NewFromInt(q.amount)).Equal(q.total)
+}
+
 func (q stripeTopUpQuote) lineItem(ctx context.Context) (*stripe.CheckoutSessionLineItemParams, error) {
 	priceID := setting.StripePriceId
 	// Ordinary whole-unit purchases keep using the configured Price directly.
-	if q.amount > 0 && q.unitPrice.Mul(decimal.NewFromInt(q.amount)).Equal(q.total) {
+	if q.usesConfiguredPrice() {
 		return &stripe.CheckoutSessionLineItemParams{Price: stripe.String(priceID), Quantity: stripe.Int64(q.amount)}, nil
 	}
 	// Use the adjusted total without changing the number of units purchased.
 	// Keep the configured product, currency and tax behavior for the inline price.
-	client := price.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
-	params := &stripe.PriceParams{}
-	params.Context = ctx
-	p, err := client.Get(priceID, params)
+	p, err := stripeTopUpPrice(ctx, priceID)
 	if err != nil {
 		return nil, err
 	}
