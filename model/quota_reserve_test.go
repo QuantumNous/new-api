@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
@@ -58,20 +59,17 @@ func getTokenFromDB(t *testing.T, id int) Token {
 func resetBatchUpdateTestState(t *testing.T) {
 	t.Helper()
 	oldBatchEnabled := common.BatchUpdateEnabled
-	common.BatchUpdateEnabled = false
-	for i := range BatchUpdateTypeCount {
-		batchUpdateLocks[i].Lock()
-		batchUpdateStores[i] = make(map[int]int)
-		batchUpdateLocks[i].Unlock()
+	reset := func(enabled bool) {
+		require.NoError(t, batchUpdateFlushLock.Acquire(context.Background(), 1))
+		defer batchUpdateFlushLock.Release(1)
+		batchUpdateMu.Lock()
+		defer batchUpdateMu.Unlock()
+		common.BatchUpdateEnabled = enabled
+		pendingBatchStores, pendingBatchID = batchStores{}, ""
+		batchUpdateStores = new(batchStores)
 	}
-	t.Cleanup(func() {
-		common.BatchUpdateEnabled = oldBatchEnabled
-		for i := range BatchUpdateTypeCount {
-			batchUpdateLocks[i].Lock()
-			batchUpdateStores[i] = make(map[int]int)
-			batchUpdateLocks[i].Unlock()
-		}
-	})
+	reset(false)
+	t.Cleanup(func() { reset(oldBatchEnabled) })
 }
 
 func TestTryReserveQuotaWithoutRedis(t *testing.T) {
@@ -131,7 +129,7 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	assert.False(t, reserved)
 	assert.Equal(t, 9, getTokenFromDB(t, token.Id).RemainQuota)
 
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	assert.Equal(t, 2, getUserQuotaFromDB(t, user.Id))
 	reloadedToken := getTokenFromDB(t, token.Id)
 	assert.Equal(t, 2, reloadedToken.RemainQuota)
@@ -164,7 +162,7 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 			require.NoError(t, SettleWalletQuota(user.Id, 30, &SettlementToken{ID: token.Id, Key: token.Key}))
 			if batch {
 				assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
-				batchUpdate()
+				require.NoError(t, batchUpdate())
 			}
 			assert.Equal(t, 70, getUserQuotaFromDB(t, user.Id))
 			assert.Equal(t, 70, getTokenFromDB(t, token.Id).RemainQuota)
@@ -202,27 +200,20 @@ func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {
 	require.NoError(t, DecreaseUserQuota(user.Id, common.MaxQuota, false))
 	require.NoError(t, DecreaseUserQuota(user.Id, common.MaxQuota, false))
 
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
 }
 
 func TestBatchUpdateAccumulatorSaturatesOverflow(t *testing.T) {
 	resetBatchUpdateTestState(t)
+	common.BatchUpdateEnabled = true
 
 	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MaxInt)
 	addNewRecord(BatchUpdateTypeUserQuota, 1, 1)
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	assert.Equal(t, math.MaxInt, batchUpdateStores[BatchUpdateTypeUserQuota][1])
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
-
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	batchUpdateStores[BatchUpdateTypeUserQuota] = make(map[int]int)
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
-	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MinInt)
-	addNewRecord(BatchUpdateTypeUserQuota, 1, -1)
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	assert.Equal(t, math.MinInt, batchUpdateStores[BatchUpdateTypeUserQuota][1])
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	assert.Equal(t, math.MaxInt, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, 1))
+	addNewRecord(BatchUpdateTypeUserQuota, 2, math.MinInt)
+	addNewRecord(BatchUpdateTypeUserQuota, 2, -1)
+	assert.Equal(t, math.MinInt, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, 2))
 }
 
 func TestReserveFallsBackToDatabaseWhenRedisIsUnavailable(t *testing.T) {
@@ -301,7 +292,7 @@ func TestRejectedWalletReservationPreservesConcurrentBatchDebit(t *testing.T) {
 	ok, err = TryReserveUserQuota(user.Id, 60)
 	require.NoError(t, err)
 	assert.False(t, ok)
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	assert.Equal(t, 30, getUserQuotaFromDB(t, user.Id))
 }
 
