@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -123,6 +124,46 @@ func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.JSONEq(t, fmt.Sprintf(`{"message":"error","data":"Top-up amount cannot exceed %d","message_key":"Top-up amount cannot exceed {{max}}","message_params":{"max":%d}}`, maxAmount, maxAmount), recorder.Body.String())
+}
+
+func TestWaffoTopUpCurrencyPrecision(t *testing.T) {
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldUnit, oldMin, oldCurrency := setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency
+	oldDiscounts, oldRatio := operation_setting.GetPaymentSetting().AmountDiscount, common.TopupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency = oldUnit, oldMin, oldCurrency
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
+	})
+	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
+	setting.WaffoUnitPrice, setting.WaffoMinTopUp = 1, 0
+	operation_setting.GetPaymentSetting().AmountDiscount = nil
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1}`))
+	db := setupModelListControllerTestDB(t)
+	user := model.User{Username: "waffo-currency", Group: "default"}
+	require.NoError(t, db.Create(&user).Error)
+	for _, tc := range []struct {
+		currency string
+		amount   int
+		result   string
+	}{
+		{"USD", 750000, `"data":"1.50"`},
+		{"JPY", 750000, `"data":"2"`},
+		{"JPY", 200000, "Payment amount is too low"},
+	} {
+		setting.WaffoCurrency = tc.currency
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/waffo/amount", strings.NewReader(fmt.Sprintf(`{"amount":%d}`, tc.amount)))
+		RequestWaffoAmount(c)
+		assert.Contains(t, rec.Body.String(), tc.result)
+	}
 }
 
 func TestRequestAmountRejectsTopUpThatWouldOverflowWallet(t *testing.T) {

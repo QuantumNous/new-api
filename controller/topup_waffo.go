@@ -53,8 +53,8 @@ func getWaffoUserEmail(user *model.User) string {
 }
 
 func getWaffoCurrency() string {
-	if setting.WaffoCurrency != "" {
-		return setting.WaffoCurrency
+	if currency := strings.TrimSpace(setting.WaffoCurrency); currency != "" {
+		return strings.ToUpper(currency)
 	}
 	return "USD"
 }
@@ -75,11 +75,22 @@ var zeroDecimalCurrencies = map[string]bool{
 	"IDR": true, "JPY": true, "KRW": true, "VND": true,
 }
 
-func formatWaffoAmount(amount float64, currency string) string {
-	if zeroDecimalCurrencies[currency] {
-		return fmt.Sprintf("%.0f", amount)
+// Use the exact string sent to Waffo for both the quote and the local order.
+func (q topUpQuantity) waffoAmount(group, currency string) (string, float64) {
+	amount := q.payMoney(setting.WaffoUnitPrice, group)
+	if amount < 0.01 {
+		return "", 0
 	}
-	return fmt.Sprintf("%.2f", amount)
+	precision := 2
+	if zeroDecimalCurrencies[currency] {
+		precision = 0
+	}
+	formatted := strconv.FormatFloat(amount, 'f', precision, 64)
+	money, err := strconv.ParseFloat(formatted, 64)
+	if err != nil || money <= 0 {
+		return "", 0
+	}
+	return formatted, money
 }
 
 type WaffoPayRequest struct {
@@ -113,13 +124,13 @@ func RequestWaffoAmount(c *gin.Context) {
 		return
 	}
 
-	payMoney := quantity.payMoney(setting.WaffoUnitPrice, group)
-	if payMoney < 0.01 {
+	amount, _ := quantity.waffoAmount(group, getWaffoCurrency())
+	if amount == "" {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": amount})
 }
 
 // RequestWaffoPay 创建 Waffo 支付订单
@@ -183,8 +194,9 @@ func RequestWaffoPay(c *gin.Context) {
 	}
 	// resolvedPayMethodType/Name 为空时，Waffo 自动选择支付方式
 
-	payMoney := quantity.payMoney(setting.WaffoUnitPrice, user.Group)
-	if payMoney < 0.01 {
+	currency := getWaffoCurrency()
+	amount, payMoney := quantity.waffoAmount(user.Group, currency)
+	if amount == "" {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
@@ -230,12 +242,11 @@ func RequestWaffoPay(c *gin.Context) {
 		returnUrl = setting.WaffoReturnUrl
 	}
 
-	currency := getWaffoCurrency()
 	goodsInfo := buildWaffoTopUpGoodsInfo(req.Amount)
 	createParams := &order.CreateOrderParams{
 		PaymentRequestID: paymentRequestId,
 		MerchantOrderID:  merchantOrderId,
-		OrderAmount:      formatWaffoAmount(payMoney, currency),
+		OrderAmount:      amount,
 		OrderCurrency:    currency,
 		OrderDescription: goodsInfo.GoodsName,
 		OrderRequestedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
