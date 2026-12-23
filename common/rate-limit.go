@@ -164,18 +164,23 @@ func (l *InMemoryRateLimiter) RequestRetryAfter(key string, maxRequestNum int, d
 	entry.requests.removeExpired(now.Unix(), duration)
 
 	if entry.requests.length >= maxRequestNum {
-		return entry.requests.retryAfter(now.Unix(), duration)
+		return entry.requests.retryAfter(now.Unix(), duration, maxRequestNum)
 	}
 	entry.requests.append(now.Unix())
 	return 0
 }
 
-// retryAfter assumes expired requests have already been removed.
-func (q *rateLimitQueue) retryAfter(now, duration int64) int64 {
+// retryAfter assumes expired requests have already been removed and reports
+// when the queue has room under the current limit.
+func (q *rateLimitQueue) retryAfter(now, duration int64, maxRequestNum int) int64 {
 	if q.head == nil {
 		return 1
 	}
-	return max(1, duration-max(0, now-q.head.timestamp))
+	request := q.head
+	for range q.length - maxRequestNum {
+		request = request.next
+	}
+	return max(1, duration-max(0, now-request.timestamp))
 }
 
 // RateLimitReservation counts an active request towards admission until its
@@ -203,7 +208,7 @@ func (l *InMemoryRateLimiter) ReserveWithRetryAfter(key string, maxRequests int,
 	entry := l.touchEntry(key, now)
 	entry.requests.removeExpired(now.Unix(), duration)
 	if entry.requests.length >= maxRequests {
-		return nil, entry.requests.retryAfter(now.Unix(), duration)
+		return nil, entry.requests.retryAfter(now.Unix(), duration, maxRequests)
 	}
 	if entry.requests.length+l.reservations[key] >= maxRequests {
 		return nil, 1

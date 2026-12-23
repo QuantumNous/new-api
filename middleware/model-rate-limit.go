@@ -25,7 +25,8 @@ const (
 	modelRateLimitTimeFormat              = "2006-01-02T15:04:05.000Z"
 )
 
-// redisSuccessRetryAfter returns zero on admission or the remaining window in seconds.
+// redisSuccessRetryAfter returns zero on admission or the delay until the
+// success list has room under the current limit.
 func redisSuccessRetryAfter(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (int64, error) {
 	// 如果maxCount为0，表示不限制
 	if maxCount == 0 {
@@ -43,8 +44,13 @@ func redisSuccessRetryAfter(ctx context.Context, rdb *redis.Client, key string, 
 		return 0, nil
 	}
 
-	// 检查时间窗口
-	oldTimeStr, _ := rdb.LIndex(ctx, key, -1).Result()
+	// The list is newest-first. A limit reduction can leave more entries than
+	// the current ceiling, so find the entry whose expiry makes room for one more.
+	index := -(length - int64(maxCount) + 1)
+	oldTimeStr, err := rdb.LIndex(ctx, key, index).Result()
+	if err != nil {
+		return 0, err
+	}
 	oldTime, err := time.Parse(modelRateLimitTimeFormat, oldTimeStr)
 	if err != nil {
 		return 0, err

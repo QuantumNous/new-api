@@ -43,6 +43,21 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 	assert.InDelta(t, 30, retryAfter, 1, "report the remaining window on a non-UTC host")
 }
 
+func TestRedisSuccessRetryAfterAccountsForReducedLimit(t *testing.T) {
+	_, redisClient := useRateLimitMiniRedis(t)
+	ctx := context.Background()
+	key := "rateLimit:model-reduced-limit"
+	now := time.Now().UTC()
+	oldest := now.Add(-40 * time.Second).Format(modelRateLimitTimeFormat)
+	newest := now.Add(-20 * time.Second).Format(modelRateLimitTimeFormat)
+	err := redisClient.LPush(ctx, key, oldest, newest).Err()
+	require.NoError(t, err)
+
+	retryAfter, err := redisSuccessRetryAfter(ctx, redisClient, key, 1, 60)
+	require.NoError(t, err)
+	assert.InDelta(t, 40, retryAfter, 2)
+}
+
 var modelRateLimitTestUsers atomic.Int64
 
 func TestModelRateLimitStreamFailuresDoNotConsumeSuccessLimit(t *testing.T) {

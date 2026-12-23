@@ -32,13 +32,22 @@ func TestInMemoryRateLimiterEnforcesWindowBoundary(t *testing.T) {
 	queue.append(100)
 
 	queue.removeExpired(159, 60)
-	assert.EqualValues(t, 1, queue.retryAfter(159, 60))
+	assert.EqualValues(t, 1, queue.retryAfter(159, 60, 2))
 	assert.Equal(t, 2, queue.length)
 
 	queue.removeExpired(160, 60)
 	assert.Zero(t, queue.length)
 	assert.Nil(t, queue.head)
 	assert.Nil(t, queue.tail)
+}
+
+func TestInMemoryRateLimiterRetryAfterAccountsForReducedLimit(t *testing.T) {
+	var queue rateLimitQueue
+	queue.append(100)
+	queue.append(140)
+
+	queue.removeExpired(150, 60)
+	assert.EqualValues(t, 50, queue.retryAfter(150, 60, 1))
 }
 
 func TestInMemoryRateLimiterRemovesAllExpiredRequestsPerCall(t *testing.T) {

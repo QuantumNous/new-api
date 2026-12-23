@@ -569,23 +569,16 @@ func TestBuildResponsesWSErrorPayloadIncludesRetryAfter(t *testing.T) {
 		http.StatusTooManyRequests,
 		types.ErrOptionWithRetryAfter("17"),
 	))
-	if err != nil {
-		t.Fatalf("buildResponsesWSErrorPayload() error = %v", err)
-	}
+	require.NoError(t, err)
 	var data struct {
 		Type    string            `json:"type"`
 		Status  int               `json:"status"`
 		Headers map[string]string `json:"headers"`
 	}
-	if err := common.Unmarshal(payload, &data); err != nil {
-		t.Fatalf("unmarshal result: %v", err)
-	}
-	if data.Type != "error" || data.Status != http.StatusTooManyRequests {
-		t.Fatalf("unexpected error event: %s", payload)
-	}
-	if got := data.Headers["retry-after"]; got != "17" {
-		t.Fatalf("retry-after = %q, want %q", got, "17")
-	}
+	require.NoError(t, common.Unmarshal(payload, &data))
+	assert.Equal(t, "error", data.Type)
+	assert.Equal(t, http.StatusTooManyRequests, data.Status)
+	assert.Equal(t, "17", data.Headers["retry-after"])
 }
 
 func TestResponsesWSInvalidRequestErrorUsesBadRequestStatus(t *testing.T) {
