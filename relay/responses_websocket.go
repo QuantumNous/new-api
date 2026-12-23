@@ -65,6 +65,7 @@ type responsesWSErrorEvent struct {
 	EventID    string             `json:"event_id,omitempty"`
 	StreamID   string             `json:"stream_id,omitempty"`
 	ResponseID string             `json:"response_id,omitempty"`
+	Headers    map[string]string  `json:"headers,omitempty"`
 	Error      *types.OpenAIError `json:"error"`
 }
 
@@ -1050,12 +1051,17 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
+	var headers map[string]string
+	if retryAfter := apiErr.GetRetryAfter(); retryAfter != "" {
+		headers = map[string]string{"retry-after": retryAfter}
+	}
 	openaiErr := apiErr.ToOpenAIError(upstreamURLs...)
 	return common.Marshal(&responsesWSErrorEvent{
 		Type:     "error",
 		Status:   status,
 		EventID:  eventID,
 		StreamID: streamID,
+		Headers:  headers,
 		Error:    &openaiErr,
 	})
 }

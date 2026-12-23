@@ -562,6 +562,32 @@ func TestBuildResponsesWSErrorPayloadIncludesStatus(t *testing.T) {
 	}
 }
 
+func TestBuildResponsesWSErrorPayloadIncludesRetryAfter(t *testing.T) {
+	payload, err := buildResponsesWSErrorPayload("evt_limited", "stream_1", types.NewErrorWithStatusCode(
+		errors.New("rate limited"),
+		types.ErrorCode(""),
+		http.StatusTooManyRequests,
+		types.ErrOptionWithRetryAfter("17"),
+	))
+	if err != nil {
+		t.Fatalf("buildResponsesWSErrorPayload() error = %v", err)
+	}
+	var data struct {
+		Type    string            `json:"type"`
+		Status  int               `json:"status"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := common.Unmarshal(payload, &data); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if data.Type != "error" || data.Status != http.StatusTooManyRequests {
+		t.Fatalf("unexpected error event: %s", payload)
+	}
+	if got := data.Headers["retry-after"]; got != "17" {
+		t.Fatalf("retry-after = %q, want %q", got, "17")
+	}
+}
+
 func TestResponsesWSInvalidRequestErrorUsesBadRequestStatus(t *testing.T) {
 	payload, err := buildResponsesWSErrorPayload("", "", newResponsesWSInvalidRequestError(errors.New("bad event")))
 	if err != nil {
