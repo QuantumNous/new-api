@@ -20,14 +20,17 @@ type TopUp struct {
 	Amount int64 `json:"amount"`
 	// Exact wallet credit agreed at checkout. NULL keeps pre-upgrade orders
 	// on their original provider-specific conversion.
-	CreditQuota     *int    `json:"-" gorm:"type:bigint"`
-	Money           float64 `json:"money"`
-	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64   `json:"create_time"`
-	CompleteTime    int64   `json:"complete_time"`
-	Status          string  `json:"status"`
+	CreditQuota *int `json:"-" gorm:"type:bigint"`
+	// Only needed for purchases that the legacy integer Amount cannot represent.
+	// This is for display. Settlement always uses CreditQuota for these rows.
+	FractionalUnits *float64 `json:"-"`
+	Money           float64  `json:"money"`
+	TradeNo         string   `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod   string   `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider string   `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime      int64    `json:"create_time"`
+	CompleteTime    int64    `json:"complete_time"`
+	Status          string   `json:"status"`
 }
 
 const (

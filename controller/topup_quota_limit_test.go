@@ -126,10 +126,11 @@ func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(`{"message":"error","data":"Top-up amount cannot exceed %d","message_key":"Top-up amount cannot exceed {{max}}","message_params":{"max":%d}}`, maxAmount, maxAmount), recorder.Body.String())
 }
 
-func TestWaffoTopUpCurrencyPrecision(t *testing.T) {
+func TestWaffoTopUpQuotes(t *testing.T) {
 	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
 	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldPancakePrice, oldPancakeMin := setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp
 	oldUnit, oldMin, oldCurrency := setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency
 	oldDiscounts, oldRatio := operation_setting.GetPaymentSetting().AmountDiscount, common.TopupGroupRatio2JSONString()
 	t.Cleanup(func() {
@@ -137,33 +138,37 @@ func TestWaffoTopUpCurrencyPrecision(t *testing.T) {
 		common.SetDatabaseTypes(oldType, oldLogType)
 		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
 		setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency = oldUnit, oldMin, oldCurrency
+		setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = oldPancakePrice, oldPancakeMin
 		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
 		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
 	})
 	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
-	setting.WaffoUnitPrice, setting.WaffoMinTopUp = 1, 0
+	setting.WaffoUnitPrice, setting.WaffoMinTopUp = 1, 200000
+	setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = 1, 500000
 	operation_setting.GetPaymentSetting().AmountDiscount = nil
 	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1}`))
 	db := setupModelListControllerTestDB(t)
 	user := model.User{Username: "waffo-currency", Group: "default"}
 	require.NoError(t, db.Create(&user).Error)
-	for _, tc := range []struct {
-		currency string
-		amount   int
-		result   string
-	}{
-		{"USD", 750000, `"data":"1.50"`},
-		{"JPY", 750000, `"data":"2"`},
-		{"JPY", 200000, "Payment amount is too low"},
-	} {
-		setting.WaffoCurrency = tc.currency
+	request := func(handler gin.HandlerFunc, amount int) string {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Set("id", user.Id)
-		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/waffo/amount", strings.NewReader(fmt.Sprintf(`{"amount":%d}`, tc.amount)))
-		RequestWaffoAmount(c)
-		assert.Contains(t, rec.Body.String(), tc.result)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":%d}`, amount)))
+		handler(c)
+		return rec.Body.String()
 	}
+	info := request(GetTopUpInfo, 0)
+	assert.Contains(t, info, `"waffo_min_topup":200000`)
+	assert.Contains(t, info, `"waffo_pancake_min_topup":500000`)
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 499999), "cannot be less than 500000")
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 500000), `"data":"1.00"`)
+	setting.WaffoCurrency = "USD"
+	assert.Contains(t, request(RequestWaffoAmount, 199999), "cannot be less than 200000")
+	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"1.50"`)
+	setting.WaffoCurrency = "JPY"
+	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"2"`)
+	assert.Contains(t, request(RequestWaffoAmount, 200000), "Payment amount is too low")
 }
 
 func TestRequestAmountRejectsTopUpThatWouldOverflowWallet(t *testing.T) {
@@ -288,16 +293,6 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		var order model.TopUp
 		require.NoError(t, db.Last(&order).Error)
 		assert.Equal(t, 1.5, order.Money)
-		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
-		require.NoError(t, err)
-		var items []struct {
-			Amount  float64 `json:"amount"`
-			TradeNo string  `json:"trade_no"`
-		}
-		require.NoError(t, common.Unmarshal(history, &items))
-		require.Len(t, items, 1)
-		assert.Equal(t, 1.5, items[0].Amount)
-		assert.Equal(t, order.TradeNo, items[0].TradeNo)
 		if manual {
 			// The credit must not depend on a later change of the display type or rate.
 			common.QuotaPerUnit = 1000000
@@ -313,6 +308,19 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		assert.True(t, done)
 		require.NoError(t, db.First(&user, user.Id).Error)
 		assert.Equal(t, before+750000, user.Quota)
+		require.NoError(t, db.First(&order, order.Id).Error)
+		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
+		require.NoError(t, err)
+		var items []struct {
+			Amount      float64 `json:"amount"`
+			CreditQuota int     `json:"credit_quota"`
+			TradeNo     string  `json:"trade_no"`
+		}
+		require.NoError(t, common.Unmarshal(history, &items))
+		require.Len(t, items, 1)
+		assert.Equal(t, 1.5, items[0].Amount)
+		assert.Equal(t, 750000, items[0].CreditQuota)
+		assert.Equal(t, order.TradeNo, items[0].TradeNo)
 	}
 	common.QuotaPerUnit = 500000
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens

@@ -72,7 +72,7 @@ func GetTopUpInfo(c *gin.Context) {
 				"name":      "Waffo Pancake",
 				"type":      model.PaymentMethodWaffoPancake,
 				"color":     "#F97316",
-				"min_topup": strconv.FormatInt(minimumTopUp(setting.WaffoPancakeMinTopUp), 10),
+				"min_topup": strconv.Itoa(setting.WaffoPancakeMinTopUp),
 			})
 		}
 	}
@@ -93,7 +93,7 @@ func GetTopUpInfo(c *gin.Context) {
 				"name":      "Waffo (Global Payment)",
 				"type":      model.PaymentMethodWaffo,
 				"color":     "#3B82F6",
-				"min_topup": strconv.FormatInt(minimumTopUp(setting.WaffoMinTopUp), 10),
+				"min_topup": strconv.Itoa(setting.WaffoMinTopUp),
 			}
 			payMethods = append(payMethods, waffoMethod)
 		}
@@ -118,8 +118,8 @@ func GetTopUpInfo(c *gin.Context) {
 		"pay_methods":             payMethods,
 		"min_topup":               minimumTopUp(operation_setting.MinTopUp),
 		"stripe_min_topup":        setting.StripeMinTopUp,
-		"waffo_min_topup":         minimumTopUp(setting.WaffoMinTopUp),
-		"waffo_pancake_min_topup": minimumTopUp(setting.WaffoPancakeMinTopUp),
+		"waffo_min_topup":         setting.WaffoMinTopUp,
+		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,
 		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
 		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
 		"topup_link":              common.TopUpLink,
@@ -215,6 +215,14 @@ func (q topUpQuantity) wholeUnits() int64 {
 	return q.units.IntPart()
 }
 
+func (q topUpQuantity) setOrderQuantity(order *model.TopUp) {
+	order.Amount = q.wholeUnits()
+	order.CreditQuota = &q.quota
+	if order.Amount == 0 {
+		order.FractionalUnits = new(q.units.InexactFloat64())
+	}
+}
+
 func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
 	ratio := common.GetTopupGroupRatio(group)
 	if ratio == 0 {
@@ -238,6 +246,8 @@ func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
 	return money
 }
 
+// Epay and Stripe configure minima in price units. Waffo and Pancake
+// already store the minimum in the request unit, including raw tokens.
 func minimumTopUp(minTopup int) int64 {
 	if !(common.QuotaPerUnit > 0) || math.IsInf(common.QuotaPerUnit, 0) {
 		return common.MaxWalletQuota
@@ -361,8 +371,6 @@ func RequestEpay(c *gin.Context) {
 	}
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          quantity.wholeUnits(),
-		CreditQuota:     &quantity.quota,
 		Money:           payMoney,
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
@@ -370,6 +378,7 @@ func RequestEpay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
+	quantity.setOrderQuantity(topUp)
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
@@ -554,17 +563,18 @@ func RequestAmount(c *gin.Context) {
 // The history API exposes price units, including fractional token purchases.
 type topUpHistoryItem struct {
 	*model.TopUp
-	Amount float64 `json:"amount"`
+	Amount      float64 `json:"amount"`
+	CreditQuota *int    `json:"credit_quota,omitempty"`
 }
 
 func topUpHistory(orders []*model.TopUp) []topUpHistoryItem {
 	items := make([]topUpHistoryItem, len(orders))
 	for i, order := range orders {
 		amount := float64(order.Amount)
-		if order.Amount == 0 && order.CreditQuota != nil && common.QuotaPerUnit > 0 {
-			amount = float64(*order.CreditQuota) / common.QuotaPerUnit
+		if order.FractionalUnits != nil {
+			amount = *order.FractionalUnits
 		}
-		items[i] = topUpHistoryItem{TopUp: order, Amount: amount}
+		items[i] = topUpHistoryItem{TopUp: order, Amount: amount, CreditQuota: order.CreditQuota}
 	}
 	return items
 }

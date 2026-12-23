@@ -28,7 +28,7 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 
-	if minimum := minimumTopUp(setting.WaffoPancakeMinTopUp); req.Amount < minimum {
+	if minimum := int64(setting.WaffoPancakeMinTopUp); req.Amount < minimum {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
 		return
 	}
@@ -312,7 +312,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if minimum := minimumTopUp(setting.WaffoPancakeMinTopUp); req.Amount < minimum {
+	if minimum := int64(setting.WaffoPancakeMinTopUp); req.Amount < minimum {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
 		return
 	}
@@ -337,8 +337,6 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	tradeNo := fmt.Sprintf("WAFFO_PANCAKE-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          quantity.wholeUnits(),
-		CreditQuota:     &quantity.quota,
 		Money:           payMoney,
 		TradeNo:         tradeNo,
 		PaymentMethod:   model.PaymentMethodWaffoPancake,
@@ -346,6 +344,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
+	quantity.setOrderQuantity(topUp)
 	if err := topUp.Insert(); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, tradeNo, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
