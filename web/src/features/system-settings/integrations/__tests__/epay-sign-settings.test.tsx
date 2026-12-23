@@ -35,6 +35,8 @@ const defaults: PaymentValues = {
   EpayId: '1001',
   EpayKey: '',
   EpaySignType: 'MD5',
+  EpayAlipayChannelId: '',
+  EpayWxpayChannelId: '',
   EpayMerchantPrivateKey: '',
   EpayPlatformPublicKey: '',
   Price: 7.3,
@@ -110,6 +112,30 @@ async function openEpayTab(values: Partial<PaymentValues> = {}) {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it('saves the Alipay channel ID and clears the WeChat Pay channel independently', async () => {
+  const request = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = await openEpayTab({ EpayWxpayChannelId: '0098' })
+  const alipay = screen.getByRole('textbox', {
+    name: 'Alipay channel ID (optional)',
+  })
+  const wechat = screen.getByRole('textbox', {
+    name: 'WeChat Pay channel ID (optional)',
+  })
+  expect(alipay).toHaveValue('')
+  expect(wechat).toHaveValue('0098')
+  await user.type(alipay, ' 0012 ')
+  await user.clear(wechat)
+  await user.click(screen.getByRole('button', { name: 'Save all settings' }))
+
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  expect(request.mock.calls.map((call) => call[1])).toEqual([
+    { key: 'payment_setting.epay_alipay_channel_id', value: '0012' },
+    { key: 'payment_setting.epay_wxpay_channel_id', value: '' },
+  ])
+})
 
 describe('Epay signature type', () => {
   it('shows only the MD5 secret by default and only the RSA keys after choosing RSA', async () => {
