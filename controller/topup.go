@@ -182,35 +182,45 @@ func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) b
 // Keep the original selection for preset discounts, its value in price
 // units for the payment gateway, and the exact integer wallet credit.
 type topUpQuantity struct {
-	requested int64
-	units     decimal.Decimal
-	quota     int
+	requested      int64
+	units          decimal.Decimal
+	unroundedQuota decimal.Decimal
+	quota          int
 }
 
-func parseTopUpQuantity(amount int64) (topUpQuantity, error) {
+// Stripe applies its group ratio before the final wallet credit can be rounded.
+func unroundedTopUpQuantity(amount int64) (topUpQuantity, error) {
 	if amount <= 0 || !(common.QuotaPerUnit > 0) || math.IsInf(common.QuotaPerUnit, 0) {
 		return topUpQuantity{}, common.NewMessage("Invalid top-up amount")
 	}
 	rate := decimal.NewFromFloat(common.QuotaPerUnit)
 	units := decimal.NewFromInt(amount)
 	credit := units.Mul(rate)
-	tokens := operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens
-	if tokens {
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		credit = units
 		units = credit.Div(rate)
 	}
-	quota, err := common.WalletQuotaFromDecimalStrict(credit)
+	return topUpQuantity{requested: amount, units: units, unroundedQuota: credit}, nil
+}
+
+func parseTopUpQuantity(amount int64) (topUpQuantity, error) {
+	q, err := unroundedTopUpQuantity(amount)
+	if err != nil {
+		return topUpQuantity{}, err
+	}
+	quota, err := common.WalletQuotaFromDecimalStrict(q.unroundedQuota)
 	if err != nil {
 		maximum := decimal.NewFromInt(common.MaxWalletQuota)
-		if !tokens {
-			maximum = maximum.Div(rate).Floor()
+		if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
+			maximum = maximum.Div(decimal.NewFromFloat(common.QuotaPerUnit)).Floor()
 		}
 		return topUpQuantity{}, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": maximum.IntPart()})
 	}
 	if quota <= 0 {
 		return topUpQuantity{}, common.NewMessage("Invalid top-up amount")
 	}
-	return topUpQuantity{requested: amount, units: units, quota: quota}, nil
+	q.quota = quota
+	return q, nil
 }
 
 // A pre-upgrade writer cannot represent fractional units. Leave its amount
@@ -230,7 +240,9 @@ func (q topUpQuantity) setOrderQuantity(order *model.TopUp) {
 	}
 }
 
-func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
+// Stripe also applies the group ratio to wallet credit. Read the ratio once
+// so a settings change cannot give the two sides of a quote different rates.
+func (q topUpQuantity) paymentTerms(unitPrice float64, group string) (groupRatio, total decimal.Decimal) {
 	ratio := common.GetTopupGroupRatio(group)
 	if ratio == 0 {
 		ratio = 1
@@ -241,12 +253,17 @@ func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
 	}
 	for _, value := range []float64{unitPrice, ratio, discount} {
 		if !(value > 0) || math.IsInf(value, 0) {
-			return 0
+			return decimal.Zero, decimal.Zero
 		}
 	}
-	money := q.units.Mul(decimal.NewFromFloat(unitPrice)).
-		Mul(decimal.NewFromFloat(ratio)).
-		Mul(decimal.NewFromFloat(discount)).InexactFloat64()
+	groupRatio = decimal.NewFromFloat(ratio)
+	total = q.units.Mul(decimal.NewFromFloat(unitPrice)).Mul(groupRatio).Mul(decimal.NewFromFloat(discount))
+	return groupRatio, total
+}
+
+func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
+	_, total := q.paymentTerms(unitPrice, group)
+	money := total.InexactFloat64()
 	if math.IsInf(money, 0) {
 		return 0
 	}
@@ -572,16 +589,24 @@ type topUpHistoryItem struct {
 	*model.TopUp
 	Amount      float64 `json:"amount"`
 	CreditQuota *int    `json:"credit_quota,omitempty"`
+	Money       float64 `json:"money"`
 }
 
 func topUpHistory(orders []*model.TopUp) []topUpHistoryItem {
 	items := make([]topUpHistoryItem, len(orders))
 	for i, order := range orders {
 		amount := float64(order.Amount)
-		if order.FractionalUnits != nil {
+		if order.PaymentProvider == model.PaymentProviderStripe && order.CheckoutMoney != nil {
+			amount = order.Money
+		} else if order.FractionalUnits != nil {
 			amount = *order.FractionalUnits
 		}
-		items[i] = topUpHistoryItem{TopUp: order, Amount: amount, CreditQuota: order.CreditQuota}
+		items[i] = topUpHistoryItem{
+			TopUp:       order,
+			Amount:      amount,
+			CreditQuota: order.CreditQuota,
+			Money:       order.PaymentAmount(),
+		}
 	}
 	return items
 }
