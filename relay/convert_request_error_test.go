@@ -180,6 +180,52 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 	}
 }
 
+func TestConvertedImageBillingUsesDeliveredPayloads(t *testing.T) {
+	const imagen = "imagen-4.0-generate-001"
+	const jimeng = "jimeng_high_aes_general_v21_L"
+	oversized := strings.Repeat(`"YQ==",`, dto.MaxImageN) + `"Yg=="`
+	for _, tc := range []struct {
+		name             string
+		api              int
+		model, response  string
+		reserved, billed int
+	}{
+		{"Imagen filtered and empty", constant.APITypeGemini, imagen, `{"predictions":[{"bytesBase64Encoded":"YQ=="},{"raiFilteredReason":"filtered","bytesBase64Encoded":"Yg=="},{}]}`, 3, 1},
+		{"Imagen all filtered", constant.APITypeGemini, imagen, `{"predictions":[{"raiFilteredReason":"filtered"}]}`, 2, 2},
+		{"Jimeng fewer URLs", constant.APITypeJimeng, jimeng, `{"code":10000,"data":{"image_urls":["https://example.invalid/1",""]}}`, 3, 1},
+		{"Jimeng extra images", constant.APITypeJimeng, jimeng, `{"code":10000,"data":{"binary_data_base64":["YQ==","Yg=="]}}`, 1, 2},
+		{"Jimeng both representations", constant.APITypeJimeng, jimeng, `{"code":10000,"data":{"image_urls":["https://example.invalid/1"],"binary_data_base64":["YQ==",""]}}`, 3, 1},
+		{"Jimeng out of range", constant.APITypeJimeng, jimeng, `{"code":10000,"data":{"binary_data_base64":[` + oversized + `]}}`, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, expression := range []bool{false, true} {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+				info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: tc.model}, RelayMode: relayconstant.RelayModeImagesGenerations}
+				if expression {
+					info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{EstimatedImageCount: common.GetPointer(tc.reserved)}
+				} else {
+					info.PriceData.UsePrice = true
+					info.PriceData.AddOtherRatio("n", float64(tc.reserved))
+				}
+				resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.response))}
+				_, apiErr := GetAdaptor(tc.api).DoResponse(c, resp, info)
+				require.Nil(t, apiErr)
+				if expression {
+					billed := info.RequestedImageCount()
+					if info.BillingImageCount != nil {
+						billed = *info.BillingImageCount
+					}
+					assert.Equal(t, tc.billed, billed)
+					assert.Equal(t, tc.reserved, *info.TieredBillingSnapshot.EstimatedImageCount)
+				} else {
+					assert.Equal(t, float64(tc.billed), info.PriceData.OtherRatios()["n"])
+				}
+			}
+		})
+	}
+}
+
 func TestOptInSafeToolLossRejectedAsBadRequestWithAdminDiagnostics(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
