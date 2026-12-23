@@ -1132,8 +1132,8 @@ func EditTagChannels(c *gin.Context) {
 		common.ApiErrorT(c, "Tag cannot be empty")
 		return
 	}
-	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	canEditSensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) && !canEditSensitive {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
 	}
@@ -1153,7 +1153,7 @@ func EditTagChannels(c *gin.Context) {
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
 	}
-	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
+	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride, canEditSensitive)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1454,6 +1454,10 @@ func UpdateChannel(c *gin.Context) {
 	if err := prepareChannelModelEdit(&edit, originChannel, channel.MappingActions); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if !keyChanged && keptType == constant.ChannelTypeCodex {
+		// Model discovery may have refreshed the stored key while preparing this edit.
+		originChannel.Key = edit.Key
 	}
 	channel.ModelMappingManaged = edit.ModelMappingManaged
 	if edit.OtherSettings != originChannel.OtherSettings || channel.OtherSettings != "" {

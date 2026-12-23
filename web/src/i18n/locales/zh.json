@@ -691,6 +691,7 @@
     "Apply Filters": "应用筛选器",
     "Apply IP Filter to Resolved Domains": "对已解析的域应用 IP 筛选器",
     "Apply Overwrite": "应用覆盖",
+    "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.": "将为所有渠道添加待新增的模型，并移除上游已下架且未映射的模型。托管别名的移除需在各渠道单独确认。",
     "Apply plan": "应用方案",
     "Apply reset": "执行重置",
     "Apply rule": "应用规则",

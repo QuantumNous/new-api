@@ -691,6 +691,7 @@
     "Apply Filters": "Применить фильтры",
     "Apply IP Filter to Resolved Domains": "Применить IP-фильтр к разрешенным доменам",
     "Apply Overwrite": "Применить перезапись",
+    "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.": "Во всех каналах будут добавлены ожидающие модели и удалены модели без сопоставлений, которых больше нет у провайдера. Удаление управляемых псевдонимов нужно подтвердить в каждом канале отдельно.",
     "Apply plan": "Применить схему",
     "Apply reset": "Выполнить сброс",
     "Apply rule": "Применить правило",

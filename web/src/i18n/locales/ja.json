@@ -691,6 +691,7 @@
     "Apply Filters": "フィルターを適用",
     "Apply IP Filter to Resolved Domains": "解決されたドメインにIPフィルターを適用",
     "Apply Overwrite": "上書き適用",
+    "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.": "全チャネルで保留中のモデルを追加し、上流から削除された未マッピングのモデルを取り除きます。管理対象のエイリアスの削除はチャネルごとに確認してください。",
     "Apply plan": "プランを適用",
     "Apply reset": "リセットを実行",
     "Apply rule": "ルールを適用",

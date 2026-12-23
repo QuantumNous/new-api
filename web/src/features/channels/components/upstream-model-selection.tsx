@@ -131,7 +131,7 @@ function ModelCategory(props: ModelCategoryProps) {
               >
                 {model}
               </Label>
-              {props.aliases?.[model] && (
+              {props.aliases && Object.hasOwn(props.aliases, model) && (
                 <Badge
                   variant='outline'
                   aria-label={

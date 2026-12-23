@@ -691,6 +691,7 @@
     "Apply Filters": "Appliquer les filtres",
     "Apply IP Filter to Resolved Domains": "Appliquer le filtre IP aux domaines résolus",
     "Apply Overwrite": "Appliquer l'écrasement",
+    "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.": "Appliquer les ajouts en attente et retirer les modèles sans correspondance qui ne sont plus disponibles en amont sur tous les canaux. Vérifiez les suppressions d’alias gérés dans chaque canal.",
     "Apply plan": "Appliquer le plan",
     "Apply reset": "Appliquer la réinitialisation",
     "Apply rule": "Appliquer la règle",

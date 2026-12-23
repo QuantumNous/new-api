@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -227,17 +229,32 @@ func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {
 	return false
 }
 
+// AbilityModelIgnoresCase checks the indexed column, which can have a
+// different collation from the database default on upgraded installations.
+func AbilityModelIgnoresCase() (bool, error) {
+	if !common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		return false, nil
+	}
+	var collation string
+	err := DB.Table("information_schema.COLUMNS").
+		Select("COLLATION_NAME").
+		Where("TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?", "abilities", "model").
+		Take(&collation).Error
+	return strings.HasSuffix(collation, "_ci"), err
+}
+
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 	models_ := channel.GetModels()
 	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
+	type route struct{ group, model string }
+	abilitySet := make(map[route]struct{})
 	abilities := make([]Ability, 0, len(models_))
 	for _, model := range models_ {
 		if strings.TrimSpace(model) == "" {
 			continue
 		}
 		for _, group := range groups_ {
-			key := group + "|" + model
+			key := route{group, model}
 			if _, exists := abilitySet[key]; exists {
 				continue
 			}
@@ -262,6 +279,18 @@ func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 		useDB = tx
 	}
 	for _, chunk := range lo.Chunk(abilities, 50) {
+		// MySQL collations can equate distinct names even after the preview
+		// check. Never silently drop a managed route on a unique-key conflict.
+		if channel.ModelMappingManaged != nil && common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			err := useDB.Create(&chunk).Error
+			if duplicate, ok := errors.AsType[*mysql.MySQLError](err); ok && duplicate.Number == 1062 {
+				return common.NewMessage("Model mapping conflict")
+			}
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		err := useDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error
 		if err != nil {
 			return err
@@ -277,72 +306,13 @@ func (channel *Channel) DeleteAbilities() error {
 // UpdateAbilities replaces all abilities for a fully loaded channel.
 // If the caller supplies a transaction, it must commit or roll it back.
 func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
-	isNewTx := false
 	if tx == nil {
-		tx = DB.Begin()
-		if tx.Error != nil {
-			return tx.Error
-		}
-		isNewTx = true
-		defer func() {
-			if r := recover(); r != nil {
-				tx.Rollback()
-			}
-		}()
+		return DB.Transaction(channel.UpdateAbilities)
 	}
-
-	err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error
-	if err != nil {
-		if isNewTx {
-			tx.Rollback()
-		}
+	if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
 		return err
 	}
-
-	models_ := channel.GetModels()
-	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
-	abilities := make([]Ability, 0, len(models_))
-	for _, model := range models_ {
-		if strings.TrimSpace(model) == "" {
-			continue
-		}
-		for _, group := range groups_ {
-			key := group + "|" + model
-			if _, exists := abilitySet[key]; exists {
-				continue
-			}
-			abilitySet[key] = struct{}{}
-			ability := Ability{
-				Group:     group,
-				Model:     model,
-				ChannelId: channel.Id,
-				Enabled:   channel.Status == common.ChannelStatusEnabled,
-				Priority:  channel.Priority,
-				Weight:    uint(channel.GetWeight()),
-				Tag:       channel.Tag,
-			}
-			abilities = append(abilities, ability)
-		}
-	}
-
-	if len(abilities) > 0 {
-		for _, chunk := range lo.Chunk(abilities, 50) {
-			err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error
-			if err != nil {
-				if isNewTx {
-					tx.Rollback()
-				}
-				return err
-			}
-		}
-	}
-
-	if isNewTx {
-		return tx.Commit().Error
-	}
-
-	return nil
+	return channel.AddAbilities(tx)
 }
 
 func UpdateAbilityStatus(channelId int, status bool) error {

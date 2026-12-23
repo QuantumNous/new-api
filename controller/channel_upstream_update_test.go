@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1013,4 +1014,233 @@ func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testin
 	require.Equal(t, http.StatusConflict, recorder.Code)
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A model update task is already running or queued")
+}
+
+func TestManagedMappingTagPermissions(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.Log{}))
+	require.NoError(t, authz.Init(db))
+	require.NoError(t, authz.SetUserPermissions(42, authz.PermissionsMap{authz.ResourceChannel: {authz.ActionWrite: true}}))
+	require.True(t, authz.Can(42, common.RoleAdminUser, authz.ChannelWrite))
+	require.False(t, authz.Can(42, common.RoleAdminUser, authz.ChannelSensitiveWrite))
+	first := model.Channel{Name: "first", Key: "fixture", Tag: new("shared"), Models: "manual"}
+	require.NoError(t, first.Insert())
+	owned := model.Channel{
+		Name: "managed", Key: "fixture", Tag: new("shared"), Models: "A/raw,extra",
+		ModelMapping:        new(`{"A/raw":"raw"}`),
+		ModelMappingManaged: new(`{"A/raw":{"source":"rule","target":"raw"}}`),
+	}
+	require.NoError(t, owned.Insert())
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"tag":"shared","model_mapping":"{\"A/raw\":\"other\"}"}`, false},
+		{`{"tag":"shared","models":"extra"}`, false},
+		{`{"tag":"shared","priority":11}`, true},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Set("id", 42)
+		ctx.Set("role", common.RoleAdminUser)
+		ctx.Request = httptest.NewRequest(http.MethodPut, "/api/channel/tag", strings.NewReader(tc.body))
+		EditTagChannels(ctx)
+		var reply channelAPIResponse
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &reply))
+		assert.Equal(t, tc.want, reply.Success, rec.Body.String())
+		if !tc.want {
+			assert.Contains(t, rec.Body.String(), "Unauthorized, insufficient privileges")
+		}
+	}
+	for _, before := range []*model.Channel{&first, &owned} {
+		saved, err := model.GetChannelById(before.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, before.Models, saved.Models)
+		assert.Equal(t, before.ModelMapping, saved.ModelMapping)
+		assert.Equal(t, before.ModelMappingManaged, saved.ModelMappingManaged)
+		assert.Equal(t, int64(11), saved.GetPriority())
+	}
+	result, raw := callChannelAPI(t, EditTagChannels, http.MethodPut, "/api/channel/tag", `{"tag":"shared","models":"extra"}`)
+	require.True(t, result.Success, raw)
+	after, err := model.GetChannelById(owned.Id, true)
+	require.NoError(t, err)
+	assert.Nil(t, after.ModelMappingManaged)
+	assert.Equal(t, []string{"raw"}, after.GetOtherSettings().UpstreamModelUpdateIgnoredModels)
+}
+
+func TestManagedMappingBulkRetainsPendingRemovals(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.Log{}))
+	service.InitHttpClient()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"data":[{"id":"new"}]}`))
+	}))
+	defer server.Close()
+	ch := model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: "managed", Key: "fixture", BaseURL: &server.URL,
+		Status: common.ChannelStatusEnabled, Group: "default", Models: "A/raw",
+		ModelMapping:        new(`{"A/raw":"raw"}`),
+		ModelMappingManaged: new(`{"A/raw":{"source":"rule","target":"raw"}}`),
+	}
+	settings := dto.ChannelOtherSettings{
+		UpstreamModelUpdateCheckEnabled: true,
+		UpstreamModelMappingRule:        &dto.UpstreamModelMappingRule{Enabled: true, Type: "add-prefix", Value: "A/"},
+	}
+	ch.SetOtherSettings(settings)
+	require.NoError(t, ch.Insert())
+	_, _, err := checkAndPersistChannelUpstreamModelUpdates(&ch, &settings, true, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"A/raw"}, settings.UpstreamModelUpdateLastRemovedModels)
+	preview, body := callChannelAPI(t, GetPendingChannelUpstreamModelUpdates, http.MethodGet, "/", "", idParam(ch.Id))
+	require.True(t, preview.Success, body)
+	assert.Equal(t, int32(1), calls.Load())
+	assert.NotContains(t, body, "fixture")
+	assert.NotContains(t, body, "settings")
+	var pending detectChannelUpstreamModelUpdatesResult
+	require.NoError(t, common.Unmarshal(preview.Data, &pending))
+	assert.Equal(t, map[string]string{"new": "A/new"}, pending.Aliases)
+	assert.Equal(t, map[string]string{"A/raw": "raw"}, pending.ManagedTargets)
+	assert.Equal(t, ch.ModelMappingManaged, pending.Managed)
+	result, raw := callChannelAPI(t, ApplyAllChannelUpstreamModelUpdates, http.MethodPost, "/", "{}")
+	require.True(t, result.Success, raw)
+	after, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"A/raw", "A/new"}, after.GetModels())
+	assert.Equal(t, map[string]string{"A/raw": "raw"}, after.GetOtherSettings().UpstreamModelMappingPending)
+	assert.Equal(t, []string{"A/raw"}, after.GetOtherSettings().UpstreamModelUpdateLastRemovedModels)
+	_, removed, _, _, _, err := applyChannelUpstreamModelUpdates(after, nil, nil, []string{"A/raw"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"A/raw"}, removed)
+	var names []string
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id=?", ch.Id).Pluck("model", &names).Error)
+	assert.Equal(t, []string{"A/new"}, names)
+}
+
+func TestManagedMappingDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skipf("%s not configured", dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			ch := model.Channel{Name: "case", Key: "fixture", Status: common.ChannelStatusEnabled, Group: "default", Models: "minimax"}
+			require.NoError(t, ch.Insert())
+			before, err := model.GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			s, err := before.ReadModelState()
+			require.NoError(t, err)
+			rule := &dto.UpstreamModelMappingRule{Type: "replace", Find: "minimax", ReplaceWith: "MiniMax", Enabled: true, KeepOriginal: true}
+			p, err := applyChannelRule(s, dto.ChannelOtherSettings{UpstreamModelMappingRule: rule}, []string{"minimax"}, nil, false)
+			require.NoError(t, err)
+			// The MySQL fixture uses utf8mb4_unicode_ci for the abilities primary key.
+			if dialect.kind == "mysql" {
+				assert.Equal(t, []string{"minimax"}, p.Conflicts)
+				assert.Empty(t, p.Add)
+				assert.Equal(t, []string{"minimax"}, s.Models)
+			} else {
+				assert.Empty(t, p.Conflicts)
+				assert.ElementsMatch(t, []string{"minimax", "MiniMax"}, s.Models)
+			}
+			// Even an edit that skipped the preview must not silently lose a route.
+			after := *before
+			after.Models = "minimax,MiniMax"
+			after.ModelMapping = new(`{"MiniMax":"minimax"}`)
+			after.ModelMappingManaged = new(`{"MiniMax":{"source":"rule","target":"minimax"}}`)
+			err = model.CommitChannelModelSync(before, &after, true)
+			if dialect.kind == "mysql" {
+				require.ErrorContains(t, err, "Model mapping conflict")
+			} else {
+				require.NoError(t, err)
+			}
+			saved, err := model.GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, s.Models, saved.GetModels())
+			var names []string
+			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id=?", ch.Id).Pluck("model", &names).Error)
+			assert.ElementsMatch(t, saved.GetModels(), names)
+			rule.KeepOriginal = false
+			s, err = before.ReadModelState()
+			require.NoError(t, err)
+			p, err = applyChannelRule(s, dto.ChannelOtherSettings{UpstreamModelMappingRule: rule}, []string{"minimax"}, nil, false)
+			require.NoError(t, err)
+			assert.Empty(t, p.Conflicts)
+			assert.Equal(t, []string{"MiniMax"}, s.Models)
+		})
+	}
+}
+
+type catalogTransport func(*http.Request) (*http.Response, error)
+
+func (f catalogTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestManagedMappingCodexRefresh(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+	service.InitHttpClient()
+	client := service.GetHttpClient()
+	original := client.Transport
+	t.Cleanup(func() { client.Transport = original })
+	for _, concurrent := range []string{"none", "before refresh", "during refresh", "after refresh"} {
+		t.Run(concurrent, func(t *testing.T) {
+			ch := model.Channel{
+				Name: "codex", Type: constant.ChannelTypeCodex, BaseURL: new("https://catalog.example"),
+				Key:    `{"account_id":"local","access_token":"old","refresh_token":"initial"}`,
+				Models: "kept", Status: common.ChannelStatusEnabled, Group: "default",
+			}
+			s := dto.ChannelOtherSettings{
+				UpstreamModelUpdateCheckEnabled:    true,
+				UpstreamModelUpdateAutoSyncEnabled: true,
+				UpstreamModelMappingRule:           &dto.UpstreamModelMappingRule{Type: "add-prefix", Value: "A/", Enabled: true},
+			}
+			ch.SetOtherSettings(s)
+			require.NoError(t, ch.Insert())
+			const other = `{"account_id":"other","access_token":"updated","refresh_token":"replacement"}`
+			if concurrent == "before refresh" {
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", other).Error)
+			}
+			client.Transport = catalogTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch r.URL.Host {
+				case "api.github.com":
+					w.WriteString(`{"name":"1.0.0"}`)
+				case "auth.openai.com":
+					require.NotEqual(t, "before refresh", concurrent)
+					if concurrent == "during refresh" {
+						require.NoError(t, db.Model(&model.Channel{}).Where("id=?", ch.Id).Update("key", other).Error)
+					}
+					w.WriteString(`{"access_token":"renewed","refresh_token":"next","expires_in":3600}`)
+				case "catalog.example":
+					if r.Header.Get("Authorization") == "Bearer old" {
+						w.WriteHeader(http.StatusUnauthorized)
+						break
+					}
+					require.Equal(t, "Bearer renewed", r.Header.Get("Authorization"))
+					if concurrent == "after refresh" {
+						require.NoError(t, db.Model(&model.Channel{}).Where("id=?", ch.Id).Update("key", other).Error)
+					}
+					w.WriteString(`{"models":[{"slug":"fresh"}]}`)
+				default:
+					return nil, errors.New("unexpected HTTP request")
+				}
+				return w.Result(), nil
+			})
+			_, _, syncErr := checkAndPersistChannelUpstreamModelUpdates(&ch, &s, true, true)
+			saved, err := model.GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			if concurrent != "none" {
+				require.Error(t, syncErr)
+				assert.Equal(t, other, saved.Key)
+				assert.Equal(t, "kept", saved.Models)
+				return
+			}
+			require.NoError(t, syncErr)
+			assert.Contains(t, saved.Key, `"access_token":"renewed"`)
+			assert.JSONEq(t, `{"A/fresh":"fresh"}`, saved.GetModelMapping())
+			assert.Contains(t, saved.GetModels(), "A/fresh")
+		})
+	}
 }

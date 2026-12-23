@@ -27,12 +27,7 @@ import {
   getServerErrorMessage,
 } from '@/lib/server-error-message'
 
-import {
-  deriveModelMappingPairs,
-  type ModelMappingRule,
-} from '../lib/model-mapping-rules'
 import { normalizeModelList } from '../lib/upstream-update-utils'
-import type { ChannelOtherSettings } from '../types'
 
 const upstreamUpdateRequestConfig = {
   skipBusinessError: true,
@@ -45,9 +40,20 @@ type UpstreamUpdateChannel = {
   model_mapping?: string | null
   keep_original?: boolean
   name?: string
-  settings?: string | null
   model_mapping_managed?: string | null
 }
+
+type UpstreamPreview = UpstreamUpdateResponse<{
+  model_mapping_managed?: string | null
+  models: string
+  model_mapping?: string | null
+  keep_original?: boolean
+  managed_targets?: Record<string, string>
+  aliases?: Record<string, string>
+  conflicts?: string[]
+  add_models: string[] | null
+  remove_models: string[] | null
+}>
 
 type UpstreamUpdateResult = {
   addedModels: string[]
@@ -82,71 +88,14 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   const [result, setResult] = useState<UpstreamUpdateResult | null>(null)
   const [previewVersion, setPreviewVersion] = useState(0)
   const [detectAllLoading, setDetectAllLoading] = useState(false)
+  const [confirmApplyAll, setConfirmApplyAll] = useState(false)
+  const [pendingTab, setPendingTab] = useState<'add' | 'remove'>()
   const [applyAllLoading, setApplyAllLoading] = useState(false)
 
   const applyRef = useRef(false)
   const previewRequestRef = useRef(0)
   const detectAllRef = useRef(false)
   const applyAllRef = useRef(false)
-
-  const openModal = useCallback(
-    (
-      record: UpstreamUpdateChannel | null,
-      pendingAdd: string[] = [],
-      pendingRemove: string[] = [],
-      tab: 'add' | 'remove' = 'add'
-    ) => {
-      if (applyRef.current) return
-      const normAdd = normalizeModelList(pendingAdd)
-      const normRemove = normalizeModelList(pendingRemove)
-      if (!record?.id) return
-      previewRequestRef.current += 1
-      setPreviewVersion((version) => version + 1)
-      setDetectLoading(false)
-      setDetectError(null)
-      setApplyError(null)
-      setResult(null)
-      setChannel(record)
-      setAliases({})
-      try {
-        const saved: ChannelOtherSettings = JSON.parse(record.settings || '{}')
-        const rule = saved.upstream_model_mapping_rule
-        if (rule) setChannel({ ...record, keep_original: rule.keep_original })
-        if (rule?.enabled) {
-          let naming: ModelMappingRule
-          switch (rule.type) {
-            case 'replace':
-              naming = {
-                type: rule.type,
-                find: rule.find ?? '',
-                replaceWith: rule.replace_with ?? '',
-              }
-              break
-            case 'strip-prefix':
-            case 'strip-suffix':
-              naming = { type: rule.type, values: rule.values?.join(',') ?? '' }
-              break
-            default:
-              naming = { type: rule.type, value: rule.value ?? '' }
-          }
-          const { pairs } = deriveModelMappingPairs(normAdd, 'upstream', naming)
-          setAliases(
-            Object.fromEntries(pairs.map(({ from, to }) => [to, from]))
-          )
-        }
-        setManagedTargets(saved.upstream_model_mapping_pending ?? {})
-        setConflicts(saved.upstream_model_mapping_conflicts ?? [])
-      } catch {
-        setManagedTargets({})
-        setConflicts([])
-      }
-      setAddModels(normAdd)
-      setRemoveModels(normRemove)
-      setPreferredTab(tab)
-      setShowModal(true)
-    },
-    []
-  )
 
   const closeModal = useCallback(() => {
     if (applyRef.current) return
@@ -292,14 +241,16 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       handleServerError(e, t('Batch processing failed'))
     } finally {
       applyAllRef.current = false
+      setConfirmApplyAll(false)
       setApplyAllLoading(false)
     }
   }, [refresh, t])
 
-  const detectChannelUpdates = useCallback(
-    async (ch: UpstreamUpdateChannel | null) => {
+  const loadPreview = useCallback(
+    async (ch: UpstreamUpdateChannel | null, tab?: 'add' | 'remove') => {
       if (applyRef.current || !ch?.id) return
       const requestId = ++previewRequestRef.current
+      setPendingTab(tab)
       setChannel(ch)
       setShowModal(true)
       setDetectLoading(true)
@@ -309,23 +260,18 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       setAddModels([])
       setRemoveModels([])
       try {
-        const res = await api.post<
-          UpstreamUpdateResponse<{
-            model_mapping_managed?: string | null
-            models?: string
-            model_mapping?: string | null
-            keep_original?: boolean
-            managed_targets?: Record<string, string>
-            aliases?: Record<string, string>
-            conflicts?: string[]
-            add_models: string[] | null
-            remove_models: string[] | null
-          }>
-        >(
-          '/api/channel/upstream_updates/detect',
-          { id: ch.id },
-          upstreamUpdateRequestConfig
-        )
+        // A list row may omit private channel settings. Read the saved
+        // preview without starting a new upstream check.
+        const res = tab
+          ? await api.get<UpstreamPreview>(
+              `/api/channel/upstream_updates/pending/${ch.id}`,
+              upstreamUpdateRequestConfig
+            )
+          : await api.post<UpstreamPreview>(
+              '/api/channel/upstream_updates/detect',
+              { id: ch.id },
+              upstreamUpdateRequestConfig
+            )
         if (requestId !== previewRequestRef.current) return
         if (!res.data?.success || !res.data.data) {
           throw createServerError(res.data, t('Detection failed'))
@@ -343,7 +289,7 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
         const added = normalizeModelList(res.data.data.add_models ?? [])
         setAddModels(added)
         setRemoveModels(normalizeModelList(res.data.data.remove_models ?? []))
-        setPreferredTab(added.length ? 'add' : 'remove')
+        setPreferredTab(tab ?? (added.length ? 'add' : 'remove'))
         setPreviewVersion((version) => version + 1)
       } catch (error: unknown) {
         if (requestId !== previewRequestRef.current) return
@@ -407,11 +353,13 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       previewVersion,
       detectAllLoading,
       applyAllLoading,
-      openModal,
+      pendingTab,
+      confirmApplyAll,
       closeModal,
       applyUpdates,
       applyAllUpdates,
-      detectChannelUpdates,
+      loadPreview,
+      setConfirmApplyAll,
       detectAllUpdates,
     }),
     [
@@ -431,11 +379,12 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       previewVersion,
       detectAllLoading,
       applyAllLoading,
-      openModal,
+      pendingTab,
+      confirmApplyAll,
       closeModal,
       applyUpdates,
       applyAllUpdates,
-      detectChannelUpdates,
+      loadPreview,
       detectAllUpdates,
     ]
   )

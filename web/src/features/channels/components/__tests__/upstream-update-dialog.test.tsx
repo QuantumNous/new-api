@@ -57,19 +57,15 @@ function UpstreamUpdateHarness(props: { refresh?: () => Promise<void> }) {
   )
   return (
     <>
-      <Button
-        onClick={() => upstream.detectChannelUpdates({ id: 42, name: 'batch' })}
-      >
+      <Button onClick={() => upstream.setConfirmApplyAll(true)}>
+        Apply all
+      </Button>
+      <Button onClick={() => upstream.loadPreview({ id: 42, name: 'batch' })}>
         Detect
       </Button>
       <Button
         onClick={() =>
-          upstream.openModal(
-            { id: 43, name: 'other channel' },
-            [],
-            ['other-old'],
-            'remove'
-          )
+          upstream.loadPreview({ id: 43, name: 'other channel' }, 'remove')
         }
       >
         Other channel
@@ -80,6 +76,113 @@ function UpstreamUpdateHarness(props: { refresh?: () => Promise<void> }) {
 }
 
 describe('upstream update preview', () => {
+  test('model names matching inherited keys only show explicitly configured aliases', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          add_models: ['constructor', 'toString'],
+          aliases: { toString: 'A-toString' },
+          remove_models: ['valueOf'],
+          managed_targets: {},
+        },
+      },
+    })
+    render(<UpstreamUpdateHarness />)
+    await user.click(screen.getByRole('button', { name: 'Detect' }))
+    expect(
+      await screen.findByLabelText('Published as A-toString')
+    ).toBeVisible()
+    expect(screen.getAllByLabelText(/^Published as /)).toHaveLength(1)
+    await user.click(screen.getByRole('tab', { name: 'Remove Models (1)' }))
+    await user.click(screen.getByRole('checkbox', { name: 'valueOf' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Review selected changes' })
+    )
+    const confirm = within(await screen.findByRole('alertdialog'))
+    expect(confirm.getByText('constructor')).toBeVisible()
+    expect(confirm.getByText('A-toString → toString')).toBeVisible()
+    expect(confirm.getByText('valueOf')).toBeVisible()
+  })
+
+  test('batch updates require confirmation and explain which removals stay pending', async () => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<UpstreamUpdateHarness />)
+    const open = screen.getByRole('button', { name: 'Apply all' })
+    await user.click(open)
+    const confirm = within(await screen.findByRole('alertdialog'))
+    expect(confirm.getByText(/Review managed alias removals/)).toBeVisible()
+    await user.click(confirm.getByRole('button', { name: 'Cancel' }))
+    expect(post).not.toHaveBeenCalled()
+    await user.click(open)
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Apply',
+      })
+    )
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/channel/upstream_updates/apply_all',
+      {},
+      expect.anything()
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+  })
+
+  test('list previews use saved aliases and targets even when channel settings are filtered', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          models: 'A/old',
+          model_mapping: '{"A/old":"old"}',
+          model_mapping_managed: '{"A/old":{"source":"rule","target":"old"}}',
+          keep_original: true,
+          add_models: ['new'],
+          remove_models: ['A/old'],
+          aliases: { new: 'A/new' },
+          managed_targets: { 'A/old': 'old' },
+        },
+      },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue(applyResponse)
+    const { result } = renderHook(() =>
+      useChannelUpstreamUpdates(vi.fn().mockResolvedValue(undefined))
+    )
+    await act(async () =>
+      result.current.loadPreview({ id: 43, name: 'other channel' }, 'remove')
+    )
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/upstream_updates/pending/43',
+      expect.anything()
+    )
+    expect(post).not.toHaveBeenCalled()
+    expect(result.current.preferredTab).toBe('remove')
+    await act(() =>
+      result.current.applyUpdates({
+        addModels: ['new'],
+        removeModels: ['A/old'],
+      })
+    )
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/upstream_updates/apply',
+      expect.objectContaining({
+        aliases: { new: 'A/new' },
+        managed_targets: { 'A/old': 'old' },
+        preview: expect.objectContaining({
+          models: 'A/old',
+          keep_original: true,
+        }),
+      }),
+      expect.anything()
+    )
+  })
+
   test.each([
     ['manual', 2],
     ['manual,new', 1],
@@ -163,9 +266,7 @@ describe('upstream update preview', () => {
     const { result } = renderHook(() =>
       useChannelUpstreamUpdates(vi.fn().mockResolvedValue(undefined))
     )
-    await act(() =>
-      result.current.detectChannelUpdates({ id: 42, name: 'batch' })
-    )
+    await act(() => result.current.loadPreview({ id: 42, name: 'batch' }))
     expect(result.current.showModal).toBe(true)
     expect(result.current.addModels).toEqual(['gpt-new', 'gpt-extra'])
     expect(result.current.removeModels).toEqual(['gpt-old'])
@@ -203,10 +304,16 @@ describe('upstream update preview', () => {
   })
 
   test('removals require explicit selection and a reopened preview resets selections', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { add_models: [], remove_models: ['other-old'] },
+      },
+    })
     const user = userEvent.setup()
     render(<UpstreamUpdateHarness />)
     await user.click(screen.getByRole('button', { name: 'Other channel' }))
-    const model = screen.getByRole('checkbox', { name: 'other-old' })
+    const model = await screen.findByRole('checkbox', { name: 'other-old' })
     expect(model).not.toBeChecked()
     expect(
       screen.getByRole('button', { name: 'Review selected changes' })
@@ -216,7 +323,7 @@ describe('upstream update preview', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await user.click(screen.getByRole('button', { name: 'Other channel' }))
     expect(
-      screen.getByRole('checkbox', { name: 'other-old' })
+      await screen.findByRole('checkbox', { name: 'other-old' })
     ).not.toBeChecked()
   })
 
@@ -352,6 +459,12 @@ describe('upstream update preview', () => {
   })
 
   test('late detection responses cannot replace another channel preview', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { add_models: [], remove_models: ['other-old'] },
+      },
+    })
     let resolve!: (value: typeof detectionResponse) => void
     const promise = new Promise<typeof detectionResponse>((done) => {
       resolve = done
@@ -365,7 +478,7 @@ describe('upstream update preview', () => {
     await act(async () => resolve(detectionResponse))
     expect(screen.getByText('#43 other channel')).toBeVisible()
     expect(
-      screen.getByRole('checkbox', { name: 'other-old' })
+      await screen.findByRole('checkbox', { name: 'other-old' })
     ).not.toBeChecked()
     expect(screen.queryByText('gpt-new')).not.toBeInTheDocument()
   })

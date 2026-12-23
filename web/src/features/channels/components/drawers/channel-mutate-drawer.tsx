@@ -1101,7 +1101,7 @@ export function ChannelMutateDrawer({
       : 0
   const mappingCount = modelMappingGuardrail.entries.length
   const upstreamAliases = useMemo(() => {
-    const aliases: Record<string, string> = {}
+    const aliases: Record<string, string> = Object.create(null)
     for (const entry of modelMappingGuardrail.entries) {
       aliases[entry.target] ??= entry.source
     }
@@ -1723,6 +1723,7 @@ export function ChannelMutateDrawer({
       })
       if (id !== previewRequestId.current) return
       if (
+        form.getValues('mapping_actions')?.length ||
         models !== form.getValues('models') ||
         mapping !== (form.getValues('model_mapping') || '') ||
         ignored !==
@@ -1747,6 +1748,11 @@ export function ChannelMutateDrawer({
   }
   const changeRuleDraft = (draft: RuleDraft | null) => {
     if (!draft && !ruleDraft) return
+    if (draft && form.getValues('mapping_actions')?.length) {
+      setPendingRule(null)
+      toast.error(t('Channel changed. Reload and retry.'))
+      return
+    }
     setRuleDraft(draft)
     setPendingRule(null)
     form.setValue(

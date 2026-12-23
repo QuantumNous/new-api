@@ -59,6 +59,29 @@ function ModelChangeList(props: { title: string; models: string[] }) {
 }
 
 export function UpstreamUpdateDialog(props: UpstreamUpdateDialogProps) {
+  const { t } = useTranslation()
+  if (props.upstream.confirmApplyAll) {
+    return (
+      <ConfirmDialog
+        open
+        onOpenChange={(open) => {
+          if (!props.upstream.applyAllLoading) {
+            props.upstream.setConfirmApplyAll(open)
+          }
+        }}
+        title={t('Apply All Upstream Updates')}
+        desc={t(
+          'Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.'
+        )}
+        destructive
+        confirmText={
+          props.upstream.applyAllLoading ? t('Applying...') : t('Apply')
+        }
+        isLoading={props.upstream.applyAllLoading}
+        handleConfirm={props.upstream.applyAllUpdates}
+      />
+    )
+  }
   if (!props.upstream.showModal || !props.upstream.channel) return null
   // Each preview gets fresh selections, including when detection finishes or
   // another channel is opened. Keeping a hidden dialog mounted retained stale state.
@@ -86,6 +109,7 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
   const unpublished = new Set(selectedRemove)
   const existing = new Set(props.upstream.channel?.models?.split(','))
   const published = selectedAdd.flatMap((name) => {
+    if (!Object.hasOwn(props.upstream.aliases, name)) return [name]
     const alias = props.upstream.aliases[name]
     if (!alias) return [name]
     const pair = `${alias} → ${name}`
@@ -154,7 +178,7 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
                   className='h-auto min-h-8 max-w-full whitespace-normal'
                   variant='outline'
                   onClick={() =>
-                    props.upstream.detectChannelUpdates(props.upstream.channel)
+                    props.upstream.loadPreview(props.upstream.channel)
                   }
                   disabled={props.upstream.applyLoading}
                 >
@@ -178,9 +202,13 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
       >
         {props.upstream.detectLoading && (
           <LoadingState
-            message={t(
-              'Checking upstream models. Channel models will only change after confirmation.'
-            )}
+            message={
+              props.upstream.pendingTab
+                ? t('Loading...')
+                : t(
+                    'Checking upstream models. Channel models will only change after confirmation.'
+                  )
+            }
           />
         )}
         {props.upstream.detectError && (
@@ -188,7 +216,10 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
             title={t('Detection failed')}
             description={props.upstream.detectError}
             onRetry={() =>
-              props.upstream.detectChannelUpdates(props.upstream.channel)
+              props.upstream.loadPreview(
+                props.upstream.channel,
+                props.upstream.pendingTab
+              )
             }
           />
         )}
@@ -355,7 +386,7 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
         <ModelChangeList
           title={t('Remove Models')}
           models={[...unpublished].map((name) =>
-            props.upstream.managedTargets[name]
+            Object.hasOwn(props.upstream.managedTargets, name)
               ? `${name} → ${props.upstream.managedTargets[name]}`
               : name
           )}

@@ -691,6 +691,7 @@
     "Apply Filters": "Áp dụng bộ lọc",
     "Apply IP Filter to Resolved Domains": "Áp dụng Bộ lọc IP cho Tên miền đã phân giải",
     "Apply Overwrite": "Áp dụng Ghi đè",
+    "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.": "Thêm các mô hình đang chờ và xóa các mô hình chưa ánh xạ không còn ở nguồn trên tất cả các kênh. Hãy xác nhận việc xóa bí danh được quản lý trong từng kênh.",
     "Apply plan": "Áp dụng cấu hình",
     "Apply reset": "Thực hiện đặt lại",
     "Apply rule": "Áp dụng quy tắc",

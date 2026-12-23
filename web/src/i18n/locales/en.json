@@ -691,6 +691,7 @@
     "Apply Filters": "Apply Filters",
     "Apply IP Filter to Resolved Domains": "Apply IP Filter to Resolved Domains",
     "Apply Overwrite": "Apply Overwrite",
+    "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.": "Apply pending additions and remove missing unmapped models across all channels. Review managed alias removals in each channel.",
     "Apply plan": "Apply plan",
     "Apply reset": "Apply reset",
     "Apply rule": "Apply rule",

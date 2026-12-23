@@ -158,6 +158,34 @@ func IgnoredModelID(name string) string {
 	return name
 }
 
+// ChangesManagedMapping also covers list edits that would detach an alias
+// without an explicit change to the mapping document.
+func (ch *Channel) ChangesManagedMapping(models string, mapping *string) bool {
+	if ch.ModelMappingManaged == nil {
+		return false
+	}
+	if mapping != nil && *mapping != ch.GetModelMapping() {
+		return true
+	}
+	if models == "" || models == ch.Models {
+		return false
+	}
+	state, err := ch.ReadModelState()
+	if err != nil {
+		return true
+	}
+	kept := make(map[string]bool)
+	for name := range strings.SplitSeq(models, ",") {
+		kept[name] = true
+	}
+	for _, name := range state.Models {
+		if _, managed := state.Managed[name]; managed && !kept[name] {
+			return true
+		}
+	}
+	return false
+}
+
 // ReconcileModelList handles explicit edits outside the channel form. Only
 // aliases previously published by this channel may be detached by a list edit.
 func (ch *Channel) ReconcileModelList(tx *gorm.DB, models string, mapping *string) error {

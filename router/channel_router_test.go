@@ -51,6 +51,7 @@ func TestPluginLoginRoutesUseExpectedPermissions(t *testing.T) {
 }
 
 func TestMappingPreviewPermission(t *testing.T) {
+	assertChannelRoutePermission(t, http.MethodGet, "/upstream_updates/pending/:id", authz.ChannelRead, controller.GetPendingChannelUpstreamModelUpdates)
 	assertChannelRoutePermission(t, http.MethodPost, "/upstream_updates/preview_mapping", authz.ChannelRead, controller.PreviewChannelModelMapping)
 }
 

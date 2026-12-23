@@ -159,12 +159,7 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
           onClick={(e: React.MouseEvent) => {
             e.stopPropagation()
             setCurrentRow(channel)
-            upstream.openModal(
-              channel,
-              meta.pendingAddModels,
-              meta.pendingRemoveModels,
-              'add'
-            )
+            void upstream.loadPreview(channel, 'add')
           }}
         />
       )}
@@ -178,12 +173,7 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
           onClick={(e: React.MouseEvent) => {
             e.stopPropagation()
             setCurrentRow(channel)
-            upstream.openModal(
-              channel,
-              meta.pendingAddModels,
-              meta.pendingRemoveModels,
-              'remove'
-            )
+            void upstream.loadPreview(channel, 'remove')
           }}
         />
       )}

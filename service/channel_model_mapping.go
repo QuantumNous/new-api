@@ -141,6 +141,27 @@ func BuildChannelModelMappingPlan(s *model.ChannelModelState, upstream []string,
 		}
 	}
 	candidates := map[string][]string{}
+	// Keep the exact names for relay lookup. Only the routing index may
+	// consider different spellings of an alias to be the same model.
+	ignoreCase := false
+	folded := map[string]string{}
+	if rule != nil && rule.Enabled {
+		var err error
+		ignoreCase, err = model.AbilityModelIgnoresCase()
+		if err != nil {
+			return p, err
+		}
+		if ignoreCase {
+			for name := range published {
+				folded[strings.ToLower(name)] = name
+			}
+			if rule.KeepOriginal {
+				for name := range available {
+					folded[strings.ToLower(name)] = name
+				}
+			}
+		}
+	}
 	reservedBases := map[string]bool{}
 	for name := range available {
 		if base := reasoning.BaseModelName(name); base != name {
@@ -188,12 +209,24 @@ func BuildChannelModelMappingPlan(s *model.ChannelModelState, upstream []string,
 			}
 			continue
 		}
-		candidates[alias] = append(candidates[alias], name)
+		key := alias
+		if ignoreCase {
+			key = strings.ToLower(alias)
+			if existing := folded[key]; existing != "" && existing != alias && (rule.KeepOriginal || existing != name) {
+				p.Conflicts = append(p.Conflicts, name)
+				continue
+			}
+		}
+		candidates[key] = append(candidates[key], name)
 	}
 	if rule != nil && rule.Enabled {
 		for _, name := range upstream {
 			alias := DeriveUpstreamModelAlias(name, rule)
-			names := candidates[alias]
+			key := alias
+			if ignoreCase {
+				key = strings.ToLower(alias)
+			}
+			names := candidates[key]
 			if !slices.Contains(names, name) {
 				continue
 			}

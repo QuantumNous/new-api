@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1119,6 +1120,27 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 	})
 }
 
+// GetPendingChannelUpstreamModelUpdates returns only the stored routing
+// preview. It neither needs credentials nor performs upstream discovery.
+func GetPendingChannelUpstreamModelUpdates(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	channel, err := model.GetChannelById(id, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	settings, err := channel.ReadChannelSettings()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, upstreamModelUpdatePreview(channel, settings))
+}
+
 func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 	var req applyChannelUpstreamModelUpdatesRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1153,20 +1175,26 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 		refreshChannelRuntimeCache()
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": detectChannelUpstreamModelUpdatesResult{
-			Models: channel.Models, Mapping: channel.ModelMapping, KeepOriginal: settings.UpstreamModelMappingRule != nil && settings.UpstreamModelMappingRule.KeepOriginal,
-			Managed: channel.ModelMappingManaged, ManagedTargets: settings.UpstreamModelMappingPending, Conflicts: settings.UpstreamModelMappingConflicts, Aliases: pendingMappingAliases(settings),
-			ChannelID:       channel.Id,
-			ChannelName:     channel.Name,
-			AddModels:       normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels),
-			RemoveModels:    normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels),
-			LastCheckTime:   settings.UpstreamModelUpdateLastCheckTime,
-			AutoAddedModels: autoAdded,
-		},
-	})
+	preview := upstreamModelUpdatePreview(channel, settings)
+	preview.AutoAddedModels = autoAdded
+	common.ApiSuccess(c, preview)
+}
+
+func upstreamModelUpdatePreview(channel *model.Channel, settings dto.ChannelOtherSettings) detectChannelUpstreamModelUpdatesResult {
+	return detectChannelUpstreamModelUpdatesResult{
+		ChannelID:      channel.Id,
+		ChannelName:    channel.Name,
+		Models:         channel.Models,
+		Mapping:        channel.ModelMapping,
+		KeepOriginal:   settings.UpstreamModelMappingRule != nil && settings.UpstreamModelMappingRule.KeepOriginal,
+		Managed:        channel.ModelMappingManaged,
+		ManagedTargets: settings.UpstreamModelMappingPending,
+		Conflicts:      settings.UpstreamModelMappingConflicts,
+		Aliases:        pendingMappingAliases(settings),
+		AddModels:      normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels),
+		RemoveModels:   normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels),
+		LastCheckTime:  settings.UpstreamModelUpdateLastCheckTime,
+	}
 }
 
 func applyChannelUpstreamModelUpdates(
@@ -1244,7 +1272,14 @@ func applyChannelUpstreamModelUpdates(
 }
 
 func collectPendingApplyUpstreamModelChanges(settings dto.ChannelOtherSettings) (pendingAddModels []string, pendingRemoveModels []string) {
-	return normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels), normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels)
+	// A managed removal can also unpublish its original name. Only a
+	// per-channel confirmation or the guarded scheduled sync may do that.
+	pendingAddModels = normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels)
+	pendingRemoveModels = slices.DeleteFunc(normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels), func(name string) bool {
+		_, managed := settings.UpstreamModelMappingPending[name]
+		return managed
+	})
+	return pendingAddModels, pendingRemoveModels
 }
 
 func findEnabledChannelsAfterID(lastID int, batchSize int) ([]*model.Channel, error) {

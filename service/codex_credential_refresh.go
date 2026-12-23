@@ -14,6 +14,8 @@ import (
 
 type CodexCredentialRefreshOptions struct {
 	ResetCaches bool
+	// Discovery may only refresh the credential used by its failed request.
+	ExpectedKey *string
 }
 
 type CodexOAuthKey struct {
@@ -49,6 +51,9 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 	}
 	if ch.Type != constant.ChannelTypeCodex {
 		return nil, nil, fmt.Errorf("channel type is not Codex")
+	}
+	if opts.ExpectedKey != nil && *opts.ExpectedKey != ch.Key {
+		return nil, nil, common.NewMessage("Channel changed. Reload and retry.")
 	}
 
 	oauthKey, err := parseCodexOAuthKey(strings.TrimSpace(ch.Key))
@@ -91,14 +96,22 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, err
 	}
 
-	if err := model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error; err != nil {
+	// Do not hold a row lock over the token exchange or overwrite another
+	// refresh or an administrator's replacement during the exchange.
+	updated, err := model.UpdateChannelLocked(ch.Id, func(current *model.Channel) error {
+		if current.Type != ch.Type || current.Key != ch.Key {
+			return common.NewMessage("Channel changed. Reload and retry.")
+		}
+		current.Key = string(encoded)
+		return nil
+	})
+	if err != nil {
 		return nil, nil, err
 	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
 
 	if opts.ResetCaches {
 		model.InitChannelCache()
 	}
 
-	return oauthKey, ch, nil
+	return oauthKey, updated, nil
 }

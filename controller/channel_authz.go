@@ -3,7 +3,7 @@ package controller
 import "github.com/QuantumNous/new-api/model"
 
 func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, requestData map[string]any) bool {
-	if len(channel.MappingActions) > 0 || (origin.ModelMappingManaged != nil && channel.ModelMapping != nil && channel.GetModelMapping() != origin.GetModelMapping()) {
+	if len(channel.MappingActions) > 0 || origin.ChangesManagedMapping(channel.Models, channel.ModelMapping) {
 		return true
 	}
 	if _, ok := requestData["type"]; ok && channel.Type != origin.Type {

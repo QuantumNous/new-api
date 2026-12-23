@@ -2621,6 +2621,58 @@ test('redirecting a model from the model picker publishes it, adds a mapping row
   )
 })
 
+test('a late preview cannot replace a pending conversion to a manual mapping', async () => {
+  editingChannel.model_mapping = '{"custom-model":"raw"}'
+  editingChannel.model_mapping_managed =
+    '{"custom-model":{"source":"batch","target":"raw"}}'
+  const user = userEvent.setup()
+  const response = deferredResponse<{
+    data: { success: boolean; data: object }
+  }>()
+  const post = vi.spyOn(api, 'post').mockReturnValue(response.promise)
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Batch redirect' })
+  )
+  const dialog = within(
+    screen.getByRole('dialog', { name: 'Batch add mappings' })
+  )
+  await user.click(dialog.getByRole('radio', { name: 'All upstream models' }))
+  await user.type(dialog.getByRole('textbox', { name: 'Prefix' }), 'A/')
+  await user.click(dialog.getByRole('button', { name: 'Apply rule' }))
+  expect(post).toHaveBeenCalled()
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Convert to manual mapping' })
+  )
+  await act(async () =>
+    response.resolve({
+      data: {
+        success: true,
+        data: {
+          state: { models: ['custom-model', 'A/upstream-model'] },
+          plan: { aliases: { 'upstream-model': 'A/upstream-model' } },
+        },
+      },
+    })
+  )
+  expect(
+    screen.queryByRole('alertdialog', { name: 'Review automatic mappings' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    mapping_actions: [
+      { action: 'release', alias: 'custom-model', target: 'raw' },
+    ],
+  })
+})
+
 test('an all-upstream preview stays local until confirmed and sends the original inputs for server reconciliation', async () => {
   const user = userEvent.setup()
   const post = vi.spyOn(api, 'post').mockResolvedValue({

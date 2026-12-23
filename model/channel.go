@@ -1066,7 +1066,7 @@ func DisableChannelByTag(tag string) error {
 	return err
 }
 
-func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {
+func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string, canEditSensitive bool) error {
 	updateData := Channel{}
 	shouldReCreateAbilities := false
 	// 如果 newTag 不为空且不等于 tag，则更新 tag
@@ -1101,6 +1101,13 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		var channels []Channel
 		if err := lockForUpdate(tx).Where("tag = ?", tag).Order("id").Find(&channels).Error; err != nil {
 			return err
+		}
+		if !canEditSensitive {
+			for i := range channels {
+				if channels[i].ChangesManagedMapping(updateData.Models, modelMapping) {
+					return common.NewMessage("Unauthorized, insufficient privileges")
+				}
+			}
 		}
 		for i := range channels {
 			ch := &channels[i]

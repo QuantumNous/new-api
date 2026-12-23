@@ -66,14 +66,17 @@ func fetchCodexChannelModels(
 		if channel.Id <= 0 {
 			return nil, fmt.Errorf("codex channel credential expired; save the channel before retrying model fetch")
 		}
-		refreshedKey, _, refreshErr := RefreshCodexChannelCredential(
+		refreshedKey, updated, refreshErr := RefreshCodexChannelCredential(
 			ctx,
 			channel.Id,
-			CodexCredentialRefreshOptions{ResetCaches: true},
+			CodexCredentialRefreshOptions{ResetCaches: true, ExpectedKey: &channel.Key},
 		)
 		if refreshErr != nil {
 			return nil, fmt.Errorf("failed to refresh Codex channel credential: %w", refreshErr)
 		}
+		// Advance just the credential in the discovery snapshot. The sync
+		// commit must still reject any other change, including later refreshes.
+		channel.Key = updated.Key
 		statusCode, models, err = FetchCodexModels(ctx, client, baseURL, &CodexOAuthKey{
 			AccessToken: refreshedKey.AccessToken,
 			AccountID:   refreshedKey.AccountID,
