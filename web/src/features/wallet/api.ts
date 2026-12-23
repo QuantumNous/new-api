@@ -246,3 +246,33 @@ export async function completeOrder(
   const res = await api.post('/api/user/topup/complete', request)
   return res.data
 }
+
+export async function getReferralRewards(
+  page: number,
+  pageSize: number,
+  admin = false,
+  keyword?: string
+): Promise<import('./types').ReferralRewardsResponse> {
+  const params = new URLSearchParams({
+    p: page.toString(),
+    page_size: pageSize.toString(),
+  })
+  if (keyword) params.set('keyword', keyword)
+  const path = admin
+    ? '/api/user/referral-rewards/all'
+    : '/api/user/referral-rewards'
+  const res = await api.get(`${path}?${params.toString()}`)
+  return res.data
+}
+
+export async function getInvitedUsers(
+  page: number,
+  pageSize: number
+): Promise<import('./types').InvitedUsersResponse> {
+  const params = new URLSearchParams({
+    p: page.toString(),
+    page_size: pageSize.toString(),
+  })
+  const res = await api.get(`/api/user/invited-users?${params.toString()}`)
+  return res.data
+}

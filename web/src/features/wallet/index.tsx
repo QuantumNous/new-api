@@ -28,7 +28,9 @@ import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
+import { ReferralRewardsDialog } from './components/dialogs/referral-rewards-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
+import { InvitedUsersCard } from './components/invited-users-card'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
@@ -73,6 +75,8 @@ export function Wallet(props: WalletProps) {
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
+  const [referralRewardsDialogOpen, setReferralRewardsDialogOpen] =
+    useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
@@ -343,11 +347,15 @@ export function Wallet(props: WalletProps) {
               user={user}
               affiliateLink={affiliateLink}
               onTransfer={() => setTransferDialogOpen(true)}
+              onViewRewards={() => setReferralRewardsDialogOpen(true)}
               complianceConfirmed={
                 topupInfo?.payment_compliance_confirmed !== false
               }
               loading={affiliateLoading}
             />
+            <div id='invited-users' className='scroll-mt-4'>
+              <InvitedUsersCard />
+            </div>
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
@@ -371,6 +379,11 @@ export function Wallet(props: WalletProps) {
         onConfirm={handleTransfer}
         availableQuota={user?.aff_quota ?? 0}
         transferring={transferring}
+      />
+
+      <ReferralRewardsDialog
+        open={referralRewardsDialogOpen}
+        onOpenChange={setReferralRewardsDialogOpen}
       />
 
       <BillingHistoryDialog

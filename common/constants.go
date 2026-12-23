@@ -130,6 +130,10 @@ var TelegramBotName = ""
 var QuotaForNewUser = 0
 var QuotaForInviter = 0
 var QuotaForInvitee = 0
+
+// InviteRechargeRebateRate is the percentage (0-100) of a referred user's
+// credited recharge quota granted to their inviter. Defaults to 0 (disabled).
+var InviteRechargeRebateRate = 0.0
 var ChannelDisableThreshold = 5.0
 var AutomaticDisableChannelEnabled = false
 var AutomaticEnableChannelEnabled = false

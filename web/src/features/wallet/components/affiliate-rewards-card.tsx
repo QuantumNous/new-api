@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Share2 } from 'lucide-react'
+import { History, Share2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -33,6 +33,7 @@ interface AffiliateRewardsCardProps {
   user: UserWalletData | null
   affiliateLink: string
   onTransfer: () => void
+  onViewRewards: () => void
   complianceConfirmed?: boolean
   loading?: boolean
 }
@@ -41,6 +42,7 @@ export function AffiliateRewardsCard({
   user,
   affiliateLink,
   onTransfer,
+  onViewRewards,
   complianceConfirmed = true,
   loading,
 }: AffiliateRewardsCardProps) {
@@ -112,6 +114,17 @@ export function AffiliateRewardsCard({
             tooltip={t('Copy referral link')}
             aria-label={t('Copy referral link')}
           />
+          <Button
+            type='button'
+            variant='outline'
+            size='icon'
+            className='bg-background size-9 shrink-0'
+            onClick={onViewRewards}
+            title={t('View Referral Rewards')}
+            aria-label={t('View Referral Rewards')}
+          >
+            <History className='h-4 w-4' />
+          </Button>
           {hasRewards && (
             <Button
               onClick={onTransfer}
