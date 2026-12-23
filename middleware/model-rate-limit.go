@@ -25,6 +25,16 @@ const (
 	modelRateLimitTimeFormat              = "2006-01-02T15:04:05.000Z"
 )
 
+var redisSuccessRetryAfterScript = redis.NewScript(`
+local length = redis.call('LLEN', KEYS[1])
+local maxCount = tonumber(ARGV[1])
+if length < maxCount then
+    return ''
+end
+local index = -(length - maxCount + 1)
+return redis.call('LINDEX', KEYS[1], index) or ''
+`)
+
 // redisSuccessRetryAfter returns zero on admission or the delay until the
 // success list has room under the current limit.
 func redisSuccessRetryAfter(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (int64, error) {
@@ -33,23 +43,14 @@ func redisSuccessRetryAfter(ctx context.Context, rdb *redis.Client, key string, 
 		return 0, nil
 	}
 
-	// 获取当前计数
-	length, err := rdb.LLen(ctx, key).Result()
+	// Read the length and selected timestamp in one atomic Redis operation so a
+	// concurrent completion cannot invalidate the calculated index.
+	oldTimeStr, err := redisSuccessRetryAfterScript.Run(ctx, rdb, []string{key}, maxCount).Text()
 	if err != nil {
 		return 0, err
 	}
-
-	// 如果未达到限制，允许请求
-	if length < int64(maxCount) {
+	if oldTimeStr == "" {
 		return 0, nil
-	}
-
-	// The list is newest-first. A limit reduction can leave more entries than
-	// the current ceiling, so find the entry whose expiry makes room for one more.
-	index := -(length - int64(maxCount) + 1)
-	oldTimeStr, err := rdb.LIndex(ctx, key, index).Result()
-	if err != nil {
-		return 0, err
 	}
 	oldTime, err := time.Parse(modelRateLimitTimeFormat, oldTimeStr)
 	if err != nil {
