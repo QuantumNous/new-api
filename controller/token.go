@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type tokenAutoGroupsInput struct {
@@ -570,7 +572,13 @@ func UpdateToken(c *gin.Context) {
 	}
 	params["name"] = cleanToken.Name
 	previous := *cleanToken
-	previousShare, _ := model.GetTokenShare(cleanToken.Id)
+	// The previous share only feeds the audit entry; without it, a share change
+	// cannot be told apart and is not reported.
+	previousShare, previousShareErr := model.GetTokenShare(cleanToken.Id)
+	previousShareKnown := previousShareErr == nil || errors.Is(previousShareErr, gorm.ErrRecordNotFound)
+	if !previousShareKnown {
+		common.SysError(common.LogText("failed to load token share users: %s", previousShareErr.Error()))
+	}
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
@@ -648,7 +656,7 @@ func UpdateToken(c *gin.Context) {
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
 			{"shared_user", func() bool {
-				if request.SharedUserId == nil {
+				if request.SharedUserId == nil || !previousShareKnown {
 					return false
 				}
 				previousConsumer := 0

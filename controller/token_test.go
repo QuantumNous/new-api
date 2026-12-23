@@ -1204,3 +1204,27 @@ func TestOwnerTokenReadsFailWhenShareLookupFails(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateTokenAuditSkipsShareChangeWhenPreviousShareIsUnknown(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.Create(&model.User{Id: 2, Username: "consumer", Status: common.UserStatusEnabled}).Error)
+	token := seedToken(t, db, 1, "shared", "audit-share-key")
+	require.NoError(t, model.SetTokenShare(token.Id, 2))
+	failed := false
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("fail-share-read-once", func(tx *gorm.DB) {
+		if !failed && tx.Statement.Schema != nil && tx.Statement.Schema.Table == "token_shares" {
+			failed = true
+			_ = tx.AddError(errors.New("share read failed"))
+		}
+	}))
+
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", map[string]any{
+		"id": token.Id, "name": "renamed", "expired_time": -1, "unlimited_quota": true,
+		"shared_user_id": 2,
+	}, 1)
+	UpdateToken(ctx)
+
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	require.True(t, failed)
+	assert.NotContains(t, tokenAuditParams(ctx)["changed_fields"], "shared_user")
+}

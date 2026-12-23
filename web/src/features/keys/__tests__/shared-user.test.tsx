@@ -41,14 +41,17 @@ import {
   FormLabel,
 } from '@/components/ui/form'
 import { api } from '@/lib/api'
+import { createAppQueryClient } from '@/lib/query-client'
 
 import { ApiKeys } from '..'
 import { ApiKeyShareUserCombobox } from '../components/api-key-share-user-combobox'
+import { ApiKeysMutateDrawer } from '../components/api-keys-mutate-drawer'
+import { ApiKeysProvider } from '../components/api-keys-provider'
 import {
   getApiKeyFormDefaultValues,
   transformFormDataToPayload,
 } from '../lib/api-key-form'
-import type { SharedUser } from '../types'
+import { apiKeySchema, type SharedUser } from '../types'
 
 const i18n = createInstance()
 await i18n.init({
@@ -114,12 +117,13 @@ function PickerForm(props: { onChange: (value: SharedUser | null) => void }) {
   )
 }
 
-function renderPicker() {
+function renderPicker(client = newClient()) {
   const onChange = vi.fn()
   render(
     <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={newClient()}>
+      <QueryClientProvider client={client}>
         <PickerForm onChange={onChange} />
+        <Toaster />
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -196,14 +200,16 @@ it('reports a failed user search', async () => {
     data: { success: false, message: 'search exploded' },
   })
   const user = userEvent.setup()
-  renderPicker()
+  const client = createAppQueryClient()
+  clients.push(client)
+  renderPicker(client)
 
   await user.click(screen.getByRole('combobox'))
   await user.type(
     screen.getByPlaceholderText('Search by username or display name'),
     'cons'
   )
-  expect(await screen.findByText('No user found.')).toBeInTheDocument()
+  expect(await screen.findByText('search exploded')).toBeInTheDocument()
 })
 
 it('keeps the current consumer in the payload and sends 0 after removal', () => {
@@ -253,4 +259,82 @@ it('shows a shared key with its restrictions and reveals it without management a
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith('/api/token/shared/7/key')
   )
+})
+
+it('shows restrictions, expiry and copy on a narrow screen', async () => {
+  const original = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...original(query),
+    matches: query === '(max-width: 640px)',
+  }))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'full-key-for-test' } },
+  })
+  const user = userEvent.setup()
+  await renderKeysPage()
+
+  await user.click(await screen.findByRole('tab', { name: 'Shared with me' }))
+  expect(await screen.findByText('team key')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(screen.getByText('Expires')).toBeInTheDocument()
+  expect(screen.getByText('Never')).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Models: 1 models' }))
+  expect(await screen.findByText('gpt-4o')).toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  await user.click(
+    screen.getByRole('button', { name: 'IP Restriction: 1 IP(s)' })
+  )
+  expect(await screen.findByText('10.0.0.1')).toBeInTheDocument()
+  await user.keyboard('{Escape}')
+
+  const copy = screen
+    .getByText('sk-demo********1234')
+    .closest('button')?.nextElementSibling
+  await user.click(copy as HTMLElement)
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/api/token/shared/7/key')
+  )
+})
+
+it('keeps the shared user when an unrelated field is edited', async () => {
+  const stored = { ...sharedKey, shared: false, shared_user: consumer }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const responses: Record<string, unknown> = {
+      '/api/token/7': stored,
+      '/api/token/auto-groups': { groups: ['default'], max_count: 3 },
+      '/api/user/self/groups': { default: { desc: 'Standard', ratio: 1 } },
+    }
+    return { data: { success: true, data: responses[url] ?? [] } }
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: stored },
+  })
+  const user = userEvent.setup()
+  const client = newClient()
+  client.setQueryData(['status'], {})
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <ApiKeysProvider>
+          <ApiKeysMutateDrawer
+            open
+            onOpenChange={() => undefined}
+            currentRow={apiKeySchema.parse(stored)}
+          />
+        </ApiKeysProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  const name = await screen.findByDisplayValue('team key')
+
+  await user.clear(name)
+  await user.type(name, 'renamed key')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    name: 'renamed key',
+    shared_user_id: 3,
+  })
 })
