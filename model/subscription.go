@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -515,7 +516,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 			return nil, common.NewMessage("Purchase limit for this plan has been reached")
 		}
 	}
-	nowUnix := GetDBTimestamp()
+	nowUnix := getDBTimestamp(tx)
 	now := time.Unix(nowUnix, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
@@ -778,7 +779,12 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	var logMoney float64
 	var chargedQuota int
 	var upgradeGroup string
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	// Wait for any detached quota batch before taking a connection or a user lock.
+	if common.BatchUpdateEnabled {
+		walletBatchFlush.RLock()
+		defer walletBatchFlush.RUnlock()
+	}
+	err := settlementTransaction(func(tx *gorm.DB) error {
 		plan, err := getSubscriptionPlanByIdTx(tx, planId)
 		if err != nil {
 			return err
@@ -802,10 +808,15 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
 			return err
 		}
-		if requiredQuota > 0 && user.Quota < requiredQuota {
-			return common.NewMessage("Insufficient balance")
-		}
 		if requiredQuota > 0 {
+			// SQL must cover the price even when the local cache is stale high.
+			// Subtract the price first so a pending credit can never overflow the balance.
+			if user.Quota < requiredQuota {
+				return common.NewMessage("Insufficient balance")
+			}
+			if pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId) < -(user.Quota - requiredQuota) {
+				return common.NewMessage("Insufficient balance")
+			}
 			if err := tx.Model(&User{}).Where("id = ?", userId).
 				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
 				return err
@@ -841,16 +852,25 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if subscription.PrevUserGroup != "" {
 			upgradeGroup = strings.TrimSpace(subscription.UpgradeGroup)
 		}
+
+		// A shared wallet cache can also contain reservations from other workers.
+		// Make this the final operation before COMMIT. Never queue the purchase
+		// again or hydrate a missing cache from a transaction holding the user row.
+		if requiredQuota > 0 && common.RedisEnabled {
+			ctx, cancel := context.WithTimeout(tx.Statement.Context, 250*time.Millisecond)
+			defer cancel()
+			result, err := cacheTryReserveUserQuota(ctx, userId, int64(requiredQuota))
+			if err != nil {
+				return err
+			}
+			if result == cacheQuotaInsufficient {
+				return common.NewMessage("Insufficient balance")
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return err
-	}
-
-	if chargedQuota > 0 {
-		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
-			common.SysLog(common.LogText("failed to decrease user quota cache after subscription balance purchase: %s", err.Error()))
-		}
 	}
 	if upgradeGroup != "" {
 		refreshSubscriptionUserGroupCache(userId, common.LogText("subscription balance purchase"))
