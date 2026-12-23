@@ -39,8 +39,8 @@ end
 `
 
 // A cache fill racing COMMIT may have read either side of the transaction.
-// Discard only an untouched snapshot. A reservation or another settlement
-// has already claimed a generation and must keep its own live counter.
+// Discard only an untouched snapshot. Reservations and live deltas,
+// including queued batch charges, claim a generation atomically.
 const settleWalletCacheScript = `
 if redis.call('HEXISTS', KEYS[1], 'QuotaGeneration') == 0 then
   if redis.call('HEXISTS', KEYS[1], 'Quota') == 1 then

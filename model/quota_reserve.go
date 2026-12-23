@@ -16,6 +16,16 @@ const (
 	cacheQuotaMiss
 )
 
+// A single Redis can serve both direct and batch writers. Only the batch
+// writer knows when its queue has drained, so keep this marker for the
+// lifetime of the counter. Neither marker creates a missing user hash.
+const claimWalletCounter = `
+redis.call('HSETNX', KEYS[1], 'QuotaGeneration', ARGV[4])
+if ARGV[5] == '1' then
+  redis.call('HSETNX', KEYS[1], 'BatchQuota', '1')
+end
+`
+
 const userQuotaReserveScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
@@ -27,10 +37,8 @@ if quota == nil or quota < tonumber(ARGV[1]) then
   return 'insufficient'
 end
 redis.call('HINCRBY', KEYS[1], 'Quota', -tonumber(ARGV[1]))
-local generation = redis.call('HGET', KEYS[1], 'QuotaGeneration')
-if generation then return generation end
-redis.call('HSET', KEYS[1], 'QuotaGeneration', ARGV[4])
-return ARGV[4]`
+` + claimWalletCounter + `
+return redis.call('HGET', KEYS[1], 'QuotaGeneration')`
 
 const userQuotaDeltaScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
@@ -39,7 +47,16 @@ if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   return -1
 end
 redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[1])
+` + claimWalletCounter + `
 return 1`
+
+// Reload a stale direct-only balance from SQL. If this counter also
+// includes queued changes, undo only the rejected reservation.
+const rejectedWalletReservationScript = matchQuotaGeneration + `
+if redis.call('HEXISTS', KEYS[1], 'BatchQuota') == 0 then
+  return redis.call('DEL', KEYS[1])
+end
+` + userQuotaDeltaScript
 
 const tokenQuotaReserveScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
@@ -83,7 +100,7 @@ func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
 
 func cacheTryReserveUserQuota(userID int, amount int64) (cacheQuotaResult, string, error) {
 	result, err := common.RDB.Eval(context.Background(), userQuotaReserveScript,
-		[]string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion, common.GetUUID()).Text()
+		[]string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion, common.GetUUID(), common.BatchUpdateEnabled).Text()
 	if err != nil || result == "miss" {
 		return cacheQuotaMiss, "", err
 	}
@@ -95,7 +112,7 @@ func cacheTryReserveUserQuota(userID int, amount int64) (cacheQuotaResult, strin
 
 func cacheApplyUserQuotaDelta(userID int, delta int64) (cacheQuotaResult, error) {
 	result, err := common.RDB.Eval(context.Background(), userQuotaDeltaScript,
-		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion).Int()
+		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion, common.GetUUID(), common.BatchUpdateEnabled).Int()
 	return quotaResultFromLua(result, err)
 }
 
@@ -210,8 +227,7 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	}
 	script := matchQuotaGeneration + userQuotaDeltaScript
 	if err == nil {
-		// Reload a stale local balance on the next read.
-		script = matchQuotaGeneration + "return redis.call('DEL', KEYS[1])"
+		script = rejectedWalletReservationScript
 	}
 	if cacheErr := common.RDB.Eval(context.Background(), script, []string{getUserCacheKey(id)},
 		quota, id, userCacheSchemaVersion, generation).Err(); cacheErr != nil {

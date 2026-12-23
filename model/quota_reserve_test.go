@@ -275,6 +275,36 @@ func TestSynchronousReserveCompensatesCacheWhenPersistenceFails(t *testing.T) {
 	assert.Zero(t, cachedToken.UsedQuota)
 }
 
+func TestRejectedWalletReservationPreservesConcurrentBatchDebit(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 100)
+	require.NoError(t, populateUserCache(user))
+	// Another deployment has committed a charge outside this Redis.
+	require.NoError(t, decreaseUserQuota(user.Id, 10))
+
+	// The batch writer shares the same live counter. Its debit lands
+	// between our Redis reservation and the failed conditional UPDATE.
+	const callback = "test:batch_settlement_during_reservation"
+	updates := DB.Callback().Update()
+	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		common.BatchUpdateEnabled = true
+		defer func() { common.BatchUpdateEnabled = false }()
+		require.NoError(t, SettleWalletQuota(user.Id, 60, nil))
+	}))
+	ok, err := TryReserveUserQuota(user.Id, 100)
+	require.NoError(t, updates.Remove(callback))
+	require.NoError(t, err)
+	require.False(t, ok)
+	common.BatchUpdateEnabled = true
+	ok, err = TryReserveUserQuota(user.Id, 60)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	batchUpdate()
+	assert.Equal(t, 30, getUserQuotaFromDB(t, user.Id))
+}
+
 func TestFailedWalletReservationDoesNotCreditReloadedBalance(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)

@@ -228,6 +228,34 @@ func TestSettlementAfterCacheReload(t *testing.T) {
 	assert.Equal(t, 30, token.UsedQuota)
 }
 
+func TestWalletRefillWithConcurrentBatchSettlement(t *testing.T) {
+	truncate(t)
+	const id = 975
+	seedUser(t, id, 100)
+	useIndependentAuthSessionRedis(t)
+	previousBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = false
+	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
+
+	// A batch writer sharing this Redis settles against the freshly loaded
+	// balance before the direct writer gets its COMMIT acknowledgement.
+	hookSettlementCommit(t, nil, func() error {
+		if _, err := model.GetUserCache(id); err != nil {
+			return err
+		}
+		common.BatchUpdateEnabled = true
+		defer func() { common.BatchUpdateEnabled = false }()
+		return model.SettleWalletQuota(id, 60, nil)
+	})
+	require.NoError(t, model.SettleWalletQuota(id, 10, nil))
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() { assert.NoError(t, model.SettleWalletQuota(id, -60, nil)) })
+	assert.Equal(t, 90, getUserQuota(t, id))
+	balance, err := model.GetUserQuota(id, false)
+	require.NoError(t, err)
+	assert.Equal(t, 30, balance)
+}
+
 func TestSettlementWithIndependentRedis(t *testing.T) {
 	setupTokenSettlementDB(t)
 	const id = 973
