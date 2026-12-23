@@ -48,6 +48,7 @@ import type { TaskPluginOption } from '@/features/channels/api'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveLocalizedText } from '@/lib/localized-text'
 import { resolveModelProvider } from '@/lib/model-provider'
+import { modelRegexPattern, splitModelRules } from '@/lib/model-rule'
 
 import { localizedPluginName } from '../lib/plugin-name'
 import { declaredPluginScope, samePluginScope } from '../lib/plugin-scope'
@@ -258,8 +259,11 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
   const followsPlugin = scope === 'plugin' && confirmedScope !== null
   const scopeOptions = confirmedScope ? [PLUGIN_SCOPE, ...SCOPES] : SCOPES
   const groupsMissing = scope === 'groups' && groups.length === 0
-  const modelsMissing =
-    !followsPlugin && modelScope === 'chosen' && models.length === 0
+  const choosingModels = !followsPlugin && modelScope === 'chosen'
+  const modelsMissing = choosingModels && models.length === 0
+  const emptyRegex =
+    choosingModels && models.some((rule) => modelRegexPattern(rule) === '')
+  const modelError = emptyRegex || (showAllErrors && modelsMissing)
 
   const pick = (key: string) => {
     const next = props.plugins.find((item) => item.key === key)
@@ -315,7 +319,7 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
       }
       config = parsed.config
     }
-    if (groupsMissing || modelsMissing) {
+    if (groupsMissing || modelsMissing || emptyRegex) {
       setShowAllErrors(true)
       return
     }
@@ -571,32 +575,49 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
                 onValueChange={setModelScope}
               />
             )}
-            {!followsPlugin && modelScope === 'chosen' && (
-              <MultiSelect
-                id={`${formId}-model-list`}
-                options={[...new Set([...props.models, ...models])].map(
-                  (model) => {
-                    const provider = resolveModelProvider(model)
-                    return {
-                      value: model,
-                      label: model,
-                      icon: provider
-                        ? getLobeIcon(provider.icon, 16)
-                        : undefined,
+            {choosingModels && (
+              <Field data-invalid={modelError}>
+                <MultiSelect
+                  id={`${formId}-model-list`}
+                  aria-describedby={`${formId}-model-hint`}
+                  aria-invalid={modelError}
+                  splitValues={splitModelRules}
+                  options={[...new Set([...props.models, ...models])].map(
+                    (model) => {
+                      const provider =
+                        modelRegexPattern(model) === null
+                          ? resolveModelProvider(model)
+                          : undefined
+                      return {
+                        value: model,
+                        label: model,
+                        icon: provider
+                          ? getLobeIcon(provider.icon, 16)
+                          : undefined,
+                      }
                     }
-                  }
+                  )}
+                  selected={models}
+                  onChange={setModels}
+                  disabled={props.saving}
+                  placeholder={t('Select models or add custom ones')}
+                  allowCreate
+                  createLabel='Add custom model "{{value}}"'
+                  maxVisibleChips={8}
+                />
+                <FieldDescription id={`${formId}-model-hint`}>
+                  {t(
+                    'Use exact model names such as gpt-4o, or regex rules prefixed with re: such as re:^gemini-.'
+                  )}
+                </FieldDescription>
+                {modelError && (
+                  <FieldError>
+                    {emptyRegex
+                      ? t('Model regex cannot be empty')
+                      : t('Pick at least one model')}
+                  </FieldError>
                 )}
-                selected={models}
-                onChange={setModels}
-                disabled={props.saving}
-                placeholder={t('Select models or add custom ones')}
-                allowCreate
-                createLabel='Add custom model "{{value}}"'
-                maxVisibleChips={8}
-              />
-            )}
-            {showAllErrors && modelsMissing && (
-              <FieldError>{t('Pick at least one model')}</FieldError>
+              </Field>
             )}
           </section>
           {props.error && (

@@ -5573,6 +5573,7 @@
     "Request plugin instance {{name}} has an empty group": "請求處理實例 {{name}} 有空分組",
     "Request plugin instance {{name}} has an empty model name": "請求處理實例 {{name}} 有空的模型名稱",
     "Request plugin instance {{name}} has an invalid config: {{error}}": "請求處理實例 {{name}} 的設定無效：{{error}}",
+    "Request plugin instance {{name}} has an invalid model regex {{rule}}": "請求處理實例 {{name}} 的模型正規表示式 {{rule}} 無效",
     "Request plugin instance {{name}} lists more than {{max}} models": "請求處理實例 {{name}} 選的模型超過 {{max}} 個",
     "Request plugin instance id {{id}} is used more than once": "請求處理實例 ID {{id}} 重複",
     "Request plugin instance names must be 1 to 64 characters": "請求處理實例名稱須為 1 到 64 個字元",

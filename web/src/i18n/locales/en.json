@@ -5573,6 +5573,7 @@
     "Request plugin instance {{name}} has an empty group": "Request plugin instance {{name}} has an empty group",
     "Request plugin instance {{name}} has an empty model name": "Request plugin instance {{name}} has an empty model name",
     "Request plugin instance {{name}} has an invalid config: {{error}}": "Request plugin instance {{name}} has an invalid config: {{error}}",
+    "Request plugin instance {{name}} has an invalid model regex {{rule}}": "Request plugin instance {{name}} has an invalid model regex {{rule}}",
     "Request plugin instance {{name}} lists more than {{max}} models": "Request plugin instance {{name}} lists more than {{max}} models",
     "Request plugin instance id {{id}} is used more than once": "Request plugin instance id {{id}} is used more than once",
     "Request plugin instance names must be 1 to 64 characters": "Request plugin instance names must be 1 to 64 characters",

@@ -1858,6 +1858,38 @@ func TestPlanScopeModels(t *testing.T) {
 	assert.Equal(t, []string{"any"}, ids("GPT-4O"))
 }
 
+func TestRequestPluginModelRules(t *testing.T) {
+	setupPlugins(t, `[
+		{"id":"group","plugin":"rp-stages","enabled":true,"groups":["vip"],"models":["re:^gpt-","claude"]},
+		{"id":"literal","plugin":"rp-stages","enabled":true,"global":true,"models":["gpt-*"]},
+		{"id":"bound","plugin":"rp-stages","enabled":true,"models":["re:^gpt-4o$"]},
+		{"id":"effort","plugin":"rp-stages","enabled":true,"global":true,"models":["re:@effort:high$"]}
+	]`)
+	for _, tc := range []struct {
+		model, group string
+		bound, want  []string
+	}{
+		{"gpt-4o", "vip", nil, []string{"group"}},
+		{"gpt-4o@effort:high", "vip", []string{"bound", "group"}, []string{"effort", "group", "bound"}},
+		{"gpt-4o-mini", "vip", []string{"bound"}, []string{"group"}},
+		{"claude@effort:low", "vip", nil, []string{"group"}},
+		{"glm-5", "vip", nil, nil},
+		{"vendor/gpt-4o", "vip", nil, nil},
+		{"gpt-4o", "default", nil, nil},
+		{"gpt-*", "default", nil, []string{"literal"}},
+	} {
+		t.Run(tc.group+"/"+tc.model, func(t *testing.T) {
+			out := NewPlan().Run(t.Context(), Call{Stage: StageIngress, Group: tc.group, Model: tc.model, Bound: tc.bound, Body: []byte(`{}`)})
+			require.Nil(t, out.Failed)
+			var ids []string
+			for _, step := range out.Steps {
+				ids = append(ids, step.Instance)
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
+}
+
 // scopedPlugin declares a scope: requests for gpt-4o or claude sent through
 // OpenAI (1) or Azure (3) channels.
 const scopedPlugin = `export const meta = {apiVersion: 1, key: "rp-scoped", name: "Scoped", version: "1.0.0", author: {name: "Test"},
@@ -1887,6 +1919,10 @@ func TestPlanScopeFollowsThePluginScope(t *testing.T) {
 	assert.Empty(t, ids(StageOutbound, "gpt-4o-mini", 1), "another model")
 	// Before a channel is selected a scope with channel types does not hold.
 	assert.Empty(t, ids(StageIngress, "gpt-4o", 0))
+
+	// A confirmation saved before regex support cannot grant a whole family.
+	setInstances(t, `[{"id":"confirmed","plugin":"rp-scoped","enabled":true,"plugin_scope":{"models":["re:^gpt-"],"channel_types":[1]}}]`)
+	assert.Empty(t, ids(StageOutbound, "gpt-4o", 1))
 
 	// A plugin update that narrows its scope applies at once; one that widens
 	// it reaches nothing new until confirmed again.
@@ -1940,6 +1976,39 @@ func TestPlanScopeFollowsThePluginScope(t *testing.T) {
 		{"id":"confirmed","name":"Scoped","plugin":"rp-scoped","enabled":false,"plugin_scope":{"models":["claude"],"channel_types":[1]}},
 		{"id":"manual","name":"Manual","plugin":"rp-scoped","enabled":true,"global":true}]`)
 	assert.Equal(t, []string{"manual"}, ids(StageOutbound, "gemini", 14))
+}
+
+func TestPluginScopeModelRulesRequireBothScopes(t *testing.T) {
+	source := strings.Replace(scopedPlugin, `["gpt-4o", "claude"]`, `["re:^gpt-4", "claude"]`, 1)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+	for _, tc := range []struct {
+		confirmed string
+		model     string
+		channel   int
+		want      bool
+	}{
+		{"gpt-4o", "gpt-4o@effort:high", 1, true},
+		{"gpt-4o", "gpt-4o-mini", 1, false},
+		{"re:^gpt-", "gpt-4o-mini", 1, true},
+		{"re:^gpt-", "gpt-5", 1, false},
+		{"re:^gpt-4o$", "gpt-4o@effort:high", 1, true},
+		{"re:@effort:high$", "gpt-4o@effort:high", 1, true},
+		{"re:@effort:high$", "gpt-4o@effort:low", 1, false},
+		{"re:^claude", "claude", 1, true},
+		{"re:^gpt-", "gpt-4o", 0, false},
+		{"re:^gpt-", "gpt-4o", 3, false},
+		{"re:^gpt-", "gpt-4o", 14, false},
+	} {
+		plan := newPlanOf([]request_plugin_setting.Instance{{
+			ID: "confirmed", Plugin: plugin.Meta.Key, Enabled: true,
+			PluginScope: &request_plugin_setting.Scope{Models: []string{tc.confirmed}, ChannelTypes: []int{1, 14}},
+		}})
+		got := plan.scope(StageIngress, "vip", tc.model, tc.channel, nil)
+		assert.Equal(t, tc.want, len(got) == 1, "confirmed %q, model %q, channel %d", tc.confirmed, tc.model, tc.channel)
+	}
 }
 
 func TestStageContextCarriesUserAndToken(t *testing.T) {

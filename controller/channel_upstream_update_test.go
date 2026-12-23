@@ -524,8 +524,8 @@ func TestCollectPendingUpstreamModelChangesFromModels_WithModelMapping(t *testin
 func TestCollectPendingUpstreamModelChangesFromModels_WithIgnoredRegexPatterns(t *testing.T) {
 	pendingAddModels, pendingRemoveModels := collectPendingUpstreamModelChangesFromModels(
 		[]string{"gpt-4o"},
-		[]string{"gpt-4o", "claude-3-5-sonnet", "sora-video", "gpt-4.1"},
-		[]string{"regex:^sora-.*$", "gpt-4.1"},
+		[]string{"gpt-4o", "claude-3-5-sonnet", "sora-video", "gpt-4.1", "gemini-next"},
+		[]string{"regex: ^sora-.*$", "gpt-4.1", "re:^gemini-", "re:("},
 		nil,
 	)
 

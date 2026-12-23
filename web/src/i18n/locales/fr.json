@@ -5573,6 +5573,7 @@
     "Request plugin instance {{name}} has an empty group": "L'instance de traitement des requêtes {{name}} a un groupe vide",
     "Request plugin instance {{name}} has an empty model name": "L'instance de traitement des requêtes {{name}} a un nom de modèle vide",
     "Request plugin instance {{name}} has an invalid config: {{error}}": "L'instance de traitement des requêtes {{name}} a une configuration invalide : {{error}}",
+    "Request plugin instance {{name}} has an invalid model regex {{rule}}": "L’expression régulière de modèle {{rule}} est invalide pour l’instance de traitement des requêtes {{name}}",
     "Request plugin instance {{name}} lists more than {{max}} models": "L'instance de traitement des requêtes {{name}} cible plus de {{max}} modèles",
     "Request plugin instance id {{id}} is used more than once": "L'ID d'instance de traitement des requêtes {{id}} est utilisé plusieurs fois",
     "Request plugin instance names must be 1 to 64 characters": "Les noms d'instance de traitement des requêtes doivent comporter de 1 à 64 caractères",

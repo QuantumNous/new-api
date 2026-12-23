@@ -141,6 +141,8 @@ export type RequestPluginConfigSchema = {
 export type RequestPluginScope = {
   models: string[]
   channel_types: number[]
+  /** Set by the server for confirmed scopes that include model regexes. */
+  model_rule_version?: number
 }
 
 export type RequestPluginInstance = {

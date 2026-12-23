@@ -31,6 +31,7 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { TaskPluginOption } from '@/features/channels/api'
+import { samePluginScope } from '@/features/task-plugins/lib/plugin-scope'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
 
@@ -473,9 +474,12 @@ test('chosen models, picked or typed in, reach the saved instance', async () => 
   const picker = within(dialog).getByRole('combobox', {
     name: 'Select models or add custom ones',
   })
+  expect(picker).toHaveAccessibleDescription(/re:\^gemini-/)
   await user.click(picker)
   await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
   await user.type(picker, 'my-model{Enter}')
+  await user.type(picker, 're:^gpt-{{1,2}{Enter}')
+  await user.paste('re:^model-[0-9]{2,4}$\nclaude,gemini')
   await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
@@ -483,8 +487,32 @@ test('chosen models, picked or typed in, reach the saved instance', async () => 
     .instances
   expect(saved[3]).toMatchObject({
     global: true,
-    models: ['gpt-4o', 'my-model'],
+    models: [
+      'gpt-4o',
+      'my-model',
+      're:^gpt-{1,2}',
+      're:^model-[0-9]{2,4}$',
+      'claude',
+      'gemini',
+    ],
   })
+})
+
+test('an empty model regex blocks saving until the filter is removed', async () => {
+  const put = mockSave()
+  const { user, dialog } = await openNewInstance()
+  await user.click(within(dialog).getByRole('radio', { name: /Chosen models/ }))
+  const picker = within(dialog).getByRole('combobox', {
+    name: 'Select models or add custom ones',
+  })
+  await user.type(picker, 're:{Enter}')
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(picker).toHaveAttribute('aria-invalid', 'true')
+  expect(within(dialog).getByText('Model regex cannot be empty')).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(within(dialog).getByRole('radio', { name: /All models/ }))
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
 })
 
 test('switching back to all models saves an empty model list', async () => {
@@ -723,8 +751,20 @@ test('choosing another place for a scoped plugin saves no plugin scope', async (
   expect(saved[3].plugin_scope).toBeUndefined()
 })
 
+test('a duplicate saved model cannot stand in for a newly declared regex', () => {
+  expect(
+    samePluginScope(
+      { models: ['claude', 'claude'], channel_types: [1] },
+      { models: ['claude', 're:^gpt-'], channel_types: [1] }
+    )
+  ).toBe(false)
+})
+
 test('a plugin that changed its scope is marked and its review saves the new scope', async () => {
-  mockPluginsWithScope(scopedPlugin)
+  mockPluginsWithScope({
+    ...scopedPlugin,
+    scope: { models: ['re:^gpt-', 'claude-sonnet-4-5'], channelTypes: [1, 14] },
+  })
   instances.push({
     id: 'rp_dddd4444',
     name: 'Scoped',
@@ -734,7 +774,10 @@ test('a plugin that changed its scope is marked and its review saves the new sco
     groups: [],
     models: [],
     config: {},
-    plugin_scope: { models: ['gpt-4o'], channel_types: [1] },
+    plugin_scope: {
+      models: ['gpt-4o', 'claude-sonnet-4-5'],
+      channel_types: [1, 14],
+    },
   })
   const put = mockSave()
   const user = userEvent.setup()
@@ -754,13 +797,15 @@ test('a plugin that changed its scope is marked and its review saves the new sco
   expect(dialog).toHaveTextContent(
     'The plugin changed where it runs. Saving confirms the new range.'
   )
+  expect(within(dialog).getByText('Regex')).toBeVisible()
+  expect(within(dialog).getByText('re:^gpt-')).toBeVisible()
   await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
   const saved = (put.mock.calls[0][1] as { instances: RequestPluginInstance[] })
     .instances
   expect(saved[3].plugin_scope).toEqual({
-    models: ['gpt-4o', 'claude-sonnet-4-5'],
+    models: ['re:^gpt-', 'claude-sonnet-4-5'],
     channel_types: [1, 14],
   })
 })

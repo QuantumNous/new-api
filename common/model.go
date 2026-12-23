@@ -1,6 +1,10 @@
 package common
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/relaykit/match"
+)
 
 var (
 	// OpenAIResponseOnlyModels is a list of models that are only available for OpenAI responses.
@@ -33,24 +37,19 @@ var (
 )
 
 func IsOpenAIResponseOnlyModel(modelName string) bool {
-	for _, m := range OpenAIResponseOnlyModels {
-		if strings.Contains(modelName, m) {
-			return true
-		}
-	}
-	return false
+	return match.Contains.Any(modelName, OpenAIResponseOnlyModels)
 }
 
 func IsImageGenerationModel(modelName string) bool {
 	modelName = strings.ToLower(modelName)
 	for _, m := range ImageGenerationModels {
 		if prefix, ok := strings.CutPrefix(m, "prefix:"); ok {
-			if strings.HasPrefix(modelName, prefix) {
+			if match.Prefix.Match(modelName, prefix) {
 				return true
 			}
 			continue
 		}
-		if strings.Contains(modelName, m) {
+		if match.Contains.Match(modelName, m) {
 			return true
 		}
 	}
