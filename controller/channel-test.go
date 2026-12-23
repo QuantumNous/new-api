@@ -3,10 +3,12 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -144,13 +146,39 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
+	if channel.Type == constant.ChannelTypeGPUStack {
+		if endpointType == "" {
+			// Use the deployed model, including chained aliases, for auto detection.
+			mapped := &relaycommon.RelayInfo{
+				OriginModelName: testModel,
+				ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: testModel},
+			}
+			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
+			if err := helper.ModelMappedHelper(c, mapped, nil); err != nil {
+				return testResult{localErr: err}
+			}
+			endpointType = string(gpuStackTestEndpoint(mapped.UpstreamModelName))
+		}
+		switch constant.EndpointType(endpointType) {
+		case gpuStackSpeech, gpuStackTranscription, constant.EndpointTypeEmbeddings, constant.EndpointTypeJinaRerank:
+			isStream = false
+		}
+	}
 
 	requestPath := "/v1/chat/completions"
 
 	// 如果指定了端点类型，使用指定的端点类型
 	if endpointType != "" {
-		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
-			requestPath = endpointInfo.Path
+		switch constant.EndpointType(endpointType) {
+		case gpuStackSpeech, gpuStackTranscription:
+			if channel.Type != constant.ChannelTypeGPUStack {
+				return testResult{localErr: errors.New("audio probes require a GPUStack channel")}
+			}
+			requestPath = endpointType
+		default:
+			if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
+				requestPath = endpointInfo.Path
+			}
 		}
 	} else {
 		// 如果没有指定端点类型，使用原有的自动检测逻辑
@@ -240,6 +268,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			relayFormat = types.RelayFormatRerank
 		case constant.EndpointTypeImageGeneration:
 			relayFormat = types.RelayFormatOpenAIImage
+		case gpuStackTranscription, gpuStackSpeech:
+			relayFormat = types.RelayFormatOpenAIAudio
 		case constant.EndpointTypeEmbeddings:
 			relayFormat = types.RelayFormatEmbedding
 		default:
@@ -353,6 +383,15 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	var convertedRequest any
 	// 根据 RelayMode 选择正确的转换函数
 	switch info.RelayMode {
+	case relayconstant.RelayModeAudioSpeech, relayconstant.RelayModeAudioTranscription:
+		audio, ok := request.(*dto.AudioRequest)
+		if !ok {
+			return testResult{context: c, localErr: errors.New("invalid audio request type")}
+		}
+		if info.RelayMode == relayconstant.RelayModeAudioSpeech && strings.Contains(strings.ToLower(testModel), "qwen") {
+			audio.Voice = "Vivian"
+		}
+		convertedRequest = audio
 	case relayconstant.RelayModeEmbeddings:
 		// Embedding 请求 - request 已经是正确的类型
 		if embeddingReq, ok := request.(*dto.EmbeddingRequest); ok {
@@ -476,6 +515,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
+	if info.RelayMode == relayconstant.RelayModeAudioTranscription {
+		var contentType string
+		jsonData, contentType, err = transcriptionProbeBody(testModel)
+		if err != nil {
+			return testResult{context: c, localErr: err}
+		}
+		c.Request.Header.Set("Content-Type", contentType)
+	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)
@@ -533,7 +580,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
 		}
 	}
-	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
+	var bodyErr error
+	if info.RelayMode != relayconstant.RelayModeAudioSpeech {
+		bodyErr = validateTestResponseBody(respBody, isStream)
+	}
+	if bodyErr == nil && channel.Type == constant.ChannelTypeGPUStack && !isStream {
+		bodyErr = validateGPUStackProbe(constant.EndpointType(endpointType), respBody)
+	}
+	if bodyErr != nil {
 		return testResult{
 			context:     c,
 			localErr:    bodyErr,
@@ -560,7 +614,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		Group:            info.UsingGroup,
 		Other:            other,
 	})
-	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	if info.RelayMode != relayconstant.RelayModeAudioSpeech {
+		common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	}
 	return testResult{
 		context:     c,
 		localErr:    nil,
@@ -749,6 +805,10 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	// 根据端点类型构建不同的测试请求
 	if endpointType != "" {
 		switch constant.EndpointType(endpointType) {
+		case gpuStackSpeech:
+			return &dto.AudioRequest{Model: model, Input: "Hi", Voice: "alloy", ResponseFormat: "wav"}
+		case gpuStackTranscription:
+			return &dto.AudioRequest{Model: model}
 		case constant.EndpointTypeEmbeddings:
 			// 返回 EmbeddingRequest
 			return &dto.EmbeddingRequest{
@@ -1207,4 +1267,84 @@ func TestAllChannels(c *gin.Context) {
 			"status":  task.Status,
 		},
 	})
+}
+
+// Audio paths are local to the GPUStack channel test.
+const (
+	gpuStackSpeech        constant.EndpointType = "/v1/audio/speech"
+	gpuStackTranscription constant.EndpointType = "/v1/audio/transcriptions"
+)
+
+func gpuStackTestEndpoint(modelName string) constant.EndpointType {
+	name := strings.ToLower(modelName)
+	switch {
+	case strings.Contains(name, "rerank"): // BGE includes both rerankers and embeddings.
+		return constant.EndpointTypeJinaRerank
+	case strings.Contains(name, "embed"), strings.Contains(name, "bge-"), strings.HasPrefix(name, "m3e"):
+		return constant.EndpointTypeEmbeddings
+	case strings.Contains(name, "-asr"), strings.Contains(name, "whisper"), strings.HasPrefix(name, "asr-"):
+		return gpuStackTranscription
+	case strings.Contains(name, "-tts"), strings.HasPrefix(name, "tts-"):
+		return gpuStackSpeech
+	default:
+		return constant.EndpointTypeOpenAI
+	}
+}
+
+// Probe ASR with one second of mono PCM silence, without any user data.
+func transcriptionProbeBody(modelName string) ([]byte, string, error) {
+	const samples = 16000
+	wav := make([]byte, 44+samples*2)
+	copy(wav, "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
+	copy(wav[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[16:], 16)
+	binary.LittleEndian.PutUint16(wav[20:], 1) // PCM
+	binary.LittleEndian.PutUint16(wav[22:], 1) // mono
+	binary.LittleEndian.PutUint32(wav[24:], samples)
+	binary.LittleEndian.PutUint32(wav[28:], samples*2)
+	binary.LittleEndian.PutUint16(wav[32:], 2)
+	binary.LittleEndian.PutUint16(wav[34:], 16)
+	copy(wav[36:], "data")
+	binary.LittleEndian.PutUint32(wav[40:], samples*2)
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", modelName); err != nil {
+		return nil, "", err
+	}
+	file, err := writer.CreateFormFile("file", "silence.wav")
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err = file.Write(wav); err != nil {
+		return nil, "", err
+	}
+	if err = writer.Close(); err != nil {
+		return nil, "", err
+	}
+	return body.Bytes(), writer.FormDataContentType(), nil
+}
+
+func validateGPUStackProbe(endpoint constant.EndpointType, body []byte) error {
+	var valid bool
+	switch endpoint {
+	case gpuStackSpeech:
+		valid = len(body) > 44 && string(body[:4]) == "RIFF" && string(body[8:12]) == "WAVE"
+	case gpuStackTranscription:
+		// Silence can legitimately return an empty string.
+		valid = ojson.GetBytes(body, "text").Type == ojson.String
+	case constant.EndpointTypeEmbeddings:
+		valid = ojson.GetBytes(body, "data.0.embedding.0").Type == ojson.Number
+	case constant.EndpointTypeJinaRerank:
+		valid = ojson.GetBytes(body, "results.0.relevance_score").Type == ojson.Number
+	case constant.EndpointTypeOpenAI:
+		valid = ojson.GetBytes(body, "choices.0.message").IsObject()
+	default:
+		return nil
+	}
+	if !valid {
+		return fmt.Errorf("invalid GPUStack %s response", endpoint)
+	}
+	return nil
 }

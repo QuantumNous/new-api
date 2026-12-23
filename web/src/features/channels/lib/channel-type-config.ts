@@ -20,6 +20,7 @@ import {
   CHANNEL_TYPES,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_GPUSTACK,
 } from '../constants'
 
 // ============================================================================
@@ -49,6 +50,16 @@ export interface ChannelTypeConfig {
  * Configuration for each channel type
  */
 export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
+  [CHANNEL_TYPE_GPUSTACK]: {
+    id: CHANNEL_TYPE_GPUSTACK,
+    name: CHANNEL_TYPES[CHANNEL_TYPE_GPUSTACK],
+    icon: 'GPUStack',
+    hints: {
+      baseUrl: 'Enter your GPUStack server URL. The /v1 suffix is optional.',
+      key: 'Enter API key for this channel',
+      models: 'Models fetched from upstream /v1/models',
+    },
+  },
   [CHANNEL_TYPE_SGLANG]: {
     id: CHANNEL_TYPE_SGLANG,
     name: CHANNEL_TYPES[CHANNEL_TYPE_SGLANG],

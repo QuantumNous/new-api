@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -620,6 +621,19 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 	return nil
 }
 
+// GPUStack routes include /v1. Keep any reverse proxy prefix before it.
+func gpuStackBaseURL(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return "", errors.New("Invalid GPUStack server URL")
+	}
+	if strings.HasSuffix(u.EscapedPath(), "/v1") {
+		raw = strings.TrimRight(strings.TrimSuffix(raw, "/v1"), "/")
+	}
+	return raw, nil
+}
+
 // validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
@@ -720,6 +734,13 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	}
 	if channel.Type == constant.ChannelTypeSGLang && strings.TrimSpace(channel.GetBaseURL()) == "" {
 		return fmt.Errorf("SGLang channel base URL cannot be empty")
+	}
+	if channel.Type == constant.ChannelTypeGPUStack {
+		baseURL, err := gpuStackBaseURL(channel.GetBaseURL())
+		if err != nil {
+			return err
+		}
+		channel.BaseURL = &baseURL
 	}
 
 	// 如果是添加操作，检查 channel 和 key 是否为空

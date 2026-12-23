@@ -865,3 +865,26 @@ test('an empty plugin filter reports that no plugins can be bound', async () => 
   expect(screen.getByText('No plugins available for binding')).toBeVisible()
   expect(screen.queryByRole('option')).not.toBeInTheDocument()
 })
+
+test('selects the built-in GPUStack channel through provider search', async () => {
+  const user = userEvent.setup()
+  const select = vi.fn()
+  render(
+    <ChannelProviderPicker
+      isCreating
+      currentProvider={{ kind: 'builtin', type: 1 }}
+      plugins={[]}
+      canBindPlugin={false}
+      loading={false}
+      failed={false}
+      disabled={false}
+      onRetry={vi.fn()}
+      onSelect={select}
+    />
+  )
+  await user.type(screen.getByRole('combobox'), 'gpustack')
+  await user.click(
+    screen.getByRole('option', { name: /GPUStack Built-in #64/ })
+  )
+  expect(select).toHaveBeenCalledWith({ kind: 'builtin', type: 64 })
+})

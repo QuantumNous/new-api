@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -13,7 +15,9 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -492,4 +496,144 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	require.Equal(t, http.StatusConflict, recorder.Code)
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A channel test task is already running or queued")
+}
+
+func TestGPUStackDiscovery(t *testing.T) {
+	service.InitHttpClient()
+	assert.Empty(t, constant.GetChannelBaseURL(constant.ChannelTypeGPUStack))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/gpu/v1/models", r.URL.Path)
+		assert.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"chat-model"},{"id":"whisper-1"}]}`)
+	}))
+	defer server.Close()
+	for _, suffix := range []string{"/gpu", "/gpu/", "/gpu/v1", "/gpu/v1/"} {
+		c := &model.Channel{Type: constant.ChannelTypeGPUStack, BaseURL: common.GetPointer(server.URL + suffix), Key: "test-token"}
+		ids, err := fetchChannelUpstreamModelIDs(c)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"chat-model", "whisper-1"}, ids)
+		require.NoError(t, validateChannel(c, true))
+		assert.Equal(t, server.URL+"/gpu", c.GetBaseURL())
+	}
+	for _, url := range []string{"", "   ", "/v1", "file:///tmp", "https://x:y@host", "https://host?key=x", "https://host#fragment"} {
+		c := &model.Channel{Type: constant.ChannelTypeGPUStack, BaseURL: &url, Key: "test-token"}
+		assert.Error(t, validateChannel(c, true))
+		_, err := fetchChannelUpstreamModelIDs(c)
+		assert.Error(t, err)
+	}
+}
+
+func TestGPUStackModelProbes(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  constant.EndpointType
+	}{
+		{"vision-chat", constant.EndpointTypeOpenAI},
+		{"Qwen3-VL-Embedding-8B", constant.EndpointTypeEmbeddings},
+		{"bge-large-en-v1.5", constant.EndpointTypeEmbeddings},
+		{"bge-reranker-v2-m3", constant.EndpointTypeJinaRerank},
+		{"Qwen3-ASR-1.7B", gpuStackTranscription},
+		{"whisper-1", gpuStackTranscription},
+		{"Qwen3-TTS-CustomVoice", gpuStackSpeech},
+	} {
+		assert.Equal(t, tc.want, gpuStackTestEndpoint(tc.model), tc.model)
+	}
+}
+
+func TestGPUStackRoutes(t *testing.T) {
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeGPUStack)
+	require.True(t, ok)
+	channel := model.Channel{Type: constant.ChannelTypeGPUStack}
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: channel.Type, ChannelBaseUrl: "https://inference.example/prefix",
+			ChannelOtherSettings: channel.GetOtherSettings(), ApiKey: "test-key", UpstreamModelName: "chat",
+		},
+		OriginModelName: "chat", IsStream: true,
+	}
+	for _, path := range []string{
+		"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages",
+		"/v1/embeddings", "/v1/images/generations", "/v1/images/edits",
+		"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/rerank", "/rerank",
+	} {
+		info.RequestURLPath = path
+		adaptor := relay.GetAdaptor(apiType)
+		require.NotNil(t, adaptor)
+		adaptor.Init(info)
+		upstream, err := adaptor.GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://inference.example/prefix/v1"+strings.TrimPrefix(path, "/v1"), upstream)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+		headers := http.Header{}
+		require.NoError(t, adaptor.SetupRequestHeader(c, &headers, info))
+		assert.Equal(t, "Bearer test-key", headers.Get("Authorization"))
+		if path == "/v1/chat/completions" {
+			assert.Empty(t, adaptor.GetModelList())
+			req := &dto.GeneralOpenAIRequest{Model: "chat", Stream: common.GetPointer(true), StreamOptions: &dto.StreamOptions{IncludeUsage: true}}
+			converted, err := adaptor.ConvertOpenAIRequest(c, info, req)
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			assert.Contains(t, string(body), `"include_usage":true`)
+		}
+	}
+}
+
+func TestGPUStackRerankUsage(t *testing.T) {
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeGPUStack)
+	require.True(t, ok)
+	for _, tc := range []struct {
+		body   string
+		tokens int
+		local  bool
+	}{
+		{`{"results":[{"index":0,"relevance_score":0.9}],"meta":{"tokens":null}}`, 17, true},
+		{`{"results":[{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":12}}`, 12, false},
+		{`{"results":[{"index":0,"relevance_score":0.9}],"usage":{"prompt_tokens":11}}`, 11, false},
+		{`{"results":[{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":0}}`, 0, false},
+		{`{"results":[{"index":0,"relevance_score":0.9}],"usage":{"prompt_tokens":0}}`, 0, false},
+		{`{"results":[]}`, 0, false},
+	} {
+		channel := model.Channel{Type: constant.ChannelTypeGPUStack}
+		info := &relaycommon.RelayInfo{
+			ChannelMeta:    &relaycommon.ChannelMeta{ChannelType: channel.Type, ChannelOtherSettings: channel.GetOtherSettings()},
+			RequestURLPath: "/v1/rerank", RelayMode: relayconstant.RelayModeRerank,
+			RerankerInfo: &relaycommon.RerankerInfo{Documents: []any{"first"}},
+		}
+		info.SetEstimatePromptTokens(17)
+		adaptor := relay.GetAdaptor(apiType)
+		adaptor.Init(info)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, info.RequestURLPath, nil)
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}
+		result, apiErr := adaptor.DoResponse(c, resp, info)
+		require.Nil(t, apiErr)
+		usage, ok := result.(*dto.Usage)
+		require.True(t, ok)
+		assert.Equal(t, tc.tokens, usage.PromptTokens)
+		assert.Equal(t, tc.tokens, usage.TotalTokens)
+		assert.Equal(t, tc.local, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+	}
+}
+
+func TestGPUStackAudioProbes(t *testing.T) {
+	body, contentType, err := transcriptionProbeBody("whisper-1")
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	require.NoError(t, req.ParseMultipartForm(1024*1024))
+	defer req.MultipartForm.RemoveAll()
+	assert.Equal(t, "whisper-1", req.FormValue("model"))
+	file, _, err := req.FormFile("file")
+	require.NoError(t, err)
+	defer file.Close()
+	wav, err := io.ReadAll(file)
+	require.NoError(t, err)
+	require.Len(t, wav, 32044)
+	assert.NoError(t, validateGPUStackProbe(gpuStackSpeech, wav))
+	assert.NoError(t, validateGPUStackProbe(gpuStackTranscription, []byte(`{"text":""}`)))
+	for _, ep := range []constant.EndpointType{gpuStackSpeech, gpuStackTranscription, constant.EndpointTypeJinaRerank, constant.EndpointTypeEmbeddings, constant.EndpointTypeOpenAI} {
+		assert.Error(t, validateGPUStackProbe(ep, []byte(`{"error":"backend unavailable"}`)))
+	}
 }

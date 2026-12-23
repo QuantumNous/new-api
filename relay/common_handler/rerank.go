@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
 
@@ -65,7 +66,17 @@ func RerankHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		if err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
-		jinaResp.Usage.PromptTokens = jinaResp.Usage.TotalTokens
+		if info.ChannelType == constant.ChannelTypeGPUStack && jinaResp.Usage.TotalTokens == 0 {
+			// GPUStack rerank backends can omit usage. Honor an explicit zero.
+			usage := ojson.GetBytes(responseBody, "usage")
+			if len(jinaResp.Results) > 0 && !usage.Get("total_tokens").Exists() && !usage.Get("prompt_tokens").Exists() {
+				jinaResp.Usage.PromptTokens = info.GetEstimatePromptTokens()
+				common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+			}
+			jinaResp.Usage.TotalTokens = jinaResp.Usage.PromptTokens
+		} else {
+			jinaResp.Usage.PromptTokens = jinaResp.Usage.TotalTokens
+		}
 	}
 
 	c.Writer.Header().Set("Content-Type", "application/json")

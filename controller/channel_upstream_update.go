@@ -482,6 +482,14 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 }
 
 func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string) ([]string, error) {
+	// The form can request models before validateChannel normalizes the URL.
+	if channel.Type == constant.ChannelTypeGPUStack {
+		var err error
+		baseURL, err = gpuStackBaseURL(baseURL)
+		if err != nil {
+			return nil, err
+		}
+	}
 	key, _, apiErr := channel.GetNextEnabledKey()
 	if apiErr != nil {
 		return nil, fmt.Errorf("failed to get channel key: %w", apiErr)

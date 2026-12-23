@@ -46,6 +46,7 @@ import type { TaskPluginOption } from '../../api'
 import {
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_GPUSTACK,
   CHANNEL_TYPE_VLLM,
 } from '../../constants'
 import { channelSchema, type Channel } from '../../types'
@@ -325,6 +326,23 @@ test.each([
     expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
   }
 )
+
+test('GPUStack shows connection help without suggesting a server', async () => {
+  editingChannel.type = CHANNEL_TYPE_GPUSTACK
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const address = screen.getByRole('textbox', { name: /^Base URL/ })
+  expect(address).toHaveValue('https://saved.example')
+  expect(address).not.toHaveAttribute('placeholder')
+  expect(
+    screen.getByText(
+      'Enter your GPUStack server URL. The /v1 suffix is optional.'
+    )
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Fill Related Models' })
+  ).not.toBeInTheDocument()
+})
 
 test.each([
   {
