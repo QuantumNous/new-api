@@ -117,6 +117,32 @@ func (p *Plan) capture(c *gin.Context, group, model string, channelType int, bou
 	c.Writer = p.response
 }
 
+type azureAttempt struct {
+	Attempt       int    `json:"attempt"`
+	ChannelID     int    `json:"channelId"`
+	Status        int    `json:"status"`
+	APIMRequestID string `json:"apimRequestId,omitempty"`
+	XRequestID    string `json:"xRequestId,omitempty"`
+	XMSRequestID  string `json:"xMsRequestId,omitempty"`
+}
+
+// CaptureAzureAttempt keeps only the correlation IDs and attempt metadata,
+// before the relay handles an upstream error or starts reading the stream.
+func CaptureAzureAttempt(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) {
+	plan := planOf(c)
+	if plan == nil || !plan.reports || plan.socket || plan.submission != nil {
+		return
+	}
+	plan.azureAttempts = append(plan.azureAttempts, azureAttempt{
+		Attempt:       info.RetryIndex,
+		ChannelID:     info.ChannelId,
+		Status:        resp.StatusCode,
+		APIMRequestID: resp.Header.Get("apim-request-id"),
+		XRequestID:    resp.Header.Get("x-request-id"),
+		XMSRequestID:  resp.Header.Get("x-ms-request-id"),
+	})
+}
+
 // The record a report hook receives; pluginkit/v1.md describes it.
 type reportRecord struct {
 	RequestID       string                            `json:"requestId"`
@@ -127,6 +153,7 @@ type reportRecord struct {
 	FirstResponseMs *int64                            `json:"firstResponseMs,omitempty"`
 	Request         reportRequest                     `json:"request"`
 	Response        *reportResponse                   `json:"response,omitempty"`
+	AzureAttempts   []azureAttempt                    `json:"azureAttempts,omitempty"`
 	Task            *reportTask                       `json:"task,omitempty"`
 	Usage           map[string]any                    `json:"usage,omitempty"`
 	Cost            reportCost                        `json:"cost"`
@@ -255,6 +282,9 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 		storage, _ = common.GetBodyStorage(c)
 	}
 	size := int64(len(kept))
+	for _, attempt := range plan.azureAttempts {
+		size += int64(len(attempt.APIMRequestID) + len(attempt.XRequestID) + len(attempt.XMSRequestID))
+	}
 	if storage != nil {
 		size += storage.Size()
 	}
@@ -291,6 +321,7 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 			DurationMs:     time.Since(started).Milliseconds(),
 			RequestPlugins: slices.Clone(pluginRecord),
 			Response:       response,
+			AzureAttempts:  slices.Clone(plan.azureAttempts),
 		},
 	}
 	if info != nil && info.HasSendResponse() {

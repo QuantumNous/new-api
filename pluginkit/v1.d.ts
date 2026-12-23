@@ -345,6 +345,8 @@ export interface ReportRecord {
   request: {body: JSONValue | null; media?: readonly TransformMedia[]};
   /** Absent for a task. */
   response?: {status: number; contentType: string; stream: boolean; body?: JSONValue; events?: readonly {event?: string; data: JSONValue}[]; bytes: number; truncated: boolean};
+  /** new-api only. Azure HTTP responses in order, including failed attempts. attempt matches ctx.attempt on that attempt (0 first). Absent without an Azure response. */
+  azureAttempts?: readonly {attempt: number; channelId: number; status: number; apimRequestId?: string; xRequestId?: string; xMsRequestId?: string}[];
   usage?: {promptTokens: number; completionTokens: number} & Readonly<Record<string, number>>;
   cost: {quota: number; usd: number};
   error?: {status: number; code: string | number | null; type: string; message: string};
