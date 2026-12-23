@@ -207,13 +207,25 @@ func GetTopUpById(id int) *TopUp {
 }
 
 func GetTopUpByTradeNo(tradeNo string) *TopUp {
-	var topUp *TopUp
-	var err error
-	err = DB.Where("trade_no = ?", tradeNo).First(&topUp).Error
-	if err != nil {
-		return nil
+	order, _ := FindTopUpByTradeNo(tradeNo)
+	return order
+}
+
+// FindTopUpByTradeNo returns (nil, nil) for a missing order and
+// preserves database errors so webhook callers can request redelivery.
+func FindTopUpByTradeNo(tradeNo string) (*TopUp, error) {
+	if tradeNo == "" {
+		return nil, nil
 	}
-	return topUp
+	var order TopUp
+	err := DB.Where("trade_no = ?", tradeNo).First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
 }
 
 func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, targetStatus string) error {
