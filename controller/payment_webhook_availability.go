@@ -11,39 +11,32 @@ func isPaymentComplianceConfirmed() bool {
 	return operation_setting.IsPaymentComplianceConfirmed()
 }
 
+// A subscription supplies its own product. Removing the wallet product must
+// not disable the webhook for an existing checkout or a plan purchase.
 func isStripeTopUpEnabled() bool {
-	if !isPaymentComplianceConfirmed() {
-		return false
-	}
-	return strings.TrimSpace(setting.StripeApiSecret) != "" &&
-		strings.TrimSpace(setting.StripeWebhookSecret) != "" &&
-		strings.TrimSpace(setting.StripePriceId) != ""
+	return isStripeCheckoutEnabled() && strings.TrimSpace(setting.StripePriceId) != ""
 }
 
-func isStripeWebhookConfigured() bool {
-	return strings.TrimSpace(setting.StripeWebhookSecret) != ""
+func isStripeCheckoutEnabled() bool {
+	key := setting.StripeApiSecret
+	return isStripeWebhookEnabled() && (strings.HasPrefix(key, "sk_") || strings.HasPrefix(key, "rk_"))
 }
 
 func isStripeWebhookEnabled() bool {
-	return isStripeTopUpEnabled()
+	return isPaymentComplianceConfirmed() && strings.TrimSpace(setting.StripeWebhookSecret) != ""
 }
 
 func isCreemTopUpEnabled() bool {
-	if !isPaymentComplianceConfirmed() {
-		return false
-	}
 	products := strings.TrimSpace(setting.CreemProducts)
-	return strings.TrimSpace(setting.CreemApiKey) != "" &&
-		products != "" &&
-		products != "[]"
+	return isCreemCheckoutEnabled() && products != "" && products != "[]"
 }
 
-func isCreemWebhookConfigured() bool {
-	return strings.TrimSpace(setting.CreemWebhookSecret) != ""
+func isCreemCheckoutEnabled() bool {
+	return isCreemWebhookEnabled() && strings.TrimSpace(setting.CreemApiKey) != ""
 }
 
 func isCreemWebhookEnabled() bool {
-	return isCreemTopUpEnabled() && isCreemWebhookConfigured()
+	return isPaymentComplianceConfirmed() && strings.TrimSpace(setting.CreemWebhookSecret) != ""
 }
 
 func isWaffoTopUpEnabled() bool {
@@ -74,22 +67,18 @@ func isWaffoWebhookEnabled() bool {
 }
 
 func isWaffoPancakeTopUpEnabled() bool {
-	if !isPaymentComplianceConfirmed() {
-		return false
-	}
-	// Presence-of-credentials = enabled. Webhook public keys ship inside
-	// the SDK; mode (test/prod) is read from each event.
-	return strings.TrimSpace(setting.WaffoPancakeMerchantID) != "" &&
-		strings.TrimSpace(setting.WaffoPancakePrivateKey) != "" &&
-		strings.TrimSpace(setting.WaffoPancakeProductID) != ""
+	return isWaffoPancakeCheckoutEnabled() && strings.TrimSpace(setting.WaffoPancakeProductID) != ""
 }
 
-func isWaffoPancakeWebhookConfigured() bool {
-	return isWaffoPancakeTopUpEnabled()
+func isWaffoPancakeCheckoutEnabled() bool {
+	return isWaffoPancakeWebhookEnabled() &&
+		strings.TrimSpace(setting.WaffoPancakeMerchantID) != "" &&
+		strings.TrimSpace(setting.WaffoPancakePrivateKey) != ""
 }
 
 func isWaffoPancakeWebhookEnabled() bool {
-	return isWaffoPancakeTopUpEnabled()
+	// The SDK verifies Pancake signatures. The store identifies our orders.
+	return isPaymentComplianceConfirmed() && strings.TrimSpace(setting.WaffoPancakeStoreID) != ""
 }
 
 func isEpayTopUpEnabled() bool {
