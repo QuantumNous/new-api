@@ -95,6 +95,11 @@ func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
 }
 
 func checkedStripeQuote(c *gin.Context, id int, amount int64, group string) (stripeTopUpQuote, bool) {
+	// Do not sell a new top-up if this deployment would reject its webhook.
+	if !isStripeTopUpEnabled() {
+		paymentError(c, common.NewMessage("Unsupported payment channel"))
+		return stripeTopUpQuote{}, false
+	}
 	quote, err := quoteStripeTopUp(amount, group)
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(id, quote.creditQuota)
@@ -141,11 +146,12 @@ func (a *StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 	if !ok {
 		return
 	}
-	if !quote.total.IsInteger() && isStripeTopUpEnabled() {
+	direct := quote.usesConfiguredPrice()
+	if !direct || !quote.total.IsInteger() {
 		currency := a.previewCurrency(c.Request.Context())
 		// A direct Price ID works with a Checkout-only restricted key.
 		// An adjusted line item already requires read access to the Price.
-		if currency == "" && !quote.usesConfiguredPrice() {
+		if currency == "" && !direct {
 			paymentError(c, common.NewMessage("Failed to start payment"))
 			return
 		}
@@ -447,6 +453,10 @@ func stripeTradeNo(sessionID string) string {
 // be integral. See https://docs.stripe.com/currencies.
 func stripeMinorUnits(amount decimal.Decimal, currency stripe.Currency) decimal.Decimal {
 	switch currency {
+	case "bhd", "jod", "kwd", "omr", "tnd":
+		// Stripe UAE supports these currencies in thousandths. The quote
+		// is rounded to two decimals so the last digit is always zero.
+		return amount.Shift(3)
 	case "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf":
 		return amount
 	default:

@@ -432,6 +432,8 @@ func TestStripeCheckoutQuote(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/prices/price_local":
 			_, _ = io.WriteString(w, `{"id":"price_local","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"usd","unit_amount":100,"product":"prod_test","tax_behavior":"exclusive"}`)
+		case "GET /v1/prices/price_dinar":
+			_, _ = io.WriteString(w, `{"id":"price_dinar","active":true,"type":"one_time","billing_scheme":"per_unit","currency":"kwd","unit_amount":1000,"product":"prod_test"}`)
 		case "GET /v1/prices/price_restricted":
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"No read permission"}}`)
@@ -534,10 +536,37 @@ func TestStripeCheckoutQuote(t *testing.T) {
 		assert.Contains(t, request(handler, 499999), "cannot be less than 500000")
 		assert.Contains(t, request(handler, 5000000001), "cannot exceed 5000000000")
 	}
+	// A missing webhook secret or unconfirmed terms would prevent fulfillment.
+	for _, disabled := range []string{"webhook", "terms"} {
+		t.Run(disabled, func(t *testing.T) {
+			if disabled == "webhook" {
+				setting.StripeWebhookSecret = ""
+				t.Cleanup(func() { setting.StripeWebhookSecret = "whsec_fixture" })
+			} else {
+				operation_setting.GetPaymentSetting().ComplianceConfirmed = false
+				t.Cleanup(func() { operation_setting.GetPaymentSetting().ComplianceConfirmed = true })
+			}
+			before := sessions.Load()
+			for _, handler := range []gin.HandlerFunc{RequestStripeAmount, RequestStripePay} {
+				assert.Contains(t, request(handler, 750000), "Unsupported payment channel")
+			}
+			assert.Equal(t, before, sessions.Load())
+		})
+	}
+	// The configured Price and the adjusted subtotal use thousandths of a dinar.
+	setting.StripePriceId = "price_dinar"
+	q, err := quoteStripeTopUp(750000, "default")
+	require.NoError(t, err)
+	item, err := q.lineItem(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, item.PriceData)
+	assert.Equal(t, stripe.Int64(1500), item.PriceData.UnitAmount)
 	// Without Prices read permission the direct Price still works, while
 	// adjusted charges cannot be quoted or paid.
 	setting.StripeUnitPrice, setting.StripePriceId = 1.50, "price_restricted"
 	require.JSONEq(t, `{"message":"success","data":"1.50"}`, request(RequestStripeAmount, 500000))
+	assert.Contains(t, request(RequestStripeAmount, 750000), "Failed to start payment")
+	setting.StripeUnitPrice = 2
 	assert.Contains(t, request(RequestStripeAmount, 750000), "Failed to start payment")
 	// With whole-yen prices, 1.5 units at 85 JPY cannot be charged as 127.50.
 	setting.StripeUnitPrice, setting.StripePriceId = 85, "price_yen"
@@ -573,6 +602,11 @@ func TestStripeMinorAmount(t *testing.T) {
 		want     int64
 	}{
 		{"usd", "1.50", 150},
+		{"kwd", "1.00", 1000},
+		{"bhd", "1.23", 1230},
+		{"jod", "1.23", 1230},
+		{"omr", "1.23", 1230},
+		{"tnd", "1.23", 1230},
 		{"jpy", "150", 150},
 		{"jpy", "1.50", 0},
 		{"ugx", "150", 15000},
