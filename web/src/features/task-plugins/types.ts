@@ -154,6 +154,8 @@ export type RequestPluginInstance = {
   config: Record<string, unknown>
   /** Set when the instance runs where its plugin's scope says. */
   plugin_scope?: RequestPluginScope | null
+  /** Exact plugin source approved to read inline media for this instance. */
+  media_read_hash?: string
 }
 
 /**

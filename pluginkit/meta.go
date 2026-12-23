@@ -2,6 +2,7 @@ package pluginkit
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -498,6 +499,13 @@ type LoadedPlugin struct {
 	Engine *Engine
 }
 
+// MediaReadHash is the SHA-256 of the exact source requesting media-read@1,
+// or empty when the plugin does not request it. The host may approve this
+// source separately for each instance.
+func (p *LoadedPlugin) MediaReadHash() string {
+	return p.Engine.mediaReadHash
+}
+
 // UsesSubmitEventDelta reports whether SSE submissions go through
 // parseSubmitEventDelta: the plugin declares submit-sse-delta@1, or exports
 // parseSubmitEventDelta without parseSubmitEvent. A plugin that exports both
@@ -536,6 +544,12 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 			return nil, fmt.Errorf("plugin %s export %q is not a function", meta.Key, stage)
 		}
 		meta.transformHooks = append(meta.transformHooks, stage)
+	}
+	if slices.Contains(meta.RequiredCapabilities, CapabilityMediaRead) {
+		if !slices.ContainsFunc(meta.transformHooks, func(hook string) bool { return slices.Contains(TransformStages, hook) }) {
+			return nil, fmt.Errorf("plugin %s media-read@1 requires ingress, request, outbound or egress", meta.Key)
+		}
+		engine.mediaReadHash = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
 	}
 	if configSchema != nil {
 		if !meta.HasTransformPart() {

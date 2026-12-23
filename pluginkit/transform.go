@@ -180,6 +180,9 @@ type TransformContext struct {
 	// Media gives the hook's utils the request's attachments; nil when the
 	// stage offers none.
 	Media MediaSource `json:"-"`
+	// MediaReadHash is the source digest the administrator approved for
+	// this instance. Leave empty to deny utils.mediaRead.
+	MediaReadHash string `json:"-"`
 	// keywordFields are the plugin's keywords format properties.
 	keywordFields []string
 }

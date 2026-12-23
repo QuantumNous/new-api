@@ -14,6 +14,7 @@ const (
 	CapabilityJSONClone      = "json-clone@1"
 	CapabilitySubmitSSEDelta = "submit-sse-delta@1"
 	CapabilityJSONOrder      = "json-order@1"
+	CapabilityMediaRead      = "media-read@1"
 	CapabilityDurationAuto   = "duration-auto@1"
 	MaxJSONToolBytes         = 1 << 20 // Encoded JSON held by the submit SSE accumulator.
 	maxJSONCloneBytes        = 4 << 20
@@ -24,7 +25,11 @@ const (
 
 // HasCapability describes host APIs independently of a plugin's mutable globals.
 func HasCapability(name string) bool {
-	return name == CapabilityJSONClone || name == CapabilitySubmitSSEDelta || name == CapabilityJSONOrder || name == CapabilityDurationAuto
+	switch name {
+	case CapabilityJSONClone, CapabilitySubmitSSEDelta, CapabilityJSONOrder, CapabilityDurationAuto, CapabilityMediaRead:
+		return true
+	}
+	return false
 }
 
 // ValidateJSONPath checks a path into a JSON document by the rules of a JSON

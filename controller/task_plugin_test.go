@@ -2049,6 +2049,7 @@ export function parseTaskResult() { return {}; }`,
 	}
 	for name, tc := range map[string]struct{ body, message string }{
 		"enabled missing plugin": {`{"instances":[{"name":"A","plugin":"missing","enabled":true}]}`, "Plugin missing is not installed or is turned off"},
+		"undeclared media":       {`{"instances":[{"name":"A","plugin":"rp-api","media_read_hash":"unapproved"}]}`, "Review media access for rp-api"},
 		"no stage hooks":         {`{"instances":[{"name":"A","plugin":"rp-api-task"}]}`, "Plugin rp-api-task has no request processing hooks"},
 		"schema":                 {`{"instances":[{"name":"A","plugin":"rp-api","config":{"limit":0}}]}`, "Request plugin instance A has an invalid config"},
 		"validateConfig":         {`{"instances":[{"name":"A","plugin":"rp-api","config":{"limit":13}}]}`, "13 is unlucky"},
@@ -2145,6 +2146,31 @@ export function parseTaskResult() { return {}; }`,
 		assert.Equal(t, http.StatusBadRequest, code, bad)
 		assert.Contains(t, body, `"success":false`)
 	}
+
+	const reader = `export const meta = {apiVersion:1, key:"rp-read", name:"Reader", version:"1.0.0", author:{name:"Test"}, requiredCapabilities:["media-read@1"]};
+export function ingress(ctx, req) { utils.mediaRead(req.body.image); return {action:"continue"}; }`
+	plugin, err := jsplugin.DefaultRegistry.Register(reader, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(reader)))
+	code, body = call(GetTaskPluginOptions, http.MethodGet, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, `"media_read_hash":"`+hash+`"`)
+	instance := `{"id":"rp_media","name":"Reader","plugin":"rp-read","enabled":true,"global":true,"media_read_hash":"` + hash + `"}`
+	code, body = call(DryRunRequestPlugins, http.MethodPost, `{"format":"openai","model":"gpt","body":{"image":"data:image/png;base64,YQ=="},"instance":`+instance+`}`)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Contains(t, body, `"status":"checked"`)
+	code, body = call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[`+instance+`]}`)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, hash, request_plugin_setting.GetInstances()[0].MediaReadHash)
+	_, err = jsplugin.DefaultRegistry.Register(reader+"\n// updated", jsplugin.Options{})
+	require.NoError(t, err)
+	code, body = call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[`+instance+`]}`)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, hash, request_plugin_setting.GetInstances()[0].MediaReadHash)
+	code, body = call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[`+strings.Replace(instance, "rp_media", "rp_new", 1)+`]}`)
+	assert.Equal(t, http.StatusBadRequest, code)
+	assert.Contains(t, body, "Review media access for rp-read")
 }
 
 func TestRequestPluginInstancesConfirmThePluginScope(t *testing.T) {

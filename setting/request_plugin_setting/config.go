@@ -33,6 +33,8 @@ type Instance struct {
 	Groups  []string        `json:"groups"`
 	Models  []string        `json:"models"`
 	Config  json.RawMessage `json:"config"`
+	// Only this exact plugin source may read inline Base64 in this instance.
+	MediaReadHash string `json:"media_read_hash,omitempty"`
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
 	// an instance placed by hand.
 	PluginScope *Scope `json:"plugin_scope,omitempty"`

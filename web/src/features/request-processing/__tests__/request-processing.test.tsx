@@ -585,6 +585,75 @@ function mockPluginsWithScope(plugin: TaskPluginOption) {
   })
 }
 
+test('media access needs confirmation for the current source and can be revoked', async () => {
+  const hash = 'a'.repeat(64)
+  mockPluginsWithScope({ ...scopedPlugin, media_read_hash: hash })
+  instances[0] = { ...instances[0], plugin: scopedPlugin.key }
+  const put = mockSave()
+  const user = userEvent.setup()
+  renderInstances()
+  await user.click(
+    await screen.findByRole('button', { name: 'Edit Block secrets' })
+  )
+  const access = await screen.findByRole('switch', {
+    name: 'Read inline media',
+  })
+  expect(screen.queryByText('This plugin has no settings.')).toBeNull()
+  expect(access).not.toBeChecked()
+  await user.click(access)
+  const prompt = await screen.findByRole('alertdialog')
+  await user.click(within(prompt).getByRole('button', { name: 'Cancel' }))
+  expect(access).not.toBeChecked()
+  await user.click(access)
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Continue',
+    })
+  )
+  expect(access).toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await screen.findByText('Media access granted')
+  const saved = (put.mock.calls[0][1] as { instances: RequestPluginInstance[] })
+    .instances
+  expect(saved[0].media_read_hash).toBe(hash)
+  expect(saved[1].media_read_hash).toBeUndefined()
+  await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
+  const granted = await screen.findByRole('switch', {
+    name: 'Read inline media',
+  })
+  expect(granted).toBeChecked()
+  await user.click(granted)
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  const revoked = (
+    put.mock.calls[1][1] as { instances: RequestPluginInstance[] }
+  ).instances
+  expect(revoked[0].media_read_hash).toBeUndefined()
+})
+
+test('a change of plugin source disables media access until approved again', async () => {
+  mockPluginsWithScope({ ...scopedPlugin, media_read_hash: 'a'.repeat(64) })
+  instances[0] = {
+    ...instances[0],
+    plugin: scopedPlugin.key,
+    media_read_hash: 'b'.repeat(64),
+  }
+  const put = mockSave()
+  const user = userEvent.setup()
+  renderInstances()
+  await user.click(
+    await screen.findByRole('button', { name: 'Review media access' })
+  )
+  expect(
+    screen.getByRole('switch', { name: 'Read inline media' })
+  ).not.toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const saved = (put.mock.calls[0][1] as { instances: RequestPluginInstance[] })
+    .instances
+  expect(saved[0].media_read_hash).toBeUndefined()
+})
+
 test('a plugin with a suggested scope starts on it and saves the scope it shows', async () => {
   mockPluginsWithScope(scopedPlugin)
   const put = mockSave()
@@ -606,6 +675,9 @@ test('a plugin with a suggested scope starts on it and saves the scope it shows'
   expect(dialog).toHaveTextContent('OpenAI')
   expect(dialog).toHaveTextContent('Anthropic')
   expect(dialog).toHaveTextContent('claude-sonnet-4-5')
+  expect(
+    within(dialog).queryByRole('switch', { name: 'Read inline media' })
+  ).toBeNull()
   // The plugin's scope names the models; the model choice is hidden.
   expect(
     within(dialog).queryByRole('radio', { name: /Chosen models/ })
