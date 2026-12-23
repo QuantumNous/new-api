@@ -137,59 +137,66 @@ export async function dispatchSelectedPayment(
   return processors.regular(topupAmount, paymentMethod.type)
 }
 
-/**
- * Get default payment type from topup info
- */
-export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
-  if (!topupInfo) {
-    return DEFAULT_PAYMENT_TYPE
+/** A method-specific minimum can raise its own provider's minimum only. */
+export function getPaymentMinimum(
+  info: TopupInfo | null,
+  method: Pick<PaymentMethod, 'type' | 'min_topup'>
+): number {
+  let minimum = info?.min_topup ?? DEFAULT_MIN_TOPUP
+  if (isStripePayment(method.type)) {
+    minimum = info?.stripe_min_topup ?? DEFAULT_MIN_TOPUP
+  } else if (isWaffoPancakePayment(method.type)) {
+    minimum = info?.waffo_pancake_min_topup ?? DEFAULT_MIN_TOPUP
+  } else if (isWaffoPayment(method.type)) {
+    minimum = info?.waffo_min_topup ?? DEFAULT_MIN_TOPUP
   }
-
-  // Return first available payment method or default
-  if (topupInfo.pay_methods?.length > 0) {
-    return topupInfo.pay_methods[0].type
-  }
-
-  if (topupInfo.enable_stripe_topup) {
-    return PAYMENT_TYPES.STRIPE
-  }
-
-  if (topupInfo.enable_waffo_topup) {
-    return PAYMENT_TYPES.WAFFO
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return PAYMENT_TYPES.WAFFO_PANCAKE
-  }
-
-  return DEFAULT_PAYMENT_TYPE
+  return Math.max(minimum, method.min_topup ?? 0)
 }
 
-/**
- * Get minimum topup amount from topup info
- */
-export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
-  if (!topupInfo) {
-    return DEFAULT_MIN_TOPUP
-  }
+/** Seed the default quote and generated presets from the same provider. */
+export function getMinTopupAmount(info: TopupInfo | null): number {
+  return getPaymentMinimum(
+    info,
+    info?.pay_methods[0] ?? { type: getDefaultPaymentType(info) }
+  )
+}
 
-  if (topupInfo.enable_online_topup) {
-    return topupInfo.min_topup
+/** The amount input is shared by all available payment methods. */
+export function getLowestTopupAmount(info: TopupInfo | null): number {
+  if (!info) return DEFAULT_MIN_TOPUP
+  const minima = info.pay_methods.map((method) =>
+    getPaymentMinimum(info, method)
+  )
+  if (info.enable_waffo_topup && info.waffo_pay_methods?.length) {
+    minima.push(getPaymentMinimum(info, { type: PAYMENT_TYPES.WAFFO }))
   }
+  if (minima.length) return Math.min(...minima)
+  return getMinTopupAmount(info)
+}
 
-  if (topupInfo.enable_stripe_topup) {
-    return topupInfo.stripe_min_topup
+export function getDefaultPaymentType(
+  info: TopupInfo | null,
+  amount?: number
+): string {
+  if (!info) return DEFAULT_PAYMENT_TYPE
+  const available = info.pay_methods.find(
+    (method) =>
+      amount === undefined || amount >= getPaymentMinimum(info, method)
+  )
+  if (available) return available.type
+  if (
+    info.enable_waffo_topup &&
+    info.waffo_pay_methods?.length &&
+    (amount === undefined ||
+      amount >= (info.waffo_min_topup ?? DEFAULT_MIN_TOPUP))
+  ) {
+    return PAYMENT_TYPES.WAFFO
   }
-
-  if (topupInfo.enable_waffo_topup) {
-    return topupInfo.waffo_min_topup || DEFAULT_MIN_TOPUP
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return topupInfo.waffo_pancake_min_topup || DEFAULT_MIN_TOPUP
-  }
-
-  return DEFAULT_MIN_TOPUP
+  if (info.pay_methods.length) return info.pay_methods[0].type
+  if (info.enable_stripe_topup) return PAYMENT_TYPES.STRIPE
+  if (info.enable_waffo_topup) return PAYMENT_TYPES.WAFFO
+  if (info.enable_waffo_pancake_topup) return PAYMENT_TYPES.WAFFO_PANCAKE
+  return DEFAULT_PAYMENT_TYPE
 }
 
 /**
