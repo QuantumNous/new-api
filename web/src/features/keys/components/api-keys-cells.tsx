@@ -73,8 +73,7 @@ export function ApiKeyCell({
   )
 
   const handleCopy = useCallback(async () => {
-    const realKey =
-      resolvedFullKey || (await resolveRealKey(apiKey.id, shared))
+    const realKey = resolvedFullKey || (await resolveRealKey(apiKey.id, shared))
     if (!realKey) return
 
     const ok = await copyToClipboard(realKey)

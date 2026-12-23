@@ -22,11 +22,7 @@ import { z } from 'zod'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
-import {
-  sharedUserSchema,
-  type ApiKey,
-  type ApiKeyFormData,
-} from '../types'
+import { sharedUserSchema, type ApiKey, type ApiKeyFormData } from '../types'
 
 // ============================================================================
 // Form Schema

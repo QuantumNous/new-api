@@ -76,18 +76,17 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+func buildMaskedTokenResponses(tokens []*model.Token) ([]*tokenResponse, error) {
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
 		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
 	}
-	attachTokenShareUsers(maskedTokens)
-	return maskedTokens
+	return maskedTokens, attachTokenShareUsers(maskedTokens)
 }
 
 // attachTokenShareUsers fills the shared_user field of owner-facing responses
 // with the designated read-only consumer, if any.
-func attachTokenShareUsers(responses []*tokenResponse) {
+func attachTokenShareUsers(responses []*tokenResponse) error {
 	tokenIds := make([]int, 0, len(responses))
 	for _, resp := range responses {
 		if resp != nil && resp.Token != nil {
@@ -96,20 +95,14 @@ func attachTokenShareUsers(responses []*tokenResponse) {
 	}
 	shareUsers, err := model.GetTokenShareUsersByTokenIds(tokenIds)
 	if err != nil {
-		common.SysError(common.LogText("failed to load token share users: %s", err.Error()))
-		return
+		return err
 	}
 	for _, resp := range responses {
 		if resp != nil && resp.Token != nil {
 			resp.SharedUser = shareUsers[resp.Token.Id]
 		}
 	}
-}
-
-func buildMaskedTokenResponseWithShare(token *model.Token) *tokenResponse {
-	resp := buildMaskedTokenResponse(token)
-	attachTokenShareUsers([]*tokenResponse{resp})
-	return resp
+	return nil
 }
 
 func getTokenRequestUserGroup(c *gin.Context) (string, error) {
@@ -172,7 +165,12 @@ func GetAllTokens(c *gin.Context) {
 	}
 	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	items, err := buildMaskedTokenResponses(tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -189,7 +187,12 @@ func SearchTokens(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	items, err := buildMaskedTokenResponses(tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -205,7 +208,12 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, buildMaskedTokenResponseWithShare(token))
+	response := buildMaskedTokenResponse(token)
+	if err := attachTokenShareUsers([]*tokenResponse{response}); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, response)
 }
 
 // GetSharedTokens lists the tokens other users have shared with the current
@@ -657,10 +665,15 @@ func UpdateToken(c *gin.Context) {
 		params["changed_fields"] = changedFields
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
+	// The write is committed, so a failed lookup only omits shared_user here.
+	response := buildMaskedTokenResponse(cleanToken)
+	if err := attachTokenShareUsers([]*tokenResponse{response}); err != nil {
+		common.SysError(common.LogText("failed to load token share users: %s", err.Error()))
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    buildMaskedTokenResponseWithShare(cleanToken),
+		"data":    response,
 	})
 }
 

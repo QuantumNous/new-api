@@ -13,6 +13,8 @@ GNU Affero General Public License for more details.
 
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef, PaginationState } from '@tanstack/react-table'
@@ -35,7 +37,11 @@ import { API_KEY_STATUS, API_KEY_STATUSES, ERROR_MESSAGES } from '../constants'
 import type { ApiKey } from '../types'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyTimestampCell } from './api-key-timestamp-cell'
-import { ApiKeyCell, ModelLimitsCell } from './api-keys-cells'
+import {
+  ApiKeyCell,
+  IpRestrictionsCell,
+  ModelLimitsCell,
+} from './api-keys-cells'
 import { useApiKeys } from './api-keys-provider'
 
 function isDisabledApiKeyRow(apiKey: ApiKey) {
@@ -83,7 +89,12 @@ function useSharedApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         id: 'key',
         accessorKey: 'key',
         header: t('API Key'),
-        cell: ({ row }) => <ApiKeyCell apiKey={row.original} shared />,
+        // The key truncates so the copy button stays visible in narrow cards.
+        cell: ({ row }) => (
+          <div className='min-w-0 [&_button:first-child]:min-w-0 [&_button:first-child]:shrink [&_button:first-child]:px-0'>
+            <ApiKeyCell apiKey={row.original} shared />
+          </div>
+        ),
         enableSorting: false,
         size: 260,
       },
@@ -108,10 +119,34 @@ function useSharedApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         id: 'model_limits',
         accessorKey: 'model_limits',
         header: t('Models'),
-        cell: ({ row }) => <ModelLimitsCell apiKey={row.original} />,
+        // Click to open, so the list is also reachable on touch screens.
+        cell: ({ row }) => (
+          <ModelLimitsCell
+            apiKey={row.original}
+            detailsTrigger={
+              row.original.model_limits_enabled && row.original.model_limits
+                ? 'click'
+                : undefined
+            }
+          />
+        ),
         enableSorting: false,
         size: 140,
-        meta: { mobileHidden: true },
+      },
+      {
+        id: 'allow_ips',
+        accessorKey: 'allow_ips',
+        header: t('IP Restriction'),
+        cell: ({ row }) => (
+          <IpRestrictionsCell
+            apiKey={row.original}
+            detailsTrigger={
+              row.original.allow_ips?.trim() ? 'click' : undefined
+            }
+          />
+        ),
+        enableSorting: false,
+        size: 160,
       },
       {
         accessorKey: 'expired_time',
@@ -143,7 +178,6 @@ function useSharedApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           )
         },
         size: 180,
-        meta: { mobileHidden: true },
       },
     ],
     [t, quotaUnit, now, locale, justNowLabel]

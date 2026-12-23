@@ -117,6 +117,8 @@ func setupTokenControllerTestDB(t *testing.T) *gorm.DB {
 
 	db := openTokenControllerTestDB(t)
 	migrateTokenControllerTestDB(t, db)
+	// Owner responses join users to resolve each token's shared user.
+	require.NoError(t, db.AutoMigrate(&model.User{}))
 	return db
 }
 
@@ -1158,4 +1160,47 @@ func verifyAPITokenAudit(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.Token{}).Where("name = ?", "audit-down").Count(&count).Error)
 		assert.EqualValues(t, 1, count)
 	})
+}
+
+func TestDeleteSharedTokenIsAtomic(t *testing.T) {
+	for name, trigger := range map[string]string{
+		"share delete fails": `CREATE TRIGGER reject_delete BEFORE DELETE ON token_shares
+			BEGIN SELECT RAISE(FAIL, 'delete failed'); END`,
+		"token delete fails": `CREATE TRIGGER reject_delete BEFORE UPDATE OF deleted_at ON tokens
+			BEGIN SELECT RAISE(FAIL, 'delete failed'); END`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			token := seedToken(t, db, 1, "shared", "atomic-delete-key")
+			require.NoError(t, model.SetTokenShare(token.Id, 2))
+			require.NoError(t, db.Exec(trigger).Error)
+
+			require.Error(t, model.DeleteTokenById(token.Id, 1))
+
+			_, err := model.GetTokenByIds(token.Id, 1)
+			require.NoError(t, err)
+			share, err := model.GetTokenShare(token.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 2, share.UserId)
+		})
+	}
+}
+
+func TestOwnerTokenReadsFailWhenShareLookupFails(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	token := seedToken(t, db, 1, "shared", "lookup-failure-key")
+	require.NoError(t, db.Migrator().DropTable(&model.TokenShare{}))
+
+	for name, handler := range map[string]gin.HandlerFunc{
+		"detail": GetToken,
+		"list":   GetAllTokens,
+		"search": SearchTokens,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, recorder := newAuthenticatedContext(t, http.MethodGet, "/api/token/", nil, 1)
+			ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(token.Id)}}
+			handler(ctx)
+			assert.False(t, decodeAPIResponse(t, recorder).Success)
+		})
+	}
 }

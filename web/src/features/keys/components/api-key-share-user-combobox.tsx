@@ -13,6 +13,8 @@ GNU Affero General Public License for more details.
 
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Check, ChevronsUpDown, X } from 'lucide-react'
@@ -45,6 +47,10 @@ type ApiKeyShareUserComboboxProps = {
   value: SharedUser | null
   onValueChange: (value: SharedUser | null) => void
   disabled?: boolean
+  // Supplied by FormControl and forwarded to the trigger.
+  id?: string
+  'aria-describedby'?: string
+  'aria-invalid'?: boolean
 }
 
 function sharedUserLabel(user: SharedUser) {
@@ -57,6 +63,9 @@ export function ApiKeyShareUserCombobox({
   value,
   onValueChange,
   disabled,
+  id,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
 }: ApiKeyShareUserComboboxProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -86,6 +95,9 @@ export function ApiKeyShareUserCombobox({
     <div className='flex items-center gap-2'>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
+          id={id}
+          aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid}
           render={
             <Button
               type='button'

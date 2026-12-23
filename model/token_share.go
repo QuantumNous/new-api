@@ -125,13 +125,6 @@ func setTokenShare(db *gorm.DB, tokenId int, consumerId int) error {
 	}).Create(&share).Error
 }
 
-func DeleteTokenShares(tokenIds []int) error {
-	if len(tokenIds) == 0 {
-		return nil
-	}
-	return DB.Where("token_id IN (?)", tokenIds).Delete(&TokenShare{}).Error
-}
-
 // GetSharedTokenOwnerIds returns owner user ids for tokens shared with the
 // given user, keyed by token id. Used to annotate the shared list response.
 func GetSharedTokenOwnerNames(tokens []*Token) map[int]string {

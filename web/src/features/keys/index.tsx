@@ -13,6 +13,8 @@ GNU Affero General Public License for more details.
 
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
 */
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -40,15 +42,16 @@ export function ApiKeys() {
           <Tabs
             value={tab}
             onValueChange={(value) => setTab(value as 'mine' | 'shared')}
+            className='flex h-full min-h-0 flex-col gap-4'
           >
-            <TabsList>
+            <TabsList className='shrink-0'>
               <TabsTrigger value='mine'>{t('My API Keys')}</TabsTrigger>
               <TabsTrigger value='shared'>{t('Shared with me')}</TabsTrigger>
             </TabsList>
-            <TabsContent value='mine'>
+            <TabsContent value='mine' className='min-h-0 flex-1'>
               <ApiKeysTable />
             </TabsContent>
-            <TabsContent value='shared'>
+            <TabsContent value='shared' className='min-h-0 flex-1'>
               <SharedApiKeysTable />
             </TabsContent>
           </Tabs>

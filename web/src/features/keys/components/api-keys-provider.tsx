@@ -22,11 +22,7 @@ import { useTranslation } from 'react-i18next'
 import useDialogState from '@/hooks/use-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import {
-  fetchSharedTokenKey,
-  fetchTokenKey,
-  fetchTokenKeysBatch,
-} from '../api'
+import { fetchSharedTokenKey, fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import type { ApiKey, ApiKeysDialogType } from '../types'
 

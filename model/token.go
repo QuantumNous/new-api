@@ -360,10 +360,12 @@ func (token *Token) Delete() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))
 	}
-	if err := DeleteTokenShares([]int{token.Id}); err != nil {
-		common.SysLog(common.LogText("failed to delete token shares for token %d: %s", token.Id, err.Error()))
-	}
-	return DB.Delete(token).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(token).Error; err != nil {
+			return err
+		}
+		return tx.Where("token_id = ?", token.Id).Delete(&TokenShare{}).Error
+	})
 }
 
 func (token *Token) IsModelLimitsEnabled() bool {
