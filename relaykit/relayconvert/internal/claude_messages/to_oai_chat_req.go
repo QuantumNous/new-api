@@ -270,7 +270,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			if len(toolCalls) > 0 {
 				openAIMessage.SetToolCalls(toolCalls)
 			}
-			if len(mediaMessages) > 0 {
+			if text, ok := plainTextContent(mediaMessages); ok && claudeMessage.Role == "assistant" {
+				openAIMessage.SetStringContent(text)
+			} else if len(mediaMessages) > 0 {
 				openAIMessage.SetMediaContent(mediaMessages)
 			}
 		}
@@ -284,6 +286,23 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 
 	openAIRequest.Messages = openAIMessages
 	return &openAIRequest, nil
+}
+
+// plainTextContent joins text parts into one string, the assistant content form every
+// Chat Completions upstream accepts. It reports false when a part is not text or carries
+// cache_control, because a string cannot hold either.
+func plainTextContent(parts []dto.MediaContent) (string, bool) {
+	if len(parts) == 0 {
+		return "", false
+	}
+	var text strings.Builder
+	for _, part := range parts {
+		if part.Type != dto.ContentTypeText || len(part.CacheControl) > 0 {
+			return "", false
+		}
+		text.WriteString(part.Text)
+	}
+	return text.String(), true
 }
 
 // claudeToolResultToChat maps a structured tool_result content array onto Chat Completions,

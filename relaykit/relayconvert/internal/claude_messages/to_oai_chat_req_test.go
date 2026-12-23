@@ -2,6 +2,7 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -148,4 +149,50 @@ func TestClaudeMessagesRequestToOpenAIChatKeepsParallelToolResultsContiguous(t *
 	assert.Equal(t, dto.ContentTypeImageURL, parts[0].Type)
 	require.NotNil(t, parts[0].GetImageMedia())
 	assert.Equal(t, dataURL, parts[0].GetImageMedia().Url)
+}
+
+func TestClaudeMessagesRequestToOpenAIChatAssistantTextContent(t *testing.T) {
+	textBlock := func(text string) dto.ClaudeMediaMessage {
+		return dto.ClaudeMediaMessage{Type: "text", Text: lo.ToPtr(text)}
+	}
+	toolUse := dto.ClaudeMediaMessage{Type: "tool_use", Id: "toolu_1", Name: "add", Input: map[string]any{}}
+	cachedBlock := textBlock("2")
+	cachedBlock.CacheControl = json.RawMessage(`{"type":"ephemeral"}`)
+
+	tests := []struct {
+		name          string
+		content       []dto.ClaudeMediaMessage
+		wantContent   any
+		wantToolCalls int
+	}{
+		{name: "single text block", content: []dto.ClaudeMediaMessage{textBlock("2")}, wantContent: "2"},
+		{name: "text blocks join unchanged", content: []dto.ClaudeMediaMessage{textBlock("The answer"), textBlock(" is 2.")}, wantContent: "The answer is 2."},
+		{name: "text with tool call", content: []dto.ClaudeMediaMessage{textBlock("Let me add."), toolUse}, wantContent: "Let me add.", wantToolCalls: 1},
+		{name: "tool call only keeps null content", content: []dto.ClaudeMediaMessage{toolUse}, wantContent: nil, wantToolCalls: 1},
+		{
+			name:        "cache_control keeps content parts",
+			content:     []dto.ClaudeMediaMessage{cachedBlock},
+			wantContent: []dto.MediaContent{{Type: dto.ContentTypeText, Text: "2", CacheControl: cachedBlock.CacheControl}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: lo.ToPtr(uint(64)),
+				Messages: []dto.ClaudeMessage{
+					{Role: "user", Content: "1+1=?"},
+					{Role: "assistant", Content: tt.content},
+				},
+			}, &convmeta.Values{})
+			require.NoError(t, err)
+
+			require.Len(t, got.Messages, 2)
+			assistant := got.Messages[1]
+			assert.Equal(t, "assistant", assistant.Role)
+			assert.Equal(t, tt.wantContent, assistant.Content)
+			assert.Len(t, assistant.ParseToolCalls(), tt.wantToolCalls)
+		})
+	}
 }
