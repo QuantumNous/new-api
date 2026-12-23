@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,8 @@ func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
 
 	// 获取支付方式
-	payMethods := operation_setting.PayMethods
+	payMethods := slices.Clone(operation_setting.PayMethods)
+	stripeMin := minimumTopUp(setting.StripeMinTopUp)
 	if !complianceConfirmed {
 		payMethods = []map[string]string{}
 	}
@@ -38,8 +40,10 @@ func GetTopUpInfo(c *gin.Context) {
 	if isStripeTopUpEnabled() {
 		// 检查是否已经包含 Stripe
 		hasStripe := false
-		for _, method := range payMethods {
+		for i, method := range payMethods {
 			if method["type"] == "stripe" {
+				payMethods[i] = maps.Clone(method)
+				payMethods[i]["min_topup"] = strconv.FormatInt(stripeMin, 10)
 				hasStripe = true
 				break
 			}
@@ -50,7 +54,7 @@ func GetTopUpInfo(c *gin.Context) {
 				"name":      "Stripe",
 				"type":      "stripe",
 				"color":     "#635BFF",
-				"min_topup": strconv.Itoa(setting.StripeMinTopUp),
+				"min_topup": strconv.FormatInt(stripeMin, 10),
 			}
 			payMethods = append(payMethods, stripeMethod)
 		}
@@ -117,7 +121,7 @@ func GetTopUpInfo(c *gin.Context) {
 		"creem_products":          setting.CreemProducts,
 		"pay_methods":             payMethods,
 		"min_topup":               minimumTopUp(operation_setting.MinTopUp),
-		"stripe_min_topup":        setting.StripeMinTopUp,
+		"stripe_min_topup":        stripeMin,
 		"waffo_min_topup":         minimumTopUp(setting.WaffoMinTopUp),
 		"waffo_pancake_min_topup": minimumTopUp(setting.WaffoPancakeMinTopUp),
 		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
@@ -175,9 +179,10 @@ func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) b
 // Keep the original selection for preset discounts, its value in price
 // units for the payment gateway, and the exact integer wallet credit.
 type topUpQuantity struct {
-	requested int64
-	units     decimal.Decimal
-	quota     int
+	requested      int64
+	units          decimal.Decimal
+	unroundedQuota decimal.Decimal
+	quota          int
 }
 
 func parseTopUpQuantity(amount int64) (topUpQuantity, error) {
@@ -203,7 +208,7 @@ func parseTopUpQuantity(amount int64) (topUpQuantity, error) {
 	if quota <= 0 {
 		return topUpQuantity{}, common.NewMessage("Invalid top-up amount")
 	}
-	return topUpQuantity{requested: amount, units: units, quota: quota}, nil
+	return topUpQuantity{requested: amount, units: units, unroundedQuota: credit, quota: quota}, nil
 }
 
 // A pre-upgrade writer cannot represent fractional units. Leave its amount
@@ -215,7 +220,9 @@ func (q topUpQuantity) wholeUnits() int64 {
 	return q.units.IntPart()
 }
 
-func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
+// Stripe also applies the group ratio to wallet credit. Read the ratio once
+// so a settings change cannot give the two sides of a quote different rates.
+func (q topUpQuantity) paymentTerms(unitPrice float64, group string) (groupRatio, total decimal.Decimal) {
 	ratio := common.GetTopupGroupRatio(group)
 	if ratio == 0 {
 		ratio = 1
@@ -226,12 +233,17 @@ func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
 	}
 	for _, value := range []float64{unitPrice, ratio, discount} {
 		if !(value > 0) || math.IsInf(value, 0) {
-			return 0
+			return decimal.Zero, decimal.Zero
 		}
 	}
-	money := q.units.Mul(decimal.NewFromFloat(unitPrice)).
-		Mul(decimal.NewFromFloat(ratio)).
-		Mul(decimal.NewFromFloat(discount)).InexactFloat64()
+	groupRatio = decimal.NewFromFloat(ratio)
+	total = q.units.Mul(decimal.NewFromFloat(unitPrice)).Mul(groupRatio).Mul(decimal.NewFromFloat(discount))
+	return groupRatio, total
+}
+
+func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
+	_, total := q.paymentTerms(unitPrice, group)
+	money := total.InexactFloat64()
 	if math.IsInf(money, 0) {
 		return 0
 	}
@@ -555,16 +567,19 @@ func RequestAmount(c *gin.Context) {
 type topUpHistoryItem struct {
 	*model.TopUp
 	Amount float64 `json:"amount"`
+	Money  float64 `json:"money"`
 }
 
 func topUpHistory(orders []*model.TopUp) []topUpHistoryItem {
 	items := make([]topUpHistoryItem, len(orders))
 	for i, order := range orders {
 		amount := float64(order.Amount)
-		if order.Amount == 0 && order.CreditQuota != nil && common.QuotaPerUnit > 0 {
+		if order.PaymentProvider == model.PaymentProviderStripe && order.CheckoutMoney != nil {
+			amount = order.Money
+		} else if order.Amount == 0 && order.CreditQuota != nil && common.QuotaPerUnit > 0 {
 			amount = float64(*order.CreditQuota) / common.QuotaPerUnit
 		}
-		items[i] = topUpHistoryItem{TopUp: order, Amount: amount}
+		items[i] = topUpHistoryItem{TopUp: order, Amount: amount, Money: order.PaymentAmount()}
 	}
 	return items
 }

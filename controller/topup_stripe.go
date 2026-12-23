@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
+	"github.com/stripe/stripe-go/v81/price"
 	"github.com/stripe/stripe-go/v81/webhook"
 )
 
@@ -27,7 +29,7 @@ var stripeAdaptor = &StripeAdaptor{}
 
 // StripePayRequest represents a payment request for Stripe checkout.
 type StripePayRequest struct {
-	// Amount is the quantity of units to purchase.
+	// Amount uses the configured display unit, including raw tokens in TOKENS mode.
 	Amount int64 `json:"amount"`
 	// PaymentMethod specifies the payment method (e.g., "stripe").
 	PaymentMethod string `json:"payment_method"`
@@ -42,30 +44,75 @@ type StripePayRequest struct {
 type StripeAdaptor struct {
 }
 
+type stripeTopUpQuote struct {
+	amount      int64
+	creditQuota int
+	creditUnits float64
+	unitPrice   decimal.Decimal
+	total       decimal.Decimal
+}
+
+func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
+	if minimum := minimumTopUp(setting.StripeMinTopUp); amount < minimum {
+		return stripeTopUpQuote{}, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum})
+	}
+	q, err := parseTopUpQuantity(amount)
+	if err != nil {
+		return stripeTopUpQuote{}, err
+	}
+	// The limit is expressed in price units even when the request uses tokens.
+	const maxUnits = 10000
+	if q.units.GreaterThan(decimal.NewFromInt(maxUnits)) {
+		maximum := int64(maxUnits)
+		if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+			maximum = decimal.NewFromInt(maxUnits).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Floor().IntPart()
+		}
+		return stripeTopUpQuote{}, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": maximum})
+	}
+	unitPrice := setting.StripeUnitPrice
+	ratio, total := q.paymentTerms(unitPrice, group)
+	total = total.Round(2)
+	if total.LessThanOrEqual(decimal.New(1, -2)) {
+		return stripeTopUpQuote{}, common.NewMessage("Payment amount is too low")
+	}
+	// Apply the group ratio before rounding. The preset discount affects only the charge.
+	quota, err := validateCreditedQuota(q.unroundedQuota.Mul(ratio))
+	if err != nil {
+		return stripeTopUpQuote{}, err
+	}
+	return stripeTopUpQuote{
+		amount:      q.wholeUnits(),
+		creditUnits: q.units.Mul(ratio).InexactFloat64(),
+		creditQuota: quota,
+		unitPrice:   decimal.NewFromFloat(unitPrice),
+		total:       total,
+	}, nil
+}
+
+func checkedStripeQuote(c *gin.Context, id int, amount int64, group string) (stripeTopUpQuote, bool) {
+	quote, err := quoteStripeTopUp(amount, group)
+	if err == nil {
+		err = model.ValidateTopUpQuotaCapacity(id, quote.creditQuota)
+	}
+	if err != nil {
+		paymentError(c, err)
+		return stripeTopUpQuote{}, false
+	}
+	return quote, true
+}
+
 func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
-	if req.Amount < getStripeMinTopup() {
-		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": getStripeMinTopup()}))
-		return
-	}
-	if req.Amount > 10000 {
-		paymentError(c, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": 10000}))
-		return
-	}
 	id := c.GetInt("id")
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	if rejectInvalidCreditedQuota(c, id, getStripeCreditedQuota(req.Amount, group)) {
+	quote, ok := checkedStripeQuote(c, id, req.Amount, group)
+	if !ok {
 		return
 	}
-	payMoney := getStripePayMoney(float64(req.Amount), group)
-	if payMoney <= 0.01 {
-		paymentError(c, common.NewMessage("Payment amount is too low"))
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": quote.total.StringFixed(2)})
 }
 
 func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
@@ -73,15 +120,6 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		paymentError(c, common.NewMessage("Unsupported payment channel"))
 		return
 	}
-	if req.Amount < getStripeMinTopup() {
-		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": getStripeMinTopup()}), gin.H{"data": 10})
-		return
-	}
-	if req.Amount > 10000 {
-		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": 10000}), gin.H{"data": 10})
-		return
-	}
-
 	if req.SuccessURL != "" && common.ValidateRedirectURL(req.SuccessURL) != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Payment success redirect URL is not in the trusted domain list"), gin.H{"data": ""})
 		return
@@ -98,14 +136,12 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		paymentError(c, common.NewMessage("User does not exist"))
 		return
 	}
-	chargedMoney := GetChargedAmount(float64(req.Amount), *user)
-	if rejectInvalidCreditedQuota(c, id,
-		decimal.NewFromFloat(chargedMoney).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-	) {
+	quote, ok := checkedStripeQuote(c, id, req.Amount, user.Group)
+	if !ok {
 		return
 	}
 
-	checkout, err := createStripeTopUpSession(user.StripeCustomer, user.Email, req.Amount, req.SuccessURL, req.CancelURL)
+	checkout, err := createStripeTopUpSession(c.Request.Context(), user.StripeCustomer, user.Email, quote, req.SuccessURL, req.CancelURL)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create Checkout Session user_id=%d amount=%d error=%q", id, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))
@@ -113,10 +149,13 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	}
 
 	referenceId := stripeTradeNo(checkout.ID)
+	chargedMoney := quote.total.InexactFloat64()
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          req.Amount,
-		Money:           chargedMoney,
+		Amount:          quote.amount,
+		CreditQuota:     &quote.creditQuota,
+		Money:           quote.creditUnits,
+		CheckoutMoney:   &chargedMoney,
 		TradeNo:         referenceId,
 		PaymentMethod:   model.PaymentMethodStripe,
 		PaymentProvider: model.PaymentProviderStripe,
@@ -352,9 +391,70 @@ func stripeTradeNo(sessionID string) string {
 	return fmt.Sprintf("stripe_%x", common.Sha256Raw([]byte(sessionID))[:16])
 }
 
-func createStripeTopUpSession(customerId, email string, amount int64, successURL, cancelURL string) (*stripe.CheckoutSession, error) {
+// Stripe uses minor units. ISK and UGX require two trailing zeroes even
+// though their charges must be whole units. See https://docs.stripe.com/currencies.
+func stripeMinorAmount(amount decimal.Decimal, currency stripe.Currency) (int64, error) {
+	switch currency {
+	case "":
+		return 0, errors.New("missing Stripe currency")
+	case "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf":
+	default:
+		if (currency == "isk" || currency == "ugx") && !amount.IsInteger() {
+			return 0, errors.New("Stripe currency requires whole units")
+		}
+		amount = amount.Shift(2)
+	}
+	if !amount.IsPositive() || !amount.IsInteger() || amount.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+		return 0, errors.New("amount cannot be represented in Stripe currency")
+	}
+	return amount.IntPart(), nil
+}
+
+func (q stripeTopUpQuote) lineItem(ctx context.Context) (*stripe.CheckoutSessionLineItemParams, error) {
+	priceID := setting.StripePriceId
+	// Ordinary whole-unit purchases keep using the configured Price directly.
+	if q.amount > 0 && q.unitPrice.Mul(decimal.NewFromInt(q.amount)).Equal(q.total) {
+		return &stripe.CheckoutSessionLineItemParams{Price: stripe.String(priceID), Quantity: stripe.Int64(q.amount)}, nil
+	}
+	// Use the adjusted total without changing the number of units purchased.
+	// Keep the configured product, currency and tax behavior for the inline price.
+	client := price.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
+	params := &stripe.PriceParams{}
+	params.Context = ctx
+	p, err := client.Get(priceID, params)
+	if err != nil {
+		return nil, err
+	}
+	if !p.Active || p.Type != stripe.PriceTypeOneTime || p.BillingScheme != stripe.PriceBillingSchemePerUnit ||
+		p.CustomUnitAmount != nil || p.TransformQuantity != nil || p.Product == nil || p.Product.ID == "" {
+		return nil, errors.New("Stripe top-up requires an active one-time per-unit price")
+	}
+	unit, err := stripeMinorAmount(q.unitPrice, p.Currency)
+	if err != nil || p.UnitAmount != unit {
+		return nil, errors.New("Stripe price differs from the configured top-up unit price")
+	}
+	total, err := stripeMinorAmount(q.total, p.Currency)
+	if err != nil {
+		return nil, err
+	}
+	data := &stripe.CheckoutSessionLineItemPriceDataParams{
+		Currency:   stripe.String(string(p.Currency)),
+		Product:    stripe.String(p.Product.ID),
+		UnitAmount: stripe.Int64(total),
+	}
+	if p.TaxBehavior == stripe.PriceTaxBehaviorExclusive || p.TaxBehavior == stripe.PriceTaxBehaviorInclusive {
+		data.TaxBehavior = stripe.String(string(p.TaxBehavior))
+	}
+	return &stripe.CheckoutSessionLineItemParams{PriceData: data, Quantity: stripe.Int64(1)}, nil
+}
+
+func createStripeTopUpSession(ctx context.Context, customerId, email string, quote stripeTopUpQuote, successURL, cancelURL string) (*stripe.CheckoutSession, error) {
 	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
 		return nil, errors.New("invalid Stripe API key")
+	}
+	item, err := quote.lineItem(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	// Use custom URLs if provided, otherwise use defaults
@@ -366,19 +466,24 @@ func createStripeTopUpSession(customerId, email string, amount int64, successURL
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		SuccessURL: stripe.String(successURL),
-		CancelURL:  stripe.String(cancelURL),
-		LineItems: []*stripe.CheckoutSessionLineItemParams{
-			{
-				Price:    stripe.String(setting.StripePriceId),
-				Quantity: stripe.Int64(amount),
-			},
-		},
+		SuccessURL:          stripe.String(successURL),
+		CancelURL:           stripe.String(cancelURL),
+		LineItems:           []*stripe.CheckoutSessionLineItemParams{item},
 		Mode:                stripe.String(string(stripe.CheckoutSessionModePayment)),
 		AllowPromotionCodes: stripe.Bool(setting.StripePromotionCodesEnabled),
 	}
 
-	return createStripeCheckoutSession(params, customerId, email)
+	params.Context = ctx
+	checkout, err := createStripeCheckoutSession(params, customerId, email)
+	if err != nil {
+		return nil, err
+	}
+	// Compare before customer-entered promotion codes and taxes.
+	expected, err := stripeMinorAmount(quote.total, checkout.Currency)
+	if err != nil || checkout.AmountSubtotal != expected {
+		return nil, errors.New("Stripe Checkout subtotal differs from the top-up quote")
+	}
+	return checkout, nil
 }
 
 func createStripeCheckoutSession(params *stripe.CheckoutSessionParams, customerId, email string) (*stripe.CheckoutSession, error) {
@@ -401,52 +506,4 @@ func createStripeCheckoutSession(params *stripe.CheckoutSessionParams, customerI
 		return nil, errors.New("Stripe returned an incomplete Checkout Session")
 	}
 	return checkout, nil
-}
-
-func GetChargedAmount(count float64, user model.User) float64 {
-	topUpGroupRatio := common.GetTopupGroupRatio(user.Group)
-	if topUpGroupRatio == 0 {
-		topUpGroupRatio = 1
-	}
-
-	return count * topUpGroupRatio
-}
-
-func getStripeCreditedQuota(amount int64, group string) decimal.Decimal {
-	topUpGroupRatio := common.GetTopupGroupRatio(group)
-	if topUpGroupRatio == 0 {
-		topUpGroupRatio = 1
-	}
-	return decimal.NewFromInt(amount).
-		Mul(decimal.NewFromFloat(topUpGroupRatio)).
-		Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-}
-
-func getStripePayMoney(amount float64, group string) float64 {
-	originalAmount := amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amount = amount / common.QuotaPerUnit
-	}
-	// Using float64 for monetary calculations is acceptable here due to the small amounts involved
-	topupGroupRatio := common.GetTopupGroupRatio(group)
-	if topupGroupRatio == 0 {
-		topupGroupRatio = 1
-	}
-	// apply optional preset discount by the original request amount (if configured), default 1.0
-	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(originalAmount)]; ok {
-		if ds > 0 {
-			discount = ds
-		}
-	}
-	payMoney := amount * setting.StripeUnitPrice * topupGroupRatio * discount
-	return payMoney
-}
-
-func getStripeMinTopup() int64 {
-	minTopup := setting.StripeMinTopUp
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		minTopup = minTopup * int(common.QuotaPerUnit)
-	}
-	return int64(minTopup)
 }
