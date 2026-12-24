@@ -134,4 +134,23 @@ describe('custom home iframe preference sync', () => {
     expect(postMessage).toHaveBeenCalledWith({ themeMode: 'light' }, '*')
     expect(postMessage).toHaveBeenCalledWith({ lang: 'en' }, '*')
   })
+
+  test('replies with updated preferences when the iframe reports ready after a change', () => {
+    const view = render(<Home />)
+    const { iframe, contentWindow } = getIframeWindow()
+    const postMessage = vi
+      .spyOn(contentWindow, 'postMessage')
+      .mockImplementation(() => {})
+    postMessage.mockClear()
+
+    mockPreferences.language = 'en'
+    mockPreferences.theme = 'light'
+    view.rerender(<Home />)
+    postMessage.mockClear()
+
+    dispatchReady(iframe, 'newapi:custom-home:ready')
+
+    expect(postMessage).toHaveBeenCalledWith({ themeMode: 'light' }, '*')
+    expect(postMessage).toHaveBeenCalledWith({ lang: 'en' }, '*')
+  })
 })
