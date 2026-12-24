@@ -84,16 +84,17 @@ export function detectChatLinkType(url: string): ChatLinkType {
   return 'custom-protocol'
 }
 
+const CINDY_IMPORT_TEMPLATE = 'cindy://provider/import?v=1&data={cindyConfig}'
 const HERMES_IMPORT_TEMPLATE = 'hermes://provider/import?v=1#{hermesConfig}'
 
 export function chatLinkRequiresApiKey(url: string): boolean {
+  if (url.includes('{cindyConfig}')) return url === CINDY_IMPORT_TEMPLATE
+  if (url.includes('{hermesConfig}')) return url === HERMES_IMPORT_TEMPLATE
   return (
     url.includes('{key}') ||
     url.includes('{cherryConfig}') ||
-    url.includes('{cindyConfig}') ||
     url.includes('{aionuiConfig}') ||
     url.includes('{deepchatConfig}') ||
-    url === HERMES_IMPORT_TEMPLATE ||
     url.includes('{aqbotConfig}')
   )
 }
@@ -161,22 +162,32 @@ function encodeDraft(bytes: Uint8Array) {
     .replace(/=+$/, '')
 }
 
-// Cindy expects unpadded base64url of a UTF-8 custom provider draft.
-function cindyImportUrl(address: string, apiKey: string): string {
-  if (!apiKey || !URL.canParse(address)) return ''
-  const server = new URL(address)
+function parseImportServer(address: string) {
+  let server: URL
+  try {
+    server = new URL(address)
+  } catch {
+    return null
+  }
   if (
-    !['http:', 'https:'].includes(server.protocol) ||
+    server.protocol !== 'https:' ||
     server.username ||
     server.password ||
-    server.search ||
-    server.hash
+    server.href.includes('?') ||
+    server.href.includes('#')
   ) {
-    return ''
+    return null
   }
+  // Strip only a version path segment. The hostname itself may be "v1".
+  const path = server.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
+  return { server, root: server.origin + path }
+}
 
-  const base = server.href.replace(/\/+$/, '')
-  const root = base.endsWith('/v1') ? base.slice(0, -3) : base
+// Cindy expects unpadded base64url of a UTF-8 custom provider draft.
+function cindyImportUrl(address: string, apiKey: string): string {
+  const target = parseImportServer(address)
+  if (!apiKey || !target) return ''
+  const { server, root } = target
   const baseUrl = `${root}/v1`
   const payload = {
     kind: 'custom',
@@ -211,7 +222,7 @@ export function resolveChatUrl({
   const safeApiKey = normalizeApiKey(apiKey || '')
 
   if (url.includes('{cindyConfig}')) {
-    if (url !== 'cindy://provider/import?v=1&data={cindyConfig}') return ''
+    if (url !== CINDY_IMPORT_TEMPLATE) return ''
     return cindyImportUrl(safeServerAddress, safeApiKey)
   }
 
@@ -223,25 +234,15 @@ export function resolveChatUrl({
     ) {
       return ''
     }
-    let server: URL
-    try {
-      server = new URL(safeServerAddress)
-    } catch {
-      return ''
-    }
+    const target = parseImportServer(safeServerAddress)
     if (
-      server.protocol !== 'https:' ||
-      server.username ||
-      server.password ||
-      server.href.includes('?') ||
-      server.href.includes('#') ||
-      server.href.length > 1024 ||
-      /%2f|%5c/i.test(server.pathname)
+      !target ||
+      target.server.href.length > 1024 ||
+      /%2f|%5c/i.test(target.server.pathname)
     ) {
       return ''
     }
-
-    const baseUrl = server.href.replace(/\/+$/, '').replace(/\/v1$/, '')
+    const baseUrl = target.root
     const draft = JSON.stringify({
       baseUrl,
       apiKey: safeApiKey,

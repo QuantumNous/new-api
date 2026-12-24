@@ -82,3 +82,15 @@ describe('Hermes Desktop provider import', () => {
     }
   })
 })
+
+it('keeps the host v1 when normalizing the Hermes API path', () => {
+  const url = resolveChatUrl({
+    template,
+    serverAddress: 'https://v1',
+    apiKey: 'demo',
+  })
+  const draft = new URL(url).hash.slice(1)
+  expect(
+    JSON.parse(atob(draft.replaceAll('-', '+').replaceAll('_', '/'))).baseUrl
+  ).toBe('https://v1')
+})

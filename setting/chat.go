@@ -14,9 +14,6 @@ var Chats = []map[string]string{
 		"Cherry Studio": "cherrystudio://providers/api-keys?v=1&data={cherryConfig}",
 	},
 	{
-		"Cindy": "cindy://provider/import?v=1&data={cindyConfig}",
-	},
-	{
 		"AionUI": "aionui://provider/add?v=1&data={aionuiConfig}",
 	},
 	{
@@ -41,10 +38,14 @@ var Chats = []map[string]string{
 		"AMA 问天": "ama://set-api-key?server={address}&key={key}",
 	},
 	{
-		"Hermes Desktop": "hermes://provider/import?v=1#{hermesConfig}",
+		"OpenCat": "opencat://team/join?domain={address}&token={key}",
+	},
+	// Append new presets to preserve the destinations of numbered /chat links.
+	{
+		"Cindy": "cindy://provider/import?v=1&data={cindyConfig}",
 	},
 	{
-		"OpenCat": "opencat://team/join?domain={address}&token={key}",
+		"Hermes Desktop": "hermes://provider/import?v=1#{hermesConfig}",
 	},
 }
 

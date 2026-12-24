@@ -81,9 +81,12 @@ function Chat2LinkPage() {
       serverAddress,
     })
 
-    if (url) {
-      window.location.href = url
+    if (!url) {
+      toast.error(t('Invalid chat link. Please contact the administrator.'))
+      void navigate({ to: '/keys' })
+      return
     }
+    window.location.href = url
   }, [
     firstWebPreset,
     activeKey,

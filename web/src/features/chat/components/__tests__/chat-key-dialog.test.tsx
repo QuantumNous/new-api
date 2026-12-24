@@ -29,7 +29,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 import { ChatPresetsItem } from '@/components/layout/components/chat-presets-item'
 import { SidebarProvider, SidebarMenu } from '@/components/ui/sidebar'
-import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
+import { fetchTokenKey, getApiKey, getApiKeys } from '@/features/keys/api'
 import { apiKeySchema, type ApiKey } from '@/features/keys/types'
 
 import {
@@ -39,6 +39,7 @@ import {
 
 vi.mock('@/features/keys/api', () => ({
   getApiKeys: vi.fn(),
+  getApiKey: vi.fn(),
   fetchTokenKey: vi.fn(),
 }))
 vi.mock('@/stores/auth-store', () => ({ useAuthStore: () => 1 }))
@@ -91,6 +92,12 @@ function page(items: ApiKey[], p = 1, total = items.length) {
 
 beforeEach(() => {
   vi.mocked(getApiKeys).mockReset()
+  vi.mocked(getApiKey)
+    .mockReset()
+    .mockImplementation(async (id) => ({
+      success: true,
+      data: { ...key, id },
+    }))
   vi.mocked(fetchTokenKey)
     .mockReset()
     .mockResolvedValue({ success: true, data: { key: 'demo-choice' } })
@@ -216,7 +223,7 @@ it('discards a late result on web preset changes and never falls back on failure
     picker.select(picker.choices[0])
     picker.select(picker.choices[1])
   })
-  expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(7)
+  await waitFor(() => expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(7))
   rerender('2')
   await act(async () => finishFirst())
   await waitFor(() => expect(result.current.picker).toBeDefined())
@@ -250,4 +257,78 @@ it('checks expiry again if the picker was left open', async () => {
   act(() => picker.select(picker.choices[1]))
   await waitFor(() => expect(result.current.error).toBeDefined())
   expect(fetchTokenKey).not.toHaveBeenCalled()
+})
+
+it('restarts from page one if a deletion shifts a second usable key off the last page', async () => {
+  vi.mocked(getApiKeys)
+    .mockResolvedValueOnce(page([key, { ...key, id: 6, status: 2 }], 1, 3))
+    .mockResolvedValueOnce({
+      success: true,
+      data: { items: [], page: 2, page_size: 2, total: 2 },
+    })
+    .mockResolvedValueOnce(page([key, { ...key, id: 5 }]))
+  const options = await fetchChatKeyOptions()
+  expect(options.map((k) => k.id)).toEqual([7, 5])
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+})
+
+it('fails closed when the list keeps changing', async () => {
+  vi.mocked(getApiKeys).mockImplementation(async (params) =>
+    params?.p === 1 ? page([key], 1, 2) : page([{ ...key, id: 6 }], 2, 3)
+  )
+  await expect(fetchChatKeyOptions()).rejects.toThrow()
+  expect(getApiKeys).toHaveBeenCalledTimes(4)
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['disabled', { status: 2 }],
+  ['exhausted', { remain_quota: 0 }],
+  ['expired', { expired_time: 1 }],
+  ['replaced', { id: 9 }],
+] as const)(
+  'does not reveal a key that was %s while choosing',
+  async (_, change) => {
+    vi.mocked(getApiKeys).mockResolvedValue(page([key, { ...key, id: 8 }]))
+    vi.mocked(getApiKey).mockResolvedValue({
+      success: true,
+      data: { ...key, ...change },
+    })
+    const { result } = renderHook(() =>
+      useActiveChatKey(
+        {
+          id: '1',
+          name: 'Chat',
+          type: 'web',
+          url: 'https://example.org/#{key}',
+        },
+        'https://example.org'
+      )
+    )
+    await waitFor(() => expect(result.current.picker).toBeDefined())
+    const picker = result.current.picker
+    if (!picker) throw new Error('Expected key options')
+    act(() => picker.select(picker.choices[0]))
+    await waitFor(() =>
+      expect(result.current.error || result.current.data).toBeDefined()
+    )
+    expect(fetchTokenKey).not.toHaveBeenCalled()
+    expect(result.current.error).toBeDefined()
+  }
+)
+
+it('does not reveal a single key after a failed metadata refresh', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(page([key]))
+  vi.mocked(getApiKey).mockResolvedValue({ success: false })
+  const { result } = renderHook(() =>
+    useActiveChatKey(
+      { id: '1', name: 'Chat', type: 'web', url: 'https://example.org/#{key}' },
+      'https://example.org'
+    )
+  )
+  await waitFor(() =>
+    expect(result.current.error || result.current.data).toBeDefined()
+  )
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+  expect(result.current.error).toBeDefined()
 })

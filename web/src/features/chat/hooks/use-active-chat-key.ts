@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 import { useEffect, useEffectEvent, useState } from 'react'
 
-import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
+import { fetchTokenKey, getApiKey, getApiKeys } from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
 import type { ApiKey } from '@/features/keys/types'
 import { createServerError } from '@/lib/server-error-message'
@@ -36,7 +36,26 @@ function unexpired(key: ChatKeyOption) {
   return key.expired_time === -1 || key.expired_time * 1000 > Date.now()
 }
 
+function usable(key: ApiKey) {
+  return (
+    key.status === API_KEY_STATUS.ENABLED &&
+    unexpired(key) &&
+    (key.unlimited_quota || key.remain_quota > 0)
+  )
+}
+
 export async function fetchChatKeyOptions() {
+  // Offset pagination can skip a key when another tab changes the list.
+  // Discard a shifted scan and retry once before refusing to auto-select.
+  const options = (await readChatKeyPages()) ?? (await readChatKeyPages())
+  if (!options) throw new Error(t('Failed to load API keys'))
+  if (!options.length) throw new Error(t('No enabled tokens available'))
+  return options
+}
+
+async function readChatKeyPages() {
+  let firstPage: { total: number; pageSize: number } | undefined
+  const seen = new Set<number>()
   const options: ChatKeyOption[] = []
   for (let p = 1; ; p++) {
     const result = await getApiKeys({ p, size: 100 })
@@ -48,26 +67,28 @@ export async function fetchChatKeyOptions() {
       !Number.isSafeInteger(page.page_size) ||
       page.page_size < 1 ||
       !Number.isSafeInteger(page.total) ||
-      page.total < 0 ||
-      (page.items?.length ?? 0) !==
-        Math.min(page.page_size, page.total - (p - 1) * page.page_size)
+      page.total < 0
     ) {
       throw createServerError(result, t('Failed to load API keys'))
     }
+    firstPage ??= { total: page.total, pageSize: page.page_size }
+    if (
+      page.total !== firstPage.total ||
+      page.page_size !== firstPage.pageSize ||
+      (page.items?.length ?? 0) !==
+        Math.min(page.page_size, page.total - (p - 1) * page.page_size)
+    ) {
+      return null
+    }
     for (const key of page.items ?? []) {
-      if (
-        key.status !== API_KEY_STATUS.ENABLED ||
-        !unexpired(key) ||
-        (!key.unlimited_quota && key.remain_quota <= 0)
-      ) {
-        continue
-      }
+      if (seen.has(key.id)) return null
+      seen.add(key.id)
+      if (!usable(key)) continue
       const { id, name, group, expired_time } = key
       options.push({ id, name, group, expired_time })
     }
     if (p * page.page_size >= page.total) break
   }
-  if (!options.length) throw new Error(t('No enabled tokens available'))
   return options
 }
 
@@ -120,6 +141,14 @@ export function useActiveChatKey(
 
     async function reveal(choice: ChatKeyOption) {
       if (!unexpired(choice)) throw new Error(t('No enabled tokens available'))
+      const current = await getApiKey(choice.id)
+      if (!active) return
+      if (!current.success || !current.data || current.data.id !== choice.id) {
+        throw createServerError(current, t('Failed to load API keys'))
+      }
+      if (!usable(current.data)) {
+        throw new Error(t('No enabled tokens available'))
+      }
       const result = await fetchTokenKey(choice.id)
       if (!active) return
       if (!result.success || !result.data?.key) {

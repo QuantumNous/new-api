@@ -19,15 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { KeyRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 
 import type { ChatKeyOption } from '../hooks/use-active-chat-key'
 
@@ -49,43 +42,40 @@ export function ChatKeyDialog({
       onOpenChange={(open) => {
         if (!open) onCancel()
       }}
+      title={t('Choose an API key')}
+      description={t('Only the selected key will be shared with {{name}}.', {
+        name,
+      })}
+      descriptionClassName='break-words'
+      contentClassName='sm:max-w-md max-h-[80dvh]'
+      bodyClassName='flex flex-col gap-2'
+      footer={
+        <Button variant='outline' onClick={onCancel}>
+          {t('Cancel')}
+        </Button>
+      }
     >
-      <DialogContent className='sm:max-w-md'>
-        <DialogHeader>
-          <DialogTitle>{t('Choose an API key')}</DialogTitle>
-          <DialogDescription className='break-words'>
-            {t('Only the selected key will be shared with {{name}}.', { name })}
-          </DialogDescription>
-        </DialogHeader>
-        <div className='flex max-h-[50dvh] flex-col gap-2 overflow-y-auto p-1'>
-          {choices.map((choice) => (
-            <Button
-              key={choice.id}
-              variant='outline'
-              className='h-auto min-h-11 w-full shrink-0 justify-start gap-3 py-2'
-              onClick={() => onSelect(choice)}
-            >
-              <KeyRound aria-hidden='true' />
-              <span className='min-w-0 flex-1 truncate text-start'>
-                {choice.name}
-              </span>
-              {choice.group && (
-                <span className='text-muted-foreground max-w-1/3 truncate text-xs'>
-                  {choice.group}
-                </span>
-              )}
-              <span className='text-muted-foreground text-xs tabular-nums'>
-                #{choice.id}
-              </span>
-            </Button>
-          ))}
-        </div>
-        <DialogFooter>
-          <Button variant='outline' onClick={onCancel}>
-            {t('Cancel')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+      {choices.map((choice) => (
+        <Button
+          key={choice.id}
+          variant='outline'
+          className='h-auto min-h-11 w-full shrink-0 justify-start gap-3 py-2'
+          onClick={() => onSelect(choice)}
+        >
+          <KeyRound aria-hidden='true' />
+          <span className='min-w-0 flex-1 truncate text-start'>
+            {choice.name}
+          </span>
+          {choice.group && (
+            <span className='text-muted-foreground max-w-1/3 truncate text-xs'>
+              {choice.group}
+            </span>
+          )}
+          <span className='text-muted-foreground text-xs tabular-nums'>
+            #{choice.id}
+          </span>
+        </Button>
+      ))}
     </Dialog>
   )
 }
