@@ -99,10 +99,10 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
 	if info.RelayMode == relayconstant.RelayModeResponses {
 		if info.ChannelType == constant.ChannelTypeAzure {
-			info.VendorToolUsage = azureResponsesToolUsage
+			info.VendorToolUsage = responsesWebSearchUsage("bing_web_search")
 		} else {
-			info.VendorToolUsage = openAIResponsesToolUsage(info)
-			info.WebSearchBillsSearchActionsOnly = true
+			info.WebSearchBillingKey = info.WebSearchToolKey()
+			info.VendorToolUsage = responsesWebSearchUsage(info.WebSearchBillingKey)
 		}
 	}
 

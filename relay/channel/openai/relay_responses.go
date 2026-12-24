@@ -45,12 +45,11 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	usage := &dto.Usage{}
 	service.ApplyResponsesUsage(usage, responsesResponse.Usage)
 	// Count actual tool invocations from Output (not tool declarations).
-	for i, output := range responsesResponse.Output {
+	for i := range responsesResponse.Output {
+		output := &responsesResponse.Output[i]
 		switch output.Type {
 		case dto.BuildInCallWebSearchCall:
-			if info.IsBillableWebSearchCall(&responsesResponse.Output[i]) {
-				info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-			}
+			info.CountResponsesWebSearch(output)
 		case dto.BuildInCallFileSearchCall:
 			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
 		case dto.BuildInCallFunctionCall:
