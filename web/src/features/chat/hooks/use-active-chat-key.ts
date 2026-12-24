@@ -119,10 +119,14 @@ export function useActiveChatKey(
   const [state, setState] = useState<LaunchState>()
   if (state && state.scope !== scope) setState(undefined)
 
-  const finish = useEffectEvent((result: LaunchResult) => {
-    if (onComplete) onComplete(result)
-    else setState({ scope, result })
-  })
+  const finish = useEffectEvent(
+    (requestScope: string, result: LaunchResult) => {
+      // A previous request can finish before its effect cleanup runs.
+      if (requestScope !== scope) return
+      if (onComplete) onComplete(result)
+      else setState({ scope: requestScope, result })
+    }
+  )
 
   useEffect(() => {
     if (!scope) return
@@ -131,7 +135,7 @@ export function useActiveChatKey(
 
     function fail(error: unknown) {
       if (!active) return
-      finish({
+      finish(scope, {
         error:
           error instanceof Error
             ? error
@@ -140,7 +144,6 @@ export function useActiveChatKey(
     }
 
     async function reveal(choice: ChatKeyOption) {
-      if (!unexpired(choice)) throw new Error(t('No enabled tokens available'))
       const current = await getApiKey(choice.id)
       if (!active) return
       if (!current.success || !current.data || current.data.id !== choice.id) {
@@ -154,7 +157,7 @@ export function useActiveChatKey(
       if (!result.success || !result.data?.key) {
         throw createServerError(result, t('Failed to load API keys'))
       }
-      finish({ data: `sk-${result.data.key}` })
+      finish(scope, { data: `sk-${result.data.key}` })
     }
 
     async function prepare() {

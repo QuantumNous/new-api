@@ -237,27 +237,105 @@ it('discards a late result on web preset changes and never falls back on failure
   expect(fetchTokenKey).toHaveBeenLastCalledWith(8)
 })
 
-it('checks expiry again if the picker was left open', async () => {
-  vi.mocked(getApiKeys).mockResolvedValue(
-    page([
-      key,
-      { ...key, id: 8, expired_time: Math.floor(Date.now() / 1000) + 60 },
-    ])
+it('ignores a late callback after changing the import server', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(page([key]))
+  let resolveOld!: (value: Awaited<ReturnType<typeof fetchTokenKey>>) => void
+  vi.mocked(fetchTokenKey).mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolveOld = resolve
+    })
   )
-  const { result } = renderHook(() =>
-    useActiveChatKey(
-      { id: '1', name: 'Chat', type: 'web', url: 'https://example.org/#{key}' },
-      'https://example.org'
-    )
+  const onComplete = vi.fn()
+  const { rerender } = renderHook(
+    (server: string) =>
+      useActiveChatKey(
+        {
+          id: '1',
+          name: 'AMA',
+          type: 'custom-protocol',
+          url: 'ama://set-api-key?key={key}',
+        },
+        server,
+        onComplete
+      ),
+    { initialProps: 'https://old.example.org' }
   )
-  await waitFor(() => expect(result.current.picker).toBeDefined())
-  const picker = result.current.picker
-  if (!picker) throw new Error('Expected key options')
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120000)
-  act(() => picker.select(picker.choices[1]))
-  await waitFor(() => expect(result.current.error).toBeDefined())
-  expect(fetchTokenKey).not.toHaveBeenCalled()
+  await waitFor(() => expect(fetchTokenKey).toHaveBeenCalledTimes(1))
+  rerender('https://new.example.org')
+  await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  await act(async () =>
+    resolveOld({ success: true, data: { key: 'demo-stale' } })
+  )
+  expect(onComplete).toHaveBeenCalledExactlyOnceWith({ data: 'sk-demo-choice' })
 })
+
+it.each([true, false])(
+  'uses fresh expiry after the picker was left open (renewed: %s)',
+  async (renewed) => {
+    const expiry = Math.floor(Date.now() / 1000) + 60
+    vi.mocked(getApiKeys).mockResolvedValue(
+      page([key, { ...key, id: 8, expired_time: expiry }])
+    )
+    vi.mocked(getApiKey).mockResolvedValue({
+      success: true,
+      data: { ...key, id: 8, expired_time: renewed ? expiry + 3600 : expiry },
+    })
+    const { result } = renderHook(() =>
+      useActiveChatKey(
+        {
+          id: '1',
+          name: 'Chat',
+          type: 'web',
+          url: 'https://example.org/#{key}',
+        },
+        'https://example.org'
+      )
+    )
+    await waitFor(() => expect(result.current.picker).toBeDefined())
+    const picker = result.current.picker
+    if (!picker) throw new Error('Expected key options')
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120000)
+    act(() => picker.select(picker.choices[1]))
+    await waitFor(() => expect(result.current.isPending).toBe(false))
+    expect(getApiKey).toHaveBeenCalledExactlyOnceWith(8)
+    if (renewed) {
+      expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(8)
+      expect(result.current.data).toBe('sk-demo-choice')
+    } else {
+      expect(result.current.error).toBeDefined()
+      expect(fetchTokenKey).not.toHaveBeenCalled()
+    }
+  }
+)
+
+it.each([100, 101])(
+  'requests pages of 100 and returns all %i keys in order',
+  async (total) => {
+    const keys = Array.from({ length: total }, (_, i) => ({
+      ...key,
+      id: i + 1,
+    }))
+    vi.mocked(getApiKeys).mockResolvedValueOnce(
+      page(keys.slice(0, 100), 1, total)
+    )
+    if (total > 100) {
+      vi.mocked(getApiKeys).mockResolvedValueOnce({
+        success: true,
+        data: { items: keys.slice(100), page: 2, page_size: 100, total },
+      })
+    }
+    const options = await fetchChatKeyOptions()
+    expect(getApiKeys).toHaveBeenCalledTimes(total === 100 ? 1 : 2)
+    expect(getApiKeys).toHaveBeenNthCalledWith(1, { p: 1, size: 100 })
+    if (total > 100) {
+      expect(getApiKeys).toHaveBeenNthCalledWith(2, { p: 2, size: 100 })
+    }
+    expect(options.map((option) => option.id)).toEqual(
+      keys.map((item) => item.id)
+    )
+    expect(fetchTokenKey).not.toHaveBeenCalled()
+  }
+)
 
 it('restarts from page one if a deletion shifts a second usable key off the last page', async () => {
   vi.mocked(getApiKeys)
