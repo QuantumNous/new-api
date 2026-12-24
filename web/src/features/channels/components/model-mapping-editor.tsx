@@ -98,6 +98,79 @@ function getDuplicateSources(rows: MappingRow[]): string[] {
   return [...duplicates]
 }
 
+function reconcileMappingRows(
+  previousRows: MappingRow[],
+  entries: { from: string; to: string }[],
+  createRowId: () => string
+): MappingRow[] {
+  const remainingRows = [...previousRows]
+  const mapped: MappingRow[] = []
+
+  // Serialized sources are trimmed, so compare trimmed sources when matching
+  // entries. Match by source before using the positional fallback: removing a
+  // row must not give its ID to a later entry.
+  entries.forEach((entry, index) => {
+    const existingIndex = remainingRows.findIndex(
+      (row) => row.from.trim() === entry.from.trim()
+    )
+    if (existingIndex < 0) return
+    const [existing] = remainingRows.splice(existingIndex, 1)
+    mapped[index] = {
+      id: existing.id,
+      from: entry.from,
+      to: entry.to,
+    }
+  })
+
+  entries.forEach((entry, index) => {
+    if (mapped[index]) return
+    const previousRow = previousRows[index]
+    // A blank-source row is a draft and has no position in the serialized
+    // entries, so an unrelated entry must not claim its ID.
+    const existingIndex =
+      previousRow && previousRow.from.trim()
+        ? remainingRows.findIndex((row) => row.id === previousRow.id)
+        : -1
+    if (existingIndex >= 0) {
+      const [existing] = remainingRows.splice(existingIndex, 1)
+      mapped[index] = {
+        id: existing.id,
+        from: entry.from,
+        to: entry.to,
+      }
+      return
+    }
+    mapped[index] = {
+      id: createRowId(),
+      from: entry.from,
+      to: entry.to,
+    }
+  })
+
+  // Rows without a request name are not serialized yet; keep them so a draft
+  // survives edits to other rows.
+  const mappedIds = new Set(mapped.map((row) => row.id))
+  const drafts = previousRows.filter(
+    (row) => !row.from.trim() && !mappedIds.has(row.id)
+  )
+  if (drafts.length === 0) return mapped
+
+  // Keep a draft where it was instead of moving the focused row to the end
+  // of the list.
+  const rowsWithDrafts = [...mapped]
+  for (const draft of drafts) {
+    const previousIndex = previousRows.findIndex((row) => row.id === draft.id)
+    const nextMappedRow = previousRows
+      .slice(previousIndex + 1)
+      .find((row) => mappedIds.has(row.id))
+    const insertIndex = nextMappedRow
+      ? rowsWithDrafts.findIndex((row) => row.id === nextMappedRow.id)
+      : rowsWithDrafts.length
+    rowsWithDrafts.splice(insertIndex, 0, draft)
+  }
+  return rowsWithDrafts
+}
+
 export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const { t } = useTranslation()
   const inputsId = useId()
@@ -156,76 +229,13 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         setJsonError(t('Model mapping values must be strings'))
         return false
       }
-      setRows((previousRows) => {
-        const remainingRows = [...previousRows]
-        const normalizedEntries = entries.map(([from, to]) => ({
-          from,
-          to: String(to),
-        }))
-        const mapped: MappingRow[] = []
-
-        // Match every entry by source before using the positional fallback.
-        // Removing a row from the JSON must not give its ID to a later entry.
-        normalizedEntries.forEach((entry, index) => {
-          const existingIndex = remainingRows.findIndex(
-            (row) => row.from === entry.from
-          )
-          if (existingIndex < 0) return
-          const [existing] = remainingRows.splice(existingIndex, 1)
-          mapped[index] = {
-            id: existing.id,
-            from: entry.from,
-            to: entry.to,
-          }
-        })
-
-        normalizedEntries.forEach((entry, index) => {
-          if (mapped[index]) return
-          const previousRow = previousRows[index]
-          const existingIndex = previousRow
-            ? remainingRows.findIndex((row) => row.id === previousRow.id)
-            : -1
-          if (existingIndex >= 0) {
-            const [existing] = remainingRows.splice(existingIndex, 1)
-            mapped[index] = {
-              id: existing.id,
-              from: entry.from,
-              to: entry.to,
-            }
-            return
-          }
-          mapped[index] = {
-            id: createRowId(),
-            from: entry.from,
-            to: entry.to,
-          }
-        })
-
-        // Rows without a request name are not serialized yet; keep them so a
-        // draft survives edits to other rows.
-        const mappedIds = new Set(mapped.map((row) => row.id))
-        const drafts = previousRows.filter(
-          (row) => !row.from.trim() && !mappedIds.has(row.id)
-        )
-        if (drafts.length === 0) return mapped
-
-        // Keep a draft where it was instead of moving the focused row to the
-        // end of the list.
-        const rowsWithDrafts = [...mapped]
-        for (const draft of drafts) {
-          const previousIndex = previousRows.findIndex(
-            (row) => row.id === draft.id
-          )
-          const nextMappedRow = previousRows
-            .slice(previousIndex + 1)
-            .find((row) => mappedIds.has(row.id))
-          const insertIndex = nextMappedRow
-            ? rowsWithDrafts.findIndex((row) => row.id === nextMappedRow.id)
-            : rowsWithDrafts.length
-          rowsWithDrafts.splice(insertIndex, 0, draft)
-        }
-        return rowsWithDrafts
-      })
+      const normalizedEntries = entries.map(([from, to]) => ({
+        from,
+        to: String(to),
+      }))
+      setRows((previousRows) =>
+        reconcileMappingRows(previousRows, normalizedEntries, createRowId)
+      )
       setJsonError(null)
       return true
     } catch {

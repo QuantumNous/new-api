@@ -45,6 +45,12 @@ function ControlledModelMappingEditor(props: {
   )
 }
 
+function getComboboxValues(name: string): string[] {
+  return screen
+    .getAllByRole('combobox', { name })
+    .map((field) => (field as HTMLInputElement).value)
+}
+
 test('external mapping changes update the editor without emitting an edit', () => {
   const onChange = vi.fn()
   const view = render(
@@ -103,7 +109,7 @@ test('language changes preserve draft mappings and explain the same direction in
   )
 })
 
-test('clearing the first request name keeps the draft row and the other mappings in place', async () => {
+test('clearing the first request name keeps its draft row after a whitespace-normalized edit to another source', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
   render(
@@ -134,7 +140,78 @@ test('clearing the first request name keeps the draft row and the other mappings
   expect(onChange).toHaveBeenLastCalledWith(
     '{\n  "client-b": "upstream-b",\n  "client-c": "upstream-c"\n}'
   )
+
+  await user.clear(requestFields[1])
+  await user.type(requestFields[1], ' renamed-b')
+  await user.tab()
+
+  const renamedRequestFields = screen.getAllByRole('combobox', {
+    name: 'Request Model Name',
+  })
+  const renamedUpstreamFields = screen.getAllByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  expect(renamedRequestFields).toHaveLength(3)
+  expect(
+    renamedRequestFields.map((field) => (field as HTMLInputElement).value)
+  ).toEqual(['', 'renamed-b', 'client-c'])
+  expect(
+    renamedUpstreamFields.map((field) => (field as HTMLInputElement).value)
+  ).toEqual(['upstream-a', 'upstream-b', 'upstream-c'])
+  expect(onChange).toHaveBeenLastCalledWith(
+    '{\n  "renamed-b": "upstream-b",\n  "client-c": "upstream-c"\n}'
+  )
 })
+
+test.each([
+  {
+    label: 'middle row',
+    clearedIndexes: [1],
+    expectedSources: ['client-a', '', 'client-c'],
+    expectedJson:
+      '{\n  "client-a": "upstream-a",\n  "client-c": "upstream-c"\n}',
+  },
+  {
+    label: 'last row',
+    clearedIndexes: [2],
+    expectedSources: ['client-a', 'client-b', ''],
+    expectedJson:
+      '{\n  "client-a": "upstream-a",\n  "client-b": "upstream-b"\n}',
+  },
+  {
+    label: 'first two rows',
+    clearedIndexes: [0, 1],
+    expectedSources: ['', '', 'client-c'],
+    expectedJson: '{\n  "client-c": "upstream-c"\n}',
+  },
+])(
+  'clearing the $label of three mappings keeps the remaining rows and the draft in place',
+  async (row) => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <ControlledModelMappingEditor
+        initialValue='{"client-a":"upstream-a","client-b":"upstream-b","client-c":"upstream-c"}'
+        onChange={onChange}
+      />
+    )
+
+    for (const index of row.clearedIndexes) {
+      await user.clear(
+        screen.getAllByRole('combobox', { name: 'Request Model Name' })[index]
+      )
+    }
+    await user.tab()
+
+    expect(getComboboxValues('Request Model Name')).toEqual(row.expectedSources)
+    expect(getComboboxValues('Upstream Model Name')).toEqual([
+      'upstream-a',
+      'upstream-b',
+      'upstream-c',
+    ])
+    expect(onChange).toHaveBeenLastCalledWith(row.expectedJson)
+  }
+)
 
 test('a new row focuses its request field and both fields offer searchable model options', async () => {
   const user = userEvent.setup()
