@@ -16,48 +16,146 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { t } from 'i18next'
+import { useEffect, useEffectEvent, useState } from 'react'
 
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
-import {
-  requireServerSuccess,
-  createServerError,
-} from '@/lib/server-error-message'
+import type { ApiKey } from '@/features/keys/types'
+import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-export async function fetchActiveChatKey() {
-  const result = await getApiKeys({ p: 1, size: 50 })
-  if (!result.success) {
-    throw createServerError(result, t('Failed to load API keys'))
-  }
+import { chatLinkRequiresApiKey, type ChatPreset } from '../lib/chat-links'
 
-  const items = result.data?.items ?? []
-  const active = items.find((item) => item.status === API_KEY_STATUS.ENABLED)
-  if (!active) {
-    throw new Error('No enabled API keys found. Create or enable one first.')
-  }
+export type ChatKeyOption = Pick<
+  ApiKey,
+  'id' | 'name' | 'group' | 'expired_time'
+>
 
-  const keyResult = await fetchTokenKey(active.id)
-  if (!keyResult.success || !keyResult.data?.key) {
-    throw createServerError(keyResult, t('Failed to load API keys'))
-  }
-
-  return `sk-${keyResult.data.key}`
+function unexpired(key: ChatKeyOption) {
+  return key.expired_time === -1 || key.expired_time * 1000 > Date.now()
 }
 
-/**
- * Get the currently active API key for chat links
- */
-export function useActiveChatKey(enabled: boolean) {
-  const userId = useAuthStore((state) => state.auth.user?.id)
+export async function fetchChatKeyOptions() {
+  const options: ChatKeyOption[] = []
+  for (let p = 1; ; p++) {
+    const result = await getApiKeys({ p, size: 100 })
+    const page = result.data
+    if (
+      !result.success ||
+      !page ||
+      page.page !== p ||
+      !Number.isSafeInteger(page.page_size) ||
+      page.page_size < 1 ||
+      !Number.isSafeInteger(page.total) ||
+      page.total < 0 ||
+      (page.items?.length ?? 0) !==
+        Math.min(page.page_size, page.total - (p - 1) * page.page_size)
+    ) {
+      throw createServerError(result, t('Failed to load API keys'))
+    }
+    for (const key of page.items ?? []) {
+      if (
+        key.status !== API_KEY_STATUS.ENABLED ||
+        !unexpired(key) ||
+        (!key.unlimited_quota && key.remain_quota <= 0)
+      ) {
+        continue
+      }
+      const { id, name, group, expired_time } = key
+      options.push({ id, name, group, expired_time })
+    }
+    if (p * page.page_size >= page.total) break
+  }
+  if (!options.length) throw new Error(t('No enabled tokens available'))
+  return options
+}
 
-  return useQuery({
-    queryKey: ['chat-active-key', userId],
-    queryFn: async () => requireServerSuccess(await fetchActiveChatKey()),
-    enabled: enabled && Boolean(userId),
-    staleTime: 5 * 60 * 1000,
-    gcTime: 10 * 60 * 1000,
+type LaunchResult =
+  | { data: string; error?: never }
+  | { error: Error; data?: never }
+type LaunchState = {
+  scope: string
+  result?: LaunchResult
+  picker?: {
+    choices: ChatKeyOption[]
+    select: (choice: ChatKeyOption) => void
+  }
+}
+
+// Scope each choice to a single launch. Never cache a revealed key in React Query.
+export function useActiveChatKey(
+  preset: ChatPreset | undefined,
+  serverAddress: string,
+  onComplete?: (result: LaunchResult) => void
+) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const needsKey = Boolean(preset && chatLinkRequiresApiKey(preset.url))
+  const scope =
+    needsKey && userId
+      ? JSON.stringify([userId, preset?.id, preset?.url, serverAddress])
+      : ''
+  const [state, setState] = useState<LaunchState>()
+  if (state && state.scope !== scope) setState(undefined)
+
+  const finish = useEffectEvent((result: LaunchResult) => {
+    if (onComplete) onComplete(result)
+    else setState({ scope, result })
   })
+
+  useEffect(() => {
+    if (!scope) return
+    let active = true
+    let selected = false
+
+    function fail(error: unknown) {
+      if (!active) return
+      finish({
+        error:
+          error instanceof Error
+            ? error
+            : new Error(t('Failed to load API keys')),
+      })
+    }
+
+    async function reveal(choice: ChatKeyOption) {
+      if (!unexpired(choice)) throw new Error(t('No enabled tokens available'))
+      const result = await fetchTokenKey(choice.id)
+      if (!active) return
+      if (!result.success || !result.data?.key) {
+        throw createServerError(result, t('Failed to load API keys'))
+      }
+      finish({ data: `sk-${result.data.key}` })
+    }
+
+    async function prepare() {
+      const choices = await fetchChatKeyOptions()
+      if (!active) return
+      if (choices.length === 1) return reveal(choices[0])
+      setState({
+        scope,
+        picker: {
+          choices,
+          select(choice) {
+            if (!active || selected || !choices.includes(choice)) return
+            selected = true
+            setState({ scope })
+            void reveal(choice).catch(fail)
+          },
+        },
+      })
+    }
+
+    void prepare().catch(fail)
+    return () => {
+      active = false
+    }
+  }, [scope])
+
+  return {
+    data: state?.result?.data,
+    error: state?.result?.error,
+    isPending: needsKey && !state?.result,
+    picker: state?.picker,
+  }
 }

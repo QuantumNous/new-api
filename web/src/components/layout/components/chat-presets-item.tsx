@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ExternalLink, Loader2, ChevronRight } from 'lucide-react'
-import { useMemo, useCallback, useRef, useState } from 'react'
+import { useMemo, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -41,7 +41,8 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { fetchActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
+import { ChatKeyDialog } from '@/features/chat/components/chat-key-dialog'
+import { useActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import {
   chatLinkRequiresApiKey,
@@ -163,49 +164,19 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
   const { chatPresets, serverAddress } = useChatPresets()
   const { state, isMobile, setOpenMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
-  const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null)
-  const loadingPresetIdRef = useRef<string | null>(null)
+  const [pending, setPending] = useState<ChatPreset>()
+  const loadingPresetId = pending?.id
 
   const visiblePresets = useMemo(
     () => chatPresets.filter((preset) => preset.type !== 'fluent'),
     [chatPresets]
   )
 
-  const handleOpenExternal = useCallback(
-    async (preset: ChatPreset) => {
-      if (preset.type === 'web') return
-
-      const needsKey = chatLinkRequiresApiKey(preset.url)
-      let activeKey: string | undefined
-
-      if (needsKey && loadingPresetIdRef.current) {
-        toast.info(t('Preparing your chat link, please try again in a moment.'))
-        return
-      }
-
-      if (needsKey) {
-        loadingPresetIdRef.current = preset.id
-        setLoadingPresetId(preset.id)
-        try {
-          activeKey = await fetchActiveChatKey()
-        } catch (error) {
-          const message =
-            error instanceof Error
-              ? error.message
-              : t(
-                  'Unable to prepare chat link. Please ensure you have an enabled API key.'
-                )
-          handleServerError(error, message)
-          return
-        } finally {
-          loadingPresetIdRef.current = null
-          setLoadingPresetId(null)
-        }
-      }
-
+  const openClient = useCallback(
+    (preset: ChatPreset, activeKey?: string) => {
       const url = resolveChatUrl({
         template: preset.url,
-        apiKey: needsKey ? activeKey : undefined,
+        apiKey: activeKey,
         serverAddress,
       })
 
@@ -222,6 +193,35 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
     [serverAddress, setOpenMobile, t]
   )
 
+  const handleOpenExternal = (preset: ChatPreset) => {
+    if (preset.type === 'web') return
+    if (!chatLinkRequiresApiKey(preset.url)) return openClient(preset)
+    if (pending) {
+      toast.info(t('Preparing your chat link, please try again in a moment.'))
+      return
+    }
+    setPending(preset)
+  }
+
+  const { picker: prompt } = useActiveChatKey(
+    pending,
+    serverAddress,
+    ({ data, error }) => {
+      setPending(undefined)
+      if (error) handleServerError(error, error.message)
+      else if (pending) openClient(pending, data)
+    }
+  )
+
+  const picker = pending && prompt && (
+    <ChatKeyDialog
+      name={pending.name}
+      choices={prompt.choices}
+      onSelect={prompt.select}
+      onCancel={() => setPending(undefined)}
+    />
+  )
+
   const normalizedHref = normalizeHref(href)
 
   // Don't render if no visible presets
@@ -233,6 +233,7 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
   if (state === 'collapsed' && !isMobile) {
     return (
       <SidebarMenuItem>
+        {picker}
         <DropdownMenu>
           <DropdownMenuTrigger
             render={<SidebarMenuButton tooltip={item.title} />}
@@ -263,6 +264,7 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
       className='group/collapsible'
       render={<SidebarMenuItem />}
     >
+      {picker}
       <CollapsibleTrigger
         className='group/collapsible-trigger'
         render={<SidebarMenuButton />}

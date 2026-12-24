@@ -1,0 +1,253 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, expect, it, vi } from 'vitest'
+
+import { ChatPresetsItem } from '@/components/layout/components/chat-presets-item'
+import { SidebarProvider, SidebarMenu } from '@/components/ui/sidebar'
+import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
+import { apiKeySchema, type ApiKey } from '@/features/keys/types'
+
+import {
+  fetchChatKeyOptions,
+  useActiveChatKey,
+} from '../../hooks/use-active-chat-key'
+
+vi.mock('@/features/keys/api', () => ({
+  getApiKeys: vi.fn(),
+  fetchTokenKey: vi.fn(),
+}))
+vi.mock('@/stores/auth-store', () => ({ useAuthStore: () => 1 }))
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-router')>()),
+  useLocation: () => '/chat/0',
+}))
+vi.mock('../../hooks/use-chat-presets', () => ({
+  useChatPresets: () => ({
+    chatPresets: [
+      {
+        id: '0',
+        type: 'custom-protocol',
+        name: 'Cindy',
+        url: 'cindy://provider/import?v=1&data={cindyConfig}',
+      },
+      {
+        id: '1',
+        type: 'custom-protocol',
+        name: 'AMA',
+        url: 'ama://set-api-key?key={key}',
+      },
+      { id: '2', type: 'custom-protocol', name: 'Help', url: 'demo://help' },
+    ],
+    serverAddress: 'https://example.org',
+  }),
+}))
+
+const key = apiKeySchema.parse({
+  id: 7,
+  name: 'Work',
+  group: 'Team',
+  key: 'masked-value',
+  status: 1,
+  remain_quota: 100,
+  used_quota: 0,
+  unlimited_quota: false,
+  expired_time: -1,
+  created_time: 0,
+  accessed_time: 0,
+  model_limits_enabled: false,
+})
+
+function page(items: ApiKey[], p = 1, total = items.length) {
+  return {
+    success: true,
+    data: { items, page: p, page_size: items.length || 100, total },
+  }
+}
+
+beforeEach(() => {
+  vi.mocked(getApiKeys).mockReset()
+  vi.mocked(fetchTokenKey)
+    .mockReset()
+    .mockResolvedValue({ success: true, data: { key: 'demo-choice' } })
+})
+
+function setup() {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const client = new QueryClient()
+  render(
+    <QueryClientProvider client={client}>
+      <SidebarProvider>
+        <SidebarMenu>
+          <ChatPresetsItem item={{ type: 'chat-presets', title: 'Chat' }} />
+        </SidebarMenu>
+      </SidebarProvider>
+    </QueryClientProvider>
+  )
+  return { open, user: userEvent.setup(), client }
+}
+
+it('asks before revealing one of two identically named keys on different pages', async () => {
+  vi.mocked(getApiKeys)
+    .mockResolvedValueOnce(page([key], 1, 2))
+    .mockResolvedValueOnce(page([{ ...key, id: 8 }], 2, 2))
+  const { user, open, client } = setup()
+  await user.click(screen.getByText('Cindy'))
+  expect(await screen.findByRole('dialog')).not.toHaveTextContent(key.key)
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+  expect(open).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: /Work.*Team.*#8/ }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+  expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(8)
+  expect(open.mock.calls[0][0]).toMatch(/^cindy:\/\/provider\/import/)
+  expect(JSON.stringify(client.getQueriesData({}))).not.toContain('demo-choice')
+  vi.mocked(getApiKeys).mockResolvedValue(page([key, { ...key, id: 8 }]))
+  await user.click(screen.getByText('Cindy'))
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  expect(fetchTokenKey).toHaveBeenCalledTimes(1)
+})
+
+it('skips the picker for a single usable key, including other clients', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(
+    page([
+      { ...key, id: 1, status: 2 },
+      { ...key, id: 2, status: 3 },
+      { ...key, id: 3, status: 4 },
+      { ...key, id: 4, expired_time: 1 },
+      { ...key, id: 5, remain_quota: 0 },
+      key,
+    ])
+  )
+  const { open, user } = setup()
+  await user.click(screen.getByText('AMA'))
+  await waitFor(() =>
+    expect(open).toHaveBeenCalledWith(
+      'ama://set-api-key?key=sk-demo-choice',
+      '_blank',
+      'noopener'
+    )
+  )
+  expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(7)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('cancels without revealing a secret and skips lookups for keyless links', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(page([key, { ...key, id: 8 }]))
+  const { open, user } = setup()
+  await user.click(screen.getByText('Help'))
+  expect(getApiKeys).not.toHaveBeenCalled()
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    'demo://help',
+    '_blank',
+    'noopener'
+  )
+  await user.click(screen.getByText('AMA'))
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+  expect(open).toHaveBeenCalledTimes(1)
+})
+
+it('does not guess a key on an empty list or incomplete pagination', async () => {
+  vi.mocked(getApiKeys)
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([key], 1, 2))
+    .mockResolvedValueOnce({ success: false })
+  await expect(fetchChatKeyOptions()).rejects.toThrow()
+  await expect(fetchChatKeyOptions()).rejects.toThrow()
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+})
+
+it('discards a late result on web preset changes and never falls back on failure', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(page([key, { ...key, id: 8 }]))
+  let finishFirst: () => void = () => {
+    throw new Error('Missing request')
+  }
+  const first = new Promise<Awaited<ReturnType<typeof fetchTokenKey>>>(
+    (resolve) => {
+      finishFirst = () =>
+        resolve({ success: true, data: { key: 'demo-stale' } })
+    }
+  )
+  vi.mocked(fetchTokenKey)
+    .mockReturnValueOnce(first)
+    .mockResolvedValueOnce({ success: false })
+  const { result, rerender } = renderHook(
+    (id: string) =>
+      useActiveChatKey(
+        {
+          id,
+          name: id,
+          type: 'web',
+          url: 'https://example.org/#{key}',
+        },
+        'https://example.org'
+      ),
+    { initialProps: '1' }
+  )
+  await waitFor(() => expect(result.current.picker).toBeDefined())
+  const picker = result.current.picker
+  if (!picker) throw new Error('Expected key options')
+  act(() => {
+    picker.select(picker.choices[0])
+    picker.select(picker.choices[1])
+  })
+  expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(7)
+  rerender('2')
+  await act(async () => finishFirst())
+  await waitFor(() => expect(result.current.picker).toBeDefined())
+  expect(result.current.data).toBeUndefined()
+  const next = result.current.picker
+  if (!next) throw new Error('Expected key options')
+  act(() => next.select(next.choices[1]))
+  await waitFor(() => expect(result.current.error).toBeDefined())
+  expect(result.current.data).toBeUndefined()
+  expect(fetchTokenKey).toHaveBeenCalledTimes(2)
+  expect(fetchTokenKey).toHaveBeenLastCalledWith(8)
+})
+
+it('checks expiry again if the picker was left open', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(
+    page([
+      key,
+      { ...key, id: 8, expired_time: Math.floor(Date.now() / 1000) + 60 },
+    ])
+  )
+  const { result } = renderHook(() =>
+    useActiveChatKey(
+      { id: '1', name: 'Chat', type: 'web', url: 'https://example.org/#{key}' },
+      'https://example.org'
+    )
+  )
+  await waitFor(() => expect(result.current.picker).toBeDefined())
+  const picker = result.current.picker
+  if (!picker) throw new Error('Expected key options')
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120000)
+  act(() => picker.select(picker.choices[1]))
+  await waitFor(() => expect(result.current.error).toBeDefined())
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+})
