@@ -170,6 +170,7 @@ export function isTaskUsagePricingModel(model: PricingModel): boolean {
 }
 
 export function isUnconfiguredTaskUsageModel(model: PricingModel): boolean {
+  if (model.price_unavailable) return true
   if (model.billing_plugin_variants?.length) {
     return model.billing_plugin_variants.every((variant) =>
       variant.billing_mode === 'ratio'

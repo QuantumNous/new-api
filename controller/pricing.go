@@ -58,10 +58,14 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 			}
 			item.BillingPluginVariants = append(item.BillingPluginVariants, variant)
 		}
-		// A task-only expression does not quote the remaining channels.
+		// Clearing a task expression must not expose a saved per-request
+		// price when no remaining channel offers an ordinary quote.
 		if len(item.BillingPluginVariants) == 0 && !item.OrdinaryPricing {
 			item.BillingMode = ""
 			item.BillingExpr = ""
+			item.QuotaType = 0
+			item.ModelPrice = 0
+			item.PriceUnavailable = true
 		}
 		filtered = append(filtered, item)
 	}

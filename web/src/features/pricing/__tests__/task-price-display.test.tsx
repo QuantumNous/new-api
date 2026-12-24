@@ -703,6 +703,24 @@ function renderModelDetails(target: PricingModel) {
   )
 }
 
+it('shows a single unavailable notice when the server filters out every provider', () => {
+  renderModelDetails({
+    ...model,
+    price_unavailable: true,
+    model_price: 0,
+    billing_mode: undefined,
+    billing_expr: undefined,
+    billing_usage_schema: undefined,
+    billing_plugin_usage_schemas: {
+      archived: { seconds: { type: 'number', unit: 'second' } },
+    },
+  })
+  expect(screen.getByText('No available price')).toBeVisible()
+  expect(screen.queryByText('Pricing by Group')).not.toBeInTheDocument()
+  expect(screen.queryByText('Token-based')).not.toBeInTheDocument()
+  expect(screen.queryByText(/\$[0-9]/)).not.toBeInTheDocument()
+})
+
 it('shows the chat token price beside a plugin that cannot use it when ordinary requests still pay it', async () => {
   renderModelDetails({
     ...model,

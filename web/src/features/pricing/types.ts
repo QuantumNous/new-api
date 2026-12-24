@@ -63,6 +63,7 @@ export type PricingModel = {
   // Requests outside the plugin variants still pay the model-level price.
   ordinary_pricing?: boolean
   ordinary_pricing_groups?: string[]
+  price_unavailable?: boolean
   id: number
   model_name: string
   description?: string

@@ -1546,6 +1546,26 @@ func TestPerCallPricingKeepsSharedUsageUnits(t *testing.T) {
 	}
 }
 
+func TestVisibleOrdinaryPriceSurvivesProviderFiltering(t *testing.T) {
+	for _, price := range []float64{0, 0.25} {
+		item := model.Pricing{
+			EnableGroup:           []string{"default", "vip"},
+			OrdinaryPricing:       true,
+			OrdinaryPricingGroups: []string{"vip"},
+			QuotaType:             1,
+			ModelPrice:            price,
+			BillingPluginVariants: []model.PricingPluginVariant{{PluginKey: "video", EnableGroups: []string{"default"}}},
+		}
+		visible := filterPricingByUsableGroups([]model.Pricing{item}, map[string]string{"vip": ""})
+		require.Len(t, visible, 1)
+		assert.Empty(t, visible[0].BillingPluginVariants)
+		assert.True(t, visible[0].OrdinaryPricing)
+		assert.False(t, visible[0].PriceUnavailable)
+		assert.Equal(t, 1, visible[0].QuotaType)
+		assert.Equal(t, price, visible[0].ModelPrice)
+	}
+}
+
 func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 	const name = "shared-model::priced"
 	const base = `tier("base", u("seconds") * 0.4)`
@@ -1669,6 +1689,10 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, variant, final.Entries[0].PluginVariants[1].Effective)
 			t.Run("public provider groups and historical units", func(t *testing.T) {
+				// A legacy per-request price can coexist with a task expression.
+				previousPrices := ratio_setting.ModelPrice2JSONString()
+				t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+				require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"shared-model::priced":0.25}`))
 				previousCache := common.MemoryCacheEnabled
 				common.MemoryCacheEnabled = true
 				t.Cleanup(func() {
@@ -1710,6 +1734,12 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 				assert.Empty(t, unbound[0].BillingPluginVariants)
 				assert.Empty(t, unbound[0].BillingExpr)
 				assert.Empty(t, unbound[0].BillingMode)
+				assert.True(t, unbound[0].PriceUnavailable)
+				assert.False(t, model.GetPricing()[0].PriceUnavailable)
+				assert.NotEqual(t, 1, unbound[0].QuotaType)
+				assert.Zero(t, unbound[0].ModelPrice)
+				assert.Equal(t, 0.25, model.GetPricing()[0].ModelPrice)
+				assert.Equal(t, 1, model.GetPricing()[0].QuotaType)
 				assert.Equal(t, "second", unbound[0].BillingPluginUsageSchemas["matrix-alpha"]["seconds"].Unit)
 				assert.Equal(t, base, model.GetPricing()[0].BillingExpr, "a filtered response must not clear the cached expression")
 			})

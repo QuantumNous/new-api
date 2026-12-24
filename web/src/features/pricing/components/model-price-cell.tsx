@@ -178,7 +178,9 @@ export function ModelPriceCell(props: {
     if (isUnconfiguredTaskUsageModel(model)) {
       return (
         <span className='text-muted-foreground text-sm'>
-          {t('Not configured')}
+          {model.price_unavailable
+            ? t('No available price')
+            : t('Not configured')}
         </span>
       )
     }

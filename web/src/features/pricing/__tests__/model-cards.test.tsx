@@ -125,30 +125,65 @@ describe('model cards', () => {
     }
   )
 
-  it('does not fall back to the default task expression when no provider serves the selected group', () => {
-    const schema = { seconds: { type: 'number', unit: 'second' } } as const
-    const model = pricingModel({
-      billing_mode: 'tiered_expr',
-      billing_expr: 'tier("base",u("seconds") * 0.4)',
-      billing_usage_schema: schema,
-      billing_plugin_variants: [
-        {
-          plugin_key: 'video',
-          plugin_name: 'Video',
-          enable_groups: ['default'],
-          billing_expr: 'tier("base",u("seconds") * 0.4)',
-          billing_usage_schema: schema,
-        },
-      ],
-    })
-    const { container } = render(
-      <QueryClientProvider client={queryClient}>
-        <ModelCard model={model} onClick={vi.fn()} selectedGroup='premium' />
-      </QueryClientProvider>
-    )
-    expect(container).not.toHaveTextContent('$1.2')
-    expect(container).toHaveTextContent(/not configured/i)
-  })
+  it.each(['card', 'table'])(
+    'hides the task expression and legacy request price on the %s when filtering out the last provider',
+    (view) => {
+      const schema = { seconds: { type: 'number', unit: 'second' } } as const
+      const expression = 'tier("base",u("seconds") * 0.4)'
+      const model = pricingModel({
+        quota_type: 1,
+        model_price: 0.25,
+        billing_mode: 'tiered_expr',
+        billing_expr: expression,
+        billing_usage_schema: schema,
+        billing_plugin_variants: [
+          {
+            plugin_key: 'video',
+            plugin_name: 'Video',
+            enable_groups: ['default'],
+            billing_expr: expression,
+            billing_usage_schema: schema,
+          },
+        ],
+      })
+      const display = (group: string) => (
+        <QueryClientProvider client={queryClient}>
+          {view === 'card' ? (
+            <ModelCard model={model} onClick={vi.fn()} selectedGroup={group} />
+          ) : (
+            <PricingTable models={[model]} selectedGroup={group} />
+          )}
+        </QueryClientProvider>
+      )
+      const { container, rerender } = render(display('premium'))
+      expect(container).not.toHaveTextContent(/0\.75|1\.2/)
+      expect(container).toHaveTextContent('No available price')
+      rerender(display('default'))
+      expect(container).toHaveTextContent('0.4')
+      expect(container).not.toHaveTextContent('No available price')
+    }
+  )
+
+  it.each([0, 0.25])(
+    'keeps a genuine %s per-request price only in its ordinary group after the server hides all providers',
+    (price) => {
+      const model = pricingModel({
+        ordinary_pricing: true,
+        ordinary_pricing_groups: ['default'],
+        quota_type: 1,
+        model_price: price,
+      })
+      const display = (group: string) => (
+        <ModelCard model={model} onClick={vi.fn()} selectedGroup={group} />
+      )
+      const { container, rerender } = render(display('default'))
+      expect(container).toHaveTextContent('Per Request')
+      expect(container).toHaveTextContent(`$${price}`)
+      rerender(display('premium'))
+      expect(container).toHaveTextContent('No available price')
+      expect(container).not.toHaveTextContent('Per Request')
+    }
+  )
 
   it('uses each provider’s group for the cache price in the all-groups view', () => {
     const model = pricingModel({

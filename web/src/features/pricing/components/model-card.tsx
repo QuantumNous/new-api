@@ -223,7 +223,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   } else if (isUnconfiguredTaskUsage) {
     priceSummary = (
       <span className='text-muted-foreground col-span-full'>
-        {t('Usage-based billing · price not configured')}
+        {model.price_unavailable
+          ? t('No available price')
+          : t('Usage-based billing · price not configured')}
       </span>
     )
   } else if (isTokenBased) {

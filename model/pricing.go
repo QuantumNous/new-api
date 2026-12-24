@@ -60,6 +60,7 @@ type Pricing struct {
 	// or requests to ordinary channels.
 	OrdinaryPricing       bool     `json:"ordinary_pricing,omitempty"`
 	OrdinaryPricingGroups []string `json:"ordinary_pricing_groups,omitempty"`
+	PriceUnavailable      bool     `json:"price_unavailable,omitempty"`
 }
 
 type PricingVendor struct {
