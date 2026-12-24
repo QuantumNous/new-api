@@ -130,7 +130,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
 	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
 
-	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
+	useTimeSeconds := time.Since(relayInfo.StartTime).Seconds()
 	tokenName := ctx.GetString("token_name")
 	oai := apiErr.ToOpenAIError(common.UpstreamAddresses(ctx)...)
 
@@ -154,7 +154,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		Quota:          feeQuota,
 		Content:        []*common.Message{common.NewMessage("Violation fee charged")},
 		TokenId:        relayInfo.TokenId,
-		UseTimeSeconds: int(useTimeSeconds),
+		UseTimeSeconds: useTimeSeconds,
 		IsStream:       relayInfo.IsStream,
 		Group:          relayInfo.UsingGroup,
 		Other:          other,

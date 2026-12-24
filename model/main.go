@@ -339,6 +339,9 @@ func migrateDB() error {
 	if err := migrateOptionPrimaryKey(DB); err != nil {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
+	if err := migrateLogUseTimeToFractionalSeconds(DB); err != nil {
+		return err
+	}
 
 	err := DB.AutoMigrate(
 		&Channel{},
@@ -409,6 +412,9 @@ func migrateLOGDB() error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return migrateClickHouseLogDB()
 	}
+	if err := migrateLogUseTimeToFractionalSeconds(LOG_DB); err != nil {
+		return err
+	}
 	return LOG_DB.AutoMigrate(&Log{})
 }
 
@@ -417,7 +423,74 @@ func migrateClickHouseLogDB() error {
 	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
 		return err
 	}
+	if err := migrateClickHouseLogUseTime(); err != nil {
+		return err
+	}
 	return syncClickHouseLogTTL(ttlDays)
+}
+
+func migrateClickHouseLogUseTime() error {
+	var columnType string
+	if err := LOG_DB.Raw(`SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'logs' AND name = 'use_time'`).Scan(&columnType).Error; err != nil {
+		return fmt.Errorf("failed to inspect ClickHouse logs.use_time type: %w", err)
+	}
+	lowered := strings.ToLower(strings.TrimSpace(columnType))
+	if strings.HasPrefix(lowered, "float") || strings.HasPrefix(lowered, "decimal") {
+		return nil
+	}
+	if err := LOG_DB.Exec("ALTER TABLE logs MODIFY COLUMN use_time Float64 DEFAULT 0").Error; err != nil {
+		return fmt.Errorf("failed to migrate ClickHouse logs.use_time to Float64: %w", err)
+	}
+	common.SysLog(common.LogText("Successfully migrated ClickHouse logs.use_time to Float64"))
+	return nil
+}
+
+// migrateLogUseTimeToFractionalSeconds changes logs.use_time from integer
+// seconds to decimal seconds so decode TPS can exclude TTFT. It is idempotent:
+// already-fractional columns are left untouched. SQLite stores REAL values in
+// the existing numeric affinity column without an ALTER COLUMN.
+func migrateLogUseTimeToFractionalSeconds(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable("logs") || !db.Migrator().HasColumn(&Log{}, "use_time") {
+		return nil
+	}
+	switch db.Dialector.Name() {
+	case "sqlite":
+		return nil
+	case "postgres":
+		var dataType string
+		if err := db.Raw(`SELECT data_type FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
+			"logs", "use_time").Scan(&dataType).Error; err != nil {
+			return fmt.Errorf("failed to inspect logs.use_time type: %w", err)
+		}
+		switch strings.ToLower(strings.TrimSpace(dataType)) {
+		case "numeric", "decimal", "double precision", "real":
+			return nil
+		}
+		if err := db.Exec(`ALTER TABLE logs ALTER COLUMN use_time TYPE decimal(10,3) USING use_time::decimal(10,3)`).Error; err != nil {
+			return fmt.Errorf("failed to migrate logs.use_time to decimal seconds: %w", err)
+		}
+		common.SysLog(common.LogText("Successfully migrated logs.use_time to decimal seconds"))
+		return nil
+	case "mysql":
+		var columnType string
+		if err := db.Raw(`SELECT COLUMN_TYPE FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
+			"logs", "use_time").Scan(&columnType).Error; err != nil {
+			return fmt.Errorf("failed to inspect logs.use_time type: %w", err)
+		}
+		lowered := strings.ToLower(strings.TrimSpace(columnType))
+		if strings.HasPrefix(lowered, "decimal") || strings.HasPrefix(lowered, "double") || strings.HasPrefix(lowered, "float") {
+			return nil
+		}
+		if err := db.Exec("ALTER TABLE logs MODIFY COLUMN use_time decimal(10,3) DEFAULT 0").Error; err != nil {
+			return fmt.Errorf("failed to migrate logs.use_time to decimal seconds: %w", err)
+		}
+		common.SysLog(common.LogText("Successfully migrated logs.use_time to decimal seconds"))
+		return nil
+	default:
+		return nil
+	}
 }
 
 func clickHouseLogTTLDays() int {
@@ -457,7 +530,7 @@ CREATE TABLE IF NOT EXISTS logs (
 	quota Int32 DEFAULT 0,
 	prompt_tokens Int32 DEFAULT 0,
 	completion_tokens Int32 DEFAULT 0,
-	use_time Int32 DEFAULT 0,
+	use_time Float64 DEFAULT 0,
 	is_stream UInt8 DEFAULT 0,
 	channel_id Int32 DEFAULT 0,
 	token_id Int32 DEFAULT 0,
