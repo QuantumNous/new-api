@@ -18,19 +18,24 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { describe, expect, test, vi } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { Home } from '../index'
 
+const mockPreferences = vi.hoisted(() => ({
+  language: 'zh-CN',
+  theme: 'dark',
+}))
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    i18n: { language: 'zh-CN' },
+    i18n: { language: mockPreferences.language },
     t: (key: string) => key,
   }),
 }))
 
 vi.mock('@/context/theme-provider', () => ({
-  useTheme: () => ({ resolvedTheme: 'dark' }),
+  useTheme: () => ({ resolvedTheme: mockPreferences.theme }),
 }))
 
 vi.mock('@/components/layout', () => ({
@@ -77,6 +82,11 @@ function getIframeWindow() {
 }
 
 describe('custom home iframe preference sync', () => {
+  beforeEach(() => {
+    mockPreferences.language = 'zh-CN'
+    mockPreferences.theme = 'dark'
+  })
+
   test('replies with the current language and theme when the iframe reports ready', () => {
     render(<Home />)
     const { iframe, contentWindow } = getIframeWindow()
@@ -107,5 +117,21 @@ describe('custom home iframe preference sync', () => {
     dispatchReady(iframe, { type: 'newapi:custom-home:ready' })
 
     expect(postMessage).not.toHaveBeenCalled()
+  })
+
+  test('syncs language and theme changes after the iframe has mounted', () => {
+    const view = render(<Home />)
+    const { contentWindow } = getIframeWindow()
+    const postMessage = vi
+      .spyOn(contentWindow, 'postMessage')
+      .mockImplementation(() => {})
+    postMessage.mockClear()
+
+    mockPreferences.language = 'en'
+    mockPreferences.theme = 'light'
+    view.rerender(<Home />)
+
+    expect(postMessage).toHaveBeenCalledWith({ themeMode: 'light' }, '*')
+    expect(postMessage).toHaveBeenCalledWith({ lang: 'en' }, '*')
   })
 })
