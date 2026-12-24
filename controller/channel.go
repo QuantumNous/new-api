@@ -640,7 +640,14 @@ func normalizeGPUStackBaseURL(channel, stored *model.Channel) error {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(raw, "?#") {
 		return common.NewMessage("Invalid GPUStack server URL")
 	}
-	if (!isStoredGPUStack || raw != stored.GetBaseURL()) && strings.HasSuffix(u.EscapedPath(), "/v1") {
+	// A host or scheme change must not strip a saved proxy prefix.
+	var storedPath string
+	if isStoredGPUStack {
+		if previous, err := url.Parse(stored.GetBaseURL()); err == nil {
+			storedPath = previous.EscapedPath()
+		}
+	}
+	if u.EscapedPath() != storedPath && strings.HasSuffix(u.EscapedPath(), "/v1") {
 		raw = strings.TrimRight(strings.TrimSuffix(raw, "/v1"), "/")
 	}
 	channel.BaseURL = &raw
@@ -1496,25 +1503,21 @@ func UpdateChannel(c *gin.Context) {
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
+	var editKey func(string) (string, error)
 	if keyChanged {
-		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
-			next, err := nextKey(stored.Key)
+		editKey = func(current string) (string, error) {
+			next, err := nextKey(current)
 			if err != nil {
-				return err
+				return "", err
 			}
-			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
-				return err
+			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, current); err != nil {
+				return "", err
 			}
-			keyBefore, stored.Key = stored.Key, next
-			return nil
-		})
-		if err != nil {
-			common.ApiError(c, err)
-			return
+			keyBefore, keyAfter = current, next
+			return next, nil
 		}
-		keyAfter = stored.Key
 	}
-	err = channel.Update()
+	err = channel.UpdateFrom(originChannel, editKey)
 	if err != nil {
 		common.ApiError(c, err)
 		return

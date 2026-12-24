@@ -61,8 +61,8 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 // or goroutine can: MySQL and PostgreSQL hold the channel row lock across
 // update, and SQLite holds a process lock. update must not wait on the
 // network, because every request of a multi-key channel waits on this lock.
-// Every write of a channel's key goes through here or through
-// UpdateTaskPluginChannelLocked, which takes the same locks; Channel.Update
+// Channel.UpdateFrom and UpdateTaskPluginChannelLocked take these same
+// locks for admin edits and task plugin logins. Channel.Update
 // never writes it. So the key update reads is the stored one, never a copy a
 // refresh has replaced since.
 // update receives the stored channel and may change its Key, Status,

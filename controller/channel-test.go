@@ -155,6 +155,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			}
 			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 			if err := helper.ModelMappedHelper(c, mapped, nil); err != nil {
+				// Error logging may read the caller's IP before endpoint selection.
+				c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/channel/test/", nil)
+				c.Set("id", testUserID)
 				return testResult{
 					context:     c,
 					localErr:    err,
@@ -1334,6 +1337,13 @@ func gpuStackAudioProbeBody(mode int, data []byte) ([]byte, string, error) {
 		}
 		if strings.ContainsAny(key, "\r\n") {
 			return nil, "", errors.New("invalid transcription field name")
+		}
+		// The probe validates a single JSON response, even with overrides.
+		switch key {
+		case "stream":
+			field = ojson.Parse("false")
+		case "response_format":
+			field = ojson.Parse(`"json"`)
 		}
 		// Array returns a single item for scalar fields, including false and zero.
 		for _, value := range field.Array() {

@@ -550,6 +550,7 @@ func TestGPUStackChannelEdits(t *testing.T) {
 		{`"type":64,"base_url":"https://host/gpu/v1"`, "https://host/gpu/v1", false},
 		{`"base_url":"https://host/gpu/v1/"`, "https://host/gpu/v1", false},
 		{`"type":64,"name":"renamed"`, "https://host/gpu/v1", false},
+		{`"base_url":"https://second.example:8443/gpu/v1"`, "https://second.example:8443/gpu/v1", false},
 		{`"base_url":"https://new.example/v1"`, "https://new.example", false},
 		{`"base_url":"file:///invalid"`, "https://new.example", true},
 		{`"base_url":""`, "https://new.example", true},
@@ -576,6 +577,39 @@ func TestGPUStackChannelEdits(t *testing.T) {
 	}
 }
 
+func TestGPUStackStaleChannelEdit(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	original := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Key: "original", Models: "chat", Group: "default",
+		BaseURL: common.GetPointer("https://old.example"),
+	}
+	require.NoError(t, model.DB.Create(original).Error)
+
+	// A URL-only edit passed validation while the channel was still OpenAI.
+	stale := &model.Channel{Id: original.Id, BaseURL: common.GetPointer("file:///invalid")}
+	require.NoError(t, normalizeGPUStackBaseURL(stale, original))
+	converted := &model.Channel{Id: original.Id, Type: constant.ChannelTypeGPUStack, BaseURL: common.GetPointer("https://gpu.example")}
+	require.NoError(t, normalizeGPUStackBaseURL(converted, original))
+	require.NoError(t, converted.UpdateFrom(original, nil))
+	replace := func(string) (string, error) { return "replacement", nil }
+	require.ErrorIs(t, stale.UpdateFrom(original, replace), model.ErrChannelEndpointChanged)
+	current, err := model.GetChannelById(original.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, constant.ChannelTypeGPUStack, current.Type)
+	assert.Equal(t, "https://gpu.example", current.GetBaseURL())
+	assert.Equal(t, "original", current.Key)
+
+	// Two edits of the same provider must also agree on the original path.
+	changed := &model.Channel{Id: current.Id, BaseURL: common.GetPointer("https://gpu.example/prefix")}
+	require.NoError(t, changed.UpdateFrom(current, replace))
+	require.ErrorIs(t, converted.UpdateFrom(current, nil), model.ErrChannelEndpointChanged)
+	saved, err := model.GetChannelById(current.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "https://gpu.example/prefix", saved.GetBaseURL())
+	assert.Equal(t, "replacement", saved.Key)
+}
+
 func TestGPUStackMappingCycleFailsHealthCheck(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	ch := &model.Channel{Type: constant.ChannelTypeGPUStack, Models: "a", ModelMapping: common.GetPointer(`{"a":"b","b":"a"}`)}
@@ -583,6 +617,9 @@ func TestGPUStackMappingCycleFailsHealthCheck(t *testing.T) {
 	result := testChannel(t.Context(), ch, 1, "a", "", false)
 	require.Error(t, result.localErr)
 	require.NotNil(t, result.context)
+	require.NotNil(t, result.context.Request)
+	assert.Equal(t, 1, result.context.GetInt("id"))
+	assert.NotPanics(t, func() { _ = result.context.ClientIP() })
 	require.NotNil(t, result.newAPIError)
 	assert.Equal(t, relaytypes.ErrorCodeChannelModelMappedError, result.newAPIError.GetErrorCode())
 	summary := testChannelForHealthCheck(t.Context(), ch, 1, false, 60000)
@@ -694,7 +731,8 @@ func TestGPUStackAudioProbes(t *testing.T) {
 	assert.JSONEq(t, `{"model":"tts","response_format":"wav","voice":"alloy"}`, string(speech))
 
 	fields, err := relaycommon.ApplyParamOverride([]byte(`{"model":"whisper-1"}`), map[string]any{
-		"language": "en", "temperature": 0, "stream": false, "file": "ignored", "timestamp_granularities[]": []string{"word", "segment"},
+		"language": "en", "temperature": 0, "stream": true, "response_format": "text",
+		"flag": false, "file": "ignored", "timestamp_granularities[]": []string{"word", "segment"},
 	}, nil)
 	require.NoError(t, err)
 	body, contentType, err := gpuStackAudioProbeBody(relayconstant.RelayModeAudioTranscription, fields)
@@ -707,6 +745,8 @@ func TestGPUStackAudioProbes(t *testing.T) {
 	assert.Equal(t, "en", req.FormValue("language"))
 	assert.Equal(t, "0", req.FormValue("temperature"))
 	assert.Equal(t, "false", req.FormValue("stream"))
+	assert.Equal(t, "json", req.FormValue("response_format"))
+	assert.Equal(t, "false", req.FormValue("flag"))
 	assert.Equal(t, []string{"word", "segment"}, req.MultipartForm.Value["timestamp_granularities[]"])
 	assert.NotContains(t, req.MultipartForm.Value, "file")
 	file, _, err := req.FormFile("file")

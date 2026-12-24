@@ -616,16 +616,8 @@ func (channel *Channel) Insert() error {
 	return err
 }
 
-// Update writes an edited channel, all but its key: a key changes only through
-// UpdateChannelLocked, so an edit never writes back a key a refresh replaced
-// after the edit read it.
-func (channel *Channel) Update() error {
-	// If this is a multi-key channel, recalculate MultiKeySize based on the stored key list to avoid inconsistency after editing keys
+func (channel *Channel) updateMultiKeySize(keyStr string) {
 	if channel.ChannelInfo.IsMultiKey {
-		var keyStr string
-		if existing, err := GetChannelById(channel.Id, true); err == nil {
-			keyStr = existing.Key
-		}
 		// Parse the key list (supports newline separation or JSON array)
 		keys := []string{}
 		if keyStr != "" {
@@ -653,6 +645,17 @@ func (channel *Channel) Update() error {
 			}
 		}
 	}
+}
+
+// Update never writes the key, which may have been refreshed since the read.
+func (channel *Channel) Update() error {
+	if channel.ChannelInfo.IsMultiKey {
+		var keyStr string
+		if existing, err := GetChannelById(channel.Id, true); err == nil {
+			keyStr = existing.Key
+		}
+		channel.updateMultiKeySize(keyStr)
+	}
 	var err error
 	err = DB.Model(channel).Omit("key").Updates(channel).Error
 	if err != nil {
@@ -662,6 +665,58 @@ func (channel *Channel) Update() error {
 	DB.Model(channel).First(channel, "id = ?", channel.Id)
 	err = channel.UpdateAbilities(nil)
 	return err
+}
+
+// ErrChannelEndpointChanged indicates that an admin edit needs fresh validation.
+var ErrChannelEndpointChanged = errors.New("channel type or base URL changed, reload and retry")
+
+// UpdateFrom commits the admin edit against the provider and URL used during
+// validation. A concurrent conversion must not admit an unchecked URL.
+func (channel *Channel) UpdateFrom(original *Channel, editKey func(string) (string, error)) error {
+	// Use the same lock as UpdateChannelLocked for credential refreshes.
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	var saved Channel
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, channel.Id).Error; err != nil {
+			return err
+		}
+		if current.Type != original.Type || current.GetBaseURL() != original.GetBaseURL() {
+			return ErrChannelEndpointChanged
+		}
+		query := tx.Model(channel)
+		if editKey == nil {
+			query = query.Omit("key")
+			channel.updateMultiKeySize(current.Key)
+		} else {
+			key, err := editKey(current.Key)
+			if err != nil {
+				return err
+			}
+			channel.Key = key
+			channel.updateMultiKeySize(key)
+		}
+		if err := query.Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&saved, channel.Id).Error; err != nil {
+			return err
+		}
+		return saved.UpdateAbilities(tx)
+	})
+	if err != nil {
+		return err
+	}
+	*channel = saved
+	if editKey != nil {
+		CacheUpdateChannelKey(channel.Id, channel.Key)
+	}
+	BumpSyncTopic(SyncTopicChannels)
+	return nil
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {
