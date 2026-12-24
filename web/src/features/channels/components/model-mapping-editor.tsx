@@ -158,35 +158,73 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       }
       setRows((previousRows) => {
         const remainingRows = [...previousRows]
-        const mapped = entries.map(([from, to], index) => {
-          const toString = String(to)
+        const normalizedEntries = entries.map(([from, to]) => ({
+          from,
+          to: String(to),
+        }))
+        const mapped: MappingRow[] = []
+
+        // Match every entry by source before using the positional fallback.
+        // Removing a row from the JSON must not give its ID to a later entry.
+        normalizedEntries.forEach((entry, index) => {
           const existingIndex = remainingRows.findIndex(
-            (row) =>
-              row.from === from ||
-              (row.from === from && row.to === toString) ||
-              previousRows[index]?.id === row.id
+            (row) => row.from === entry.from
           )
-          if (existingIndex >= 0) {
-            const [existing] = remainingRows.splice(existingIndex, 1)
-            return {
-              id: existing.id,
-              from,
-              to: toString,
-            }
-          }
-          return {
-            id: createRowId(),
-            from,
-            to: toString,
+          if (existingIndex < 0) return
+          const [existing] = remainingRows.splice(existingIndex, 1)
+          mapped[index] = {
+            id: existing.id,
+            from: entry.from,
+            to: entry.to,
           }
         })
+
+        normalizedEntries.forEach((entry, index) => {
+          if (mapped[index]) return
+          const previousRow = previousRows[index]
+          const existingIndex = previousRow
+            ? remainingRows.findIndex((row) => row.id === previousRow.id)
+            : -1
+          if (existingIndex >= 0) {
+            const [existing] = remainingRows.splice(existingIndex, 1)
+            mapped[index] = {
+              id: existing.id,
+              from: entry.from,
+              to: entry.to,
+            }
+            return
+          }
+          mapped[index] = {
+            id: createRowId(),
+            from: entry.from,
+            to: entry.to,
+          }
+        })
+
         // Rows without a request name are not serialized yet; keep them so a
         // draft survives edits to other rows.
         const mappedIds = new Set(mapped.map((row) => row.id))
         const drafts = previousRows.filter(
           (row) => !row.from.trim() && !mappedIds.has(row.id)
         )
-        return [...mapped, ...drafts]
+        if (drafts.length === 0) return mapped
+
+        // Keep a draft where it was instead of moving the focused row to the
+        // end of the list.
+        const rowsWithDrafts = [...mapped]
+        for (const draft of drafts) {
+          const previousIndex = previousRows.findIndex(
+            (row) => row.id === draft.id
+          )
+          const nextMappedRow = previousRows
+            .slice(previousIndex + 1)
+            .find((row) => mappedIds.has(row.id))
+          const insertIndex = nextMappedRow
+            ? rowsWithDrafts.findIndex((row) => row.id === nextMappedRow.id)
+            : rowsWithDrafts.length
+          rowsWithDrafts.splice(insertIndex, 0, draft)
+        }
+        return rowsWithDrafts
       })
       setJsonError(null)
       return true

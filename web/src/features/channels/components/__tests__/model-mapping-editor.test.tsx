@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
+import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { expect, test, vi } from 'vitest'
 
@@ -26,6 +27,23 @@ import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 
 import { ModelMappingEditor } from '../model-mapping-editor'
+
+function ControlledModelMappingEditor(props: {
+  initialValue: string
+  onChange: (value: string) => void
+}) {
+  const [value, setValue] = useState(props.initialValue)
+
+  return (
+    <ModelMappingEditor
+      value={value}
+      onChange={(nextValue) => {
+        props.onChange(nextValue)
+        setValue(nextValue)
+      }}
+    />
+  )
+}
 
 test('external mapping changes update the editor without emitting an edit', () => {
   const onChange = vi.fn()
@@ -82,6 +100,39 @@ test('language changes preserve draft mappings and explain the same direction in
   )
   expect(onChange).toHaveBeenLastCalledWith(
     '{\n  "client-alias": "provider-model"\n}'
+  )
+})
+
+test('clearing the first request name keeps the draft row and the other mappings in place', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <ControlledModelMappingEditor
+      initialValue='{"client-a":"upstream-a","client-b":"upstream-b","client-c":"upstream-c"}'
+      onChange={onChange}
+    />
+  )
+
+  await user.clear(
+    screen.getAllByRole('combobox', { name: 'Request Model Name' })[0]
+  )
+
+  const requestFields = screen.getAllByRole('combobox', {
+    name: 'Request Model Name',
+  })
+  const upstreamFields = screen.getAllByRole('combobox', {
+    name: 'Upstream Model Name',
+  })
+  expect(requestFields).toHaveLength(3)
+  expect(requestFields[0]).toHaveFocus()
+  expect(
+    requestFields.map((field) => (field as HTMLInputElement).value)
+  ).toEqual(['', 'client-b', 'client-c'])
+  expect(
+    upstreamFields.map((field) => (field as HTMLInputElement).value)
+  ).toEqual(['upstream-a', 'upstream-b', 'upstream-c'])
+  expect(onChange).toHaveBeenLastCalledWith(
+    '{\n  "client-b": "upstream-b",\n  "client-c": "upstream-c"\n}'
   )
 })
 
