@@ -519,11 +519,25 @@ func TestBatchLostCommitConfirmationDoesNotReplay(t *testing.T) {
 	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -50)
 	require.NoError(t, batchUpdate())
 	assert.Equal(t, 850, getUserQuotaFromDB(t, user.Id))
+
+	// Stop the periodic writer after the update returned but before sql.Tx.Commit.
+	// The debit must either commit or remain available to the shutdown flush.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool.beforeCommit = cancel
+	DB.ConnPool, DB.Statement.ConnPool = pool, pool
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -20)
+	_, uncertain := flushBatch(ctx)
+	require.NoError(t, uncertain)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NoError(t, batchUpdate())
+	assert.Equal(t, 830, getUserQuotaFromDB(t, user.Id))
 }
 
 type lostCommitResponsePool struct {
 	gorm.ConnPool
-	lose *bool
+	lose         *bool
+	beforeCommit func()
 }
 
 func (pool lostCommitResponsePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
@@ -531,15 +545,19 @@ func (pool lostCommitResponsePool) BeginTx(ctx context.Context, opts *sql.TxOpti
 	if err != nil {
 		return nil, err
 	}
-	return &lostCommitResponseTx{Tx: tx, lose: pool.lose}, nil
+	return &lostCommitResponseTx{Tx: tx, lose: pool.lose, beforeCommit: pool.beforeCommit}, nil
 }
 
 type lostCommitResponseTx struct {
 	*sql.Tx
-	lose *bool
+	lose         *bool
+	beforeCommit func()
 }
 
 func (tx *lostCommitResponseTx) Commit() error {
+	if tx.beforeCommit != nil {
+		tx.beforeCommit()
+	}
 	if err := tx.Tx.Commit(); err != nil {
 		return err
 	}

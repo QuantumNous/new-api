@@ -145,11 +145,23 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 	batchUpdateStores = make(map[batchRow]batchDelta)
 	batchUpdateMu.Unlock()
 
-	db := DB.WithContext(ctx)
+	// Propagate cancellation through BEGIN and UPDATE only. A cancelled
+	// transaction context can otherwise roll back a row just before COMMIT.
+	sqlCtx, cancelSQL := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelSQL()
+	db := DB.WithContext(sqlCtx)
 	for row, delta := range rows {
-		// A failed statement rolls back only this row. Once COMMIT was sent
-		// its outcome can be unknown, so replaying the delta risks billing twice.
+		if err := ctx.Err(); err != nil {
+			batchUpdateMu.Lock()
+			for pending, value := range rows {
+				mergeBatchDelta(pending, value)
+			}
+			writingBatch = nil
+			batchUpdateMu.Unlock()
+			return err, commitErr
+		}
 		committing := false
+		stopCancel := context.AfterFunc(ctx, cancelSQL)
 		err := db.Transaction(func(tx *gorm.DB) error {
 			var err error
 			switch row.kind {
@@ -160,12 +172,17 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 			case BatchUpdateTypeUserQuota:
 				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.requests)
 			}
-			if err == nil {
-				err = ctx.Err()
+			if err != nil {
+				return err
 			}
-			committing = err == nil
-			return err
+			stopCancel()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			committing = true
+			return nil
 		})
+		stopCancel() // BEGIN or UPDATE may have failed before the commit path.
 		batchUpdateMu.Lock()
 		delete(rows, row)
 		if len(rows) == 0 {
