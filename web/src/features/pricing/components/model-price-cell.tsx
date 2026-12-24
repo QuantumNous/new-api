@@ -122,32 +122,34 @@ export function ModelPriceCell(props: {
     const hasRequestPrice = dynamic.primaryEntries.some(
       (entry) => entry.unit === 'request' || entry.unit === 'image'
     )
-    metrics = dynamic.primaryEntries
-      .slice(0, hasRequestPrice ? 3 : 2)
-      .map((entry) => {
-        const unit = getDynamicPriceUnitLabelKey(entry)
-        const unitLabel = taskUsageUnitLabel(
-          entry,
-          i18n.language,
-          unit ? t(unit) : ''
+    const visible = dynamic.primaryEntries.slice(0, hasRequestPrice ? 3 : 2)
+    if (dynamic.isTaskUsage) {
+      visible.push(
+        ...dynamic.secondaryEntries.filter(
+          (entry) => entry.unit === 'request' && entry.field === 'constant'
         )
-        let suffix = unitLabel ? `/${unitLabel}` : ''
-        if (hasRequestPrice && entry.unit === 'token') {
-          suffix = `/${t('{{unit}} tokens', { unit: tokenUnitLabel })}`
-        }
-        return {
-          key: entry.key,
-          label:
-            entry.labelKind === 'schema'
-              ? taskPriceLabel(
-                  entry.description,
-                  entry.shortLabel,
-                  i18n.language
-                )
-              : t(entry.shortLabel),
-          value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
-        }
-      })
+      )
+    }
+    metrics = visible.map((entry) => {
+      const unit = getDynamicPriceUnitLabelKey(entry)
+      const unitLabel = taskUsageUnitLabel(
+        entry,
+        i18n.language,
+        unit ? t(unit) : ''
+      )
+      let suffix = unitLabel ? `/${unitLabel}` : ''
+      if (hasRequestPrice && entry.unit === 'token') {
+        suffix = `/${t('{{unit}} tokens', { unit: tokenUnitLabel })}`
+      }
+      return {
+        key: entry.key,
+        label:
+          entry.labelKind === 'schema'
+            ? taskPriceLabel(entry.description, entry.shortLabel, i18n.language)
+            : t(entry.shortLabel),
+        value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
+      }
+    })
     if (metrics.length === 0) {
       return (
         <span className='text-muted-foreground text-sm'>

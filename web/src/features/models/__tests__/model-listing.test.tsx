@@ -721,6 +721,62 @@ it('labels the default price and shows active provider overrides with their own 
   expect(button).not.toHaveTextContent(/Removed|Inherited/)
 })
 
+it.each([
+  {
+    name: 'a fixed fee',
+    expression: 'tier("base", 0.6 + u("seconds") * 0)',
+    expected: '0.6/request',
+  },
+  {
+    name: 'a fee on only one tier',
+    expression:
+      'u("mode") == "pro" ? tier("pro", 0.6 + u("seconds") * 0) : tier("base", u("seconds") * 0)',
+    expected: '0 – 0.6/request',
+  },
+  {
+    name: 'no fee',
+    expression: 'tier("base", u("seconds") * 0)',
+    expected: '',
+  },
+])(
+  'shows the provider request charge alongside zero usage prices with $name',
+  async ({ expression, expected }) => {
+    await renderList([channel], {
+      pricing: [
+        {
+          model_name: channel.model_name,
+          version: 'v1',
+          configured: {},
+          effective: {},
+          plugin_variants: [
+            {
+              plugin_key: 'video',
+              plugin_name: 'Video provider',
+              configured: expression,
+              effective: expression,
+              compatible: true,
+              usage_schema: {
+                seconds: { type: 'number', unit: 'second' },
+                mode: { enum: ['base', 'pro'] },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const button = screen.getByRole('button', {
+      name: 'View pricing for channel-only',
+    })
+    expect(button).toHaveTextContent(/Video provider.*0\/s/)
+    if (expected) {
+      expect(button).toHaveTextContent('Additional charge')
+      expect(button).toHaveTextContent(expected)
+    } else {
+      expect(button).not.toHaveTextContent('Additional charge')
+    }
+  }
+)
+
 it('opens the effective expression breakdown from the price without creating metadata', async () => {
   const expression =
     '(len <= 200000 ? tier("standard", p * 3 + c * 15 + cr * 0.3) : tier("long", p * 6 + c * 22.5 + cr * 0.6)) * (header("x-priority") == "high" ? 2 : 1)'
