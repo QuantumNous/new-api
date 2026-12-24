@@ -55,6 +55,7 @@ import { type SubmitErrorHandler, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   sideDrawerContentClassName,
   sideDrawerFooterClassName,
@@ -136,6 +137,7 @@ import {
   getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
+  previewModelMapping,
   getGroups,
   getPrefillGroups,
   getTaskPluginOptions,
@@ -183,7 +185,6 @@ import {
   parseModelsString,
   formatModelsArray,
   mergeModelMappingPairs,
-  type ModelMappingPair,
   extractRedirectModels,
   extractMappingSourceModels,
   hasModelConfigChanged,
@@ -211,7 +212,13 @@ import {
   assessBaseUrlTrust,
   nextTaskPluginBaseUrl,
 } from '../../lib/task-plugin-base-url'
-import type { Channel } from '../../types'
+import type {
+  Channel,
+  ModelMappingPreview,
+  ManagedModelMappings,
+  UpstreamModelMappingRule,
+  ModelMappingAction,
+} from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelTypeLogo } from '../channel-type-badge'
@@ -359,6 +366,9 @@ const SENSITIVE_FORM_FIELDS = [
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
+  'upstream_model_update_auto_remove_managed',
+  'upstream_model_mapping_rule',
+  'mapping_actions',
   'upstream_model_update_ignored_models',
   'plugin_config',
   'plugin_routes',
@@ -534,7 +544,22 @@ export function ChannelMutateDrawer({
   const mappingDraftTokenRef = useRef(0)
   const [batchMapping, setBatchMapping] = useState<{
     source: ModelMappingBatchSource
+    edit?: boolean
   } | null>(null)
+  type RuleDraft = {
+    preview: ModelMappingPreview
+    rule: UpstreamModelMappingRule
+    upstream: string[]
+    selected?: string[]
+    models: string
+    mapping: string
+    ignored: string
+    previous?: UpstreamModelMappingRule | null
+  }
+  const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null)
+  const [pendingRule, setPendingRule] = useState<RuleDraft | null>(null)
+  const [restoreRule, setRestoreRule] = useState(false)
+  const previewRequestId = useRef(0)
   const [redirectPanelOpen, setRedirectPanelOpen] = useState(false)
   const [redirectSyncModels, setRedirectSyncModels] = useState(true)
   const syncedAliasesRef = useRef(new Set<string>())
@@ -576,9 +601,11 @@ export function ChannelMutateDrawer({
     }
     previousProviderPicker.current = showProviderPicker
   }, [open, showProviderPicker])
-  const loadedForm = useRef<{ channelId: number; snapshot: string } | null>(
-    null
-  )
+  const loadedForm = useRef<{
+    channelId: number
+    snapshot: string
+    channel: Channel
+  } | null>(null)
 
   const { data: defaultBaseURLs } = useQuery({
     queryKey: channelsQueryKeys.defaultBaseURLs(),
@@ -917,6 +944,10 @@ export function ChannelMutateDrawer({
         setChoosingProvider(false)
         return
       }
+      if (ruleDraft) {
+        toast.error(t('Discard the rule preview before editing models'))
+        return
+      }
       if (target.kind === 'plugin') {
         if (!canBindTaskPlugin) return
         const plugin = taskPluginOptionsQuery.data?.find(
@@ -984,6 +1015,7 @@ export function ChannelMutateDrawer({
     [
       canBindTaskPlugin,
       canEditSensitive,
+      ruleDraft,
       providerTarget,
       isEditing,
       form,
@@ -1089,7 +1121,7 @@ export function ChannelMutateDrawer({
       : 0
   const mappingCount = modelMappingGuardrail.entries.length
   const upstreamAliases = useMemo(() => {
-    const aliases: Record<string, string> = {}
+    const aliases: Record<string, string> = Object.create(null)
     for (const entry of modelMappingGuardrail.entries) {
       aliases[entry.target] ??= entry.source
     }
@@ -1149,9 +1181,17 @@ export function ChannelMutateDrawer({
     upstreamUpdateMeta.detectedModels.length -
     upstreamDetectedModelsPreview.length
 
+  useEffect(() => {
+    previewRequestId.current++
+    setPendingRule(null)
+    setRuleDraft(null)
+    setRestoreRule(false)
+    setBatchMapping(null)
+  }, [channelId, open])
   // Load channel data into form when editing
   useEffect(() => {
     if (!open) {
+      setBatchMapping(null)
       setModelConfiguration(null)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
@@ -1177,6 +1217,7 @@ export function ChannelMutateDrawer({
       resetModelMappingSync(defaults.model_mapping, defaults.models)
       loadedForm.current = {
         channelId: channelData.data.id,
+        channel: channelData.data,
         snapshot: JSON.stringify(form.getValues()),
       }
       setProviderTarget(
@@ -1470,9 +1511,10 @@ export function ChannelMutateDrawer({
   // Handle model selection change from MultiSelect
   const handleModelsChange = useCallback(
     (selected: string[]) => {
+      if (ruleDraft) return
       form.setValue('models', selected.join(','))
     },
-    [form]
+    [form, ruleDraft]
   )
 
   const taskPluginExtensionOptions = useMemo(
@@ -1579,27 +1621,238 @@ export function ChannelMutateDrawer({
     [form]
   )
 
-  const applyMappingPairs = useCallback(
-    (pairs: ModelMappingPair[], sync: boolean) => {
-      const current = form.getValues('model_mapping') || ''
-      const merged = mergeModelMappingPairs(current, pairs)
-      if (merged === null) return
-      form.setValue('model_mapping', merged, { shouldDirty: true })
-      if (sync) {
-        // Mapping edits made outside the redirect panel are not synced, so
-        // rebase on the current values and revert only this batch's changes.
-        resetModelMappingSync(current, form.getValues('models') || '')
-        syncModelsWithMapping(merged)
+  const mappingRule = formValues.upstream_model_mapping_rule
+  const canManageMappings =
+    canEditSensitive && canDiscoverModels && modelFetchable
+  const managedMappings = useMemo(() => {
+    if (ruleDraft) return ruleDraft.preview.state.managed
+    let entries: ManagedModelMappings
+    try {
+      entries =
+        JSON.parse(channelData?.data?.model_mapping_managed || '{}') ?? {}
+    } catch {
+      return {}
+    }
+    for (const a of formValues.mapping_actions ?? []) {
+      if (!a.alias || !a.target) continue
+      if (a.action === 'track' || a.action === 'adopt') {
+        entries[a.alias] = { source: 'batch', target: a.target }
+      } else delete entries[a.alias]
+    }
+    return entries
+  }, [ruleDraft, channelData, formValues.mapping_actions])
+  const setMappingActions = (actions: ModelMappingAction[]) =>
+    form.setValue('mapping_actions', actions, { shouldDirty: true })
+  const onMappingAction = (
+    action: 'release' | 'exclude' | 'adopt',
+    alias: string,
+    target: string
+  ) => {
+    const actions = form.getValues('mapping_actions') ?? []
+    const others = actions.filter((a) => a.alias !== alias)
+    const pending = actions.find((a) => a.alias === alias)
+    if (action === 'adopt') {
+      const existing = JSON.parse(initialModelMappingRef.current.trim() || '{}')
+      if (existing[alias] !== target && Object.hasOwn(existing, alias)) {
+        return toast.error(t('Save manual changes before enabling tracking'))
       }
-    },
-    [form, resetModelMappingSync, syncModelsWithMapping]
-  )
-
-  const handleBatchMappingApply = useCallback(
-    (result: ModelMappingBatchResult) =>
-      applyMappingPairs(result.pairs, result.syncModels),
-    [applyMappingPairs]
-  )
+      if (pending?.action !== 'release') {
+        others.push({
+          action: existing[alias] === target ? 'adopt' : 'track',
+          alias,
+          target,
+        })
+      }
+    } else {
+      if (action === 'exclude') {
+        const mapping = JSON.parse(form.getValues('model_mapping') || '{}')
+        if (Object.values(mapping).includes(alias)) {
+          return toast.error(t('Model mapping is still referenced'))
+        }
+        delete mapping[alias]
+        form.setValue('model_mapping', JSON.stringify(mapping, null, 2), {
+          shouldDirty: true,
+        })
+        handleModelsChange(
+          currentModelsArray.filter(
+            (m) =>
+              m !== alias &&
+              !(
+                m === target &&
+                managedMappings[alias]?.owns_original &&
+                !Object.values(mapping).includes(target)
+              )
+          )
+        )
+        let finalTarget = target
+        const seen = new Set<string>()
+        while (
+          Object.hasOwn(mapping, finalTarget) &&
+          mapping[finalTarget] &&
+          !seen.has(finalTarget)
+        ) {
+          seen.add(finalTarget)
+          finalTarget = mapping[finalTarget]
+        }
+        if (finalTarget.startsWith('regex:')) {
+          finalTarget = `regex:^${finalTarget.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
+        }
+        const ignored = parseModelsString(
+          form.getValues('upstream_model_update_ignored_models') || ''
+        )
+        form.setValue(
+          'upstream_model_update_ignored_models',
+          [...new Set([...ignored, finalTarget])].join(','),
+          { shouldDirty: true }
+        )
+      }
+      if (!pending) others.push({ action, alias, target })
+    }
+    setMappingActions(others)
+  }
+  const management = {
+    managedMappings,
+    onMappingAction:
+      canManageMappings && !ruleDraft ? onMappingAction : undefined,
+  }
+  const previewRule = async (
+    rule: UpstreamModelMappingRule,
+    selected?: string[]
+  ) => {
+    if (!upstreamModelList.length) {
+      toast.error(t('Fetch upstream models'))
+      return
+    }
+    if (form.getValues('mapping_actions')?.length) {
+      toast.error(t('Save manual changes before enabling tracking'))
+      return
+    }
+    const id = ++previewRequestId.current
+    const models = form.getValues('models') || ''
+    const mapping = form.getValues('model_mapping') || ''
+    const ignored = form.getValues('upstream_model_update_ignored_models') || ''
+    try {
+      const preview = await previewModelMapping({
+        channel_id: channelId ?? undefined,
+        models,
+        model_mapping: mapping,
+        rule,
+        upstream_models: upstreamModelList,
+        selected,
+        ignored_models: parseModelsString(ignored),
+      })
+      if (id !== previewRequestId.current) return
+      if (
+        form.getValues('mapping_actions')?.length ||
+        models !== form.getValues('models') ||
+        mapping !== (form.getValues('model_mapping') || '') ||
+        ignored !==
+          (form.getValues('upstream_model_update_ignored_models') || '')
+      ) {
+        toast.error(t('Channel changed. Reload and retry.'))
+        return
+      }
+      setPendingRule({
+        preview,
+        rule,
+        upstream: upstreamModelList,
+        selected,
+        models,
+        mapping,
+        ignored,
+        previous: mappingRule,
+      })
+    } catch (error) {
+      handleServerError(error, t('Invalid model mapping'))
+    }
+  }
+  const changeRuleDraft = (draft: RuleDraft | null) => {
+    if (!draft && !ruleDraft) return
+    if (draft && form.getValues('mapping_actions')?.length) {
+      setPendingRule(null)
+      toast.error(t('Channel changed. Reload and retry.'))
+      return
+    }
+    setRuleDraft(draft)
+    setPendingRule(null)
+    form.setValue(
+      'upstream_model_mapping_rule',
+      draft?.rule ?? ruleDraft?.previous ?? null,
+      { shouldDirty: true }
+    )
+    form.setValue(
+      'model_mapping',
+      draft
+        ? JSON.stringify(draft.preview.state.mapping, null, 2)
+        : (ruleDraft?.mapping ?? ''),
+      { shouldDirty: true }
+    )
+    form.setValue(
+      'models',
+      draft ? draft.preview.state.models.join(',') : (ruleDraft?.models ?? ''),
+      { shouldDirty: true }
+    )
+    setMappingActions(
+      draft
+        ? [
+            {
+              action: 'apply_rule',
+              upstream: draft.upstream,
+              selected: draft.selected,
+            },
+          ]
+        : []
+    )
+  }
+  const handleBatchMappingApply = (result: ModelMappingBatchResult) => {
+    if (result.rule) {
+      void previewRule(result.rule)
+      return
+    }
+    const current = form.getValues('model_mapping') || ''
+    const merged = mergeModelMappingPairs(
+      current,
+      result.pairs,
+      'preserve-existing'
+    )
+    if (merged === null) {
+      toast.error(t('Invalid model mapping'))
+      return
+    }
+    const existing = JSON.parse(current.trim() || '{}')
+    const accepted = result.pairs.filter(
+      (p) => !Object.hasOwn(existing, p.from)
+    )
+    if (accepted.length !== result.pairs.length) {
+      toast.warning(t('Existing mappings were skipped'))
+    }
+    if (!accepted.length) return
+    form.setValue('model_mapping', merged, { shouldDirty: true })
+    if (result.trackUpstream) {
+      setMappingActions([
+        ...(form.getValues('mapping_actions') ?? []),
+        ...accepted.map((p) => ({
+          action: 'track' as const,
+          alias: p.from,
+          target: p.to,
+        })),
+      ])
+    }
+    if (result.syncModels) {
+      const targets = new Set(accepted.map((p) => p.to))
+      const names = new Set(
+        currentModelsArray.filter(
+          (m) =>
+            !targets.has(m) ||
+            Object.hasOwn(existing, m) ||
+            mappingRule?.keep_original
+        )
+      )
+      for (const pair of accepted) names.add(pair.from)
+      handleModelsChange([...names])
+      resetModelMappingSync(merged, [...names].join(','))
+    }
+  }
 
   const handlePanelMappingChange = useCallback(
     (value: string) => {
@@ -1850,7 +2103,7 @@ export function ChannelMutateDrawer({
       const normalizedModels = parseModelsString(data.models || '')
 
       // Check for missing models in model_mapping
-      if (hasModelMapping) {
+      if (hasModelMapping && !ruleDraft) {
         const missingModels = findMissingModelsInMapping(
           modelMappingValue,
           normalizedModels
@@ -1886,6 +2139,49 @@ export function ChannelMutateDrawer({
       if (loginPlugin) data.key = ''
 
       try {
+        const original = loadedForm.current?.channel
+        if (
+          isEditing &&
+          original &&
+          (original.model_mapping_managed ||
+            data.mapping_actions?.length ||
+            data.upstream_model_mapping_rule)
+        ) {
+          let latest
+          try {
+            latest = await getChannel(original.id)
+          } catch (error) {
+            handleServerError(error, t('Channel changed. Reload and retry.'))
+            return
+          }
+          if (
+            !latest.success ||
+            !latest.data ||
+            latest.data.models !== original.models ||
+            latest.data.model_mapping !== original.model_mapping ||
+            latest.data.model_mapping_managed !==
+              original.model_mapping_managed ||
+            latest.data.settings !== original.settings
+          ) {
+            toast.error(t('Channel changed. Reload and retry.'))
+            return
+          }
+        }
+        if (ruleDraft) {
+          if (
+            data.models !== ruleDraft.preview.state.models.join(',') ||
+            data.model_mapping !==
+              JSON.stringify(ruleDraft.preview.state.mapping, null, 2) ||
+            (data.upstream_model_update_ignored_models || '') !==
+              ruleDraft.ignored
+          ) {
+            toast.error(t('Discard the rule preview before editing models'))
+            return
+          }
+          // The server regenerates ownership from the pre-preview inputs.
+          data.models = ruleDraft.models
+          data.model_mapping = ruleDraft.mapping
+        }
         const result = await channelMutation.mutateAsync(data)
         if (!isEditing && loginPlugin && result.channelId) {
           setLoginRequest({
@@ -1910,6 +2206,7 @@ export function ChannelMutateDrawer({
       form,
       confirmMissingModelMappings,
       confirmStatusCodeRisk,
+      ruleDraft,
       channelMutation,
       t,
     ]
@@ -2532,7 +2829,123 @@ export function ChannelMutateDrawer({
               </FormItem>
             )}
           />
+          <FormField
+            control={form.control}
+            name='upstream_model_update_auto_remove_managed'
+            render={({ field }) => (
+              <FormItem className='flex items-center justify-between px-4 py-3'>
+                <div>
+                  <FormLabel>
+                    {t('Automatically remove managed mappings')}
+                  </FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Remove managed aliases after two consecutive scheduled checks. Large changes require confirmation.'
+                    )}
+                  </FormDescription>
+                </div>
+                <FormControl>
+                  <Switch
+                    disabled={
+                      sensitiveLocked ||
+                      !upstreamModelUpdateCheckEnabled ||
+                      !formValues.upstream_model_update_auto_sync_enabled
+                    }
+                    checked={
+                      !!field.value &&
+                      upstreamModelUpdateCheckEnabled &&
+                      !!formValues.upstream_model_update_auto_sync_enabled
+                    }
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
         </div>
+        {mappingRule && (
+          <div className='space-y-2 text-sm'>
+            <p>
+              {mappingRule.enabled
+                ? t('Automatic mapping')
+                : t('Mapping rule paused')}{' '}
+              · {mappingRule.type} ·{' '}
+              {mappingRule.value ??
+                mappingRule.values?.join(', ') ??
+                [mappingRule.find, mappingRule.replace_with].join(' → ')}
+            </p>
+            {(!upstreamModelUpdateCheckEnabled ||
+              !formValues.upstream_model_update_auto_sync_enabled) && (
+              <p className='text-muted-foreground'>
+                {t(
+                  'Enable periodic checks and auto sync to publish future aliases automatically.'
+                )}
+              </p>
+            )}
+            <div className='flex flex-wrap gap-2'>
+              {ruleDraft ? (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  onClick={() => changeRuleDraft(null)}
+                >
+                  {t('Discard rule preview')}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={!canManageMappings}
+                    onClick={() =>
+                      setBatchMapping({ source: 'upstream', edit: true })
+                    }
+                  >
+                    {mappingRule.enabled ? t('Edit rule') : t('Resume rule')}
+                  </Button>
+                  {mappingRule.enabled && (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      onClick={() =>
+                        form.setValue(
+                          'upstream_model_mapping_rule',
+                          { ...mappingRule, enabled: false },
+                          { shouldDirty: true }
+                        )
+                      }
+                    >
+                      {t('Pause rule')}
+                    </Button>
+                  )}
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    onClick={() =>
+                      form.setValue('upstream_model_mapping_rule', null, {
+                        shouldDirty: true,
+                      })
+                    }
+                  >
+                    {t('Remove rule and keep manual mappings')}
+                  </Button>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    onClick={() => setRestoreRule(true)}
+                  >
+                    {t('Restore upstream names')}
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
         <FormField
           control={form.control}
           name='upstream_model_update_ignored_models'
@@ -2545,6 +2958,7 @@ export function ChannelMutateDrawer({
                     'e.g., gpt-4.1-nano,regex:^claude-.*$,regex:^sora-.*$'
                   )}
                   {...field}
+                  disabled={!!ruleDraft}
                 />
               </FormControl>
               <FormDescription>
@@ -2664,9 +3078,15 @@ export function ChannelMutateDrawer({
             </div>
             <FormControl>
               <ModelMappingEditor
+                {...management}
                 value={field.value || ''}
                 onChange={field.onChange}
-                disabled={isSubmitting}
+                disabled={
+                  isSubmitting ||
+                  !!ruleDraft ||
+                  (sensitiveLocked &&
+                    !!channelData?.data?.model_mapping_managed)
+                }
                 sourceModelOptions={currentModelsArray}
                 targetModelOptions={modelOptions.map((option) => option.value)}
                 onBatchAdd={
@@ -3329,7 +3749,20 @@ export function ChannelMutateDrawer({
     <div className='scroll-mt-4'>
       <ChannelModelsSection>
         <div className='space-y-5'>
-          <div className='border-border/60 bg-muted/10 rounded-lg border p-4'>
+          {ruleDraft && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => changeRuleDraft(null)}
+            >
+              {t('Discard rule preview')}
+            </Button>
+          )}
+          <div
+            inert={!!ruleDraft}
+            className='border-border/60 bg-muted/10 rounded-lg border p-4 inert:opacity-60'
+          >
             {currentType === CHANNEL_TYPE_NEW_API &&
               canBindTaskPlugin &&
               taskPluginOptionsQuery.isSuccess &&
@@ -3571,7 +4004,18 @@ export function ChannelMutateDrawer({
                             ? initialModelsRef.current
                             : currentModelsArray
                         }
-                        onChange={handleModelsChange}
+                        onChange={(selected) => {
+                          const added = selected.filter(
+                            (m) =>
+                              !currentModelsArray.includes(m) &&
+                              upstreamModelList.includes(m)
+                          )
+                          if (mappingRule?.enabled && added.length) {
+                            void previewRule(mappingRule, added)
+                            return
+                          }
+                          handleModelsChange(selected)
+                        }}
                         showChanges={isEditing}
                         redirectModels={redirectModelList}
                         redirectSourceModels={redirectModelKeyList}
@@ -3606,6 +4050,11 @@ export function ChannelMutateDrawer({
                             type='button'
                             variant='outline'
                             size='sm'
+                            disabled={
+                              !!ruleDraft ||
+                              (sensitiveLocked &&
+                                !!channelData?.data?.model_mapping_managed)
+                            }
                             onClick={() =>
                               setBatchMapping({
                                 source: 'upstream',
@@ -5383,6 +5832,7 @@ export function ChannelMutateDrawer({
           </SheetFooter>
           {redirectPanelActive && redirectPanelPlacement && (
             <ModelRedirectPanel
+              {...management}
               defaultPosition={{
                 x: redirectPanelPlacement.x,
                 y: redirectPanelPlacement.y,
@@ -5409,7 +5859,11 @@ export function ChannelMutateDrawer({
               ]}
               draftRequest={mappingDraftRequest}
               onDraftRequestHandled={() => setMappingDraftRequest(null)}
-              disabled={isSubmitting}
+              disabled={
+                isSubmitting ||
+                !!ruleDraft ||
+                (sensitiveLocked && !!channelData?.data?.model_mapping_managed)
+              }
             />
           )}
         </SheetContent>
@@ -5429,12 +5883,101 @@ export function ChannelMutateDrawer({
         />
       )}
 
+      {open && pendingRule && (
+        <ConfirmDialog
+          open
+          title={t('Review automatic mappings')}
+          desc={t(
+            'Review alias pricing and token model restrictions before publishing.'
+          )}
+          onOpenChange={(next) => {
+            if (!next) setPendingRule(null)
+          }}
+          confirmText={t('Apply rule')}
+          disabled={
+            !pendingRule.preview.state.models.length ||
+            (!!pendingRule.selected &&
+              !Object.keys(pendingRule.preview.plan.aliases).length) ||
+            pendingRule.preview.passthrough ||
+            formValues.pass_through_body_enabled
+          }
+          handleConfirm={() => changeRuleDraft(pendingRule)}
+        >
+          <div className='max-h-[50vh] space-y-2 overflow-auto text-sm break-all'>
+            {Object.entries(pendingRule.preview.plan.aliases).map(
+              ([target, alias]) => (
+                <div key={target}>
+                  {alias} → {target}
+                </div>
+              )
+            )}
+            {currentModelsArray
+              .filter((m) => !pendingRule.preview.state.models.includes(m))
+              .map((m) => (
+                <div key={m}>− {m}</div>
+              ))}
+            {!!pendingRule.preview.plan.conflicts?.length && (
+              <p>
+                {t('Mapping conflicts')} ·{' '}
+                {pendingRule.preview.plan.conflicts.join(', ')}
+              </p>
+            )}
+            {!!pendingRule.preview.plan.ignored?.length && (
+              <p>
+                {t('Ignored upstream models')} ·{' '}
+                {pendingRule.preview.plan.ignored.join(', ')}
+              </p>
+            )}
+            {!!pendingRule.preview.unpriced?.length && (
+              <p>
+                {t('Aliases without pricing')} ·{' '}
+                {pendingRule.preview.unpriced.join(', ')}
+              </p>
+            )}
+            {(pendingRule.preview.passthrough ||
+              formValues.pass_through_body_enabled) && (
+              <p>
+                {t(
+                  'Disable request body passthrough before tracking model mappings'
+                )}
+              </p>
+            )}
+            {!pendingRule.preview.state.models.length && (
+              <p>{t('No models selected')}</p>
+            )}
+          </div>
+        </ConfirmDialog>
+      )}
+      <ConfirmDialog
+        open={restoreRule}
+        onOpenChange={setRestoreRule}
+        destructive
+        title={t('Restore upstream names')}
+        desc={t(
+          'Saving will replace automatic aliases with their original upstream names. Manual and batch mappings are preserved.'
+        )}
+        handleConfirm={() => {
+          form.setValue('upstream_model_mapping_rule', null, {
+            shouldDirty: true,
+          })
+          setMappingActions([
+            ...(form.getValues('mapping_actions') ?? []),
+            { action: 'restore' },
+          ])
+          setRestoreRule(false)
+        }}
+      />
       {open && batchMapping && (
         <ModelMappingBatchDialog
           open
           upstreamModels={upstreamModelList}
           channelModels={currentModelsArray}
           initialSource={batchMapping.source}
+          canManage={canManageMappings}
+          onFetch={handleFetchModels}
+          existingRule={
+            batchMapping.edit ? (mappingRule ?? undefined) : undefined
+          }
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setBatchMapping(null)
           }}

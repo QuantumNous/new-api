@@ -154,6 +154,19 @@ test('category headers keep a transparent background while expanding and collaps
   )
 })
 
+test('select all includes the whole list without losing existing selections', async () => {
+  const user = userEvent.setup()
+  render(<InlineSelection />)
+  await user.click(screen.getByRole('button', { name: 'Select all' }))
+  const selected = screen.getByLabelText('Selected models')
+  expect(selected.textContent?.split(',').sort()).toEqual([
+    'another-model',
+    'gpt-one',
+    'gpt-two',
+    'manual-model',
+  ])
+})
+
 test('the matching-model action only appears for a nonblank search and disappears when cleared', async () => {
   const user = userEvent.setup()
   render(<InlineSelection />)

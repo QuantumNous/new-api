@@ -367,6 +367,27 @@ export async function updateChannelBalance(
   return res.data
 }
 
+export async function previewModelMapping(data: {
+  channel_id?: number
+  models: string
+  model_mapping: string
+  rule: import('./types').UpstreamModelMappingRule
+  upstream_models: string[]
+  selected?: string[]
+  ignored_models: string[]
+}) {
+  const res = await api.post<{
+    success: boolean
+    message?: string
+    data: import('./types').ModelMappingPreview
+  }>(
+    '/api/channel/upstream_updates/preview_mapping',
+    data,
+    channelActionConfig()
+  )
+  return requireServerSuccess(res.data).data
+}
+
 /**
  * Fetch available models from upstream provider
  */

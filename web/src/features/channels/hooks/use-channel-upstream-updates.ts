@@ -34,7 +34,26 @@ const upstreamUpdateRequestConfig = {
   skipErrorHandler: true,
 } satisfies ApiRequestConfig
 
-type UpstreamUpdateChannel = { id: number; name?: string }
+type UpstreamUpdateChannel = {
+  id: number
+  models?: string
+  model_mapping?: string | null
+  keep_original?: boolean
+  name?: string
+  model_mapping_managed?: string | null
+}
+
+type UpstreamPreview = UpstreamUpdateResponse<{
+  model_mapping_managed?: string | null
+  models: string
+  model_mapping?: string | null
+  keep_original?: boolean
+  managed_targets?: Record<string, string>
+  aliases?: Record<string, string>
+  conflicts?: string[]
+  add_models: string[] | null
+  remove_models: string[] | null
+}>
 
 type UpstreamUpdateResult = {
   addedModels: string[]
@@ -56,6 +75,11 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   const [channel, setChannel] = useState<UpstreamUpdateChannel | null>(null)
   const [addModels, setAddModels] = useState<string[]>([])
   const [removeModels, setRemoveModels] = useState<string[]>([])
+  const [managedTargets, setManagedTargets] = useState<Record<string, string>>(
+    {}
+  )
+  const [aliases, setAliases] = useState<Record<string, string>>({})
+  const [conflicts, setConflicts] = useState<string[]>([])
   const [preferredTab, setPreferredTab] = useState<'add' | 'remove'>('add')
   const [applyLoading, setApplyLoading] = useState(false)
   const [detectLoading, setDetectLoading] = useState(false)
@@ -64,38 +88,14 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   const [result, setResult] = useState<UpstreamUpdateResult | null>(null)
   const [previewVersion, setPreviewVersion] = useState(0)
   const [detectAllLoading, setDetectAllLoading] = useState(false)
+  const [confirmApplyAll, setConfirmApplyAll] = useState(false)
+  const [pendingTab, setPendingTab] = useState<'add' | 'remove'>()
   const [applyAllLoading, setApplyAllLoading] = useState(false)
 
   const applyRef = useRef(false)
   const previewRequestRef = useRef(0)
   const detectAllRef = useRef(false)
   const applyAllRef = useRef(false)
-
-  const openModal = useCallback(
-    (
-      record: UpstreamUpdateChannel | null,
-      pendingAdd: string[] = [],
-      pendingRemove: string[] = [],
-      tab: 'add' | 'remove' = 'add'
-    ) => {
-      if (applyRef.current) return
-      const normAdd = normalizeModelList(pendingAdd)
-      const normRemove = normalizeModelList(pendingRemove)
-      if (!record?.id) return
-      previewRequestRef.current += 1
-      setPreviewVersion((version) => version + 1)
-      setDetectLoading(false)
-      setDetectError(null)
-      setApplyError(null)
-      setResult(null)
-      setChannel(record)
-      setAddModels(normAdd)
-      setRemoveModels(normRemove)
-      setPreferredTab(tab)
-      setShowModal(true)
-    },
-    []
-  )
 
   const closeModal = useCallback(() => {
     if (applyRef.current) return
@@ -141,6 +141,8 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       try {
         const res = await api.post<
           UpstreamUpdateResponse<{
+            published_models?: string[]
+            unpublished_models?: string[]
             added_models: string[] | null
             removed_models: string[] | null
             remaining_models: string[] | null
@@ -153,6 +155,16 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
             add_models: normSelectedAdd,
             ignore_models: [],
             remove_models: normSelectedRemove,
+            managed_targets: managedTargets,
+            aliases,
+            ...(channel.models !== undefined && {
+              preview: {
+                models: channel.models,
+                model_mapping: channel.model_mapping,
+                model_mapping_managed: channel.model_mapping_managed,
+                keep_original: !!channel.keep_original,
+              },
+            }),
           },
           upstreamUpdateRequestConfig
         )
@@ -161,8 +173,12 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
         }
         const data = res.data.data
         setResult({
-          addedModels: normalizeModelList(data.added_models ?? []),
-          removedModels: normalizeModelList(data.removed_models ?? []),
+          addedModels: normalizeModelList(
+            data.published_models ?? data.added_models ?? []
+          ),
+          removedModels: normalizeModelList(
+            data.unpublished_models ?? data.removed_models ?? []
+          ),
           remainingModels: normalizeModelList(data.remaining_models ?? []),
           remainingRemoveModels: normalizeModelList(
             data.remaining_remove_models ?? []
@@ -182,6 +198,8 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       channel,
       addModels,
       removeModels,
+      managedTargets,
+      aliases,
       detectLoading,
       detectError,
       applyError,
@@ -223,14 +241,16 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       handleServerError(e, t('Batch processing failed'))
     } finally {
       applyAllRef.current = false
+      setConfirmApplyAll(false)
       setApplyAllLoading(false)
     }
   }, [refresh, t])
 
-  const detectChannelUpdates = useCallback(
-    async (ch: UpstreamUpdateChannel | null) => {
+  const loadPreview = useCallback(
+    async (ch: UpstreamUpdateChannel | null, tab?: 'add' | 'remove') => {
       if (applyRef.current || !ch?.id) return
       const requestId = ++previewRequestRef.current
+      setPendingTab(tab)
       setChannel(ch)
       setShowModal(true)
       setDetectLoading(true)
@@ -240,24 +260,36 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       setAddModels([])
       setRemoveModels([])
       try {
-        const res = await api.post<
-          UpstreamUpdateResponse<{
-            add_models: string[] | null
-            remove_models: string[] | null
-          }>
-        >(
-          '/api/channel/upstream_updates/detect',
-          { id: ch.id },
-          upstreamUpdateRequestConfig
-        )
+        // A list row may omit private channel settings. Read the saved
+        // preview without starting a new upstream check.
+        const res = tab
+          ? await api.get<UpstreamPreview>(
+              `/api/channel/upstream_updates/pending/${ch.id}`,
+              upstreamUpdateRequestConfig
+            )
+          : await api.post<UpstreamPreview>(
+              '/api/channel/upstream_updates/detect',
+              { id: ch.id },
+              upstreamUpdateRequestConfig
+            )
         if (requestId !== previewRequestRef.current) return
         if (!res.data?.success || !res.data.data) {
           throw createServerError(res.data, t('Detection failed'))
         }
+        setChannel({
+          ...ch,
+          models: res.data.data.models ?? ch.models,
+          model_mapping: res.data.data.model_mapping,
+          keep_original: res.data.data.keep_original,
+          model_mapping_managed: res.data.data.model_mapping_managed,
+        })
+        setManagedTargets(res.data.data.managed_targets ?? {})
+        setAliases(res.data.data.aliases ?? {})
+        setConflicts(res.data.data.conflicts ?? [])
         const added = normalizeModelList(res.data.data.add_models ?? [])
         setAddModels(added)
         setRemoveModels(normalizeModelList(res.data.data.remove_models ?? []))
-        setPreferredTab(added.length ? 'add' : 'remove')
+        setPreferredTab(tab ?? (added.length ? 'add' : 'remove'))
         setPreviewVersion((version) => version + 1)
       } catch (error: unknown) {
         if (requestId !== previewRequestRef.current) return
@@ -306,6 +338,9 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   return useMemo(
     () => ({
       showModal,
+      managedTargets,
+      aliases,
+      conflicts,
       channel,
       addModels,
       removeModels,
@@ -318,15 +353,20 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       previewVersion,
       detectAllLoading,
       applyAllLoading,
-      openModal,
+      pendingTab,
+      confirmApplyAll,
       closeModal,
       applyUpdates,
       applyAllUpdates,
-      detectChannelUpdates,
+      loadPreview,
+      setConfirmApplyAll,
       detectAllUpdates,
     }),
     [
       showModal,
+      managedTargets,
+      aliases,
+      conflicts,
       channel,
       addModels,
       removeModels,
@@ -339,11 +379,12 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       previewVersion,
       detectAllLoading,
       applyAllLoading,
-      openModal,
+      pendingTab,
+      confirmApplyAll,
       closeModal,
       applyUpdates,
       applyAllUpdates,
-      detectChannelUpdates,
+      loadPreview,
       detectAllUpdates,
     ]
   )

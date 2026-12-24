@@ -26,26 +26,27 @@ import (
 )
 
 type Channel struct {
-	Id                 int     `json:"id"`
-	Type               int     `json:"type" gorm:"default:0"`
-	Key                string  `json:"key" gorm:"not null"`
-	OpenAIOrganization *string `json:"openai_organization"`
-	TestModel          *string `json:"test_model"`
-	Status             int     `json:"status" gorm:"default:1"`
-	Name               string  `json:"name" gorm:"index"`
-	Weight             *uint   `json:"weight" gorm:"default:0"`
-	CreatedTime        int64   `json:"created_time" gorm:"bigint"`
-	TestTime           int64   `json:"test_time" gorm:"bigint"`
-	ResponseTime       int     `json:"response_time"` // in milliseconds
-	BaseURL            *string `json:"base_url" gorm:"column:base_url;default:''"`
-	Other              string  `json:"other"`
-	Balance            float64 `json:"balance"` // in USD
-	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
-	Models             string  `json:"models"`
-	Group              string  `json:"group" gorm:"type:varchar(64);default:'default'"`
-	UsedQuota          int64   `json:"used_quota" gorm:"bigint;default:0"`
-	ModelMapping       *string `json:"model_mapping" gorm:"type:text"`
-	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
+	Id                  int     `json:"id"`
+	Type                int     `json:"type" gorm:"default:0"`
+	Key                 string  `json:"key" gorm:"not null"`
+	OpenAIOrganization  *string `json:"openai_organization"`
+	TestModel           *string `json:"test_model"`
+	Status              int     `json:"status" gorm:"default:1"`
+	Name                string  `json:"name" gorm:"index"`
+	Weight              *uint   `json:"weight" gorm:"default:0"`
+	CreatedTime         int64   `json:"created_time" gorm:"bigint"`
+	TestTime            int64   `json:"test_time" gorm:"bigint"`
+	ResponseTime        int     `json:"response_time"` // in milliseconds
+	BaseURL             *string `json:"base_url" gorm:"column:base_url;default:''"`
+	Other               string  `json:"other"`
+	Balance             float64 `json:"balance"` // in USD
+	BalanceUpdatedTime  int64   `json:"balance_updated_time" gorm:"bigint"`
+	Models              string  `json:"models"`
+	Group               string  `json:"group" gorm:"type:varchar(64);default:'default'"`
+	UsedQuota           int64   `json:"used_quota" gorm:"bigint;default:0"`
+	ModelMapping        *string `json:"model_mapping" gorm:"type:text"`
+	ModelMappingManaged *string `json:"model_mapping_managed,omitempty" gorm:"type:text"`
+
 	StatusCodeMapping *string `json:"status_code_mapping" gorm:"type:varchar(1024);default:''"`
 	Priority          *int64  `json:"priority" gorm:"bigint;default:0"`
 	AutoBan           *int    `json:"auto_ban" gorm:"default:1"`
@@ -55,7 +56,7 @@ type Channel struct {
 	ParamOverride     *string `json:"param_override" gorm:"type:text"`
 	HeaderOverride    *string `json:"header_override" gorm:"type:text"`
 	Remark            *string `json:"remark" gorm:"type:varchar(255)" validate:"max=255"`
-	// add after v0.8.5
+
 	ChannelInfo ChannelInfo `json:"channel_info" gorm:"type:json"`
 
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
@@ -277,8 +278,6 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 			}
 			if !common.MemoryCacheEnabled {
 				_ = channel.SaveChannelInfo()
-			} else {
-				// CacheUpdateChannel(channel)
 			}
 		}()
 		// Start from the saved polling index and look for the next enabled key
@@ -606,61 +605,110 @@ func (channel *Channel) GetStatusCodeMapping() string {
 }
 
 func (channel *Channel) Insert() error {
-	var err error
-	err = DB.Create(channel).Error
-	if err != nil {
-		return err
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(channel).Error; err != nil {
+			return err
+		}
+		return channel.AddAbilities(tx)
+	})
+	if err == nil {
+		BumpSyncTopic(SyncTopicChannels)
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = channel.AddAbilities(nil)
 	return err
 }
 
-// Update writes an edited channel, all but its key: a key changes only through
-// UpdateChannelLocked, so an edit never writes back a key a refresh replaced
-// after the edit read it.
-func (channel *Channel) Update() error {
-	// If this is a multi-key channel, recalculate MultiKeySize based on the stored key list to avoid inconsistency after editing keys
-	if channel.ChannelInfo.IsMultiKey {
-		var keyStr string
-		if existing, err := GetChannelById(channel.Id, true); err == nil {
-			keyStr = existing.Key
+// Update never writes a key from a possibly stale copy.
+func (channel *Channel) Update() error { return channel.UpdateFrom(nil) }
+
+// UpdateFrom commits a form edit without writing a possibly stale key.
+func (channel *Channel) UpdateFrom(before *Channel) error {
+	return channel.UpdateWithLockedKeyChange(before, nil, false)
+}
+
+// UpdateWithLockedKeyChange commits a form edit under the same lock used by credential refresh.
+// Only discovery-dependent edits must reject a refreshed key. Otherwise a key
+// append is recalculated against the latest locked row.
+func (channel *Channel) UpdateWithLockedKeyChange(before *Channel, changeKey func(*Channel) error, discovered bool) error {
+	if changeKey != nil && common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if before != nil {
+			locked, err := lockChannelModelState(tx, before, discovered)
+			if err != nil {
+				return err
+			}
+			current = *locked
+			mode := channel.ChannelInfo.MultiKeyMode
+			channel.ChannelInfo = current.ChannelInfo
+			if mode != before.ChannelInfo.MultiKeyMode {
+				channel.ChannelInfo.MultiKeyMode = mode
+			}
+		} else if err := lockForUpdate(tx).First(&current, channel.Id).Error; err != nil {
+			return err
 		}
-		// Parse the key list (supports newline separation or JSON array)
-		keys := []string{}
-		if keyStr != "" {
-			trimmed := strings.TrimSpace(keyStr)
-			if strings.HasPrefix(trimmed, "[") {
-				var arr []json.RawMessage
-				if err := common.Unmarshal([]byte(trimmed), &arr); err == nil {
-					keys = make([]string, len(arr))
-					for i, v := range arr {
-						keys[i] = string(v)
+		if changeKey != nil {
+			if err := changeKey(&current); err != nil {
+				return err
+			}
+			if err := tx.Model(&Channel{}).Where("id = ?", current.Id).Update("key", current.Key).Error; err != nil {
+				return err
+			}
+		}
+		// If this is a multi-key channel, recalculate MultiKeySize based on the stored key list to avoid inconsistency after editing keys
+		if channel.ChannelInfo.IsMultiKey {
+			keyStr := current.Key
+			// Parse the key list (supports newline separation or JSON array)
+			keys := []string{}
+			if keyStr != "" {
+				trimmed := strings.TrimSpace(keyStr)
+				if strings.HasPrefix(trimmed, "[") {
+					var arr []json.RawMessage
+					if err := common.Unmarshal([]byte(trimmed), &arr); err == nil {
+						keys = make([]string, len(arr))
+						for i, v := range arr {
+							keys[i] = string(v)
+						}
+					}
+				}
+				if len(keys) == 0 { // fallback to newline split
+					keys = strings.Split(strings.Trim(keyStr, "\n"), "\n")
+				}
+			}
+			channel.ChannelInfo.MultiKeySize = len(keys)
+			// Clean up status data that exceeds the new key count to prevent index out of range
+			if channel.ChannelInfo.MultiKeyStatusList != nil {
+				for idx := range channel.ChannelInfo.MultiKeyStatusList {
+					if idx >= channel.ChannelInfo.MultiKeySize {
+						delete(channel.ChannelInfo.MultiKeyStatusList, idx)
 					}
 				}
 			}
-			if len(keys) == 0 { // fallback to newline split
-				keys = strings.Split(strings.Trim(keyStr, "\n"), "\n")
+		}
+		if err := tx.Model(channel).Omit("key", "model_mapping_managed").Updates(channel).Error; err != nil {
+			return err
+		}
+		if before != nil && !sameText(channel.ModelMappingManaged, before.ModelMappingManaged) {
+			if err := tx.Model(channel).Update("model_mapping_managed", channel.ModelMappingManaged).Error; err != nil {
+				return err
 			}
 		}
-		channel.ChannelInfo.MultiKeySize = len(keys)
-		// Clean up status data that exceeds the new key count to prevent index out of range
-		if channel.ChannelInfo.MultiKeyStatusList != nil {
-			for idx := range channel.ChannelInfo.MultiKeyStatusList {
-				if idx >= channel.ChannelInfo.MultiKeySize {
-					delete(channel.ChannelInfo.MultiKeyStatusList, idx)
-				}
-			}
+		current = Channel{}
+		if err := tx.First(&current, channel.Id).Error; err != nil {
+			return err
 		}
+		*channel = current
+		return channel.UpdateAbilities(tx)
+	})
+	if err == nil {
+		if changeKey != nil {
+			CacheUpdateChannelKey(channel.Id, channel.Key)
+		}
+		BumpSyncTopic(SyncTopicChannels)
 	}
-	var err error
-	err = DB.Model(channel).Omit("key").Updates(channel).Error
-	if err != nil {
-		return err
-	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
 	return err
 }
 
@@ -908,8 +956,6 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			if beforeStatus != channelCache.Status {
 				CacheUpdateChannelStatus(channelId, channelCache.Status)
 			}
-			//CacheUpdateChannel(channelCache)
-			//return true
 		} else {
 			// 如果缓存渠道存在，且状态已是目标状态，直接返回
 			if channelCache.Status == status {
@@ -1020,14 +1066,12 @@ func DisableChannelByTag(tag string) error {
 	return err
 }
 
-func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {
+func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string, canEditSensitive bool) error {
 	updateData := Channel{}
 	shouldReCreateAbilities := false
-	updatedTag := tag
 	// 如果 newTag 不为空且不等于 tag，则更新 tag
 	if newTag != nil && *newTag != tag {
 		updateData.Tag = newTag
-		updatedTag = *newTag
 	}
 	if modelMapping != nil {
 		updateData.ModelMapping = modelMapping
@@ -1053,28 +1097,48 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
-	if err != nil {
-		return err
-	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	if shouldReCreateAbilities {
-		channels, err := GetChannelsByTag(updatedTag, false, false)
-		if err == nil {
-			for _, channel := range channels {
-				err = channel.UpdateAbilities(nil)
-				if err != nil {
-					common.SysLog(common.LogText("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var channels []Channel
+		if err := lockForUpdate(tx).Where("tag = ?", tag).Order("id").Find(&channels).Error; err != nil {
+			return err
+		}
+		if !canEditSensitive {
+			for i := range channels {
+				if channels[i].ChangesManagedMapping(updateData.Models, modelMapping) {
+					return common.NewMessage("Unauthorized, insufficient privileges")
 				}
 			}
 		}
-	} else {
-		err := UpdateAbilityByTag(tag, newTag, priority, weight)
-		if err != nil {
-			return err
+		for i := range channels {
+			ch := &channels[i]
+			if err := tx.Model(&Channel{}).Where("id = ?", ch.Id).Updates(updateData).Error; err != nil {
+				return err
+			}
+			if (modelMapping != nil || updateData.Models != "") && ch.ModelMappingManaged != nil {
+				names := updateData.Models
+				if names == "" {
+					names = ch.Models
+				}
+				if err := ch.ReconcileModelList(tx, names, modelMapping); err != nil {
+					return err
+				}
+			}
+			if shouldReCreateAbilities || newTag != nil || priority != nil || weight != nil {
+				var current Channel
+				if err := tx.First(&current, ch.Id).Error; err != nil {
+					return err
+				}
+				if err := current.UpdateAbilities(tx); err != nil {
+					return err
+				}
+			}
 		}
+		return nil
+	})
+	if err == nil {
+		BumpSyncTopic(SyncTopicChannels)
 	}
-	return nil
+	return err
 }
 
 func UpdateChannelUsedQuota(id int, quota int) {

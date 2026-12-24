@@ -168,7 +168,8 @@ func FetchCodexModels(
 	for _, item := range result.Models {
 		slug := strings.TrimSpace(item.Slug)
 		if slug == "" {
-			continue
+			// A truncated catalog cannot safely establish which models disappeared.
+			return resp.StatusCode, nil, fmt.Errorf("Invalid upstream model name")
 		}
 		if _, ok := seen[slug]; ok {
 			continue

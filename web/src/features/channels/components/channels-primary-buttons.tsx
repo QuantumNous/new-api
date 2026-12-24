@@ -247,7 +247,7 @@ export function ChannelsPrimaryButtons() {
             </DropdownMenuItem>
 
             <DropdownMenuItem
-              onClick={() => upstream.applyAllUpdates()}
+              onClick={() => upstream.setConfirmApplyAll(true)}
               disabled={upstream.applyAllLoading}
             >
               {t('Apply All Upstream Updates')}

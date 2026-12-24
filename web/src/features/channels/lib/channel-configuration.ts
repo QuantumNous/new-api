@@ -100,6 +100,8 @@ const CONFIGURATION_BLOCKS = {
     fields: [
       'upstream_model_update_check_enabled',
       'upstream_model_update_auto_sync_enabled',
+      'upstream_model_mapping_rule',
+      'upstream_model_update_auto_remove_managed',
       'upstream_model_update_ignored_models',
     ],
   },
@@ -205,6 +207,7 @@ export function getChannelConfigurationState(
       Boolean(
         values.upstream_model_update_check_enabled ||
         values.upstream_model_update_auto_sync_enabled ||
+        values.upstream_model_mapping_rule ||
         values.upstream_model_update_ignored_models?.trim()
       ),
     internalNotes: Boolean(values.tag?.trim() || values.remark?.trim()),

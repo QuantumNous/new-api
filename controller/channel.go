@@ -818,6 +818,7 @@ func RefreshCodexChannelCredential(c *gin.Context) {
 }
 
 type AddChannelRequest struct {
+	MappingActions            []ModelMappingAction  `json:"mapping_actions,omitempty"`
 	Mode                      string                `json:"mode"`
 	MultiKeyMode              constant.MultiKeyMode `json:"multi_key_mode"`
 	BatchAddSetKeyPrefix2Name bool                  `json:"batch_add_set_key_prefix_2_name"`
@@ -978,6 +979,12 @@ func AddChannel(c *gin.Context) {
 		service.PluginLoginNeededStatus(addChannelRequest.Channel)
 		channels = append(channels, *addChannelRequest.Channel)
 		channelInputIndices = append(channelInputIndices, nil)
+	}
+	for i := range channels {
+		if err := prepareChannelModelEdit(&channels[i], &model.Channel{}, addChannelRequest.MappingActions); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	err = model.BatchInsertChannels(channels)
 	if err != nil {
@@ -1164,8 +1171,8 @@ func EditTagChannels(c *gin.Context) {
 		common.ApiErrorT(c, "Tag cannot be empty")
 		return
 	}
-	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	canEditSensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) && !canEditSensitive {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
 	}
@@ -1185,7 +1192,7 @@ func EditTagChannels(c *gin.Context) {
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
 	}
-	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
+	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride, canEditSensitive)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1241,6 +1248,7 @@ func DeleteChannelBatch(c *gin.Context) {
 }
 
 type PatchChannel struct {
+	MappingActions []ModelMappingAction `json:"mapping_actions,omitempty"`
 	model.Channel
 	MultiKeyMode *string `json:"multi_key_mode"`
 	KeyMode      *string `json:"key_mode"` // 多key模式下密钥覆盖或者追加
@@ -1459,11 +1467,53 @@ func UpdateChannel(c *gin.Context) {
 			return
 		}
 	}
+	edit := *originChannel
+	edit.Type, edit.Key = keptType, keptKey
+	if channel.Models != "" || (requestData["models"] != nil && slices.ContainsFunc(channel.MappingActions, func(action ModelMappingAction) bool { return action.Action == "apply_rule" })) {
+		edit.Models = channel.Models
+	}
+	if channel.ModelMapping != nil {
+		edit.ModelMapping = channel.ModelMapping
+	}
+	if channel.OtherSettings != "" {
+		edit.OtherSettings = channel.OtherSettings
+	}
+	if channel.Setting != nil {
+		edit.Setting = channel.Setting
+	}
+	if channel.BaseURL != nil {
+		edit.BaseURL = channel.BaseURL
+	}
+	if channel.HeaderOverride != nil {
+		edit.HeaderOverride = channel.HeaderOverride
+	}
+	if channel.Other != "" {
+		edit.Other = channel.Other
+	}
+	if err := prepareChannelModelEdit(&edit, originChannel, channel.MappingActions); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if !keyChanged && keptType == constant.ChannelTypeCodex {
+		// Model discovery may have refreshed the stored key while preparing this edit.
+		originChannel.Key = edit.Key
+	}
+	channel.ModelMappingManaged = edit.ModelMappingManaged
+	if edit.OtherSettings != originChannel.OtherSettings || channel.OtherSettings != "" {
+		channel.OtherSettings = edit.OtherSettings
+	}
+	if channel.Models != "" || edit.Models != originChannel.Models {
+		channel.Models = edit.Models
+	}
+	if channel.ModelMapping != nil || !equalStringPtr(edit.ModelMapping, originChannel.ModelMapping) {
+		channel.ModelMapping = edit.ModelMapping
+	}
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
+	var changeKey func(*model.Channel) error
 	if keyChanged {
-		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+		changeKey = func(stored *model.Channel) error {
 			next, err := nextKey(stored.Key)
 			if err != nil {
 				return err
@@ -1471,16 +1521,11 @@ func UpdateChannel(c *gin.Context) {
 			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
 				return err
 			}
-			keyBefore, stored.Key = stored.Key, next
+			keyBefore, keyAfter, stored.Key = stored.Key, next, next
 			return nil
-		})
-		if err != nil {
-			common.ApiError(c, err)
-			return
 		}
-		keyAfter = stored.Key
 	}
-	err = channel.Update()
+	err = channel.UpdateWithLockedKeyChange(originChannel, changeKey, len(channel.MappingActions) > 0)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1494,6 +1539,12 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// 记录变更的字段名（语言无关的字段标识），密钥仅记录"已更换"绝不记录内容。
 	changedFields := make([]string, 0)
+	if !equalStringPtr(channel.ModelMappingManaged, originChannel.ModelMappingManaged) {
+		changedFields = append(changedFields, "model_mapping_managed")
+	}
+	if !equalStringPtr(channel.ModelMapping, originChannel.ModelMapping) {
+		changedFields = append(changedFields, "model_mapping")
+	}
 	if channel.Models != originChannel.Models {
 		changedFields = append(changedFields, "models")
 	}
@@ -1888,6 +1939,13 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	cloneSettings, err := clone.ReadChannelSettings()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	model.ResetMappingDetection(&cloneSettings)
+	clone.SetOtherSettings(cloneSettings)
 	clone.TestTime = 0
 	clone.ResponseTime = 0
 	if resetBalance {

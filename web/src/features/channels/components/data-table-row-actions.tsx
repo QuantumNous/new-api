@@ -305,9 +305,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
           {/* Detect Upstream Updates (only for fetchable channel types) */}
           {modelFetchable && (
-            <DropdownMenuItem
-              onClick={() => upstream.detectChannelUpdates(channel)}
-            >
+            <DropdownMenuItem onClick={() => upstream.loadPreview(channel)}>
               {t('Upstream Updates')}
               <DropdownMenuShortcut>
                 <RefreshCw size={16} />
