@@ -30,12 +30,13 @@ var (
 	batchUpdateMu     sync.Mutex
 	batchUpdateStores = make(map[batchRow]batchDelta)
 	writingBatch      map[batchRow]batchDelta
-	walletWaiters     = make(map[int]chan struct{})
+	batchGeneration   uint64
 )
 
 // The periodic writer and the final flush run on the same goroutine. A stop
-// request lets any in-flight SQL finish before taking the last snapshot.
+// request cancels periodic SQL so the final flush has its own time budget.
 func InitBatchUpdater() func(context.Context) error {
+	periodic, cancel := context.WithCancel(context.Background())
 	stop := make(chan context.Context, 1)
 	done := make(chan error, 1)
 	ticker := time.NewTicker(time.Duration(max(1, common.BatchUpdateInterval)) * time.Second)
@@ -44,7 +45,7 @@ func InitBatchUpdater() func(context.Context) error {
 		for {
 			select {
 			case <-ticker.C:
-				if err := batchUpdate(); err != nil {
+				if err := errors.Join(flushBatch(periodic)); err != nil && periodic.Err() == nil {
 					common.SysError(common.LogText("batch update failed: %v", err))
 				}
 			case ctx := <-stop:
@@ -55,6 +56,7 @@ func InitBatchUpdater() func(context.Context) error {
 	})
 	return func(ctx context.Context) error {
 		stop <- ctx
+		cancel()
 		select {
 		case err := <-done:
 			return err
@@ -104,8 +106,6 @@ func sumBatchDelta(kind, id, old, value int) int {
 	return sum
 }
 
-func batchUpdate() error { return errors.Join(flushBatch(context.Background())) }
-
 // Only rolled-back rows rejoin the queue. Keep an uncertain commit visible
 // even when every retryable row eventually succeeds.
 func drainBatch(ctx context.Context) error {
@@ -141,6 +141,7 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 	}
 	rows := batchUpdateStores
 	writingBatch = rows
+	batchGeneration++
 	batchUpdateStores = make(map[batchRow]batchDelta)
 	batchUpdateMu.Unlock()
 
@@ -159,6 +160,9 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 			case BatchUpdateTypeUserQuota:
 				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.requests)
 			}
+			if err == nil {
+				err = ctx.Err()
+			}
 			committing = err == nil
 			return err
 		})
@@ -169,12 +173,6 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 		}
 		if err != nil && !committing {
 			mergeBatchDelta(row, delta)
-		}
-		if row.kind == BatchUpdateTypeUserQuota {
-			if done := walletWaiters[row.id]; done != nil {
-				delete(walletWaiters, row.id)
-				close(done)
-			}
 		}
 		batchUpdateMu.Unlock()
 		if err == nil {

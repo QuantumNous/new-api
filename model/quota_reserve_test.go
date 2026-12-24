@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -58,6 +60,8 @@ func getTokenFromDB(t *testing.T, id int) Token {
 	require.NoError(t, DB.First(&token, id).Error)
 	return token
 }
+
+func batchUpdate() error { return errors.Join(flushBatch(context.Background())) }
 
 func resetBatchUpdateTestState(t *testing.T) {
 	t.Helper()
@@ -395,13 +399,15 @@ func TestBatchReminderAcrossFlush(t *testing.T) {
 	resetBatchUpdateTestState(t)
 	common.BatchUpdateEnabled = true
 	user := createReserveTestUser(t, 1000)
-	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -75)
-	// Both the first read and its retry cross a flush of this wallet.
+	// Start with an empty queue. Both the first read and its retry cross a flush.
 	const name = "test:flush_after_wallet_read"
 	flushed := 0
 	require.NoError(t, DB.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
 		if tx.Statement.Table == "users" && flushed < 2 {
 			flushed++
+			if flushed == 1 {
+				addNewRecord(BatchUpdateTypeUserQuota, user.Id, -75)
+			}
 			tx.AddError(batchUpdate())
 			if flushed == 1 {
 				addNewRecord(BatchUpdateTypeUserQuota, user.Id, -25)
@@ -413,6 +419,53 @@ func TestBatchReminderAcrossFlush(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, flushed)
 	assert.Equal(t, 900, balance)
+}
+
+func TestBatchShutdownInterruptsPeriodicWrite(t *testing.T) {
+	resetBatchUpdateTestState(t)
+	// Cancelling a transaction can discard its connection and an in-memory DB.
+	original, interval := DB, common.BatchUpdateInterval
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "batch.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		DB, common.BatchUpdateInterval = original, interval
+		_ = sqlDB.Close()
+	})
+	DB, common.BatchUpdateInterval = db, 1
+	common.BatchUpdateEnabled = true
+	require.NoError(t, db.AutoMigrate(&User{}))
+	a, b := createReserveTestUser(t, 1000), createReserveTestUser(t, 1000)
+
+	entered := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:hold_periodic_write", func(tx *gorm.DB) {
+		select {
+		case <-entered:
+			return
+		default:
+			close(entered)
+		}
+		select {
+		case <-tx.Statement.Context.Done():
+			tx.AddError(tx.Statement.Context.Err())
+		case <-ctx.Done():
+			tx.AddError(ctx.Err())
+		}
+	}))
+	addNewRecord(BatchUpdateTypeUserQuota, a.Id, -90)
+	stop := InitBatchUpdater()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("periodic write did not start")
+	}
+	addNewRecord(BatchUpdateTypeUserQuota, b.Id, -80)
+	require.NoError(t, stop(ctx))
+	assert.Equal(t, 910, getUserQuotaFromDB(t, a.Id))
+	assert.Equal(t, 920, getUserQuotaFromDB(t, b.Id))
 }
 
 func TestBatchShutdownPersistsFinalCharge(t *testing.T) {

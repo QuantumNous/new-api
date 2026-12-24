@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -19,6 +20,9 @@ func quotaReminderKey(userId int) string {
 	return fmt.Sprintf("quota_reminded:%d", userId)
 }
 
+// An optional reminder must not hold up a completed credit or use a stale balance.
+var ErrQuotaReminderBusy = errors.New("wallet is being flushed")
+
 // GetSettledUserQuota returns the wallet balance after settlement. When Redis
 // is enabled the cache is updated synchronously by quota mutations; when Redis
 // is disabled and batch updates are enabled, pending unflushed deltas are added
@@ -28,38 +32,30 @@ func GetSettledUserQuota(userId int) (int, error) {
 		return GetUserQuota(userId, false)
 	}
 	row := batchRow{BatchUpdateTypeUserQuota, userId}
-	for {
+	// A flush can start and finish during the SELECT even when this wallet
+	// had no queued delta. Use only a read from a stable batch generation.
+	for range 3 {
 		batchUpdateMu.Lock()
-		// SQL may already reflect this debit before the writer retires it.
-		// Only a reminder for this wallet needs to wait for the result.
-		if writingBatch[row].quota != 0 {
-			done := walletWaiters[userId]
-			if done == nil {
-				done = make(chan struct{})
-				walletWaiters[userId] = done
-			}
-			batchUpdateMu.Unlock()
-			<-done
-			continue
-		}
-		source := batchUpdateStores
-		pending := source[row].quota != 0
+		generation := batchGeneration
+		writing := writingBatch[row].quota != 0
 		batchUpdateMu.Unlock()
+		if writing {
+			return 0, ErrQuotaReminderBusy
+		}
 
 		quota, err := GetUserQuota(userId, true)
 		if err != nil {
 			return 0, err
 		}
 		batchUpdateMu.Lock()
-		_, remains := source[row]
-		writing := writingBatch[row].quota != 0
+		stable := generation == batchGeneration
 		queued := batchUpdateStores[row].quota
 		batchUpdateMu.Unlock()
-		if writing || (pending && !remains) {
-			continue
+		if stable {
+			return sumBatchDelta(row.kind, row.id, quota, queued), nil
 		}
-		return sumBatchDelta(row.kind, row.id, quota, queued), nil
 	}
+	return 0, ErrQuotaReminderBusy
 }
 
 // ClaimWalletQuotaReminder updates the low-balance reminder latch for userId.
