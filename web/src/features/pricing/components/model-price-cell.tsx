@@ -33,7 +33,7 @@ import {
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
-import { taskUsageUnitLabel } from '../lib/task-price-display'
+import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, TokenUnit } from '../types'
 
 export type ModelPriceCellOptions = {
@@ -85,7 +85,7 @@ export function ModelPriceCell(props: {
       currency,
     ]
   )
-  let metrics: Array<{ label: string; value: string }>
+  let metrics: Array<{ key?: string; label: string; value: string }>
   const providerCaption = dynamic?.providerCount
     ? t('{{count}} providers', { count: dynamic.providerCount })
     : ''
@@ -136,9 +136,14 @@ export function ModelPriceCell(props: {
           suffix = `/${t('{{unit}} tokens', { unit: tokenUnitLabel })}`
         }
         return {
+          key: entry.key,
           label:
             entry.labelKind === 'schema'
-              ? entry.shortLabel
+              ? taskPriceLabel(
+                  entry.description,
+                  entry.shortLabel,
+                  i18n.language
+                )
               : t(entry.shortLabel),
           value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
         }
@@ -238,7 +243,7 @@ export function ModelPriceCell(props: {
       >
         {metrics.map((metric) => (
           <span
-            key={metric.label}
+            key={metric.key ?? metric.label}
             className='flex min-w-0 flex-col items-start gap-y-0.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-x-1.5'
           >
             <span

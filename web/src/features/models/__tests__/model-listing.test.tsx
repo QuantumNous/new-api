@@ -24,11 +24,7 @@ import {
   createMemoryHistory,
   RouterProvider,
 } from '@tanstack/react-router'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { createTable, flexRender, getCoreRowModel } from '@tanstack/react-table'
 import {
   render,
   screen,
@@ -96,7 +92,10 @@ function Page() {
 
 function CatalogPrice(props: { model: PricingModel }) {
   const columns = usePricingColumns({ tokenUnit: 'M' })
-  const table = useReactTable({
+  const table = createTable({
+    state: {},
+    onStateChange: vi.fn(),
+    renderFallbackValue: null,
     data: [props.model],
     columns,
     getCoreRowModel: getCoreRowModel(),
@@ -666,6 +665,60 @@ it('shows task tier ranges in the schema unit and converts site currency only on
   expect(button).toHaveTextContent('CNY')
   expect(button).not.toHaveTextContent('¥')
   expect(button).not.toHaveTextContent('1M tokens')
+})
+
+it('labels the default price and shows active provider overrides with their own units', async () => {
+  const provider = {
+    plugin_key: 'video',
+    plugin_name: 'Video provider',
+    configured: 'tier("video", u("duration") * 0.6)',
+    effective: 'tier("video", u("duration") * 0.6)',
+    compatible: true,
+    usage_schema: {
+      duration: {
+        type: 'number' as const,
+        unit: 'second' as const,
+        description: { en: 'Output video price' },
+      },
+    },
+  }
+  await renderList([channel], {
+    pricing: [
+      {
+        model_name: channel.model_name,
+        version: 'v1',
+        configured: {},
+        effective: {
+          'billing_setting.billing_mode': 'tiered_expr',
+          'billing_setting.billing_expr': 'tier("base", u("seconds") * 0)',
+        },
+        usage_schema: { seconds: { type: 'number', unit: 'second' } },
+        plugin_variants: [
+          provider,
+          {
+            ...provider,
+            plugin_key: 'old',
+            plugin_name: 'Removed',
+            stale: true,
+          },
+          {
+            ...provider,
+            plugin_key: 'base',
+            plugin_name: 'Inherited',
+            configured: '',
+          },
+        ],
+      },
+    ],
+  })
+  const button = screen.getByRole('button', {
+    name: 'View pricing for channel-only',
+  })
+  expect(button).toHaveTextContent(/Default price.*0\/s/)
+  expect(button).toHaveTextContent(
+    /Video provider.*Output video price.*0\.6\/s/
+  )
+  expect(button).not.toHaveTextContent(/Removed|Inherited/)
 })
 
 it('opens the effective expression breakdown from the price without creating metadata', async () => {
