@@ -621,17 +621,30 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 	return nil
 }
 
-// GPUStack routes include /v1. Keep any reverse proxy prefix before it.
-func gpuStackBaseURL(raw string) (string, error) {
-	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+// Strip the optional API suffix only on new input. A saved reverse proxy
+// prefix can itself end in /v1, e.g. after entering /gateway/v1/v1.
+func normalizeGPUStackBaseURL(channel, stored *model.Channel) error {
+	channelType := channel.Type
+	if channelType == 0 && stored != nil {
+		channelType = stored.Type
+	}
+	if channelType != constant.ChannelTypeGPUStack {
+		return nil
+	}
+	isStoredGPUStack := stored != nil && stored.Type == constant.ChannelTypeGPUStack
+	if isStoredGPUStack && channel.BaseURL == nil {
+		return nil // A partial update leaves the stored URL untouched.
+	}
+	raw := strings.TrimRight(strings.TrimSpace(channel.GetBaseURL()), "/")
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(raw, "?#") {
-		return "", errors.New("Invalid GPUStack server URL")
+		return common.NewMessage("Invalid GPUStack server URL")
 	}
-	if strings.HasSuffix(u.EscapedPath(), "/v1") {
+	if (!isStoredGPUStack || raw != stored.GetBaseURL()) && strings.HasSuffix(u.EscapedPath(), "/v1") {
 		raw = strings.TrimRight(strings.TrimSuffix(raw, "/v1"), "/")
 	}
-	return raw, nil
+	channel.BaseURL = &raw
+	return nil
 }
 
 // validateChannel 通用的渠道校验函数
@@ -735,16 +748,12 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel.Type == constant.ChannelTypeSGLang && strings.TrimSpace(channel.GetBaseURL()) == "" {
 		return fmt.Errorf("SGLang channel base URL cannot be empty")
 	}
-	if channel.Type == constant.ChannelTypeGPUStack {
-		baseURL, err := gpuStackBaseURL(channel.GetBaseURL())
-		if err != nil {
-			return err
-		}
-		channel.BaseURL = &baseURL
-	}
 
 	// 如果是添加操作，检查 channel 和 key 是否为空
 	if isAdd {
+		if err := normalizeGPUStackBaseURL(channel, nil); err != nil {
+			return err
+		}
 		// A channel of a plugin that logs in may start without a key.
 		if channel.Key == "" && !service.ChannelSupportsPluginLogin(channel) {
 			return fmt.Errorf("channel cannot be empty")
@@ -1309,14 +1318,18 @@ func UpdateChannel(c *gin.Context) {
 
 	baseURLFromPluginDefault := channel.Type == constant.ChannelTypeTaskPlugin &&
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
-	// 使用统一的校验函数
-	if err := validateChannel(&channel.Channel, false); err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := normalizeGPUStackBaseURL(&channel.Channel, originChannel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	// 使用统一的校验函数
+	if err := validateChannel(&channel.Channel, false); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1793,6 +1806,10 @@ func FetchModels(c *gin.Context) {
 				common.ApiError(c, err)
 				return
 			}
+		}
+		if err := normalizeGPUStackBaseURL(channel, nil); err != nil {
+			common.ApiError(c, err)
+			return
 		}
 	}
 

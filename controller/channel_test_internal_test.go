@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -502,25 +503,91 @@ func TestGPUStackDiscovery(t *testing.T) {
 	service.InitHttpClient()
 	assert.Empty(t, constant.GetChannelBaseURL(constant.ChannelTypeGPUStack))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/gpu/v1/models", r.URL.Path)
 		assert.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
-		_, _ = fmt.Fprint(w, `{"data":[{"id":"chat-model"},{"id":"whisper-1"}]}`)
+		// Echo the requested path as a model ID to check preview and saved discovery.
+		_, _ = fmt.Fprintf(w, `{"data":[{"id":%q}]}`, r.URL.Path)
 	}))
 	defer server.Close()
-	for _, suffix := range []string{"/gpu", "/gpu/", "/gpu/v1", "/gpu/v1/"} {
-		c := &model.Channel{Type: constant.ChannelTypeGPUStack, BaseURL: common.GetPointer(server.URL + suffix), Key: "test-token"}
-		ids, err := fetchChannelUpstreamModelIDs(c)
+
+	for _, tc := range []struct{ input, prefix string }{
+		{"/gpu", "/gpu"}, {"/gpu/", "/gpu"}, {"/gpu/v1", "/gpu"},
+		{"/gpu/v1/", "/gpu"}, {"/gpu/v1/v1", "/gpu/v1"},
+	} {
+		ch := &model.Channel{Type: constant.ChannelTypeGPUStack, BaseURL: common.GetPointer(server.URL + tc.input), Key: "test-token"}
+		body, err := common.Marshal(ch)
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{"chat-model", "whisper-1"}, ids)
-		require.NoError(t, validateChannel(c, true))
-		assert.Equal(t, server.URL+"/gpu", c.GetBaseURL())
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(body))
+		FetchModels(ctx)
+		want := tc.prefix + "/v1/models"
+		require.Contains(t, rec.Body.String(), `"data":["`+want+`"]`)
+		require.NoError(t, validateChannel(ch, true))
+		assert.Equal(t, server.URL+tc.prefix, ch.GetBaseURL())
+		ids, err := fetchChannelUpstreamModelIDs(ch)
+		require.NoError(t, err)
+		assert.Equal(t, []string{want}, ids)
 	}
 	for _, url := range []string{"", "   ", "/v1", "file:///tmp", "https://x:y@host", "https://host?key=x", "https://host#fragment"} {
-		c := &model.Channel{Type: constant.ChannelTypeGPUStack, BaseURL: &url, Key: "test-token"}
-		assert.Error(t, validateChannel(c, true))
-		_, err := fetchChannelUpstreamModelIDs(c)
-		assert.Error(t, err)
+		ch := &model.Channel{Type: constant.ChannelTypeGPUStack, BaseURL: &url, Key: "test-token"}
+		assert.Error(t, validateChannel(ch, true))
 	}
+}
+
+func TestGPUStackChannelEdits(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+
+	ch := &model.Channel{
+		Type: constant.ChannelTypeGPUStack, Status: common.ChannelStatusEnabled, Name: "gpu",
+		Key: "test-key", Models: "chat", Group: "default", BaseURL: common.GetPointer("https://host/gpu/v1"),
+	}
+	require.NoError(t, model.DB.Create(ch).Error)
+	for _, tc := range []struct {
+		patch, wantURL string
+		invalid        bool
+	}{
+		{`"type":64,"base_url":"https://host/gpu/v1"`, "https://host/gpu/v1", false},
+		{`"base_url":"https://host/gpu/v1/"`, "https://host/gpu/v1", false},
+		{`"type":64,"name":"renamed"`, "https://host/gpu/v1", false},
+		{`"base_url":"https://new.example/v1"`, "https://new.example", false},
+		{`"base_url":"file:///invalid"`, "https://new.example", true},
+		{`"base_url":""`, "https://new.example", true},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Set("id", 1)
+		ctx.Set("role", common.RoleRootUser)
+		body := fmt.Sprintf(`{"id":%d,%s}`, ch.Id, tc.patch)
+		ctx.Request = httptest.NewRequest(http.MethodPut, "/api/channel/", strings.NewReader(body))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		UpdateChannel(ctx)
+		if tc.invalid {
+			assert.Contains(t, rec.Body.String(), `"success":false`)
+			assert.Contains(t, rec.Body.String(), `"message_key":"Invalid GPUStack server URL"`)
+		} else {
+			require.Contains(t, rec.Body.String(), `"success":true`)
+		}
+		saved, err := model.GetChannelById(ch.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, tc.wantURL, saved.GetBaseURL())
+		assert.Equal(t, ch.Key, saved.Key)
+		assert.Equal(t, ch.Type, saved.Type)
+	}
+}
+
+func TestGPUStackMappingCycleFailsHealthCheck(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	ch := &model.Channel{Type: constant.ChannelTypeGPUStack, Models: "a", ModelMapping: common.GetPointer(`{"a":"b","b":"a"}`)}
+	require.NoError(t, model.DB.Create(ch).Error)
+	result := testChannel(t.Context(), ch, 1, "a", "", false)
+	require.Error(t, result.localErr)
+	require.NotNil(t, result.context)
+	require.NotNil(t, result.newAPIError)
+	assert.Equal(t, relaytypes.ErrorCodeChannelModelMappedError, result.newAPIError.GetErrorCode())
+	summary := testChannelForHealthCheck(t.Context(), ch, 1, false, 60000)
+	assert.Equal(t, 1, summary.Failed)
+	assert.Zero(t, summary.Succeeded)
 }
 
 func TestGPUStackModelProbes(t *testing.T) {
@@ -618,13 +685,30 @@ func TestGPUStackRerankUsage(t *testing.T) {
 }
 
 func TestGPUStackAudioProbes(t *testing.T) {
-	body, contentType, err := transcriptionProbeBody("whisper-1")
+	speech, err := relaycommon.ApplyParamOverride([]byte(`{"model":"tts","response_format":"wav"}`), map[string]any{"response_format": "mp3", "voice": "alloy"}, nil)
+	require.NoError(t, err)
+	require.Contains(t, string(speech), `"mp3"`)
+	speech, ct, err := gpuStackAudioProbeBody(relayconstant.RelayModeAudioSpeech, speech)
+	require.NoError(t, err)
+	assert.Equal(t, "application/json", ct)
+	assert.JSONEq(t, `{"model":"tts","response_format":"wav","voice":"alloy"}`, string(speech))
+
+	fields, err := relaycommon.ApplyParamOverride([]byte(`{"model":"whisper-1"}`), map[string]any{
+		"language": "en", "temperature": 0, "stream": false, "file": "ignored", "timestamp_granularities[]": []string{"word", "segment"},
+	}, nil)
+	require.NoError(t, err)
+	body, contentType, err := gpuStackAudioProbeBody(relayconstant.RelayModeAudioTranscription, fields)
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(body))
 	req.Header.Set("Content-Type", contentType)
 	require.NoError(t, req.ParseMultipartForm(1024*1024))
 	defer req.MultipartForm.RemoveAll()
 	assert.Equal(t, "whisper-1", req.FormValue("model"))
+	assert.Equal(t, "en", req.FormValue("language"))
+	assert.Equal(t, "0", req.FormValue("temperature"))
+	assert.Equal(t, "false", req.FormValue("stream"))
+	assert.Equal(t, []string{"word", "segment"}, req.MultipartForm.Value["timestamp_granularities[]"])
+	assert.NotContains(t, req.MultipartForm.Value, "file")
 	file, _, err := req.FormFile("file")
 	require.NoError(t, err)
 	defer file.Close()

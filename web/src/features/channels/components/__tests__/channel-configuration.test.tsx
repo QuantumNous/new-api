@@ -34,6 +34,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
@@ -324,6 +325,33 @@ test.each([
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalled())
     expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
+  }
+)
+
+test.each([
+  { type: CHANNEL_TYPE_GPUSTACK, warnings: 0 },
+  { type: 1, warnings: 1 },
+])(
+  'type $type shows $warnings warnings for a /v1 suffix',
+  async ({ type, warnings }) => {
+    editingChannel.type = type
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const address = screen.getByRole('textbox', { name: /^Base URL/ })
+    const warning = vi.spyOn(toast, 'warning')
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(address, {
+        target: { value: 'https://server.example/v1' },
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(warning).toHaveBeenCalledTimes(warnings)
+    } finally {
+      vi.useRealTimers()
+      warning.mockRestore()
+    }
   }
 )
 

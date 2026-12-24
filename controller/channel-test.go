@@ -155,7 +155,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			}
 			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 			if err := helper.ModelMappedHelper(c, mapped, nil); err != nil {
-				return testResult{localErr: err}
+				return testResult{
+					context:     c,
+					localErr:    err,
+					newAPIError: types.NewError(err, types.ErrorCodeChannelModelMappedError),
+				}
 			}
 			endpointType = string(gpuStackTestEndpoint(mapped.UpstreamModelName))
 		}
@@ -383,12 +387,15 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	var convertedRequest any
 	// 根据 RelayMode 选择正确的转换函数
 	switch info.RelayMode {
-	case relayconstant.RelayModeAudioSpeech, relayconstant.RelayModeAudioTranscription:
+	case relayconstant.RelayModeAudioTranscription:
+		// The audio DTO also has speech-only fields. Start with just the mapped model.
+		convertedRequest = gin.H{"model": testModel}
+	case relayconstant.RelayModeAudioSpeech:
 		audio, ok := request.(*dto.AudioRequest)
 		if !ok {
 			return testResult{context: c, localErr: errors.New("invalid audio request type")}
 		}
-		if info.RelayMode == relayconstant.RelayModeAudioSpeech && strings.Contains(strings.ToLower(testModel), "qwen") {
+		if strings.Contains(strings.ToLower(testModel), "qwen") {
 			audio.Voice = "Vivian"
 		}
 		convertedRequest = audio
@@ -515,11 +522,15 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
-	if info.RelayMode == relayconstant.RelayModeAudioTranscription {
+	if info.RelayMode == relayconstant.RelayModeAudioTranscription || info.RelayMode == relayconstant.RelayModeAudioSpeech {
 		var contentType string
-		jsonData, contentType, err = transcriptionProbeBody(testModel)
+		jsonData, contentType, err = gpuStackAudioProbeBody(info.RelayMode, jsonData)
 		if err != nil {
-			return testResult{context: c, localErr: err}
+			return testResult{
+				context:     c,
+				localErr:    err,
+				newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed),
+			}
 		}
 		c.Request.Header.Set("Content-Type", contentType)
 	}
@@ -1291,8 +1302,15 @@ func gpuStackTestEndpoint(modelName string) constant.EndpointType {
 	}
 }
 
-// Probe ASR with one second of mono PCM silence, without any user data.
-func transcriptionProbeBody(modelName string) ([]byte, string, error) {
+// Build the probe from the effective request after parameter overrides.
+func gpuStackAudioProbeBody(mode int, data []byte) ([]byte, string, error) {
+	if mode == relayconstant.RelayModeAudioSpeech {
+		// The probe checks the WAV header. Only pin the format for this test.
+		body, err := ojson.SetBytes(data, "response_format", "wav")
+		return body, "application/json", err
+	}
+
+	// Probe transcription with one second of mono PCM silence.
 	const samples = 16000
 	wav := make([]byte, 44+samples*2)
 	copy(wav, "RIFF")
@@ -1310,8 +1328,19 @@ func transcriptionProbeBody(modelName string) ([]byte, string, error) {
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("model", modelName); err != nil {
-		return nil, "", err
+	for key, field := range ojson.ParseBytes(data).Map() {
+		if key == "file" || field.Type == ojson.Null {
+			continue
+		}
+		if strings.ContainsAny(key, "\r\n") {
+			return nil, "", errors.New("invalid transcription field name")
+		}
+		// Array returns a single item for scalar fields, including false and zero.
+		for _, value := range field.Array() {
+			if err := writer.WriteField(key, value.String()); err != nil {
+				return nil, "", err
+			}
+		}
 	}
 	file, err := writer.CreateFormFile("file", "silence.wav")
 	if err != nil {
