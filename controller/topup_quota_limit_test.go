@@ -207,6 +207,8 @@ func TestWaffoTopUpQuotes(t *testing.T) {
 	assert.Contains(t, info, `"waffo_pancake_min_topup":500000`)
 	assert.Contains(t, request(RequestWaffoPancakeAmount, 499999), "cannot be less than 500000")
 	assert.Contains(t, request(RequestWaffoPancakeAmount, 500000), `"data":"1.00"`)
+	// 1.005 must use the same cent rounding as the checkout request.
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 502500), `"data":"1.01"`)
 	setting.WaffoCurrency = "USD"
 	assert.Contains(t, request(RequestWaffoAmount, 199999), "cannot be less than 200000")
 	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"1.50"`)

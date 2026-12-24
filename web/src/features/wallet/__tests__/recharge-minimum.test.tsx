@@ -87,6 +87,24 @@ it('quotes an eligible method and preserves higher per-method minima', () => {
   }
   expect(getMinTopupAmount(info)).toBe(30)
   expect(getPaymentMinimum(info, method)).toBe(30)
+  expect(getDefaultPaymentType(info, 4)).toBeUndefined()
   expect(getDefaultPaymentType(info, 10)).toBe('stripe')
   expect(getDefaultPaymentType(info, 30)).toBe('alipay')
+})
+
+it('uses the separate Waffo buttons for amounts below the default minimum', () => {
+  const info = {
+    enable_online_topup: true,
+    min_topup: 30,
+    enable_stripe_topup: false,
+    stripe_min_topup: 1,
+    enable_waffo_topup: true,
+    waffo_min_topup: 3,
+    waffo_pay_methods: [{ name: 'Bank' }],
+    pay_methods: [{ type: 'alipay', name: 'Alipay' }],
+    amount_options: [],
+    discount: {},
+  }
+  expect(getDefaultPaymentType(info, 3)).toBe('waffo')
+  expect(getDefaultPaymentType(info, 2)).toBeUndefined()
 })
