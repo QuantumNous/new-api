@@ -273,9 +273,10 @@ export function formatTokens(tokens: number): string {
  */
 export function formatUseTime(seconds: number): string {
   if (seconds < 60) return `${seconds.toFixed(1)}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}m ${remainingSeconds.toFixed(0)}s`
+  const roundedSeconds = Math.round(seconds)
+  const minutes = Math.floor(roundedSeconds / 60)
+  const remainingSeconds = roundedSeconds % 60
+  return `${minutes}m ${remainingSeconds}s`
 }
 
 /**

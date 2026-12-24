@@ -67,6 +67,10 @@ func TestMigrateLogUseTimeToFractionalSecondsSQLite(t *testing.T) {
 	require.NoError(t, migrateLogUseTimeToFractionalSeconds(db))
 	require.NoError(t, migrateLogUseTimeToFractionalSeconds(db))
 	require.NoError(t, db.AutoMigrate(&Log{}))
+	var columnType string
+	require.NoError(t, db.Raw("SELECT type FROM pragma_table_info('logs') WHERE name = 'use_time'").Scan(&columnType).Error)
+	assert.Equal(t, "integer", strings.ToLower(columnType))
+
 	require.NoError(t, db.Exec("INSERT INTO logs (id, use_time) VALUES (2, ?)", 1.25).Error)
 
 	var values []float64
