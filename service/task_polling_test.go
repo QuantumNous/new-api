@@ -722,6 +722,68 @@ func TestUpdateSunoTasksStalePollsRefundExactlyOnce(t *testing.T) {
 	assert.Equal(t, int64(1), countLogs(t))
 }
 
+func TestPollingTasksWithoutChannel(t *testing.T) {
+	const userID, tokenID, channelID = 403, 403, 403
+	const initialUserQuota, initialTokenQuota, taskQuota = 10_000, 6_000, 2_500
+	const upstreamTaskID = "upstream_without_channel"
+
+	adaptor := &batchPollingAdaptor{}
+	previousFactory := GetTaskAdaptorFunc
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
+	previousMemoryCache := common.MemoryCacheEnabled
+	t.Cleanup(func() {
+		GetTaskAdaptorFunc = previousFactory
+		common.MemoryCacheEnabled = previousMemoryCache
+	})
+
+	for _, tc := range []struct {
+		name       string
+		batch      bool
+		deleted    bool
+		wantStatus model.TaskStatus
+		wantRefund int
+		wantLogs   int64
+	}{
+		{"video task of a deleted channel", false, true, model.TaskStatusFailure, taskQuota, 1},
+		{"batch task of a deleted channel", true, true, model.TaskStatusFailure, taskQuota, 1},
+		{"video task of a channel the cache does not know yet", false, false, model.TaskStatusInProgress, 0, 0},
+		{"batch task of a channel the cache does not know yet", true, false, model.TaskStatusInProgress, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, userID, initialUserQuota)
+			seedToken(t, tokenID, userID, "sk-without-channel", initialTokenQuota)
+			if !tc.deleted {
+				seedChannel(t, channelID)
+			}
+			common.MemoryCacheEnabled = !tc.deleted
+			task := makeTask(userID, channelID, taskQuota, tokenID, BillingSourceWallet, 0)
+			task.PrivateData.UpstreamTaskID = upstreamTaskID
+			require.NoError(t, model.DB.Create(task).Error)
+
+			// Both passes read the task before either of them ends it.
+			stale := *task
+			for _, polled := range []*model.Task{task, &stale} {
+				taskChannelM := map[int][]string{channelID: {upstreamTaskID}}
+				taskM := map[string]*model.Task{upstreamTaskID: polled}
+				if tc.batch {
+					require.NoError(t, UpdateBatchTasks(context.Background(), adaptor, taskChannelM, taskM))
+				} else {
+					require.NoError(t, UpdateVideoTasks(context.Background(), task.Platform, taskChannelM, taskM))
+				}
+			}
+
+			var reloaded model.Task
+			require.NoError(t, model.DB.First(&reloaded, task.ID).Error)
+			assert.Equal(t, tc.wantStatus, reloaded.Status)
+			assert.Equal(t, taskQuota-tc.wantRefund, reloaded.Quota)
+			assert.Equal(t, initialUserQuota+tc.wantRefund, getUserQuota(t, userID))
+			assert.Equal(t, initialTokenQuota+tc.wantRefund, getTokenRemainQuota(t, tokenID))
+			assert.Equal(t, tc.wantLogs, countLogs(t))
+		})
+	}
+}
+
 func TestRunTaskPollingOnceDoesNotRefundHistoricalFailedTask(t *testing.T) {
 	truncate(t)
 
