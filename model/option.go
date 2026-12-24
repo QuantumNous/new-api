@@ -485,7 +485,10 @@ func updateOptionMap(key string, value string) (err error) {
 		case "DemoSiteEnabled":
 			operation_setting.DemoSiteEnabled = boolValue
 		case "SelfUseModeEnabled":
-			operation_setting.SelfUseModeEnabled = boolValue
+			if operation_setting.SelfUseModeEnabled != boolValue {
+				operation_setting.SelfUseModeEnabled = boolValue
+				InvalidatePricingCache()
+			}
 		case "ModelRequestRateLimitEnabled":
 			setting.ModelRequestRateLimitEnabled = boolValue
 		case "SMTPSSLEnabled":

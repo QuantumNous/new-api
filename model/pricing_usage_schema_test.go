@@ -432,11 +432,14 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 		})
 	}
 
-	operation_setting.SelfUseModeEnabled = true
-	InvalidatePricingCache()
+	// Exercise the option update with a warm cache in both directions.
+	savedOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() { common.OptionMap = savedOptions })
+	require.NoError(t, updateOptionMap("SelfUseModeEnabled", "true"))
 	assert.True(t, pricingByModel(GetPricing())["dual-unpriced"].OrdinaryPricing)
-	operation_setting.SelfUseModeEnabled = false
-	InvalidatePricingCache()
+	require.NoError(t, updateOptionMap("SelfUseModeEnabled", "false"))
+	assert.False(t, pricingByModel(GetPricing())["dual-unpriced"].OrdinaryPricing)
 
 	for _, tc := range []struct {
 		name, model string
