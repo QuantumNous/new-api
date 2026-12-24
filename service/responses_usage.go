@@ -76,9 +76,7 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		}
 		switch event.Item.Type {
 		case dto.BuildInCallWebSearchCall:
-			if a.info.IsBillableWebSearchCall(event.Item) {
-				a.info.CountBillableToolCall(event.Item.Type, "")
-			}
+			a.info.CountResponsesWebSearch(event.Item)
 		case dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
 			a.info.CountBillableToolCall(event.Item.Type, event.Item.Name)
 		case dto.ResponsesOutputTypeImageGenerationCall:
