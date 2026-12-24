@@ -272,7 +272,14 @@ export function formatTokens(tokens: number): string {
  * Format use time in seconds with appropriate unit
  */
 export function formatUseTime(seconds: number): string {
-  if (seconds < 60) return `${seconds.toFixed(1)}s`
+  if (seconds < 1) {
+    const milliseconds = Math.round(seconds * 1000)
+    if (milliseconds < 1000) return `${milliseconds}ms`
+  }
+  if (seconds < 60) {
+    const roundedHundredths = Math.round(seconds * 100) / 100
+    if (roundedHundredths < 60) return `${roundedHundredths.toFixed(2)}s`
+  }
   const roundedSeconds = Math.round(seconds)
   const minutes = Math.floor(roundedSeconds / 60)
   const remainingSeconds = roundedSeconds % 60
