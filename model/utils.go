@@ -30,6 +30,7 @@ var (
 	batchUpdateMu     sync.Mutex
 	batchUpdateStores = make(map[batchRow]batchDelta)
 	writingBatch      map[batchRow]batchDelta
+	walletWaiters     = make(map[int]chan struct{})
 )
 
 // The periodic writer and the final flush run on the same goroutine. A stop
@@ -47,15 +48,7 @@ func InitBatchUpdater() func(context.Context) error {
 					common.SysError(common.LogText("batch update failed: %v", err))
 				}
 			case ctx := <-stop:
-				// Only confirmed failures rejoin the queue. Give them one
-				// last attempt before the in-memory queue disappears.
-				err := flushBatch(ctx)
-				if err != nil && ctx.Err() == nil {
-					// Keep the first error visible even if the retry has no work
-					// (for example after an unconfirmed commit).
-					err = errors.Join(err, flushBatch(ctx))
-				}
-				done <- err
+				done <- drainBatch(ctx)
 				return
 			}
 		}
@@ -111,25 +104,46 @@ func sumBatchDelta(kind, id, old, value int) int {
 	return sum
 }
 
-func batchUpdate() error { return flushBatch(context.Background()) }
+func batchUpdate() error { return errors.Join(flushBatch(context.Background())) }
+
+// Only rolled-back rows rejoin the queue. Keep an uncertain commit visible
+// even when every retryable row eventually succeeds.
+func drainBatch(ctx context.Context) error {
+	var uncertain error
+	backoff := 200 * time.Millisecond
+	for {
+		retryErr, commitErr := flushBatch(ctx)
+		if commitErr != nil {
+			uncertain = commitErr
+		}
+		if retryErr == nil {
+			return uncertain
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), retryErr, uncertain)
+		case <-time.After(backoff):
+			backoff = min(2*backoff, time.Second)
+		}
+	}
+}
 
 // The single writer detaches the queue in constant time. Producers never
 // wait for SQL. Quota reminders can still see outstanding wallet changes.
-func flushBatch(ctx context.Context) error {
+func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return err, nil
 	}
 	batchUpdateMu.Lock()
 	if len(batchUpdateStores) == 0 {
 		batchUpdateMu.Unlock()
-		return nil
+		return nil, nil
 	}
 	rows := batchUpdateStores
 	writingBatch = rows
 	batchUpdateStores = make(map[batchRow]batchDelta)
 	batchUpdateMu.Unlock()
 
-	var firstErr error
 	db := DB.WithContext(ctx)
 	for row, delta := range rows {
 		// A failed statement rolls back only this row. Once COMMIT was sent
@@ -156,17 +170,24 @@ func flushBatch(ctx context.Context) error {
 		if err != nil && !committing {
 			mergeBatchDelta(row, delta)
 		}
-		batchUpdateMu.Unlock()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			if committing {
-				common.SysError(common.LogText("batch commit outcome unknown: type=%d id=%d delta=%v error=%v", row.kind, row.id, delta, err))
+		if row.kind == BatchUpdateTypeUserQuota {
+			if done := walletWaiters[row.id]; done != nil {
+				delete(walletWaiters, row.id)
+				close(done)
 			}
 		}
+		batchUpdateMu.Unlock()
+		if err == nil {
+			continue
+		}
+		if committing {
+			commitErr = ErrSettlementCommitUnknown
+			common.SysError(common.LogText("batch commit outcome unknown: type=%d id=%d delta=%v error=%v", row.kind, row.id, delta, err))
+		} else if retryErr == nil {
+			retryErr = err
+		}
 	}
-	return firstErr
+	return retryErr, commitErr
 }
 
 func RecordExist(err error) (bool, error) {

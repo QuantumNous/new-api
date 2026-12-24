@@ -292,65 +292,51 @@ func main() {
 
 type httpConnectionContextKey struct{}
 
-// Server.Shutdown waits for HTTP and SSE, but not upgraded WebSockets.
-// Only upgrades need additional tracking until deferred settlement finishes.
+// Server.Close can return before disconnected handlers finish settlement.
+// Only upgraded connections need to be closed here.
 type httpAccountingDrain struct {
-	handler     http.Handler
-	mu          sync.Mutex
-	connections map[net.Conn]int
-	done        chan struct{}
+	handler  http.Handler
+	mu       sync.RWMutex
+	active   sync.WaitGroup
+	upgraded sync.Map
+	done     chan struct{}
 }
 
 func (d *httpAccountingDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		d.handler.ServeHTTP(w, r)
-		return
-	}
-	conn, _ := r.Context().Value(httpConnectionContextKey{}).(net.Conn)
-	d.mu.Lock()
+	// Stop admission before Wait, even on the forced-close path.
+	d.mu.RLock()
 	if d.done != nil {
-		d.mu.Unlock()
+		d.mu.RUnlock()
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
-	if d.connections == nil {
-		d.connections = make(map[net.Conn]int)
+	d.active.Add(1)
+	defer d.active.Done()
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if conn, ok := r.Context().Value(httpConnectionContextKey{}).(net.Conn); ok {
+			d.upgraded.Store(conn, struct{}{})
+			defer d.upgraded.Delete(conn)
+		}
 	}
-	d.connections[conn]++
-	d.mu.Unlock()
-	defer func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		d.connections[conn]--
-		if d.connections[conn] == 0 {
-			delete(d.connections, conn)
-		}
-		if d.done != nil && len(d.connections) == 0 {
-			close(d.done)
-		}
-	}()
+	d.mu.RUnlock()
 	d.handler.ServeHTTP(w, r)
 }
 
 func (d *httpAccountingDrain) Drain(ctx context.Context) error {
 	d.mu.Lock()
-	var connections []net.Conn
 	if d.done == nil {
 		d.done = make(chan struct{})
-		if len(d.connections) == 0 {
+		go func() {
+			d.upgraded.Range(func(key, _ any) bool {
+				_ = key.(net.Conn).Close()
+				return true
+			})
+			d.active.Wait()
 			close(d.done)
-		}
-		for conn := range d.connections {
-			if conn != nil {
-				connections = append(connections, conn)
-			}
-		}
+		}()
 	}
 	done := d.done
 	d.mu.Unlock()
-	for _, conn := range connections {
-		_ = conn.Close()
-	}
 	return common.WaitForShutdown(ctx, done)
 }
 

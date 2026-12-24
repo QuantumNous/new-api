@@ -27,15 +27,22 @@ func GetSettledUserQuota(userId int) (int, error) {
 	if common.RedisEnabled || !common.BatchUpdateEnabled {
 		return GetUserQuota(userId, false)
 	}
-	// The writer deletes a row from its original map only after the SQL
-	// finishes. Retry once if that happened during this user's balance read.
 	row := batchRow{BatchUpdateTypeUserQuota, userId}
-	for attempt := 0; ; attempt++ {
+	for {
 		batchUpdateMu.Lock()
-		source := batchUpdateStores
+		// SQL may already reflect this debit before the writer retires it.
+		// Only a reminder for this wallet needs to wait for the result.
 		if writingBatch[row].quota != 0 {
-			source = writingBatch
+			done := walletWaiters[userId]
+			if done == nil {
+				done = make(chan struct{})
+				walletWaiters[userId] = done
+			}
+			batchUpdateMu.Unlock()
+			<-done
+			continue
 		}
+		source := batchUpdateStores
 		pending := source[row].quota != 0
 		batchUpdateMu.Unlock()
 
@@ -45,13 +52,13 @@ func GetSettledUserQuota(userId int) (int, error) {
 		}
 		batchUpdateMu.Lock()
 		_, remains := source[row]
-		queued, writing := batchUpdateStores[row].quota, writingBatch[row].quota
+		writing := writingBatch[row].quota != 0
+		queued := batchUpdateStores[row].quota
 		batchUpdateMu.Unlock()
-		if attempt == 0 && pending && !remains {
+		if writing || (pending && !remains) {
 			continue
 		}
-		delta := sumBatchDelta(row.kind, row.id, writing, queued)
-		return sumBatchDelta(row.kind, row.id, quota, delta), nil
+		return sumBatchDelta(row.kind, row.id, quota, queued), nil
 	}
 }
 

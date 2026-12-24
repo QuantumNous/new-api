@@ -396,20 +396,22 @@ func TestBatchReminderAcrossFlush(t *testing.T) {
 	common.BatchUpdateEnabled = true
 	user := createReserveTestUser(t, 1000)
 	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -75)
-	// Simulate the writer finishing between the balance read and queue lookup.
+	// Both the first read and its retry cross a flush of this wallet.
 	const name = "test:flush_after_wallet_read"
-	flushed := false
+	flushed := 0
 	require.NoError(t, DB.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
-		if tx.Statement.Table == "users" && !flushed {
-			flushed = true
+		if tx.Statement.Table == "users" && flushed < 2 {
+			flushed++
 			tx.AddError(batchUpdate())
-			addNewRecord(BatchUpdateTypeUserQuota, user.Id, -25)
+			if flushed == 1 {
+				addNewRecord(BatchUpdateTypeUserQuota, user.Id, -25)
+			}
 		}
 	}))
 	t.Cleanup(func() { _ = DB.Callback().Query().Remove(name) })
 	balance, err := GetSettledUserQuota(user.Id)
 	require.NoError(t, err)
-	require.True(t, flushed)
+	require.Equal(t, 2, flushed)
 	assert.Equal(t, 900, balance)
 }
 
@@ -425,9 +427,21 @@ func TestBatchShutdownPersistsFinalCharge(t *testing.T) {
 	stop := InitBatchUpdater()
 	require.NoError(t, SettleWalletQuota(user.Id, 100, &SettlementToken{ID: token.Id, Key: token.Key}))
 	require.NoError(t, DB.Delete(&token).Error)
+
+	// A temporary wallet failure must not lose the charge or replay the token debit.
+	const hook = "test:shutdown_wallet_retry"
+	failures := 2
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" && failures > 0 {
+			failures--
+			tx.AddError(errors.New("wallet temporarily unavailable"))
+		}
+	}))
+	t.Cleanup(func() { _ = DB.Callback().Update().Remove(hook) })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, stop(ctx))
+	assert.Zero(t, failures)
 	assert.Equal(t, 900, getUserQuotaFromDB(t, user.Id))
 	var deleted Token
 	require.NoError(t, DB.Unscoped().First(&deleted, token.Id).Error)
