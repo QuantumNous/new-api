@@ -1229,3 +1229,56 @@ func TestTaskReportsOnceAtTheFinalState(t *testing.T) {
 	sweepTimedOutTasks(context.Background())
 	assert.Equal(t, []string{"report_once:SUCCESS", "fails:FAILURE", "times_out:FAILURE"}, reported)
 }
+
+type keyRecordingPollingAdaptor struct {
+	scriptedPollingAdaptor
+	keys []string
+}
+
+func (a *keyRecordingPollingAdaptor) FetchTask(baseURL string, key string, task *model.Task, proxy string) (*http.Response, error) {
+	a.keys = append(a.keys, key)
+	return a.scriptedPollingAdaptor.FetchTask(baseURL, key, task, proxy)
+}
+
+func TestTaskStoresChannelKeyOnlyForMultiKeyChannels(t *testing.T) {
+	cases := []struct {
+		name       string
+		channelKey string
+		multiKey   bool
+		submitKey  string
+		wantStored string
+	}{
+		{name: "single-key channel polls with the channel key", channelKey: "key-a", submitKey: "key-a", wantStored: ""},
+		{name: "multi-key channel polls with the submitting key", channelKey: "key-a\nkey-b", multiKey: true, submitKey: "key-b", wantStored: "key-b"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			channelID := 130 + i
+			ch := &model.Channel{Id: channelID, Type: constant.ChannelTypeVertexAi, Name: "vertex", Key: tc.channelKey, Status: common.ChannelStatusEnabled}
+			ch.ChannelInfo.IsMultiKey = tc.multiKey
+			ch.SetOtherSettings(dto.ChannelOtherSettings{DisableTaskPollingSleep: true})
+			require.NoError(t, model.DB.Create(ch).Error)
+
+			task := model.InitTask(constant.TaskPlatform("kling"), &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType: constant.ChannelTypeVertexAi, ChannelId: channelID, ChannelIsMultiKey: tc.multiKey, ApiKey: tc.submitKey,
+			}})
+			task.ChannelId = channelID
+			task.Status = model.TaskStatusInProgress
+			task.PrivateData.UpstreamTaskID = "upstream_key_test"
+			require.NoError(t, model.DB.Create(task).Error)
+
+			var stored model.Task
+			require.NoError(t, model.DB.First(&stored, task.ID).Error)
+			assert.Equal(t, tc.wantStored, stored.PrivateData.Key)
+
+			adaptor := &keyRecordingPollingAdaptor{}
+			previousFactory := GetTaskAdaptorFunc
+			GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
+			t.Cleanup(func() { GetTaskAdaptorFunc = previousFactory })
+			require.NoError(t, UpdateVideoTasks(context.Background(), constant.TaskPlatform("kling"),
+				map[int][]string{channelID: {stored.GetUpstreamTaskID()}}, map[string]*model.Task{stored.GetUpstreamTaskID(): &stored}))
+			assert.Equal(t, []string{tc.submitKey}, adaptor.keys)
+		})
+	}
+}
