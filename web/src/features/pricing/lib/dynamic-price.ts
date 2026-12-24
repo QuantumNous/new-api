@@ -318,7 +318,7 @@ export function getDynamicPriceEntries(
       if (!Number.isFinite(value) || value < 0 || !definition.unit) return []
       return [
         {
-          key: field,
+          key: `usage:${field}`,
           field,
           label: field,
           shortLabel: field,
@@ -442,6 +442,20 @@ export function getDynamicPricingSummary(
           max: Math.max(range?.max ?? -Infinity, entry.maxValue ?? entry.value),
         })
       }
+    }
+    // Zero charges have no display entry. Include those providers in an
+    // existing range, but do not turn an unpriced provider into a free one.
+    const surcharge = ranges.get('constant:request')
+    if (
+      surcharge &&
+      (perCallEntries.length > 0 ||
+        summaries.some((summary) =>
+          summary.tiers.some(
+            (tier) => isTaskPricingTier(tier) && tier.constant === 0
+          )
+        ))
+    ) {
+      surcharge.min = 0
     }
     const entries = [...ranges.values()].map(({ entry, min, max }) => ({
       ...entry,
