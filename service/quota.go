@@ -520,6 +520,9 @@ func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 // threshold together while still reminding once per drop.
 func walletQuotaReminderDue(userId int, threshold float64) (int, bool) {
 	balance, err := model.GetSettledUserQuota(userId)
+	if errors.Is(err, model.ErrQuotaReminderBusy) {
+		return 0, false
+	}
 	if err != nil {
 		common.SysError(common.LogText("failed to read the balance for the quota reminder of user %d: %s", userId, err.Error()))
 		return 0, false

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -19,6 +20,9 @@ func quotaReminderKey(userId int) string {
 	return fmt.Sprintf("quota_reminded:%d", userId)
 }
 
+// An optional reminder must not hold up a completed credit or use a stale balance.
+var ErrQuotaReminderBusy = errors.New("wallet is being flushed")
+
 // GetSettledUserQuota returns the wallet balance after settlement. When Redis
 // is enabled the cache is updated synchronously by quota mutations; when Redis
 // is disabled and batch updates are enabled, pending unflushed deltas are added
@@ -27,41 +31,31 @@ func GetSettledUserQuota(userId int) (int, error) {
 	if common.RedisEnabled || !common.BatchUpdateEnabled {
 		return GetUserQuota(userId, false)
 	}
-	for {
+	row := batchRow{BatchUpdateTypeUserQuota, userId}
+	// A flush can start and finish during the SELECT even when this wallet
+	// had no queued delta. Use only a read from a stable batch generation.
+	for range 3 {
 		batchUpdateMu.Lock()
-		queue, batchID := batchUpdateStores, pendingBatchID
-		pending := pendingBatchStores[BatchUpdateTypeUserQuota][userId]
+		generation := batchGeneration
+		writing := writingBatch[row].quota != 0
 		batchUpdateMu.Unlock()
+		if writing {
+			return 0, ErrQuotaReminderBusy
+		}
 
-		// A retained batch may have committed despite a lost response. Read
-		// its receipt and the wallet in one SQL snapshot in that case.
-		var balance struct {
-			Quota   int
-			BatchID string
-		}
-		query := DB.Model(&User{}).Where("users.id = ?", userId).Select("users.quota")
-		if pending != 0 {
-			query = query.Select("users.quota, r.batch_id").
-				Joins("LEFT JOIN batch_update_receipts AS r ON r.id = ?", batchUpdateReceiptID)
-		}
-		if err := query.Find(&balance).Error; err != nil {
+		quota, err := GetUserQuota(userId, true)
+		if err != nil {
 			return 0, err
 		}
-
-		delta := pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId)
-		// A snapshot handoff or retirement during the read invalidates the
-		// pairing. Never hold the queue lock while waiting for the database.
 		batchUpdateMu.Lock()
-		if queue != batchUpdateStores || batchID != pendingBatchID {
-			batchUpdateMu.Unlock()
-			continue
-		}
-		if pending != 0 && balance.BatchID == batchID {
-			delta = queue[BatchUpdateTypeUserQuota][userId]
-		}
+		stable := generation == batchGeneration
+		queued := batchUpdateStores[row].quota
 		batchUpdateMu.Unlock()
-		return sumBatchDelta(BatchUpdateTypeUserQuota, userId, balance.Quota, delta), nil
+		if stable {
+			return sumBatchDelta(row.kind, row.id, quota, queued), nil
+		}
 	}
+	return 0, ErrQuotaReminderBusy
 }
 
 // ClaimWalletQuotaReminder updates the low-balance reminder latch for userId.
