@@ -47,11 +47,14 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": formatWaffoPancakeAmount(payMoney)})
+	amount, _ := formatWaffoPancakeAmount(payMoney)
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": amount})
 }
 
-func formatWaffoPancakeAmount(payMoney float64) string {
-	return decimal.NewFromFloat(payMoney).StringFixed(2)
+// Use the same rounded cents for the checkout string and the recorded payment.
+func formatWaffoPancakeAmount(payMoney float64) (string, float64) {
+	amount := decimal.NewFromFloat(payMoney).Round(2)
+	return amount.StringFixed(2), amount.InexactFloat64()
 }
 
 func getWaffoPancakeBuyerEmail(user *model.User) string {
@@ -327,6 +330,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 
+	amount, payMoney := formatWaffoPancakeAmount(payMoney)
 	tradeNo := fmt.Sprintf("WAFFO_PANCAKE-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
 	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderWaffoPancake, model.PaymentMethodWaffoPancake, payMoney)
 	if err := topUp.Insert(); err != nil {
@@ -340,7 +344,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		ProductID:     setting.WaffoPancakeProductID,
 		BuyerIdentity: getWaffoPancakeBuyerIdentity(user),
 		PriceSnapshot: &service.WaffoPancakePriceSnapshot{
-			Amount:      formatWaffoPancakeAmount(payMoney),
+			Amount:      amount,
 			TaxCategory: "saas",
 		},
 		BuyerEmail:              getWaffoPancakeBuyerEmail(user),
