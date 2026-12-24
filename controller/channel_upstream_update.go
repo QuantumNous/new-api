@@ -285,6 +285,81 @@ func parseOpenAIModelIDs(body []byte) ([]string, error) {
 	return ids, nil
 }
 
+func parseOpenCodeModelIDs(body []byte) ([]string, error) {
+	var result struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Go   any    `json:"go"`
+			Cost *struct {
+				Text *struct {
+					Input *struct {
+						Price *float64 `json:"price"`
+					} `json:"input"`
+					Output *struct {
+						Price *float64 `json:"price"`
+					} `json:"output"`
+				} `json:"text"`
+			} `json:"cost"`
+			API map[string]struct {
+				BaseURL string `json:"base_url"`
+			} `json:"api"`
+		} `json:"data"`
+	}
+	if err := common.Unmarshal(body, &result); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(result.Data))
+	for _, item := range result.Data {
+		modelType := strings.ToLower(strings.TrimSpace(item.Type))
+		switch modelType {
+		case "":
+			// Minimal OpenAI-compatible payload or models.dev fallback without metadata.
+		case "chat":
+			// OpenCode Console translates all text models across its OpenAI endpoint,
+			// while non-Go free-tier chat models return HTTP 403 to external clients.
+			if item.Go == nil && item.Cost != nil && item.Cost.Text != nil &&
+				item.Cost.Text.Input != nil && item.Cost.Text.Input.Price != nil &&
+				item.Cost.Text.Output != nil && item.Cost.Text.Output.Price != nil &&
+				*item.Cost.Text.Input.Price == 0 && *item.Cost.Text.Output.Price == 0 {
+				continue
+			}
+		case "embedding", "speech", "transcription", "realtime", "image":
+			if len(item.API) > 0 {
+				supported := false
+				for apiKind, endpoint := range item.API {
+					if modelType == "image" && apiKind != "images" {
+						continue
+					}
+					rawBase := strings.TrimSpace(endpoint.BaseURL)
+					if rawBase == "" {
+						supported = true
+						break
+					}
+					parsed, err := url.Parse(rawBase)
+					if err != nil {
+						continue
+					}
+					path := strings.TrimRight(strings.ToLower(parsed.Path), "/")
+					if strings.HasSuffix(path, "/openai") || strings.Contains(path, "/openai/") {
+						supported = true
+						break
+					}
+				}
+				if !supported {
+					continue
+				}
+			}
+		default:
+			// Video, decision (System One), and other native-only types are not
+			// served through the OpenAI-compatible relay adaptor.
+			continue
+		}
+		ids = append(ids, item.ID)
+	}
+	return normalizeModelNames(ids), nil
+}
+
 func sanitizeFetchModelsError(err error, key string) error {
 	if err == nil {
 		return nil
@@ -466,6 +541,10 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
 	if err != nil {
 		return nil, sanitizeAdvancedCustomRequestError(err, key, url)
+	}
+
+	if channel.Type == constant.ChannelTypeOpenCode {
+		return parseOpenCodeModelIDs(body)
 	}
 
 	var result OpenAIModelsResponse

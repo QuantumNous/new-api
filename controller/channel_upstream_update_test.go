@@ -611,3 +611,92 @@ func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testin
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A model update task is already running or queued")
 }
+
+func TestOpenCodeModelDiscovery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name         string
+		upstreamBody string
+		wantModels   []string
+	}{
+		{
+			name: "filters free-tier chat and non-OpenAI native-only catalog entries",
+			upstreamBody: `{
+				"object": "list",
+				"data": [
+					{"id": "big-pickle", "type": "chat", "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}, "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "deepseek-v4.1-flash-free", "type": "chat", "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}, "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "deepseek-v4.1-flash", "type": "chat", "cost": {"text": {"input": {"price": 0.15}, "output": {"price": 0.6}}}, "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "claude-sonnet-5-5", "type": "chat", "cost": {"text": {"input": {"price": 2}, "output": {"price": 10}}}, "api": {"messages": {"base_url": "https://opencode.ai/inference/anthropic/v1"}}},
+					{"id": "gemini-3.5-flash", "type": "chat", "cost": {"text": {"input": {"price": 0.3}, "output": {"price": 2.5}}}, "api": {"generate-content": {"base_url": "https://opencode.ai/inference/google/v1beta"}}},
+					{"id": "beam-contributor", "type": "chat", "go": {"monthly_usage": null}, "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}, "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/go/openai/v1"}}},
+					{"id": "bge-m3", "type": "embedding", "api": {"embeddings": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "gpt-transcribe", "type": "transcription", "api": {"transcriptions": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "sonic-3", "type": "speech", "api": {"speech": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "gpt-live-1", "type": "realtime", "api": {"live": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "gpt-image-2.5-sunburst", "type": "image", "api": {"images": {"base_url": "https://opencode.ai/inference/openai/v1"}}},
+					{"id": "gemini-nano-banana-3", "type": "image", "api": {"images": {"base_url": "https://opencode.ai/inference/google/v1beta"}, "generate-content": {"base_url": "https://opencode.ai/inference/google/v1beta"}}},
+					{"id": "veo-3.1", "type": "video", "api": {"videos": {"base_url": "https://opencode.ai/inference/openrouter/api/v1"}}},
+					{"id": "jev-1.14", "type": "decision", "api": {"systemone": {"base_url": "https://opencode.ai/inference/systemone/v1"}}}
+				]
+			}`,
+			wantModels: []string{
+				"deepseek-v4.1-flash",
+				"claude-sonnet-5-5",
+				"gemini-3.5-flash",
+				"beam-contributor",
+				"bge-m3",
+				"gpt-transcribe",
+				"sonic-3",
+				"gpt-live-1",
+				"gpt-image-2.5-sunburst",
+			},
+		},
+		{
+			name:         "keeps minimal OpenAI list entries without OpenCode metadata",
+			upstreamBody: `{"object":"list","data":[{"id":"deepseek-v4.1-flash"},{"id":"bge-m3"}]}`,
+			wantModels:   []string{"deepseek-v4.1-flash", "bge-m3"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotMethod, gotPath, gotAuth string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				gotPath = r.URL.Path
+				gotAuth = r.Header.Get("Authorization")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tt.upstreamBody))
+			}))
+			t.Cleanup(upstream.Close)
+
+			requestBody, err := common.Marshal(map[string]any{
+				"type":     constant.ChannelTypeOpenCode,
+				"base_url": upstream.URL,
+				"key":      "test-opencode-key",
+			})
+			require.NoError(t, err)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(requestBody))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			FetchModels(c)
+
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var response struct {
+				Success bool     `json:"success"`
+				Message string   `json:"message"`
+				Data    []string `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.True(t, response.Success, response.Message)
+			assert.Equal(t, tt.wantModels, response.Data)
+			assert.Equal(t, http.MethodGet, gotMethod)
+			assert.Equal(t, "/v1/models", gotPath)
+			assert.Equal(t, "Bearer test-opencode-key", gotAuth)
+		})
+	}
+}

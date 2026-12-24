@@ -1,14 +1,13 @@
 package openai_test
 
 import (
-	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -133,6 +132,39 @@ func TestOpenCodeAdaptorPreservesStreamUsageOption(t *testing.T) {
 	assert.True(t, payload.StreamOptions.IncludeUsage)
 }
 
+func TestOpenCodeAdaptorClearsProjectedReasoning(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	request := &dto.GeneralOpenAIRequest{
+		Model:     "deepseek-v4.1-flash",
+		Reasoning: json.RawMessage(`{"effort":"high"}`),
+	}
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "deepseek-v4.1-flash",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeOpenCode,
+			ChannelBaseUrl:    constant.GetChannelBaseURL(constant.ChannelTypeOpenCode),
+			UpstreamModelName: "deepseek-v4.1-flash",
+		},
+	}
+	adaptor := &openai.Adaptor{}
+	adaptor.Init(info)
+
+	converted, err := adaptor.ConvertOpenAIRequest(c, info, request)
+	require.NoError(t, err)
+	convertedRequest, ok := converted.(*dto.GeneralOpenAIRequest)
+	require.True(t, ok)
+
+	body, err := common.Marshal(convertedRequest)
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, common.Unmarshal(body, &payload))
+	assert.Equal(t, "high", payload["reasoning_effort"])
+	assert.NotContains(t, payload, "reasoning")
+}
+
 func TestOpenCodeAdaptorSessionHeaderPassthrough(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -184,7 +216,11 @@ func TestOpenCodeAdaptorSessionHeaderPassthrough(t *testing.T) {
 			headers := http.Header{}
 			require.NoError(t, adaptor.SetupRequestHeader(c, &headers, info))
 			assert.Equal(t, "Bearer test-opencode-key", headers.Get("Authorization"))
-			assert.Equal(t, tt.wantSession, headers.Get("X-Opencode-Session"))
+			if tt.wantSession == "" {
+				assert.NotContains(t, headers, "X-Opencode-Session")
+			} else {
+				assert.Equal(t, tt.wantSession, headers.Get("X-Opencode-Session"))
+			}
 			assert.Empty(t, headers.Get("HTTP-Referer"))
 			assert.Empty(t, headers.Get("X-OpenRouter-Title"))
 		})
@@ -206,43 +242,4 @@ func TestOpenCodeAdaptorIdentityAndStreamOptions(t *testing.T) {
 	info := &relaycommon.RelayInfo{}
 	info.InitChannelMeta(ctx)
 	assert.True(t, info.SupportStreamOptions)
-}
-
-func TestOpenCodeModelDiscovery(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	var gotMethod, gotPath, gotAuth string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"deepseek-v4.1-flash"},{"id":"bge-m3"}]}`))
-	}))
-	t.Cleanup(upstream.Close)
-
-	requestBody, err := common.Marshal(map[string]any{
-		"type":     constant.ChannelTypeOpenCode,
-		"base_url": upstream.URL,
-		"key":      "test-opencode-key",
-	})
-	require.NoError(t, err)
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(requestBody))
-	c.Request.Header.Set("Content-Type", "application/json")
-
-	controller.FetchModels(c)
-
-	require.Equal(t, http.StatusOK, recorder.Code)
-	var response struct {
-		Success bool     `json:"success"`
-		Message string   `json:"message"`
-		Data    []string `json:"data"`
-	}
-	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
-	require.True(t, response.Success, response.Message)
-	assert.Equal(t, []string{"deepseek-v4.1-flash", "bge-m3"}, response.Data)
-	assert.Equal(t, http.MethodGet, gotMethod)
-	assert.Equal(t, "/v1/models", gotPath)
-	assert.Equal(t, "Bearer test-opencode-key", gotAuth)
 }
