@@ -380,13 +380,12 @@ func updatePricing() {
 			pricing.Tags = meta.Tags
 			pricing.VendorID = meta.VendorID
 		}
-		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
-		if findPrice {
+		modelPrice, hasOrdinaryPrice := ratio_setting.GetModelPrice(model, false)
+		if hasOrdinaryPrice {
 			pricing.ModelPrice = modelPrice
 			pricing.QuotaType = 1
 		} else {
-			modelRatio, _, _ := ratio_setting.GetModelRatio(model)
-			pricing.ModelRatio = modelRatio
+			pricing.ModelRatio, hasOrdinaryPrice, _ = ratio_setting.GetModelRatio(model)
 			pricing.CompletionRatio = ratio_setting.GetCompletionRatio(model)
 			pricing.QuotaType = 0
 		}
@@ -471,9 +470,12 @@ func updatePricing() {
 					BillingUsageSchema: jsplugin.CloneUsageSchema(schema), BillingUsageExamples: jsplugin.CloneUsageExamples(examples),
 				})
 			}
-			// An expression reading u() prices tasks only; ordinary requests
-			// reject it.
-			pricing.OrdinaryPricing = (relayed || ordinaryChannelModels[model]) && !(tieredModel && billingexpr.UsedVars(pricing.BillingExpr)["u"])
+			// A fallback ratio is not a price unless self-use mode allows it.
+			// A model expression replaces the ratio, but u() is task-only.
+			if tieredModel {
+				hasOrdinaryPrice = !billingexpr.UsedVars(pricing.BillingExpr)["u"]
+			}
+			pricing.OrdinaryPricing = hasOrdinaryPrice && (relayed || ordinaryChannelModels[model])
 		}
 		pricingMap = append(pricingMap, pricing)
 	}

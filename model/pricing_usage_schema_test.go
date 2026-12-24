@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -322,8 +323,11 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 	resetPricingEndpointTestTables(t)
 	require.NoError(t, DB.AutoMigrate(&Option{}))
 	saved := config.GlobalConfig.ExportAllConfigs()
+	savedSelfUse := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = false
 	savedPrices, savedRatios := ratio_setting.ModelPrice2JSONString(), ratio_setting.ModelRatio2JSONString()
 	t.Cleanup(func() {
+		operation_setting.SelfUseModeEnabled = savedSelfUse
 		require.NoError(t, DB.Where(commonKeyCol+" IN ?", modelPricingOptionKeys).Delete(&Option{}).Error)
 		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
 		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
@@ -333,7 +337,7 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 	const usageExpr = `tier("seconds", u("seconds") * 0.3)`
 	const seconds = `{seconds:{type:"number",unit:"second"}}`
 	for key, models := range map[string]string{
-		"pricing-dual": `["dual-ratio","dual-per-call","dual-tokens","dual-usage","dual-split"], relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}]`,
+		"pricing-dual": `["dual-unpriced","dual-override","dual-explicit","dual-free","dual-ratio","dual-per-call","dual-tokens","dual-usage","dual-split"], relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}]`,
 		"pricing-task": `["task-tokens","task-images","task-flat"], channelTypes: [9400]`,
 	} {
 		source := strings.ReplaceAll(pricingUsagePluginSource("1.0.0", seconds), "pricing-usage-probe", key)
@@ -347,10 +351,10 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 	insertPricingEndpointChannel(t, 942, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
 	options := map[string]string{
 		"ModelPrice":                            `{"dual-per-call":0.04}`,
-		"ModelRatio":                            `{"dual-ratio":10}`,
+		"ModelRatio":                            `{"dual-ratio":10,"dual-explicit":37.5,"dual-free":0}`,
 		"billing_setting.billing_mode":          `{"dual-tokens":"tiered_expr","dual-usage":"tiered_expr","dual-split":"tiered_expr","task-tokens":"tiered_expr","task-images":"tiered_expr","task-flat":"tiered_expr"}`,
 		"billing_setting.billing_expr":          `{"dual-tokens":"tier(\"tokens\", p * 2 + c * 8)","dual-usage":"tier(\"seconds\", u(\"seconds\") * 0.3)","dual-split":"tier(\"tokens\", p * 2 + c * 8)","task-tokens":"tier(\"tokens\", p * 2 + c * 8)","task-images":"tier(\"images\", image_count * 0.04)","task-flat":"tier(\"flat\", 0.04)"}`,
-		billing_setting.PluginBillingExprOption: `{"pricing-dual::dual-split":"tier(\"seconds\", u(\"seconds\") * 0.3)"}`,
+		billing_setting.PluginBillingExprOption: `{"pricing-dual::dual-override":"tier(\"seconds\", u(\"seconds\") * 0.3)","pricing-dual::dual-split":"tier(\"seconds\", u(\"seconds\") * 0.3)"}`,
 	}
 	for key, value := range options {
 		require.NoError(t, DB.Save(&Option{Key: key, Value: value}).Error)
@@ -371,6 +375,10 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 		// variants.
 		ordinary bool
 	}{
+		{model: "dual-unpriced", plugin: "pricing-dual", variantMode: billing_setting.BillingModeTieredExpr, relay: true, issue: ModelPricingIssueUnconfigured},
+		{model: "dual-override", plugin: "pricing-dual", variantMode: billing_setting.BillingModeTieredExpr, variantExpr: usageExpr, compatible: true, relay: true},
+		{model: "dual-explicit", plugin: "pricing-dual", variantMode: billing_setting.BillingModeTieredExpr, relay: true, issue: ModelPricingIssueUnconfigured, ordinary: true},
+		{model: "dual-free", plugin: "pricing-dual", variantMode: billing_setting.BillingModeTieredExpr, relay: true, issue: ModelPricingIssueUnconfigured, ordinary: true},
 		{model: "dual-ratio", plugin: "pricing-dual", variantMode: billing_setting.BillingModeTieredExpr, relay: true, issue: ModelPricingIssueUnconfigured, ordinary: true},
 		{model: "dual-per-call", plugin: "pricing-dual", variantMode: billing_setting.BillingModeRatio, relay: true, ordinary: true},
 		{model: "dual-tokens", plugin: "pricing-dual", variantMode: billing_setting.BillingModeTieredExpr, relay: true, issue: ModelPricingIssueUnconfigured, ordinary: true},
@@ -381,7 +389,9 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 		{model: "task-images", plugin: "pricing-task", variantMode: billing_setting.BillingModeTieredExpr, issue: ModelPricingIssueUnconfigured, channels: []int{942}, ordinary: true},
 		{model: "task-flat", plugin: "pricing-task", compatible: true},
 	}
+	models := make([]string, 0, len(tests))
 	for _, tc := range tests {
+		models = append(models, tc.model)
 		for _, channelID := range append([]int{940}, tc.channels...) {
 			insertPricingEndpointAbility(t, channelID, tc.model)
 		}
@@ -397,7 +407,7 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 	}
 	InvalidatePricingCache()
 	prices := pricingByModel(GetPricing())
-	snapshot, err := GetModelPricingSnapshot([]string{"dual-ratio", "dual-per-call", "dual-tokens", "dual-usage", "dual-split", "task-tokens", "task-images", "task-flat"})
+	snapshot, err := GetModelPricingSnapshot(models)
 	require.NoError(t, err)
 	for _, tc := range tests {
 		t.Run(tc.model, func(t *testing.T) {
@@ -421,6 +431,12 @@ func TestPluginTaskPricesBesideAChatPrice(t *testing.T) {
 			assert.Equal(t, tc.issue, issues[tc.model])
 		})
 	}
+
+	operation_setting.SelfUseModeEnabled = true
+	InvalidatePricingCache()
+	assert.True(t, pricingByModel(GetPricing())["dual-unpriced"].OrdinaryPricing)
+	operation_setting.SelfUseModeEnabled = false
+	InvalidatePricingCache()
 
 	for _, tc := range []struct {
 		name, model string
