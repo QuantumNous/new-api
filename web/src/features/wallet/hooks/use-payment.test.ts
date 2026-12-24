@@ -86,3 +86,19 @@ test.each(['success', 'failure'])(
     expect(result.current.calculating).toBe(false)
   }
 )
+
+test('clears the preview without requesting a quote below all channel minimums', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({
+    data: { success: true, data: '1.50' },
+  })
+  const { result } = renderHook(usePayment)
+  await act(async () => {
+    await result.current.calculatePaymentAmount(750000, PAYMENT_TYPES.ALIPAY)
+  })
+  expect(result.current.amount).toBe(1.5)
+  await act(async () => {
+    await result.current.calculatePaymentAmount(1, undefined)
+  })
+  expect(result.current.amount).toBe(0)
+  expect(post).toHaveBeenCalledTimes(1)
+})

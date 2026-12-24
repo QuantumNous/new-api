@@ -207,6 +207,26 @@ func TestWaffoTopUpQuotes(t *testing.T) {
 	assert.Contains(t, info, `"waffo_pancake_min_topup":500000`)
 	assert.Contains(t, request(RequestWaffoPancakeAmount, 499999), "cannot be less than 500000")
 	assert.Contains(t, request(RequestWaffoPancakeAmount, 500000), `"data":"1.00"`)
+	// 1.005 must use the same cent rounding as the checkout request.
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 502500), `"data":"1.01"`)
+	// Stop before the SDK call and inspect the order retained for reconciliation.
+	confirmPaymentComplianceForTest(t)
+	merchant, key := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey
+	product, store := setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID
+	t.Cleanup(func() {
+		setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = merchant, key
+		setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = product, store
+	})
+	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "local", "unused"
+	setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = "test", ""
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	request(RequestWaffoPancakePay, 502500)
+	var order model.TopUp
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&order).Error)
+	assert.Equal(t, 1.01, order.Money)
+	require.NotNil(t, order.CreditQuota)
+	assert.Equal(t, 502500, *order.CreditQuota)
+
 	setting.WaffoCurrency = "USD"
 	assert.Contains(t, request(RequestWaffoAmount, 199999), "cannot be less than 200000")
 	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"1.50"`)

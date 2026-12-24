@@ -31,7 +31,8 @@ func TestFormatWaffoPancakeAmount_UsesDisplayPriceString(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.expected, formatWaffoPancakeAmount(tc.amount))
+			amount, _ := formatWaffoPancakeAmount(tc.amount)
+			require.Equal(t, tc.expected, amount)
 		})
 	}
 }
