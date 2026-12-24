@@ -497,7 +497,20 @@ func updatePricing() {
 		// List the providers so those whose tasks it cannot price show as
 		// unconfigured.
 		tieredModel := pricing.BillingMode == billing_setting.BillingModeTieredExpr
-		if hasProviderOverride || relayed || tieredModel && (len(providers) >= 2 || billingexpr.UsesChatQuantities(pricing.BillingExpr)) {
+		listVariants := hasProviderOverride || relayed || tieredModel && (len(providers) >= 2 || billingexpr.UsesChatQuantities(pricing.BillingExpr))
+		if !listVariants && len(providers) > 1 {
+			// A shared per-call price has no provider rows. Logs still need
+			// the units declared by the provider that served each task.
+			pricing.BillingPluginUsageSchemas = make(map[string]map[string]jsplugin.UsageFieldSchema, len(providers))
+			for _, provider := range providers {
+				schema, _ := provider.Meta.UsageForModel(model)
+				if schema == nil {
+					schema = map[string]jsplugin.UsageFieldSchema{}
+				}
+				pricing.BillingPluginUsageSchemas[provider.Meta.Key] = jsplugin.CloneUsageSchema(schema)
+			}
+		}
+		if listVariants {
 			_, defaultPrice := ratio_setting.GetDefaultModelPriceMap()[model]
 			perCall := pricing.QuotaType == 1 || defaultPrice
 			for _, provider := range providers {

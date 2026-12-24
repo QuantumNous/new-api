@@ -38,8 +38,11 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 			item.OrdinaryPricing = len(item.OrdinaryPricingGroups) > 0
 		}
 		variants := item.BillingPluginVariants
+		if len(variants) == 0 {
+			filtered = append(filtered, item)
+			continue
+		}
 		item.BillingPluginVariants = nil
-		item.BillingPluginUsageSchemas = nil
 		for _, variant := range variants {
 			if variant.EnableGroups != nil {
 				variant.EnableGroups = usablePricingGroups(variant.EnableGroups, usableGroup)
@@ -54,6 +57,11 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 				}
 			}
 			item.BillingPluginVariants = append(item.BillingPluginVariants, variant)
+		}
+		// A task-only expression does not quote the remaining channels.
+		if len(item.BillingPluginVariants) == 0 && !item.OrdinaryPricing {
+			item.BillingMode = ""
+			item.BillingExpr = ""
 		}
 		filtered = append(filtered, item)
 	}

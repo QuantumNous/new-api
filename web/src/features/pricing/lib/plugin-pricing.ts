@@ -119,15 +119,18 @@ export function withBasePricing(
     return withOrdinaryPricing(model)
   }
   if (all || !model.billing_plugin_variants?.length) return model
+  const variants = model.billing_plugin_variants.filter(
+    (provider) =>
+      !provider.enable_groups ||
+      provider.enable_groups.includes(selectedGroup) ||
+      provider.enable_groups.includes('all')
+  )
   return {
     ...model,
     ordinary_pricing: undefined,
-    billing_plugin_variants: model.billing_plugin_variants.filter(
-      (provider) =>
-        !provider.enable_groups ||
-        provider.enable_groups.includes(selectedGroup) ||
-        provider.enable_groups.includes('all')
-    ),
+    billing_plugin_variants: variants,
+    billing_mode: variants.length ? model.billing_mode : undefined,
+    billing_expr: variants.length ? model.billing_expr : undefined,
   }
 }
 

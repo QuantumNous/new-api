@@ -1511,6 +1511,41 @@ func TestModelDeletionDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestPerCallPricingKeepsSharedUsageUnits(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			t.Cleanup(model.InvalidatePricingCache)
+			const name = "shared-per-call"
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"shared-per-call":0.25}`))
+			for _, key := range []string{"archived-relay", "remaining-task"} {
+				source := taskPluginControllerModelSource(key, "1.0.0", name)
+				fields := `usageSchema: {amount:{type:"number",unit:"credit"}}`
+				if key == "archived-relay" {
+					fields = `usageSchema: {amount:{type:"number",unit:"second"}}, relay:[{incoming_path:"/v1/chat/completions",upstream_path:"/v1/chat/completions"}]`
+				}
+				_, err := jsplugin.DefaultRegistry.Register(strings.Replace(source, "fetchMode:", fields+", fetchMode:", 1), jsplugin.Options{})
+				require.NoError(t, err)
+				t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(key) })
+				channel := model.Channel{Name: key, Type: constant.ChannelTypeTaskPlugin, Group: "default", Models: name, Status: common.ChannelStatusEnabled}
+				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: key})
+				require.NoError(t, db.Create(&channel).Error)
+				require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Group: "default", Model: name, Enabled: key == "remaining-task"}).Error)
+			}
+			model.InvalidatePricingCache()
+			visible := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
+			require.Len(t, visible, 1)
+			assert.Equal(t, 0.25, visible[0].ModelPrice)
+			assert.Empty(t, visible[0].BillingPluginVariants)
+			assert.Equal(t, "credit", visible[0].BillingPluginUsageSchemas["remaining-task"]["amount"].Unit)
+			assert.Equal(t, "second", visible[0].BillingPluginUsageSchemas["archived-relay"]["amount"].Unit)
+		})
+	}
+}
+
 func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 	const name = "shared-model::priced"
 	const base = `tier("base", u("seconds") * 0.4)`
@@ -1673,6 +1708,10 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 				unbound := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
 				require.Len(t, unbound, 1)
 				assert.Empty(t, unbound[0].BillingPluginVariants)
+				assert.Empty(t, unbound[0].BillingExpr)
+				assert.Empty(t, unbound[0].BillingMode)
+				assert.Equal(t, "second", unbound[0].BillingPluginUsageSchemas["matrix-alpha"]["seconds"].Unit)
+				assert.Equal(t, base, model.GetPricing()[0].BillingExpr, "a filtered response must not clear the cached expression")
 			})
 
 			// A provider may disappear without making every legacy price save fail.
