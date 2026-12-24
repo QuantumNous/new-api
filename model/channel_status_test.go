@@ -136,6 +136,59 @@ func setupChannelStatusTest(t *testing.T) {
 	})
 }
 
+func TestCachedPollingAfterKeyEdit(t *testing.T) {
+	setupChannelStatusTest(t)
+	oldChannels, oldGroups, oldConfigs := channelsIDM, group2model2channels, channel2advancedCustomConfig
+	channelsIDM = nil
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() {
+		channelsIDM, group2model2channels, channel2advancedCustomConfig = oldChannels, oldGroups, oldConfigs
+	})
+
+	ch := &Channel{
+		Type: constant.ChannelTypeOpenAI, Key: "a\nb", Status: common.ChannelStatusEnabled,
+		Group: "default", Models: "chat",
+		ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeyMode: constant.MultiKeyModePolling, MultiKeySize: 2},
+	}
+	require.NoError(t, DB.Create(ch).Error)
+	InitChannelCache()
+	poll := func(want string) {
+		t.Helper()
+		cached, err := CacheGetChannel(ch.Id)
+		require.NoError(t, err)
+		key, _, apiErr := cached.GetNextEnabledKey()
+		require.Nil(t, apiErr)
+		require.Equal(t, want, key)
+	}
+	poll("a")          // Only the cache has advanced to b.
+	InitChannelCache() // No changes: keep the live cursor, not the database index.
+	edit := &Channel{Id: ch.Id, Key: "b\na", ChannelInfo: ch.ChannelInfo}
+	require.NoError(t, edit.UpdateFrom(ch, func(string) (string, error) { return edit.Key, nil }))
+	InitChannelCache()
+	poll("b")
+	InitChannelCache()
+	poll("a")
+
+	// A different relay edits the row without publishing into this cache.
+	reload := func(keys string) {
+		t.Helper()
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", ch.Id).Update("key", keys).Error)
+		InitChannelCache()
+	}
+	reload("a\nb")
+	poll("b")
+
+	// Keep the second occurrence of a repeated key, then remove that key.
+	reload("a\na\nb")
+	poll("a")
+	reload("a\nb\na")
+	cached, err := CacheGetChannel(ch.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 2, cached.ChannelInfo.MultiKeyPollingIndex)
+	reload("x\ny\nz")
+	poll("x")
+}
+
 func TestUpdateChannelStatusPersistsMultiKeyState(t *testing.T) {
 	setupChannelStatusTest(t)
 

@@ -289,7 +289,11 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		for i := range keys {
 			idx := (start + i) % len(keys)
 			if getStatus(idx) == common.ChannelStatusEnabled {
-				// update polling index for next call (point to the next position)
+				// Serialize cursor advancement with cache replacement.
+				if common.MemoryCacheEnabled {
+					channelSyncLock.Lock()
+					defer channelSyncLock.Unlock()
+				}
 				channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
 				return keys[idx], idx, nil
 			}
@@ -735,7 +739,7 @@ func (channel *Channel) UpdateFrom(original *Channel, editKey func(string) (stri
 	}
 	*channel = saved
 	if editKey != nil {
-		CacheUpdateChannelKey(channel.Id, channel.Key)
+		cacheUpdateChannelKey(channel.Id, channel.Key, &channel.ChannelInfo)
 	}
 	BumpSyncTopic(SyncTopicChannels)
 	return nil

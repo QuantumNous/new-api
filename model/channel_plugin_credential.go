@@ -216,6 +216,10 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 // channel is replaced by a copy, so a request holding the previous one keeps
 // reading a consistent key.
 func CacheUpdateChannelKey(id int, key string) {
+	cacheUpdateChannelKey(id, key, nil)
+}
+
+func cacheUpdateChannelKey(id int, key string, editedInfo *ChannelInfo) {
 	if !common.MemoryCacheEnabled {
 		return
 	}
@@ -229,6 +233,11 @@ func CacheUpdateChannelKey(id int, key string) {
 	updated.Key = key
 	updated.Keys = nil
 	updated.Keys = updated.GetKeys()
+	if editedInfo != nil {
+		// Publish the edited status maps and cursor with their matching keys.
+		updated.ChannelInfo = *editedInfo
+		updated.inheritPollingPosition(cached)
+	}
 	channelsIDM[id] = &updated
 }
 
