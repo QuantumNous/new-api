@@ -1633,6 +1633,48 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 			final, err := model.GetModelPricingSnapshot([]string{name})
 			require.NoError(t, err)
 			assert.Equal(t, variant, final.Entries[0].PluginVariants[1].Effective)
+			t.Run("public provider groups and historical units", func(t *testing.T) {
+				previousCache := common.MemoryCacheEnabled
+				common.MemoryCacheEnabled = true
+				t.Cleanup(func() {
+					common.MemoryCacheEnabled = previousCache
+					model.InvalidatePricingCache()
+				})
+				for i, group := range []string{"default", "vip"} {
+					channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: group, Key: "sample", Status: common.ChannelStatusEnabled, Models: name, Group: group}
+					channel.SetSetting(dto.ChannelSettings{TaskPluginKey: []string{"matrix-alpha", "matrix-beta"}[i]})
+					require.NoError(t, db.Create(&channel).Error)
+					require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Model: name, Group: group, Enabled: true}).Error)
+					if i == 0 {
+						// The channel cache has not caught up with the second ability.
+						model.InitChannelCache()
+					}
+				}
+				prices := model.GetPricing()
+				both := filterPricingByUsableGroups(prices, map[string]string{"default": "", "vip": ""})
+				require.Len(t, both, 1)
+				assert.Len(t, both[0].BillingPluginVariants, 2)
+				for group, key := range map[string]string{"default": "matrix-alpha", "vip": "matrix-beta"} {
+					visible := filterPricingByUsableGroups(prices, map[string]string{group: ""})
+					require.Len(t, visible, 1)
+					require.Len(t, visible[0].BillingPluginVariants, 1)
+					assert.Equal(t, key, visible[0].BillingPluginVariants[0].PluginKey)
+					assert.Equal(t, []string{group}, visible[0].BillingPluginVariants[0].EnableGroups)
+					assert.NotContains(t, visible[0].BillingPluginUsageSchemas, key)
+				}
+				require.NoError(t, db.Model(&model.Ability{}).Where(map[string]any{"group": "vip", "model": name}).Update("enabled", false).Error)
+				model.InitChannelCache()
+				visible := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
+				require.Len(t, visible, 1)
+				require.Len(t, visible[0].BillingPluginVariants, 1)
+				assert.Equal(t, "credit", visible[0].BillingPluginUsageSchemas["matrix-beta"]["credits"].Unit)
+				require.NoError(t, db.Model(&model.Channel{}).Where("name = ?", "default").Update("setting", "{}").Error)
+				model.InvalidatePricingCache()
+				unbound := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
+				require.Len(t, unbound, 1)
+				assert.Empty(t, unbound[0].BillingPluginVariants)
+			})
+
 			// A provider may disappear without making every legacy price save fail.
 			require.NoError(t, jsplugin.DefaultRegistry.Unregister("matrix-beta"))
 			stale, err := model.GetModelPricingSnapshot([]string{name})

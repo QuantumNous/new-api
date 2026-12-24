@@ -293,8 +293,11 @@ func TestPricingSharedPluginVariantsUseEachSchemaAndExpression(t *testing.T) {
 		common.MemoryCacheEnabled = cached
 		InitChannelCache()
 		bound := pricingByModel(GetPricing())["pricing-usage-model"]
-		require.Len(t, bound.BillingPluginVariants, 1)
-		variant := bound.BillingPluginVariants[0]
+		require.Len(t, bound.BillingPluginVariants, 2)
+		assert.NotNil(t, bound.BillingPluginVariants[0].EnableGroups)
+		assert.Empty(t, bound.BillingPluginVariants[0].EnableGroups)
+		variant := bound.BillingPluginVariants[1]
+		assert.Equal(t, []string{"default"}, variant.EnableGroups)
 		assert.Equal(t, "pricing-beta", variant.PluginKey)
 		assert.Equal(t, "credit", variant.BillingUsageSchema["credits"].Unit)
 		assert.Equal(t, `tier("beta", u("credits") * 2)`, variant.BillingExpr)
@@ -308,7 +311,9 @@ func TestPricingSharedPluginVariantsUseEachSchemaAndExpression(t *testing.T) {
 	extension.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"pricing-alpha"}})
 	require.NoError(t, DB.Save(&extension).Error)
 	InitChannelCache()
-	assert.Len(t, pricingByModel(GetPricing())["pricing-usage-model"].BillingPluginVariants, 2)
+	extended := pricingByModel(GetPricing())["pricing-usage-model"].BillingPluginVariants
+	require.Len(t, extended, 2)
+	assert.Equal(t, []string{"default"}, extended[0].EnableGroups)
 
 	previousPrice := ratio_setting.ModelPrice2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })

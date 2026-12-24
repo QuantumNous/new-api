@@ -17,11 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender, getCoreRowModel, createTable } from '@tanstack/react-table'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -79,7 +75,10 @@ function DetailPreview(props: {
   isAdmin: boolean
   type?: number
 }) {
-  const table = useReactTable({
+  const table = createTable({
+    state: {},
+    onStateChange: vi.fn(),
+    renderFallbackValue: null,
     data: [makeLog(props.other, props.type)],
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
@@ -470,6 +469,40 @@ test('task log prices select the executing provider’s schema', () => {
     },
   })
   expect(preview).toHaveTextContent('images · images $0.25/image')
+})
+
+test('keeps the original unit in preview and details after a provider loses its channel', async () => {
+  client.setQueryData(['pricing'], {
+    data: [
+      {
+        model_name: 'wan2.5-i2v-preview',
+        billing_usage_schema: { images: { type: 'number', unit: 'second' } },
+        billing_plugin_usage_schemas: {
+          beta: {
+            images: {
+              type: 'number',
+              unit: 'count',
+              unitLabel: { en: 'image' },
+            },
+          },
+        },
+      },
+    ],
+    vendors: [],
+  })
+  const preview = renderPreview({
+    is_task: true,
+    billing_mode: 'tiered_expr',
+    expr_b64: btoa('tier("images", u("images") * 0.25)'),
+    matched_tier: 'images',
+    admin_info: {
+      task_plugin: { key: 'beta', name: 'Beta', version: '1.0.0' },
+    },
+  })
+  expect(preview).toHaveTextContent('images · images $0.25/image')
+  fireEvent.click(preview)
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog).toHaveTextContent(/0\.25\s*\/\s*image/)
 })
 
 test.each(['missing schema', 'unsupported expression', 'unknown tier'])(

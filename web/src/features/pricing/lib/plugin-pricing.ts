@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { FILTER_ALL } from '../constants'
 import type {
   BillingPluginVariant,
   BillingUsageSchema,
@@ -78,6 +79,7 @@ export function withPluginPricing(
 ): PricingModel {
   return {
     ...model,
+    enable_groups: variant.enable_groups ?? model.enable_groups,
     quota_type: variant.billing_mode === 'ratio' ? model.quota_type : 0,
     billing_mode: variant.billing_mode ?? 'tiered_expr',
     billing_expr: variant.billing_expr,
@@ -92,6 +94,7 @@ export function withPluginPricing(
 export function withOrdinaryPricing(model: PricingModel): PricingModel {
   return {
     ...model,
+    enable_groups: model.ordinary_pricing_groups ?? model.enable_groups,
     billing_usage_schema: undefined,
     billing_usage_examples: undefined,
     billing_plugin_variants: undefined,
@@ -101,8 +104,31 @@ export function withOrdinaryPricing(model: PricingModel): PricingModel {
 
 // The price a model is summarised by: the model-level price when ordinary
 // requests still pay it, as most requests do; otherwise its plugin prices.
-export function withBasePricing(model: PricingModel): PricingModel {
-  return model.ordinary_pricing ? withOrdinaryPricing(model) : model
+export function withBasePricing(
+  model: PricingModel,
+  selectedGroup?: string
+): PricingModel {
+  const all = !selectedGroup || selectedGroup === FILTER_ALL
+  if (
+    model.ordinary_pricing &&
+    (all ||
+      !model.ordinary_pricing_groups ||
+      model.ordinary_pricing_groups.includes(selectedGroup) ||
+      model.ordinary_pricing_groups.includes('all'))
+  ) {
+    return withOrdinaryPricing(model)
+  }
+  if (all || !model.billing_plugin_variants?.length) return model
+  return {
+    ...model,
+    ordinary_pricing: undefined,
+    billing_plugin_variants: model.billing_plugin_variants.filter(
+      (provider) =>
+        !provider.enable_groups ||
+        provider.enable_groups.includes(selectedGroup) ||
+        provider.enable_groups.includes('all')
+    ),
+  }
 }
 
 export function pluginExpressionsEqual(
@@ -123,5 +149,10 @@ export function pluginUsageSchema(
   const variant = model?.billing_plugin_variants?.find(
     (item) => item.plugin_key === pluginKey
   )
-  return variant?.billing_usage_schema ?? model?.billing_usage_schema
+  const archived = pluginKey
+    ? model?.billing_plugin_usage_schemas?.[pluginKey]
+    : undefined
+  return (
+    variant?.billing_usage_schema ?? archived ?? model?.billing_usage_schema
+  )
 }
