@@ -146,7 +146,7 @@ func pricingUsesRelayRoutes(channelType int) bool {
 	return channelType == constant.ChannelTypeAdvancedCustom || channelType == constant.ChannelTypeTaskPlugin
 }
 
-// loadPricingAdvancedCustomConfigs runs inside updatePricing while
+// loadPricingChannelConfigs runs inside updatePricing while
 // updatePricingLock is held, and nests channelSyncLock.RLock. This defines the
 // global lock order updatePricingLock -> channelSyncLock: any code path holding
 // channelSyncLock must release it before touching the pricing cache (see
@@ -154,11 +154,12 @@ func pricingUsesRelayRoutes(channelType int) bool {
 // The returned configs are pointers shared with the channel cache; they are
 // replaced wholesale on update and never mutated in place, so reading them after
 // RUnlock is safe.
-func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[int]*dto.AdvancedCustomConfig {
+func loadPricingChannelConfigs(enableAbilities []AbilityWithChannel, generation *jsplugin.RoutingGeneration) (map[int]*dto.AdvancedCustomConfig, map[int][]string) {
 	channelIDs := make([]int, 0)
 	seen := make(map[int]struct{})
 	for _, ability := range enableAbilities {
-		if !pricingUsesRelayRoutes(ability.ChannelType) {
+		extended := ability.ChannelType == constant.ChannelTypeNewAPI && generation.SharedModel(ability.Model)
+		if !pricingUsesRelayRoutes(ability.ChannelType) && !extended {
 			continue
 		}
 		if _, exists := seen[ability.ChannelId]; exists {
@@ -168,43 +169,48 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 		channelIDs = append(channelIDs, ability.ChannelId)
 	}
 	if len(channelIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	configs := make(map[int]*dto.AdvancedCustomConfig, len(channelIDs))
+	bindings := make(map[int][]string)
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
 		defer channelSyncLock.RUnlock()
-		for _, channelID := range channelIDs {
+	}
+	for _, channelID := range channelIDs {
+		var channel *Channel
+		if common.MemoryCacheEnabled {
+			channel = channelsIDM[channelID]
 			if config := channel2advancedCustomConfig[channelID]; config != nil {
 				configs[channelID] = config
-			} else if channel := channelsIDM[channelID]; channel != nil {
-				if config := channelRelayConfig(channel); config != nil {
-					configs[channelID] = config
-				}
+			}
+			if channel == nil {
+				continue
+			}
+		} else {
+			var err error
+			channel, err = CacheGetChannel(channelID)
+			if err != nil {
+				common.SysLog(common.LogText("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
+				continue
 			}
 		}
-		return configs
-	}
-
-	for _, channelID := range channelIDs {
-		channel, err := CacheGetChannel(channelID)
-		if err != nil {
-			common.SysLog(common.LogText("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
+		if channel.Type == constant.ChannelTypeAdvancedCustom {
+			if !common.MemoryCacheEnabled {
+				configs[channelID] = channel.GetOtherSettings().AdvancedCustom
+			}
 			continue
 		}
-		if config := channelRelayConfig(channel); config != nil {
-			configs[channelID] = config
-			continue
+		var setting dto.ChannelSettings
+		if channel.Setting != nil && common.UnmarshalJsonStr(*channel.Setting, &setting) == nil {
+			bindings[channelID] = setting.TaskPluginBindings()
 		}
-		if channel.Type != constant.ChannelTypeAdvancedCustom {
-			continue
-		}
-		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
-			configs[channelID] = config
+		if configs[channelID] == nil {
+			configs[channelID] = channelRelayConfig(channel)
 		}
 	}
-	return configs
+	return configs, bindings
 }
 
 func appendPricingEndpoint(endpoints []string, endpoint string) []string {
@@ -278,10 +284,28 @@ func updatePricing() {
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
-	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+	advancedCustomConfigs, bindings := loadPricingChannelConfigs(enableAbilities, pluginGeneration)
+	sharedProviders := make(map[string]map[string]bool)
 
 	// 先根据已有能力填充原生端点
 	for _, ability := range enableAbilities {
+		// Match the task plugin identity of each enabled channel. A plugin
+		// declaring the same name does not by itself offer a second price.
+		if pluginGeneration.SharedModel(ability.Model) {
+			for _, provider := range pluginGeneration.PluginsByModel(ability.Model) {
+				serves := slices.Contains(provider.Meta.ChannelTypes, ability.ChannelType)
+				if ability.ChannelType == constant.ChannelTypeTaskPlugin || ability.ChannelType == constant.ChannelTypeNewAPI {
+					serves = slices.Contains(bindings[ability.ChannelId], provider.Meta.Key)
+				}
+				if !serves {
+					continue
+				}
+				if sharedProviders[ability.Model] == nil {
+					sharedProviders[ability.Model] = make(map[string]bool)
+				}
+				sharedProviders[ability.Model][provider.Meta.Key] = true
+			}
+		}
 		endpoints := modelSupportEndpointsStr[ability.Model]
 		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
 		for _, channelType := range channelTypes {
@@ -434,6 +458,13 @@ func updatePricing() {
 			pricing.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
 		}
 		providers := pluginGeneration.PluginsByModel(model)
+		// The model-level schema describes the default expression. Each
+		// variant has its own schema. Filter the cloned provider slice only.
+		if available := sharedProviders[model]; len(available) > 0 {
+			providers = slices.DeleteFunc(providers, func(provider *jsplugin.LoadedPlugin) bool {
+				return !available[provider.Meta.Key]
+			})
+		}
 		hasProviderOverride, relayed := false, false
 		for _, provider := range providers {
 			if _, configured := billing_setting.GetPluginBillingExpr(provider.Meta.Key, model); configured {
@@ -446,7 +477,7 @@ func updatePricing() {
 		// List the providers so those whose tasks it cannot price show as
 		// unconfigured.
 		tieredModel := pricing.BillingMode == billing_setting.BillingModeTieredExpr
-		if hasProviderOverride || relayed || tieredModel && (len(providers) >= 2 || billingexpr.UsesChatQuantities(pricing.BillingExpr)) {
+		if hasProviderOverride || relayed || tieredModel && (pluginGeneration.SharedModel(model) || billingexpr.UsesChatQuantities(pricing.BillingExpr)) {
 			_, defaultPrice := ratio_setting.GetDefaultModelPriceMap()[model]
 			perCall := pricing.QuotaType == 1 || defaultPrice
 			for _, provider := range providers {
