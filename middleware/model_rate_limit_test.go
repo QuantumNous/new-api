@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +61,7 @@ func TestModelRateLimitStreamFailuresDoNotConsumeSuccessLimit(t *testing.T) {
 					handler = redisRateLimitHandler(subject, 60, totalLimit, 1)
 				}
 				router := gin.New()
+				router.Use(CORS())
 				router.GET("/:outcome", handler, func(c *gin.Context) {
 					status := relaycommon.NewStreamStatus()
 					if c.Param("outcome") == "failed" {
@@ -75,8 +78,13 @@ func TestModelRateLimitStreamFailuresDoNotConsumeSuccessLimit(t *testing.T) {
 				} else {
 					assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
 				}
-				rejected := performRateLimitRequest(router, "/completed", "127.0.0.1:1000")
+				req := httptest.NewRequest(http.MethodGet, "/completed", nil)
+				req.Header.Set("Origin", "https://client.example")
+				rejected := httptest.NewRecorder()
+				router.ServeHTTP(rejected, req)
 				assert.Equal(t, http.StatusTooManyRequests, rejected.Code)
+				exposed := rejected.Header().Get("Access-Control-Expose-Headers")
+				assert.Contains(t, strings.Split(exposed, ","), "Retry-After")
 				seconds, err := strconv.Atoi(rejected.Header().Get("Retry-After"))
 				require.NoError(t, err)
 				assert.Positive(t, seconds)
