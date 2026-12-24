@@ -9,33 +9,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 )
 
 var negativeIndexRegexp = regexp.MustCompile(`\.(-\d+)`)
-
-// Param override rules are re-parsed for every request, so compiled patterns are
-// shared by pattern text instead of being stored on the parsed operations.
-var paramOverrideRegexCache sync.Map // map[string]*regexp.Regexp
-
-func getParamOverrideRegex(pattern string) (*regexp.Regexp, error) {
-	if cached, ok := paramOverrideRegexCache.Load(pattern); ok {
-		return cached.(*regexp.Regexp), nil
-	}
-	compiled, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, err
-	}
-	actual, _ := paramOverrideRegexCache.LoadOrStore(pattern, compiled)
-	return actual.(*regexp.Regexp), nil
-}
 
 const (
 	paramOverrideContextRequestHeaders = "request_headers"
@@ -755,17 +739,13 @@ func (condition *ConditionOperation) compareGjsonValues(jsonValue, targetValue o
 	switch mode {
 	case "full":
 		return compareEqual(jsonValue, targetValue)
-	case "prefix":
-		return strings.HasPrefix(jsonValue.String(), targetValue.String()), nil
-	case "suffix":
-		return strings.HasSuffix(jsonValue.String(), targetValue.String()), nil
-	case "contains":
-		return strings.Contains(jsonValue.String(), targetValue.String()), nil
+	case "prefix", "suffix", "contains":
+		return match.Mode(mode).Match(jsonValue.String(), targetValue.String()), nil
 	case "regex":
 		if targetValue.Type != ojson.String {
 			return false, fmt.Errorf("regex pattern must be a string")
 		}
-		re, err := getParamOverrideRegex(targetValue.String())
+		re, err := match.CompileRegex(targetValue.String())
 		if err != nil {
 			return false, fmt.Errorf("invalid regex pattern: %w", err)
 		}
@@ -1939,7 +1919,7 @@ func regexReplaceStringValue(doc *ojson.Doc, path, pattern, replacement string) 
 	if pattern == "" {
 		return fmt.Errorf("regex pattern is required")
 	}
-	re, err := getParamOverrideRegex(pattern)
+	re, err := match.CompileRegex(pattern)
 	if err != nil {
 		return err
 	}

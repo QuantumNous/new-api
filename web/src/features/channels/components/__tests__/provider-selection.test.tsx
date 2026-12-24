@@ -884,7 +884,7 @@ test('selects the built-in GPUStack channel through provider search', async () =
   )
   await user.type(screen.getByRole('combobox'), 'gpustack')
   await user.click(
-    screen.getByRole('option', { name: /GPUStack Built-in #64/ })
+    screen.getByRole('option', { name: /GPUStack Built-in #65/ })
   )
-  expect(select).toHaveBeenCalledWith({ kind: 'builtin', type: 64 })
+  expect(select).toHaveBeenCalledWith({ kind: 'builtin', type: 65 })
 })

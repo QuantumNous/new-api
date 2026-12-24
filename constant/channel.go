@@ -61,7 +61,8 @@ const (
 	ChannelTypeTaskPlugin     = 61
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
-	ChannelTypeGPUStack       = 64
+	ChannelTypeOpenCode       = 64
+	ChannelTypeGPUStack       = 65
 	ChannelTypeDummy          // this one is only for count, do not add any channel after this
 
 )
@@ -133,7 +134,8 @@ var ChannelBaseURLs = []string{
 	"",                                          //61
 	"",                                          //62
 	"",                                          //63
-	"",                                          //64
+	"https://opencode.ai/inference/openai",      //64
+	"",                                          //65
 }
 
 func GetChannelBaseURL(channelType int) string {
@@ -204,6 +206,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeTaskPlugin:     "Task Plugin",
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
+	ChannelTypeOpenCode:       "OpenCode",
 	ChannelTypeGPUStack:       "GPUStack",
 }
 

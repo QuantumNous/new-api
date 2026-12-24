@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -19,19 +20,42 @@ func quotaReminderKey(userId int) string {
 	return fmt.Sprintf("quota_reminded:%d", userId)
 }
 
+// An optional reminder must not hold up a completed credit or use a stale balance.
+var ErrQuotaReminderBusy = errors.New("wallet is being flushed")
+
 // GetSettledUserQuota returns the wallet balance after settlement. When Redis
 // is enabled the cache is updated synchronously by quota mutations; when Redis
 // is disabled and batch updates are enabled, pending unflushed deltas are added
 // to the database balance so the reminder check sees the settled amount.
 func GetSettledUserQuota(userId int) (int, error) {
-	if common.RedisEnabled {
+	if common.RedisEnabled || !common.BatchUpdateEnabled {
 		return GetUserQuota(userId, false)
 	}
-	quota, err := GetUserQuota(userId, true)
-	if err != nil {
-		return 0, err
+	row := batchRow{BatchUpdateTypeUserQuota, userId}
+	// A flush can start and finish during the SELECT even when this wallet
+	// had no queued delta. Use only a read from a stable batch generation.
+	for range 3 {
+		batchUpdateMu.Lock()
+		generation := batchGeneration
+		writing := writingBatch[row].quota != 0
+		batchUpdateMu.Unlock()
+		if writing {
+			return 0, ErrQuotaReminderBusy
+		}
+
+		quota, err := GetUserQuota(userId, true)
+		if err != nil {
+			return 0, err
+		}
+		batchUpdateMu.Lock()
+		stable := generation == batchGeneration
+		queued := batchUpdateStores[row].quota
+		batchUpdateMu.Unlock()
+		if stable {
+			return sumBatchDelta(row.kind, row.id, quota, queued), nil
+		}
 	}
-	return quota + pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId), nil
+	return 0, ErrQuotaReminderBusy
 }
 
 // ClaimWalletQuotaReminder updates the low-balance reminder latch for userId.

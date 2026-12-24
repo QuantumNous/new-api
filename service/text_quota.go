@@ -397,7 +397,10 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
+// PostTextConsumeQuota 也为 Embedding、重排等只计输入的请求计费。输出 Token 为 0
+// 可以是正常结果，须将原始用量交给 settleUsageQuota 统一判断是否免扣费。
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	usage = usageForSettlement(relayInfo, usage)
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {
@@ -456,7 +459,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	billable := summary.hasBillableUsage()
-	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, summary.Quota, billable)
+	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, originUsage, summary.Quota, billable)
 	if !billable && charged == 0 {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))

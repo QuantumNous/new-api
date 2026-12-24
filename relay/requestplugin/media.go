@@ -56,8 +56,10 @@ type inlineMedia struct {
 	// for a data URL and for input_audio.
 	mimePath string
 	mime     string
-	// data is the base64 payload.
-	data string
+	// Keep the original data URL header, including any MIME parameters,
+	// when normalizing the payload. A sibling data field stays bare.
+	urlPrefix string
+	data      string
 	// filename is the sibling filename member of a chat or Responses file.
 	filename string
 	// audio marks input_audio data, whose format names its mime type.
@@ -161,7 +163,7 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 	case value.Type == gjson.String:
 		if header, data, found := strings.Cut(value.Str, ","); found && strings.HasPrefix(header, "data:") && strings.HasSuffix(header, ";base64") {
 			mime, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-			writePlaceholder(view, media, inlineMedia{path: pointer, mime: mime, data: data})
+			writePlaceholder(view, media, inlineMedia{path: pointer, mime: mime, urlPrefix: value.Str[:len(header)+1], data: data})
 			return
 		}
 		view.WriteString(value.Raw)
@@ -229,8 +231,7 @@ func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, e
 // reencodeMedia decodes an inline image and encodes it again as a
 // media.reencode effect asks. It returns the json.patch operations that
 // replace the media string and its mime type, and the change for the public
-// record; none when the new bytes are not smaller or the image is an
-// animated GIF or over the limits.
+// record. Force relaxes only the smaller-output rule.
 func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Effect) ([]requestpatch.Operation, *relaycommon.RequestPluginMediaChange, error) {
 	raw, err := base64.StdEncoding.DecodeString(item.data)
 	if err != nil {
@@ -302,8 +303,11 @@ func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Ef
 	if err != nil {
 		return nil, nil, fmt.Errorf("media %s cannot be encoded as %s", item.path, target)
 	}
-	if encoded.Len() >= len(raw) {
+	if !effect.Force && encoded.Len() >= len(raw) {
 		return nil, nil, nil
+	}
+	if encoded.Len() > maxReencodeBytes || int64(base64.StdEncoding.EncodedLen(encoded.Len())) > requestpatch.MaxBodyBytes() {
+		return nil, nil, fmt.Errorf("encoded media %s exceeds the size limit: %w", item.path, common.ErrRequestBodyTooLarge)
 	}
 
 	mime := "image/" + target

@@ -352,45 +352,61 @@ func decodeBase64Payload(raw string) ([]byte, string, error) {
 	if stdErr == nil {
 		return decoded, trimmed, nil
 	}
-	for _, encoding := range []*base64.Encoding{
-		base64.RawStdEncoding,
-		base64.URLEncoding,
-		base64.RawURLEncoding,
-	} {
-		if decoded, err := encoding.DecodeString(trimmed); err == nil {
-			return decoded, base64.StdEncoding.EncodeToString(decoded), nil
-		}
+	return decodeBase64Variant(trimmed, stdErr)
+}
+
+// After standard decoding fails, pick the remaining RFC 4648 variant without
+// allocating a full media buffer for each decoding attempt.
+func decodeBase64Variant(data string, stdErr error) ([]byte, string, error) {
+	encoding := base64.RawStdEncoding
+	if strings.HasSuffix(data, "=") {
+		encoding = base64.URLEncoding
+	} else if strings.ContainsAny(data, "-_") {
+		encoding = base64.RawURLEncoding
 	}
-	return nil, "", stdErr
+	decoded, err := encoding.DecodeString(data)
+	if err != nil {
+		return nil, "", stdErr
+	}
+	return decoded, base64.StdEncoding.EncodeToString(decoded), nil
+}
+
+func splitBase64Data(raw string) (payload, mimeType string) {
+	raw = strings.TrimSpace(raw)
+	dataURL, ok := strings.CutPrefix(raw, "data:")
+	if !ok {
+		return raw, ""
+	}
+	header, payload, ok := strings.Cut(dataURL, ",")
+	if !ok {
+		return raw, ""
+	}
+	if mime, _, ok := strings.Cut(header, ";"); ok {
+		mimeType = mime
+	}
+	return strings.TrimSpace(payload), mimeType
+}
+
+// NormalizeBase64Data returns bare standard padded Base64 for forwarding.
+// Already-standard media only needs validation, without loading a file or
+// allocating a decoded copy.
+func NormalizeBase64Data(raw string) (string, error) {
+	data, _ := splitBase64Data(raw)
+	n, stdErr := base64.StdEncoding.ValidateString(data)
+	if stdErr == nil {
+		// The decoder accepts embedded CR/LF, which are not part of the alphabet.
+		if len(data) != base64.StdEncoding.EncodedLen(n) {
+			data = strings.ReplaceAll(strings.ReplaceAll(data, "\r", ""), "\n", "")
+		}
+		return data, nil
+	}
+	_, normalized, err := decodeBase64Variant(data, stdErr)
+	return normalized, asMediaInputError(err)
 }
 
 // loadFromBase64 从 base64 字符串加载文件
 func loadFromBase64(base64String string, providedMimeType string) (*types.CachedFileData, error) {
-	var mimeType string
-	var cleanBase64 string
-
-	base64String = strings.TrimSpace(base64String)
-	// 处理 data: 前缀
-	if strings.HasPrefix(base64String, "data:") {
-		before, after, ok := strings.Cut(base64String, ",")
-		if ok {
-			header := before
-			cleanBase64 = after
-
-			if strings.Contains(header, ":") && strings.Contains(header, ";") {
-				mimeStart := strings.Index(header, ":") + 1
-				mimeEnd := strings.Index(header, ";")
-				if mimeStart < mimeEnd {
-					mimeType = header[mimeStart:mimeEnd]
-				}
-			}
-		} else {
-			cleanBase64 = base64String
-		}
-	} else {
-		cleanBase64 = base64String
-	}
-
+	cleanBase64, mimeType := splitBase64Data(base64String)
 	if providedMimeType != "" {
 		mimeType = providedMimeType
 	}

@@ -53,6 +53,7 @@ func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	assert.NotContains(t, response.Data, constant.ChannelTypeAzure)
 	assert.NotContains(t, response.Data, constant.ChannelTypeNewAPI)
 	assert.NotContains(t, response.Data, constant.ChannelTypeTaskPlugin)
+	assert.Equal(t, "https://opencode.ai/inference/openai", response.Data[constant.ChannelTypeOpenCode])
 }
 
 func TestValidateChannelProxy(t *testing.T) {
@@ -129,6 +130,28 @@ func TestNewAPIChannelRegistration(t *testing.T) {
 	assert.Empty(t, constant.ChannelBaseURLs[constant.ChannelTypeNewAPI])
 }
 
+func TestOpenCodeChannelRegistration(t *testing.T) {
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeOpenCode)
+
+	require.True(t, ok)
+	assert.Equal(t, constant.APITypeOpenCode, apiType)
+	assert.Equal(t, "OpenCode", constant.GetChannelTypeName(constant.ChannelTypeOpenCode))
+	assert.Equal(t, "https://opencode.ai/inference/openai", constant.GetChannelBaseURL(constant.ChannelTypeOpenCode))
+	assert.Equal(t, "opencode", channelOwnerName(constant.ChannelTypeOpenCode))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "deepseek-v4.1-flash"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "o3-pro"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeImageGeneration,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "gpt-image-2.5-sunburst"))
+}
+
 func TestResponsesCompactChannelSupport(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -142,6 +165,7 @@ func TestResponsesCompactChannelSupport(t *testing.T) {
 		{name: "Advanced Custom", channelType: constant.ChannelTypeAdvancedCustom, apiType: constant.APITypeAdvancedCustom, want: true},
 		{name: "Sub2API", channelType: constant.ChannelTypeSub2API, apiType: constant.APITypeSub2API, want: true},
 		{name: "New API", channelType: constant.ChannelTypeNewAPI, apiType: constant.APITypeNewAPI, want: true},
+		{name: "OpenCode", channelType: constant.ChannelTypeOpenCode, apiType: constant.APITypeOpenCode, want: false},
 		{name: "Anthropic", channelType: constant.ChannelTypeAnthropic, apiType: constant.APITypeAnthropic, want: false},
 	}
 
@@ -547,9 +571,9 @@ func TestGPUStackChannelEdits(t *testing.T) {
 		patch, wantURL string
 		invalid        bool
 	}{
-		{`"type":64,"base_url":"https://host/gpu/v1"`, "https://host/gpu/v1", false},
+		{`"type":65,"base_url":"https://host/gpu/v1"`, "https://host/gpu/v1", false},
 		{`"base_url":"https://host/gpu/v1/"`, "https://host/gpu/v1", false},
-		{`"type":64,"name":"renamed"`, "https://host/gpu/v1", false},
+		{`"type":65,"name":"renamed"`, "https://host/gpu/v1", false},
 		{`"base_url":"https://second.example:8443/gpu/v1"`, "https://second.example:8443/gpu/v1", false},
 		{`"base_url":"https://new.example/v1"`, "https://new.example", false},
 		{`"base_url":"file:///invalid"`, "https://new.example", true},

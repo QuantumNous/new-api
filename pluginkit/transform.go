@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/MoeForge/moejs"
+	"github.com/QuantumNous/new-api/relaykit/match"
 )
 
 // TransformStages are the stage hooks of the request processing part, in the
@@ -52,9 +53,8 @@ const (
 )
 
 // TransformScope is the range of requests a request processing plugin is
-// made for: its models and the channel types its requests go through. An
-// empty list leaves that side open; a scope always names at least one model
-// or channel type, so a plugin cannot ask for every request.
+// made for. Models are exact names or re: expressions. At least one of the
+// model rules and channel type lists must be non-empty.
 type TransformScope struct {
 	Models       []string `json:"models,omitempty"`
 	ChannelTypes []int    `json:"channelTypes,omitempty"`
@@ -78,6 +78,9 @@ func decodeTransformScope(value any) (*TransformScope, error) {
 	if err != nil {
 		return nil, fmt.Errorf("plugin meta scope.channelTypes must be an array of integers")
 	}
+	if len(models) > maxScopeModels || len(channelTypes) > maxScopeChannelTypes {
+		return nil, fmt.Errorf("plugin meta scope lists at most %d models and %d channel types", maxScopeModels, maxScopeChannelTypes)
+	}
 	scope := &TransformScope{}
 	for _, model := range models {
 		if model == "" || strings.TrimSpace(model) != model || utf8.RuneCountInString(model) > maxScopeModelRunes {
@@ -85,6 +88,9 @@ func decodeTransformScope(value any) (*TransformScope, error) {
 		}
 		if slices.Contains(scope.Models, model) {
 			return nil, fmt.Errorf("plugin meta scope.models lists %q twice", model)
+		}
+		if err := match.ValidateModelRule(model); err != nil {
+			return nil, fmt.Errorf("plugin meta scope.models has an invalid model regex %q: %w", model, err)
 		}
 		scope.Models = append(scope.Models, model)
 	}
@@ -96,9 +102,6 @@ func decodeTransformScope(value any) (*TransformScope, error) {
 			return nil, fmt.Errorf("plugin meta scope.channelTypes lists %d twice", channelType)
 		}
 		scope.ChannelTypes = append(scope.ChannelTypes, channelType)
-	}
-	if len(scope.Models) > maxScopeModels || len(scope.ChannelTypes) > maxScopeChannelTypes {
-		return nil, fmt.Errorf("plugin meta scope lists at most %d models and %d channel types", maxScopeModels, maxScopeChannelTypes)
 	}
 	if len(scope.Models) == 0 && len(scope.ChannelTypes) == 0 {
 		return nil, fmt.Errorf("plugin meta scope must list at least one model or channel type; leave it out for a plugin an administrator places")
@@ -180,6 +183,9 @@ type TransformContext struct {
 	// Media gives the hook's utils the request's attachments; nil when the
 	// stage offers none.
 	Media MediaSource `json:"-"`
+	// MediaReadHash is the source digest the administrator approved for
+	// this instance. Leave empty to deny utils.mediaRead.
+	MediaReadHash string `json:"-"`
 	// keywordFields are the plugin's keywords format properties.
 	keywordFields []string
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/MoeForge/moejs"
 )
@@ -12,12 +14,17 @@ import (
 // attachment, in UTF-16 code units, and its default.
 const MaxMediaTextChars = 128 << 10
 
+// Count the bytes actually handed to JavaScript, even for malformed input.
+const (
+	maxMediaReadBytes        = 1 << 20
+	maxMediaReadBytesPerCall = 4 << 20
+)
+
 // MediaSource is a stage hook's access to the attachments of its request:
 // the inline media and multipart files a hook reads as "[media:N]" refs, and
 // the files the body names by id or URL. utils.attachments, utils.media and
 // utils.mediaText read it, and utils.fetch sends the refs a body names. The
-// host sets one per hook call in TransformContext.Media; the bytes never
-// reach JavaScript.
+// host sets one per hook call in TransformContext.Media.
 type MediaSource interface {
 	// Attachments lists the request's attachments in body order.
 	Attachments() []Attachment
@@ -31,6 +38,13 @@ type MediaSource interface {
 	// call replaced by that media's data URL, and its length; a nil reader
 	// when body names no ref.
 	FetchBody(body string) (io.Reader, int64, error)
+}
+
+// MediaReader is an optional extension of MediaSource for utils.mediaRead.
+// ReadMedia returns the original inline Base64 payload, false for an unknown
+// or non-inline ref, or an error when the payload exceeds maxBytes.
+type MediaReader interface {
+	ReadMedia(ref string, maxBytes int) (string, bool, error)
 }
 
 // Attachment is one entry of utils.attachments. Ref is "" for a file that
@@ -157,6 +171,59 @@ func (c *runtimeCall) media(r *moejs.Realm, refArgument moejs.Value) (moejs.Valu
 		members = append(members, jsMember{"rewritable", moejs.Bool(true)})
 	}
 	return plainObject(r, members...)
+}
+
+// mediaRead is utils.mediaRead(ref, {encoding?, maxBytes?}). A capability
+// declaration alone cannot grant access to a request's media.
+func (c *runtimeCall) mediaRead(r *moejs.Realm, ref, options moejs.Value) (moejs.Value, error) {
+	if c.transform == nil || c.hook != c.transform.Stage || !slices.Contains(TransformStages, c.hook) ||
+		c.engine.mediaReadHash == "" || c.engine.mediaReadHash != c.transform.MediaReadHash {
+		return moejs.Undefined(), r.TypeError("utils.mediaRead requires media-read@1 and approval for this instance and plugin source")
+	}
+	reader, ok := c.mediaSource().(MediaReader)
+	if !ok {
+		return moejs.Undefined(), r.TypeError("utils.mediaRead is unavailable on this host")
+	}
+	if !ref.IsString() {
+		return moejs.Undefined(), r.TypeError("utils.mediaRead requires a string ref")
+	}
+	limit := maxMediaReadBytes
+	if !options.IsUndefined() {
+		exported, err := r.ToGoStrict(options)
+		if err != nil {
+			return moejs.Undefined(), err
+		}
+		members, ok := exported.(map[string]any)
+		if !ok {
+			return moejs.Undefined(), r.TypeError("utils.mediaRead options must be an object")
+		}
+		for name, value := range members {
+			switch name {
+			case "encoding":
+				if value != "base64" {
+					return moejs.Undefined(), r.TypeError("utils.mediaRead encoding must be base64")
+				}
+			case "maxBytes":
+				limit, err = integerMetaField(members, name)
+				if err != nil || limit < 1 || limit > maxMediaReadBytes {
+					return moejs.Undefined(), r.RangeError("utils.mediaRead maxBytes must be an integer from 1 to %d", maxMediaReadBytes)
+				}
+			default:
+				return moejs.Undefined(), r.TypeError("utils.mediaRead received an unknown option")
+			}
+		}
+	}
+	limit = min(limit, maxMediaReadBytesPerCall-c.mediaReadBytes)
+	data, found, err := reader.ReadMedia(ref.AsString().GoString(), limit)
+	if err != nil || len(data) > limit {
+		return moejs.Undefined(), r.RangeError("utils.mediaRead exceeds the byte limit for this read or hook call")
+	}
+	if !found {
+		return moejs.Null(), nil
+	}
+	c.mediaReadBytes += len(data)
+	// The payload may be a slice of the entire request body.
+	return moejs.String(strings.Clone(data)), nil
 }
 
 // mediaText is utils.mediaText(ref, {maxChars?}). Reading a document runs in

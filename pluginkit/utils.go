@@ -93,6 +93,13 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			}
 			return call.media(r, moejs.Arg(args, 0))
 		}),
+		"mediaRead": runtime.Function("mediaRead", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			call := currentCall()
+			if call == nil {
+				return moejs.Undefined(), fmt.Errorf("utils.mediaRead is not available outside hooks")
+			}
+			return call.mediaRead(r, moejs.Arg(args, 0), moejs.Arg(args, 1))
+		}),
 		"mediaText": runtime.Function("mediaText", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			call := currentCall()
 			if call == nil {
@@ -326,6 +333,9 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 					return moejs.Undefined(), err
 				}
 				parts[i] = text.GoString()
+			}
+			if call := currentCall(); call != nil && call.mediaReadBytes > 0 {
+				return moejs.Undefined(), nil
 			}
 			if logOutput != nil {
 				logOutput(identity() + " " + strings.Join(parts, " "))
