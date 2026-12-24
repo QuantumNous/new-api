@@ -634,6 +634,55 @@ func TestGPUStackStaleChannelEdit(t *testing.T) {
 	assert.Equal(t, "replacement", saved.Key)
 }
 
+func TestMultiKeyEditPreservesKeyState(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	for _, tc := range []struct {
+		name, before, after string
+		target              int
+	}{
+		{"reorder", "a\nb\nc", "b\na\nc", 0},
+		{"remove earlier", "a\nb\nc", "c\nb", 1},
+		{"remove disabled", "a\nb\nc", "c\nd", -1},
+		{"append", "a\nb", "a\nb\nc", 1},
+		{"duplicate", "b\nb\nc", "b\nc\nb", 2},
+		{"JSON", `["a","b"]`, `["b","c"]`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Key: tc.before, Models: "chat", Group: "default",
+				ChannelInfo: model.ChannelInfo{
+					IsMultiKey: true, MultiKeyPollingIndex: 1, MultiKeyMode: constant.MultiKeyModePolling,
+					MultiKeyStatusList:     map[int]int{1: 2},
+					MultiKeyDisabledReason: map[int]string{1: "disabled"},
+					MultiKeyDisabledTime:   map[int]int64{1: 123},
+				},
+			}
+			require.NoError(t, model.DB.Create(ch).Error)
+			edit := &model.Channel{Id: ch.Id, Key: tc.after}
+			edit.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
+			require.NoError(t, edit.UpdateFrom(ch, func(string) (string, error) { return tc.after, nil }))
+			saved, err := model.GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			info := saved.ChannelInfo
+			assert.Equal(t, tc.after, saved.Key)
+			assert.Equal(t, len(saved.GetKeys()), info.MultiKeySize)
+			assert.Equal(t, constant.MultiKeyModeRandom, info.MultiKeyMode)
+			if tc.target < 0 {
+				assert.Empty(t, info.MultiKeyStatusList)
+				assert.Empty(t, info.MultiKeyDisabledReason)
+				assert.Empty(t, info.MultiKeyDisabledTime)
+				assert.Zero(t, info.MultiKeyPollingIndex)
+				return
+			}
+			assert.Equal(t, map[int]int{tc.target: 2}, info.MultiKeyStatusList)
+			assert.Equal(t, map[int]string{tc.target: "disabled"}, info.MultiKeyDisabledReason)
+			assert.Equal(t, map[int]int64{tc.target: 123}, info.MultiKeyDisabledTime)
+			assert.Equal(t, tc.target, info.MultiKeyPollingIndex)
+		})
+	}
+}
+
 func TestGPUStackMappingCycleFailsHealthCheck(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	ch := &model.Channel{Type: constant.ChannelTypeGPUStack, Models: "a", ModelMapping: common.GetPointer(`{"a":"b","b":"a"}`)}

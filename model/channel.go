@@ -616,33 +616,49 @@ func (channel *Channel) Insert() error {
 	return err
 }
 
-func (channel *Channel) updateMultiKeySize(keyStr string) {
-	if channel.ChannelInfo.IsMultiKey {
-		// Parse the key list (supports newline separation or JSON array)
-		keys := []string{}
-		if keyStr != "" {
-			trimmed := strings.TrimSpace(keyStr)
-			if strings.HasPrefix(trimmed, "[") {
-				var arr []json.RawMessage
-				if err := common.Unmarshal([]byte(trimmed), &arr); err == nil {
-					keys = make([]string, len(arr))
-					for i, v := range arr {
-						keys[i] = string(v)
-					}
-				}
-			}
-			if len(keys) == 0 { // fallback to newline split
-				keys = strings.Split(strings.Trim(keyStr, "\n"), "\n")
-			}
+// remapMultiKeyState matches repeated keys in occurrence order. Read the
+// status under the same lock as the edit, since a probe may have disabled
+// a key after the administrator opened the form.
+func (channel *Channel) remapMultiKeyState(current *Channel, key string) {
+	if !current.ChannelInfo.IsMultiKey {
+		return
+	}
+	next := &channel.ChannelInfo
+	mode := next.MultiKeyMode
+	*next = current.ChannelInfo
+	next.MultiKeyMode = mode
+	keys := (&Channel{Key: key}).GetKeys()
+	next.MultiKeySize = len(keys)
+	if key == current.Key {
+		return
+	}
+
+	positions := make(map[string][]int)
+	for i, oldKey := range current.GetKeys() {
+		positions[oldKey] = append(positions[oldKey], i)
+	}
+	next.MultiKeyStatusList = make(map[int]int)
+	next.MultiKeyDisabledReason = make(map[int]string)
+	next.MultiKeyDisabledTime = make(map[int]int64)
+	next.MultiKeyPollingIndex = 0
+	for i, newKey := range keys {
+		matches := positions[newKey]
+		if len(matches) == 0 {
+			continue
 		}
-		channel.ChannelInfo.MultiKeySize = len(keys)
-		// Clean up status data that exceeds the new key count to prevent index out of range
-		if channel.ChannelInfo.MultiKeyStatusList != nil {
-			for idx := range channel.ChannelInfo.MultiKeyStatusList {
-				if idx >= channel.ChannelInfo.MultiKeySize {
-					delete(channel.ChannelInfo.MultiKeyStatusList, idx)
-				}
-			}
+		old := matches[0]
+		positions[newKey] = matches[1:]
+		if status, ok := current.ChannelInfo.MultiKeyStatusList[old]; ok {
+			next.MultiKeyStatusList[i] = status
+		}
+		if reason, ok := current.ChannelInfo.MultiKeyDisabledReason[old]; ok {
+			next.MultiKeyDisabledReason[i] = reason
+		}
+		if disabledAt, ok := current.ChannelInfo.MultiKeyDisabledTime[old]; ok {
+			next.MultiKeyDisabledTime[i] = disabledAt
+		}
+		if old == current.ChannelInfo.MultiKeyPollingIndex {
+			next.MultiKeyPollingIndex = i
 		}
 	}
 }
@@ -654,7 +670,12 @@ func (channel *Channel) Update() error {
 		if existing, err := GetChannelById(channel.Id, true); err == nil {
 			keyStr = existing.Key
 		}
-		channel.updateMultiKeySize(keyStr)
+		channel.ChannelInfo.MultiKeySize = len((&Channel{Key: keyStr}).GetKeys())
+		for idx := range channel.ChannelInfo.MultiKeyStatusList {
+			if idx >= channel.ChannelInfo.MultiKeySize {
+				delete(channel.ChannelInfo.MultiKeyStatusList, idx)
+			}
+		}
 	}
 	var err error
 	err = DB.Model(channel).Omit("key").Updates(channel).Error
@@ -689,17 +710,18 @@ func (channel *Channel) UpdateFrom(original *Channel, editKey func(string) (stri
 			return ErrChannelEndpointChanged
 		}
 		query := tx.Model(channel)
+		key := current.Key
 		if editKey == nil {
 			query = query.Omit("key")
-			channel.updateMultiKeySize(current.Key)
 		} else {
-			key, err := editKey(current.Key)
+			var err error
+			key, err = editKey(current.Key)
 			if err != nil {
 				return err
 			}
 			channel.Key = key
-			channel.updateMultiKeySize(key)
 		}
+		channel.remapMultiKeyState(&current, key)
 		if err := query.Updates(channel).Error; err != nil {
 			return err
 		}

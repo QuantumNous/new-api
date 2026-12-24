@@ -248,7 +248,7 @@ See the [environment example](./.env.example), [environment reference](https://d
 
 For production, put the console behind HTTPS and configure your reverse proxy for streaming and WebSocket upgrades. Persist and back up the database and mounted data. Multi-node deployments must share the main database and authentication secrets; separate Redis instances or in-memory rate limiters count limits independently per node. The session guide describes propagation behavior for each topology.
 
-Upgrade every relay sharing the database before creating or enabling GPUStack channels. Older relays can send Messages requests to the wrong endpoint. Before rolling back to a build without GPUStack support, disable those channels, verify that each relay has refreshed its routing cache and drain in-flight requests.
+Upgrade every relay sharing the database before creating or enabling GPUStack channels. Older relays can send Messages requests to the wrong endpoint. Before rolling back to a build without GPUStack support, disable those channels. Check that no `abilities` row for these channels has `enabled = true`. Uncached relays read this table directly. Repair and recheck any stale routes, refresh each relay’s routing cache and drain in-flight requests before downgrading.
 
 Pin an image version from [Releases](https://github.com/QuantumNous/new-api/releases), review its upgrade notes, and back up before upgrading. The `latest` tag follows published builds and can change; migrations and compatibility must be assessed for your existing installation.
 
