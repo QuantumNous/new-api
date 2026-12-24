@@ -200,10 +200,7 @@ func main() {
 	}
 	if common.BatchUpdateEnabled {
 		common.SysLog(common.LogText("batch update enabled with interval %ss", strconv.Itoa(common.BatchUpdateInterval)))
-		ctx, cancel := context.WithCancel(context.Background())
-		shutdown.stopUpdater = cancel
-		shutdown.updaterDone = model.InitBatchUpdater(ctx)
-		shutdown.flush = model.FlushBatchUpdate
+		shutdown.flush = model.InitBatchUpdater()
 	}
 
 	host := os.Getenv("HOST")
@@ -277,9 +274,10 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+		_ = srv.Close()
 	}
 	// Allow container stop grace for HTTP/SSE plus 15s for producers, 5s for
-	// submitted work and the periodic writer, and 30s for final persistence.
+	// submitted work and 30s for the periodic writer to finish and flush.
 	err = shutdownAccounting(shutdown, 15*time.Second, 5*time.Second, 30*time.Second)
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
@@ -294,8 +292,8 @@ func main() {
 
 type httpConnectionContextKey struct{}
 
-// Shutdown does not wait for hijacked connections. Track handlers until their
-// deferred settlements finish, passing the original ResponseWriter through.
+// Server.Shutdown waits for HTTP and SSE, but not upgraded WebSockets.
+// Only upgrades need additional tracking until deferred settlement finishes.
 type httpAccountingDrain struct {
 	handler     http.Handler
 	mu          sync.Mutex
@@ -304,6 +302,10 @@ type httpAccountingDrain struct {
 }
 
 func (d *httpAccountingDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		d.handler.ServeHTTP(w, r)
+		return
+	}
 	conn, _ := r.Context().Value(httpConnectionContextKey{}).(net.Conn)
 	d.mu.Lock()
 	if d.done != nil {
@@ -355,8 +357,6 @@ func (d *httpAccountingDrain) Drain(ctx context.Context) error {
 type accountingShutdown struct {
 	drainHandlers, stopTasks func(context.Context) error
 	waitEmails, waitRefunds  func(context.Context) error
-	stopUpdater              context.CancelFunc
-	updaterDone              <-chan struct{}
 	flush                    func(context.Context) error
 }
 
@@ -365,7 +365,7 @@ type accountingShutdown struct {
 func shutdownAccounting(s accountingShutdown, producerTimeout, workerTimeout, persistTimeout time.Duration) error {
 	producers, cancelProducers := context.WithTimeout(context.Background(), producerTimeout)
 	var wg sync.WaitGroup
-	var tasksErr, emailsErr, refundsErr, updaterErr, flushErr error
+	var tasksErr, emailsErr, refundsErr, flushErr error
 	wg.Go(func() { tasksErr = s.stopTasks(producers) })
 	handlersErr := s.drainHandlers(producers)
 	wg.Wait()
@@ -374,10 +374,6 @@ func shutdownAccounting(s accountingShutdown, producerTimeout, workerTimeout, pe
 	workers, cancelWorkers := context.WithTimeout(context.Background(), workerTimeout)
 	wg.Go(func() { emailsErr = s.waitEmails(workers) })
 	wg.Go(func() { refundsErr = s.waitRefunds(workers) })
-	if s.stopUpdater != nil {
-		s.stopUpdater()
-		updaterErr = common.WaitForShutdown(workers, s.updaterDone)
-	}
 	wg.Wait()
 	cancelWorkers()
 
@@ -394,7 +390,7 @@ func shutdownAccounting(s accountingShutdown, producerTimeout, workerTimeout, pe
 	}{
 		{"HTTP handlers", handlersErr}, {"system tasks", tasksErr},
 		{"account emails", emailsErr}, {"billing refunds", refundsErr},
-		{"batch updater", updaterErr}, {"batch flush", flushErr},
+		{"batch flush", flushErr},
 	} {
 		if stage.err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stage.name, stage.err))

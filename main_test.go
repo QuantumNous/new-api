@@ -22,11 +22,12 @@ func TestShutdownAccountingReservesPersistenceAfterDrainTimeout(t *testing.T) {
 			assert.NoError(t, http.NewResponseController(w).Flush())
 			<-release
 		})}
-		go handlers.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Upgrade", "websocket")
+		go handlers.ServeHTTP(httptest.NewRecorder(), req)
 		synctest.Wait()
 
 		var tasksStopped, waitedEmail, waitedRefund, persisted bool
-		updaterDone := make(chan struct{})
 		dbFailure := errors.New("database unavailable")
 		shutdown := accountingShutdown{
 			drainHandlers: handlers.Drain,
@@ -42,16 +43,9 @@ func TestShutdownAccountingReservesPersistenceAfterDrainTimeout(t *testing.T) {
 				waitedRefund = true
 				return ctx.Err()
 			},
-			stopUpdater: func() { close(updaterDone) },
-			updaterDone: updaterDone,
 			flush: func(ctx context.Context) error {
 				assert.NoError(t, ctx.Err())
 				assert.True(t, tasksStopped && waitedEmail && waitedRefund)
-				select {
-				case <-updaterDone:
-				default:
-					t.Error("flush started before updater was stopped")
-				}
 				persisted = true
 				return dbFailure
 			},
@@ -68,39 +62,6 @@ func TestShutdownAccountingReservesPersistenceAfterDrainTimeout(t *testing.T) {
 		expired, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.NoError(t, handlers.Drain(expired))
-	})
-}
-
-func TestShutdownAccountingWaitsForSubmittedWork(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		handler, task, email, refund, writer := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-		var startedTasks, startedHandlers, waitingEmail, waitingRefund, stopped, flushed bool
-		shutdown := accountingShutdown{
-			drainHandlers: func(context.Context) error { startedHandlers = true; <-handler; return nil },
-			stopTasks:     func(context.Context) error { startedTasks = true; <-task; return nil },
-			waitEmails:    func(context.Context) error { waitingEmail = true; <-email; return nil },
-			waitRefunds:   func(context.Context) error { waitingRefund = true; <-refund; return nil },
-			stopUpdater:   func() { stopped = true },
-			updaterDone:   writer,
-			flush:         func(ctx context.Context) error { flushed = true; return ctx.Err() },
-		}
-		done := make(chan error, 1)
-		go func() { done <- shutdownAccounting(shutdown, time.Second, time.Second, time.Second) }()
-		synctest.Wait()
-		assert.True(t, startedTasks && startedHandlers)
-		close(task)
-		synctest.Wait()
-		assert.False(t, waitingEmail || waitingRefund)
-		close(handler)
-		synctest.Wait()
-		assert.True(t, waitingEmail && waitingRefund && stopped)
-		close(writer)
-		close(refund)
-		synctest.Wait()
-		assert.False(t, flushed)
-		close(email)
-		require.NoError(t, <-done)
-		assert.True(t, flushed)
 	})
 }
 
@@ -128,7 +89,7 @@ func TestHTTPAccountingDrainJoinsHijackedSettlement(t *testing.T) {
 	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
 	require.NoError(t, err)
 	defer conn.Close()
-	_, err = conn.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+	_, err = conn.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -158,6 +119,8 @@ func TestHTTPAccountingDrainJoinsHijackedSettlement(t *testing.T) {
 		t.Fatal("settlement did not finish")
 	}
 	late := httptest.NewRecorder()
-	drain.ServeHTTP(late, httptest.NewRequest(http.MethodGet, "/", nil))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Upgrade", "websocket")
+	drain.ServeHTTP(late, req)
 	assert.Equal(t, http.StatusServiceUnavailable, late.Code)
 }

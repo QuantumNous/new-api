@@ -27,40 +27,31 @@ func GetSettledUserQuota(userId int) (int, error) {
 	if common.RedisEnabled || !common.BatchUpdateEnabled {
 		return GetUserQuota(userId, false)
 	}
-	for {
+	// The writer deletes a row from its original map only after the SQL
+	// finishes. Retry once if that happened during this user's balance read.
+	row := batchRow{BatchUpdateTypeUserQuota, userId}
+	for attempt := 0; ; attempt++ {
 		batchUpdateMu.Lock()
-		queue, batchID := batchUpdateStores, pendingBatchID
-		pending := pendingBatchStores[BatchUpdateTypeUserQuota][userId]
+		source := batchUpdateStores
+		if writingBatch[row].quota != 0 {
+			source = writingBatch
+		}
+		pending := source[row].quota != 0
 		batchUpdateMu.Unlock()
 
-		// A retained batch may have committed despite a lost response. Read
-		// its receipt and the wallet in one SQL snapshot in that case.
-		var balance struct {
-			Quota   int
-			BatchID string
-		}
-		query := DB.Model(&User{}).Where("users.id = ?", userId).Select("users.quota")
-		if pending != 0 {
-			query = query.Select("users.quota, r.batch_id").
-				Joins("LEFT JOIN batch_update_receipts AS r ON r.id = ?", batchUpdateReceiptID)
-		}
-		if err := query.Find(&balance).Error; err != nil {
+		quota, err := GetUserQuota(userId, true)
+		if err != nil {
 			return 0, err
 		}
-
-		delta := pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId)
-		// A snapshot handoff or retirement during the read invalidates the
-		// pairing. Never hold the queue lock while waiting for the database.
 		batchUpdateMu.Lock()
-		if queue != batchUpdateStores || batchID != pendingBatchID {
-			batchUpdateMu.Unlock()
+		_, remains := source[row]
+		queued, writing := batchUpdateStores[row].quota, writingBatch[row].quota
+		batchUpdateMu.Unlock()
+		if attempt == 0 && pending && !remains {
 			continue
 		}
-		if pending != 0 && balance.BatchID == batchID {
-			delta = queue[BatchUpdateTypeUserQuota][userId]
-		}
-		batchUpdateMu.Unlock()
-		return sumBatchDelta(BatchUpdateTypeUserQuota, userId, balance.Quota, delta), nil
+		delta := sumBatchDelta(row.kind, row.id, writing, queued)
+		return sumBatchDelta(row.kind, row.id, quota, delta), nil
 	}
 }
 

@@ -2,7 +2,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -58,18 +61,16 @@ func getTokenFromDB(t *testing.T, id int) Token {
 
 func resetBatchUpdateTestState(t *testing.T) {
 	t.Helper()
-	oldBatchEnabled := common.BatchUpdateEnabled
-	reset := func(enabled bool) {
-		require.NoError(t, batchUpdateFlushLock.Acquire(context.Background(), 1))
-		defer batchUpdateFlushLock.Release(1)
+	enabled := common.BatchUpdateEnabled
+	reset := func(batch bool) {
 		batchUpdateMu.Lock()
 		defer batchUpdateMu.Unlock()
-		common.BatchUpdateEnabled = enabled
-		pendingBatchStores, pendingBatchID = batchStores{}, ""
-		batchUpdateStores = new(batchStores)
+		common.BatchUpdateEnabled = batch
+		batchUpdateStores = make(map[batchRow]batchDelta)
+		writingBatch = nil
 	}
 	reset(false)
-	t.Cleanup(func() { reset(oldBatchEnabled) })
+	t.Cleanup(func() { reset(enabled) })
 }
 
 func TestTryReserveQuotaWithoutRedis(t *testing.T) {
@@ -205,15 +206,17 @@ func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {
 }
 
 func TestBatchUpdateAccumulatorSaturatesOverflow(t *testing.T) {
+	truncateTables(t)
 	resetBatchUpdateTestState(t)
 	common.BatchUpdateEnabled = true
-
-	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MaxInt)
-	addNewRecord(BatchUpdateTypeUserQuota, 1, 1)
-	assert.Equal(t, math.MaxInt, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, 1))
-	addNewRecord(BatchUpdateTypeUserQuota, 2, math.MinInt)
-	addNewRecord(BatchUpdateTypeUserQuota, 2, -1)
-	assert.Equal(t, math.MinInt, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, 2))
+	for _, tc := range []struct{ limit, delta int }{{math.MaxInt, 1}, {math.MinInt, -1}} {
+		user := createReserveTestUser(t, 0)
+		addNewRecord(BatchUpdateTypeUserQuota, user.Id, tc.limit)
+		addNewRecord(BatchUpdateTypeUserQuota, user.Id, tc.delta)
+		quota, err := GetSettledUserQuota(user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, tc.limit, quota)
+	}
 }
 
 func TestReserveFallsBackToDatabaseWhenRedisIsUnavailable(t *testing.T) {
@@ -360,4 +363,122 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	cached, err = cacheGetTokenByKey(token.Key)
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
+}
+
+func TestBatchUserWriteFailureDoesNotBlockOthers(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	common.BatchUpdateEnabled = true
+	a := createReserveTestUser(t, 1000)
+	b := createReserveTestUser(t, 1000)
+	require.NoError(t, DB.Exec("CREATE TRIGGER reject_one BEFORE UPDATE ON users WHEN OLD.id = "+strconv.Itoa(a.Id)+" BEGIN SELECT RAISE(ABORT, 'write rejected'); END").Error)
+	t.Cleanup(func() { DB.Exec("DROP TRIGGER IF EXISTS reject_one") })
+
+	addNewRecord(BatchUpdateTypeUserQuota, a.Id, -100)
+	require.Error(t, batchUpdate())
+	addNewRecord(BatchUpdateTypeUserQuota, b.Id, -80)
+	require.Error(t, batchUpdate())
+	assert.Equal(t, 920, getUserQuotaFromDB(t, b.Id))
+	quota, err := GetSettledUserQuota(a.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 900, quota)
+
+	require.NoError(t, DB.Exec("DROP TRIGGER reject_one").Error)
+	addNewRecord(BatchUpdateTypeUserQuota, a.Id, 20)
+	require.NoError(t, batchUpdate())
+	assert.Equal(t, 920, getUserQuotaFromDB(t, a.Id))
+	assert.Equal(t, 920, getUserQuotaFromDB(t, b.Id))
+}
+
+func TestBatchReminderAcrossFlush(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	common.BatchUpdateEnabled = true
+	user := createReserveTestUser(t, 1000)
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -75)
+	// Simulate the writer finishing between the balance read and queue lookup.
+	const name = "test:flush_after_wallet_read"
+	flushed := false
+	require.NoError(t, DB.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" && !flushed {
+			flushed = true
+			tx.AddError(batchUpdate())
+			addNewRecord(BatchUpdateTypeUserQuota, user.Id, -25)
+		}
+	}))
+	t.Cleanup(func() { _ = DB.Callback().Query().Remove(name) })
+	balance, err := GetSettledUserQuota(user.Id)
+	require.NoError(t, err)
+	require.True(t, flushed)
+	assert.Equal(t, 900, balance)
+}
+
+func TestBatchShutdownPersistsFinalCharge(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	common.BatchUpdateEnabled = true
+	user := createReserveTestUser(t, 1000)
+	token := createReserveTestToken(t, 1000)
+	oldInterval := common.BatchUpdateInterval
+	common.BatchUpdateInterval = 3600
+	t.Cleanup(func() { common.BatchUpdateInterval = oldInterval })
+	stop := InitBatchUpdater()
+	require.NoError(t, SettleWalletQuota(user.Id, 100, &SettlementToken{ID: token.Id, Key: token.Key}))
+	require.NoError(t, DB.Delete(&token).Error)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, stop(ctx))
+	assert.Equal(t, 900, getUserQuotaFromDB(t, user.Id))
+	var deleted Token
+	require.NoError(t, DB.Unscoped().First(&deleted, token.Id).Error)
+	assert.Equal(t, 900, deleted.RemainQuota)
+	assert.True(t, deleted.DeletedAt.Valid)
+}
+
+func TestBatchLostCommitConfirmationDoesNotReplay(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	common.BatchUpdateEnabled = true
+	user := createReserveTestUser(t, 1000)
+	sqlDB, err := DB.DB()
+	require.NoError(t, err)
+	originalPool, originalStatementPool := DB.ConnPool, DB.Statement.ConnPool
+	lose := true
+	pool := lostCommitResponsePool{ConnPool: sqlDB, lose: &lose}
+	DB.ConnPool, DB.Statement.ConnPool = pool, pool
+	defer func() { DB.ConnPool, DB.Statement.ConnPool = originalPool, originalStatementPool }()
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -100)
+	require.Error(t, batchUpdate())
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -50)
+	require.NoError(t, batchUpdate())
+	assert.Equal(t, 850, getUserQuotaFromDB(t, user.Id))
+}
+
+type lostCommitResponsePool struct {
+	gorm.ConnPool
+	lose *bool
+}
+
+func (pool lostCommitResponsePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := pool.ConnPool.(gorm.TxBeginner).BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &lostCommitResponseTx{Tx: tx, lose: pool.lose}, nil
+}
+
+type lostCommitResponseTx struct {
+	*sql.Tx
+	lose *bool
+}
+
+func (tx *lostCommitResponseTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	if *tx.lose {
+		*tx.lose = false
+		return errors.New("COMMIT succeeded but its response was lost")
+	}
+	return nil
 }

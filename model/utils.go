@@ -3,18 +3,14 @@ package model
 import (
 	"context"
 	"errors"
-	"maps"
 	"math"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 
 	"github.com/bytedance/gopkg/util/gopool"
-	"golang.org/x/sync/semaphore"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -26,93 +22,87 @@ const (
 	BatchUpdateTypeCount
 )
 
-// BatchUpdateReceipt records only the last committed batch of a process-local
-// writer. It does not persist queued deltas or recover them after a crash.
-// Old writer rows are retained: deleting a live writer's receipt could replay an
-// uncertain commit. Storage grows by one row per process that writes a batch.
-type BatchUpdateReceipt struct {
-	ID        string `gorm:"primaryKey;size:64"`
-	BatchID   string `gorm:"not null;size:64"`
-	UpdatedAt int64  `gorm:"type:bigint;index"`
-}
-
-type batchStores [BatchUpdateTypeCount]map[int]int
+// Aggregate all counters for one database row, including usage and requests.
+type batchRow struct{ kind, id int }
+type batchDelta struct{ quota, used, requests int }
 
 var (
-	// Only the writer holds the semaphore during SQL. The mutex protects the
-	// short handoff between the live maps and the immutable pending snapshot.
-	batchUpdateFlushLock = semaphore.NewWeighted(1)
-	batchUpdateReceiptID = common.GetUUID()
-	batchUpdateMu        sync.Mutex
-	batchUpdateStores    = new(batchStores)
-	pendingBatchStores   batchStores
-	pendingBatchID       string
+	batchUpdateMu     sync.Mutex
+	batchUpdateStores = make(map[batchRow]batchDelta)
+	writingBatch      map[batchRow]batchDelta
 )
 
-func InitBatchUpdater(ctx context.Context) <-chan struct{} {
-	done := make(chan struct{})
-	interval := max(time.Second, time.Duration(common.BatchUpdateInterval)*time.Second)
+// The periodic writer and the final flush run on the same goroutine. A stop
+// request lets any in-flight SQL finish before taking the last snapshot.
+func InitBatchUpdater() func(context.Context) error {
+	stop := make(chan context.Context, 1)
+	done := make(chan error, 1)
+	ticker := time.NewTicker(time.Duration(max(1, common.BatchUpdateInterval)) * time.Second)
 	gopool.Go(func() {
-		defer close(done)
-		timer := time.NewTimer(interval)
-		defer timer.Stop()
+		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				if err := batchUpdateContext(ctx); err != nil && ctx.Err() == nil {
-					common.SysError(common.LogText("batch update failed, retaining deltas for retry: %v", err))
+			case <-ticker.C:
+				if err := batchUpdate(); err != nil {
+					common.SysError(common.LogText("batch update failed: %v", err))
 				}
-				timer.Reset(interval)
+			case ctx := <-stop:
+				// Only confirmed failures rejoin the queue. Give them one
+				// last attempt before the in-memory queue disappears.
+				err := flushBatch(ctx)
+				if err != nil && ctx.Err() == nil {
+					// Keep the first error visible even if the retry has no work
+					// (for example after an unconfirmed commit).
+					err = errors.Join(err, flushBatch(ctx))
+				}
+				done <- err
+				return
 			}
 		}
 	})
-	return done
-}
-
-// FlushBatchUpdate resolves a retained snapshot before draining newer deltas.
-// No in-memory queue can recover uncommitted work after a process crash.
-func FlushBatchUpdate(ctx context.Context) error {
-	backoff := 200 * time.Millisecond
-	for {
-		wrote, err := writeAccountingBatch(ctx)
-		if err == nil {
-			if !wrote {
-				return nil
-			}
-			backoff = 200 * time.Millisecond
-			continue
-		}
-		if ctx.Err() != nil {
-			return errors.Join(err, ctx.Err())
-		}
-		common.SysError(common.LogText("batch update failed, retaining deltas for retry: %v", err))
-		timer := time.NewTimer(backoff)
+	return func(ctx context.Context) error {
+		stop <- ctx
 		select {
+		case err := <-done:
+			return err
 		case <-ctx.Done():
-			timer.Stop()
-			return errors.Join(err, ctx.Err())
-		case <-timer.C:
+			return ctx.Err()
 		}
-		backoff = min(time.Second, 2*backoff)
 	}
 }
 
-func addNewRecord(type_, id, value int) {
+func addNewRecord(kind, id, value int) {
+	if value == 0 {
+		return
+	}
+	row := batchRow{kind, id}
+	delta := batchDelta{quota: value}
+	switch kind {
+	case BatchUpdateTypeUsedQuota:
+		row.kind = BatchUpdateTypeUserQuota
+		delta = batchDelta{used: value}
+	case BatchUpdateTypeRequestCount:
+		row.kind = BatchUpdateTypeUserQuota
+		delta = batchDelta{requests: value}
+	}
 	batchUpdateMu.Lock()
-	defer batchUpdateMu.Unlock()
-	if batchUpdateStores[type_] == nil {
-		batchUpdateStores[type_] = make(map[int]int)
-	}
-	store := batchUpdateStores[type_]
-	store[id] = sumBatchDelta(type_, id, store[id], value)
+	mergeBatchDelta(row, delta)
+	batchUpdateMu.Unlock()
 }
 
-func sumBatchDelta(type_, id, old, value int) int {
+// Caller holds batchUpdateMu, including when a failed write rejoins newer usage.
+func mergeBatchDelta(row batchRow, delta batchDelta) {
+	v := batchUpdateStores[row]
+	v.quota = sumBatchDelta(row.kind, row.id, v.quota, delta.quota)
+	v.used = sumBatchDelta(BatchUpdateTypeUsedQuota, row.id, v.used, delta.used)
+	v.requests = sumBatchDelta(BatchUpdateTypeRequestCount, row.id, v.requests, delta.requests)
+	batchUpdateStores[row] = v
+}
+
+func sumBatchDelta(kind, id, old, value int) int {
 	sum := old + value
 	if (value > 0 && sum < old) || (value < 0 && sum > old) {
-		common.SysError(common.LogText("batch update overflow: type=%d id=%d old=%d value=%d", type_, id, old, value))
+		common.SysError(common.LogText("batch update overflow: type=%d id=%d old=%d value=%d", kind, id, old, value))
 		if value > 0 {
 			return math.MaxInt
 		}
@@ -121,116 +111,62 @@ func sumBatchDelta(type_, id, old, value int) int {
 	return sum
 }
 
-func pendingBatchUpdateDelta(type_, id int) int {
-	if !common.BatchUpdateEnabled {
-		return 0
+func batchUpdate() error { return flushBatch(context.Background()) }
+
+// The single writer detaches the queue in constant time. Producers never
+// wait for SQL. Quota reminders can still see outstanding wallet changes.
+func flushBatch(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	batchUpdateMu.Lock()
-	defer batchUpdateMu.Unlock()
-	return sumBatchDelta(type_, id, batchUpdateStores[type_][id], pendingBatchStores[type_][id])
-}
-
-func batchUpdate() error {
-	return batchUpdateContext(context.Background())
-}
-
-func batchUpdateContext(ctx context.Context) error {
-	_, err := writeAccountingBatch(ctx)
-	return err
-}
-
-// A writer may not advance its receipt until the previous commit is confirmed.
-func writeAccountingBatch(ctx context.Context) (bool, error) {
-	if err := batchUpdateFlushLock.Acquire(ctx, 1); err != nil {
-		return false, err
-	}
-	defer batchUpdateFlushLock.Release(1)
-
-	batchUpdateMu.Lock()
-	if pendingBatchID == "" {
-		for _, store := range batchUpdateStores {
-			if len(store) > 0 {
-				pendingBatchID = common.GetUUID()
-				pendingBatchStores, batchUpdateStores = *batchUpdateStores, new(batchStores)
-				break
-			}
-		}
-	}
-	batchID, stores := pendingBatchID, pendingBatchStores
-	batchUpdateMu.Unlock()
-	if batchID == "" {
-		return false, nil
-	}
-
-	common.SysLog(common.LogText("batch update started"))
-	err := applyAccountingBatch(DB.WithContext(ctx), batchUpdateReceiptID, batchID, func(tx *gorm.DB) error {
-		// All writers use the same table and ID order. Other business transactions
-		// may still deadlock; any SQL error retains this immutable batch for retry.
-		// Settle in-flight usage even if the token has since been soft-deleted.
-		// UPDATE leaves deleted_at intact and skips hard-deleted rows.
-		for _, id := range slices.Sorted(maps.Keys(stores[BatchUpdateTypeTokenQuota])) {
-			if err := increaseTokenQuota(tx.Unscoped(), id, stores[BatchUpdateTypeTokenQuota][id]); err != nil {
-				return err
-			}
-		}
-		for _, id := range slices.Sorted(maps.Keys(stores[BatchUpdateTypeChannelUsedQuota])) {
-			if err := updateChannelUsedQuota(tx, id, stores[BatchUpdateTypeChannelUsedQuota][id]); err != nil {
-				return err
-			}
-		}
-		userQuotaStore := stores[BatchUpdateTypeUserQuota]
-		usedQuotaStore := stores[BatchUpdateTypeUsedQuota]
-		requestCountStore := stores[BatchUpdateTypeRequestCount]
-		userIDs := make(map[int]struct{}, len(userQuotaStore)+len(usedQuotaStore)+len(requestCountStore))
-		for id := range userQuotaStore {
-			userIDs[id] = struct{}{}
-		}
-		for id := range usedQuotaStore {
-			userIDs[id] = struct{}{}
-		}
-		for id := range requestCountStore {
-			userIDs[id] = struct{}{}
-		}
-		for _, id := range slices.Sorted(maps.Keys(userIDs)) {
-			if err := updateUserQuotaUsedQuotaAndRequestCount(tx, id, userQuotaStore[id], usedQuotaStore[id], requestCountStore[id]); err != nil {
-				return err
-			}
-		}
+	if len(batchUpdateStores) == 0 {
+		batchUpdateMu.Unlock()
 		return nil
-	})
-	if err != nil {
-		return false, err
 	}
-	batchUpdateMu.Lock()
-	pendingBatchStores, pendingBatchID = batchStores{}, ""
+	rows := batchUpdateStores
+	writingBatch = rows
+	batchUpdateStores = make(map[batchRow]batchDelta)
 	batchUpdateMu.Unlock()
-	common.SysLog(common.LogText("batch update finished"))
-	return true, nil
-}
 
-// applyAccountingBatch commits SQL increments and their receipt atomically.
-// Each serialized writer retains its batch ID until the outcome is resolved.
-func applyAccountingBatch(db *gorm.DB, writerID, batchID string, apply func(*gorm.DB) error) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		// The old server-side COMMIT may still be finishing after the client sees
-		// an error. Claim the writer first: its unique key waits even on a first
-		// batch, and on SQLite acquires the write lock before any snapshot read.
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&BatchUpdateReceipt{ID: writerID, BatchID: ""}).Error; err != nil {
+	var firstErr error
+	db := DB.WithContext(ctx)
+	for row, delta := range rows {
+		// A failed statement rolls back only this row. Once COMMIT was sent
+		// its outcome can be unknown, so replaying the delta risks billing twice.
+		committing := false
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			switch row.kind {
+			case BatchUpdateTypeTokenQuota:
+				err = increaseTokenQuota(tx.Unscoped(), row.id, delta.quota)
+			case BatchUpdateTypeChannelUsedQuota:
+				err = updateChannelUsedQuota(tx, row.id, delta.quota)
+			case BatchUpdateTypeUserQuota:
+				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.requests)
+			}
+			committing = err == nil
 			return err
+		})
+		batchUpdateMu.Lock()
+		delete(rows, row)
+		if len(rows) == 0 {
+			writingBatch = nil
 		}
-		var receipt BatchUpdateReceipt
-		// MySQL REPEATABLE READ needs a current read after waiting for the commit.
-		if err := lockForUpdate(tx).Where("id = ?", writerID).Take(&receipt).Error; err != nil {
-			return err
+		if err != nil && !committing {
+			mergeBatchDelta(row, delta)
 		}
-		if receipt.BatchID == batchID {
-			return nil
+		batchUpdateMu.Unlock()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if committing {
+				common.SysError(common.LogText("batch commit outcome unknown: type=%d id=%d delta=%v error=%v", row.kind, row.id, delta, err))
+			}
 		}
-		if err := apply(tx); err != nil {
-			return err
-		}
-		return tx.Model(&BatchUpdateReceipt{}).Where("id = ?", writerID).Update("batch_id", batchID).Error
-	})
+	}
+	return firstErr
 }
 
 func RecordExist(err error) (bool, error) {
