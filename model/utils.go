@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"math"
 	"sync"
@@ -42,14 +43,23 @@ func InitBatchUpdater() func(context.Context) error {
 	ticker := time.NewTicker(time.Duration(max(1, common.BatchUpdateInterval)) * time.Second)
 	gopool.Go(func() {
 		defer ticker.Stop()
+		var interruptedCommit error
 		for {
 			select {
 			case <-ticker.C:
-				if err := errors.Join(flushBatch(periodic)); err != nil && periodic.Err() == nil {
+				retryErr, commitErr := flushBatch(periodic)
+				if periodic.Err() != nil {
+					// Failed writes are queued for shutdown. Unknown commits are not.
+					if commitErr != nil {
+						interruptedCommit = commitErr
+					}
+					continue
+				}
+				if err := errors.Join(retryErr, commitErr); err != nil {
 					common.SysError(common.LogText("batch update failed: %v", err))
 				}
 			case ctx := <-stop:
-				done <- drainBatch(ctx)
+				done <- errors.Join(interruptedCommit, drainBatch(ctx))
 				return
 			}
 		}
@@ -183,19 +193,22 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 			return nil
 		})
 		stopCancel() // BEGIN or UPDATE may have failed before the commit path.
+		// ErrBadConn guarantees the operation was not performed, even when
+		// returned by Commit. A lost reply does not provide that guarantee.
+		unknown := committing && err != nil && !errors.Is(err, driver.ErrBadConn)
 		batchUpdateMu.Lock()
 		delete(rows, row)
 		if len(rows) == 0 {
 			writingBatch = nil
 		}
-		if err != nil && !committing {
+		if err != nil && !unknown {
 			mergeBatchDelta(row, delta)
 		}
 		batchUpdateMu.Unlock()
 		if err == nil {
 			continue
 		}
-		if committing {
+		if unknown {
 			commitErr = ErrSettlementCommitUnknown
 			common.SysError(common.LogText("batch commit outcome unknown: type=%d id=%d delta=%v error=%v", row.kind, row.id, delta, err))
 		} else if retryErr == nil {

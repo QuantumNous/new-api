@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"math"
 	"path/filepath"
@@ -502,7 +503,7 @@ func TestBatchShutdownPersistsFinalCharge(t *testing.T) {
 	assert.True(t, deleted.DeletedAt.Valid)
 }
 
-func TestBatchLostCommitConfirmationDoesNotReplay(t *testing.T) {
+func TestBatchRetriesOnlyConfirmedFailures(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)
 	common.BatchUpdateEnabled = true
@@ -510,12 +511,17 @@ func TestBatchLostCommitConfirmationDoesNotReplay(t *testing.T) {
 	sqlDB, err := DB.DB()
 	require.NoError(t, err)
 	originalPool, originalStatementPool := DB.ConnPool, DB.Statement.ConnPool
-	lose := true
-	pool := lostCommitResponsePool{ConnPool: sqlDB, lose: &lose}
+	pool := &batchCommitPool{ConnPool: sqlDB}
+	pool.nextCommit = func(tx *sql.Tx) error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return errors.New("COMMIT succeeded but its response was lost")
+	}
 	DB.ConnPool, DB.Statement.ConnPool = pool, pool
 	defer func() { DB.ConnPool, DB.Statement.ConnPool = originalPool, originalStatementPool }()
 	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -100)
-	require.Error(t, batchUpdate())
+	require.ErrorIs(t, batchUpdate(), ErrSettlementCommitUnknown)
 	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -50)
 	require.NoError(t, batchUpdate())
 	assert.Equal(t, 850, getUserQuotaFromDB(t, user.Id))
@@ -524,46 +530,55 @@ func TestBatchLostCommitConfirmationDoesNotReplay(t *testing.T) {
 	// The debit must either commit or remain available to the shutdown flush.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	pool.beforeCommit = cancel
-	DB.ConnPool, DB.Statement.ConnPool = pool, pool
+	pool.nextCommit = func(tx *sql.Tx) error {
+		cancel()
+		return tx.Commit()
+	}
 	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -20)
 	_, uncertain := flushBatch(ctx)
 	require.NoError(t, uncertain)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.NoError(t, batchUpdate())
 	assert.Equal(t, 830, getUserQuotaFromDB(t, user.Id))
+
+	// A driver that could not send COMMIT reports ErrBadConn. Only this
+	// confirmed failure should rejoin the queue during shutdown.
+	pool.nextCommit = func(tx *sql.Tx) error {
+		if err := tx.Rollback(); err != nil {
+			return err
+		}
+		return driver.ErrBadConn
+	}
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -90)
+	shutdown, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	require.NoError(t, drainBatch(shutdown))
+	assert.Equal(t, 740, getUserQuotaFromDB(t, user.Id))
 }
 
-type lostCommitResponsePool struct {
+type batchCommitPool struct {
 	gorm.ConnPool
-	lose         *bool
-	beforeCommit func()
+	nextCommit func(*sql.Tx) error
 }
 
-func (pool lostCommitResponsePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+func (pool *batchCommitPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
 	tx, err := pool.ConnPool.(gorm.TxBeginner).BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &lostCommitResponseTx{Tx: tx, lose: pool.lose, beforeCommit: pool.beforeCommit}, nil
+	if pool.nextCommit == nil {
+		return tx, nil
+	}
+	commit := pool.nextCommit
+	pool.nextCommit = nil
+	return &batchCommitTx{Tx: tx, commit: commit}, nil
 }
 
-type lostCommitResponseTx struct {
+type batchCommitTx struct {
 	*sql.Tx
-	lose         *bool
-	beforeCommit func()
+	commit func(*sql.Tx) error
 }
 
-func (tx *lostCommitResponseTx) Commit() error {
-	if tx.beforeCommit != nil {
-		tx.beforeCommit()
-	}
-	if err := tx.Tx.Commit(); err != nil {
-		return err
-	}
-	if *tx.lose {
-		*tx.lose = false
-		return errors.New("COMMIT succeeded but its response was lost")
-	}
-	return nil
+func (tx *batchCommitTx) Commit() error {
+	return tx.commit(tx.Tx)
 }
