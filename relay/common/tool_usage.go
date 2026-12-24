@@ -32,6 +32,25 @@ var reservedBillableToolNames = map[string]struct{}{
 // .agents/rules/billing.md).
 const MaxBillableToolCallCount = 10_000
 
+// CountBillableToolCallOnce 对有稳定调用 ID 的上游按本次尝试去重。
+// 无 ID 的同名调用可能有多次。供应商提供的累计次数仍由 SetBillableToolCount 覆盖。
+func (info *RelayInfo) CountBillableToolCallOnce(itemType, name, id string) {
+	if info == nil || name == "" && (itemType == dto.BuildInCallFunctionCall || itemType == dto.BuildInCallToolUse) {
+		return
+	}
+	if id != "" {
+		if info.Generation.toolCalls == nil {
+			info.Generation.toolCalls = make(map[string]struct{})
+		}
+		key := itemType + "\x00" + id
+		if _, seen := info.Generation.toolCalls[key]; seen {
+			return
+		}
+		info.Generation.toolCalls[key] = struct{}{}
+	}
+	info.CountBillableToolCall(itemType, name)
+}
+
 // CountBillableToolCall is the single entry point for per-call tool billing counts.
 // Built-in call types always count; custom function/tool_use names only count when priced.
 func (info *RelayInfo) CountBillableToolCall(itemType string, functionName string) {
@@ -133,21 +152,20 @@ func (info *RelayInfo) WebSearchToolKey() string {
 	return key
 }
 
-// CountResponsesWebSearch is the JSON and streaming fallback when a provider
-// omits its count. Only the OpenAI adaptor selects these two billing keys.
-func (info *RelayInfo) CountResponsesWebSearch(item *dto.ResponsesOutput) {
+// ShouldCountResponsesWebSearch filters actions before JSON and stream items
+// are deduplicated. Only the OpenAI adaptor selects these two billing keys.
+func (info *RelayInfo) ShouldCountResponsesWebSearch(item *dto.ResponsesOutput) bool {
 	if info == nil || item == nil {
-		return
+		return false
 	}
 	switch info.WebSearchBillingKey {
 	case dto.BuildInToolWebSearch, dto.BuildInToolWebSearchPreview:
 		status := strings.TrimSpace(item.Status)
 		action := strings.TrimSpace(ojson.GetBytes(item.Action, "type").String())
-		if status != "" && !strings.EqualFold(status, "completed") || action != "" && !strings.EqualFold(action, "search") {
-			return
-		}
+		return (status == "" || strings.EqualFold(status, "completed")) &&
+			(action == "" || strings.EqualFold(action, "search"))
 	}
-	info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+	return true
 }
 
 func (info *RelayInfo) incrementBillableToolCall(name string) {

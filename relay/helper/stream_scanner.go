@@ -58,6 +58,25 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
+// TrackGenerationStream supplies terminal tracking for adaptors that own
+// their scanner (e.g. NDJSON). They mark protocol success/failure themselves.
+// Do not synthesize SSE no-event errors here: these transports keep their
+// original response and retry behavior even when the upstream ends early.
+func TrackGenerationStream(c *gin.Context, info *relaycommon.RelayInfo, scanner *bufio.Scanner) func() {
+	status := relaycommon.NewStreamStatus()
+	status.RequireTerminal()
+	info.StreamStatus = status
+	return func() {
+		if info.Generation.DownstreamStopped || c.Request != nil && c.Request.Context().Err() != nil {
+			status.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
+		} else if err := scanner.Err(); err != nil {
+			status.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)
+		} else {
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+		}
+	}
+}
+
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return

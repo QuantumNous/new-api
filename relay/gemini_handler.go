@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
@@ -142,36 +141,11 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		requestBody = body
 	}
 
-	resp, err := adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		logger.LogError(c, common.LogText("Do gemini request failed: %s", err.Error()))
-		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	usage, apiErr := doTextRequest(c, info, adaptor, requestBody)
+	if apiErr != nil {
+		return apiErr
 	}
-
-	statusCodeMappingStr := c.GetString("status_code_mapping")
-
-	var httpResp *http.Response
-	if resp != nil {
-		httpResp = resp.(*http.Response)
-		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
-		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			// reset status code 重置状态码
-			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-			return newAPIError
-		}
-	}
-
-	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
-	if openaiErr == nil {
-		openaiErr = WaiveEmptyStreamFailure(c, info)
-	}
-	if openaiErr != nil {
-		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
-		return openaiErr
-	}
-
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
 }
 
@@ -250,14 +224,21 @@ func normalizeGeminiFunctionMedia(response *dto.GeminiFunctionResponse) error {
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
-	isBatch := strings.HasSuffix(c.Request.URL.Path, "batchEmbedContents")
-	info.IsGeminiBatchEmbedding = isBatch
+	_, info.IsGeminiBatchEmbedding = info.Request.(*dto.GeminiBatchEmbeddingRequest)
 
 	var req dto.Request
 	var err error
 	var embeddings []*dto.GeminiEmbeddingRequest
 
-	if isBatch {
+	if info.IsGeminiBatchEmbedding {
+		// 只有原生 Gemini 和透传原生路径的适配器能处理 batchEmbedContents。
+		// 其他适配器仍在本地拒绝，避免把向量请求发到 generateContent 后重试。
+		switch info.ApiType {
+		case constant.APITypeGemini, constant.APITypeNewAPI, constant.APITypeSub2API,
+			constant.APITypeAdvancedCustom, constant.APITypeProviderPlugin:
+		default:
+			return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected *dto.GeminiChatRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, batchRequest)
 		if err != nil {

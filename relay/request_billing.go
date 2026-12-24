@@ -72,14 +72,8 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 	return apiErr
 }
 
-// WaiveEmptyStreamFailure turns a stream the upstream ended without a single
-// event into a failed attempt when the channel does not charge such failures,
-// so the reserved quota is refunded and the attempt is logged as an error.
-// The error carries what the upstream sent instead, if anything. With the
-// switch off the stream settles on the estimate as before. When the handler
-// already ended the client's stream with its own final chunk, another
-// channel's answer would arrive after that end, so the attempt is not
-// retried.
+// WaiveEmptyStreamFailure 只保留上游一条 SSE 事件都未发送时原有的报错和重试逻辑。
+// 收到过事件但无输出的请求仍须正常响应，由 service.settleUsageQuota 判断是否免扣费。
 func WaiveEmptyStreamFailure(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if !info.ChannelSetting.NoChargeEmptyFailure || !info.StreamStatus.EndedWithoutEvent() {
 		return nil
