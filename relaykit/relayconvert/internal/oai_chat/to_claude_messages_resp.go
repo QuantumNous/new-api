@@ -77,6 +77,7 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		state.ToolCallByID = make(map[string]*convmeta.ClaudeStreamToolCall)
 	}
 	var responses []*dto.ClaudeResponse
+	seen := make(map[*convmeta.ClaudeStreamToolCall]bool, len(calls))
 	for position, call := range calls {
 		id := strings.TrimSpace(call.ID)
 		tool := state.ToolCallByID[id]
@@ -114,6 +115,10 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 			tool = &convmeta.ClaudeStreamToolCall{}
 			state.ToolCalls = append(state.ToolCalls, tool)
 		}
+		if seen[tool] {
+			return abortClaudeConversion(state, "ambiguous parallel tool calls")
+		}
+		seen[tool] = true
 		if call.Index != nil && tool.UpstreamIndex == nil {
 			tool.UpstreamIndex = kitutil.GetPointer(*call.Index)
 			state.ToolCallByIndex[*call.Index] = tool
@@ -246,9 +251,20 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 	if state.Done || openAIResponse == nil {
 		return nil
 	}
+	if len(openAIResponse.Choices) == 0 {
+		// A host may supply estimated usage even for an empty trailer.
+		// That alone does not make an empty chunk a completion signal.
+		usage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
+		if !state.MessageStarted || usage == nil || (openAIResponse.Usage == nil && state.FinishReason == "") {
+			return nil
+		}
+		return finishClaudeMessage(state, usage)
+	}
 
 	var claudeResponses []*dto.ClaudeResponse
-	if info.GetSendResponseCount() == 1 {
+	if !state.MessageStarted {
+		state.MessageStarted = true
+		state.LastMessagesType = convmeta.LastMessageTypeNone
 		// Client-visible Claude stream usage matches billing merge: first
 		// frame records first, a later non-zero field overrides, and a later
 		// zero/missing field never erases a first-frame positive. Anthropic
@@ -278,12 +294,6 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		})
 	}
 
-	if len(openAIResponse.Choices) == 0 {
-		if usage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage); usage != nil {
-			claudeResponses = append(claudeResponses, finishClaudeMessage(state, usage)...)
-		}
-		return claudeResponses
-	}
 	choice := openAIResponse.Choices[0]
 	doneChunk := openAIResponse.IsFinished()
 	if doneChunk {
@@ -368,10 +378,10 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 
 func FinalizeStreamResponseOpenAI2Claude(info convmeta.Meta) []*dto.ClaudeResponse {
 	if info == nil {
-		info = &convmeta.Values{}
+		return nil
 	}
 	state := info.EnsureClaudeConvertInfo()
-	if state.Done {
+	if state.Done || !state.MessageStarted || (state.LastMessagesType == convmeta.LastMessageTypeNone && state.FinishReason == "") {
 		return nil
 	}
 	return finishClaudeMessage(state, clientVisibleClaudeStreamUsage(state, nil))

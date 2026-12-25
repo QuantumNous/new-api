@@ -67,6 +67,7 @@ type Meta interface {
 // ClaudeConvertInfo carries mutable state for OpenAI chat → Claude Messages
 // stream conversion. Moved here from relay/common (which keeps an alias).
 type ClaudeConvertInfo struct {
+	MessageStarted   bool
 	LastMessagesType string
 	Index            int
 	Usage            *dto.Usage

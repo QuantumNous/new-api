@@ -1,6 +1,7 @@
 package oaichat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -441,6 +442,43 @@ func claudeToolChunk(t *testing.T, info *convmeta.Values, data string) []*dto.Cl
 	return StreamResponseOpenAI2Claude(chunk, info)
 }
 
+func TestClaudeStreamLifecycleIndependentOfHostCounter(t *testing.T) {
+	info := &convmeta.Values{}
+	assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+	chunk := &dto.ChatCompletionsStreamResponse{Choices: []dto.ChatCompletionsStreamResponseChoice{{
+		Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Content: ptr("a")},
+	}}}
+	first := StreamResponseOpenAI2Claude(chunk, info)
+	require.Len(t, first, 3)
+	assert.Equal(t, "message_start", first[0].Type)
+	info.SendResponseCount = 1
+	for range 2 {
+		next := StreamResponseOpenAI2Claude(chunk, info)
+		require.Len(t, next, 1)
+		assert.Equal(t, "content_block_delta", next[0].Type)
+	}
+	last := FinalizeStreamResponseOpenAI2Claude(info)
+	require.Len(t, last, 3)
+	assert.Equal(t, "message_stop", last[2].Type)
+	assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+}
+
+func TestClaudeToolArgumentLimitAcrossCalls(t *testing.T) {
+	info := &convmeta.Values{}
+	args := strings.Repeat("x", maxToolCallBufferBytes/2+1)
+	events := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{
+				{ID: "a", Function: dto.FunctionResponse{Name: "a", Arguments: args}},
+				{ID: "b", Function: dto.FunctionResponse{Name: "b", Arguments: args}},
+			}},
+		}},
+	}, info)
+	require.NotEmpty(t, events)
+	assert.Equal(t, "error", events[len(events)-1].Type)
+	assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+}
+
 func TestClaudeStreamingMixedToolCalls(t *testing.T) {
 	info := &convmeta.Values{}
 	first := claudeToolChunk(t, info, `{"delta":{"reasoning_content":"think","content":"answer","tool_calls":[{"index":4,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":"}}]}}`)
@@ -495,6 +533,7 @@ func TestClaudeStreamingToolSnapshots(t *testing.T) {
 
 func TestClaudeIncompleteToolFailsClosed(t *testing.T) {
 	for _, data := range []string{
+		`{"delta":{"tool_calls":[{"id":"same","function":{"name":"read","arguments":"{}"}},{"id":"same","function":{"name":"read","arguments":"{}"}}]}}`,
 		`{"delta":{"tool_calls":[{"index":99,"id":"call_a","function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}`,
 		`{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read","arguments":"{"}}]},"finish_reason":"tool_calls"}`,
 	} {

@@ -159,8 +159,8 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	if usage := cmp.Or(finalUsage, streamResponse.Usage); usage != nil {
 		state.Usage = usage
 	}
-	// The buffered final chunk may also be the first. Count each decoded
-	// chunk here so the converter emits message_start exactly once.
+	// Count each decoded chunk here, including the buffered final chunk.
+	// The converter owns the message lifecycle independently of this count.
 	info.IncrSendResponseCount()
 	result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, &streamResponse)
 	if err != nil {
@@ -173,7 +173,7 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	// Some upstreams send [DONE] directly after the last delta. Only
 	// close an actual output block. Bare EOF or transport errors do not
 	// establish completion, and upstream accounting stays unchanged.
-	if finalUsage != nil && !state.Done && state.LastMessagesType != relaycommon.LastMessageTypeNone {
+	if finalUsage != nil && !state.Done {
 		end := info.StreamStatus.OutcomeSnapshot()
 		if end.EndReason == relaycommon.StreamEndReasonDone && !end.HasErrors &&
 			(end.Response == relaycommon.ResponseOutcomeUnknown || end.Response == relaycommon.ResponseOutcomeCompleted) {
