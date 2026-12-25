@@ -152,7 +152,14 @@ func (s *ClaudeToChatStreamState) ConvertChunk(claudeResponse *dto.ClaudeRespons
 	if s == nil {
 		return nil, fmt.Errorf("Claude-to-Chat stream state is required")
 	}
-	if claudeResponse == nil || s.finished {
+	if claudeResponse == nil {
+		return nil, nil
+	}
+	if s.finished {
+		// A nil error tells the host it can commit the input block to usage.
+		if claudeResponse.Type == "content_block_start" || claudeResponse.Type == "content_block_delta" {
+			return nil, fmt.Errorf("Claude content block received after message completion")
+		}
 		return nil, nil
 	}
 	if s.toolIndexByContentBlock == nil {

@@ -378,6 +378,10 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 			common.SysLog(common.LogText("error creating Gemini stream state: %s", err.Error()))
 			break
 		}
+		// A usage-only message_delta need not produce a Chat chunk. Give
+		// Gemini the final counters even when the intermediate event was skipped.
+		usage := buildOpenAIStyleUsageFromClaudeUsage(s.Usage)
+		state.SetUsage(&usage)
 		results, err := service.FinalizeStreamResponse(c, info, state)
 		if err != nil {
 			common.SysLog(common.LogText("error finalizing Gemini stream response: %s", err.Error()))

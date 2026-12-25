@@ -111,6 +111,18 @@ func TestClaudeToChatStreamFinishesOnlyOnConfirmedStop(t *testing.T) {
 	}
 }
 
+func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
+	state := NewStream(c, info)
+	require.Nil(t, state.HandleData(c, info, `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`))
+	err := state.HandleData(c, info, `{"type":"content_block_start","content_block":{"type":"tool_use","id":"late","name":"read","input":{}}}`)
+	require.NotNil(t, err)
+	assert.Zero(t, state.ToolUseCount)
+	assert.False(t, info.Generation.HasOutput)
+}
+
 func TestClaudeToGeminiStreamViaChat(t *testing.T) {
 	t.Run("tool completed by message_stop", func(t *testing.T) {
 		w := httptest.NewRecorder()
@@ -123,6 +135,7 @@ func TestClaudeToGeminiStreamViaChat(t *testing.T) {
 			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`,
 			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":7}"}}`,
 			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{},"usage":{"output_tokens":9}}`,
 			`{"type":"message_stop"}`,
 		} {
 			require.Nil(t, state.HandleData(c, info, event))
@@ -134,6 +147,8 @@ func TestClaudeToGeminiStreamViaChat(t *testing.T) {
 		assert.Contains(t, got, `"name":"read"`)
 		assert.Contains(t, got, `"id":7`)
 		assert.Equal(t, 1, strings.Count(got, `"finishReason":"STOP"`), got)
+		assert.Contains(t, got, `"candidatesTokenCount":9`)
+		assert.Contains(t, got, `"promptTokenCount":11`)
 	})
 	t.Run("stateless conversion suppresses signature", func(t *testing.T) {
 		event := &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "signature_delta"}}
