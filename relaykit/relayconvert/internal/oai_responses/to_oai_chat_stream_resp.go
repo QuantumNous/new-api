@@ -1,7 +1,6 @@
 package oairesponses
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -825,24 +824,27 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 		return
 	}
 	status := resp.StatusString()
-	canRestore := !a.ambiguousOutput && (status == "" || status == "completed")
+	allowTools := !a.ambiguousOutput && (status == "" || status == "completed")
 	if len(resp.Output) == 0 {
 		// Keep partial text, but never promote failed or malformed calls to
 		// executable output. Some compatible streams only provide deltas.
-		resp.Output = slices.DeleteFunc(a.BuildOutput(), func(out dto.ResponsesOutput) bool {
-			return isResponsesToolOutputType(out.Type) && (!canRestore || !completedBufferedOutput(&out))
+		output := a.BuildOutput()
+		allowTools = allowTools && !conflictingOutputIDs(output)
+		resp.Output = slices.DeleteFunc(output, func(out dto.ResponsesOutput) bool {
+			return isResponsesToolOutputType(out.Type) && (!allowTools || !completedBufferedOutput(&out))
 		})
 		return
 	}
-	if !canRestore || len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
+	if a.ambiguousOutput || len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
+		return
+	}
+	if !allowTools && status != "incomplete" {
 		return
 	}
 
 	// A partial terminal list must be an ordered subsequence of known items.
 	// Keep its values authoritative, and never guess where to place a call.
 	merged := make([]dto.ResponsesOutput, 0, len(a.outputIndexToItemIdx))
-	seenIDs := make(map[string]bool)
-	seenCalls := make(map[string]bool)
 	next := 0
 	for _, item := range a.orderedItems() {
 		out := item.Done
@@ -857,27 +859,42 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 				next++
 			}
 		}
-		if !matched && !completedBufferedOutput(out) {
+		if !matched && (!completedBufferedOutput(out) || (!allowTools && isResponsesToolOutputType(out.Type))) {
 			continue
-		}
-		if seenIDs[out.ID] || seenCalls[out.CallId] {
-			return
-		}
-		if out.ID != "" {
-			seenIDs[out.ID] = true
-		}
-		if out.CallId != "" {
-			seenCalls[out.CallId] = true
 		}
 		merged = append(merged, *out)
 	}
-	if next == len(resp.Output) && len(merged) > next {
+	if next == len(resp.Output) && len(merged) > next && !conflictingOutputIDs(merged) {
 		resp.Output = merged
 	}
 }
 
+// Item and call IDs have distinct namespaces, but a missing call ID falls
+// back to the item ID when emitting a Chat or Claude tool invocation.
+func conflictingOutputIDs(output []dto.ResponsesOutput) bool {
+	seenIDs := make(map[string]bool)
+	seenCalls := make(map[string]bool)
+	for i := range output {
+		out := &output[i]
+		if id := strings.TrimSpace(out.ID); id != "" {
+			if seenIDs[id] {
+				return true
+			}
+			seenIDs[id] = true
+		}
+		if isResponsesToolOutputType(out.Type) {
+			id := responsesToolCallID(out.CallId, out.ID)
+			if seenCalls[id] {
+				return true
+			}
+			seenCalls[id] = true
+		}
+	}
+	return false
+}
+
 func completedBufferedOutput(out *dto.ResponsesOutput) bool {
-	if out == nil || (out.Status != "" && out.Status != "completed") || (out.ID == "" && out.CallId == "") {
+	if out == nil || (out.Status != "" && out.Status != "completed") || (strings.TrimSpace(out.ID) == "" && strings.TrimSpace(out.CallId) == "") {
 		return false
 	}
 	switch out.Type {
@@ -887,9 +904,9 @@ func completedBufferedOutput(out *dto.ResponsesOutput) bool {
 		return len(out.Content) > 0 || len(out.Summary) > 0
 	case responsesOutputTypeFunctionCall:
 		args := kitutil.StringToByteSlice(out.ArgumentsString())
-		return out.Name != "" && kitutil.GetJsonType(args) == "object" && kitutil.Valid(args)
+		return strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(args) == "object" && kitutil.Valid(args)
 	case responsesOutputTypeCustomToolCall:
-		return out.Name != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
+		return strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
 	}
 	return false
 }
@@ -949,7 +966,7 @@ func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 			output := dto.ResponsesOutput{
 				Type:   item.Type,
 				ID:     tool.ItemID,
-				CallId: cmp.Or(tool.CallID, tool.ItemID),
+				CallId: responsesToolCallID(tool.CallID, tool.ItemID),
 				Name:   tool.Name,
 			}
 			if item.Done != nil {

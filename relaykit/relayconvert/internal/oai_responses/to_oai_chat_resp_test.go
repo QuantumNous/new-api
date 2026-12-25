@@ -538,6 +538,31 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 			assert.Equal(t, tc.want, resp.Output)
 		})
 	}
+	t.Run("incomplete terminal keeps completed text only", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		tail := final
+		tail.ID = "tail"
+		for i, item := range []dto.ResponsesOutput{msg, tool, tail} {
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(i), Item: &item})
+		}
+		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"incomplete"`), Output: []dto.ResponsesOutput{tail}}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{msg, tail}, resp.Output)
+	})
+	t.Run("effective call IDs collide", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		fallback := tool
+		fallback.ID = tool.CallId
+		fallback.CallId = ""
+		for i, item := range []dto.ResponsesOutput{msg, fallback, tool} {
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(i), Item: &item})
+		}
+		for _, terminal := range [][]dto.ResponsesOutput{nil, {msg}} {
+			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: terminal}
+			acc.SupplementResponseOutput(resp)
+			assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
+		}
+	})
 	t.Run("conflicting identity at one index", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()
 		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
