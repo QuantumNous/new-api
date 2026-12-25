@@ -30,7 +30,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	var upstreamErr, writeErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var claudeResponse dto.ClaudeResponse
-		_, upstreamErr = stream.decodeEvent(c, info, data, &claudeResponse)
+		upstreamErr = stream.decodeEvent(c, info, data, &claudeResponse)
 		if upstreamErr != nil {
 			sr.Stop(upstreamErr)
 			return

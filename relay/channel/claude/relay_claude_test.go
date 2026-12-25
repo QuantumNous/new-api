@@ -111,6 +111,39 @@ func TestClaudeToChatStreamFinishesOnlyOnConfirmedStop(t *testing.T) {
 	}
 }
 
+func TestClaudeToGeminiStreamViaChat(t *testing.T) {
+	t.Run("tool completed by message_stop", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/test:streamGenerateContent", nil)
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatGemini, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
+		state := NewStream(c, info)
+		for _, event := range []string{
+			`{"type":"message_start","message":{"id":"msg_1","model":"claude","usage":{"input_tokens":11}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":7}"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_stop"}`,
+		} {
+			require.Nil(t, state.HandleData(c, info, event))
+		}
+		_, err := state.Finish(c, info, nil)
+		require.Nil(t, err)
+		got := w.Body.String()
+		assert.Equal(t, 1, strings.Count(got, `"functionCall":`), got)
+		assert.Contains(t, got, `"name":"read"`)
+		assert.Contains(t, got, `"id":7`)
+		assert.Equal(t, 1, strings.Count(got, `"finishReason":"STOP"`), got)
+	})
+	t.Run("stateless conversion suppresses signature", func(t *testing.T) {
+		event := &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "signature_delta"}}
+		result, err := relayconvert.ConvertStreamResponse(t.Context(), nil, types.RelayFormatGemini, event)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Nil(t, result.Value)
+	})
+}
+
 func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {

@@ -562,6 +562,12 @@ func executeStatelessStreamResponseSpec(c context.Context, info convmeta.Meta, f
 	var usage *dto.Usage
 	resultSteps := make([]ResponseStep, 0, len(steps))
 	for _, step := range steps {
+		// Skip downstream converters for suppressed events. Preserve the
+		// concrete result type (including nil slices) of a completed route.
+		if isNilResponse(current) {
+			current = nil
+			break
+		}
 		if step.ConvertStream == nil {
 			return nil, fmt.Errorf("response converter %q has no stream implementation", step.ID)
 		}
