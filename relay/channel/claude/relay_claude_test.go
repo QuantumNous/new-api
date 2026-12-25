@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -182,6 +183,30 @@ func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
 	require.NotNil(t, err)
 	assert.Zero(t, state.ToolUseCount)
 	assert.False(t, info.Generation.HasOutput)
+}
+
+func TestClaudeGeminiHTTPReadFailure(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const frames = `data: {"type":"message_start","message":{"id":"msg","model":"claude"}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_stop"}
+
+`
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatGemini, IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}}
+	resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(frames), iotest.ErrReader(io.ErrUnexpectedEOF)))}
+	_, err := ClaudeStreamHandler(c, resp, info)
+	require.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason)
+	assert.NotNil(t, err)
+	assert.Empty(t, w.Body.String())
 }
 
 func TestClaudeToGeminiStreamViaChat(t *testing.T) {

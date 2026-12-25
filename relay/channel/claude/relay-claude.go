@@ -353,6 +353,17 @@ func recordClaudeServerToolUse(info *relaycommon.RelayInfo, serverToolUse *dto.C
 // Finish handles a Claude or Bedrock stream exactly once. Once an event
 // reaches the client, retrying would splice a second message into the first.
 func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+	// The HTTP scanner signals transport failures on StreamStatus, while
+	// Bedrock passes an error directly. Neither permits a deferred tool flush.
+	if len(s.pendingGeminiStop) > 0 && streamErr == nil && info.StreamStatus != nil {
+		switch reason := info.StreamStatus.EndReason; reason {
+		case relaycommon.StreamEndReasonClientGone, relaycommon.StreamEndReasonPingFail:
+			completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
+			return s.Usage, nil
+		case relaycommon.StreamEndReasonScannerErr, relaycommon.StreamEndReasonTimeout, relaycommon.StreamEndReasonPanic:
+			streamErr = types.NewError(fmt.Errorf("Claude stream interrupted: %s", reason), types.ErrorCodeBadResponse)
+		}
+	}
 	if streamErr != nil {
 		if !s.started {
 			return nil, streamErr
