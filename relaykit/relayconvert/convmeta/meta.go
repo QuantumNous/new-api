@@ -96,6 +96,37 @@ type ClaudeStreamToolCall struct {
 	Name             string
 	PendingArguments string
 	Started          bool
+
+	argumentDepth   int
+	argumentQuoted  bool
+	argumentEscaped bool
+	ArgumentsClosed bool
+}
+
+// AppendArgumentDelta tracks the outer object's boundary across fragments.
+// The converter still validates the complete JSON before closing the block.
+func (t *ClaudeStreamToolCall) AppendArgumentDelta(delta string) {
+	t.Arguments.WriteString(delta)
+	for i := range len(delta) {
+		b := delta[i]
+		switch {
+		case t.argumentEscaped:
+			t.argumentEscaped = false
+		case t.argumentQuoted && b == '\\':
+			t.argumentEscaped = true
+		case b == '"':
+			t.argumentQuoted = !t.argumentQuoted
+		case t.argumentQuoted:
+			continue
+		case b == '{':
+			t.argumentDepth++
+		case b == '}':
+			t.argumentDepth--
+			if t.argumentDepth == 0 {
+				t.ArgumentsClosed = true
+			}
+		}
+	}
 }
 
 // ResponsesToolState records how Responses-only tool definitions were encoded

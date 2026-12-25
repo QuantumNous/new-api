@@ -158,9 +158,9 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		}
 
 		args := call.Function.Arguments
-		// A complete object replay is unambiguous. Repeated partial strings
-		// can be real deltas, so never deduplicate them by prefix or length.
-		if tool.Arguments.Len() > 0 && isToolArgumentObject(args) && isToolArgumentObject(tool.Arguments.String()) {
+		// A complete replay is unambiguous. Never reparse the accumulated
+		// prefix for each fragment that happens to look like an object.
+		if tool.ArgumentsClosed && isToolArgumentObject(args) {
 			if args != tool.Arguments.String() {
 				return abortClaudeConversion(state, "conflicting tool argument snapshots"), nil
 			}
@@ -170,7 +170,7 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 			return abortClaudeConversion(state, "tool call arguments exceed the buffer limit"), nil
 		}
 		state.ToolBufferBytes += len(args)
-		tool.Arguments.WriteString(args)
+		tool.AppendArgumentDelta(args)
 		if !tool.Started {
 			tool.PendingArguments = tool.Arguments.String()
 			if tool.ID != "" && tool.Name != "" {

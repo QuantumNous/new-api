@@ -581,11 +581,38 @@ func TestClaudeStreamingToolSnapshots(t *testing.T) {
 	assert.Equal(t, "error", changed[len(changed)-1].Type)
 }
 
+func TestClaudeToolReplayAfterFragmentedObject(t *testing.T) {
+	info := &convmeta.Values{}
+	// The quote is escaped across chunks. None of the braces inside the
+	// string end the outer object, even when a delta is a whole "{}".
+	parts := []string{`{"q":"a\`, `"}`, `{}`, `{}`, `","nested":`, `{}`, `}`}
+	for i, part := range parts {
+		call := dto.ToolCallResponse{Index: ptr(0), Function: dto.FunctionResponse{Arguments: part}}
+		if i == 0 {
+			call.ID, call.Function.Name = "a", "read"
+		}
+		events := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{call}},
+			}},
+		}, info)
+		require.NotEmpty(t, events)
+		delta := events[len(events)-1]
+		require.Equal(t, "content_block_delta", delta.Type)
+		assert.Equal(t, part, *delta.Delta.PartialJson)
+	}
+	replay := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"q\":\"a\\\"}{}{}\",\"nested\":{}}"}}]},"finish_reason":"tool_calls"}`)
+	require.Len(t, replay, 3)
+	assert.Equal(t, "content_block_stop", replay[0].Type)
+	assert.Equal(t, "message_stop", replay[2].Type)
+}
+
 func TestClaudeIncompleteToolFailsClosed(t *testing.T) {
 	for _, data := range []string{
 		`{"delta":{"tool_calls":[{"id":"same","function":{"name":"read","arguments":"{}"}},{"id":"same","function":{"name":"read","arguments":"{}"}}]}}`,
 		`{"delta":{"tool_calls":[{"index":99,"id":"call_a","function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}`,
 		`{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read","arguments":"{"}}]},"finish_reason":"tool_calls"}`,
+		`{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read","arguments":"null"}}]},"finish_reason":"tool_calls"}`,
 	} {
 		info := &convmeta.Values{}
 		events := claudeToolChunk(t, info, data)

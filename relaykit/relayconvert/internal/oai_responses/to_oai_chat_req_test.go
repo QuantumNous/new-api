@@ -586,6 +586,7 @@ func TestResponsesToolReasoningStaysWithItsAssistantTurn(t *testing.T) {
 			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "lookup plan"}}},
 			{"role": "assistant", "content": "Looking up"},
 			{"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+			{"type": "reasoning", "content": []any{map[string]any{"type": "reasoning_text", "text": "read plan"}}},
 			{"type": "custom_tool_call", "call_id": "call_2", "name": "read", "input": "data"},
 			{"type": "function_call_output", "call_id": "call_1", "output": "found"},
 			{"type": "custom_tool_call_output", "call_id": "call_2", "output": "done"},
@@ -599,7 +600,7 @@ func TestResponsesToolReasoningStaysWithItsAssistantTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Messages, 6)
 	assert.Equal(t, "Looking up", got.Messages[0].StringContent())
-	assert.Equal(t, "lookup plan", got.Messages[0].GetReasoningContent())
+	assert.Equal(t, "lookup plan\n\nread plan", got.Messages[0].GetReasoningContent())
 	assert.Len(t, got.Messages[0].ParseToolCalls(), 2)
 	assert.Equal(t, "Next", got.Messages[4].StringContent())
 	assert.Nil(t, got.Messages[5].ReasoningContent)
@@ -611,6 +612,8 @@ func TestResponsesToolReasoningPrefersInlineText(t *testing.T) {
 		Input: mustRawMessage(t, []map[string]any{
 			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "brief"}}},
 			{"type": "custom_tool_call", "call_id": "call_1", "name": "read", "input": "file", "reasoning_content": "explicit"},
+			{"type": "function_call", "call_id": "call_2", "name": "lookup", "arguments": "{}", "reasoning_content": "explicit"},
+			{"type": "function_call", "call_id": "call_3", "name": "lookup", "arguments": "{}"},
 		}),
 	})
 	require.NoError(t, err)

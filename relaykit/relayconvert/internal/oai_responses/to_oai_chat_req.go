@@ -177,7 +177,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// batch to stay contiguous, so media hoisted out of tool output items is
 		// held back and emitted as a single user message once the batch ends.
 		var pendingMedia []any
-		var pendingReasoning strings.Builder
+		var pendingReasoning, assistantReasoning strings.Builder
 		for _, item := range items {
 			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 			if itemType == responsesOutputTypeReasoning {
@@ -200,8 +200,14 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 				assistant := &messages[len(messages)-1]
 				inline, _ := item["reasoning_content"].(string)
 				alias, _ := item["reasoning"].(string)
-				if text := cmp.Or(inline, alias, pendingReasoning.String()); text != "" && assistant.ReasoningContent == nil {
-					assistant.ReasoningContent = &text
+				// Parallel calls share one assistant message. Keep new segments
+				// from the same turn without repeating an inline snapshot.
+				if assistant.ReasoningContent == nil {
+					assistantReasoning.Reset()
+				}
+				if text := cmp.Or(inline, alias, pendingReasoning.String()); text != "" && text != assistantReasoning.String() {
+					appendSeparatedText(&assistantReasoning, text)
+					assistant.ReasoningContent = kitutil.GetPointer(assistantReasoning.String())
 				}
 				pendingReasoning.Reset()
 			} else if item["role"] != "assistant" {
