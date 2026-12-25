@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -940,8 +941,7 @@ func (a *ResponsesBufferedAccumulator) recoverableBufferedOutput(out *dto.Respon
 	case responsesOutputTypeReasoning:
 		return len(out.Content) > 0 || len(out.Summary) > 0
 	case responsesOutputTypeFunctionCall:
-		args := kitutil.StringToByteSlice(out.ArgumentsString())
-		return strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(args) == "object" && kitutil.Valid(args)
+		return strings.TrimSpace(out.Name) != "" && sharedopenai.IsToolArgumentObject(out.ArgumentsString())
 	case responsesOutputTypeCustomToolCall:
 		return !a.SkipCustomToolRecovery && strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
 	}

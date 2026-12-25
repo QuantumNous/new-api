@@ -111,6 +111,57 @@ func TestClaudeToChatStreamFinishesOnlyOnConfirmedStop(t *testing.T) {
 	}
 }
 
+func TestClaudeToolCompletionByFormat(t *testing.T) {
+	const (
+		start      = `{"type":"message_start","message":{"id":"msg","model":"claude"}}`
+		call       = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`
+		part       = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":"}}`
+		rest       = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"7}"}}`
+		closeBlock = `{"type":"content_block_stop","index":0}`
+		stop       = `{"type":"message_stop"}`
+	)
+	for _, tc := range []struct {
+		name     string
+		frames   []string
+		complete bool
+	}{
+		{"complete", []string{call, part, rest, closeBlock, stop}, true},
+		{"no parameters", []string{call, closeBlock, stop}, true},
+		{"missing ID", []string{strings.Replace(call, `"id":"t",`, "", 1), closeBlock, stop}, false},
+		{"missing name", []string{strings.Replace(call, `"name":"read",`, "", 1), closeBlock, stop}, false},
+		{"truncated JSON", []string{call, part, closeBlock, stop}, false},
+		{"unclosed block", []string{call, part, rest, stop}, false},
+		{"bare EOF", []string{call, part, rest, closeBlock}, false},
+	} {
+		for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatGemini} {
+			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
+				stream := NewStream(c, info)
+				require.Nil(t, stream.HandleData(c, info, start))
+				for _, data := range tc.frames {
+					require.Nil(t, stream.HandleData(c, info, data))
+				}
+				_, err := stream.Finish(c, info, nil)
+				require.Nil(t, err)
+				body := w.Body.String()
+				if format == types.RelayFormatGemini {
+					assert.Equal(t, tc.complete, strings.Contains(body, `"functionCall":`), body)
+					assert.Equal(t, tc.complete, strings.Contains(body, `"finishReason":"STOP"`), body)
+					if tc.name == "complete" {
+						assert.Contains(t, body, `"id":7`)
+					}
+				} else {
+					assert.Equal(t, tc.complete, strings.Contains(body, `"finish_reason":"tool_calls"`), body)
+					assert.NotContains(t, body, `"finish_reason":"stop"`)
+				}
+			})
+		}
+	}
+}
+
 func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)

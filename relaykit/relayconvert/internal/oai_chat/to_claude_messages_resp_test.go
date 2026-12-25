@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -465,7 +466,7 @@ func TestClaudeStreamLifecycleIndependentOfHostCounter(t *testing.T) {
 
 func TestClaudeToolArgumentLimitAcrossCalls(t *testing.T) {
 	info := &convmeta.Values{}
-	args := strings.Repeat("x", maxToolCallBufferBytes/2+1)
+	args := strings.Repeat("x", sharedopenai.MaxToolCallBufferBytes/2+1)
 	events := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{

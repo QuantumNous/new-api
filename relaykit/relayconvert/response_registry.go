@@ -381,6 +381,13 @@ func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *Respon
 	if state.From == state.To || state.upstreamFailed {
 		return nil, nil
 	}
+	// Gemini normally flushes pending Chat tools at EOF. Claude has its own
+	// block and message boundaries, so only its accepted finish can do that.
+	if state.To == types.RelayFormatGemini && len(state.stepStates) > 0 {
+		if source, ok := state.stepStates[0].(*claudemessages.ClaudeToChatStreamState); ok && !source.HasFinishReason() {
+			return nil, nil
+		}
+	}
 
 	if state.To == types.RelayFormatClaude && info != nil {
 		claudeInfo := info.EnsureClaudeConvertInfo()
