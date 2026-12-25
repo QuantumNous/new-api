@@ -579,3 +579,30 @@ func mustResponsesEventsFromChatChunk(t *testing.T, state *ChatToResponsesStream
 	require.NoError(t, err)
 	return events
 }
+
+func TestChatCompletionsStreamToResponsesDoneEventsFollowOutputIndexOrder(t *testing.T) {
+	state := NewChatToResponsesStreamState("resp_1", "gpt-test")
+	// Chat index 1 arrives first and owns Responses output index 0.
+	for _, call := range []dto.ToolCallResponse{
+		{Index: lo.ToPtr(1), ID: "call_b", Function: dto.FunctionResponse{Name: "lookup", Arguments: `{"q":1}`}},
+		{Index: lo.ToPtr(0), ID: "call_a", Function: dto.FunctionResponse{Name: "lookup", Arguments: `{"q":2}`}},
+	} {
+		mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{call}},
+			}},
+		})
+	}
+	events := mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{FinishReason: lo.ToPtr("tool_calls")}},
+	})
+	var outputIndexes []int
+	for _, event := range events {
+		if event.Type == responsesEventFunctionArgsDone || event.Type == responsesEventOutputItemDone {
+			require.NotNil(t, event.Payload.OutputIndex)
+			outputIndexes = append(outputIndexes, *event.Payload.OutputIndex)
+		}
+	}
+	assert.Equal(t, []int{0, 0, 1, 1}, outputIndexes)
+	assert.Equal(t, `{"q":1}{"q":2}`, state.UsageText())
+}
