@@ -833,11 +833,15 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 	if len(resp.Output) == 0 {
 		// Keep partial text, but never promote failed or malformed calls to
 		// executable output. Some compatible streams only provide deltas.
-		output := a.BuildOutput()
-		allowTools := !a.ambiguousOutput && !conflictingOutputIDs(output)
-		resp.Output = slices.DeleteFunc(output, func(out dto.ResponsesOutput) bool {
-			return isResponsesToolOutputType(out.Type) && (!allowTools || !a.recoverableBufferedOutput(&out, status))
+		output := slices.DeleteFunc(a.BuildOutput(), func(out dto.ResponsesOutput) bool {
+			return isResponsesToolOutputType(out.Type) && (a.ambiguousOutput || !a.recoverableBufferedOutput(&out, status))
 		})
+		if conflictingOutputIDs(output) {
+			output = slices.DeleteFunc(output, func(out dto.ResponsesOutput) bool {
+				return isResponsesToolOutputType(out.Type)
+			})
+		}
+		resp.Output = output
 		return
 	}
 	if a.ambiguousOutput || len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
@@ -867,7 +871,14 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 		if !matched && !a.recoverableBufferedOutput(out, status) {
 			continue
 		}
-		merged = append(merged, *out)
+		recovered := *out
+		if !matched && out.Type == responsesOutputTypeMessage {
+			recovered.Content = slices.Clone(out.Content)
+			for i := range recovered.Content {
+				recovered.Content[i].Annotations = recoverableAnnotations(out.Content[i].Annotations)
+			}
+		}
+		merged = append(merged, recovered)
 	}
 	if next == len(resp.Output) && len(merged) > next && !conflictingOutputIDs(merged) {
 		resp.Output = merged
@@ -898,6 +909,15 @@ func conflictingOutputIDs(output []dto.ResponsesOutput) bool {
 	return false
 }
 
+// Filter only recovered annotations. Leave original events and authoritative
+// terminal messages untouched, including their normal validation path.
+func recoverableAnnotations(annotations []any) []any {
+	return slices.DeleteFunc(slices.Clone(annotations), func(annotation any) bool {
+		converted, err := responseAnnotationToChat(annotation)
+		return err != nil || converted == nil
+	})
+}
+
 func (a *ResponsesBufferedAccumulator) recoverableBufferedOutput(out *dto.ResponsesOutput, responseStatus string) bool {
 	if out == nil || (strings.TrimSpace(out.ID) == "" && strings.TrimSpace(out.CallId) == "") {
 		return false
@@ -913,18 +933,7 @@ func (a *ResponsesBufferedAccumulator) recoverableBufferedOutput(out *dto.Respon
 	}
 	switch out.Type {
 	case responsesOutputTypeMessage:
-		if (out.Role != "" && out.Role != "assistant") || len(out.Content) == 0 {
-			return false
-		}
-		// Optional recovery must not make a valid terminal reply unconvertible.
-		for _, content := range out.Content {
-			for _, annotation := range content.Annotations {
-				if _, err := responseAnnotationToChat(annotation); err != nil {
-					return false
-				}
-			}
-		}
-		return true
+		return (out.Role == "" || out.Role == "assistant") && len(out.Content) > 0
 	case responsesOutputTypeReasoning:
 		return len(out.Content) > 0 || len(out.Summary) > 0
 	case responsesOutputTypeFunctionCall:
@@ -979,7 +988,7 @@ func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 				ID:   item.ID,
 				Role: "assistant",
 				Content: []dto.ResponsesOutputContent{
-					{Type: "output_text", Text: item.Text.String(), Annotations: item.Annotations},
+					{Type: "output_text", Text: item.Text.String(), Annotations: recoverableAnnotations(item.Annotations)},
 				},
 			})
 		case responsesOutputTypeFunctionCall, responsesOutputTypeCustomToolCall:

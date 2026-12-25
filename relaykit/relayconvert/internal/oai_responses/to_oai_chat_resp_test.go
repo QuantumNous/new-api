@@ -585,15 +585,32 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 	t.Run("bad annotation cannot invalidate terminal output", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()
 		bad := msg
-		bad.Content = []dto.ResponsesOutputContent{{Type: "output_text", Text: "extra", Annotations: []any{"bad"}}}
+		citation := map[string]any{"type": "url_citation", "url": "https://example.org"}
+		bad.Content = []dto.ResponsesOutputContent{{Type: "output_text", Text: "extra", Annotations: []any{"bad", citation}}}
 		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &bad})
 		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &tool})
-		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: []dto.ResponsesOutput{tool}}
+		for _, terminal := range [][]dto.ResponsesOutput{nil, {tool}} {
+			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: terminal}
+			acc.SupplementResponseOutput(resp)
+			chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chat")
+			require.NoError(t, err)
+			require.Len(t, chat.Choices, 1)
+			assert.Len(t, chat.Choices[0].Message.ParseToolCalls(), 1)
+			assert.Equal(t, "extra", chat.Choices[0].Message.StringContent())
+			assert.Equal(t, []any{citation}, resp.Output[0].Content[0].Annotations)
+			assert.Equal(t, []any{"bad", citation}, bad.Content[0].Annotations)
+		}
+	})
+	t.Run("unusable tool does not hide another call", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		unnamed := tool
+		unnamed.ID, unnamed.CallId, unnamed.Name = tool.CallId, "", ""
+		for i, item := range []dto.ResponsesOutput{unnamed, tool} {
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(i), Item: &item})
+		}
+		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`)}
 		acc.SupplementResponseOutput(resp)
-		chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chat")
-		require.NoError(t, err)
-		require.Len(t, chat.Choices, 1)
-		assert.Len(t, chat.Choices[0].Message.ParseToolCalls(), 1)
+		assert.Equal(t, []dto.ResponsesOutput{tool}, resp.Output)
 	})
 	t.Run("effective call IDs collide", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()
