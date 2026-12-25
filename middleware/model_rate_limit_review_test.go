@@ -3,6 +3,7 @@ package middleware
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -366,25 +367,49 @@ func TestModelRedisRateLimitRetriesCompletionAfterOutage(t *testing.T) {
 	assert.Equal(t, http.StatusOK, code, "a's failed completion was applied after Redis recovered")
 }
 
-// A success whose completion is applied by a retry keeps its real age. If the
-// window has passed by then, only the hold is released.
+// A success whose completion is applied by a retry keeps its real age: it is
+// dated when the request finished, not when Redis came back, and if the window
+// has passed by then only the hold is released.
 func TestModelRedisRateLimitRetriedCompletionKeepsSuccessAge(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	redisServer, _ := useRateLimitMiniRedis(t)
-	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
-	holdKey := redisSuccessLimitKeys(subject)[1]
-	h := newHeldRequests(redisRateLimitHandler(subject, 1, 0, 1))
+	for _, tc := range []struct {
+		name     string
+		window   int64
+		recorded bool
+	}{
+		{name: "inside window", window: 60, recorded: true},
+		{name: "past window", window: 1, recorded: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redisServer, client := useRateLimitMiniRedis(t)
+			subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+			keys := redisSuccessLimitKeys(subject)
+			h := newHeldRequests(redisRateLimitHandler(subject, tc.window, 0, 1))
 
-	h.start(t, "a")
-	redisServer.Close()
-	assert.Equal(t, http.StatusOK, h.finish("a", true))
-	time.Sleep(1500 * time.Millisecond) // the outage outlasts the 1 s window
-	require.NoError(t, redisServer.Restart())
-	deadline := time.Now().Add(5 * time.Second)
-	for redisServer.Exists(holdKey) && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+			h.start(t, "a")
+			redisServer.Close()
+			finishedAfter := time.Now()
+			assert.Equal(t, http.StatusOK, h.finish("a", true))
+			finishedBefore := time.Now()
+			time.Sleep(1500 * time.Millisecond) // the outage outlasts a 1 s window
+			require.NoError(t, redisServer.Restart())
+			deadline := time.Now().Add(5 * time.Second)
+			for redisServer.Exists(keys[1]) && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			require.False(t, redisServer.Exists(keys[1]), "the retried completion was applied")
+
+			members, err := client.ZRangeWithScores(context.Background(), keys[0], 0, -1).Result()
+			require.NoError(t, err)
+			if !tc.recorded {
+				assert.Empty(t, members, "a success older than the window is not recorded")
+				assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code)
+				return
+			}
+			require.Len(t, members, 1)
+			recordedAt := time.UnixMilli(int64(members[0].Score))
+			assert.True(t, !recordedAt.Before(finishedAfter.Add(-100*time.Millisecond)) && !recordedAt.After(finishedBefore.Add(100*time.Millisecond)),
+				"success dated %s, request finished between %s and %s", recordedAt, finishedAfter, finishedBefore)
+		})
 	}
-	require.False(t, redisServer.Exists(holdKey), "the retried completion was applied")
-	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code,
-		"a finished more than a window ago, so its success no longer counts")
 }
