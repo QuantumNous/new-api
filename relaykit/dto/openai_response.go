@@ -420,6 +420,15 @@ func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)
 }
 
+func (o *OpenAIResponsesResponse) StatusString() string {
+	if o == nil || len(o.Status) == 0 {
+		return ""
+	}
+	var status string
+	_ = kitutil.Unmarshal(o.Status, &status)
+	return strings.TrimSpace(status)
+}
+
 type IncompleteDetails struct {
 	Reason string `json:"reason"`
 }

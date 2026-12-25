@@ -495,6 +495,68 @@ func TestResponsesBufferedAccumulatorDoesNotDuplicatePendingArgsWithOutputIndexA
 	assert.Empty(t, acc.pendingByItemID)
 }
 
+func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
+	msg := dto.ResponsesOutput{Type: "message", ID: "m", Role: "assistant", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "answer"}}}
+	tool := dto.ResponsesOutput{Type: "function_call", ID: "fc", CallId: "call", Name: "read", Arguments: []byte(`"{}"`)}
+	final := msg
+	final.Content = []dto.ResponsesOutputContent{{Type: "output_text", Text: "canonical"}}
+	alias := tool
+	alias.ID = "new-id"
+	unknown := msg
+	unknown.ID = ""
+	incomplete := tool
+	incomplete.Status = "incomplete"
+	broken := tool
+	broken.Arguments = []byte(`"{"`)
+	for _, tc := range []struct {
+		name           string
+		last           dto.ResponsesOutput
+		terminal, want []dto.ResponsesOutput
+	}{
+		{"tool missing", tool, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final, tool}},
+		{"message missing", tool, []dto.ResponsesOutput{tool}, []dto.ResponsesOutput{msg, tool}},
+		{"call id matches", tool, []dto.ResponsesOutput{alias}, []dto.ResponsesOutput{msg, alias}},
+		{"complete", tool, []dto.ResponsesOutput{final, tool}, []dto.ResponsesOutput{final, tool}},
+		{"unidentified terminal", tool, []dto.ResponsesOutput{unknown}, []dto.ResponsesOutput{unknown}},
+		{"unfinished tool", incomplete, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
+		{"partial arguments", broken, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			acc := NewResponsesBufferedAccumulator()
+			// Finishing in reverse order must not change the output order.
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &tc.last})
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
+			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: tc.terminal}
+			acc.SupplementResponseOutput(resp)
+			acc.SupplementResponseOutput(resp)
+			assert.Equal(t, tc.want, resp.Output)
+		})
+	}
+	t.Run("conflicting identity at one index", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemAdded, OutputIndex: intPointer(1), Item: &alias})
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &tool})
+		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: []dto.ResponsesOutput{msg}}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
+	})
+	for _, status := range []string{"failed", "incomplete", "cancelled", "completed"} {
+		t.Run(status+" without a confirmed tool", func(t *testing.T) {
+			acc := NewResponsesBufferedAccumulator()
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
+			eventType := responsesEventOutputItemDone
+			if status == "completed" {
+				eventType = responsesEventOutputItemAdded
+			}
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: eventType, OutputIndex: intPointer(1), Item: &tool})
+			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"` + status + `"`), Output: []dto.ResponsesOutput{msg}}
+			acc.SupplementResponseOutput(resp)
+			assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
+		})
+	}
+}
+
 func TestResponsesBufferedAccumulatorPreservesInterleavedReasoningAndTextItems(t *testing.T) {
 	acc := NewResponsesBufferedAccumulator()
 	events := []dto.ResponsesStreamResponse{

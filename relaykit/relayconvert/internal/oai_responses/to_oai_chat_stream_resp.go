@@ -2,6 +2,8 @@ package oairesponses
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -683,6 +685,7 @@ func (s *ResponsesToChatStreamState) keyForEvent(event *dto.ResponsesStreamRespo
 }
 
 type ResponsesBufferedAccumulator struct {
+	ambiguousOutput      bool
 	items                []*responsesBufferedItem
 	outputIndexToItemIdx map[int]int
 	itemIDToItemIdx      map[string]int
@@ -695,6 +698,7 @@ type ResponsesBufferedAccumulator struct {
 }
 
 type responsesBufferedItem struct {
+	Done                *dto.ResponsesOutput
 	Type                string
 	ID                  string
 	Text                strings.Builder
@@ -815,10 +819,73 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 }
 
 func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAIResponsesResponse) {
-	if a == nil || resp == nil || len(resp.Output) > 0 {
+	if a == nil || resp == nil {
 		return
 	}
-	resp.Output = a.BuildOutput()
+	if len(resp.Output) == 0 {
+		resp.Output = a.BuildOutput()
+		return
+	}
+	if a.ambiguousOutput || len(resp.Output) >= len(a.outputIndexToItemIdx) || resp.StatusString() != "completed" {
+		return
+	}
+
+	// A partial terminal list must be an ordered subsequence of known items.
+	// Keep its values authoritative, and never guess where to place a call.
+	merged := make([]dto.ResponsesOutput, 0, len(a.outputIndexToItemIdx))
+	seen := make(map[string]bool)
+	next := 0
+	for _, index := range slices.Sorted(maps.Keys(a.outputIndexToItemIdx)) {
+		item := a.items[a.outputIndexToItemIdx[index]]
+		if index < 0 || item == nil {
+			return
+		}
+		out := item.Done
+		matched := false
+		if next < len(resp.Output) {
+			final := &resp.Output[next]
+			sameID := item.ID != "" && item.ID == final.ID
+			sameCall := out != nil && out.CallId != "" && out.CallId == final.CallId
+			matched = item.Type == final.Type && (sameID || sameCall)
+			if matched {
+				out = final
+				next++
+			}
+		}
+		if !matched && !completedBufferedOutput(out) {
+			continue
+		}
+		if seen[out.ID] || seen[out.CallId] {
+			return
+		}
+		for _, key := range []string{out.ID, out.CallId} {
+			if key != "" {
+				seen[key] = true
+			}
+		}
+		merged = append(merged, *out)
+	}
+	if next == len(resp.Output) && len(merged) > next {
+		resp.Output = merged
+	}
+}
+
+func completedBufferedOutput(out *dto.ResponsesOutput) bool {
+	if out == nil || (out.Status != "" && out.Status != "completed") || (out.ID == "" && out.CallId == "") {
+		return false
+	}
+	switch out.Type {
+	case responsesOutputTypeMessage:
+		return (out.Role == "" || out.Role == "assistant") && len(out.Content) > 0
+	case responsesOutputTypeReasoning:
+		return len(out.Content) > 0 || len(out.Summary) > 0
+	case responsesOutputTypeFunctionCall:
+		args := kitutil.StringToByteSlice(out.ArgumentsString())
+		return out.Name != "" && kitutil.GetJsonType(args) == "object" && kitutil.Valid(args)
+	case responsesOutputTypeCustomToolCall:
+		return out.Name != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
+	}
+	return false
 }
 
 func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
@@ -882,6 +949,8 @@ func (a *ResponsesBufferedAccumulator) ensureItem(event *dto.ResponsesStreamResp
 		item := a.items[idx]
 		if item.Type == "" {
 			item.Type = itemType
+		} else if item.Type != itemType {
+			a.ambiguousOutput = true
 		}
 		a.applyItemMetadata(idx, item, event)
 		return item
@@ -904,10 +973,16 @@ func (a *ResponsesBufferedAccumulator) applyItemMetadata(idx int, item *response
 	if item == nil || event == nil {
 		return
 	}
+	if event.Type == responsesEventOutputItemDone && event.Item != nil {
+		item.Done = event.Item
+	}
 	if event.OutputIndex != nil {
 		a.outputIndexToItemIdx[*event.OutputIndex] = idx
 	}
 	if itemID := responseStreamEventItemID(event); itemID != "" {
+		if item.ID != "" && item.ID != itemID {
+			a.ambiguousOutput = true
+		}
 		item.ID = itemID
 		a.itemIDToItemIdx[itemID] = idx
 	}
@@ -968,6 +1043,9 @@ func (a *ResponsesBufferedAccumulator) applyToolMetadata(tool *responsesBuffered
 		tool.ItemID = itemID
 	}
 	if callID := strings.TrimSpace(event.Item.CallId); callID != "" {
+		if tool.CallID != "" && tool.CallID != tool.ItemID && tool.CallID != callID {
+			a.ambiguousOutput = true
+		}
 		tool.CallID = callID
 	} else if tool.CallID == "" {
 		tool.CallID = strings.TrimSpace(event.Item.ID)
