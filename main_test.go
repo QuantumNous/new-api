@@ -162,3 +162,12 @@ func TestHTTPAccountingDrainJoinsHijackedSettlement(t *testing.T) {
 	drain.ServeHTTP(late, req)
 	assert.Equal(t, http.StatusServiceUnavailable, late.Code)
 }
+
+func TestDashboardSaveDoesNotBlockShutdownWhenWriterIsStuck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		assert.False(t, finishWithin(func() { <-release }, dashboardSaveTimeout))
+		close(release)
+		assert.True(t, finishWithin(func() {}, dashboardSaveTimeout))
+	})
+}

@@ -280,13 +280,32 @@ func main() {
 	// submitted work and 30s for the periodic writer to finish and flush.
 	err = shutdownAccounting(shutdown, 15*time.Second, 5*time.Second, 30*time.Second)
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+	if common.DataExportEnabled && !finishWithin(model.SaveQuotaDataCache, dashboardSaveTimeout) {
+		common.SysError(common.LogText("timed out saving dashboard data, unsaved records are lost"))
 	}
 	if err != nil {
 		common.SysError(common.LogText("server exited with incomplete accounting drain: %v", err))
 	} else {
 		common.SysLog(common.LogText("server exited"))
+	}
+}
+
+// Fits, with the drain stages above, in the 3m stop_grace_period of docker-compose.yml.
+const dashboardSaveTimeout = 8 * time.Second
+
+// finishWithin reports whether fn returned before the timeout. A database that
+// stops answering must not keep the process from exiting; fn is left running.
+func finishWithin(fn func(), timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 

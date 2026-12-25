@@ -832,6 +832,7 @@
   "testing channel #%d, response: \n%s": "测试渠道 #%d，响应: \n%s",
   "testing channel %d with model %s , info %+v ": "测试渠道 %d，模型 %s，信息 %+v ",
   "text request body: %s": "文本请求体: %s",
+  "timed out saving dashboard data, unsaved records are lost": "保存数据看板数据超时，未保存的记录已丢失",
   "token quota cache reserve unavailable, falling back to database: %s": "无法在缓存中预扣令牌额度，改为直接扣数据库: %s",
   "tool surcharge call count clamped: tool=%s count=%d": "工具调用次数超出计费上限，按上限计费: tool=%s count=%d",
   "tool surcharge call count overflow for %s": "工具 %s 的计费调用次数溢出",
