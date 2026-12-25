@@ -124,32 +124,45 @@ func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
 }
 
 func TestClaudeToGeminiStreamViaChat(t *testing.T) {
-	t.Run("tool completed by message_stop", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/test:streamGenerateContent", nil)
-		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatGemini, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
-		state := NewStream(c, info)
-		for _, event := range []string{
-			`{"type":"message_start","message":{"id":"msg_1","model":"claude","usage":{"input_tokens":11}}}`,
-			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`,
-			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":7}"}}`,
-			`{"type":"content_block_stop","index":0}`,
-			`{"type":"message_delta","delta":{},"usage":{"output_tokens":9}}`,
-			`{"type":"message_stop"}`,
-		} {
-			require.Nil(t, state.HandleData(c, info, event))
-		}
-		_, err := state.Finish(c, info, nil)
-		require.Nil(t, err)
-		got := w.Body.String()
-		assert.Equal(t, 1, strings.Count(got, `"functionCall":`), got)
-		assert.Contains(t, got, `"name":"read"`)
-		assert.Contains(t, got, `"id":7`)
-		assert.Equal(t, 1, strings.Count(got, `"finishReason":"STOP"`), got)
-		assert.Contains(t, got, `"candidatesTokenCount":9`)
-		assert.Contains(t, got, `"promptTokenCount":11`)
-	})
+	for _, tc := range []struct {
+		name     string
+		explicit bool
+		final    int
+	}{
+		{"tool completed by message_stop", false, 9},
+		{"unchanged usage after explicit stop", true, 9},
+		{"updated usage after explicit stop", true, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/test:streamGenerateContent", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatGemini, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
+			state := NewStream(c, info)
+			for _, event := range []string{
+				`{"type":"message_start","message":{"id":"msg_1","model":"claude","usage":{"input_tokens":11}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":7}"}}`,
+				`{"type":"content_block_stop","index":0}`,
+			} {
+				require.Nil(t, state.HandleData(c, info, event))
+			}
+			if tc.explicit {
+				require.Nil(t, state.HandleData(c, info, `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":11,"output_tokens":9}}`))
+			}
+			require.Nil(t, state.HandleData(c, info, fmt.Sprintf(`{"type":"message_delta","delta":{},"usage":{"output_tokens":%d}}`, tc.final)))
+			require.Nil(t, state.HandleData(c, info, `{"type":"message_stop"}`))
+			_, err := state.Finish(c, info, nil)
+			require.Nil(t, err)
+			got := w.Body.String()
+			assert.Equal(t, 1, strings.Count(got, `"functionCall":`), got)
+			assert.Contains(t, got, `"name":"read"`)
+			assert.Contains(t, got, `"id":7`)
+			assert.Equal(t, 1, strings.Count(got, `"finishReason":"STOP"`), got)
+			assert.Equal(t, 1, strings.Count(got, fmt.Sprintf(`"candidatesTokenCount":%d`, tc.final)), got)
+			assert.Contains(t, got, `"promptTokenCount":11`)
+		})
+	}
 	t.Run("stateless conversion suppresses signature", func(t *testing.T) {
 		event := &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "signature_delta"}}
 		result, err := relayconvert.ConvertStreamResponse(t.Context(), nil, types.RelayFormatGemini, event)
