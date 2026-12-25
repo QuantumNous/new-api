@@ -2,10 +2,12 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -148,4 +150,96 @@ func TestClaudeMessagesRequestToOpenAIChatKeepsParallelToolResultsContiguous(t *
 	assert.Equal(t, dto.ContentTypeImageURL, parts[0].Type)
 	require.NotNil(t, parts[0].GetImageMedia())
 	assert.Equal(t, dataURL, parts[0].GetImageMedia().Url)
+}
+
+func TestClaudeMessagesRequestToOpenAIChatSkipsEmptyTextBlocks(t *testing.T) {
+	got, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "hi"},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "text", Text: lo.ToPtr("")},
+				{Type: "text"},
+				{Type: "input_text", Text: lo.ToPtr("")},
+				{Type: "text", Text: lo.ToPtr("answer")},
+			}},
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "text"},
+				{Type: "text", Text: lo.ToPtr("")},
+			}},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
+				{Type: "text", Text: lo.ToPtr("")},
+				{Type: "tool_use", Id: "toolu_1", Name: "lookup", Input: map[string]any{"q": "x"}},
+			}},
+		},
+	}, &convmeta.Values{})
+	require.NoError(t, err)
+
+	require.Len(t, got.Messages, 3)
+	assert.Equal(t, "user", got.Messages[0].Role)
+	assert.Equal(t, "hi", got.Messages[0].StringContent())
+	parts := got.Messages[1].ParseContent()
+	require.Len(t, parts, 1)
+	assert.Equal(t, "answer", parts[0].Text)
+	assert.Equal(t, "assistant", got.Messages[2].Role)
+	assert.Empty(t, got.Messages[2].ParseContent())
+	toolCalls := got.Messages[2].ParseToolCalls()
+	require.Len(t, toolCalls, 1)
+	assert.Equal(t, "toolu_1", toolCalls[0].ID)
+
+	raw, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `{"type":"text"}`)
+}
+
+func TestClaudeMessagesRequestToOpenAIChatSkipsEmptyDocumentAndSystemText(t *testing.T) {
+	info := &convmeta.Values{
+		UpstreamModelName:   "anthropic/claude-sonnet-5",
+		ChannelMetaAttached: true,
+		Options:             &convmeta.Options{OpenRouterDialect: true},
+	}
+	cacheControl := json.RawMessage(`{"type":"ephemeral"}`)
+	got, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		System: []dto.ClaudeMediaMessage{
+			{Type: "text", Text: lo.ToPtr("")},
+			{Type: "text", Text: lo.ToPtr("system prompt"), CacheControl: cacheControl},
+		},
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: ""}},
+				{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: "document text"}},
+			}},
+		},
+	}, info)
+	require.NoError(t, err)
+
+	require.Len(t, got.Messages, 2)
+	assert.Equal(t, "system", got.Messages[0].Role)
+	systemParts := got.Messages[0].ParseContent()
+	require.Len(t, systemParts, 1)
+	assert.Equal(t, "system prompt", systemParts[0].Text)
+	assert.JSONEq(t, string(cacheControl), string(systemParts[0].CacheControl))
+
+	assert.Equal(t, "user", got.Messages[1].Role)
+	userParts := got.Messages[1].ParseContent()
+	require.Len(t, userParts, 1)
+	assert.Equal(t, "document text", userParts[0].Text)
+
+	raw, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `{"type":"text"}`)
+
+	// All-empty OpenRouter system blocks do not emit an empty system message.
+	got, err = ClaudeMessagesRequestToOpenAIChat(context.Background(), dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		System:    []dto.ClaudeMediaMessage{{Type: "text", Text: lo.ToPtr("")}},
+		Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+	}, info)
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	assert.Equal(t, "user", got.Messages[0].Role)
 }
