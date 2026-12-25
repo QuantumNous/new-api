@@ -125,13 +125,15 @@ func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
 
 func TestClaudeToGeminiStreamViaChat(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		explicit bool
-		final    int
+		name      string
+		explicit  bool
+		final     int
+		readError bool
 	}{
-		{"tool completed by message_stop", false, 9},
-		{"unchanged usage after explicit stop", true, 9},
-		{"updated usage after explicit stop", true, 12},
+		{"tool completed by message_stop", false, 9, false},
+		{"reader failed after message_stop", false, 9, true},
+		{"unchanged usage after explicit stop", true, 9, false},
+		{"updated usage after explicit stop", true, 12, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -152,6 +154,16 @@ func TestClaudeToGeminiStreamViaChat(t *testing.T) {
 			}
 			require.Nil(t, state.HandleData(c, info, fmt.Sprintf(`{"type":"message_delta","delta":{},"usage":{"output_tokens":%d}}`, tc.final)))
 			require.Nil(t, state.HandleData(c, info, `{"type":"message_stop"}`))
+			if !tc.explicit {
+				assert.NotContains(t, w.Body.String(), `"functionCall"`)
+			}
+			if tc.readError {
+				_, err := state.Finish(c, info, types.NewError(io.ErrUnexpectedEOF, types.ErrorCodeBadResponse))
+				require.NotNil(t, err)
+				assert.NotContains(t, w.Body.String(), `"functionCall"`)
+				assert.NotContains(t, w.Body.String(), `"finishReason":"STOP"`)
+				return
+			}
 			_, err := state.Finish(c, info, nil)
 			require.Nil(t, err)
 			got := w.Body.String()

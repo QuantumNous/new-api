@@ -218,6 +218,11 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		s.started = true
 		s.sentOutput = state.HasOutput()
 	} else if info.RelayFormat == types.RelayFormatGemini {
+		// Gemini already flushes pending calls in Finish. A Bedrock reader
+		// may still report a transport error after the protocol stop.
+		if claudeResponse.Type == "message_stop" {
+			return nil
+		}
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
