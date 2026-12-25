@@ -28,19 +28,19 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	defer service.CloseResponseBodyGracefully(resp)
 
-	var responsesResp dto.OpenAIResponsesResponse
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 
-	if apiErr := decodeResponsesResponse(info, resp.StatusCode, body, &responsesResp); apiErr != nil {
-		return nil, apiErr
-	}
+	responsesResp, apiErr := decodeResponsesResponse(info, resp.StatusCode, body)
 	if responsesResp.FailureType() == dto.ResponsesEventCancelled {
 		return nil, cancelledResponsesError()
 	}
-	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	responseValue, usage, err := convertResponsesResponseForClient(c, info, responsesResp)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -121,11 +121,20 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
 	observed := billing.FinishBuffered(finalResponse)
-	if finalResponse.Usage == nil && observed.CompletionTokens > 0 {
+	if terminal := finalResponse.Usage; terminal == nil && observed.CompletionTokens > 0 {
 		finalResponse.Usage = relayconvert.UsageFromChatUsage(observed)
 		if billing.OutputEstimated {
 			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		}
+	} else if terminal != nil && !billing.OutputEstimated && observed.CompletionTokens > 0 &&
+		terminal.OutputTokens == 0 && terminal.CompletionTokens == 0 {
+		// A prompt-only terminal snapshot does not supersede reported output.
+		// Preserve its cached input, vendor fields and billing snapshot.
+		terminal.OutputTokens = observed.CompletionTokens
+		if terminal.InputTokens == 0 && terminal.PromptTokens == 0 {
+			terminal.InputTokens = observed.PromptTokens
+		}
+		terminal.TotalTokens = observed.TotalTokens
 	}
 
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)

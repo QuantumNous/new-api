@@ -224,6 +224,25 @@ func TestBufferedResponsesReuseStreamUsage(t *testing.T) {
 	}
 }
 
+func TestBufferedResponsesMergePromptOnlyTerminal(t *testing.T) {
+	const body = `data: {"type":"response.in_progress","response":{"usage":{"input_tokens":7,"output_tokens":12,"total_tokens":19}}}
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":3},"total_tokens":9},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}
+`
+	c, w, resp, info := newResponsesChatTestContext(t, body, false)
+	usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	var result dto.OpenAITextResponse
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+	for _, u := range []*dto.Usage{info.Generation.Usage, usage, &result.Usage} {
+		require.NotNil(t, u)
+		assert.Equal(t, 9, u.PromptTokens)
+		assert.Equal(t, 3, u.PromptTokensDetails.CachedTokens)
+		assert.Equal(t, 12, u.CompletionTokens)
+		assert.Equal(t, 21, u.TotalTokens)
+	}
+	assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+}
+
 func TestBufferedResponsesEstimateIncludesRecoveredMessage(t *testing.T) {
 	const body = `data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"Hello"}
 data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}}
@@ -572,15 +591,24 @@ func TestResponsesCancellationNeverReplaysTools(t *testing.T) {
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 	const item = `{"type":"function_call","status":"completed","id":"fc","call_id":"c","name":"read","arguments":"{}"}`
 	const call = `data: {"type":"response.output_item.done","output_index":0,"item":` + item + "}\n\n"
-	t.Run("JSON", func(t *testing.T) {
-		c, w, resp, info := newResponsesChatTestContext(t, `{"status":"cancelled","output":[`+item+`]}`, false)
-		resp.Header.Set("Content-Type", "application/json")
-		usage, err := OaiResponsesToChatHandler(c, info, resp)
-		require.NotNil(t, err)
-		assert.True(t, types.IsSkipRetryError(err))
-		assert.Nil(t, usage)
-		assert.Empty(t, w.Body.String())
-	})
+	for _, tc := range []struct {
+		name, body string
+		cancelled  bool
+	}{
+		{"JSON", `{"status":"cancelled","output":[` + item + `]}`, true},
+		{"typed error", `{"status":"canceled","error":{"type":"server_error","message":"cancelled"}}`, true},
+		{"invalid payload", `{"status":"cancelled","output":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, tc.body, false)
+			resp.Header.Set("Content-Type", "application/json")
+			usage, err := OaiResponsesToChatHandler(c, info, resp)
+			require.NotNil(t, err)
+			assert.Equal(t, tc.cancelled, types.IsSkipRetryError(err))
+			assert.Nil(t, usage)
+			assert.Empty(t, w.Body.String())
+		})
+	}
 	for _, tc := range []struct{ name, terminal string }{
 		{"cancelled", `{"type":"response.cancelled","response":{"status":"cancelled","output":[]}}`},
 		{"canceled", `{"type":"response.canceled"}`},
