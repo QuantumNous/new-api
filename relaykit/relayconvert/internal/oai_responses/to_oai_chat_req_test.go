@@ -481,6 +481,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
 				{"type": "function_call", "call_id": "call_2", "name": "read_file", "arguments": "{}"},
 				{"type": "function_call_output", "call_id": "call_1", "output": imageOutput},
+				{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "search"}}},
 				{"type": "function_call_output", "call_id": "call_2", "output": "file contents"},
 				{"role": "user", "content": "what do you see?"},
 			}),
@@ -576,4 +577,43 @@ func TestResponsesRequestToChatCompletionsRequestSkipsNonMessageItems(t *testing
 	assert.Equal(t, "tool", got.Messages[3].Role)
 	assert.Equal(t, "call_2", got.Messages[3].ToolCallId)
 	assert.Equal(t, "custom-result", got.Messages[3].StringContent())
+}
+
+func TestResponsesToolReasoningStaysWithItsAssistantTurn(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "lookup plan"}}},
+			{"role": "assistant", "content": "Looking up"},
+			{"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+			{"type": "custom_tool_call", "call_id": "call_2", "name": "read", "input": "data"},
+			{"type": "function_call_output", "call_id": "call_1", "output": "found"},
+			{"type": "custom_tool_call_output", "call_id": "call_2", "output": "done"},
+			{"type": "reasoning", "content": []any{map[string]any{"type": "reasoning_text", "text": "previous turn"}}},
+			{"role": "assistant", "content": "All done"},
+			{"role": "user", "content": "Next"},
+			{"type": "reasoning", "encrypted_content": "opaque"},
+			{"type": "function_call", "call_id": "call_3", "name": "other", "arguments": "{}"},
+		}),
+	})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 6)
+	assert.Equal(t, "Looking up", got.Messages[0].StringContent())
+	assert.Equal(t, "lookup plan", got.Messages[0].GetReasoningContent())
+	assert.Len(t, got.Messages[0].ParseToolCalls(), 2)
+	assert.Equal(t, "Next", got.Messages[4].StringContent())
+	assert.Nil(t, got.Messages[5].ReasoningContent)
+}
+
+func TestResponsesToolReasoningPrefersInlineText(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "brief"}}},
+			{"type": "custom_tool_call", "call_id": "call_1", "name": "read", "input": "file", "reasoning_content": "explicit"},
+		}),
+	})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	assert.Equal(t, "explicit", got.Messages[0].GetReasoningContent())
 }

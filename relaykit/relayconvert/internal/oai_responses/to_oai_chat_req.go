@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,8 +177,13 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// batch to stay contiguous, so media hoisted out of tool output items is
 		// held back and emitted as a single user message once the batch ends.
 		var pendingMedia []any
+		var pendingReasoning strings.Builder
 		for _, item := range items {
 			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+			if itemType == responsesOutputTypeReasoning {
+				appendSeparatedText(&pendingReasoning, responsesReasoningItemText(item))
+				continue
+			}
 			if len(pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
 				messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
 				pendingMedia = nil
@@ -188,6 +194,19 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 			}
 			messages = nextMessages
 			pendingMedia = append(pendingMedia, media...)
+			// A tool call can follow assistant text from the same turn. Never
+			// carry pending reasoning past a user message or tool output.
+			if itemType == responsesInputTypeFunctionCall || itemType == responsesInputTypeCustomToolCall {
+				assistant := &messages[len(messages)-1]
+				inline, _ := item["reasoning_content"].(string)
+				alias, _ := item["reasoning"].(string)
+				if text := cmp.Or(inline, alias, pendingReasoning.String()); text != "" && assistant.ReasoningContent == nil {
+					assistant.ReasoningContent = &text
+				}
+				pendingReasoning.Reset()
+			} else if item["role"] != "assistant" {
+				pendingReasoning.Reset()
+			}
 		}
 		if len(pendingMedia) > 0 {
 			messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
@@ -196,6 +215,24 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	default:
 		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
 	}
+}
+
+// Match reasoningOutputText: prefer visible content to its summary, and
+// never treat encrypted_content as replayable text.
+func responsesReasoningItemText(item map[string]any) string {
+	var text strings.Builder
+	for _, field := range []string{"content", "summary"} {
+		parts, _ := item[field].([]any)
+		for _, raw := range parts {
+			part, _ := raw.(map[string]any)
+			value, _ := part["text"].(string)
+			appendSeparatedText(&text, value)
+		}
+		if text.Len() > 0 {
+			break
+		}
+	}
+	return text.String()
 }
 
 // responsesInputItemToChatMessages appends the Chat messages for one Responses input item.
