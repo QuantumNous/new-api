@@ -2,7 +2,6 @@ package openai
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -156,8 +155,10 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		helper.StreamErrorData(c, info.RelayFormat, types.NewError(fmt.Errorf("upstream chat stream failed"), types.ErrorCodeBadResponse))
 		return nil
 	}
-	if usage := cmp.Or(finalUsage, streamResponse.Usage); usage != nil {
-		state.Usage = usage
+	// Preserve provider-specific normalization (for example cache hits)
+	// on a real usage frame. Never turn an estimate into an upstream event.
+	if finalUsage != nil && streamResponse.Usage != nil {
+		streamResponse.Usage = dto.MergeUsageNonZero(streamResponse.Usage, finalUsage)
 	}
 	// Count each decoded chunk here, including the buffered final chunk.
 	// The converter owns the message lifecycle independently of this count.
@@ -170,13 +171,15 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	if !ok {
 		return fmt.Errorf("expected Claude stream responses, got %T", result.Value)
 	}
-	// Some upstreams send [DONE] directly after the last delta. Only
-	// close an actual output block. Bare EOF or transport errors do not
-	// establish completion, and upstream accounting stays unchanged.
+	// The converter waits for trailing usage after a finish. If no finish
+	// arrived, only a clean [DONE] can confirm completion.
 	if finalUsage != nil && !state.Done {
 		end := info.StreamStatus.OutcomeSnapshot()
-		if end.EndReason == relaycommon.StreamEndReasonDone && !end.HasErrors &&
-			(end.Response == relaycommon.ResponseOutcomeUnknown || end.Response == relaycommon.ResponseOutcomeCompleted) {
+		if end.Response == relaycommon.ResponseOutcomeCompleted ||
+			(end.Response == relaycommon.ResponseOutcomeUnknown && end.EndReason == relaycommon.StreamEndReasonDone && !end.HasErrors) {
+			// Fill gaps with the host estimate without modifying the billing snapshot.
+			fallback := dto.MergeUsageNonZero(nil, finalUsage)
+			state.Usage = dto.MergeUsageNonZero(fallback, state.Usage)
 			claudeResponses = append(claudeResponses, relayconvert.FinalizeStreamResponseOpenAI2Claude(info)...)
 		}
 	}

@@ -1,6 +1,7 @@
 package oaichat
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -37,6 +38,7 @@ func startClaudeTool(state *convmeta.ClaudeConvertInfo, tool *convmeta.ClaudeStr
 	// index when we announce the block, not when the first fragment arrives.
 	tool.BlockIndex = state.Index
 	state.Index++
+	state.HasToolUse = true
 	tool.Started = true
 	idx := tool.BlockIndex
 	responses := []*dto.ClaudeResponse{{
@@ -69,7 +71,50 @@ func isToolArgumentObject(arguments string) bool {
 	return len(raw) >= 2 && raw[0] == '{' && raw[len(raw)-1] == '}' && kitutil.Valid(raw)
 }
 
-func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCallResponse) []*dto.ClaudeResponse {
+// An ID or a previously bound index wins over position. When a provider
+// starts without indexes, only a full, aligned batch can establish them
+// by position. A subset must identify the calls it continues.
+func matchClaudeTool(state *convmeta.ClaudeConvertInfo, id string, index *int, position, batchSize int) (*convmeta.ClaudeStreamToolCall, error) {
+	tool := state.ToolCallByID[id]
+	if index != nil {
+		indexed := state.ToolCallByIndex[*index]
+		if *index < 0 || (tool != nil && indexed != nil && tool != indexed) {
+			return nil, fmt.Errorf("conflicting tool call index and id")
+		}
+		if indexed != nil {
+			if id != "" && indexed.ID != "" && id != indexed.ID {
+				return nil, fmt.Errorf("tool call changed id")
+			}
+			return indexed, nil
+		}
+		if tool != nil && tool.UpstreamIndex != nil {
+			return nil, fmt.Errorf("tool call changed index")
+		}
+	}
+	if tool != nil || position >= len(state.ToolCalls) {
+		return tool, nil
+	}
+	candidate := state.ToolCalls[position]
+	if id != "" && candidate.ID != "" {
+		return nil, nil
+	}
+	if index != nil {
+		if candidate.UpstreamIndex != nil {
+			return nil, nil
+		}
+		if batchSize != len(state.ToolCalls) || (batchSize > 1 && *index != position) {
+			return nil, fmt.Errorf("ambiguous late tool call index")
+		}
+	} else if batchSize < len(state.ToolCalls) {
+		return nil, fmt.Errorf("ambiguous tool call without an index")
+	}
+	return candidate, nil
+}
+
+// A mixed frame can finish old calls and introduce new ones. Apply the
+// continuations before closing the active blocks, then start new calls
+// after the frame's text so later argument fragments still have a target.
+func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCallResponse, beforeContent bool) ([]*dto.ClaudeResponse, []dto.ToolCallResponse) {
 	if state.LastMessagesType != convmeta.LastMessageTypeTools {
 		state.LastMessagesType = convmeta.LastMessageTypeTools
 		state.ToolCallBaseIndex = state.Index
@@ -77,46 +122,24 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		state.ToolCallByID = make(map[string]*convmeta.ClaudeStreamToolCall)
 	}
 	var responses []*dto.ClaudeResponse
+	var pending []dto.ToolCallResponse
 	seen := make(map[*convmeta.ClaudeStreamToolCall]bool, len(calls))
 	for position, call := range calls {
 		id := strings.TrimSpace(call.ID)
-		tool := state.ToolCallByID[id]
-		if call.Index != nil {
-			indexed := state.ToolCallByIndex[*call.Index]
-			if *call.Index < 0 || (tool != nil && indexed != nil && tool != indexed) {
-				return abortClaudeConversion(state, "conflicting tool call index and id")
-			}
-			if indexed != nil {
-				if id != "" && indexed.ID != "" && id != indexed.ID {
-					return abortClaudeConversion(state, "tool call changed id")
-				}
-				tool = indexed
-			} else if tool != nil && tool.UpstreamIndex != nil {
-				return abortClaudeConversion(state, "tool call changed index")
-			} else if tool == nil && len(state.ToolCalls) == 1 && len(calls) == 1 {
-				// An index may arrive after the first fragment of a single call.
-				only := state.ToolCalls[0]
-				if only.UpstreamIndex == nil && (id == "" || only.ID == "") {
-					tool = only
-				}
-			}
-		} else if tool == nil && position < len(state.ToolCalls) {
-			// A subset of parallel calls does not retain the original positions.
-			// Never assign an unidentified fragment to the first tool by default.
-			candidate := state.ToolCalls[position]
-			if id == "" || candidate.ID == "" {
-				if len(calls) < len(state.ToolCalls) {
-					return abortClaudeConversion(state, "ambiguous tool call without an index")
-				}
-				tool = candidate
-			}
+		tool, err := matchClaudeTool(state, id, call.Index, position, len(calls))
+		if err != nil {
+			return abortClaudeConversion(state, err.Error()), nil
 		}
 		if tool == nil {
+			if beforeContent {
+				pending = append(pending, call)
+				continue
+			}
 			tool = &convmeta.ClaudeStreamToolCall{}
 			state.ToolCalls = append(state.ToolCalls, tool)
 		}
 		if seen[tool] {
-			return abortClaudeConversion(state, "ambiguous parallel tool calls")
+			return abortClaudeConversion(state, "ambiguous parallel tool calls"), nil
 		}
 		seen[tool] = true
 		if call.Index != nil && tool.UpstreamIndex == nil {
@@ -129,7 +152,7 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		}
 		if name := strings.TrimSpace(call.Function.Name); name != "" {
 			if tool.Name != "" && tool.Name != name {
-				return abortClaudeConversion(state, "tool call changed name")
+				return abortClaudeConversion(state, "tool call changed name"), nil
 			}
 			tool.Name = name
 		}
@@ -139,12 +162,12 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		// can be real deltas, so never deduplicate them by prefix or length.
 		if tool.Arguments.Len() > 0 && isToolArgumentObject(args) && isToolArgumentObject(tool.Arguments.String()) {
 			if args != tool.Arguments.String() {
-				return abortClaudeConversion(state, "conflicting tool argument snapshots")
+				return abortClaudeConversion(state, "conflicting tool argument snapshots"), nil
 			}
 			args = ""
 		}
 		if len(args) > maxToolCallBufferBytes-state.ToolBufferBytes {
-			return abortClaudeConversion(state, "tool call arguments exceed the buffer limit")
+			return abortClaudeConversion(state, "tool call arguments exceed the buffer limit"), nil
 		}
 		state.ToolBufferBytes += len(args)
 		tool.Arguments.WriteString(args)
@@ -158,7 +181,7 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		}
 	}
 	state.ToolCallMaxIndexOffset = len(state.ToolCalls) - 1
-	return responses
+	return responses, pending
 }
 
 // closeClaudeBlocks is shared by content transitions, explicit finishes and
@@ -202,16 +225,16 @@ func closeClaudeBlocks(state *convmeta.ClaudeConvertInfo) []*dto.ClaudeResponse 
 }
 
 func finishClaudeMessage(state *convmeta.ClaudeConvertInfo, usage *dto.ClaudeUsage) []*dto.ClaudeResponse {
-	stopReason := stopReasonOpenAI2Claude(state.FinishReason)
-	if stopReason == "" {
-		stopReason = "end_turn"
-		if state.LastMessagesType == convmeta.LastMessageTypeTools {
-			stopReason = "tool_use"
-		}
-	}
 	responses := closeClaudeBlocks(state)
 	if state.Done {
 		return responses
+	}
+	stopReason := stopReasonOpenAI2Claude(state.FinishReason)
+	if stopReason == "" {
+		stopReason = "end_turn"
+		if state.HasToolUse {
+			stopReason = "tool_use"
+		}
 	}
 	state.Done = true
 	return append(responses,
@@ -251,38 +274,60 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 	if state.Done || openAIResponse == nil {
 		return nil
 	}
+	// Preserve metadata from a role-only preamble without opening a message
+	// that would be left dangling if no content or finish ever followed.
+	if !state.MessageStarted {
+		state.MessageID = cmp.Or(state.MessageID, openAIResponse.Id)
+		state.MessageModel = cmp.Or(state.MessageModel, openAIResponse.Model)
+	}
+	// Usage snapshots can arrive before, between or after content chunks.
+	// Only an explicit finish can make a snapshot terminal. A clean transport
+	// terminator without a finish is handled by the stream finalizer.
+	if openAIResponse.IsFinished() {
+		state.FinishReason = *openAIResponse.Choices[0].FinishReason
+	}
+	var terminalUsage *dto.ClaudeUsage
+	if openAIResponse.Usage != nil {
+		if state.FinishReason != "" {
+			terminalUsage = clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
+		} else {
+			state.Usage = dto.MergeUsageNonZero(state.Usage, openAIResponse.Usage)
+		}
+	}
 	if len(openAIResponse.Choices) == 0 {
-		// A host may supply estimated usage even for an empty trailer.
-		// That alone does not make an empty chunk a completion signal.
-		usage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
-		if !state.MessageStarted || usage == nil || (openAIResponse.Usage == nil && state.FinishReason == "") {
+		if !state.MessageStarted || terminalUsage == nil {
 			return nil
 		}
-		return finishClaudeMessage(state, usage)
+		return finishClaudeMessage(state, terminalUsage)
 	}
+
+	delta := openAIResponse.Choices[0].Delta
+	calls := delta.ToolCalls
+	reasoning := delta.GetReasoningContent()
+	text := delta.GetContentString()
+	if (state.LastMessagesType == convmeta.LastMessageTypeTools || len(calls) > 0) && strings.TrimSpace(text) == "" {
+		text = ""
+	}
+	citations := chatAnnotationsToClaude(delta.Annotations, "")
+	hasContent := reasoning != "" || text != "" || len(citations) != 0
 
 	var claudeResponses []*dto.ClaudeResponse
 	if !state.MessageStarted {
+		if !hasContent && len(calls) == 0 && state.FinishReason == "" {
+			return nil
+		}
 		state.MessageStarted = true
 		state.LastMessagesType = convmeta.LastMessageTypeNone
-		// Client-visible Claude stream usage matches billing merge: first
-		// frame records first, a later non-zero field overrides, and a later
-		// zero/missing field never erases a first-frame positive. Anthropic
-		// clients treat message_delta as authoritative for the fields it
-		// carries, including a corrected input_tokens.
 		startUsage := &dto.ClaudeUsage{
 			InputTokens:  info.GetEstimatePromptTokens(),
 			OutputTokens: 0,
 		}
-		if openAIResponse.Usage != nil && dto.HasOpenAIUsageTokens(openAIResponse.Usage) {
-			if real := buildClaudeUsageFromOpenAIUsage(openAIResponse.Usage); real != nil {
-				startUsage = real
-			}
-			state.Usage = dto.MergeUsageNonZero(state.Usage, openAIResponse.Usage)
+		if dto.HasOpenAIUsageTokens(state.Usage) {
+			startUsage = buildClaudeUsageFromOpenAIUsage(state.Usage)
 		}
 		msg := &dto.ClaudeMediaMessage{
-			Id:    openAIResponse.Id,
-			Model: openAIResponse.Model,
+			Id:    state.MessageID,
+			Model: state.MessageModel,
 			Type:  "message",
 			Role:  "assistant",
 			Usage: startUsage,
@@ -294,29 +339,15 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		})
 	}
 
-	choice := openAIResponse.Choices[0]
-	doneChunk := openAIResponse.IsFinished()
-	if doneChunk {
-		state.FinishReason = *choice.FinishReason
-	}
-
-	// Process a continuing tool's last argument before closing its block.
-	// For a new call, emit same-chunk thinking and text first so the tool
-	// stays open for subsequent argument fragments.
-	calls := choice.Delta.ToolCalls
-	if state.LastMessagesType == convmeta.LastMessageTypeTools && len(calls) > 0 {
-		claudeResponses = append(claudeResponses, streamClaudeToolCalls(state, calls)...)
+	if hasContent && state.LastMessagesType == convmeta.LastMessageTypeTools && len(calls) > 0 {
+		continuations, pending := streamClaudeToolCalls(state, calls, true)
+		claudeResponses = append(claudeResponses, continuations...)
 		if state.Done {
 			return claudeResponses
 		}
-		calls = nil
+		calls = pending
 	}
 
-	reasoning := choice.Delta.GetReasoningContent()
-	text := choice.Delta.GetContentString()
-	if (state.LastMessagesType == convmeta.LastMessageTypeTools || len(calls) > 0) && strings.TrimSpace(text) == "" {
-		text = ""
-	}
 	if reasoning != "" {
 		if state.LastMessagesType != convmeta.LastMessageTypeThinking {
 			claudeResponses = append(claudeResponses, closeClaudeBlocks(state)...)
@@ -335,7 +366,6 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		})
 	}
 
-	citations := chatAnnotationsToClaude(choice.Delta.Annotations, "")
 	if text != "" || len(citations) > 0 {
 		if state.LastMessagesType != convmeta.LastMessageTypeText {
 			claudeResponses = append(claudeResponses, closeClaudeBlocks(state)...)
@@ -363,15 +393,15 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 	}
 
 	if len(calls) > 0 {
-		claudeResponses = append(claudeResponses, closeClaudeBlocks(state)...)
-		claudeResponses = append(claudeResponses, streamClaudeToolCalls(state, calls)...)
+		if state.LastMessagesType != convmeta.LastMessageTypeTools {
+			claudeResponses = append(claudeResponses, closeClaudeBlocks(state)...)
+		}
+		tools, _ := streamClaudeToolCalls(state, calls, false)
+		claudeResponses = append(claudeResponses, tools...)
 	}
 
-	if doneChunk && !state.Done {
-		// Some providers follow finish_reason with a separate usage chunk.
-		if usage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage); usage != nil {
-			claudeResponses = append(claudeResponses, finishClaudeMessage(state, usage)...)
-		}
+	if terminalUsage != nil && !state.Done {
+		claudeResponses = append(claudeResponses, finishClaudeMessage(state, terminalUsage)...)
 	}
 	return claudeResponses
 }
@@ -381,7 +411,7 @@ func FinalizeStreamResponseOpenAI2Claude(info convmeta.Meta) []*dto.ClaudeRespon
 		return nil
 	}
 	state := info.EnsureClaudeConvertInfo()
-	if state.Done || !state.MessageStarted || (state.LastMessagesType == convmeta.LastMessageTypeNone && state.FinishReason == "") {
+	if state.Done || !state.MessageStarted {
 		return nil
 	}
 	return finishClaudeMessage(state, clientVisibleClaudeStreamUsage(state, nil))
