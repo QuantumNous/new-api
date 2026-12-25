@@ -106,17 +106,17 @@ func NewStream(c *gin.Context, info *relaycommon.RelayInfo) *Stream {
 // decodeEvent 是 Claude 原生、Bedrock 和各转换路径共用的上游入口。
 // 在任何转换前累计原始用量。sentOutput 只控制客户端报错和重试，
 // 转换器隐藏的工具或补出的结束事件不能影响计费。
-func (s *Stream) decodeEvent(c *gin.Context, info *relaycommon.RelayInfo, data string, event *dto.ClaudeResponse) (bool, *types.NewAPIError) {
+func (s *Stream) decodeEvent(c *gin.Context, info *relaycommon.RelayInfo, data string, event *dto.ClaudeResponse) *types.NewAPIError {
 	if err := common.UnmarshalJsonStr(data, event); err != nil {
 		if info.RelayFormat == types.RelayFormatOpenAIResponses {
 			logger.LogError(c, common.LogText("failed to unmarshal Claude stream event: %s", err.Error()))
-			return false, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
-		return false, types.NewError(err, types.ErrorCodeBadResponseBody)
+		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if upstream := event.GetClaudeError(); upstream != nil && upstream.Type != "" {
-		return false, types.WithClaudeError(*upstream, http.StatusInternalServerError)
+		return types.WithClaudeError(*upstream, http.StatusInternalServerError)
 	}
 	if event.Type == "message_start" && event.Message != nil {
 		info.ObserveResponseModel(event.Message.Model)
@@ -133,11 +133,11 @@ func (s *Stream) decodeEvent(c *gin.Context, info *relaycommon.RelayInfo, data s
 	// 原始 usage 立即入账。内容块只用于估算和工具计次，先保留原始帧，
 	// 等转换器接受该块后再提交。缺失 index 或孤立的参数不应增加费用。
 	if event.Type == "content_block_start" || event.Type == "content_block_delta" {
-		return true, nil
+		return nil
 	}
-	recognized := FormatClaudeResponseInfo(event, nil, s.ClaudeResponseInfo)
+	FormatClaudeResponseInfo(event, nil, s.ClaudeResponseInfo)
 	countClaudeStreamBillableTools(info, event)
-	return recognized, nil
+	return nil
 }
 
 // acceptBlock uses only the upstream block, even when a valid hosted tool
@@ -165,8 +165,7 @@ func claudeBlockHasOutput(block *dto.ClaudeMediaMessage) bool {
 
 func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
-	recognized, apiErr := s.decodeEvent(c, info, data, &claudeResponse)
-	if apiErr != nil {
+	if apiErr := s.decodeEvent(c, info, data, &claudeResponse); apiErr != nil {
 		return apiErr
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
@@ -209,7 +208,7 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		}
 
 		s.acceptBlock(info, &claudeResponse)
-		if !recognized || response == nil {
+		if response == nil {
 			return nil
 		}
 		response.Id, response.Created, response.Model = s.ResponseId, s.Created, s.Model
@@ -217,13 +216,13 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 		s.started = true
-		for _, choice := range response.Choices {
-			delta := choice.Delta
-			if delta.GetContentString() != "" || delta.GetReasoningContent() != "" || len(delta.ToolCalls) > 0 {
-				s.sentOutput = true
-			}
-		}
+		s.sentOutput = state.HasOutput()
 	} else if info.RelayFormat == types.RelayFormatGemini {
+		// Gemini already flushes pending calls in Finish. A Bedrock reader
+		// may still report a transport error after the protocol stop.
+		if claudeResponse.Type == "message_stop" {
+			return nil
+		}
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
@@ -233,9 +232,6 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		s.acceptBlock(info, &claudeResponse)
-		if !recognized {
-			return nil
-		}
 		return s.sendGeminiStreamResults(c, results)
 	}
 	return nil
@@ -387,6 +383,10 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 			common.SysLog(common.LogText("error creating Gemini stream state: %s", err.Error()))
 			break
 		}
+		// A usage-only message_delta need not produce a Chat chunk. Give
+		// Gemini the final counters even when the intermediate event was skipped.
+		usage := buildOpenAIStyleUsageFromClaudeUsage(s.Usage)
+		state.SetUsage(&usage)
 		results, err := service.FinalizeStreamResponse(c, info, state)
 		if err != nil {
 			common.SysLog(common.LogText("error finalizing Gemini stream response: %s", err.Error()))

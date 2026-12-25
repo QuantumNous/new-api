@@ -389,7 +389,15 @@ func (s *ChatToGeminiStreamState) SetUsage(usage *dto.Usage) {
 	if s == nil || usage == nil {
 		return
 	}
-	s.usage = UsageFromChatUsage(usage)
+	next := UsageFromChatUsage(usage)
+	// A provider can correct cumulative counters after the finish reason.
+	// Finalize should send the correction once, without replaying a choice.
+	if prev := s.usage; prev != nil && (prev.PromptTokens != next.PromptTokens ||
+		prev.CompletionTokens != next.CompletionTokens || prev.TotalTokens != next.TotalTokens ||
+		geminiCachedContentTokenCount(prev) != geminiCachedContentTokenCount(next)) {
+		s.usageEmitted = false
+	}
+	s.usage = next
 }
 
 func (s *ChatToGeminiStreamState) StreamUsage() *dto.Usage {
