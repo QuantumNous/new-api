@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -138,25 +137,22 @@ func saveQuotaDataCache(ctx context.Context) {
 			return
 		}
 		db := DB.WithContext(ctx)
-		row := db.Table("quota_data").
+		// Each entry increments count, so an unchanged row cannot be a match.
+		result := db.Table("quota_data").
 			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
 				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			Session(&gorm.Session{})
-		err := row.First(&QuotaData{}).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			err = db.Table("quota_data").Create(quotaData).Error
-		case err == nil:
-			err = row.Updates(map[string]any{
+			Updates(map[string]any{
 				"count":                 gorm.Expr("count + ?", quotaData.Count),
 				"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
 				"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
 				"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
 				"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
-			}).Error
+			})
+		if result.Error == nil && result.RowsAffected == 0 {
+			result = db.Table("quota_data").Create(quotaData)
 		}
-		if err != nil {
-			common.SysError(common.LogText("failed to save dashboard data: %v", err))
+		if result.Error != nil {
+			common.SysError(common.LogText("failed to save dashboard data: %v", result.Error))
 			continue
 		}
 		saved++

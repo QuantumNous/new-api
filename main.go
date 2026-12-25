@@ -276,8 +276,8 @@ func main() {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 		_ = srv.Close()
 	}
-	// Allow container stop grace for HTTP/SSE plus 15s for producers, 5s for
-	// submitted work and 30s for the periodic writer to finish and flush.
+	// After HTTP/SSE allow 15s for producers, 5s for submitted work,
+	// 30s for batch accounting and 5s for dashboard statistics.
 	err = shutdownAccounting(shutdown, 15*time.Second, 5*time.Second, 30*time.Second)
 	// Leave room for database cleanup within the 3m compose grace period.
 	dashboard, cancelDashboard := context.WithTimeout(context.Background(), 5*time.Second)
