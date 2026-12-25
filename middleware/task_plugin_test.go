@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -29,6 +30,8 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
@@ -382,6 +385,9 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 }
 
 func TestBuildTaskPluginRouteRequestBodyUnion(t *testing.T) {
+	previous := common.GetDiskCacheConfig()
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
 	tests := []struct {
 		name        string
 		contentType string
@@ -400,6 +406,7 @@ func TestBuildTaskPluginRouteRequestBodyUnion(t *testing.T) {
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
 			c.Request = httptest.NewRequest(http.MethodPost, "/body", strings.NewReader(testCase.body))
 			if testCase.contentType != "" {
 				c.Request.Header.Set("Content-Type", testCase.contentType)
@@ -426,6 +433,7 @@ func TestBuildTaskPluginRouteRequestBodyUnion(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/body", bytes.NewReader(multipartBody.Bytes()))
 	c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
 	requestContext, err := buildTaskPluginRouteRequest(c)
 	require.NoError(t, err)
 	decodedBody := requestContext.Body.(map[string]any)
@@ -435,6 +443,38 @@ func TestBuildTaskPluginRouteRequestBodyUnion(t *testing.T) {
 	require.Len(t, files, 1)
 	assert.Equal(t, "image.png", files[0]["filename"])
 	assert.NotContains(t, fmt.Sprint(files[0]), "file bytes stay in Go")
+}
+
+func TestTaskPluginModelRewriteKeepsBorrowedBodies(t *testing.T) {
+	previous := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
+	for _, disk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disk=%t", disk), func(t *testing.T) {
+			common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+			const original = `{"model":"original","input":{"text":"hello","enabled":false}}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/body", strings.NewReader(original))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			request, err := buildTaskPluginRouteRequest(c)
+			require.NoError(t, err)
+			contexts := []jsplugin.RouteRequestContext{request}
+			models := []string{"original", "first-channel", "retry-channel"}
+			for _, model := range models[1:] {
+				require.NoError(t, rewriteTaskPluginJSONModel(c, model))
+				request, err := buildTaskPluginRouteRequest(c)
+				require.NoError(t, err)
+				contexts = append(contexts, request)
+			}
+			for i, request := range contexts {
+				value := request.Body.(map[string]any)["value"].(map[string]any)
+				assert.Equal(t, models[i], value["model"])
+				assert.Equal(t, map[string]any{"text": "hello", "enabled": false}, value["input"])
+				assert.JSONEq(t, fmt.Sprintf(`{"model":%q,"input":{"text":"hello","enabled":false}}`, models[i]), string(request.BodyText))
+			}
+			assert.Equal(t, original, string(contexts[0].BodyText))
+		})
+	}
 }
 
 func TestBuildTaskPluginRouteRequestRejectsUnsafeBodies(t *testing.T) {
@@ -1299,6 +1339,93 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 	assert.NotContains(t, recorder.Body.String(), "secret")
 }
 
+func TestPrepareTaskPluginDynamicQueryCollectsMissingIDs(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	source := func(missing string) string {
+		return `
+export const meta = {
+  apiVersion: 1, key: "route-query-miss-test", name: "Query", version: "1.0.0",
+  author: {name: "Test"},
+  models: ["query-model"], fetchMode: "per_task",
+  routes: [{method: "POST", path: "/vendor/query", type: "dynamic", decode: "decodeQuery", render: "renderQuery"` + missing + `}],
+};
+export const native = {
+  decodeQuery: function() { return {kind: "query", taskIds: ["task-b", "missing-task", "missing-task", "foreign-task", "discarded-task"]}; },
+  renderQuery: function(ctx, tasks) {
+    return {ids: tasks.map(function(task) { return task.task_id; }), missed: ctx.missedTaskIds || null};
+  },
+};
+export function buildSubmitRequest() { return {url: "https://example.com"}; }
+export function parseSubmitResponse() { return {taskId: "one"}; }
+export function buildQueryRequest() { return {url: "https://example.com"}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+`
+	}
+	insertTaskPluginRouteTask(t, &model.Task{
+		TaskID: "task-b", UserId: 7, Platform: constant.TaskPlatform("route-query-miss-test"),
+		Status: model.TaskStatusSuccess,
+	})
+	insertTaskPluginRouteTask(t, &model.Task{
+		TaskID: "foreign-task", UserId: 8, Platform: constant.TaskPlatform("route-query-miss-test"),
+	})
+	insertTaskPluginRouteTask(t, &model.Task{
+		TaskID: "discarded-task", UserId: 7, Platform: constant.TaskPlatform("route-query-miss-test"),
+		Status: model.TaskStatusSuccess, PrivateData: model.TaskPrivateData{ResultDiscarded: true},
+	})
+
+	serve := func(plugin *jsplugin.LoadedPlugin) *httptest.ResponseRecorder {
+		router := gin.New()
+		router.POST("/vendor/query",
+			pinTaskPluginRoute(plugin, 0),
+			func(c *gin.Context) {
+				c.Set("id", 7)
+				c.Next()
+			},
+			PrepareTaskPluginRoute(),
+		)
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/vendor/query", strings.NewReader(`{}`))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	plain := compileTaskRoutePlugin(t, source(""))
+	missingAll := serve(plain)
+	assert.Equal(t, http.StatusNotFound, missingAll.Code)
+
+	collected := serve(compileTaskRoutePlugin(t, source(`, missing: "collect"`)))
+	assert.Equal(t, http.StatusOK, collected.Code)
+	assert.JSONEq(t, `{"ids":["task-b"],"missed":["missing-task","foreign-task","discarded-task"]}`, collected.Body.String())
+}
+
+func TestRespondTaskPluginErrorUsesOnlyCurrentRouteAndAttempt(t *testing.T) {
+	plugin := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("upstream-error", `["model"]`,
+		`[{method:"POST",path:"/vendor/submit",type:"submit",decode:"createJob",render:"jobStatus",upstreamError:"structured"}]`,
+		`error(ctx, err) { return {message:err.message, upstream:err.upstream || null}; },`))
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/vendor/submit", nil)
+	c.Set(jsplugin.ContextKeyRouteRequest, jsplugin.RouteRequestContext{Method: http.MethodPost, Path: "/vendor/submit"})
+	route := plugin.Meta.Routes[0]
+	for _, tc := range []struct {
+		mode     string
+		upstream *dto.TaskUpstreamError
+		want     string
+	}{
+		{jsplugin.RouteUpstreamErrorStructured, &dto.TaskUpstreamError{Status: 400, Code: int32(0)}, `{"message":"Invalid request","upstream":{"status":400,"code":0}}`},
+		{"", &dto.TaskUpstreamError{Status: 400}, `{"message":"Invalid request","upstream":null}`},
+		{jsplugin.RouteUpstreamErrorStructured, nil, `{"message":"Invalid request","upstream":null}`},
+	} {
+		route.UpstreamError = tc.mode
+		recorder.Body.Reset()
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
+		require.True(t, RespondTaskPluginError(c, &dto.TaskError{StatusCode: 400, Upstream: tc.upstream}))
+		assert.Equal(t, 400, recorder.Code)
+		assert.JSONEq(t, tc.want, recorder.Body.String())
+	}
+}
+
 func TestPrepareTaskPluginDynamicDecoderRejectsRendererField(t *testing.T) {
 	plugin := compileTaskRoutePlugin(t, `
 export const meta = {apiVersion:1,key:"dynamic-renderer",name:"Dynamic",version:"1.0.0",author:{name:"Test"},models:["model"],fetchMode:"per_task",routes:[{method:"POST",path:"/vendor/query",type:"dynamic",decode:"decode",render:"show"}]};
@@ -1478,6 +1605,226 @@ func TestTaskPluginErrorFallbackIsSanitized(t *testing.T) {
 			assert.NotContains(t, recorder.Body.String(), "password")
 		})
 	}
+}
+
+func TestEarlyNativeAuthError(t *testing.T) {
+	makePlugin := func(t *testing.T, key, earlyField, errorBody string, opts jsplugin.Options) *jsplugin.LoadedPlugin {
+		t.Helper()
+		source := fmt.Sprintf(`
+export const meta = {
+  apiVersion: 1, key: %q, name: "Early", version: "1.0.0",
+  author: {name: "Test"}, models: ["early"], fetchMode: "per_task", %s
+  routes: [{method: "POST", path: "/early/submit", type: "submit", decode: "decode", render: "created"}],
+};
+export function buildSubmitRequest() { return {url: "https://example.com"}; }
+export function parseSubmitResponse() { return {taskId: "one"}; }
+export function buildQueryRequest() { return {url: "https://example.com"}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+export const native = {
+  decode: function() { return {kind: "submit", model: "early", requestBody: {}}; },
+  created: function(_ctx, task) { return {id: task.task_id}; },
+  error: function(ctx, error) { %s },
+};
+export function spin() { while (true) {} }
+`, key, earlyField, errorBody)
+		plugin, err := jsplugin.CompilePlugin(source, opts)
+		require.NoError(t, err)
+		return plugin
+	}
+
+	optIn := makePlugin(t, "early-native-opt-in", "earlyNativeError: true,", `
+    return {
+      vendor: true,
+      method: ctx.method,
+      path: ctx.path,
+      bodyIsNull: ctx.body === null,
+      paramsEmpty: Object.keys(ctx.params).length === 0,
+      queryEmpty: Object.keys(ctx.query).length === 0,
+      headersEmpty: Object.keys(ctx.requestHeaders).length === 0,
+      code: error.code,
+      message: error.message,
+      httpStatus: error.httpStatus,
+      retryable: error.retryable,
+      requestId: error.requestId,
+      hasUpstream: "upstream" in error,
+    };`, jsplugin.Options{})
+	legacy := makePlugin(t, "early-native-legacy", "", `return {should_not: "run"};`, jsplugin.Options{})
+
+	newEarlyContext := func(pinned jsplugin.PinnedRoute) (*gin.Context, *httptest.ResponseRecorder) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/early/submit?key=secret-query", strings.NewReader(`{"secret":true}`))
+		c.Request.Header.Set("Authorization", "Bearer sk-secret-token")
+		c.Request.Header.Set("X-Vendor-Hint", "do-not-leak")
+		c.Params = gin.Params{{Key: "task_id", Value: "secret-param"}}
+		c.Set(common.RequestIdKey, "early-req")
+		c.Set(jsplugin.ContextKeyPinnedRoute, pinned)
+		return c, recorder
+	}
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		message     string
+		wantCode    string
+		wantMessage string
+	}{
+		{"401 uses minimal context and generic error", http.StatusUnauthorized, "Invalid token", "authentication_error", "Authentication failed"},
+		{"403 uses minimal context and generic error", http.StatusForbidden, "group internal-vip denied", "permission_denied", "Access denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding := jsplugin.RouteBinding{Plugin: optIn, Route: optIn.Meta.Routes[0]}
+			c, recorder := newEarlyContext(jsplugin.PinnedRoute{Plugin: optIn, Route: optIn.Meta.Routes[0], Candidates: []jsplugin.RouteBinding{binding}})
+
+			abortTokenAuthMessage(c, tc.status, tc.message)
+
+			assert.True(t, c.IsAborted())
+			assert.Equal(t, tc.status, recorder.Code)
+			assert.JSONEq(t, fmt.Sprintf(`{
+				"vendor": true,
+				"method": "POST",
+				"path": "/early/submit",
+				"bodyIsNull": true,
+				"paramsEmpty": true,
+				"queryEmpty": true,
+				"headersEmpty": true,
+				"code": %q,
+				"message": %q,
+				"httpStatus": %d,
+				"retryable": false,
+				"requestId": "early-req",
+				"hasUpstream": false
+			}`, tc.wantCode, tc.wantMessage, tc.status), recorder.Body.String())
+			assert.NotContains(t, recorder.Body.String(), "secret")
+			assert.NotContains(t, recorder.Body.String(), "internal-vip")
+		})
+	}
+
+	t.Run("request decode failure after Prepare still passes body kind none", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/early/submit", strings.NewReader(`{invalid`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.RequestIdKey, "decode-req")
+		bodyCheck := makePlugin(t, "early-body-check", "earlyNativeError: true,", `return {body: ctx.body, status: error.httpStatus};`, jsplugin.Options{})
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: bodyCheck, Route: bodyCheck.Meta.Routes[0]})
+
+		PrepareTaskPluginRoute()(c)
+
+		assert.True(t, c.IsAborted())
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.JSONEq(t, `{"body":{"kind":"none"},"status":400}`, recorder.Body.String())
+	})
+
+	t.Run("shared route read route non-auth status and legacy stay on new_api_error", func(t *testing.T) {
+		sharedPinned := jsplugin.PinnedRoute{
+			Plugin: optIn,
+			Route:  optIn.Meta.Routes[0],
+			Candidates: []jsplugin.RouteBinding{
+				{Plugin: optIn, Route: optIn.Meta.Routes[0]},
+				{Plugin: legacy, Route: legacy.Meta.Routes[0]},
+			},
+		}
+		readPinned := jsplugin.PinnedRoute{
+			Plugin: optIn,
+			Route:  jsplugin.Route{Method: http.MethodGet, Path: "/early/models", Type: jsplugin.RouteTypeRead, Source: "models", Render: "created"},
+		}
+		legacyPinned := jsplugin.PinnedRoute{Plugin: legacy, Route: legacy.Meta.Routes[0]}
+		uniquePinned := jsplugin.PinnedRoute{Plugin: optIn, Route: optIn.Meta.Routes[0]}
+
+		for _, tc := range []struct {
+			name     string
+			pinned   jsplugin.PinnedRoute
+			status   int
+			useToken bool
+		}{
+			{"shared route 401", sharedPinned, http.StatusUnauthorized, true},
+			{"read route 401", readPinned, http.StatusUnauthorized, true},
+			{"legacy plugin 401", legacyPinned, http.StatusUnauthorized, true},
+			{"token auth 500", uniquePinned, http.StatusInternalServerError, true},
+			{"token auth 400", uniquePinned, http.StatusBadRequest, true},
+			{"rate limit 429 via generic abort", uniquePinned, http.StatusTooManyRequests, false},
+			{"generic abort 401 before Prepare", uniquePinned, http.StatusUnauthorized, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, recorder := newEarlyContext(tc.pinned)
+				if tc.useToken {
+					abortTokenAuthMessage(c, tc.status, "Host error")
+				} else {
+					abortWithOpenAiMessage(c, tc.status, "Host error")
+				}
+				assert.True(t, c.IsAborted())
+				assert.Equal(t, tc.status, recorder.Code)
+				assert.JSONEq(t, `{"error":{"message":"Host error (request id: early-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
+			})
+		}
+	})
+
+	t.Run("reply wrappers invalid values and errors fall back to new_api_error keeping 401", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"status rewrite 200", `return {__status: 200, __body: {ok: true}};`},
+			{"redirect wrapper 302", `return {__status: 302, __headers: {Location: "https://evil.example"}};`},
+			{"same status wrapper 401", `return {__status: 401, __body: {code: 2}};`},
+			{"headers wrapper alone", `return {__headers: {"Retry-After": "5"}, code: 2};`},
+			{"body wrapper alone", `return {__body: {code: 2}};`},
+			{"null", `return null;`},
+			{"undefined", `return undefined;`},
+			{"string", `return "unauthorized";`},
+			{"array", `return [1, 2];`},
+			{"empty object", `return {};`},
+			{"NaN member", `return {code: NaN};`},
+			{"oversized object", `return {code: "x".repeat(70000)};`},
+			{"thrown error", `throw new Error("secret hook exception");`},
+			{"timeout loop", `while (true) {}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bad := makePlugin(t, "early-bad", "earlyNativeError: true,", tc.body, jsplugin.Options{})
+				c, recorder := newEarlyContext(jsplugin.PinnedRoute{Plugin: bad, Route: bad.Meta.Routes[0]})
+
+				abortTokenAuthMessage(c, http.StatusUnauthorized, "Invalid token")
+
+				assert.True(t, c.IsAborted())
+				assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+				assert.Empty(t, recorder.Header().Get("Location"))
+				assert.Empty(t, recorder.Header().Get("Retry-After"))
+				assert.JSONEq(t, `{"error":{"message":"Invalid token (request id: early-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
+				assert.NotContains(t, recorder.Body.String(), "secret hook exception")
+			})
+		}
+	})
+
+	t.Run("busy runtime pool falls back within short deadline", func(t *testing.T) {
+		busy := makePlugin(t, "early-busy", "earlyNativeError: true,", `return {code: "AUTH"};`, jsplugin.Options{Concurrency: 1})
+		spinCtx, cancelSpin := context.WithCancel(context.Background())
+		spinDone := make(chan struct{})
+		go func() {
+			defer close(spinDone)
+			_, _ = busy.Engine.Call(spinCtx, "spin")
+		}()
+		t.Cleanup(func() {
+			cancelSpin()
+			<-spinDone
+		})
+		// Wait until the single slot is occupied before triggering early error.
+		require.Eventually(t, func() bool {
+			probeCtx, cancelProbe := context.WithTimeout(context.Background(), 5*time.Millisecond)
+			defer cancelProbe()
+			_, err := busy.Engine.HasCallablePath(probeCtx, "native", "error")
+			return err != nil
+		}, time.Second, 5*time.Millisecond)
+
+		c, recorder := newEarlyContext(jsplugin.PinnedRoute{Plugin: busy, Route: busy.Meta.Routes[0]})
+		started := time.Now()
+		abortTokenAuthMessage(c, http.StatusUnauthorized, "Invalid token")
+
+		assert.True(t, c.IsAborted())
+		assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+		assert.Less(t, time.Since(started), 2*time.Second)
+		assert.JSONEq(t, `{"error":{"message":"Invalid token (request id: early-req)","type":"new_api_error","code":""}}`, recorder.Body.String())
+	})
 }
 
 func TestResolvedTaskPluginIDsEnforcesPublicQueryContract(t *testing.T) {
@@ -1996,12 +2343,34 @@ func setupTaskPluginRouteDB(t *testing.T) {
 	t.Helper()
 	previousDB := model.DB
 	previousType := common.MainDatabaseType()
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	dialect := common.DatabaseType(os.Getenv("TEST_TASK_DB_DIALECT"))
+	var driver gorm.Dialector
+	switch dialect {
+	case "", common.DatabaseTypeSQLite:
+		dialect = common.DatabaseTypeSQLite
+		driver = sqlite.Open(":memory:")
+	case common.DatabaseTypeMySQL:
+		require.NotEmpty(t, os.Getenv("TEST_MYSQL_DSN"))
+		driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
+	case common.DatabaseTypePostgreSQL:
+		require.NotEmpty(t, os.Getenv("TEST_POSTGRES_DSN"))
+		driver = postgres.New(postgres.Config{DSN: os.Getenv("TEST_POSTGRES_DSN"), PreferSimpleProtocol: true})
+	default:
+		t.Fatalf("unsupported test dialect %q", dialect)
+	}
+	database, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("troute_%d_", time.Now().UnixNano())}})
 	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	if dialect == common.DatabaseTypeSQLite {
+		sqlDB.SetMaxOpenConns(1)
+	}
 	require.NoError(t, database.AutoMigrate(&model.Task{}))
 	model.DB = database
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.SetMainDatabaseType(dialect)
 	t.Cleanup(func() {
+		_ = database.Migrator().DropTable(&model.Task{})
+		_ = sqlDB.Close()
 		model.DB = previousDB
 		common.SetMainDatabaseType(previousType)
 	})
@@ -2061,54 +2430,60 @@ func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 	}
 }
 
+func setupChannelRoutingTestDB(t *testing.T, dialect string) *gorm.DB {
+	t.Helper()
+	dsn := ""
+	if dialect != "sqlite" {
+		dsn = os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+		if dsn == "" {
+			t.Skip("database test DSN not configured")
+		}
+	}
+	previousDB, previousMain, previousLog := model.DB, common.MainDatabaseType(), common.LogDatabaseType()
+	previousPath, previousMaster := common.SQLitePath, common.IsMasterNode
+	previousCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
+	common.SQLitePath, common.IsMasterNode = t.TempDir()+"/routing.db", false
+	common.RedisEnabled = false
+	t.Setenv("SQL_DSN", dsn)
+	require.NoError(t, model.InitDB())
+	database := model.DB
+	// Every table belongs to this run, including when a developer points
+	// a test DSN at a database shared with another test suite.
+	database.Config.NamingStrategy = schema.NamingStrategy{TablePrefix: "endpoint_route_" + common.GetUUID() + "_"}
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}))
+	t.Cleanup(func() {
+		for _, table := range []any{&model.Ability{}, &model.Channel{}, &model.Task{}} {
+			require.NoError(t, database.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
+		}
+		common.MemoryCacheEnabled = true
+		model.InitChannelCache()
+		require.NoError(t, database.Migrator().DropTable(&model.Ability{}, &model.Channel{}, &model.Task{}))
+		model.DB = previousDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.SQLitePath, common.IsMasterNode = previousPath, previousMaster
+		common.MemoryCacheEnabled, common.RedisEnabled = previousCache, previousRedis
+		if previousDB != nil {
+			model.InitChannelCache()
+		}
+		sqlDB, err := database.DB()
+		require.NoError(t, err)
+		require.NoError(t, sqlDB.Close())
+	})
+	query := "SELECT version()"
+	if dialect == "sqlite" {
+		query = "SELECT sqlite_version()"
+	}
+	var version string
+	require.NoError(t, database.Raw(query).Scan(&version).Error)
+	t.Logf("database version: %s", version)
+	return database
+}
+
 func TestRouteTaskPluginEndpointUsesSelectedChannel(t *testing.T) {
 	require.NoError(t, appI18n.Init())
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
-			dsn := ""
-			if dialect != "sqlite" {
-				dsn = os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
-				if dsn == "" {
-					t.Skip("database test DSN not configured")
-				}
-			}
-			previousDB, previousMain, previousLog := model.DB, common.MainDatabaseType(), common.LogDatabaseType()
-			previousPath, previousMaster := common.SQLitePath, common.IsMasterNode
-			previousCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
-			common.SQLitePath, common.IsMasterNode = t.TempDir()+"/routing.db", false
-			common.RedisEnabled = false
-			t.Setenv("SQL_DSN", dsn)
-			require.NoError(t, model.InitDB())
-			database := model.DB
-			// Every table belongs to this run, including when a developer points
-			// a test DSN at a database shared with another test suite.
-			database.Config.NamingStrategy = schema.NamingStrategy{TablePrefix: "endpoint_route_" + common.GetUUID() + "_"}
-			require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}))
-			t.Cleanup(func() {
-				for _, table := range []any{&model.Ability{}, &model.Channel{}, &model.Task{}} {
-					require.NoError(t, database.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
-				}
-				common.MemoryCacheEnabled = true
-				model.InitChannelCache()
-				require.NoError(t, database.Migrator().DropTable(&model.Ability{}, &model.Channel{}, &model.Task{}))
-				model.DB = previousDB
-				common.SetDatabaseTypes(previousMain, previousLog)
-				common.SQLitePath, common.IsMasterNode = previousPath, previousMaster
-				common.MemoryCacheEnabled, common.RedisEnabled = previousCache, previousRedis
-				if previousDB != nil {
-					model.InitChannelCache()
-				}
-				sqlDB, err := database.DB()
-				require.NoError(t, err)
-				require.NoError(t, sqlDB.Close())
-			})
-			query := "SELECT version()"
-			if dialect == "sqlite" {
-				query = "SELECT sqlite_version()"
-			}
-			var version string
-			require.NoError(t, database.Raw(query).Scan(&version).Error)
-			t.Logf("database version: %s", version)
+			database := setupChannelRoutingTestDB(t, dialect)
 
 			for _, memoryCache := range []bool{false, true} {
 				t.Run(fmt.Sprintf("memory_cache=%t", memoryCache), func(t *testing.T) {
@@ -2522,6 +2897,110 @@ func TestPrepareTaskPluginRouteAnswersSharedQueriesByTaskOwner(t *testing.T) {
 		assert.NotContains(t, recorder.Body.String(), "task_beta")
 		assert.NotContains(t, recorder.Body.String(), "task_foreign")
 	}
+}
+
+// missing:collect on a shared dynamic path reports ids no candidate can
+// retrieve, and still refuses a batch whose tasks belong to different plugins.
+func TestPrepareTaskPluginSharedDynamicQueryCollectsUnknownIDs(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	route := func(collect bool) string {
+		missing := ""
+		if collect {
+			missing = `, missing: "collect"`
+		}
+		return `[{method: "POST", path: "/probe/v1/fetch", type: "dynamic", decode: "fetchJobs", render: "renderFetch"` + missing + `}]`
+	}
+	extra := func(key string) string {
+		return fmt.Sprintf(`renderFetch(ctx, tasks) { return {by: %q, tasks: tasks.map(function(task) { return task.task_id; }), missed: ctx.missedTaskIds || null}; },`, key)
+	}
+	plugin := func(key string, collect bool) *jsplugin.LoadedPlugin {
+		return compileTaskRoutePlugin(t, sharedRouteTestPluginSource(key, `["probe-model"]`, route(collect), extra(key)))
+	}
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_alpha", UserId: 7, Platform: constant.TaskPlatform("share-alpha"), Status: model.TaskStatusSuccess})
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_beta", UserId: 7, Platform: constant.TaskPlatform("share-beta"), Status: model.TaskStatusSuccess})
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_foreign", UserId: 8, Platform: constant.TaskPlatform("share-alpha"), Status: model.TaskStatusSuccess})
+	insertTaskPluginRouteTask(t, &model.Task{
+		TaskID: "task_discarded", UserId: 7, Platform: constant.TaskPlatform("share-alpha"),
+		Status: model.TaskStatusSuccess, PrivateData: model.TaskPrivateData{ResultDiscarded: true},
+	})
+	alpha := plugin("share-alpha", true)
+	both := sharedTaskPluginRouteRouter(t, alpha, plugin("share-beta", true))
+	submit := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"submit",decode:"createJob",render:"jobStatus"}]`, ""))
+	mixed := sharedTaskPluginRouteRouter(t, alpha, submit)
+	other := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		strings.Replace(route(true), "fetchJobs", "fetchOther", 1), `fetchOther(ctx) { return {kind:"query",taskIds:ctx.body.value.other}; },`+extra("share-beta")))
+	different := sharedTaskPluginRouteRouter(t, alpha, other)
+	alphaOnly := sharedTaskPluginRouteRouter(t, plugin("share-alpha", true), plugin("share-beta", false))
+	neither := sharedTaskPluginRouteRouter(t, plugin("share-alpha", false), plugin("share-beta", false))
+	notFound := `{"code":"task_not_found","message":"Task not found","data":null}`
+
+	for _, testCase := range []struct {
+		name, body, want string
+		router           http.Handler
+		status           int
+	}{
+		{name: "empty query never submits", router: mixed, status: http.StatusNotFound, body: `{"model":"probe-model","ids":[]}`, want: notFound},
+		{name: "unowned query never submits", router: mixed, status: http.StatusNotFound, body: `{"model":"probe-model","ids":["task_beta"]}`, want: notFound},
+		{name: "submit-only binding cannot own a query", router: mixed, status: http.StatusOK, body: `{"model":"probe-model","ids":["task_alpha","task_beta"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_beta"]}`},
+		{name: "different decoders disagree on owner", router: different, status: http.StatusNotFound, body: `{"ids":["task_alpha"],"other":["task_beta"]}`, want: notFound},
+		{name: "rejected decoder cannot own a query", router: different, status: http.StatusOK, body: `{"ids":["task_alpha","task_beta"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_beta"]}`},
+		{name: "unknown id is missed", router: both, status: http.StatusOK, body: `{"ids":["task_alpha","missing-task","missing-task"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["missing-task"]}`},
+		{name: "foreign and discarded ids are missed", router: both, status: http.StatusOK, body: `{"ids":["task_foreign","task_alpha","task_discarded"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_foreign","task_discarded"]}`},
+		{name: "later plugin owns the known id", router: both, status: http.StatusOK, body: `{"ids":["missing-task","task_beta"]}`,
+			want: `{"by":"share-beta","tasks":["task_beta"],"missed":["missing-task"]}`},
+		{name: "split batch stays not found", router: both, status: http.StatusNotFound, body: `{"ids":["task_alpha","task_beta"]}`, want: notFound},
+		{name: "nothing retrievable stays not found", router: both, status: http.StatusNotFound, body: `{"ids":["missing-a","missing-b"]}`, want: notFound},
+		{name: "empty batch stays not found with collect", router: both, status: http.StatusNotFound, body: `{"ids":[]}`, want: notFound},
+		{name: "collect does not take another plugin's task", router: alphaOnly, status: http.StatusNotFound, body: `{"ids":["task_alpha","task_beta"]}`, want: notFound},
+		{name: "without collect a missing id is not found", router: neither, status: http.StatusNotFound, body: `{"ids":["task_alpha","missing-task"]}`, want: notFound},
+		{name: "legacy empty batch still renders", router: neither, status: http.StatusOK, body: `{"ids":[]}`,
+			want: `{"by":"share-alpha","tasks":[],"missed":null}`},
+		{name: "duplicate hits stay in order", router: both, status: http.StatusOK, body: `{"ids":["task_beta","task_beta"]}`,
+			want: `{"by":"share-beta","tasks":["task_beta","task_beta"],"missed":[]}`},
+		{name: "task ids are case sensitive across platforms", router: both, status: http.StatusOK, body: `{"ids":["task_alpha","task_BETA"]}`,
+			want: `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_BETA"]}`},
+		{name: "without collect the owner still answers", router: neither, status: http.StatusOK, body: `{"ids":["task_beta"]}`,
+			want: `{"by":"share-beta","tasks":["task_beta"],"missed":null}`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := performSharedRouteRequest(testCase.router, http.MethodPost, "/probe/v1/fetch", testCase.body)
+			assert.Equal(t, testCase.status, recorder.Code, recorder.Body.String())
+			assert.JSONEq(t, testCase.want, recorder.Body.String())
+		})
+	}
+	ownedPath := performSharedRouteRequest(both, http.MethodPost, "/share-alpha/probe/v1/fetch", `{"ids":["task_alpha","task_beta","missing-task"]}`)
+	assert.Equal(t, http.StatusOK, ownedPath.Code, ownedPath.Body.String())
+	assert.JSONEq(t, `{"by":"share-alpha","tasks":["task_alpha"],"missed":["task_beta","missing-task"]}`, ownedPath.Body.String())
+	empty := performSharedRouteRequest(both, http.MethodPost, "/share-alpha/probe/v1/fetch", `{"ids":[]}`)
+	require.Equal(t, http.StatusOK, empty.Code)
+	assert.JSONEq(t, `{"by":"share-alpha","tasks":[],"missed":[]}`, empty.Body.String())
+}
+
+func TestPrepareTaskPluginMultipartQueryUsesEligibleBinding(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	alpha := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-alpha", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"dynamic",models:["probe-model"],decode:"fetchJobs",render:"jobStatus"}]`, ""))
+	beta := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"dynamic",missing:"collect",decode:"decodeForm",render:"renderForm"}]`,
+		`decodeForm(ctx) { return {kind:"query",taskIds:ctx.body.fields.ids}; },
+		renderForm(ctx,tasks) { return {by:meta.key,found:tasks.length,missed:ctx.missedTaskIds}; },`))
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_beta", UserId: 7, Platform: "share-beta", Status: model.TaskStatusSuccess})
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("ids", "task_beta"))
+	require.NoError(t, writer.WriteField("ids", "absent"))
+	require.NoError(t, writer.Close())
+	req := httptest.NewRequest(http.MethodPost, "/probe/v1/fetch", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	recorder := httptest.NewRecorder()
+	sharedTaskPluginRouteRouter(t, alpha, beta).ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `{"by":"share-beta","found":1,"missed":["absent"]}`, recorder.Body.String())
 }
 
 // A query route whose taskIdParam is not a path parameter reads the task id

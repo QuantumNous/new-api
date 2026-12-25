@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import {
+  CHANNEL_TYPE_ADVANCED_CUSTOM,
   ADVANCED_CUSTOM_CONVERTER_OPTIONS,
   ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS,
   getAdvancedCustomConverterDefaults,
@@ -27,6 +28,27 @@ import {
   getAdvancedCustomIncomingPathOptions,
   isAdvancedCustomIncomingPathAllowed,
 } from '../advanced-custom'
+import {
+  CHANNEL_FORM_DEFAULT_VALUES,
+  channelFormSchema,
+  routingFormSchema,
+} from '../channel-form'
+
+test('routing edits validate visible fields without requiring private routes', () => {
+  const redacted = {
+    ...CHANNEL_FORM_DEFAULT_VALUES,
+    name: 'Gateway',
+    type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+    models: 'model-a',
+    group: ['default'],
+    priority: 8,
+  }
+  expect(channelFormSchema.safeParse(redacted).success).toBe(false)
+  expect(routingFormSchema.parse(redacted).priority).toBe(8)
+  expect(routingFormSchema.safeParse({ ...redacted, models: '' }).success).toBe(
+    false
+  )
+})
 
 describe('advanced custom incoming path options', () => {
   test('the web search and web fetch paths are selectable with native forwarding', () => {
@@ -107,5 +129,32 @@ describe('advanced custom incoming path options', () => {
     expect(nativePaths).toContain('/v1/tools/fetch')
     expect(convertedPaths).not.toContain('/v1/tools/search')
     expect(convertedPaths).not.toContain('/v1/tools/fetch')
+  })
+})
+
+describe('advanced custom Responses to Anthropic Messages converter', () => {
+  const converter = 'openai_responses_to_claude_messages'
+
+  test('is offered on the Responses path only', () => {
+    expect(
+      getAdvancedCustomConverterOptions('/v1/responses').map(
+        (option) => option.value
+      )
+    ).toContain(converter)
+    expect(
+      isAdvancedCustomIncomingPathAllowed('/v1/responses', converter)
+    ).toBe(true)
+    for (const path of ['/v1/messages', '/v1/chat/completions']) {
+      expect(isAdvancedCustomIncomingPathAllowed(path, converter)).toBe(false)
+    }
+  })
+
+  test('defaults to the Anthropic Messages upstream with the x-api-key header', () => {
+    expect(
+      getAdvancedCustomConverterDefaults(converter, '/v1/responses')
+    ).toEqual({
+      upstream_path: '/v1/messages',
+      auth: { type: 'header', name: 'x-api-key', value: '{api_key}' },
+    })
   })
 })
