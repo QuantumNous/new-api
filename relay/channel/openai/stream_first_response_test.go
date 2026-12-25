@@ -260,3 +260,54 @@ func TestOaiStreamHandlerClaudeMessageFraming(t *testing.T) {
 		})
 	}
 }
+
+func TestOaiStreamHandlerClaudeFinalizesOnlyCleanOutput(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const (
+		role = `data: {"id":"c","choices":[{"delta":{"role":"assistant"}}]}` + "\n\n"
+		text = `data: {"id":"c","choices":[{"delta":{"content":"hello"}}]}` + "\n\n"
+		tool = `data: {"id":"c","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{}"}}]}}]}` + "\n\n"
+		done = "data: [DONE]\n\n"
+	)
+	for _, tc := range []struct {
+		name, body, stopReason string
+		wantError              bool
+	}{
+		{"single text chunk", text + done, "end_turn", false},
+		{"text after role", role + text + done, "end_turn", false},
+		{"tool without finish reason", tool + done, "tool_use", false},
+		{"empty", done, "", false},
+		{"role only", role + done, "", false},
+		{"bare EOF", text, "", false},
+		{"bad frame", text + "data: not-json\n\n" + done, "", false},
+		{"incomplete tool", strings.Replace(tool, `"arguments":"{}"`, `"arguments":"{"`, 1) + done, "", true},
+		{"upstream error", text + `data: {"error":{"message":"upstream failed","type":"server_error"}}` + "\n\n" + done, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, recorder, resp, info := newResponsesChatTestContext(t, tc.body, true)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info.RelayFormat = types.RelayFormatClaude
+			info.SetEstimatePromptTokens(11)
+			_, apiErr := OaiStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			got := recorder.Body.String()
+			assert.Equal(t, tc.wantError, strings.Contains(got, "event: error\n"))
+			if tc.stopReason == "" {
+				assert.NotContains(t, got, "event: message_stop\n")
+				assert.NotContains(t, got, "event: message_delta\n")
+				if tc.wantError {
+					assert.True(t, info.StreamStatus.ResponseFailed())
+				}
+				return
+			}
+			assert.Equal(t, 1, strings.Count(got, "event: message_start\n"))
+			assert.Equal(t, 1, strings.Count(got, "event: content_block_stop\n"))
+			assert.Equal(t, 1, strings.Count(got, "event: message_delta\n"))
+			assert.Equal(t, 1, strings.Count(got, "event: message_stop\n"))
+			requireOrderedSubstrings(t, got, "event: content_block_start\n", "event: content_block_delta\n", "event: content_block_stop\n", "event: message_delta\n", `"stop_reason":"`+tc.stopReason+`"`, "event: message_stop\n")
+		})
+	}
+}
