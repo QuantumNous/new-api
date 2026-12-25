@@ -225,22 +225,37 @@ func TestBufferedResponsesReuseStreamUsage(t *testing.T) {
 }
 
 func TestBufferedResponsesMergePromptOnlyTerminal(t *testing.T) {
-	const body = `data: {"type":"response.in_progress","response":{"usage":{"input_tokens":7,"output_tokens":12,"total_tokens":19}}}
-data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":3},"total_tokens":9},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}
-`
-	c, w, resp, info := newResponsesChatTestContext(t, body, false)
-	usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
-	require.Nil(t, err)
-	var result dto.OpenAITextResponse
-	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
-	for _, u := range []*dto.Usage{info.Generation.Usage, usage, &result.Usage} {
-		require.NotNil(t, u)
-		assert.Equal(t, 9, u.PromptTokens)
-		assert.Equal(t, 3, u.PromptTokensDetails.CachedTokens)
-		assert.Equal(t, 12, u.CompletionTokens)
-		assert.Equal(t, 21, u.TotalTokens)
+	const (
+		early  = `data: {"type":"response.in_progress","response":{"usage":{"input_tokens":7,"input_tokens_details":{"cached_tokens":4},"output_tokens":12,"total_tokens":19}}}` + "\n"
+		prefix = `data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"total_tokens":9`
+		end    = `},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}` + "\n"
+	)
+	for _, tc := range []struct {
+		name, previous, details string
+		cached, output          int
+		estimated               bool
+	}{
+		{"terminal updates cache", early, `,"input_tokens_details":{"cached_tokens":3}`, 3, 12, false},
+		{"omitted cache preserves snapshot", early, "", 4, 12, false},
+		{"explicit zero clears cache", early, `,"input_tokens_details":{"cached_tokens":0}`, 0, 12, false},
+		{"estimated output", "", "", 0, tokenkit.Count("gpt-test", "OK"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, tc.previous+prefix+tc.details+end, false)
+			usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			var result dto.OpenAITextResponse
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+			for _, u := range []*dto.Usage{info.Generation.Usage, usage, &result.Usage} {
+				require.NotNil(t, u)
+				assert.Equal(t, 9, u.PromptTokens)
+				assert.Equal(t, tc.cached, u.PromptTokensDetails.CachedTokens)
+				assert.Equal(t, tc.output, u.CompletionTokens)
+				assert.Equal(t, 9+tc.output, u.TotalTokens)
+			}
+			assert.Equal(t, tc.estimated, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+		})
 	}
-	assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }
 
 func TestBufferedResponsesEstimateIncludesRecoveredMessage(t *testing.T) {

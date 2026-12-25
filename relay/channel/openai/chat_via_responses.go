@@ -121,20 +121,18 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
 	observed := billing.FinishBuffered(finalResponse)
-	if terminal := finalResponse.Usage; terminal == nil && observed.CompletionTokens > 0 {
-		finalResponse.Usage = relayconvert.UsageFromChatUsage(observed)
+	terminal := finalResponse.Usage
+	if observed.CompletionTokens > 0 && (terminal == nil || terminal.OutputTokens == 0 && terminal.CompletionTokens == 0) {
+		// The accumulator has already applied the terminal snapshot, including
+		// explicit cache resets. Keep its details and project the final counters
+		// into the Responses fields even when they were estimated locally.
+		terminal = dto.MergeUsageNonZero(terminal, observed)
+		terminal.InputTokens = observed.PromptTokens
+		terminal.OutputTokens = observed.CompletionTokens
+		finalResponse.Usage = terminal
 		if billing.OutputEstimated {
 			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		}
-	} else if terminal != nil && !billing.OutputEstimated && observed.CompletionTokens > 0 &&
-		terminal.OutputTokens == 0 && terminal.CompletionTokens == 0 {
-		// A prompt-only terminal snapshot does not supersede reported output.
-		// Preserve its cached input, vendor fields and billing snapshot.
-		terminal.OutputTokens = observed.CompletionTokens
-		if terminal.InputTokens == 0 && terminal.PromptTokens == 0 {
-			terminal.InputTokens = observed.PromptTokens
-		}
-		terminal.TotalTokens = observed.TotalTokens
 	}
 
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)
