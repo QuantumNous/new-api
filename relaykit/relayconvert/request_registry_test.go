@@ -15,6 +15,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResponsesChatJSONSchemaRoundTrip(t *testing.T) {
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"integer"}}}`
+	const fields = `"name":"answer","description":"example","strict":false,"schema":` + schema
+	const flat = `{"format":{"type":"json_schema",` + fields + `}}`
+	for _, tc := range []struct{ name, text string }{
+		{"flat", flat},
+		{"legacy wrapper", `{"format":{"type":"json_schema","json_schema":{` + fields + `}}}`},
+		{"outer values win", `{"format":{"type":"json_schema","name":"answer","strict":false,"json_schema":{"type":"json_schema","name":"old","strict":true,"description":"example","schema":` + schema + `}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-test", Input: []byte(`"hi"`), Text: []byte(tc.text)})
+			require.NoError(t, err)
+			require.NotNil(t, chat.ResponseFormat)
+			assert.Equal(t, "json_schema", chat.ResponseFormat.Type)
+			assert.JSONEq(t, `{`+fields+`}`, string(chat.ResponseFormat.JsonSchema))
+			assert.Equal(t, schema, string(kitutil.ObjectMember(chat.ResponseFormat.JsonSchema, "schema")))
+			back, err := ChatCompletionsRequestToResponsesRequest(chat)
+			require.NoError(t, err)
+			assert.JSONEq(t, flat, string(back.Text))
+			assert.Contains(t, string(back.Text), schema)
+		})
+	}
+}
+
 func TestClaudeMessagesToOpenAIChatPreservesAssistantTextWithToolCalls(t *testing.T) {
 	text := "I will look that up."
 	request := dto.ClaudeRequest{
