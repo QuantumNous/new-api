@@ -209,7 +209,7 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		}
 
 		s.acceptBlock(info, &claudeResponse)
-		if !recognized || response == nil {
+		if response == nil {
 			return nil
 		}
 		response.Id, response.Created, response.Model = s.ResponseId, s.Created, s.Model
@@ -217,12 +217,7 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 		s.started = true
-		for _, choice := range response.Choices {
-			delta := choice.Delta
-			if delta.GetContentString() != "" || delta.GetReasoningContent() != "" || len(delta.ToolCalls) > 0 {
-				s.sentOutput = true
-			}
-		}
+		s.sentOutput = state.HasOutput()
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
