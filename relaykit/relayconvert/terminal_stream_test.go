@@ -104,6 +104,8 @@ func TestGeminiToOpenAIStatefulStreamTerminal(t *testing.T) {
 }
 
 func TestClaudeTargetStatefulStreamTerminalTail(t *testing.T) {
+	noArgs := terminalTestGeminiToolChunkWithoutUsage()
+	noArgs.Candidates[0].Content.Parts[0].FunctionCall.Arguments = nil
 	tests := []struct {
 		name                   string
 		from                   types.RelayFormat
@@ -125,6 +127,15 @@ func TestClaudeTargetStatefulStreamTerminalTail(t *testing.T) {
 			from: types.RelayFormatGemini,
 			chunks: []any{
 				terminalTestGeminiToolChunkWithoutUsage(),
+				terminalTestGeminiChunk("", "STOP", false),
+			},
+			wantStopReason: "tool_use",
+		},
+		{
+			name: "gemini tool call without arguments",
+			from: types.RelayFormatGemini,
+			chunks: []any{
+				noArgs,
 				terminalTestGeminiChunk("", "STOP", false),
 			},
 			wantStopReason: "tool_use",
@@ -165,8 +176,7 @@ func TestClaudeTargetStatefulStreamTerminalTail(t *testing.T) {
 					},
 				},
 			},
-			wantFinalizerTerminals: true,
-			wantStopReason:         "end_turn",
+			wantStopReason: "end_turn",
 		},
 	}
 
@@ -228,26 +238,10 @@ func TestClaudeTargetStatefulStreamTerminalTail(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		chunks := []*dto.ResponsesStreamResponse{
-			{
-				Type:  "response.output_text.delta",
-				Delta: "Hello",
-			},
-			{
-				Type: "response.completed",
-				Response: &dto.OpenAIResponsesResponse{
-					ID:     "resp-fixed",
-					Object: "response",
-					Model:  "upstream-model",
-					Status: []byte(`"completed"`),
-					Usage: &dto.Usage{
-						InputTokens:  4,
-						OutputTokens: 2,
-						TotalTokens:  6,
-					},
-				},
-			},
-		}
+		chunks := []*dto.ResponsesStreamResponse{{
+			Type:  "response.output_text.delta",
+			Delta: "Hello",
+		}}
 		for _, chunk := range chunks {
 			_, err := ConvertStreamResponseChunk(nil, info, state, chunk)
 			require.NoError(t, err)

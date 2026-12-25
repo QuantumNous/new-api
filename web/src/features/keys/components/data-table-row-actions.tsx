@@ -50,11 +50,16 @@ import {
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import { resolveChatUrl, type ChatPreset } from '@/features/chat/lib/chat-links'
 import { sendToFluent } from '@/features/chat/lib/send-to-fluent'
+import { useStatus } from '@/hooks/use-status'
+import { getUserModels } from '@/lib/api'
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { updateApiKeyStatus } from '../api'
 import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
+import { buildAstrLinkImportUrl, getAstrLinkModelGroups } from '../lib'
 import { apiKeySchema } from '../types'
 import { useApiKeys } from './api-keys-provider'
 
@@ -86,33 +91,105 @@ export function DataTableRowActions<TData>({
     triggerRefresh,
     setResolvedKey,
     resolveRealKey,
-    resolvedKeys,
     loadingKeys,
   } = useApiKeys()
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
+  const { status } = useStatus()
   const { chatPresets, serverAddress } = useChatPresets()
+  const userGroup = useAuthStore((s) => s.auth.user?.group) ?? ''
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
-  const resolvedRealKey = resolvedKeys[apiKey.id]
+  const [isOpeningAstrLink, setIsOpeningAstrLink] = useState(false)
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
+
+  const systemName =
+    (typeof status?.system_name === 'string' && status.system_name) ||
+    (typeof status?.data?.system_name === 'string' &&
+      status.data.system_name) ||
+    ''
 
   const hasChatPresets = chatPresets.length > 0
   const toggleLabel = isEnabled ? t('Disable') : t('Enable')
 
-  const handleMenuOpenChange = useCallback(
-    (open: boolean) => {
-      if (open && !resolvedRealKey && !isRealKeyLoading) {
-        void resolveRealKey(apiKey.id)
-      }
-    },
-    [apiKey.id, isRealKeyLoading, resolvedRealKey, resolveRealKey]
-  )
+  const handleOpenAstrLink = useCallback(async () => {
+    if (isOpeningAstrLink) return
+    setIsOpeningAstrLink(true)
+    try {
+      const hasExplicitLimits =
+        apiKey.model_limits_enabled &&
+        Boolean(apiKey.model_limits?.split(',').some((item) => item.trim()))
 
-  const getCachedRealKey = useCallback(() => {
-    if (resolvedRealKey) return resolvedRealKey
-    void resolveRealKey(apiKey.id)
-    toast.info(t('API key is loading, please try again in a moment'))
-    return null
-  }, [apiKey.id, resolvedRealKey, resolveRealKey, t])
+      let modelsPromise: Promise<string[]>
+      if (hasExplicitLimits) {
+        modelsPromise = Promise.resolve([])
+      } else {
+        const groups = getAstrLinkModelGroups({
+          tokenGroup: apiKey.group,
+          autoGroups: apiKey.auto_groups,
+          userGroup,
+        })
+        const request =
+          groups === null
+            ? getUserModels().then((res) => [res])
+            : Promise.all(groups.map((group) => getUserModels(group)))
+        modelsPromise = request
+          .then((results) =>
+            results.flatMap((res) =>
+              res.success && Array.isArray(res.data) ? res.data : []
+            )
+          )
+          .catch(() => [])
+      }
+
+      const [realKey, fetchedModels] = await Promise.all([
+        resolveRealKey(apiKey.id),
+        modelsPromise,
+      ])
+      if (!realKey) return
+
+      const fallbackOrigin =
+        typeof window !== 'undefined' ? window.location.origin : undefined
+      const astrLinkUrl = buildAstrLinkImportUrl({
+        serverAddress,
+        apiKey: realKey,
+        systemName,
+        tokenName: apiKey.name,
+        models: fetchedModels,
+        modelLimitsEnabled: apiKey.model_limits_enabled,
+        modelLimits: apiKey.model_limits,
+        fallbackOrigin,
+      })
+
+      if (!astrLinkUrl) {
+        toast.error(
+          t('Invalid AstrLink import link. Please contact your administrator.')
+        )
+        return
+      }
+
+      if (typeof window === 'undefined') return
+
+      try {
+        window.open(astrLinkUrl, '_blank', 'noopener')
+      } catch {
+        window.location.href = astrLinkUrl
+      }
+    } finally {
+      setIsOpeningAstrLink(false)
+    }
+  }, [
+    isOpeningAstrLink,
+    resolveRealKey,
+    apiKey.id,
+    apiKey.name,
+    apiKey.group,
+    apiKey.auto_groups,
+    apiKey.model_limits_enabled,
+    apiKey.model_limits,
+    userGroup,
+    serverAddress,
+    systemName,
+    t,
+  ])
 
   const handleOpenChatPreset = useCallback(
     async (preset: ChatPreset) => {
@@ -156,9 +233,9 @@ export function DataTableRowActions<TData>({
   )
 
   const handleToggleStatus = async (
-    e?: React.MouseEvent<HTMLButtonElement>
+    event?: React.MouseEvent<HTMLButtonElement>
   ) => {
-    e?.stopPropagation()
+    event?.stopPropagation()
     const newStatus = isEnabled
       ? API_KEY_STATUS.DISABLED
       : API_KEY_STATUS.ENABLED
@@ -173,10 +250,10 @@ export function DataTableRowActions<TData>({
         toast.success(message)
         triggerRefresh()
       } else {
-        toast.error(result.message || t(ERROR_MESSAGES.STATUS_UPDATE_FAILED))
+        handleServerError(result, t(ERROR_MESSAGES.STATUS_UPDATE_FAILED))
       }
-    } catch {
-      toast.error(t(ERROR_MESSAGES.UNEXPECTED))
+    } catch (error) {
+      handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
     } finally {
       setIsTogglingStatus(false)
     }
@@ -236,11 +313,11 @@ export function DataTableRowActions<TData>({
         ariaLabel={t('Open menu')}
         contentClassName='w-[200px]'
         modal={false}
-        onOpenChange={handleMenuOpenChange}
       >
         <DropdownMenuItem
+          disabled={isRealKeyLoading}
           onClick={async () => {
-            const realKey = getCachedRealKey()
+            const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return
             const ok = await copyToClipboard(realKey)
             if (ok) toast.success(t('Copied'))
@@ -252,8 +329,9 @@ export function DataTableRowActions<TData>({
           </DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem
+          disabled={isRealKeyLoading}
           onClick={async () => {
-            const realKey = getCachedRealKey()
+            const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return
             const connStr = encodeChannelConnectionInfo(
               realKey,
@@ -270,6 +348,16 @@ export function DataTableRowActions<TData>({
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
+          disabled={isRealKeyLoading || isOpeningAstrLink}
+          onClick={handleOpenAstrLink}
+        >
+          {t('AstrLink')}
+          <DropdownMenuShortcut>
+            <ExternalLink size={16} aria-hidden='true' />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={isRealKeyLoading}
           onClick={async () => {
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return

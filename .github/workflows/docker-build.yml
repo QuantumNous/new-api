@@ -13,8 +13,16 @@ on:
         type: string
 
 jobs:
+  plugin-sync:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/plugin-sync.yml
+    with:
+      tag: ${{ inputs.tag || '' }}
+
   build_single_arch:
     name: Build & push (${{ matrix.arch }})
+    needs: plugin-sync
     strategy:
       fail-fast: false
       matrix:
@@ -38,21 +46,13 @@ jobs:
       - name: Check out
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.plugin-sync.outputs.commit }}
 
       - name: Resolve tag & write VERSION
         id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ -n "${{ github.event.inputs.tag }}" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-            if ! git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
-              echo "::error::Tag '$TAG' does not exist"
-              exit 1
-            fi
-          else
-            TAG=${GITHUB_REF#refs/tags/}
-          fi
           echo "TAG=${TAG}" >> $GITHUB_ENV
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
           echo "${TAG}" > VERSION

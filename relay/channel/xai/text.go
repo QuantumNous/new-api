@@ -46,17 +46,20 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var xAIResp *dto.ChatCompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &xAIResp); err != nil {
-			common.SysLog("error unmarshalling stream response: " + err.Error())
+			common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 			sr.Error(err)
 			return
 		}
 
+		openai.ObserveChatStreamOutcome(info, data)
 		// 把 xAI 的usage转换为 OpenAI 的usage
 		if xAIResp.Usage != nil {
 			containStreamUsage = true
 			usage.PromptTokens = xAIResp.Usage.PromptTokens
 			usage.TotalTokens = xAIResp.Usage.TotalTokens
 			usage.CompletionTokens = usage.TotalTokens - usage.PromptTokens
+			usage.PromptTokensDetails = xAIResp.Usage.PromptTokensDetails
+			usage.CompletionTokenDetails = xAIResp.Usage.CompletionTokenDetails
 		}
 
 		openaiResponse := streamResponseXAI2OpenAI(xAIResp, usage)
@@ -67,6 +70,7 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	})
 
+	info.StreamStatus.RequireTerminal()
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
@@ -89,6 +93,7 @@ func xAIHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	openai.ObserveChatOutcome(c, info, responseBody, xaiResponse.Choices, xaiResponse.Usage)
 	if xaiResponse.Usage != nil {
 		xaiResponse.Usage.CompletionTokens = xaiResponse.Usage.TotalTokens - xaiResponse.Usage.PromptTokens
 		xaiResponse.Usage.CompletionTokenDetails.TextTokens = xaiResponse.Usage.CompletionTokens - xaiResponse.Usage.CompletionTokenDetails.ReasoningTokens
@@ -102,5 +107,21 @@ func xAIHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response
 
 	service.IOCopyBytesGracefully(c, resp, encodeJson)
 
-	return xaiResponse.Usage, nil
+	if xaiResponse.Usage != nil {
+		return xaiResponse.Usage, nil
+	}
+	// 缺少 usage 时，已交付的内容仍要计费。估算只用于结算，保留响应里的 null。
+	if !info.Generation.HasOutput && info.Generation.JSONUnfinished {
+		return &dto.Usage{}, nil
+	}
+	var output strings.Builder
+	for _, choice := range xaiResponse.Choices {
+		output.WriteString(choice.Message.StringContent())
+		output.WriteString(choice.Message.GetReasoningContent())
+		for _, tool := range choice.Message.ParseToolCalls() {
+			output.WriteString(tool.Function.Name)
+			output.WriteString(tool.Function.Arguments)
+		}
+	}
+	return service.ResponseText2Usage(c, output.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()), nil
 }

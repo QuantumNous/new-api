@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Add01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { ArrowRightLeft } from 'lucide-react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -41,6 +42,16 @@ import { cn } from '@/lib/utils'
 export type Option = {
   label: string
   value: string
+  /**
+   * Secondary text shown beside the option in the dropdown. Chips for hinted
+   * values also carry a marker icon whose tooltip repeats the hint.
+   */
+  hint?: string
+  /**
+   * Leading icon rendered before the label in the dropdown and on the chip.
+   * Decorative only: it never changes the accessible name.
+   */
+  icon?: React.ReactNode
 }
 
 interface MultiSelectProps {
@@ -50,6 +61,8 @@ interface MultiSelectProps {
   placeholder?: string
   className?: string
   allowCreate?: boolean
+  /** Split a custom entry or paste. The last part stays a draft while typing. */
+  splitValues?: (value: string) => string[]
   /**
    * Label shown for the "create" item in the dropdown.
    * Supports the `{{value}}` placeholder which is replaced with the typed input.
@@ -60,6 +73,8 @@ interface MultiSelectProps {
   emptyText?: string
   /** Optional `id` to wire labels/aria-describedby to the input. */
   id?: string
+  'aria-describedby'?: string
+  'aria-invalid'?: boolean
   /** Disable the entire control. */
   disabled?: boolean
   /**
@@ -79,20 +94,8 @@ interface MultiSelectProps {
   copyChipOnClick?: boolean
 }
 
-const COMMA_REGEX = /[,，\n]/
-
-function splitDraft(value: string): { completed: string[]; draft: string } {
-  if (!COMMA_REGEX.test(value)) {
-    return { completed: [], draft: value }
-  }
-  const normalized = value.replaceAll('，', ',').replaceAll('\n', ',')
-  const parts = normalized.split(',')
-  const draft = parts.at(-1) ?? ''
-  const completed = parts
-    .slice(0, -1)
-    .map((part) => part.trim())
-    .filter(Boolean)
-  return { completed, draft }
+function splitList(value: string): string[] {
+  return value.split(/[,，\n]/)
 }
 
 /**
@@ -115,6 +118,7 @@ function splitDraft(value: string): { completed: string[]; draft: string } {
 export function MultiSelect(props: MultiSelectProps) {
   const { t } = useTranslation()
   const placeholder = props.placeholder ?? t('Select items...')
+  const splitValues = props.splitValues ?? splitList
 
   // Anchor the popup to the chips container so its width tracks the entire
   // input row, not just the leftover space at the end of wrapped chips.
@@ -135,6 +139,22 @@ export function MultiSelect(props: MultiSelectProps) {
     const map = new Map<string, string>()
     for (const option of props.options) {
       map.set(option.value, option.label)
+    }
+    return map
+  }, [props.options])
+
+  const hintMap = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const option of props.options) {
+      if (option.hint) map.set(option.value, option.hint)
+    }
+    return map
+  }, [props.options])
+
+  const iconMap = React.useMemo(() => {
+    const map = new Map<string, React.ReactNode>()
+    for (const option of props.options) {
+      if (option.icon) map.set(option.value, option.icon)
     }
     return map
   }, [props.options])
@@ -164,7 +184,7 @@ export function MultiSelect(props: MultiSelectProps) {
     if (canCreate) {
       set.add(trimmedInput)
     }
-    return Array.from(set)
+    return [...set]
   }, [props.options, props.selected, canCreate, trimmedInput])
 
   const addValues = React.useCallback(
@@ -189,13 +209,32 @@ export function MultiSelect(props: MultiSelectProps) {
       setInputValue(value)
       return
     }
-    const parsed = splitDraft(value)
-    if (parsed.completed.length > 0) {
-      addValues(parsed.completed)
-      setInputValue(parsed.draft)
+    const parts = splitValues(value)
+    if (parts.length > 1) {
+      addValues(parts.slice(0, -1))
+      setInputValue(parts.at(-1) ?? '')
       return
     }
     setInputValue(value)
+  }
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLInputElement>): void => {
+    if (!props.allowCreate || props.disabled) return
+
+    const pasted = event.clipboardData.getData('text/plain')
+    const input = event.currentTarget
+    const value =
+      input.value.slice(0, input.selectionStart ?? input.value.length) +
+      pasted +
+      input.value.slice(input.selectionEnd ?? input.value.length)
+
+    // A pasted batch is complete, including its final value. Read the clipboard
+    // before the single-line input can strip newline separators.
+    const parts = splitValues(value)
+    if (parts.length < 2) return
+    event.preventDefault()
+    addValues(parts)
+    setInputValue('')
   }
 
   const handleValueChange = (next: string[]) => {
@@ -282,8 +321,18 @@ export function MultiSelect(props: MultiSelectProps) {
               <>
                 {visibleValues.map((value) => {
                   const label = labelMap.get(value) ?? value
+                  const hint = hintMap.get(value)
+                  const icon = iconMap.get(value)
                   return (
                     <ComboboxChip key={value}>
+                      {icon && (
+                        <span
+                          aria-hidden='true'
+                          className='inline-flex shrink-0'
+                        >
+                          {icon}
+                        </span>
+                      )}
                       {props.copyChipOnClick ? (
                         <button
                           type='button'
@@ -298,6 +347,15 @@ export function MultiSelect(props: MultiSelectProps) {
                         </button>
                       ) : (
                         <span className='max-w-[16rem] truncate'>{label}</span>
+                      )}
+                      {hint && (
+                        <span
+                          title={hint}
+                          aria-hidden='true'
+                          className='text-muted-foreground inline-flex shrink-0'
+                        >
+                          <ArrowRightLeft className='size-3' />
+                        </span>
                       )}
                     </ComboboxChip>
                   )
@@ -346,7 +404,10 @@ export function MultiSelect(props: MultiSelectProps) {
               : undefined
           }
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           aria-label={placeholder}
+          aria-describedby={props['aria-describedby']}
+          aria-invalid={props['aria-invalid']}
         />
       </ComboboxChips>
 
@@ -356,11 +417,14 @@ export function MultiSelect(props: MultiSelectProps) {
             {(item: string) => {
               const isCreate = canCreate && item === trimmedInput
               const label = labelMap.get(item) ?? item
+              const hint = hintMap.get(item)
+              const icon = iconMap.get(item)
               return (
                 <ComboboxItem
                   key={item}
                   value={item}
                   className={isCreate ? 'text-foreground' : undefined}
+                  aria-description={hint}
                 >
                   {isCreate ? (
                     <>
@@ -377,7 +441,25 @@ export function MultiSelect(props: MultiSelectProps) {
                       </span>
                     </>
                   ) : (
-                    <span className='truncate'>{label}</span>
+                    <>
+                      {icon && (
+                        <span
+                          aria-hidden='true'
+                          className='inline-flex shrink-0'
+                        >
+                          {icon}
+                        </span>
+                      )}
+                      <span className='truncate'>{label}</span>
+                      {hint && (
+                        <span
+                          aria-hidden='true'
+                          className='text-muted-foreground ml-auto max-w-40 shrink-0 truncate text-xs'
+                        >
+                          {hint}
+                        </span>
+                      )}
+                    </>
                   )}
                 </ComboboxItem>
               )
