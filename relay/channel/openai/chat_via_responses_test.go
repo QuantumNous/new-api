@@ -209,6 +209,37 @@ func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T)
 	require.Contains(t, got, `"finish_reason":"tool_calls"`)
 }
 
+func TestResponsesBufferedToolRecoveryByFormat(t *testing.T) {
+	const text = `{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"answer"}]}`
+	const pre = "data: " + `{"type":"response.output_item.done","output_index":0,"item":` + text + "}\n\n" +
+		"data: " + `{"type":"response.output_item.done","output_index":1,"item":{"type":"custom_tool_call","id":"fc","call_id":"call","name":"read","input":"raw input"}}` + "\n\n"
+	for _, tc := range []struct {
+		name                  string
+		format                types.RelayFormat
+		event, status, finish string
+	}{
+		{"Chat preserves custom input", types.RelayFormatOpenAI, "response.completed", `"completed"`, `"finish_reason":"tool_calls"`},
+		{"Claude cannot return custom results", types.RelayFormatClaude, "response.completed", `"completed"`, `"stop_reason":"end_turn"`},
+		{"incomplete with null status", types.RelayFormatOpenAI, "response.incomplete", "null", `"finish_reason":"length"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := pre + "data: " + `{"type":"` + tc.event + `","response":{"status":` + tc.status + `,"output":[` + text + "]}}\n\n"
+			c, w, resp, info := newResponsesChatTestContext(t, body, false)
+			info.RelayFormat = tc.format
+			_, apiErr := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			got := w.Body.String()
+			assert.Contains(t, got, tc.finish)
+			assert.Contains(t, got, "answer")
+			if tc.event == "response.completed" && tc.format == types.RelayFormatOpenAI {
+				assert.Contains(t, got, "raw input")
+			} else {
+				assert.NotContains(t, got, `"name":"read"`)
+			}
+		})
+	}
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerPreservesInterleavedClaudeContent(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

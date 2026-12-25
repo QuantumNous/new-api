@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -76,10 +77,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			if name == "" {
 				continue
 			}
-			callId := strings.TrimSpace(out.CallId)
-			if callId == "" {
-				callId = strings.TrimSpace(out.ID)
-			}
+			callId := responsesToolCallID(out.CallId, out.ID)
 			if out.Type == responsesOutputTypeCustomToolCall {
 				toolCalls = append(toolCalls, dto.ToolCallResponse{
 					ID:   callId,
@@ -357,10 +355,12 @@ func ensureIncompleteResponse(resp *dto.OpenAIResponsesResponse) *dto.OpenAIResp
 	if resp == nil {
 		resp = &dto.OpenAIResponsesResponse{}
 	}
-	if len(resp.Status) == 0 {
-		resp.Status = []byte(`"incomplete"`)
-	}
+	resp.MarkIncomplete()
 	return resp
+}
+
+func responsesToolCallID(callID, itemID string) string {
+	return cmp.Or(strings.TrimSpace(callID), strings.TrimSpace(itemID))
 }
 
 func isResponsesToolOutputType(outputType string) bool {
