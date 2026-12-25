@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -500,24 +501,26 @@ func responsesRequestTextToChatResponseFormat(raw json.RawMessage) (*dto.Respons
 		return nil, nil
 	}
 
-	var textConfig map[string]any
+	var textConfig map[string]json.RawMessage
 	if err := kitutil.Unmarshal(raw, &textConfig); err != nil {
 		return nil, fmt.Errorf("invalid text config: %w", err)
 	}
-	format, ok := textConfig["format"].(map[string]any)
-	if !ok {
+	var format map[string]json.RawMessage
+	if kitutil.Unmarshal(textConfig["format"], &format) != nil || format == nil {
+		return nil, nil
+	}
+	var formatType string
+	if kitutil.Unmarshal(format["type"], &formatType) != nil || strings.TrimSpace(formatType) == "" {
 		return nil, nil
 	}
 
-	formatType := strings.TrimSpace(kitutil.Interface2String(format["type"]))
-	if formatType == "" {
-		return nil, nil
-	}
-
-	out := &dto.ResponseFormat{Type: formatType}
-	if formatType == "json_schema" {
-		// The client's bytes keep the schema's property order.
-		out.JsonSchema = kitutil.ObjectMember(raw, "format")
+	out := &dto.ResponseFormat{Type: strings.TrimSpace(formatType)}
+	if out.Type == "json_schema" {
+		schema, err := kitutil.Marshal(sharedopenai.JSONSchemaFields(format))
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON schema format: %w", err)
+		}
+		out.JsonSchema = schema
 	}
 	return out, nil
 }
