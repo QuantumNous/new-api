@@ -129,6 +129,7 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 
 type claudeToolBlock struct {
 	index     int
+	id, name  string
 	arguments strings.Builder
 }
 
@@ -139,7 +140,6 @@ type ClaudeToChatStreamState struct {
 	openTools               map[int]*claudeToolBlock
 	toolBytes               int
 	invalidTool             bool
-	finishSent              bool
 	blockTypeByContentBlock map[int]string
 	nextToolIndex           int
 	hasOutput               bool
@@ -149,10 +149,6 @@ type ClaudeToChatStreamState struct {
 func (s *ClaudeToChatStreamState) HasOutput() bool {
 	return s.hasOutput
 }
-
-// HasFinishReason distinguishes an accepted terminal from EOF or a rejected
-// tool block. A downstream converter must not independently finish the latter.
-func (s *ClaudeToChatStreamState) HasFinishReason() bool { return s.finishSent }
 
 func NewClaudeToChatStreamState() *ClaudeToChatStreamState {
 	return &ClaudeToChatStreamState{
@@ -219,15 +215,19 @@ func (s *ClaudeToChatStreamState) ConvertChunk(claudeResponse *dto.ClaudeRespons
 			}
 			break
 		}
-		if s.openTools[contentBlockIndex] != nil {
-			return nil, fmt.Errorf("Claude tool-use block %d was already started", contentBlockIndex)
+		// Upstream may repeat a start frame. Keep its dense index and the
+		// arguments accumulated so far. A conflicting identity cannot finish.
+		id := strings.TrimSpace(claudeResponse.ContentBlock.Id)
+		name := strings.TrimSpace(claudeResponse.ContentBlock.Name)
+		tool := s.openTools[contentBlockIndex]
+		if tool == nil {
+			tool = &claudeToolBlock{index: s.nextToolIndex, id: id, name: name}
+			s.nextToolIndex++
+			s.openTools[contentBlockIndex] = tool
 		}
-		if strings.TrimSpace(claudeResponse.ContentBlock.Id) == "" || strings.TrimSpace(claudeResponse.ContentBlock.Name) == "" {
+		if id == "" || name == "" || tool.id != id || tool.name != name {
 			s.invalidTool = true
 		}
-		tool := &claudeToolBlock{index: s.nextToolIndex}
-		s.nextToolIndex++
-		s.openTools[contentBlockIndex] = tool
 		converted.Index = kitutil.GetPointer(tool.index)
 	case "content_block_delta":
 		if claudeResponse.Delta == nil || claudeResponse.Delta.Type != "input_json_delta" {
@@ -278,7 +278,6 @@ func (s *ClaudeToChatStreamState) ConvertChunk(claudeResponse *dto.ClaudeRespons
 				if *choice.FinishReason == "tool_calls" && (s.nextToolIndex == 0 || s.invalidTool || len(s.openTools) > 0) {
 					return nil, nil
 				}
-				s.finishSent = true
 			}
 		}
 	}

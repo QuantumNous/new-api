@@ -381,13 +381,6 @@ func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *Respon
 	if state.From == state.To || state.upstreamFailed {
 		return nil, nil
 	}
-	// Gemini normally flushes pending Chat tools at EOF. Claude has its own
-	// block and message boundaries, so only its accepted finish can do that.
-	if state.To == types.RelayFormatGemini && len(state.stepStates) > 0 {
-		if source, ok := state.stepStates[0].(*claudemessages.ClaudeToChatStreamState); ok && !source.HasFinishReason() {
-			return nil, nil
-		}
-	}
 
 	if state.To == types.RelayFormatClaude && info != nil {
 		claudeInfo := info.EnsureClaudeConvertInfo()
@@ -619,6 +612,11 @@ func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFo
 	for i, step := range steps {
 		if step.NewStreamState != nil {
 			stepStates[i] = step.NewStreamState(options)
+			if gemini, ok := stepStates[i].(*oaichat.ChatToGeminiStreamState); ok {
+				// Claude owns the tool block boundaries. Its Chat step validates
+				// them and emits tool_calls only for a confirmed invocation.
+				gemini.RequireToolFinish = from == types.RelayFormatClaude
+			}
 		}
 		resultSteps = append(resultSteps, ResponseStep{
 			Converter: step.ID,

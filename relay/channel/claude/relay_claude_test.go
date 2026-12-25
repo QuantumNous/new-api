@@ -130,6 +130,9 @@ func TestClaudeToolCompletionByFormat(t *testing.T) {
 		{"missing ID", []string{strings.Replace(call, `"id":"t",`, "", 1), closeBlock, stop}, false},
 		{"missing name", []string{strings.Replace(call, `"name":"read",`, "", 1), closeBlock, stop}, false},
 		{"truncated JSON", []string{call, part, closeBlock, stop}, false},
+		{"explicit limit", []string{call, part, closeBlock, `{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`, stop}, false},
+		{"replayed start", []string{call, part, call, rest, closeBlock, stop}, true},
+		{"conflicting start", []string{call, strings.Replace(call, `"id":"t"`, `"id":"other"`, 1), closeBlock, stop}, false},
 		{"unclosed block", []string{call, part, rest, stop}, false},
 		{"bare EOF", []string{call, part, rest, closeBlock}, false},
 	} {
@@ -150,12 +153,19 @@ func TestClaudeToolCompletionByFormat(t *testing.T) {
 				if format == types.RelayFormatGemini {
 					assert.Equal(t, tc.complete, strings.Contains(body, `"functionCall":`), body)
 					assert.Equal(t, tc.complete, strings.Contains(body, `"finishReason":"STOP"`), body)
-					if tc.name == "complete" {
+					if tc.name == "complete" || tc.name == "replayed start" {
 						assert.Contains(t, body, `"id":7`)
+						assert.Equal(t, 1, strings.Count(body, `"functionCall":`))
+					}
+					if tc.name == "explicit limit" {
+						assert.Contains(t, body, `"finishReason":"MAX_TOKENS"`)
 					}
 				} else {
 					assert.Equal(t, tc.complete, strings.Contains(body, `"finish_reason":"tool_calls"`), body)
 					assert.NotContains(t, body, `"finish_reason":"stop"`)
+					if tc.name == "explicit limit" {
+						assert.Contains(t, body, `"finish_reason":"length"`)
+					}
 				}
 			})
 		}
