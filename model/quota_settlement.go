@@ -50,11 +50,20 @@ if redis.call('HEXISTS', KEYS[1], 'QuotaGeneration') == 0 then
 end
 ` + matchQuotaGeneration + userQuotaDeltaScript
 
-// A nil wallet generation skips Redis (disabled or unavailable). An empty
+const settleTokenCacheScript = `
+if redis.call('HEXISTS', KEYS[1], 'QuotaGeneration') == 0 then
+  if redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 1 then
+    redis.call('DEL', KEYS[1])
+  end
+  return -1
+end
+` + matchQuotaGeneration + tokenQuotaDeltaScript
+
+// A nil generation skips Redis (disabled or unavailable). An empty
 // generation is a confirmed miss that can race a refill before COMMIT.
-func settlementCacheGenerations(walletID int, token *SettlementToken) (*string, string) {
+func settlementCacheGenerations(walletID int, token *SettlementToken) (*string, *string) {
 	if !common.RedisEnabled || (walletID == 0 && token == nil) {
-		return nil, ""
+		return nil, nil
 	}
 	// Both rows may be locked until COMMIT. Bound this single Redis round trip.
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
@@ -73,14 +82,16 @@ func settlementCacheGenerations(walletID int, token *SettlementToken) (*string, 
 		common.SysError(common.LogText("failed to identify quota cache generations: %s", err))
 	}
 	var userGeneration *string
-	var tokenGeneration string
+	var tokenGeneration *string
 	if wallet != nil {
 		if generation, err := wallet.Text(); err == nil {
 			userGeneration = &generation
 		}
 	}
 	if tokenHash != nil {
-		tokenGeneration, _ = tokenHash.Text()
+		if generation, err := tokenHash.Text(); err == nil {
+			tokenGeneration = &generation
+		}
 	}
 	return userGeneration, tokenGeneration
 }
@@ -143,7 +154,7 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 	}
 
 	var userGeneration *string
-	var tokenGeneration string
+	var tokenGeneration *string
 	// Never send a paired adjustment to two independent batch queues.
 	for attempt := range 2 {
 		tokenWriteFailed := false
@@ -192,9 +203,9 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 			common.SysError(common.LogText("failed to sync settlement for user %d: %s", walletID, err))
 		}
 	}
-	if tokenGeneration != "" {
-		if err := common.RDB.Eval(ctx, matchQuotaGeneration+tokenQuotaDeltaScript,
-			[]string{getTokenCacheKey(token.Key)}, -delta, token.ID, common.GetTimestamp(), tokenGeneration).Err(); err != nil {
+	if tokenGeneration != nil {
+		if err := common.RDB.Eval(ctx, settleTokenCacheScript,
+			[]string{getTokenCacheKey(token.Key)}, -delta, token.ID, common.GetTimestamp(), *tokenGeneration).Err(); err != nil {
 			common.SysError(common.LogText("failed to sync settlement for token %d: %s", token.ID, err))
 		}
 	}

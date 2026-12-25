@@ -162,7 +162,7 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 			result, _, err := cacheTryReserveUserQuota(user.Id, 20)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, result)
-			result, err = cacheTryReserveTokenQuota(token.Id, token.Key, 20)
+			result, _, err = cacheTryReserveTokenQuota(token.Id, token.Key, 20)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, result)
 			require.NoError(t, SettleWalletQuota(user.Id, 30, &SettlementToken{ID: token.Id, Key: token.Key}))
@@ -328,6 +328,133 @@ func TestFailedWalletReservationDoesNotCreditReloadedBalance(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 100, balance)
 	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
+}
+
+func TestRejectedTokenReservationOnStaleRedisRejectsOverdraft(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+
+	token := createReserveTestToken(t, 100)
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+	// Another deployment debited the token directly in SQL outside this Redis.
+	require.NoError(t, decreaseTokenQuota(token.Id, 60))
+
+	ok, err := TryReserveTokenQuota(token.Id, token.Key, 80, false)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	reloaded := getTokenFromDB(t, token.Id)
+	assert.Equal(t, 40, reloaded.RemainQuota)
+	assert.Equal(t, 60, reloaded.UsedQuota)
+	_, cacheErr := cacheGetTokenByKey(token.Key)
+	assert.Error(t, cacheErr, "stale direct-only token hash should be evicted")
+	fresh, err := GetTokenByKey(token.Key, false)
+	require.NoError(t, err)
+	assert.Equal(t, 40, fresh.RemainQuota)
+}
+
+func TestRejectedTokenReservationPreservesConcurrentBatchDebit(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+
+	user := createReserveTestUser(t, 200)
+	token := createReserveTestToken(t, 100)
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+	// Another deployment has committed a charge outside this Redis.
+	require.NoError(t, decreaseTokenQuota(token.Id, 10))
+
+	// The batch writer shares the same live counter. Its debit lands
+	// between our Redis reservation and the failed conditional UPDATE.
+	const callback = "test:batch_token_settlement_during_reservation"
+	updates := DB.Callback().Update()
+	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "tokens" {
+			return
+		}
+		common.BatchUpdateEnabled = true
+		defer func() { common.BatchUpdateEnabled = false }()
+		require.NoError(t, SettleWalletQuota(user.Id, 60, &SettlementToken{ID: token.Id, Key: token.Key}))
+	}))
+	ok, err := TryReserveTokenQuota(token.Id, token.Key, 100, false)
+	require.NoError(t, updates.Remove(callback))
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	common.BatchUpdateEnabled = true
+	ok, err = TryReserveTokenQuota(token.Id, token.Key, 60, false)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	require.NoError(t, batchUpdate())
+	reloaded := getTokenFromDB(t, token.Id)
+	assert.Equal(t, 30, reloaded.RemainQuota)
+	assert.Equal(t, 70, reloaded.UsedQuota)
+}
+
+func TestFailedTokenReservationDoesNotCreditReloadedBalance(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	server := useUserCacheMiniRedis(t)
+
+	token := createReserveTestToken(t, 100)
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+
+	// The replacement hash never saw the debit. Adding the reservation
+	// back to it would create spendable token credit after an SQL failure.
+	const callback = "test:reload_token_before_failed_update"
+	updates := DB.Callback().Update()
+	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "tokens" {
+			return
+		}
+		server.FlushAll()
+		_, initErr := cacheInitToken(token)
+		require.NoError(t, initErr)
+		tx.AddError(gorm.ErrInvalidTransaction)
+	}))
+	t.Cleanup(func() { require.NoError(t, updates.Remove(callback)) })
+
+	ok, err := TryReserveTokenQuota(token.Id, token.Key, 60, false)
+	require.ErrorIs(t, err, gorm.ErrInvalidTransaction)
+	assert.False(t, ok)
+	cached, err := cacheGetTokenByKey(token.Key)
+	require.NoError(t, err)
+	assert.Equal(t, 100, cached.RemainQuota)
+	assert.Zero(t, cached.UsedQuota)
+	assert.Equal(t, 100, getTokenFromDB(t, token.Id).RemainQuota)
+}
+
+func TestTokenSettlementInvalidatesConcurrentCacheRefill(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+
+	user := createReserveTestUser(t, 100)
+	token := createReserveTestToken(t, 100)
+	stale := token
+
+	sqlDB, err := DB.DB()
+	require.NoError(t, err)
+	originalPool, originalStatementPool := DB.ConnPool, DB.Statement.ConnPool
+	pool := &batchCommitPool{ConnPool: sqlDB}
+	pool.nextCommit = func(tx *sql.Tx) error {
+		_, initErr := cacheInitToken(stale)
+		require.NoError(t, initErr)
+		return tx.Commit()
+	}
+	DB.ConnPool, DB.Statement.ConnPool = pool, pool
+	defer func() { DB.ConnPool, DB.Statement.ConnPool = originalPool, originalStatementPool }()
+
+	require.NoError(t, SettleWalletQuota(user.Id, 40, &SettlementToken{ID: token.Id, Key: token.Key}))
+	assert.Equal(t, 60, getTokenFromDB(t, token.Id).RemainQuota)
+	_, cacheErr := cacheGetTokenByKey(token.Key)
+	assert.Error(t, cacheErr, "pre-commit token snapshot filled during COMMIT must be evicted")
+	fresh, err := GetTokenByKey(token.Key, false)
+	require.NoError(t, err)
+	assert.Equal(t, 60, fresh.RemainQuota)
 }
 
 func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.T) {
