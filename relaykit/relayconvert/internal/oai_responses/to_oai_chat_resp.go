@@ -60,7 +60,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 		return nil, nil, errors.New("response is nil")
 	}
 
-	text := extractOutputText(resp, false)
+	text := ExtractAssistantTextFromResponses(resp)
 	reasoning := ExtractReasoningTextFromResponses(resp)
 
 	usage := UsageFromResponsesUsage(resp.Usage)
@@ -239,6 +239,11 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 	usage.ClaudeCacheCreation5mTokens = src.ClaudeCacheCreation5mTokens
 	usage.ClaudeCacheCreation1hTokens = src.ClaudeCacheCreation1hTokens
 	return usage
+}
+
+// ExtractAssistantTextFromResponses excludes reasoning, which can have its own deltas.
+func ExtractAssistantTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return extractOutputText(resp, false)
 }
 
 // ExtractOutputTextFromResponses keeps the full fallback for callers that

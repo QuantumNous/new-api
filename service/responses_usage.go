@@ -22,6 +22,7 @@ type ResponsesUsageAccumulator struct {
 	info       *relaycommon.RelayInfo
 	usage      *dto.Usage
 	outputText strings.Builder
+	buffered   *bufferedResponseDeltas
 	tools      responsesToolUsage
 	started    bool
 	finished   bool
@@ -32,6 +33,19 @@ type ResponsesUsageAccumulator struct {
 
 func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
 	return &ResponsesUsageAccumulator{info: info, usage: &dto.Usage{}}
+}
+
+// Buffered streams can supply answer text only in output_item.done. Keep the
+// other generated deltas separate so replacing the answer never loses them.
+type bufferedResponseDeltas struct {
+	reasoning strings.Builder
+	other     strings.Builder
+}
+
+func NewBufferedResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
+	a := NewResponsesUsageAccumulator(info)
+	a.buffered = &bufferedResponseDeltas{}
+	return a
 }
 
 // Decode 先记录原始 Responses 事件再交给转换器。WebSocket 已解析外层信封，
@@ -286,7 +300,7 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		a.info.PerformanceBusinessRejection = true
 	}
 	if event.IsTerminal() {
-		if event.Response != nil && a.outputText.Len() == 0 {
+		if event.Response != nil && a.outputText.Len() == 0 && (a.buffered == nil || event.IsFailure() && a.buffered.reasoning.Len() == 0) {
 			// Some upstreams carry the output only on the terminal event.
 			a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
 		}
@@ -294,11 +308,20 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		return
 	}
 	switch event.Type {
-	case "response.output_text.delta", "response.function_call_arguments.delta",
-		"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
-		// Every delta kind here is generated output that upstream bills as
-		// output tokens, so all of them feed the missing-usage estimate.
+	case "response.output_text.delta":
 		a.outputText.WriteString(event.Delta)
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		if a.buffered != nil {
+			a.buffered.reasoning.WriteString(event.Delta)
+		} else {
+			a.outputText.WriteString(event.Delta)
+		}
+	case "response.function_call_arguments.delta", "response.refusal.delta":
+		if a.buffered != nil {
+			a.buffered.other.WriteString(event.Delta)
+		} else {
+			a.outputText.WriteString(event.Delta)
+		}
 	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
 		item := event.Item
 		if item != nil && item.ID == "" && event.ItemID != "" {
@@ -333,10 +356,15 @@ func (a *ResponsesUsageAccumulator) FinishBuffered(buffered *dto.OpenAIResponses
 		a.tools.images.Commit(a.info)
 	}
 	if a.usage.CompletionTokens == 0 {
-		output := relayconvert.ExtractOutputTextFromResponses(buffered)
-		if output == "" {
-			// Tool arguments, refusals and interrupted streams can be delta-only.
-			output = a.outputText.String()
+		output := a.outputText.String()
+		if d := a.buffered; d != nil {
+			if answer := relayconvert.ExtractAssistantTextFromResponses(buffered); answer != "" {
+				output = answer
+			}
+			if output == "" && d.reasoning.Len() == 0 {
+				output = relayconvert.ExtractReasoningTextFromResponses(buffered)
+			}
+			output = d.reasoning.String() + output + d.other.String()
 		}
 		if output != "" {
 			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)

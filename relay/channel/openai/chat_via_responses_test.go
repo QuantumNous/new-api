@@ -246,6 +246,37 @@ data: {"type":"response.completed","response":{"status":"completed","output":[]}
 	assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }
 
+func TestBufferedResponsesPreserveNonAnswerDeltas(t *testing.T) {
+	const (
+		thought = `data: {"type":"response.reasoning_text.delta","output_index":0,"delta":"plan only"}` + "\n"
+		answer  = `data: {"type":"response.output_text.delta","output_index":1,"delta":"Hello"}` + "\n"
+		tool    = `data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc","call_id":"call","name":"read"}}
+data: {"type":"response.function_call_arguments.delta","output_index":2,"delta":"{\"q\":\"example query\"}"}
+`
+		end  = `data: {"type":"response.completed","response":{"status":"completed","output":[]}}` + "\n"
+		args = `{"q":"example query"}`
+	)
+	for _, tc := range []struct{ name, body, output string }{
+		{"answer and tool", answer + tool, "Hello" + args},
+		{"reasoning and tool", thought + tool, "plan only" + args},
+		{"reasoning and answer", thought + answer, "plan onlyHello"},
+		{"all three", thought + answer + tool, "plan onlyHello" + args},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, tc.body+end, false)
+			usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			var result dto.OpenAITextResponse
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+			want := tokenkit.Count(info.UpstreamModelName, tc.output)
+			require.NotNil(t, info.Generation.Usage)
+			assert.Equal(t, want, info.Generation.Usage.CompletionTokens)
+			assert.Equal(t, want, usage.CompletionTokens)
+			assert.Equal(t, want, result.Usage.CompletionTokens)
+		})
+	}
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

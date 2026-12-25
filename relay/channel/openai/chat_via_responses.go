@@ -64,7 +64,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
 	// Only Chat can return a custom invocation and its result as custom.
 	accumulator.SkipCustomToolRecovery = info.RelayFormat != types.RelayFormatOpenAI
-	billing := service.NewResponsesUsageAccumulator(info)
+	billing := service.NewBufferedResponsesUsageAccumulator(info)
 	defer billing.Finish()
 	var finalResponse *dto.OpenAIResponsesResponse
 
@@ -120,12 +120,11 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		}
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
-	if finalResponse.Usage == nil {
-		if observed := billing.FinishBuffered(finalResponse); observed.CompletionTokens > 0 {
-			finalResponse.Usage = relayconvert.UsageFromChatUsage(observed)
-			if billing.OutputEstimated {
-				common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-			}
+	observed := billing.FinishBuffered(finalResponse)
+	if finalResponse.Usage == nil && observed.CompletionTokens > 0 {
+		finalResponse.Usage = relayconvert.UsageFromChatUsage(observed)
+		if billing.OutputEstimated {
+			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		}
 	}
 

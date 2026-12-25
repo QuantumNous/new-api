@@ -195,6 +195,10 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	return oairesponses.ExtractOutputTextFromResponses(resp)
 }
 
+func ExtractAssistantTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return oairesponses.ExtractAssistantTextFromResponses(resp)
+}
+
 func ExtractReasoningTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	return oairesponses.ExtractReasoningTextFromResponses(resp)
 }
