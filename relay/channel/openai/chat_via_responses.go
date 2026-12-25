@@ -119,17 +119,15 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			Status:    []byte(`"completed"`),
 		}
 	}
-	// Prefer stream counters to re-estimating a reconstructed terminal.
-	// Finish is idempotent and the deferred call still covers error paths.
+	accumulator.SupplementResponseOutput(finalResponse)
 	if finalResponse.Usage == nil {
-		if observed := billing.Finish(); observed.CompletionTokens > 0 {
+		if observed := billing.FinishBuffered(finalResponse); observed.CompletionTokens > 0 {
 			finalResponse.Usage = relayconvert.UsageFromChatUsage(observed)
 			if billing.OutputEstimated {
 				common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 			}
 		}
 	}
-	accumulator.SupplementResponseOutput(finalResponse)
 
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)
 	if err != nil {

@@ -560,6 +560,10 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 	incomplete.Status = "incomplete"
 	broken := tool
 	broken.Arguments = []byte(`"{"`)
+	nonJSONSpace := tool
+	nonJSONSpace.Arguments = []byte(`"\u00a0{}\u00a0"`)
+	jsonSpace := tool
+	jsonSpace.Arguments = []byte(`" \t{}\r\n"`)
 	for _, tc := range []struct {
 		name           string
 		last           dto.ResponsesOutput
@@ -574,6 +578,8 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 		{"unidentified terminal", tool, []dto.ResponsesOutput{unknown}, []dto.ResponsesOutput{unknown}},
 		{"unfinished tool without terminal items", incomplete, nil, []dto.ResponsesOutput{msg}},
 		{"invalid arguments without terminal items", broken, nil, []dto.ResponsesOutput{msg}},
+		{"non-JSON whitespace around arguments", nonJSONSpace, nil, []dto.ResponsesOutput{msg}},
+		{"JSON whitespace around arguments", jsonSpace, nil, []dto.ResponsesOutput{msg, jsonSpace}},
 		{"unfinished tool", incomplete, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
 		{"partial arguments", broken, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
 	} {

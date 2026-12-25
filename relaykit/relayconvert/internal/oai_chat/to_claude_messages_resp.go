@@ -193,7 +193,7 @@ func closeClaudeBlocks(state *convmeta.ClaudeConvertInfo) []*dto.ClaudeResponse 
 			switch state.FinishReason {
 			case "length", "max_tokens", "content_filter":
 			default:
-				if args := strings.TrimSpace(tool.Arguments.String()); args != "" && !sharedopenai.IsToolArgumentObject(args) {
+				if args := tool.Arguments.String(); args != "" && !sharedopenai.IsToolArgumentObject(args) {
 					return abortClaudeConversion(state, "tool arguments do not form a JSON object")
 				}
 			}

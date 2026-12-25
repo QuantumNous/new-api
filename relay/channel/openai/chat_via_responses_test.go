@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -201,7 +202,7 @@ func TestBufferedResponsesReuseStreamUsage(t *testing.T) {
 		want         int
 		estimated    bool
 	}{
-		{"partial final output", "", 2, true},
+		{"recovered answer takes priority over reasoning", "", tokenkit.Count("gpt-test", "ANSWER"), true},
 		{"earlier usage", "data: " + `{"type":"response.in_progress","response":{"usage":{"input_tokens":7,"output_tokens":12,"total_tokens":19}}}` + "\n\n", 12, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,6 +222,28 @@ func TestBufferedResponsesReuseStreamUsage(t *testing.T) {
 			assert.Equal(t, tc.estimated, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 		})
 	}
+}
+
+func TestBufferedResponsesEstimateIncludesRecoveredMessage(t *testing.T) {
+	const body = `data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"Hello"}
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}}
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"Here is the rest of the answer."}]}}
+data: {"type":"response.completed","response":{"status":"completed","output":[]}}
+`
+	c, w, resp, info := newResponsesChatTestContext(t, body, false)
+	usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	var result dto.OpenAITextResponse
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+	require.Len(t, result.Choices, 1)
+	answer := result.Choices[0].Message.StringContent()
+	assert.Equal(t, "Hello\n\nHere is the rest of the answer.", answer)
+	want := tokenkit.Count(info.UpstreamModelName, answer)
+	require.NotNil(t, info.Generation.Usage)
+	assert.Equal(t, want, info.Generation.Usage.CompletionTokens)
+	assert.Equal(t, want, usage.CompletionTokens)
+	assert.Equal(t, want, result.Usage.CompletionTokens)
+	assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }
 
 func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T) {

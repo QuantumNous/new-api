@@ -316,6 +316,13 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 
 // Finish 为断流等缺少输出计数的情况补算已收到的内容。估算只用于计费，不改写上游事件。
 func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
+	return a.FinishBuffered(nil)
+}
+
+// FinishBuffered uses the assembled output only for a missing-usage estimate.
+// A message can arrive solely in output_item.done, or in both deltas and done.
+// Keep raw counters and tool accounting independent of the converted response.
+func (a *ResponsesUsageAccumulator) FinishBuffered(buffered *dto.OpenAIResponsesResponse) *dto.Usage {
 	if a.finished {
 		return a.usage
 	}
@@ -326,7 +333,12 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 		a.tools.images.Commit(a.info)
 	}
 	if a.usage.CompletionTokens == 0 {
-		if output := a.outputText.String(); output != "" {
+		output := relayconvert.ExtractOutputTextFromResponses(buffered)
+		if output == "" {
+			// Tool arguments, refusals and interrupted streams can be delta-only.
+			output = a.outputText.String()
+		}
+		if output != "" {
 			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)
 			a.OutputEstimated = true
 			if native, ok := usageFromBillingUsage(a.usage); ok {
