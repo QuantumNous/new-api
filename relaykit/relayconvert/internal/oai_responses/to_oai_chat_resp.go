@@ -59,7 +59,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 		return nil, nil, errors.New("response is nil")
 	}
 
-	text := ExtractOutputTextFromResponses(resp)
+	text := extractOutputText(resp, false)
 	reasoning := ExtractReasoningTextFromResponses(resp)
 
 	usage := UsageFromResponsesUsage(resp.Usage)
@@ -243,7 +243,13 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 	return usage
 }
 
+// ExtractOutputTextFromResponses keeps the full fallback for callers that
+// estimate usage when the upstream omits it.
 func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return extractOutputText(resp, true)
+}
+
+func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoning bool) string {
 	if resp == nil || len(resp.Output) == 0 {
 		return ""
 	}
@@ -252,7 +258,7 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 
 	// Prefer assistant message outputs.
 	for _, out := range resp.Output {
-		if out.Type != "message" {
+		if out.Type != responsesOutputTypeMessage {
 			continue
 		}
 		if out.Role != "" && out.Role != "assistant" {
@@ -270,8 +276,14 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 		return sb.String()
 	}
 	for _, out := range resp.Output {
+		if !includeReasoning && out.Type == responsesOutputTypeReasoning {
+			continue
+		}
 		var outputText strings.Builder
 		for _, c := range out.Content {
+			if !includeReasoning && c.Type == "reasoning_text" {
+				continue
+			}
 			if c.Text != "" {
 				outputText.WriteString(c.Text)
 			}

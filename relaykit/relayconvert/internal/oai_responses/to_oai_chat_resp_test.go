@@ -92,6 +92,51 @@ func TestResponsesResponseToChatCompletionsPreservesTextAndToolCalls(t *testing.
 	assert.Equal(t, 7, usage.TotalTokens)
 }
 
+func TestResponsesReasoningIsNotChatContent(t *testing.T) {
+	reasoning := dto.ResponsesOutput{
+		Type:    responsesOutputTypeReasoning,
+		Content: []dto.ResponsesOutputContent{{Type: "reasoning_text", Text: "reasoning marker"}},
+	}
+	for _, tc := range []struct {
+		name, status, finish, wantText, wantEstimate string
+		extra                                        []dto.ResponsesOutput
+	}{
+		{name: "incomplete", status: "incomplete", finish: "length", wantEstimate: "reasoning marker"},
+		{
+			name: "tool call", status: "completed", finish: "tool_calls", wantEstimate: "reasoning marker",
+			extra: []dto.ResponsesOutput{
+				{Type: responsesOutputTypeFunctionCall, CallId: "call_1", Name: "lookup", Arguments: []byte("{}")},
+			},
+		},
+		{
+			name: "fallback text", status: "completed", finish: "stop",
+			wantText: "answer", wantEstimate: "reasoning marker\n\nplananswer",
+			extra: []dto.ResponsesOutput{
+				{Type: responsesOutputTypeMessage, Role: "assistant", Content: []dto.ResponsesOutputContent{
+					{Type: "reasoning_text", Text: "plan"},
+					{Type: "text", Text: "answer"},
+				}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &dto.OpenAIResponsesResponse{
+				Model:  "deepseek-flash",
+				Status: []byte(`"` + tc.status + `"`),
+				Output: append([]dto.ResponsesOutput{reasoning}, tc.extra...),
+			}
+			chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chatcmpl_1")
+			require.NoError(t, err)
+			require.Len(t, chat.Choices, 1)
+			choice := chat.Choices[0]
+			assert.Equal(t, tc.finish, choice.FinishReason)
+			assert.Equal(t, tc.wantText, choice.Message.StringContent())
+			assert.Equal(t, "reasoning marker", choice.Message.GetReasoningContent())
+			assert.Equal(t, tc.wantEstimate, ExtractOutputTextFromResponses(resp))
+		})
+	}
+}
+
 func TestResponsesResponseToChatCompletionsPreservesReasoningSummary(t *testing.T) {
 	resp := &dto.OpenAIResponsesResponse{
 		ID:     "resp_1",
