@@ -504,6 +504,8 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 	alias.ID = "new-id"
 	unknown := msg
 	unknown.ID = ""
+	overlap := tool
+	overlap.CallId = msg.ID
 	incomplete := tool
 	incomplete.Status = "incomplete"
 	broken := tool
@@ -513,11 +515,15 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 		last           dto.ResponsesOutput
 		terminal, want []dto.ResponsesOutput
 	}{
+		{"empty with reverse completion", tool, nil, []dto.ResponsesOutput{msg, tool}},
+		{"separate ID namespaces", overlap, []dto.ResponsesOutput{msg}, []dto.ResponsesOutput{msg, overlap}},
 		{"tool missing", tool, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final, tool}},
 		{"message missing", tool, []dto.ResponsesOutput{tool}, []dto.ResponsesOutput{msg, tool}},
 		{"call id matches", tool, []dto.ResponsesOutput{alias}, []dto.ResponsesOutput{msg, alias}},
 		{"complete", tool, []dto.ResponsesOutput{final, tool}, []dto.ResponsesOutput{final, tool}},
 		{"unidentified terminal", tool, []dto.ResponsesOutput{unknown}, []dto.ResponsesOutput{unknown}},
+		{"unfinished tool without terminal items", incomplete, nil, []dto.ResponsesOutput{msg}},
+		{"invalid arguments without terminal items", broken, nil, []dto.ResponsesOutput{msg}},
 		{"unfinished tool", incomplete, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
 		{"partial arguments", broken, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
 	} {
@@ -541,6 +547,23 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 		acc.SupplementResponseOutput(resp)
 		assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
 	})
+	for _, first := range []string{"", "fc"} {
+		t.Run("initial call id "+first, func(t *testing.T) {
+			acc := NewResponsesBufferedAccumulator()
+			added := tool
+			added.CallId = first
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemAdded, OutputIndex: intPointer(1), Item: &added})
+			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &tool})
+			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: []dto.ResponsesOutput{msg}}
+			acc.SupplementResponseOutput(resp)
+			want := []dto.ResponsesOutput{msg}
+			if first == "" {
+				want = append(want, tool)
+			}
+			assert.Equal(t, want, resp.Output)
+		})
+	}
 	for _, status := range []string{"failed", "incomplete", "cancelled", "completed"} {
 		t.Run(status+" without a confirmed tool", func(t *testing.T) {
 			acc := NewResponsesBufferedAccumulator()
@@ -553,6 +576,11 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"` + status + `"`), Output: []dto.ResponsesOutput{msg}}
 			acc.SupplementResponseOutput(resp)
 			assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
+			if status != "completed" {
+				resp.Output = nil
+				acc.SupplementResponseOutput(resp)
+				assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
+			}
 		})
 	}
 }

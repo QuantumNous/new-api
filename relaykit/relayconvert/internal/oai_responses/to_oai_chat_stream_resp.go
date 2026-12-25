@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -698,6 +699,7 @@ type ResponsesBufferedAccumulator struct {
 }
 
 type responsesBufferedItem struct {
+	OutputIndex         *int
 	Done                *dto.ResponsesOutput
 	Type                string
 	ID                  string
@@ -822,24 +824,27 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 	if a == nil || resp == nil {
 		return
 	}
+	status := resp.StatusString()
+	canRestore := !a.ambiguousOutput && (status == "" || status == "completed")
 	if len(resp.Output) == 0 {
-		resp.Output = a.BuildOutput()
+		// Keep partial text, but never promote failed or malformed calls to
+		// executable output. Some compatible streams only provide deltas.
+		resp.Output = slices.DeleteFunc(a.BuildOutput(), func(out dto.ResponsesOutput) bool {
+			return isResponsesToolOutputType(out.Type) && (!canRestore || !completedBufferedOutput(&out))
+		})
 		return
 	}
-	if a.ambiguousOutput || len(resp.Output) >= len(a.outputIndexToItemIdx) || resp.StatusString() != "completed" {
+	if !canRestore || len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
 		return
 	}
 
 	// A partial terminal list must be an ordered subsequence of known items.
 	// Keep its values authoritative, and never guess where to place a call.
 	merged := make([]dto.ResponsesOutput, 0, len(a.outputIndexToItemIdx))
-	seen := make(map[string]bool)
+	seenIDs := make(map[string]bool)
+	seenCalls := make(map[string]bool)
 	next := 0
-	for _, index := range slices.Sorted(maps.Keys(a.outputIndexToItemIdx)) {
-		item := a.items[a.outputIndexToItemIdx[index]]
-		if index < 0 || item == nil {
-			return
-		}
+	for _, item := range a.orderedItems() {
 		out := item.Done
 		matched := false
 		if next < len(resp.Output) {
@@ -855,13 +860,14 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 		if !matched && !completedBufferedOutput(out) {
 			continue
 		}
-		if seen[out.ID] || seen[out.CallId] {
+		if seenIDs[out.ID] || seenCalls[out.CallId] {
 			return
 		}
-		for _, key := range []string{out.ID, out.CallId} {
-			if key != "" {
-				seen[key] = true
-			}
+		if out.ID != "" {
+			seenIDs[out.ID] = true
+		}
+		if out.CallId != "" {
+			seenCalls[out.CallId] = true
 		}
 		merged = append(merged, *out)
 	}
@@ -888,12 +894,25 @@ func completedBufferedOutput(out *dto.ResponsesOutput) bool {
 	return false
 }
 
+// Preserve arrival order when an upstream omits indexes. Never allocate
+// by the largest provider-supplied index.
+func (a *ResponsesBufferedAccumulator) orderedItems() []*responsesBufferedItem {
+	if a.ambiguousOutput || len(a.outputIndexToItemIdx) != len(a.items) {
+		return a.items
+	}
+	ordered := make([]*responsesBufferedItem, 0, len(a.items))
+	for _, index := range slices.Sorted(maps.Keys(a.outputIndexToItemIdx)) {
+		ordered = append(ordered, a.items[a.outputIndexToItemIdx[index]])
+	}
+	return ordered
+}
+
 func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 	if a == nil {
 		return nil
 	}
 	out := make([]dto.ResponsesOutput, 0, len(a.items))
-	for _, item := range a.items {
+	for _, item := range a.orderedItems() {
 		if item == nil {
 			continue
 		}
@@ -930,8 +949,11 @@ func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 			output := dto.ResponsesOutput{
 				Type:   item.Type,
 				ID:     tool.ItemID,
-				CallId: tool.CallID,
+				CallId: cmp.Or(tool.CallID, tool.ItemID),
 				Name:   tool.Name,
+			}
+			if item.Done != nil {
+				output.Status = item.Done.Status
 			}
 			if item.Type == responsesOutputTypeCustomToolCall {
 				output.Input = payloadRaw
@@ -977,6 +999,10 @@ func (a *ResponsesBufferedAccumulator) applyItemMetadata(idx int, item *response
 		item.Done = event.Item
 	}
 	if event.OutputIndex != nil {
+		if *event.OutputIndex < 0 || (item.OutputIndex != nil && *item.OutputIndex != *event.OutputIndex) {
+			a.ambiguousOutput = true
+		}
+		item.OutputIndex = event.OutputIndex
 		a.outputIndexToItemIdx[*event.OutputIndex] = idx
 	}
 	if itemID := responseStreamEventItemID(event); itemID != "" {
@@ -1043,12 +1069,10 @@ func (a *ResponsesBufferedAccumulator) applyToolMetadata(tool *responsesBuffered
 		tool.ItemID = itemID
 	}
 	if callID := strings.TrimSpace(event.Item.CallId); callID != "" {
-		if tool.CallID != "" && tool.CallID != tool.ItemID && tool.CallID != callID {
+		if tool.CallID != "" && tool.CallID != callID {
 			a.ambiguousOutput = true
 		}
 		tool.CallID = callID
-	} else if tool.CallID == "" {
-		tool.CallID = strings.TrimSpace(event.Item.ID)
 	}
 	if name := strings.TrimSpace(event.Item.Name); name != "" {
 		tool.Name = name
