@@ -81,23 +81,104 @@ func (h *heldRequests) finish(name string, success bool) int {
 	return <-done
 }
 
-// A success that completes after its own hold aged out of the window must not
-// push out another request's live hold or a counted success.
+// A success that completes after its window has passed is still counted, and
+// recording it must not push out another request's live hold. The Redis clock
+// is fixed for the whole sequence.
 func TestModelRedisRateLimitLateSuccessKeepsLiveReservations(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	useRateLimitMiniRedis(t)
+	redisServer, _ := useRateLimitMiniRedis(t)
 	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
-	h := newHeldRequests(redisRateLimitHandler(subject, 1, 0, 2))
+	h := newHeldRequests(redisRateLimitHandler(subject, 60, 0, 2))
 
+	t0 := time.Now()
+	redisServer.SetTime(t0)
 	h.start(t, "a")
-	time.Sleep(1100 * time.Millisecond) // a's hold leaves the 1 s window
+	redisServer.SetTime(t0.Add(61 * time.Second)) // a has run longer than the window
 	h.start(t, "b")
-	h.start(t, "c")
 	assert.Equal(t, http.StatusOK, h.finish("a", true))
-	assert.Equal(t, http.StatusOK, h.finish("c", false))
-	// a's success and b's hold fill the limit of 2.
+	// a's late success and b's hold fill the limit of 2.
 	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(h.router, "/d", "127.0.0.1:1000").Code)
-	assert.Equal(t, http.StatusOK, h.finish("b", true))
+	assert.Equal(t, http.StatusOK, h.finish("b", false))
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/e", "127.0.0.1:1000").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(h.router, "/f", "127.0.0.1:1000").Code)
+}
+
+// A request that runs longer than the window keeps its hold, as the memory
+// limiter does. A hold that is never resolved is dropped after the stale-hold
+// bound, so an instance that dies mid-request cannot block the key for good.
+func TestModelRedisRateLimitKeepsActiveHoldsPastWindow(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	redisServer, _ := useRateLimitMiniRedis(t)
+	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+	h := newHeldRequests(redisRateLimitHandler(subject, 60, 0, 1))
+
+	t0 := time.Now()
+	redisServer.SetTime(t0)
+	h.start(t, "a")
+	redisServer.SetTime(t0.Add(61 * time.Second))
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code,
+		"a is still running, so its hold still counts")
+	assert.Equal(t, http.StatusOK, h.finish("a", true))
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(h.router, "/c", "127.0.0.1:1000").Code,
+		"a's success counts from its completion")
+	redisServer.SetTime(t0.Add(123 * time.Second))
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/d", "127.0.0.1:1000").Code)
+
+	// An abandoned hold: admitted, never completed.
+	abandoned := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+	h = newHeldRequests(redisRateLimitHandler(abandoned, 60, 0, 1))
+	redisServer.SetTime(t0)
+	h.start(t, "lost")
+	redisServer.SetTime(t0.Add(30 * time.Minute))
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(h.router, "/x", "127.0.0.1:1000").Code)
+	redisServer.SetTime(t0.Add(time.Hour + time.Second))
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/y", "127.0.0.1:1000").Code,
+		"a hold older than the stale-hold bound no longer counts")
+	redisServer.SetTime(t0.Add(time.Hour + 2*time.Second))
+	h.finish("lost", false)
+}
+
+// A retried completion keeps the first completion time, so a replay cannot
+// keep a success inside the window for longer.
+func TestModelRedisRateLimitCompletionReplayKeepsFirstTime(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	redisServer, _ := useRateLimitMiniRedis(t)
+	proxy, addr := startDropReplyProxy(t, redisServer.Addr())
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = client.Close() })
+	common.RDB = client
+	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+	h := newHeldRequests(redisRateLimitHandler(subject, 60, 0, 1))
+
+	t0 := time.Now()
+	redisServer.SetTime(t0)
+	h.start(t, "a")
+	proxy.onDrop = func() { redisServer.SetTime(t0.Add(3 * time.Second)) }
+	proxy.armed.Store(true)
+	assert.Equal(t, http.StatusOK, h.finish("a", true))
+	require.EqualValues(t, 1, proxy.drops.Load(), "the completion reply was dropped")
+	redisServer.SetTime(t0.Add(61 * time.Second))
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code,
+		"a's success left the window 60 s after its first completion")
+}
+
+// When the admission EVAL ran in Redis but its reply was lost and not retried,
+// the handler answers 500 and must not leave the hold behind.
+func TestModelRedisRateLimitReleasesHoldOnAdmissionError(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	redisServer, _ := useRateLimitMiniRedis(t)
+	proxy, addr := startDropReplyProxy(t, redisServer.Addr())
+	client := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	common.RDB = client
+	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+	h := newHeldRequests(redisRateLimitHandler(subject, 60, 0, 1))
+
+	proxy.armed.Store(true)
+	assert.Equal(t, http.StatusInternalServerError, performRateLimitRequest(h.router, "/a", "127.0.0.1:1000").Code)
+	require.EqualValues(t, 1, proxy.drops.Load())
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code,
+		"the failed admission left no hold")
 }
 
 // The window is judged by the Redis server clock, the one clock every
@@ -124,6 +205,7 @@ type dropReplyProxy struct {
 	target string
 	armed  atomic.Bool
 	drops  atomic.Int64
+	onDrop func() // runs after a dropped reply, before the connection closes
 }
 
 func startDropReplyProxy(t *testing.T, target string) (*dropReplyProxy, string) {
@@ -166,6 +248,9 @@ func (p *dropReplyProxy) serve(client net.Conn) {
 		}
 		if strings.Contains(strings.ToUpper(cmd.String()), "EVAL") && p.armed.CompareAndSwap(true, false) {
 			p.drops.Add(1)
+			if p.onDrop != nil {
+				p.onDrop()
+			}
 			return
 		}
 		if _, err := client.Write(reply.Bytes()); err != nil {

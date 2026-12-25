@@ -26,22 +26,23 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 	t.Cleanup(func() { time.Local = previousLocation })
 
 	ctx := context.Background()
-	recordKey := "rateLimit:model-utc-record"
-	id, allowed, err := reserveRedisSuccessSlot(ctx, redisClient, recordKey, 2, 60)
+	recordKeys := []string{"rateLimit:model-utc-record", "rateLimit:model-utc-record-holds"}
+	id, allowed, err := reserveRedisSuccessSlot(ctx, redisClient, recordKeys, 2, 60)
 	require.NoError(t, err)
 	require.True(t, allowed)
-	completeRedisSuccessSlot(ctx, redisClient, recordKey, id, true)
-	score, err := redisClient.ZScore(ctx, recordKey, id).Result()
+	completeRedisSuccessSlot(ctx, redisClient, recordKeys, id, true)
+	score, err := redisClient.ZScore(ctx, recordKeys[0], id).Result()
 	require.NoError(t, err)
 	assert.WithinDuration(t, time.Now(), time.UnixMilli(int64(score)), 2*time.Second)
 
-	checkKey := "rateLimit:model-utc-check"
+	checkKeys := []string{"rateLimit:model-utc-check", "rateLimit:model-utc-check-holds"}
+	checkKey := checkKeys[0]
 	withinWindow := float64(time.Now().Add(-30 * time.Second).UnixMilli())
 	_, err = redisServer.ZAdd(checkKey, withinWindow, "earlier-a")
 	require.NoError(t, err)
 	_, err = redisServer.ZAdd(checkKey, withinWindow, "earlier-b")
 	require.NoError(t, err)
-	_, allowed, err = reserveRedisSuccessSlot(ctx, redisClient, checkKey, 2, 60)
+	_, allowed, err = reserveRedisSuccessSlot(ctx, redisClient, checkKeys, 2, 60)
 	require.NoError(t, err)
 	assert.False(t, allowed, "an existing success inside the window must remain limited on a non-UTC host")
 }
