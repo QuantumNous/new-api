@@ -11,7 +11,7 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Checkout the event commit in both jobs. A PR merge ref can disappear while
+# Checkout the event commit in each job. A PR merge ref can disappear while
 # queued runs start, and a base branch can advance after the merge event.
 jobs:
   backend:
@@ -77,11 +77,46 @@ jobs:
       - name: Test root, relaykit, tokenkit, and pluginkit modules
         run: make test
 
-  frontend:
-    name: Frontend typecheck and test
+  frontend-changes:
+    name: Check frontend inputs
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+
+      - name: Compare the merge result with its base
+        id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A rebase merge can span several commits. Only skip when the
+          # first-parent diff covers the entire PR, including the shared fixture.
+          if [[ "$(git rev-parse HEAD^1)" == "$BASE_SHA" ]] &&
+             git diff --quiet HEAD^1 HEAD -- \
+               web/ pkg/billingexpr/testdata/frontend_simulation.json .github/workflows/ci.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  frontend:
+    name: Frontend typecheck and test
+    needs: frontend-changes
+    if: needs.frontend-changes.outputs.changed == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         working-directory: web
@@ -102,7 +137,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Typecheck
+        if: matrix.shard == 1
         run: bun check -b
 
       - name: Test
-        run: bun run test
+        run: bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
