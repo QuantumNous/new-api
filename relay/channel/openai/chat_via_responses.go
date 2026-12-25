@@ -36,6 +36,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if apiErr := decodeResponsesResponse(info, resp.StatusCode, body, &responsesResp); apiErr != nil {
 		return nil, apiErr
 	}
+	if responsesResp.FailureType() == dto.ResponsesEventCancelled {
+		return nil, cancelledResponsesError()
+	}
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
@@ -130,8 +133,16 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	return usage, nil
 }
 
+// A cancelled generation must not be restarted on another channel.
+func cancelledResponsesError() *types.NewAPIError {
+	return types.NewOpenAIError(fmt.Errorf("upstream response cancelled"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+}
+
 func responsesStreamAPIError(event *dto.ResponsesStreamResponse) *types.NewAPIError {
 	kind := event.FailureType()
+	if kind == dto.ResponsesEventCancelled {
+		return cancelledResponsesError()
+	}
 	detail := types.OpenAIError{Code: event.Code, Message: event.Message, Param: event.Param}
 	if event.Response != nil {
 		if nested := event.Response.GetOpenAIError(); nested != nil && (nested.Type != "" || nested.Message != "") {
@@ -275,6 +286,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				failedUsage = streamResp.Response.Usage
 			}
 			streamErr = responsesStreamAPIError(streamResp)
+			// The accumulator already recorded this terminal. Stop(err) would
+			// overwrite cancellation with a transport failure.
+			if info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCancelled) {
+				sr.Done()
+				return
+			}
 			stopStream(sr, streamErr)
 			return
 		}
@@ -295,7 +312,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	info.StreamStatus.RequireTerminal()
 
 	if streamErr != nil {
-		if !upstreamFailed || state.UsageText() == "" {
+		// UsageText may be populated by an intermediate Chat step while the
+		// final protocol (e.g. Gemini) has not emitted a single candidate.
+		if !upstreamFailed || !sentClientOutput || state.UsageText() == "" {
 			if sentClientOutput {
 				// A role-only event commits the stream but is not billable output.
 				// Keep the failure/refund path without retrying a started response.

@@ -688,18 +688,49 @@ type ResponsesStreamResponse struct {
 	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
 }
 
-// FailureType identifies the standard error event and its legacy variants.
-// A failed status under any other event is a failure, not a successful end.
+const ResponsesEventCancelled = "response.cancelled"
+
+// Canonicalize the alternate spelling without rewriting the wire payload.
+func (e *ResponsesStreamResponse) eventType() string {
+	if e.Type == "response.canceled" {
+		return ResponsesEventCancelled
+	}
+	return e.Type
+}
+
+// IsTerminal reports a response lifecycle event that carries the final snapshot.
+// Standalone error envelopes are handled separately by the transport.
+func (e *ResponsesStreamResponse) IsTerminal() bool {
+	if e == nil {
+		return false
+	}
+	switch e.eventType() {
+	case "response.completed", "response.done", "response.incomplete", "response.failed", ResponsesEventCancelled:
+		return true
+	}
+	return false
+}
+
+// FailureType returns the non-success event that must stop conversion.
+// Cancellation must keep its distinct outcome and never replay pending tools.
 func (e *ResponsesStreamResponse) FailureType() string {
 	if e == nil {
 		return ""
 	}
-	switch e.Type {
-	case "error", "response.error", "response.failed":
-		return e.Type
+	switch kind := e.eventType(); kind {
+	case "error", "response.error", "response.failed", ResponsesEventCancelled:
+		return kind
 	}
-	if e.Response.StatusString() == "failed" {
+	return e.Response.FailureType()
+}
+
+// FailureType maps a terminal response snapshot to its equivalent stream error.
+func (o *OpenAIResponsesResponse) FailureType() string {
+	switch o.StatusString() {
+	case "failed":
 		return "error"
+	case "cancelled", "canceled":
+		return ResponsesEventCancelled
 	}
 	return ""
 }

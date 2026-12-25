@@ -436,6 +436,81 @@ func TestOaiResponsesToChatStreamHandlerStopsOnErrorAfterOutput(t *testing.T) {
 	}
 }
 
+func TestResponsesFailureBeforeGeminiOutput(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const (
+		created = `data: {"type":"response.created","response":{"id":"r","model":"gpt-test"}}` + "\n\n"
+		call    = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"call","name":"read"}}` + "\n\n"
+		args    = `data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}` + "\n\n"
+		think   = `data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"plan"}` + "\n\n"
+	)
+	for _, tc := range []struct{ name, pending, failure string }{
+		{"pending tool", call + args, `{"type":"response.failed","response":{"status":"failed","usage":{"input_tokens":8,"output_tokens":3,"total_tokens":11}}}`},
+		{"hidden reasoning", think, `{"type":"error","code":"server_error","message":"unavailable"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, created+tc.pending+"data: "+tc.failure+"\n\n", true)
+			info.RelayFormat = types.RelayFormatGemini
+			usage, err := OaiResponsesToChatStreamHandler(c, info, resp)
+			require.NotNil(t, err)
+			assert.False(t, types.IsSkipRetryError(err))
+			assert.Nil(t, usage)
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, w.Body.String())
+			assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
+			if tc.pending == call+args {
+				require.NotNil(t, info.Generation.Usage)
+				assert.Equal(t, 11, info.Generation.Usage.TotalTokens)
+			}
+		})
+	}
+}
+
+func TestResponsesCancellationNeverReplaysTools(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const item = `{"type":"function_call","status":"completed","id":"fc","call_id":"c","name":"read","arguments":"{}"}`
+	const call = `data: {"type":"response.output_item.done","output_index":0,"item":` + item + "}\n\n"
+	t.Run("JSON", func(t *testing.T) {
+		c, w, resp, info := newResponsesChatTestContext(t, `{"status":"cancelled","output":[`+item+`]}`, false)
+		resp.Header.Set("Content-Type", "application/json")
+		usage, err := OaiResponsesToChatHandler(c, info, resp)
+		require.NotNil(t, err)
+		assert.True(t, types.IsSkipRetryError(err))
+		assert.Nil(t, usage)
+		assert.Empty(t, w.Body.String())
+	})
+	for _, tc := range []struct{ name, terminal string }{
+		{"cancelled", `{"type":"response.cancelled","response":{"status":"cancelled","output":[]}}`},
+		{"canceled", `{"type":"response.canceled"}`},
+		{"nested", `{"type":"response.done","response":{"status":"canceled","output":[]}}`},
+	} {
+		for _, stream := range []bool{false, true} {
+			name := "buffered"
+			handle := OaiResponsesToChatBufferedStreamHandler
+			if stream {
+				name = "gemini"
+				handle = OaiResponsesToChatStreamHandler
+			}
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				c, w, resp, info := newResponsesChatTestContext(t, call+"data: "+tc.terminal+"\n\n", stream)
+				if stream {
+					info.RelayFormat = types.RelayFormatGemini
+				}
+				usage, err := handle(c, info, resp)
+				require.NotNil(t, err)
+				assert.True(t, types.IsSkipRetryError(err))
+				assert.Nil(t, usage)
+				assert.Empty(t, w.Body.String())
+				assert.Equal(t, "cancelled", info.StreamStatus.ResponseOutcome())
+			})
+		}
+	}
+}
+
 func TestOaiResponsesToChatStreamHandlerRejectsRetryAfterStart(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

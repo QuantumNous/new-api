@@ -282,13 +282,15 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	if responsesRejected(event.Response) {
 		a.info.PerformanceBusinessRejection = true
 	}
-	switch event.Type {
-	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+	if event.IsTerminal() {
 		if event.Response != nil && a.outputText.Len() == 0 {
 			// Some upstreams carry the output only on the terminal event.
 			a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
 		}
 		a.tools.observeTerminal(a.info, event.Response, raw)
+		return
+	}
+	switch event.Type {
 	case "response.output_text.delta", "response.function_call_arguments.delta",
 		"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
 		// Every delta kind here is generated output that upstream bills as
@@ -347,7 +349,11 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	if info == nil || info.StreamStatus == nil || event == nil {
 		return
 	}
-	if event.IsFailure() {
+	if kind := event.FailureType(); kind != "" {
+		if kind == dto.ResponsesEventCancelled {
+			info.StreamStatus.MarkCancelled()
+			return
+		}
 		code, errorType := event.Code, ""
 		if event.Response != nil {
 			if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil {
@@ -368,8 +374,6 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 			reason = event.Response.IncompleteDetails.Reason
 		}
 		info.StreamStatus.MarkIncomplete(reason)
-	case event.Type == "response.cancelled" || event.Type == "response.canceled" || responseStatus == "cancelled":
-		info.StreamStatus.MarkCancelled()
 	case event.Type == "response.completed" || event.Type == "response.done" || responseStatus == "completed":
 		info.StreamStatus.MarkCompleted()
 	}
