@@ -685,16 +685,17 @@ func (s *ResponsesToChatStreamState) keyForEvent(event *dto.ResponsesStreamRespo
 }
 
 type ResponsesBufferedAccumulator struct {
-	ambiguousOutput      bool
-	items                []*responsesBufferedItem
-	outputIndexToItemIdx map[int]int
-	itemIDToItemIdx      map[string]int
-	lastUnindexedItemIdx int
-	tools                []*responsesBufferedTool
-	outputIndexToToolIdx map[int]int
-	itemIDToToolIdx      map[string]int
-	pendingByOutputIndex map[int]string
-	pendingByItemID      map[string]string
+	SkipCustomToolRecovery bool
+	ambiguousOutput        bool
+	items                  []*responsesBufferedItem
+	outputIndexToItemIdx   map[int]int
+	itemIDToItemIdx        map[string]int
+	lastUnindexedItemIdx   int
+	tools                  []*responsesBufferedTool
+	outputIndexToToolIdx   map[int]int
+	itemIDToToolIdx        map[string]int
+	pendingByOutputIndex   map[int]string
+	pendingByItemID        map[string]string
 }
 
 type responsesBufferedItem struct {
@@ -835,7 +836,7 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 		output := a.BuildOutput()
 		allowTools := !a.ambiguousOutput && !conflictingOutputIDs(output)
 		resp.Output = slices.DeleteFunc(output, func(out dto.ResponsesOutput) bool {
-			return isResponsesToolOutputType(out.Type) && (!allowTools || !recoverableBufferedOutput(&out, status))
+			return isResponsesToolOutputType(out.Type) && (!allowTools || !a.recoverableBufferedOutput(&out, status))
 		})
 		return
 	}
@@ -863,7 +864,7 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 				next++
 			}
 		}
-		if !matched && !recoverableBufferedOutput(out, status) {
+		if !matched && !a.recoverableBufferedOutput(out, status) {
 			continue
 		}
 		merged = append(merged, *out)
@@ -897,7 +898,7 @@ func conflictingOutputIDs(output []dto.ResponsesOutput) bool {
 	return false
 }
 
-func recoverableBufferedOutput(out *dto.ResponsesOutput, responseStatus string) bool {
+func (a *ResponsesBufferedAccumulator) recoverableBufferedOutput(out *dto.ResponsesOutput, responseStatus string) bool {
 	if out == nil || (strings.TrimSpace(out.ID) == "" && strings.TrimSpace(out.CallId) == "") {
 		return false
 	}
@@ -912,14 +913,25 @@ func recoverableBufferedOutput(out *dto.ResponsesOutput, responseStatus string) 
 	}
 	switch out.Type {
 	case responsesOutputTypeMessage:
-		return (out.Role == "" || out.Role == "assistant") && len(out.Content) > 0
+		if (out.Role != "" && out.Role != "assistant") || len(out.Content) == 0 {
+			return false
+		}
+		// Optional recovery must not make a valid terminal reply unconvertible.
+		for _, content := range out.Content {
+			for _, annotation := range content.Annotations {
+				if _, err := responseAnnotationToChat(annotation); err != nil {
+					return false
+				}
+			}
+		}
+		return true
 	case responsesOutputTypeReasoning:
 		return len(out.Content) > 0 || len(out.Summary) > 0
 	case responsesOutputTypeFunctionCall:
 		args := kitutil.StringToByteSlice(out.ArgumentsString())
 		return strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(args) == "object" && kitutil.Valid(args)
 	case responsesOutputTypeCustomToolCall:
-		return strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
+		return !a.SkipCustomToolRecovery && strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
 	}
 	return false
 }
@@ -1027,6 +1039,12 @@ func (a *ResponsesBufferedAccumulator) applyItemMetadata(idx int, item *response
 	}
 	if event.Type == responsesEventOutputItemDone && event.Item != nil {
 		item.Done = event.Item
+		if item.ToolIndex >= 0 && strings.TrimSpace(event.Item.CallId) == "" {
+			// Preserve an explicitly announced ID without mutating the event.
+			done := *event.Item
+			done.CallId = a.tools[item.ToolIndex].CallID
+			item.Done = &done
+		}
 	}
 	if event.OutputIndex != nil {
 		if *event.OutputIndex < 0 || (item.OutputIndex != nil && *item.OutputIndex != *event.OutputIndex) {

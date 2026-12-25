@@ -415,6 +415,14 @@ type OpenAIResponsesResponse struct {
 	Metadata           json.RawMessage    `json:"metadata"`
 }
 
+// MarkIncomplete gives the terminal event precedence over a missing, null
+// or contradictory completed status without turning failures into successes.
+func (o *OpenAIResponsesResponse) MarkIncomplete() {
+	if status := o.StatusString(); status == "" || status == "completed" {
+		o.Status = []byte(`"incomplete"`)
+	}
+}
+
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
 func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)

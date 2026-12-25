@@ -58,6 +58,8 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	info.StreamStatus.RequireTerminal()
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
+	// Only Chat can return a custom invocation and its result as custom.
+	accumulator.SkipCustomToolRecovery = info.RelayFormat != types.RelayFormatOpenAI
 	billing := service.NewResponsesUsageAccumulator(info)
 	defer billing.Finish()
 	var finalResponse *dto.OpenAIResponsesResponse
@@ -93,9 +95,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 				if finalResponse == nil {
 					finalResponse = &dto.OpenAIResponsesResponse{}
 				}
-				if len(finalResponse.Status) == 0 {
-					finalResponse.Status = []byte(`"incomplete"`)
-				}
+				finalResponse.MarkIncomplete()
 			}
 		case "response.failed", "response.error":
 			if streamResp.Response != nil {

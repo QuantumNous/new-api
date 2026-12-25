@@ -570,6 +570,31 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 		acc.SupplementResponseOutput(resp)
 		assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
 	})
+	t.Run("done retains the announced call ID", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		done := tool
+		done.CallId = ""
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemAdded, OutputIndex: intPointer(1), Item: &tool})
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &done})
+		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: []dto.ResponsesOutput{msg}}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{msg, tool}, resp.Output)
+		assert.Empty(t, done.CallId)
+	})
+	t.Run("bad annotation cannot invalidate terminal output", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		bad := msg
+		bad.Content = []dto.ResponsesOutputContent{{Type: "output_text", Text: "extra", Annotations: []any{"bad"}}}
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &bad})
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &tool})
+		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: []dto.ResponsesOutput{tool}}
+		acc.SupplementResponseOutput(resp)
+		chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chat")
+		require.NoError(t, err)
+		require.Len(t, chat.Choices, 1)
+		assert.Len(t, chat.Choices[0].Message.ParseToolCalls(), 1)
+	})
 	t.Run("effective call IDs collide", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()
 		fallback := tool
