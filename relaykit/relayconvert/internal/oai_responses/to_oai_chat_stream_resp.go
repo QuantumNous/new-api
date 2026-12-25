@@ -793,6 +793,11 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 				tool.Arguments.Reset()
 				tool.Arguments.WriteString(args)
 			}
+		case event.OutputIndex != nil && responseStreamEventItemID(event) != "":
+			// Unknown and hosted items can anchor the terminal order. Keep
+			// only the identity, never replay their payload as a new call.
+			anchor := dto.ResponsesStreamResponse{OutputIndex: event.OutputIndex, ItemID: responseStreamEventItemID(event)}
+			a.ensureItem(&anchor, event.Item.Type)
 		}
 	case responsesEventFunctionArgsDelta, responsesEventCustomToolInputDelta:
 		if idx, ok := a.findToolIndex(event); ok {
@@ -824,21 +829,20 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 		return
 	}
 	status := resp.StatusString()
-	allowTools := !a.ambiguousOutput && (status == "" || status == "completed")
 	if len(resp.Output) == 0 {
 		// Keep partial text, but never promote failed or malformed calls to
 		// executable output. Some compatible streams only provide deltas.
 		output := a.BuildOutput()
-		allowTools = allowTools && !conflictingOutputIDs(output)
+		allowTools := !a.ambiguousOutput && !conflictingOutputIDs(output)
 		resp.Output = slices.DeleteFunc(output, func(out dto.ResponsesOutput) bool {
-			return isResponsesToolOutputType(out.Type) && (!allowTools || !completedBufferedOutput(&out))
+			return isResponsesToolOutputType(out.Type) && (!allowTools || !recoverableBufferedOutput(&out, status))
 		})
 		return
 	}
 	if a.ambiguousOutput || len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
 		return
 	}
-	if !allowTools && status != "incomplete" {
+	if status != "" && status != "completed" && status != "incomplete" {
 		return
 	}
 
@@ -859,7 +863,7 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 				next++
 			}
 		}
-		if !matched && (!completedBufferedOutput(out) || (!allowTools && isResponsesToolOutputType(out.Type))) {
+		if !matched && !recoverableBufferedOutput(out, status) {
 			continue
 		}
 		merged = append(merged, *out)
@@ -893,8 +897,17 @@ func conflictingOutputIDs(output []dto.ResponsesOutput) bool {
 	return false
 }
 
-func completedBufferedOutput(out *dto.ResponsesOutput) bool {
-	if out == nil || (out.Status != "" && out.Status != "completed") || (strings.TrimSpace(out.ID) == "" && strings.TrimSpace(out.CallId) == "") {
+func recoverableBufferedOutput(out *dto.ResponsesOutput, responseStatus string) bool {
+	if out == nil || (strings.TrimSpace(out.ID) == "" && strings.TrimSpace(out.CallId) == "") {
+		return false
+	}
+	// An incomplete response may still contain useful text, but it must
+	// never gain an executable tool call from the buffer.
+	if responseStatus != "" && responseStatus != "completed" && isResponsesToolOutputType(out.Type) {
+		return false
+	}
+	partialText := responseStatus == "incomplete" && out.Type == responsesOutputTypeMessage && out.Status == "incomplete"
+	if out.Status != "" && out.Status != "completed" && !partialText {
 		return false
 	}
 	switch out.Type {

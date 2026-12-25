@@ -538,16 +538,37 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 			assert.Equal(t, tc.want, resp.Output)
 		})
 	}
-	t.Run("incomplete terminal keeps completed text only", func(t *testing.T) {
+	t.Run("incomplete terminal preserves readable output only", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()
+		partial := msg
+		partial.ID, partial.Status = "partial", "incomplete"
 		tail := final
 		tail.ID = "tail"
-		for i, item := range []dto.ResponsesOutput{msg, tool, tail} {
+		for i, item := range []dto.ResponsesOutput{msg, tool, partial, tail} {
 			acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(i), Item: &item})
 		}
 		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"incomplete"`), Output: []dto.ResponsesOutput{tail}}
 		acc.SupplementResponseOutput(resp)
-		assert.Equal(t, []dto.ResponsesOutput{msg, tail}, resp.Output)
+		assert.Equal(t, []dto.ResponsesOutput{msg, partial, tail}, resp.Output)
+		chat, _, err := ResponsesResponseToChatCompletionsResponse(resp, "chat")
+		require.NoError(t, err)
+		require.Len(t, chat.Choices, 1)
+		assert.Equal(t, "length", chat.Choices[0].FinishReason)
+		assert.Empty(t, chat.Choices[0].Message.ParseToolCalls())
+	})
+	t.Run("hosted item requires an order anchor", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		search := dto.ResponsesOutput{Type: dto.BuildInCallWebSearchCall, ID: "ws"}
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &msg})
+		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Output: []dto.ResponsesOutput{search}}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{search}, resp.Output)
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &search})
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{search, msg}, resp.Output)
+		resp.Output = []dto.ResponsesOutput{msg}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{msg}, resp.Output)
 	})
 	t.Run("effective call IDs collide", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()
