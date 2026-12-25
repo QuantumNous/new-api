@@ -89,6 +89,7 @@ func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state 
 	}
 
 	if event.IsFailure() {
+		state.applyResponseMetadata(event.Response)
 		state.finalized = true
 		return nil, fmt.Errorf("responses stream error: %s", event.Type)
 	}
