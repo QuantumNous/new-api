@@ -73,6 +73,7 @@ type ClaudeConvertInfo struct {
 	FinishReason     string
 	Done             bool
 
+	ToolBufferBytes        int
 	ToolCallBaseIndex      int
 	ToolCallMaxIndexOffset int
 	ToolCalls              []*ClaudeStreamToolCall
@@ -85,6 +86,8 @@ type ClaudeConvertInfo struct {
 // block indexes are separate domains, so the mapping must remain explicit.
 type ClaudeStreamToolCall struct {
 	BlockIndex       int
+	UpstreamIndex    *int
+	Arguments        strings.Builder
 	ID               string
 	Name             string
 	PendingArguments string

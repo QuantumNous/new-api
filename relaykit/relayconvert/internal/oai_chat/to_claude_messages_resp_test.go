@@ -428,3 +428,120 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+func claudeToolChunk(t *testing.T, info *convmeta.Values, data string) []*dto.ClaudeResponse {
+	t.Helper()
+	var choice dto.ChatCompletionsStreamResponseChoice
+	require.NoError(t, kitutil.UnmarshalJsonStr(data, &choice))
+	info.IncrSendResponseCount()
+	chunk := &dto.ChatCompletionsStreamResponse{Choices: []dto.ChatCompletionsStreamResponseChoice{choice}}
+	if choice.FinishReason != nil {
+		chunk.Usage = &dto.Usage{PromptTokens: 5, CompletionTokens: 3}
+	}
+	return StreamResponseOpenAI2Claude(chunk, info)
+}
+
+func TestClaudeStreamingMixedToolCalls(t *testing.T) {
+	info := &convmeta.Values{}
+	first := claudeToolChunk(t, info, `{"delta":{"reasoning_content":"think","content":"answer","tool_calls":[{"index":4,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":"}}]}}`)
+	require.Len(t, first, 9)
+	assert.Equal(t, "message_start", first[0].Type)
+	for i, kind := range []string{"thinking", "text", "tool_use"} {
+		start := first[1+3*i]
+		require.Equal(t, "content_block_start", start.Type)
+		assert.Equal(t, i, start.GetIndex())
+		assert.Equal(t, kind, start.ContentBlock.Type)
+		assert.Equal(t, "content_block_delta", first[2+3*i].Type)
+	}
+	assert.Equal(t, "think", *first[2].Delta.Thinking)
+	assert.Equal(t, "answer", *first[5].Delta.Text)
+	assert.Equal(t, `{"q":`, *first[8].Delta.PartialJson)
+	assert.Empty(t, claudeToolChunk(t, info, `{"delta":{"content":"\n"}}`))
+	last := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":4,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}`)
+	require.Len(t, last, 4)
+	assert.Equal(t, "1}", *last[0].Delta.PartialJson)
+	assert.Equal(t, 2, last[0].GetIndex())
+	assert.Equal(t, "content_block_stop", last[1].Type)
+	assert.Equal(t, "tool_use", *last[2].Delta.StopReason)
+	assert.Equal(t, "message_stop", last[3].Type)
+}
+
+func TestClaudeStreamingToolIdentity(t *testing.T) {
+	info := &convmeta.Values{}
+	first := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"a"}},{"id":"call_b","function":{"name":"b"}}]}}`)
+	require.Len(t, first, 3)
+	second := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"id":"call_b","function":{"arguments":"{}"}}]}}`)
+	require.Len(t, second, 1)
+	assert.Equal(t, 1, second[0].GetIndex())
+	ambiguous := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"function":{"arguments":"{}"}}]}}`)
+	require.Len(t, ambiguous, 1)
+	assert.Equal(t, "error", ambiguous[0].Type)
+	assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+}
+
+func TestClaudeStreamingToolSnapshots(t *testing.T) {
+	info := &convmeta.Values{}
+	const first = `{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"path\":\"long-name\"}"}}]}}`
+	require.Len(t, claudeToolChunk(t, info, first), 3)
+	assert.Empty(t, claudeToolChunk(t, info, first))
+	other := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"read","arguments":"{}"}}]}}`)
+	require.Len(t, other, 2)
+	assert.Equal(t, 1, other[0].GetIndex())
+	assert.Equal(t, "call_b", other[0].ContentBlock.Id)
+	changed := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"id":"call_a","function":{"arguments":"{\"path\":\"new\"}"}}]},"finish_reason":"tool_calls"}`)
+	require.NotEmpty(t, changed)
+	assert.Equal(t, "error", changed[len(changed)-1].Type)
+}
+
+func TestClaudeIncompleteToolFailsClosed(t *testing.T) {
+	for _, data := range []string{
+		`{"delta":{"tool_calls":[{"index":99,"id":"call_a","function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}`,
+		`{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read","arguments":"{"}}]},"finish_reason":"tool_calls"}`,
+	} {
+		info := &convmeta.Values{}
+		events := claudeToolChunk(t, info, data)
+		require.NotEmpty(t, events)
+		assert.Equal(t, "error", events[len(events)-1].Type)
+		assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+	}
+}
+
+func TestClaudeStreamingLateToolMetadataAndRepeatedDeltas(t *testing.T) {
+	info := &convmeta.Values{}
+	first := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"function":{"arguments":"{\"x\":\""}}]}}`)
+	require.Len(t, first, 1)
+	started := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":7,"id":"call_a","function":{"name":"read","arguments":"ha"}}]}}`)
+	require.Len(t, started, 2)
+	assert.Equal(t, "call_a", started[0].ContentBlock.Id)
+	assert.Equal(t, `{"x":"ha`, *started[1].Delta.PartialJson)
+	middle := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":7,"function":{"arguments":"ha"}}]}}`)
+	require.Len(t, middle, 1)
+	assert.Equal(t, "ha", *middle[0].Delta.PartialJson)
+	end := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":7,"function":{"arguments":"\"}"}}],"content":"done"},"finish_reason":"stop"}`)
+	require.Len(t, end, 7)
+	assert.Equal(t, `"}`, *end[0].Delta.PartialJson)
+	assert.Equal(t, "content_block_stop", end[1].Type)
+	assert.Equal(t, "done", *end[3].Delta.Text)
+	assert.Equal(t, "message_stop", end[6].Type)
+}
+
+func TestClaudeToolTruncatedAtTokenLimit(t *testing.T) {
+	events := claudeToolChunk(t, &convmeta.Values{}, `{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{"}}]},"finish_reason":"length"}`)
+	require.Len(t, events, 6)
+	assert.Equal(t, "max_tokens", *events[4].Delta.StopReason)
+	assert.Equal(t, "message_stop", events[5].Type)
+}
+
+func TestClaudeParallelToolsAnnounceInReadyOrder(t *testing.T) {
+	info := &convmeta.Values{}
+	first := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":7,"function":{"arguments":"{}"}},{"index":42,"id":"call_b","function":{"name":"b","arguments":"{}"}}]}}`)
+	require.Len(t, first, 3)
+	assert.Equal(t, 0, first[1].GetIndex())
+	assert.Equal(t, "call_b", first[1].ContentBlock.Id)
+	last := claudeToolChunk(t, info, `{"delta":{"tool_calls":[{"index":7,"id":"call_a","function":{"name":"a"}}]},"finish_reason":"tool_calls"}`)
+	require.Len(t, last, 6)
+	assert.Equal(t, 1, last[0].GetIndex())
+	assert.Equal(t, "call_a", last[0].ContentBlock.Id)
+	assert.Equal(t, "{}", *last[1].Delta.PartialJson)
+	assert.ElementsMatch(t, []int{0, 1}, []int{last[2].GetIndex(), last[3].GetIndex()})
+}
