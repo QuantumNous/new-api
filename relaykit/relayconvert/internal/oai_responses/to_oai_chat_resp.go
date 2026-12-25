@@ -274,7 +274,12 @@ func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoning bool)
 		return sb.String()
 	}
 	for _, out := range resp.Output {
-		if !includeReasoning && out.Type == responsesOutputTypeReasoning {
+		if out.Type == responsesOutputTypeReasoning {
+			if includeReasoning {
+				// Empty terminal streams are reconstructed as summaries. Prefer
+				// reasoning content when both forms describe the same output.
+				appendSeparatedText(&sb, reasoningOutputText(&out))
+			}
 			continue
 		}
 		var outputText strings.Builder

@@ -25,6 +25,9 @@ type ResponsesUsageAccumulator struct {
 	tools      responsesToolUsage
 	started    bool
 	finished   bool
+	// OutputEstimated distinguishes a local stream count from a reported
+	// snapshot when the terminal response omitted usage.
+	OutputEstimated bool
 }
 
 func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
@@ -325,6 +328,7 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 	if a.usage.CompletionTokens == 0 {
 		if output := a.outputText.String(); output != "" {
 			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)
+			a.OutputEstimated = true
 			if native, ok := usageFromBillingUsage(a.usage); ok {
 				a.usage.BillingUsage = native.BillingUsage
 			}

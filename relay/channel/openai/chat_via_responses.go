@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -116,6 +117,16 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			CreatedAt: dto.IntValue(time.Now().Unix()),
 			Model:     info.UpstreamModelName,
 			Status:    []byte(`"completed"`),
+		}
+	}
+	// Prefer stream counters to re-estimating a reconstructed terminal.
+	// Finish is idempotent and the deferred call still covers error paths.
+	if finalResponse.Usage == nil {
+		if observed := billing.Finish(); observed.CompletionTokens > 0 {
+			finalResponse.Usage = relayconvert.UsageFromChatUsage(observed)
+			if billing.OutputEstimated {
+				common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+			}
 		}
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
