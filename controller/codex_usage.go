@@ -132,7 +132,9 @@ func fetchCodexChannelWhamData(
 
 			encoded, encErr := common.Marshal(oauthKey)
 			if encErr == nil {
-				_ = model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error
+				if model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error == nil {
+					model.BumpSyncTopic(model.SyncTopicChannels)
+				}
 				model.InitChannelCache()
 			}
 
@@ -147,12 +149,15 @@ func fetchCodexChannelWhamData(
 		}
 	}
 
+	ok := statusCode >= 200 && statusCode < 300
+	if !ok {
+		body = []byte(common.PublicErrorFieldsJSON(string(body)))
+	}
 	var payload any
 	if common.Unmarshal(body, &payload) != nil {
 		payload = string(body)
 	}
 
-	ok := statusCode >= 200 && statusCode < 300
 	resp := gin.H{
 		"success":         ok,
 		"message":         "",

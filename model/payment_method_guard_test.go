@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -352,4 +353,117 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
 		})
 	}
+}
+
+// Manual completion must credit the same quota as the provider callback for
+// each order shape, including orders created before PaymentProvider existed.
+func TestManualCompleteTopUpCreditsProviderQuota(t *testing.T) {
+	oldQuotaPerUnit := common.QuotaPerUnit
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+
+	const quotaPerUnit = 500000.0
+	testCases := []struct {
+		name            string
+		tradeNo         string
+		paymentProvider string
+		paymentMethod   string
+		amount          int64
+		money           float64
+		quotaPerUnit    float64
+		wantQuota       int
+		wantErr         error
+	}{
+		{name: "creem amount is raw quota", tradeNo: "ref_creem", paymentProvider: PaymentProviderCreem, paymentMethod: PaymentMethodCreem, amount: 500000, money: 9.99, quotaPerUnit: quotaPerUnit, wantQuota: 500000},
+		{name: "legacy creem amount is raw quota", tradeNo: "ref_legacy_creem", paymentMethod: PaymentMethodCreem, amount: 500000, money: 9.99, quotaPerUnit: quotaPerUnit, wantQuota: 500000},
+		{name: "stripe uses money", tradeNo: "ref_stripe", paymentProvider: PaymentProviderStripe, paymentMethod: PaymentMethodStripe, amount: 2, money: 3.5, quotaPerUnit: quotaPerUnit, wantQuota: 1750000},
+		{name: "legacy stripe uses money", tradeNo: "ref_legacy_stripe", paymentMethod: PaymentMethodStripe, amount: 2, money: 3.5, quotaPerUnit: quotaPerUnit, wantQuota: 1750000},
+		{name: "epay uses amount units", tradeNo: "USR1NOepay", paymentProvider: PaymentProviderEpay, paymentMethod: "alipay", amount: 2, money: 14, quotaPerUnit: quotaPerUnit, wantQuota: 1000000},
+		{name: "waffo uses amount units", tradeNo: "WAFFO1", paymentProvider: PaymentProviderWaffo, paymentMethod: PaymentMethodWaffo, amount: 3, money: 3, quotaPerUnit: quotaPerUnit, wantQuota: 1500000},
+		{name: "legacy epay with stripe method uses amount units", tradeNo: "USR1NOstripe", paymentMethod: PaymentMethodStripe, amount: 2, money: 14, quotaPerUnit: quotaPerUnit, wantQuota: 1000000},
+		{name: "legacy epay with creem method uses amount units", tradeNo: "USR1NOcreem", paymentMethod: PaymentMethodCreem, amount: 2, money: 14, quotaPerUnit: quotaPerUnit, wantQuota: 1000000},
+		{name: "ambiguous legacy ref order fails closed", tradeNo: "ref_ambiguous", amount: 500000, money: 9.99, quotaPerUnit: quotaPerUnit, wantErr: ErrInvalidTopUpQuota},
+		{name: "zero creem quota", tradeNo: "ref_zero", paymentProvider: PaymentProviderCreem, paymentMethod: PaymentMethodCreem, amount: 0, money: 9.99, quotaPerUnit: quotaPerUnit, wantErr: ErrInvalidTopUpQuota},
+		{name: "negative epay amount", tradeNo: "USR1NOnegative", paymentProvider: PaymentProviderEpay, paymentMethod: "alipay", amount: -1, money: 7, quotaPerUnit: quotaPerUnit, wantErr: ErrInvalidTopUpQuota},
+		{name: "oversized creem quota", tradeNo: "ref_oversized", paymentProvider: PaymentProviderCreem, paymentMethod: PaymentMethodCreem, amount: int64(common.MaxWalletQuota) + 1, money: 9.99, quotaPerUnit: quotaPerUnit, wantErr: ErrInvalidTopUpQuota},
+		{name: "negative stripe money with negative quota per unit", tradeNo: "ref_negative", paymentProvider: PaymentProviderStripe, paymentMethod: PaymentMethodStripe, amount: 2, money: -3.5, quotaPerUnit: -quotaPerUnit, wantErr: ErrInvalidTopUpQuota},
+		{name: "negative epay amount with negative quota per unit", tradeNo: "USR1NOdoubleneg", paymentProvider: PaymentProviderEpay, paymentMethod: "alipay", amount: -2, money: 14, quotaPerUnit: -quotaPerUnit, wantErr: ErrInvalidTopUpQuota},
+		{name: "stripe with NaN quota per unit", tradeNo: "ref_nan_qpu", paymentProvider: PaymentProviderStripe, paymentMethod: PaymentMethodStripe, amount: 2, money: 3.5, quotaPerUnit: math.NaN(), wantErr: ErrInvalidTopUpQuota},
+		{name: "epay with infinite quota per unit", tradeNo: "USR1NOinf", paymentProvider: PaymentProviderEpay, paymentMethod: "alipay", amount: 2, money: 14, quotaPerUnit: math.Inf(1), wantErr: ErrInvalidTopUpQuota},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			common.QuotaPerUnit = tc.quotaPerUnit
+			user := insertUserForPaymentGuardTest(t, 601, 5)
+			topUp := &TopUp{
+				UserId:          user.Id,
+				Amount:          tc.amount,
+				Money:           tc.money,
+				TradeNo:         tc.tradeNo,
+				PaymentMethod:   tc.paymentMethod,
+				PaymentProvider: tc.paymentProvider,
+				CreateTime:      common.GetTimestamp(),
+				Status:          common.TopUpStatusPending,
+			}
+			require.NoError(t, topUp.Insert())
+
+			err := ManualCompleteTopUp(topUp.TradeNo, "127.0.0.1")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Equal(t, 5, getUserQuotaForPaymentGuardTest(t, user.Id))
+				assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, topUp.TradeNo))
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 5+tc.wantQuota, getUserQuotaForPaymentGuardTest(t, user.Id))
+			assert.Equal(t, common.TopUpStatusSuccess, getTopUpStatusForPaymentGuardTest(t, topUp.TradeNo))
+		})
+	}
+}
+
+// Non-finite Money cannot round-trip through every database, so it is checked
+// on the order value directly. decimal.NewFromFloat panics on these inputs.
+func TestTopUpCreditedQuotaRejectsNonFiniteStripeMoney(t *testing.T) {
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+
+	for _, money := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		topUp := &TopUp{TradeNo: "ref_nonfinite", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, Money: money}
+		require.NotPanics(t, func() {
+			quota, err := topUp.creditedQuota()
+			assert.ErrorIs(t, err, ErrInvalidTopUpQuota)
+			assert.Zero(t, quota)
+		})
+	}
+}
+
+func TestRechargeCreemAndManualCompletionCreditSameQuota(t *testing.T) {
+	truncateTables(t)
+
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+
+	user := insertUserForPaymentGuardTest(t, 602, 0)
+	for _, tradeNo := range []string{"CREEMCALLBACK", "CREEMMANUAL"} {
+		topUp := &TopUp{
+			UserId:          user.Id,
+			Amount:          500000,
+			Money:           9.99,
+			TradeNo:         tradeNo,
+			PaymentMethod:   PaymentMethodCreem,
+			PaymentProvider: PaymentProviderCreem,
+			CreateTime:      common.GetTimestamp(),
+			Status:          common.TopUpStatusPending,
+		}
+		require.NoError(t, topUp.Insert())
+	}
+
+	require.NoError(t, RechargeCreem("CREEMCALLBACK", "", "", "127.0.0.1"))
+	assert.Equal(t, 500000, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	require.NoError(t, ManualCompleteTopUp("CREEMMANUAL", "127.0.0.1"))
+	assert.Equal(t, 1000000, getUserQuotaForPaymentGuardTest(t, user.Id))
 }

@@ -231,6 +231,8 @@ En production, utilisez HTTPS et configurez le proxy inverse pour le streaming e
 
 Choisissez une version précise d'image dans les [versions publiées](https://github.com/QuantumNous/new-api/releases), lisez ses notes et sauvegardez avant toute mise à niveau. Le tag `latest` évolue avec les publications ; évaluez les migrations et la compatibilité de votre installation.
 
+**Si vous utilisez déjà Compose**, ajoutez `stop_grace_period: 3m` au service `new-api` dans votre fichier `docker-compose.yml`. Le téléchargement de la nouvelle image ne modifie pas ce fichier. Lors de la première mise à niveau, exécutez `docker compose up -d --timeout 180 new-api` pour laisser à l’ancien conteneur jusqu’à trois minutes pour terminer les requêtes en cours et enregistrer les mises à jour en attente dans la base de données.
+
 <a id="development"></a>
 
 ## Développement et extensions
@@ -263,7 +265,7 @@ Ouvrez [http://localhost:5173](http://localhost:5173) ; les requêtes API sont r
 | `relay/` | Adaptateurs amont et routage des requêtes |
 | `service/`, `model/` | Logique métier et persistance |
 | [relaykit/](./relaykit/README.md) | Module Go autonome pour les DTO et conversions de protocoles |
-| [plugins/tasks/](./plugins/tasks/) | Extensions de tâches JavaScript ; contrat et limites de l'hôte dans [Task Plugin API v1](./docs/plugin-api/v1.md) |
+| [plugins/tasks/](./plugins/tasks/) | Extensions de tâches JavaScript ; contrat et limites de l'hôte dans [Task Plugin API v1](./pluginkit/v1.md) |
 | `web/` | Console web ; voir les [conventions frontend](./web/AGENTS.md) |
 | [electron/](./electron/README.md) | Application de bureau et packaging |
 

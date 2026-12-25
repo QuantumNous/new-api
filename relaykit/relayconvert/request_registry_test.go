@@ -148,10 +148,11 @@ func TestRequestConverterRegistryListsSupportedTextConverters(t *testing.T) {
 			advancedCustom: true,
 		},
 		{
-			converter: requestConverterResponsesToClaude,
-			from:      types.RelayFormatOpenAIResponses,
-			to:        types.RelayFormatClaude,
-			quality:   RequestConverterQualityFair,
+			converter:      requestConverterResponsesToClaude,
+			from:           types.RelayFormatOpenAIResponses,
+			to:             types.RelayFormatClaude,
+			quality:        RequestConverterQualityFair,
+			advancedCustom: true,
 		},
 		{
 			converter:      ConverterOpenAIResponsesToGemini,
@@ -211,6 +212,70 @@ func TestConvertRequestToTargetRecordsConversionChain(t *testing.T) {
 		},
 	}, result.Steps)
 	assert.Equal(t, []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses}, info.ConversionChain)
+}
+
+func TestConvertRequestChatToResponsesCustomTools(t *testing.T) {
+	const flatTool = `{"type":"custom","name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark","definition":"start: \"x\""}}`
+	const nestedTool = `{"type":"custom","custom":{"name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`
+	const flatChoice = `{"type":"custom","name":"ApplyPatch"}`
+	const nestedChoice = `{"type":"custom","custom":{"name":"ApplyPatch"}}`
+
+	for _, tc := range []struct {
+		name, tool, choice, wantTool, wantChoice string
+	}{
+		{"flat tool and choice", flatTool, flatChoice, flatTool, flatChoice},
+		{"nested tool and flat choice", nestedTool, flatChoice, flatTool, flatChoice},
+		{"flat tool and nested choice", flatTool, nestedChoice, flatTool, flatChoice},
+		{
+			"nested takes precedence over flat",
+			`{"type":"custom","name":"FlatPatch","custom":{"name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`,
+			`{"type":"custom","name":"FlatPatch","custom":{"name":"ApplyPatch"}}`,
+			flatTool,
+			flatChoice,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{
+				"model":"gpt-test","messages":[{"role":"user","content":"edit"}],
+				"tools":[`+tc.tool+`],"tool_choice":`+tc.choice+`
+			}`, &req))
+
+			result, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, &req)
+			require.NoError(t, err)
+			responses, ok := result.Value.(*dto.OpenAIResponsesRequest)
+			require.True(t, ok)
+			assert.JSONEq(t, "["+tc.wantTool+"]", string(responses.Tools))
+			assert.JSONEq(t, tc.wantChoice, string(responses.ToolChoice))
+		})
+	}
+}
+
+func TestConvertRequestRejectsInvalidChatCustomTools(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  types.RelayFormat
+		fields  string
+		wantErr string
+	}{
+		{"missing name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","format":{"type":"text"}}]`, "tools[0]"},
+		{"non-string name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","name":123}]`, "tools[0]"},
+		{"empty nested custom does not fall back to flat", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","custom":{},"name":"edit"}]`, "tools[0]"},
+		{"blank choice", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","custom":{"name":"edit"}}],"tool_choice":{"type":"custom","name":" "}`, "tool_choice"},
+		{"non-string choice name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","name":"edit"}],"tool_choice":{"type":"custom","name":123}`, "tool_choice"},
+		{"unsupported tool", types.RelayFormatOpenAIResponses, `"tools":[{"type":"unknown","name":"edit"}]`, "unsupported type"},
+		{"flat custom tool rejected for claude", types.RelayFormatClaude, `"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}}]`, "without a native payload"},
+		{"flat custom choice rejected for claude", types.RelayFormatClaude, `"tools":[{"type":"custom","custom":{"name":"ApplyPatch"}}],"tool_choice":{"type":"custom","name":"ApplyPatch"}`, "tool_choice"},
+		{"flat custom tool rejected for gemini", types.RelayFormatGemini, `"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}}]`, "without a native payload"},
+		{"flat custom choice rejected for gemini", types.RelayFormatGemini, `"tools":[{"type":"custom","custom":{"name":"ApplyPatch"}}],"tool_choice":{"type":"custom","name":"ApplyPatch"}`, "tool_choice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gpt-test",`+tc.fields+`}`, &req))
+			_, err := ConvertRequest(t.Context(), nil, tc.target, &req)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestConvertRequestClaudeToResponsesUsesDirectPath(t *testing.T) {
@@ -1109,4 +1174,53 @@ func mustMarshalRequestJSON(t *testing.T, value any) []byte {
 	raw, err := kitutil.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {
+	const text = "I will check the weather."
+	call := dto.GeminiPart{FunctionCall: &dto.FunctionCall{
+		ID: "call_weather", FunctionName: "get_weather", Arguments: map[string]any{"city": "Paris"},
+	}}
+	for _, tt := range []struct {
+		name      string
+		parts     []dto.GeminiPart
+		wantText  []string
+		wantCalls int
+	}{
+		{name: "text and call", parts: []dto.GeminiPart{{Text: text}, call}, wantText: []string{text}, wantCalls: 1},
+		{name: "text around call", parts: []dto.GeminiPart{{Text: text}, call, {Text: "Please wait."}}, wantText: []string{text, "Please wait."}, wantCalls: 1},
+		{name: "call only", parts: []dto.GeminiPart{call}, wantCalls: 1},
+		{name: "text only", parts: []dto.GeminiPart{{Text: text}}, wantText: []string{text}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "model", Parts: tt.parts}}}
+			result, err := ConvertRequest(context.Background(), &convmeta.Values{
+				UpstreamModelName: "gpt-4o", ChannelMetaAttached: true,
+			}, types.RelayFormatOpenAI, request)
+			require.NoError(t, err)
+			converted, ok := result.Value.(*dto.GeneralOpenAIRequest)
+			require.True(t, ok)
+			// Verify the JSON sent upstream, including custom DTO serialization.
+			body, err := kitutil.Marshal(converted)
+			require.NoError(t, err)
+			var wire dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.Unmarshal(body, &wire))
+			require.Len(t, wire.Messages, 1)
+			assistant := wire.Messages[0]
+			assert.Equal(t, "assistant", assistant.Role)
+			content := assistant.ParseContent()
+			require.Len(t, content, len(tt.wantText))
+			for i, want := range tt.wantText {
+				assert.Equal(t, "text", content[i].Type)
+				assert.Equal(t, want, content[i].Text)
+			}
+			calls := assistant.ParseToolCalls()
+			require.Len(t, calls, tt.wantCalls)
+			if tt.wantCalls > 0 {
+				assert.Equal(t, "call_weather", calls[0].ID)
+				assert.Equal(t, "get_weather", calls[0].Function.Name)
+				assert.JSONEq(t, `{"city":"Paris"}`, calls[0].Function.Arguments)
+			}
+		})
+	}
 }

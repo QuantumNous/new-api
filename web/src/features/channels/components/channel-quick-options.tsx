@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type ReactNode, useId } from 'react'
+import { AlertTriangle } from 'lucide-react'
+import { type ReactNode, useId, useState } from 'react'
 import { type UseFormReturn, useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { FieldGroup } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -38,6 +40,10 @@ import type { PassthroughKind } from './dialogs/passthrough-warning-dialog'
 
 type ChannelQuickOptionsProps = {
   channelType: number
+  /** Overrides the channel type rule, e.g. for a plugin with relay routes. */
+  modelFetchable?: boolean
+  /** Overrides the channel type rule, e.g. for a plugin that can serve it. */
+  responsesWebsocket?: boolean
   sensitiveLocked: boolean
   disabled: boolean
   /**
@@ -62,30 +68,43 @@ type QuickOption = {
   checked: boolean
   onCheckedChange: (value: boolean) => void
   disabled: boolean
+  /** Shows the switch in the warning color while it is on. */
+  warnWhenOn?: boolean
 }
+
+const WARNING_SWITCH_CLASS = 'data-checked:bg-warning'
 
 export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
   const { t } = useTranslation()
   const id = useId()
   const formContext = useFormContext<ChannelFormValues>()
   const form = props.form ?? formContext
-  const [passthrough, headerOverride, autoBan, modelCheck, websocket] =
-    useWatch({
-      control: form.control,
-      name: [
-        'pass_through_body_enabled',
-        'header_override',
-        'auto_ban',
-        'upstream_model_update_check_enabled',
-        'responses_websocket_enabled',
-      ],
-    })
+  const [
+    passthrough,
+    headerOverride,
+    autoBan,
+    modelCheck,
+    websocket,
+    noChargeEmptyFailure,
+  ] = useWatch({
+    control: form.control,
+    name: [
+      'pass_through_body_enabled',
+      'header_override',
+      'auto_ban',
+      'upstream_model_update_check_enabled',
+      'responses_websocket_enabled',
+      'no_charge_empty_failure',
+    ],
+  })
+  const [noChargeConfirmOpen, setNoChargeConfirmOpen] = useState(false)
   const sensitiveDisabled = props.sensitiveLocked || props.disabled
   const setOption = (
     name:
       | 'pass_through_body_enabled'
       | 'upstream_model_update_check_enabled'
-      | 'responses_websocket_enabled',
+      | 'responses_websocket_enabled'
+      | 'no_charge_empty_failure',
     value: boolean
   ) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
   // The header switch is a shortcut for the "*" rule in Request Header
@@ -139,7 +158,55 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       },
       disabled: sensitiveDisabled || headerPassthroughState === 'invalid',
     })
+    options.push({
+      key: 'no-charge-empty-failure',
+      label: t("Don't charge failures without output"),
+      description: t(
+        'Users are not charged when the upstream returns nothing. If the upstream still bills, you pay.'
+      ),
+      checked: noChargeEmptyFailure === true,
+      warnWhenOn: true,
+      onCheckedChange: (value) => {
+        if (value) {
+          setNoChargeConfirmOpen(true)
+          return
+        }
+        setOption('no_charge_empty_failure', false)
+      },
+      disabled: sensitiveDisabled,
+    })
   }
+
+  // Waiving these failures leaves the operator paying any upstream charge for
+  // them, so switching it on needs the same acknowledgement as passthrough.
+  const noChargeConfirmDialog = (
+    <ConfirmDialog
+      open={noChargeConfirmOpen}
+      onOpenChange={setNoChargeConfirmOpen}
+      title={
+        <span className='text-destructive flex items-center gap-2'>
+          <AlertTriangle className='size-5 shrink-0' aria-hidden='true' />
+          {t("Don't charge failures without output?")}
+        </span>
+      }
+      desc={
+        <div className='text-destructive space-y-1 text-sm font-semibold'>
+          {/* Repeated on purpose so the risk is not skimmed past. */}
+          {[0, 1, 2].map((line) => (
+            <p key={line} aria-hidden={line > 0 || undefined}>
+              {t('The upstream may still bill; you cover the loss yourself')}
+            </p>
+          ))}
+        </div>
+      }
+      confirmText={t('OK, I understand the risk of loss')}
+      destructive
+      handleConfirm={() => {
+        setOption('no_charge_empty_failure', true)
+        setNoChargeConfirmOpen(false)
+      }}
+    />
+  )
   options.push({
     key: 'auto-ban',
     label: t('Auto-disable channel'),
@@ -152,7 +219,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       }),
     disabled: props.disabled,
   })
-  if (MODEL_FETCHABLE_TYPES.has(props.channelType)) {
+  if (props.modelFetchable ?? MODEL_FETCHABLE_TYPES.has(props.channelType)) {
     options.push({
       key: 'model-check',
       label: t('Detect model updates'),
@@ -163,7 +230,10 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       disabled: sensitiveDisabled,
     })
   }
-  if (supportsResponsesWebSocket(props.channelType)) {
+  if (
+    props.responsesWebsocket ??
+    supportsResponsesWebSocket(props.channelType)
+  ) {
     options.push({
       key: 'websocket',
       label: t('Responses WebSocket'),
@@ -177,65 +247,80 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
 
   if (props.layout === 'inline') {
     return (
-      <div
-        role='group'
-        aria-label={t('Quick options')}
-        className={cn('flex flex-wrap items-center gap-2', props.className)}
-      >
-        {options.map((option) => (
-          <div
-            key={option.key}
-            title={
-              typeof option.description === 'string'
-                ? option.description
-                : undefined
-            }
-            className='border-border/60 bg-muted/30 flex items-center gap-2 rounded-md border px-2.5 py-1.5'
-          >
-            <Switch
-              id={`${id}-${option.key}`}
-              size='sm'
-              checked={option.checked}
-              onCheckedChange={option.onCheckedChange}
-              disabled={option.disabled}
-            />
-            <Label
-              htmlFor={`${id}-${option.key}`}
-              className='cursor-pointer text-xs font-medium'
+      <>
+        <div
+          role='group'
+          aria-label={t('Quick options')}
+          className={cn('flex flex-wrap items-center gap-2', props.className)}
+        >
+          {options.map((option) => (
+            <div
+              key={option.key}
+              title={
+                typeof option.description === 'string'
+                  ? option.description
+                  : undefined
+              }
+              className={cn(
+                'border-border/60 bg-muted/30 flex items-center gap-2 rounded-md border px-2.5 py-1.5',
+                option.warnWhenOn &&
+                  option.checked &&
+                  'border-warning/50 bg-warning/10'
+              )}
             >
-              {option.label}
-            </Label>
-          </div>
-        ))}
-      </div>
+              <Switch
+                id={`${id}-${option.key}`}
+                size='sm'
+                checked={option.checked}
+                onCheckedChange={option.onCheckedChange}
+                disabled={option.disabled}
+                className={option.warnWhenOn ? WARNING_SWITCH_CLASS : undefined}
+              />
+              <Label
+                htmlFor={`${id}-${option.key}`}
+                className='cursor-pointer text-xs font-medium'
+              >
+                {option.label}
+              </Label>
+            </div>
+          ))}
+        </div>
+        {noChargeConfirmDialog}
+      </>
     )
   }
 
   return (
-    <section
-      role='group'
-      aria-labelledby={`${id}-title`}
-      className={cn(
-        'border-border/60 @container border-t px-4 pt-4 pb-2',
-        props.className
-      )}
-    >
-      <h3 id={`${id}-title`} className='mb-1 text-sm font-semibold'>
-        {t('Quick options')}
-      </h3>
-      <FieldGroup className='grid gap-x-6 gap-y-0 @sm:grid-cols-2'>
-        {options.map((option) => (
-          <SettingsSwitchField
-            key={option.key}
-            controlId={`${id}-${option.key}`}
-            checked={option.checked}
-            onCheckedChange={option.onCheckedChange}
-            label={option.label}
-            description={option.description}
-            disabled={option.disabled}
-          />
-        ))}
-      </FieldGroup>
-    </section>
+    <>
+      <section
+        role='group'
+        aria-labelledby={`${id}-title`}
+        className={cn(
+          'border-border/60 @container border-t px-4 pt-4 pb-2',
+          props.className
+        )}
+      >
+        <h3 id={`${id}-title`} className='mb-1 text-sm font-semibold'>
+          {t('Quick options')}
+        </h3>
+        <FieldGroup className='grid gap-x-6 gap-y-0 @sm:grid-cols-2'>
+          {options.map((option) => (
+            <SettingsSwitchField
+              key={option.key}
+              controlId={`${id}-${option.key}`}
+              checked={option.checked}
+              onCheckedChange={option.onCheckedChange}
+              label={option.label}
+              description={option.description}
+              disabled={option.disabled}
+              switchClassName={
+                option.warnWhenOn ? WARNING_SWITCH_CLASS : undefined
+              }
+            />
+          ))}
+        </FieldGroup>
+      </section>
+      {noChargeConfirmDialog}
+    </>
   )
 }

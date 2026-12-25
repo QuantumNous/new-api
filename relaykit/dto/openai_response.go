@@ -126,10 +126,38 @@ func (c *ChatCompletionsStreamResponseChoiceDelta) SetReasoningContent(s string)
 
 type ToolCallResponse struct {
 	// Index is not nil only in chat completion chunk object
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     any              `json:"type"`
-	Function FunctionResponse `json:"function"`
+	Index    *int                    `json:"index,omitempty"`
+	ID       string                  `json:"id,omitempty"`
+	Type     any                     `json:"type"`
+	Function FunctionResponse        `json:"function"`
+	Custom   *CustomToolCallResponse `json:"custom,omitempty"`
+}
+
+func (c ToolCallResponse) MarshalJSON() ([]byte, error) {
+	if c.Custom != nil &&
+		c.Function.Description == "" &&
+		c.Function.Name == "" &&
+		c.Function.Parameters == nil &&
+		c.Function.Arguments == "" {
+		return kitutil.Marshal(struct {
+			Index  *int                    `json:"index,omitempty"`
+			ID     string                  `json:"id,omitempty"`
+			Type   any                     `json:"type,omitempty"`
+			Custom *CustomToolCallResponse `json:"custom"`
+		}{
+			Index:  c.Index,
+			ID:     c.ID,
+			Type:   c.Type,
+			Custom: c.Custom,
+		})
+	}
+	type Alias ToolCallResponse
+	return kitutil.Marshal((*Alias)(&c))
+}
+
+type CustomToolCallResponse struct {
+	Name  string `json:"name,omitempty"`
+	Input string `json:"input"`
 }
 
 func (c *ToolCallResponse) SetIndex(i int) {
@@ -184,6 +212,9 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
+			if c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom != nil {
+				c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom.Name = ""
+			}
 		}
 	}
 }
@@ -566,6 +597,14 @@ func (r *ResponsesOutput) ArgumentsString() string {
 		return ""
 	}
 	return ResponsesArgumentsString(r.Arguments)
+}
+
+// InputString returns custom tool call input in the string form expected by Chat Completions.
+func (r *ResponsesOutput) InputString() string {
+	if r == nil {
+		return ""
+	}
+	return ResponsesArgumentsString(r.Input)
 }
 
 // ResponsesArgumentsString returns function call arguments in the string form expected by Chat Completions.

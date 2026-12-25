@@ -12,6 +12,11 @@ const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 +
 // Built-in token prices use actual USD per million tokens. Keep new model
 // defaults here instead of splitting them across the legacy ratio tables.
 var builtinBillingExpr = map[string]string{
+	// QwenCloud Singapore (International), USD per processed audio second
+	// for Flash and per recognized speech second for Filetrans.
+	// https://docs.qwencloud.com/developer-guides/getting-started/model-prices
+	"qwen-audio-3.0-asr-flash":           `tier("base", u("seconds") * 0.000035)`,
+	"qwen-audio-3.0-asr-flash-filetrans": `tier("base", u("seconds") * 0.000035)`,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
 	// The Images API reports image output in output_tokens, normalized to c.
 	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,

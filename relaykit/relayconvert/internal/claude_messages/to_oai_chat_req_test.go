@@ -149,3 +149,10 @@ func TestClaudeMessagesRequestToOpenAIChatKeepsParallelToolResultsContiguous(t *
 	require.NotNil(t, parts[0].GetImageMedia())
 	assert.Equal(t, dataURL, parts[0].GetImageMedia().Url)
 }
+
+func TestClaudeToChatKeepsSingleStopSequenceAsArray(t *testing.T) {
+	request := dto.ClaudeRequest{Model: "gpt-test", StopSequences: []string{"END"}}
+	result, err := ClaudeMessagesRequestToOpenAIChat(context.Background(), request, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"END"}, result.Stop)
+}

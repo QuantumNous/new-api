@@ -9,7 +9,13 @@ on:
   workflow_dispatch:  # Allows manual triggering
 
 jobs:
+  plugin-sync:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/plugin-sync.yml
+
   build:
+    needs: plugin-sync
     strategy:
       matrix:
         # os: [macos-latest, windows-latest]
@@ -61,7 +67,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           go mod download
-          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/Calcium-Ion/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(git describe --tags)'" -o new-api.exe
+          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(git describe --tags)'" -o new-api.exe
 
       - name: Update Electron version
         run: |

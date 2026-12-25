@@ -144,6 +144,39 @@ func TestOaiResponsesToChatStreamHandlerConvertsClaudeSSETerminalsAndUsage(t *te
 	)
 }
 
+func TestResponsesReasoningOnlyPreservesEstimatedUsage(t *testing.T) {
+	const response = `{"model":"gpt-test","status":"incomplete","output":[{"type":"reasoning","content":[{"type":"reasoning_text","text":"plan only"}]}]}`
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"json", response},
+		{"buffered", "data: " + `{"type":"response.incomplete","response":` + response + "}\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, tc.body, false)
+			info.SetEstimatePromptTokens(7)
+			handle := OaiResponsesToChatBufferedStreamHandler
+			if tc.name == "json" {
+				resp.Header.Set("Content-Type", "application/json")
+				handle = OaiResponsesToChatHandler
+			}
+			usage, err := handle(c, info, resp)
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			var chat dto.OpenAITextResponse
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &chat))
+			require.Len(t, chat.Choices, 1)
+			choice := chat.Choices[0]
+			assert.Empty(t, choice.Message.StringContent())
+			assert.Equal(t, "plan only", choice.Message.GetReasoningContent())
+			assert.Equal(t, "length", choice.FinishReason)
+			assert.Equal(t, 7, usage.PromptTokens)
+			assert.Positive(t, usage.CompletionTokens)
+			assert.Equal(t, usage.TotalTokens, chat.Usage.TotalTokens)
+		})
+	}
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

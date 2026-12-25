@@ -560,6 +560,174 @@ func TestConvertStreamResponseStatefulDirectResponsesToClaude(t *testing.T) {
 	assert.Equal(t, 5, state.Usage().TotalTokens)
 }
 
+// Gemini promptTokenCount includes cache reads; cachedContentTokenCount must
+// report them on every route that builds Gemini usage from chat usage.
+func TestConvertResponseToGeminiReportsCachedContentTokens(t *testing.T) {
+	const claudeUsage = `{"input_tokens":2054,"cache_creation_input_tokens":0,"cache_read_input_tokens":12981,"output_tokens":42}`
+	const chatUsage = `{"prompt_tokens":1000,"completion_tokens":5,"total_tokens":1005,"prompt_tokens_details":{"cached_tokens":800}}`
+	tests := []struct {
+		name       string
+		from       types.RelayFormat
+		response   any
+		stream     []any
+		stateless  any
+		wantPrompt int
+		wantCached int
+	}{
+		{
+			name:     "claude",
+			from:     types.RelayFormatClaude,
+			response: claudeStreamChunk(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":` + claudeUsage + `}`),
+			stream: []any{
+				claudeStreamChunk(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":2054,"cache_creation_input_tokens":0,"cache_read_input_tokens":12981,"output_tokens":1}}}`),
+				claudeStreamChunk(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`),
+				claudeStreamChunk(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`),
+				claudeStreamChunk(`{"type":"content_block_stop","index":0}`),
+				claudeStreamChunk(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":` + claudeUsage + `}`),
+				claudeStreamChunk(`{"type":"message_stop"}`),
+			},
+			wantPrompt: 15035,
+			wantCached: 12981,
+		},
+		{
+			name: "chat",
+			from: types.RelayFormatOpenAI,
+			response: &dto.OpenAITextResponse{
+				Choices: []dto.OpenAITextResponseChoice{{Message: dto.Message{Role: "assistant", Content: "hi"}, FinishReason: "stop"}},
+				Usage: dto.Usage{
+					PromptTokens:        1000,
+					CompletionTokens:    5,
+					TotalTokens:         1005,
+					PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 800},
+				},
+			},
+			stream: []any{
+				chatStreamChunk(`{"id":"c1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}`),
+				chatStreamChunk(`{"id":"c1","choices":[],"usage":` + chatUsage + `}`),
+			},
+			stateless:  chatStreamChunk(`{"id":"c1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":` + chatUsage + `}`),
+			wantPrompt: 1000,
+			wantCached: 800,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := &convmeta.Values{}
+			result, err := ConvertResponse(nil, info, types.RelayFormatGemini, tt.response)
+			require.NoError(t, err)
+			gemini, ok := result.Value.(*dto.GeminiChatResponse)
+			require.True(t, ok)
+			assert.Equal(t, tt.wantPrompt, gemini.UsageMetadata.PromptTokenCount)
+			assert.Equal(t, tt.wantCached, gemini.UsageMetadata.CachedContentTokenCount)
+
+			state, err := NewResponseStreamState(tt.from, types.RelayFormatGemini, ResponseStreamOptions{})
+			require.NoError(t, err)
+			var results []ResponseResult
+			for _, chunk := range tt.stream {
+				chunkResults, err := ConvertStreamResponseChunk(nil, info, state, chunk)
+				require.NoError(t, err)
+				results = append(results, chunkResults...)
+			}
+			finals, err := FinalizeStreamResponse(nil, info, state)
+			require.NoError(t, err)
+			results = append(results, finals...)
+			require.NotEmpty(t, results)
+			// Gemini clients read usage from the last chunk.
+			last, ok := results[len(results)-1].Value.(*dto.GeminiChatResponse)
+			require.True(t, ok)
+			assert.Equal(t, tt.wantPrompt, last.UsageMetadata.PromptTokenCount)
+			assert.Equal(t, tt.wantCached, last.UsageMetadata.CachedContentTokenCount)
+
+			if tt.stateless == nil {
+				return
+			}
+			result, err = ConvertStreamResponse(nil, info, types.RelayFormatGemini, tt.stateless)
+			require.NoError(t, err)
+			chunk, ok := result.Value.(*dto.GeminiChatResponse)
+			require.True(t, ok)
+			assert.Equal(t, tt.wantPrompt, chunk.UsageMetadata.PromptTokenCount)
+			assert.Equal(t, tt.wantCached, chunk.UsageMetadata.CachedContentTokenCount)
+		})
+	}
+}
+
+func TestResponsesToGeminiStreamFinalUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, last                string
+		prompt, output, thoughts, cached int
+		reason                           string
+	}{
+		{"completed", "", `{"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":5,"total_tokens":1005}}}`, 1000, 5, 0, 0, "STOP"},
+		{"split", `{"type":"response.in_progress","response":{"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":800}}}}`, `{"type":"response.done","response":{"usage":{"output_tokens":5}}}`, 1000, 5, 0, 800, "STOP"},
+		{"reasoning", "", `{"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":9,"output_tokens_details":{"reasoning_tokens":4}}}}`, 1000, 5, 4, 0, "STOP"},
+		{"incomplete", `{"type":"response.created","response":{"usage":{"input_tokens":1000}}}`, `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"output_tokens":3}}}`, 1000, 3, 0, 0, "MAX_TOKENS"},
+		{"no usage", "", `{"type":"response.completed","response":{}}`, 2, 0, 0, 0, "STOP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := NewResponseStreamState(types.RelayFormatOpenAIResponses, types.RelayFormatGemini, ResponseStreamOptions{})
+			require.NoError(t, err)
+			info := &convmeta.Values{EstimatePromptTokens: 2}
+			var chunks []*dto.GeminiChatResponse
+			for _, raw := range []string{tc.first, `{"type":"response.output_text.delta","delta":"hello"}`, tc.last} {
+				if raw == "" {
+					continue
+				}
+				results, err := ConvertStreamResponseChunk(t.Context(), info, state, responsesStreamChunk(raw))
+				require.NoError(t, err)
+				for _, result := range results {
+					chunk, ok := result.Value.(*dto.GeminiChatResponse)
+					require.True(t, ok)
+					chunks = append(chunks, chunk)
+				}
+			}
+			finals, err := FinalizeStreamResponse(t.Context(), info, state)
+			require.NoError(t, err)
+			assert.Empty(t, finals)
+			require.Len(t, chunks, 2)
+			require.Len(t, chunks[0].Candidates, 1)
+			require.Len(t, chunks[0].Candidates[0].Content.Parts, 1)
+			assert.Equal(t, "hello", chunks[0].Candidates[0].Content.Parts[0].Text)
+			assert.Equal(t, 2, chunks[0].UsageMetadata.PromptTokenCount)
+			require.Len(t, chunks[1].Candidates, 1)
+			assert.Equal(t, &tc.reason, chunks[1].Candidates[0].FinishReason)
+			usage := chunks[1].UsageMetadata
+			assert.Equal(t, tc.prompt, usage.PromptTokenCount)
+			assert.Equal(t, tc.output, usage.CandidatesTokenCount)
+			assert.Equal(t, tc.thoughts, usage.ThoughtsTokenCount)
+			assert.Equal(t, tc.prompt+tc.output+tc.thoughts, usage.TotalTokenCount)
+			assert.Equal(t, tc.cached, usage.CachedContentTokenCount)
+			assert.Nil(t, usage.BillingUsage)
+		})
+	}
+}
+
+func TestResponsesToGeminiStreamKeepsEstimatedTail(t *testing.T) {
+	state, err := NewResponseStreamState(types.RelayFormatOpenAIResponses, types.RelayFormatGemini, ResponseStreamOptions{})
+	require.NoError(t, err)
+	for _, raw := range []string{
+		`{"type":"response.in_progress","response":{"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":800}}}}`,
+		`{"type":"response.output_text.delta","delta":"hello"}`,
+	} {
+		_, err := ConvertStreamResponseChunk(t.Context(), nil, state, responsesStreamChunk(raw))
+		require.NoError(t, err)
+	}
+	// Without a terminal event the gateway supplies an estimate for the missing output.
+	require.Zero(t, state.Usage().TotalTokens)
+	estimate := &dto.Usage{PromptTokens: 2, CompletionTokens: 5, TotalTokens: 7}
+	state.SetUsage(estimate)
+	tail, err := FinalizeStreamResponse(t.Context(), nil, state)
+	require.NoError(t, err)
+	require.Len(t, tail, 2)
+	last, ok := tail[1].Value.(*dto.GeminiChatResponse)
+	require.True(t, ok)
+	assert.Empty(t, last.Candidates)
+	assert.Equal(t, 1000, last.UsageMetadata.PromptTokenCount)
+	assert.Equal(t, 5, last.UsageMetadata.CandidatesTokenCount)
+	assert.Equal(t, 1005, last.UsageMetadata.TotalTokenCount)
+	assert.Equal(t, 800, last.UsageMetadata.CachedContentTokenCount)
+	assert.Equal(t, 2, estimate.PromptTokens)
+}
+
 func TestResponseUsageMatrixChatAndResponsesDetails(t *testing.T) {
 	chat := textRegistryChatResponse()
 	chat.Usage = dto.Usage{

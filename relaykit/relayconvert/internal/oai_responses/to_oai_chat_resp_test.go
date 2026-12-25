@@ -110,9 +110,12 @@ func TestResponsesReasoningIsNotChatContent(t *testing.T) {
 		},
 		{
 			name: "fallback text", status: "completed", finish: "stop",
-			wantText: "answer", wantEstimate: "reasoning marker\n\nanswer",
+			wantText: "answer", wantEstimate: "reasoning marker\n\nplananswer",
 			extra: []dto.ResponsesOutput{
-				{Type: responsesOutputTypeMessage, Role: "assistant", Content: []dto.ResponsesOutputContent{{Type: "text", Text: "answer"}}},
+				{Type: responsesOutputTypeMessage, Role: "assistant", Content: []dto.ResponsesOutputContent{
+					{Type: "reasoning_text", Text: "plan"},
+					{Type: "text", Text: "answer"},
+				}},
 			},
 		},
 	} {
@@ -340,8 +343,12 @@ func TestResponsesStreamEventToChatChunksCustomToolAndReasoning(t *testing.T) {
 
 	require.Len(t, chunks, 5)
 	assert.Equal(t, "thinking", chunks[1].Choices[0].Delta.GetReasoningContent())
-	assert.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Function.Name)
-	assert.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Function.Arguments)
+	assert.Equal(t, dto.CustomType, chunks[2].Choices[0].Delta.ToolCalls[0].Type)
+	require.NotNil(t, chunks[2].Choices[0].Delta.ToolCalls[0].Custom)
+	assert.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Custom.Name)
+	assert.Equal(t, dto.CustomType, chunks[3].Choices[0].Delta.ToolCalls[0].Type)
+	require.NotNil(t, chunks[3].Choices[0].Delta.ToolCalls[0].Custom)
+	assert.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Custom.Input)
 	require.NotNil(t, chunks[4].Choices[0].FinishReason)
 	assert.Equal(t, "content_filter", *chunks[4].Choices[0].FinishReason)
 }

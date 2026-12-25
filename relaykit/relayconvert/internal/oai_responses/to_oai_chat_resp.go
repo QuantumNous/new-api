@@ -82,6 +82,17 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			if callId == "" {
 				callId = strings.TrimSpace(out.ID)
 			}
+			if out.Type == responsesOutputTypeCustomToolCall {
+				toolCalls = append(toolCalls, dto.ToolCallResponse{
+					ID:   callId,
+					Type: dto.CustomType,
+					Custom: &dto.CustomToolCallResponse{
+						Name:  name,
+						Input: out.InputString(),
+					},
+				})
+				continue
+			}
 			toolCalls = append(toolCalls, dto.ToolCallResponse{
 				ID:   callId,
 				Type: "function",
@@ -240,7 +251,7 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	return extractOutputText(resp, true)
 }
 
-func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoningInFallback bool) string {
+func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoning bool) string {
 	if resp == nil || len(resp.Output) == 0 {
 		return ""
 	}
@@ -249,7 +260,7 @@ func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoningInFall
 
 	// Prefer assistant message outputs.
 	for _, out := range resp.Output {
-		if out.Type != "message" {
+		if out.Type != responsesOutputTypeMessage {
 			continue
 		}
 		if out.Role != "" && out.Role != "assistant" {
@@ -267,11 +278,14 @@ func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoningInFall
 		return sb.String()
 	}
 	for _, out := range resp.Output {
-		if !includeReasoningInFallback && out.Type == responsesOutputTypeReasoning {
+		if !includeReasoning && out.Type == responsesOutputTypeReasoning {
 			continue
 		}
 		var outputText strings.Builder
 		for _, c := range out.Content {
+			if !includeReasoning && c.Type == "reasoning_text" {
+				continue
+			}
 			if c.Text != "" {
 				outputText.WriteString(c.Text)
 			}

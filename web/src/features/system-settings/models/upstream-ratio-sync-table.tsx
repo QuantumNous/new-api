@@ -78,6 +78,7 @@ type UpstreamRatioSyncTableProps = {
 export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
   const { t } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 640px)')
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
   const [search, setSearch] = useState('')
   const [showUnchanged, setShowUnchanged] = useState(false)
   const [kind, setKind] = useState('__all__')
@@ -163,7 +164,15 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
     data: filteredRows,
     columns,
     getRowId: (row) => row.model,
-    initialPagination: { pageIndex: 0, pageSize: 10 },
+    pagination,
+    onPaginationChange: setPagination,
+    autoResetPageIndex: false,
+    ensurePageInRange: (pageCount) => {
+      const lastPage = Math.max(0, pageCount - 1)
+      if (pagination.pageIndex > lastPage) {
+        setPagination((prev) => ({ ...prev, pageIndex: lastPage }))
+      }
+    },
     withFilteredRowModel: false,
     withSortedRowModel: true,
     withFacetedRowModel: false,
