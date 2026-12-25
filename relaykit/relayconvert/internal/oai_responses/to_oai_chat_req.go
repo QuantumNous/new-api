@@ -223,6 +223,10 @@ func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, 
 	}
 
 	role := strings.TrimSpace(kitutil.Interface2String(item["role"]))
+	// Bookkeeping items such as item_reference are not empty user turns.
+	if role == "" && item["content"] == nil {
+		return messages, nil, nil
+	}
 	if role == "" {
 		role = "user"
 	}
