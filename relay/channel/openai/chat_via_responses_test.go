@@ -171,7 +171,8 @@ func TestResponsesReasoningOnlyPreservesEstimatedUsage(t *testing.T) {
 			assert.Equal(t, "plan only", choice.Message.GetReasoningContent())
 			assert.Equal(t, "length", choice.FinishReason)
 			assert.Equal(t, 7, usage.PromptTokens)
-			assert.Positive(t, usage.CompletionTokens)
+			assert.Equal(t, 2, usage.CompletionTokens)
+			assert.Equal(t, 9, usage.TotalTokens)
 			assert.Equal(t, usage.TotalTokens, chat.Usage.TotalTokens)
 		})
 	}
