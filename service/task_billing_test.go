@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -65,6 +66,74 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+type shutdownRefundFunding struct {
+	FundingSource
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *shutdownRefundFunding) Refund() error {
+	close(f.entered)
+	<-f.release
+	return f.FundingSource.Refund()
+}
+
+func TestWaitBillingRefundsJoinsBalanceChanges(t *testing.T) {
+	truncate(t)
+	seedUser(t, 1, 900)
+	seedToken(t, 1, 1, "shutdown-refund-token", 900)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	t.Cleanup(func() { require.NoError(t, WaitBillingRefunds(context.Background())) })
+	refund := func(amount int) func() {
+		funding := &shutdownRefundFunding{
+			FundingSource: &WalletFunding{userId: 1, consumed: amount},
+			entered:       make(chan struct{}),
+			release:       make(chan struct{}),
+		}
+		release := sync.OnceFunc(func() { close(funding.release) })
+		t.Cleanup(release)
+		session := &BillingSession{
+			relayInfo:     &relaycommon.RelayInfo{UserId: 1, TokenId: 1, TokenKey: "shutdown-refund-token"},
+			funding:       funding,
+			tokenConsumed: amount,
+		}
+		session.Refund(c)
+		session.Refund(c) // Duplicate calls must not start a second worker.
+		select {
+		case <-funding.entered:
+		case <-ctx.Done():
+			t.Fatal("refund worker did not start")
+		}
+		return release
+	}
+
+	first := refund(50)
+	require.ErrorIs(t, WaitBillingRefunds(canceled), context.Canceled)
+	done := make(chan error, 1)
+	go func() { done <- WaitBillingRefunds(ctx) }()
+	late := refund(30) // A relay handler outlived the first wait.
+	first()
+	require.ErrorIs(t, WaitBillingRefunds(canceled), context.Canceled)
+	late()
+	require.NoError(t, <-done)
+	require.NoError(t, WaitBillingRefunds(canceled)) // Already idle.
+	last := refund(20)                               // Starts an independent drain after zero was reached.
+	require.ErrorIs(t, WaitBillingRefunds(canceled), context.Canceled)
+	last()
+	require.NoError(t, WaitBillingRefunds(ctx))
+	var user model.User
+	var token model.Token
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.NoError(t, model.DB.First(&token, 1).Error)
+	assert.Equal(t, 1000, user.Quota)
+	assert.Equal(t, 1000, token.RemainQuota)
 }
 
 // ---------------------------------------------------------------------------

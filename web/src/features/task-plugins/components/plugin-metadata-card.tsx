@@ -158,7 +158,7 @@ export function PluginMetadataCard(props: PluginMetadataCardProps) {
           <PluginRelayRoutes routes={relay} />
         </section>
       )}
-      {props.parts.task && (
+      {(props.parts.task || !!props.meta.routes?.length) && (
         <section className='rounded-lg border p-4' aria-label={t('Endpoints')}>
           <PluginEndpoints
             protocols={props.meta.protocols}

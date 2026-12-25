@@ -15,6 +15,8 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -668,6 +670,59 @@ func TestStreamScannerHandler_StreamStatus_ReplacesPreInitialized(t *testing.T) 
 	assert.Equal(t, 0, info.StreamStatus.TotalErrorCount())
 }
 
+// A stream without a single data event is recorded with what the upstream
+// sent instead; the event count is cumulative across retry attempts.
+func TestStreamScannerHandler_EndedWithoutEvent(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name     string
+		body     string
+		received int
+		want     bool
+		wantText string
+	}{
+		{name: "JSON error body", body: "{\"error\":{\"message\":\"overloaded\"}}\n", want: true, wantText: `{"error":{"message":"overloaded"}}`},
+		{name: "SSE fields and DONE only", body: ": keepalive\nevent: ping\nid: 1\nretry: 10\n\ndata: [DONE]\n", want: true},
+		{name: "empty body on a retry", received: 3, want: true},
+		{name: "one data event", body: "data: {\"x\":1}\nnot an event\n", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			c, resp, info := setupStreamTest(t, strings.NewReader(test.body))
+			info.ReceivedResponseCount = test.received
+
+			StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {})
+
+			assert.Equal(t, test.want, info.StreamStatus.EndedWithoutEvent())
+			assert.Equal(t, test.wantText, info.StreamStatus.NonEventText())
+		})
+	}
+}
+
+// A client that leaves first does not make an empty stream, because the
+// upstream may still have been working on the request.
+func TestStreamScannerHandler_ClientGoneIsNotEndedWithoutEvent(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{}}
+	cancel()
+
+	StreamScannerHandler(c, &http.Response{Body: pr}, info, func(data string, sr *StreamResult) {})
+
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	assert.False(t, info.StreamStatus.EndedWithoutEvent())
+}
+
 func TestNewStreamScannerCallerLimit(t *testing.T) {
 	// The smaller buffer must actually constrain a line; a preallocated 64 KiB
 	// buffer would otherwise bypass this caller's 1 KiB limit in bufio.Scanner.
@@ -723,4 +778,66 @@ func TestSetEventStreamHeadersBoundsStreamWritesByBudget(t *testing.T) {
 	require.NotEmpty(t, recorder.deadlines)
 	assert.False(t, recorder.deadlines[0].Before(before.Add(streamWriteTimeout+450*time.Second)))
 	assert.Contains(t, recorder.Body.String(), "data: AAAA")
+}
+
+func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
+	t.Parallel()
+
+	newPendingInfo := func(t *testing.T, c *gin.Context) *relaycommon.RelayInfo {
+		t.Helper()
+		stream := true
+		info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+		require.NoError(t, err)
+		return info
+	}
+
+	t.Run("delays first response until predicate matches and stops evaluating after latch", func(t *testing.T) {
+		t.Parallel()
+		pr, pw := io.Pipe()
+		go func() {
+			defer pw.Close()
+			_, _ = fmt.Fprint(pw, "data: empty-1\n\n")
+			time.Sleep(80 * time.Millisecond)
+			_, _ = fmt.Fprint(pw, "data: token-1\n\n")
+			_, _ = fmt.Fprint(pw, "data: token-2\n\n")
+			_, _ = fmt.Fprint(pw, "data: [DONE]\n\n")
+		}()
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := newPendingInfo(t, c)
+		resp := &http.Response{Body: pr}
+
+		var predCalls atomic.Int64
+		var received []string
+		StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+			received = append(received, data)
+		}, WithFirstResponsePredicate(func(data string) bool {
+			predCalls.Add(1)
+			return strings.HasPrefix(data, "token-")
+		}))
+
+		assert.Equal(t, []string{"empty-1", "token-1", "token-2"}, received)
+		assert.Equal(t, int64(2), predCalls.Load(), "predicate should not be called after latching")
+		assert.True(t, info.HasSendResponse())
+		assert.GreaterOrEqual(t, info.FirstResponseTime.Sub(info.StartTime), 70*time.Millisecond)
+	})
+
+	t.Run("leaves first response unset when no chunk matches", func(t *testing.T) {
+		t.Parallel()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := newPendingInfo(t, c)
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader("data: empty-1\n\ndata: empty-2\n\ndata: [DONE]\n\n"))}
+
+		StreamScannerHandler(c, resp, info, func(string, *StreamResult) {}, WithFirstResponsePredicate(func(string) bool {
+			return false
+		}))
+
+		assert.False(t, info.HasSendResponse())
+		assert.True(t, info.IsFirstResponsePending())
+		assert.Equal(t, 2, info.ReceivedResponseCount)
+	})
 }

@@ -102,6 +102,7 @@ type ResponseStreamState struct {
 	specs              []ResponseConverterSpec
 	stepStates         []any
 	usage              *dto.Usage
+	geminiUsage        *dto.Usage // Responses counters for display only, independent of the Chat stream's usage events.
 	diagnostics        []types.ConversionDiagnostic
 	pendingDiagnostics []types.ConversionDiagnostic
 	seenDiagnostics    map[conversionDiagnosticKey]struct{}
@@ -354,6 +355,12 @@ func ConvertStreamResponseChunk(c context.Context, info convmeta.Meta, state *Re
 		return nil, err
 	}
 	state.rememberUsage(usage)
+	if state.Converter == ConverterOpenAIResponsesToGemini {
+		event, _ := asOAIResponsesStreamResponse(response)
+		if event != nil && event.Response != nil && event.Response.Usage != nil {
+			state.rememberGeminiUsage(event.Response.Usage)
+		}
+	}
 	return responseStreamResults(state, values, usage, state.takeDiagnostics(len(values) > 0)), nil
 }
 
@@ -424,6 +431,12 @@ func (s *ResponseStreamState) Usage() *dto.Usage {
 func (s *ResponseStreamState) SetUsage(usage *dto.Usage) {
 	if s == nil || usage == nil {
 		return
+	}
+	// A stream with only an early input count can still need the host's
+	// completion estimate. Keep the existing usage event and its wire shape.
+	if s.geminiUsage != nil {
+		usage = dto.MergeUsageNonZero(nil, usage)
+		dto.MergeUsageNonZero(usage, s.geminiUsage)
 	}
 	s.usage = usage
 	for _, state := range s.stepStates {
@@ -703,12 +716,46 @@ func (s *ResponseStreamState) takeDiagnostics(hasOutput bool) []types.Conversion
 	return diagnostics
 }
 
+// Responses can report input before the terminal event. Feeding these snapshots
+// to the intermediate Chat converter would change when it emits a usage chunk.
+func (s *ResponseStreamState) rememberGeminiUsage(src *dto.Usage) {
+	s.geminiUsage = dto.MergeUsageNonZero(s.geminiUsage, &dto.Usage{
+		PromptTokens:     src.InputTokens,
+		CompletionTokens: src.OutputTokens,
+		TotalTokens:      src.TotalTokens,
+	})
+	if src.InputTokensDetails != nil {
+		s.geminiUsage.PromptTokensDetails.CachedTokens = src.InputTokensDetails.CachedTokens
+	}
+	if src.OutputTokensDetails != nil {
+		s.geminiUsage.CompletionTokenDetails.ReasoningTokens = src.OutputTokensDetails.ReasoningTokens
+	}
+}
+
+// Responses includes reasoning in output_tokens. Gemini counts it separately.
+func applyGeminiFinishUsage(chunk *dto.GeminiChatResponse, u *dto.Usage) {
+	if len(chunk.Candidates) == 0 || chunk.Candidates[0].FinishReason == nil {
+		return
+	}
+	m := &chunk.UsageMetadata
+	if u.PromptTokens > 0 {
+		m.PromptTokenCount = u.PromptTokens
+	}
+	m.ThoughtsTokenCount = min(u.CompletionTokens, max(0, u.CompletionTokenDetails.ReasoningTokens))
+	m.CandidatesTokenCount = u.CompletionTokens - m.ThoughtsTokenCount
+	m.CachedContentTokenCount = u.PromptTokensDetails.CachedTokens
+	m.TotalTokenCount = max(u.TotalTokens, m.PromptTokenCount+u.CompletionTokens)
+}
+
 func responseStreamResults(state *ResponseStreamState, values []any, usage *dto.Usage, diagnostics []types.ConversionDiagnostic) []ResponseResult {
 	if state == nil || len(values) == 0 {
 		return nil
 	}
 	results := make([]ResponseResult, 0, len(values))
 	for index, value := range values {
+		if chunk, ok := value.(*dto.GeminiChatResponse); ok && state.geminiUsage != nil {
+			applyGeminiFinishUsage(chunk, state.geminiUsage)
+		}
 		var resultDiagnostics []types.ConversionDiagnostic
 		if index == 0 {
 			resultDiagnostics = append(resultDiagnostics, diagnostics...)

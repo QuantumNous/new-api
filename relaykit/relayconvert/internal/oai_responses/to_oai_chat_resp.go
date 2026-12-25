@@ -14,8 +14,6 @@ const (
 	responsesEventCompleted                 = "response.completed"
 	responsesEventDone                      = "response.done"
 	responsesEventIncomplete                = "response.incomplete"
-	responsesEventFailed                    = "response.failed"
-	responsesEventError                     = "response.error"
 	responsesEventOutputTextDelta           = "response.output_text.delta"
 	responsesEventOutputTextAnnotationAdded = "response.output_text.annotation.added"
 	responsesEventOutputItemAdded           = "response.output_item.added"
@@ -41,7 +39,7 @@ func ResponsesFinishReasonFromStatus(resp *dto.OpenAIResponsesResponse) (string,
 		return "", false
 	}
 
-	status := responseStatusString(resp)
+	status := resp.StatusString()
 	if status != "incomplete" {
 		return "", false
 	}
@@ -81,6 +79,17 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			callId := strings.TrimSpace(out.CallId)
 			if callId == "" {
 				callId = strings.TrimSpace(out.ID)
+			}
+			if out.Type == responsesOutputTypeCustomToolCall {
+				toolCalls = append(toolCalls, dto.ToolCallResponse{
+					ID:   callId,
+					Type: dto.CustomType,
+					Custom: &dto.CustomToolCallResponse{
+						Name:  name,
+						Input: out.InputString(),
+					},
+				})
+				continue
 			}
 			toolCalls = append(toolCalls, dto.ToolCallResponse{
 				ID:   callId,
@@ -330,15 +339,6 @@ func appendSeparatedText(builder *strings.Builder, text string) {
 		}
 	}
 	builder.WriteString(text)
-}
-
-func responseStatusString(resp *dto.OpenAIResponsesResponse) string {
-	if resp == nil || len(resp.Status) == 0 {
-		return ""
-	}
-	var status string
-	_ = kitutil.Unmarshal(resp.Status, &status)
-	return strings.TrimSpace(status)
 }
 
 func ensureIncompleteResponse(resp *dto.OpenAIResponsesResponse) *dto.OpenAIResponsesResponse {

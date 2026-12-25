@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { modelRegexPattern } from '@/lib/model-rule'
+
 import type {
   AdvancedCustomAuthType,
   AdvancedCustomConfig,
@@ -70,6 +72,11 @@ export const ADVANCED_CUSTOM_CONVERTER_OPTIONS: Array<{
     value: 'openai_responses_to_gemini_generate_content',
     label: 'OpenAI Responses to Gemini Generate Content',
     triggerLabel: 'To Gemini Generate Content',
+  },
+  {
+    value: 'openai_responses_to_claude_messages',
+    label: 'OpenAI Responses to Anthropic Messages',
+    triggerLabel: 'To Anthropic Messages',
   },
   {
     value: 'gemini_generate_content_to_openai_chat_completions',
@@ -207,10 +214,6 @@ export type AdvancedCustomConverterDefaults = {
   upstream_path: string
   auth?: AdvancedCustomRouteAuth
 }
-
-export const ADVANCED_CUSTOM_MODEL_REGEX_PREFIX = 're:'
-
-export type AdvancedCustomModelRuleKind = 'exact' | 'regex'
 
 const openAIChatPath = '/v1/chat/completions'
 const openAIResponsesPath = '/v1/responses'
@@ -474,7 +477,10 @@ export function getAdvancedCustomConverterDefaults(
   ) {
     return { upstream_path: openAIResponsesPath, auth: bearerHeaderAuth() }
   }
-  if (converter === 'openai_chat_completions_to_anthropic_messages') {
+  if (
+    converter === 'openai_chat_completions_to_anthropic_messages' ||
+    converter === 'openai_responses_to_claude_messages'
+  ) {
     return { upstream_path: claudeMessagesPath, auth: apiKeyHeaderAuth() }
   }
   if (
@@ -598,18 +604,6 @@ export function parseAdvancedCustomRouteModels(value: string): string[] {
         .filter(Boolean)
     ),
   ]
-}
-
-export function getAdvancedCustomModelRuleKind(
-  modelRule: string
-): AdvancedCustomModelRuleKind {
-  return modelRule.startsWith(ADVANCED_CUSTOM_MODEL_REGEX_PREFIX)
-    ? 'regex'
-    : 'exact'
-}
-
-export function getAdvancedCustomRegexModelPattern(modelRule: string): string {
-  return modelRule.slice(ADVANCED_CUSTOM_MODEL_REGEX_PREFIX.length)
 }
 
 export function validateAdvancedCustomConfig(
@@ -880,10 +874,7 @@ function validateAdvancedCustomRouteModels(
 
   const seenInRoute = new Set<string>()
   for (const model of models) {
-    if (
-      getAdvancedCustomModelRuleKind(model) === 'regex' &&
-      getAdvancedCustomRegexModelPattern(model) === ''
-    ) {
+    if (modelRegexPattern(model) === '') {
       return { routeIndex, message: 'Model regex cannot be empty' }
     }
     if (seenInRoute.has(model)) {
@@ -959,10 +950,11 @@ function isConverterPathAllowed(
   ) {
     return incomingPath === '/v1/chat/completions'
   }
-  if (converter === 'openai_responses_to_openai_chat_completions') {
-    return incomingPath === '/v1/responses'
-  }
-  if (converter === 'openai_responses_to_gemini_generate_content') {
+  if (
+    converter === 'openai_responses_to_openai_chat_completions' ||
+    converter === 'openai_responses_to_gemini_generate_content' ||
+    converter === 'openai_responses_to_claude_messages'
+  ) {
     return incomingPath === '/v1/responses'
   }
   return (

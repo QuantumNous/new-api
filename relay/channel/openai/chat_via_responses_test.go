@@ -237,6 +237,7 @@ func TestOaiResponsesToChatHandlersRejectErrorEvents(t *testing.T) {
 		{"standard", `{"type":"error","code":"server_error","message":"upstream overloaded","param":"model","sequence_number":1}`, "server_error", "upstream overloaded", "model"},
 		{"nullable code", `{"type":"error","code":null,"message":"upstream overloaded","sequence_number":1}`, types.ErrorCodeBadResponse, "upstream overloaded", ""},
 		{"legacy error", `{"type":"response.error"}`, types.ErrorCodeBadResponse, "responses stream error: response.error", ""},
+		{"failed status", `{"type":"response.done","response":{"status":"failed","error":{"code":"failed","message":"not completed"}}}`, "failed", "not completed", ""},
 		{"legacy failed", `{"type":"response.failed"}`, types.ErrorCodeBadResponse, "responses stream error: response.failed", ""},
 		{"empty standard", `{"type":"error"}`, types.ErrorCodeBadResponse, "responses stream error: error", ""},
 		{"nested error takes precedence", `{"type":"error","code":"server_error","message":"outer message","response":{"error":{"type":"invalid_request_error","code":"nested_error","message":"nested message"}}}`, "nested_error", "nested message", ""},
@@ -279,15 +280,19 @@ func TestOaiResponsesToChatStreamHandlerStopsOnErrorAfterOutput(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 
-	body := strings.Join([]string{
-		`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-test"}}`,
-		`data: {"type":"response.output_text.delta","delta":"hello"}`,
-		`data: {"type":"error","code":"server_error","message":"upstream overloaded at https://private-upstream.example/v1/responses","sequence_number":3}`,
-		``,
-	}, "\n")
-	for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
-		t.Run(string(format), func(t *testing.T) {
-			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+	const start = "data: " + `{"type":"response.created","response":{"id":"resp_1","model":"gpt-test"}}` + "\n\ndata: " + `{"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+	for _, tc := range []struct {
+		name, event string
+		format      types.RelayFormat
+	}{
+		{"standard", `{"type":"error","code":"server_error","message":"upstream overloaded at https://private-upstream.example/v1/responses","sequence_number":3}`, types.RelayFormatOpenAI},
+		{"failed with usage", `{"type":"response.failed","response":{"status":"failed","error":{"type":"server_error","code":"server_error","message":"upstream overloaded"},"usage":{"input_tokens":2,"output_tokens":8,"total_tokens":10}}}`, types.RelayFormatOpenAI},
+		{"Claude", `{"type":"error","code":"server_error","message":"upstream overloaded"}`, types.RelayFormatClaude},
+		{"Gemini", `{"type":"error","code":"server_error","message":"upstream overloaded"}`, types.RelayFormatGemini},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			format := tc.format
+			c, recorder, resp, info := newResponsesChatTestContext(t, start+"data: "+tc.event+"\n\n", true)
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://private-upstream.example")
 			info.RelayFormat = format
 			info.SetEstimatePromptTokens(2)
@@ -296,6 +301,9 @@ func TestOaiResponsesToChatStreamHandlerStopsOnErrorAfterOutput(t *testing.T) {
 			require.NotNil(t, usage)
 			assert.Equal(t, 2, usage.PromptTokens)
 			assert.Positive(t, usage.CompletionTokens)
+			if tc.name == "failed with usage" {
+				assert.Equal(t, 8, usage.CompletionTokens)
+			}
 			got := recorder.Body.String()
 			assert.Contains(t, got, "hello")
 			assert.NotContains(t, got, "private-upstream.example")
@@ -313,7 +321,7 @@ func TestOaiResponsesToChatStreamHandlerStopsOnErrorAfterOutput(t *testing.T) {
 					} else if value, ok := strings.CutPrefix(line, "data: "); ok {
 						data = value
 					} else {
-						t.Errorf("invalid SSE line: %q", line)
+						assert.Failf(t, "invalid SSE line", "%q", line)
 					}
 				}
 				require.NotEmpty(t, data, "every event must have an SSE data field")

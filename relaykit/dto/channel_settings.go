@@ -6,9 +6,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 
-	"github.com/MoeForge/moego/regexp"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -36,6 +35,10 @@ type ChannelSettings struct {
 	// TLSInsecureSkipVerify accepts upstream certificates that fail
 	// verification, such as self-signed ones, for this channel only.
 	TLSInsecureSkipVerify bool `json:"tls_insecure_skip_verify,omitempty"`
+	// NoChargeEmptyFailure waives failed generations with no output at
+	// settlement. Input-only operations such as embeddings remain billable.
+	// Streams with no events retain their original error and retry handling.
+	NoChargeEmptyFailure bool `json:"no_charge_empty_failure,omitempty"`
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
@@ -147,6 +150,10 @@ type ChannelOtherSettings struct {
 	// PluginConfig is the config a type-61 channel gives its plugin, checked
 	// against the plugin's meta.channelConfig when the channel is saved.
 	PluginConfig json.RawMessage `json:"plugin_config,omitempty"`
+	// PluginRoutes switches relay routes of a type-61 channel's plugin on or
+	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
+	// differ from the route's default are kept.
+	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
@@ -180,10 +187,12 @@ const (
 	advancedCustomConverterOpenAIResponsesToGemini     = "openai_responses_to_gemini_generate_content"
 	advancedCustomConverterGeminiContentToOpenAIChat   = "gemini_generate_content_to_openai_chat_completions"
 	advancedCustomConverterOpenAIChatToGeminiContent   = "openai_chat_completions_to_gemini_generate_content"
-	// Same values as relayconvert.ConverterClaudeMessagesToOpenAIResponses and
-	// relayconvert.ConverterGeminiContentToOpenAIResponses.
+	// Same values as relayconvert.ConverterClaudeMessagesToOpenAIResponses,
+	// relayconvert.ConverterGeminiContentToOpenAIResponses and
+	// relayconvert.ConverterOpenAIResponsesToClaudeMessages.
 	advancedCustomConverterClaudeMessagesToOpenAIResponses = "claude_messages_to_openai_responses"
 	advancedCustomConverterGeminiContentToOpenAIResponses  = "gemini_generate_content_to_openai_responses"
+	advancedCustomConverterOpenAIResponsesToClaudeMessages = "openai_responses_to_claude_messages"
 )
 
 const (
@@ -221,10 +230,7 @@ type AdvancedCustomRouteAuth struct {
 	Value string `json:"value,omitempty"`
 }
 
-const (
-	advancedCustomModelPlaceholder = "{model}"
-	advancedCustomModelRegexPrefix = "re:"
-)
+const advancedCustomModelPlaceholder = "{model}"
 
 const (
 	advancedCustomEndpointPathOpenAIChat             = "/v1/chat/completions"
@@ -392,47 +398,20 @@ func isAdvancedCustomGeminiIncomingPath(incomingPath string) bool {
 }
 
 func matchAdvancedCustomRouteModel(models []string, model string) bool {
-	normalizedModels := normalizeAdvancedCustomRouteModels(models)
-	if len(normalizedModels) == 0 {
-		return true
-	}
-	for _, allowedModel := range normalizedModels {
-		if matchAdvancedCustomRouteModelRule(allowedModel, model) {
+	// Older, unnormalized route lists may contain blank entries. Ignore
+	// them without allocating a normalized slice on every lookup.
+	hasRules := false
+	for _, rule := range models {
+		rule = strings.TrimSpace(rule)
+		if rule == "" {
+			continue
+		}
+		hasRules = true
+		if match.ModelRule.Match(model, rule) {
 			return true
 		}
 	}
-	return false
-}
-
-// advancedCustomModelRegexCache caches compiled route model patterns. Route model
-// matching runs on the request hot path (distributor affinity, ability filtering,
-// channel cache filtering, adaptor resolve), so patterns must not be recompiled per
-// request. Invalid patterns are cached as nil to avoid recompiling them as well.
-var advancedCustomModelRegexCache sync.Map // pattern string -> *regexp.Regexp (nil when invalid)
-
-func compileAdvancedCustomModelRegex(pattern string) *regexp.Regexp {
-	if cached, ok := advancedCustomModelRegexCache.Load(pattern); ok {
-		re, _ := cached.(*regexp.Regexp)
-		return re
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		re = nil
-	}
-	advancedCustomModelRegexCache.Store(pattern, re)
-	return re
-}
-
-func matchAdvancedCustomRouteModelRule(rule string, model string) bool {
-	if !strings.HasPrefix(rule, advancedCustomModelRegexPrefix) {
-		return rule == model
-	}
-	pattern := strings.TrimPrefix(rule, advancedCustomModelRegexPrefix)
-	if pattern == "" {
-		return false
-	}
-	re := compileAdvancedCustomModelRegex(pattern)
-	return re != nil && re.MatchString(model)
+	return !hasRules
 }
 
 func matchAdvancedCustomIncomingPath(configuredPath string, requestPath string) bool {
@@ -472,6 +451,7 @@ func IsAdvancedCustomConverterAllowed(converter string) bool {
 		advancedCustomConverterOpenAIChatToOpenAIResponses,
 		advancedCustomConverterOpenAIResponsesToOpenAIChat,
 		advancedCustomConverterOpenAIResponsesToGemini,
+		advancedCustomConverterOpenAIResponsesToClaudeMessages,
 		advancedCustomConverterGeminiContentToOpenAIChat,
 		advancedCustomConverterOpenAIChatToGeminiContent,
 		advancedCustomConverterClaudeMessagesToOpenAIResponses,
@@ -596,8 +576,11 @@ func validateAdvancedCustomRouteModels(index int, incomingPath string, models []
 
 	seenInRoute := make(map[string]struct{}, len(normalizedModels))
 	for _, model := range normalizedModels {
-		if err := validateAdvancedCustomRouteModelRule(index, incomingPath, model); err != nil {
-			return err
+		if err := match.ValidateModelRule(model); err != nil {
+			if err == match.ErrEmptyRegex {
+				return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is empty for incoming_path %s: %s", index, incomingPath, model)
+			}
+			return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is invalid for incoming_path %s: %s", index, incomingPath, model)
 		}
 		if _, exists := seenInRoute[model]; exists {
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].models contains duplicate model for incoming_path %s: %s", index, incomingPath, model)
@@ -607,20 +590,6 @@ func validateAdvancedCustomRouteModels(index int, incomingPath string, models []
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].models overlaps with advanced_routes[%d] for incoming_path %s: %s", index, existingIndex, incomingPath, model)
 		}
 		state.modelIndexes[model] = index
-	}
-	return nil
-}
-
-func validateAdvancedCustomRouteModelRule(index int, incomingPath string, model string) error {
-	if !strings.HasPrefix(model, advancedCustomModelRegexPrefix) {
-		return nil
-	}
-	pattern := strings.TrimPrefix(model, advancedCustomModelRegexPrefix)
-	if pattern == "" {
-		return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is empty for incoming_path %s: %s", index, incomingPath, model)
-	}
-	if _, err := regexp.Compile(pattern); err != nil {
-		return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is invalid for incoming_path %s: %s", index, incomingPath, model)
 	}
 	return nil
 }
@@ -681,11 +650,9 @@ func validateAdvancedCustomConverterPath(index int, incomingPath string, convert
 		if incomingPath == "/v1/chat/completions" {
 			return nil
 		}
-	case advancedCustomConverterOpenAIResponsesToOpenAIChat:
-		if incomingPath == "/v1/responses" {
-			return nil
-		}
-	case advancedCustomConverterOpenAIResponsesToGemini:
+	case advancedCustomConverterOpenAIResponsesToOpenAIChat,
+		advancedCustomConverterOpenAIResponsesToGemini,
+		advancedCustomConverterOpenAIResponsesToClaudeMessages:
 		if incomingPath == "/v1/responses" {
 			return nil
 		}
