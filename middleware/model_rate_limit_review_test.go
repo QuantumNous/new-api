@@ -365,3 +365,26 @@ func TestModelRedisRateLimitRetriesCompletionAfterOutage(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusOK, code, "a's failed completion was applied after Redis recovered")
 }
+
+// A success whose completion is applied by a retry keeps its real age. If the
+// window has passed by then, only the hold is released.
+func TestModelRedisRateLimitRetriedCompletionKeepsSuccessAge(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	redisServer, _ := useRateLimitMiniRedis(t)
+	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+	holdKey := redisSuccessLimitKeys(subject)[1]
+	h := newHeldRequests(redisRateLimitHandler(subject, 1, 0, 1))
+
+	h.start(t, "a")
+	redisServer.Close()
+	assert.Equal(t, http.StatusOK, h.finish("a", true))
+	time.Sleep(1500 * time.Millisecond) // the outage outlasts the 1 s window
+	require.NoError(t, redisServer.Restart())
+	deadline := time.Now().Add(5 * time.Second)
+	for redisServer.Exists(holdKey) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.False(t, redisServer.Exists(holdKey), "the retried completion was applied")
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code,
+		"a finished more than a window ago, so its success no longer counts")
+}

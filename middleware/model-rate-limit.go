@@ -70,15 +70,19 @@ return admitted
 
 // redisSuccessCompleteScript resolves a hold. A success is recorded at its
 // first completion time, as the memory limiter does, even if the request ran
-// longer than the window; a failure only drops the hold. Both are safe to
-// repeat. KEYS: successes, holds. ARGV: reservation id, "1" for success,
-// success-set expiry in seconds.
+// longer than the window; a failure only drops the hold. A retried completion
+// passes how long ago the request finished: the success is dated that much
+// earlier, and if it is already outside the window only the hold is dropped.
+// Both outcomes are safe to repeat. KEYS: successes, holds. ARGV: reservation
+// id, "1" for success, success-set expiry in seconds, completion age in
+// milliseconds, window in seconds.
 const redisSuccessCompleteScript = `
 if redis.replicate_commands then redis.replicate_commands() end
 redis.call('ZREM', KEYS[2], ARGV[1])
-if ARGV[2] == '1' then
+local age = tonumber(ARGV[4])
+if ARGV[2] == '1' and age < tonumber(ARGV[5]) * 1000 then
   local t = redis.call('TIME')
-  redis.call('ZADD', KEYS[1], 'NX', tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000), ARGV[1])
+  redis.call('ZADD', KEYS[1], 'NX', tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) - age, ARGV[1])
   redis.call('EXPIRE', KEYS[1], ARGV[3])
 end
 return 1
@@ -145,8 +149,12 @@ func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []str
 	if success {
 		outcome = "1"
 	}
+	// time.Since reads the monotonic clock, so the age does not depend on
+	// this host's wall clock agreeing with Redis.
+	finished := time.Now()
 	resolve := func() error {
-		return rdb.Eval(ctx, redisSuccessCompleteScript, keys, id, outcome, redisSuccessExpirySeconds()).Err()
+		age := time.Since(finished).Milliseconds()
+		return rdb.Eval(ctx, redisSuccessCompleteScript, keys, id, outcome, redisSuccessExpirySeconds(), age, duration).Err()
 	}
 	err := resolve()
 	if err == nil {
