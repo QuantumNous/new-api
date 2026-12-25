@@ -24,9 +24,11 @@ var channelsIDM map[int]*Channel                     // all channels include dis
 var channel2advancedCustomConfig map[int]*kitdto.AdvancedCustomConfig
 var channelSyncLock sync.RWMutex
 
-// channelCacheReloadLock runs one channel cache reload at a time, so a reload
-// that read the database earlier never publishes over a later one.
-var channelCacheReloadLock sync.Mutex
+// Full reloads take the write lock from the first query through publication.
+// Local key and status updates take the read lock before publishing, so a
+// reload of older rows cannot overwrite them. They can run on different
+// channels concurrently. Always acquire this before channelSyncLock.
+var channelCacheReloadLock sync.RWMutex
 
 // inheritPollingPosition carries the node's live cursor across cache reloads.
 // The database cursor can lag behind requests handled with caching enabled.

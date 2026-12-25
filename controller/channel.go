@@ -1999,11 +1999,13 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
-	// Key status shares channel_info with the polling cursor and
-	// UpdateChannelStatus; read and write it under the same lock.
-	lock := model.GetChannelPollingLock(request.ChannelId)
-	lock.Lock()
-	defer lock.Unlock()
+	// Deletions use UpdateChannelLocked, which takes the polling lock and
+	// re-reads the stored row. Other actions need it here for the whole edit.
+	if request.Action != "delete_key" && request.Action != "delete_disabled_keys" {
+		lock := model.GetChannelPollingLock(request.ChannelId)
+		lock.Lock()
+		defer lock.Unlock()
+	}
 
 	channel, err := model.GetChannelById(request.ChannelId, true)
 	if err != nil {
@@ -2293,6 +2295,9 @@ func ManageMultiKeys(c *gin.Context) {
 		var keyBefore string
 		shouldCloseWebSocket := false
 		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+			if !stored.ChannelInfo.IsMultiKey {
+				return common.NewMessage("This channel is not in multi-key mode")
+			}
 			if keyIndex < 0 || keyIndex >= stored.ChannelInfo.MultiKeySize {
 				return common.NewMessage("Key index out of range")
 			}
@@ -2364,6 +2369,9 @@ func ManageMultiKeys(c *gin.Context) {
 		var deletedCount int
 		shouldCloseWebSocket := false
 		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+			if !stored.ChannelInfo.IsMultiKey {
+				return common.NewMessage("This channel is not in multi-key mode")
+			}
 			keyBefore = stored.Key
 			keys := stored.GetKeys()
 			var remainingKeys []string

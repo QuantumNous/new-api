@@ -222,33 +222,66 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		return channel.Key, 0, nil
 	}
 
-	// Obtain all keys (split by \n)
+	lock := GetChannelPollingLock(channel.Id)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if common.MemoryCacheEnabled && channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
+		// A reload or edit may have replaced the selected channel. Resolve the
+		// keys, status map and cursor together and advance that same entry.
+		channelSyncLock.Lock()
+		defer channelSyncLock.Unlock()
+		current := channelsIDM[channel.Id]
+		if current == nil {
+			return "", 0, types.NewError(fmt.Errorf("channel #%d no longer exists", channel.Id), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		}
+		// The caller has already selected the upstream endpoint.
+		if current.Type != channel.Type || current.GetBaseURL() != channel.GetBaseURL() || !current.ChannelInfo.IsMultiKey {
+			return "", 0, types.NewError(ErrChannelEndpointChanged, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		}
+		channel = current
+	}
+
 	keys := channel.GetKeys()
 	if len(keys) == 0 {
 		// No keys available, return error, should disable the channel
 		return "", 0, types.NewError(errors.New("no keys available"), types.ErrorCodeChannelNoAvailableKey)
 	}
 
-	lock := GetChannelPollingLock(channel.Id)
-	lock.Lock()
-	defer lock.Unlock()
-
 	statusList := channel.ChannelInfo.MultiKeyStatusList
-	// helper to get key status, default to enabled when missing
-	getStatus := func(idx int) int {
-		if statusList == nil {
-			return common.ChannelStatusEnabled
+	if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
+		start := channel.ChannelInfo.MultiKeyPollingIndex
+		if !common.MemoryCacheEnabled {
+			info, err := CacheGetChannelInfo(channel.Id)
+			if err != nil {
+				return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+			}
+			start = info.MultiKeyPollingIndex
 		}
-		if status, ok := statusList[idx]; ok {
-			return status
+		if start < 0 || start >= len(keys) {
+			start = 0
 		}
-		return common.ChannelStatusEnabled
+		for i := range keys {
+			idx := (start + i) % len(keys)
+			if status, ok := statusList[idx]; ok && status != common.ChannelStatusEnabled {
+				continue
+			}
+			channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
+			if common.DebugEnabled {
+				logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, channel.ChannelInfo.MultiKeyPollingIndex)
+			}
+			if !common.MemoryCacheEnabled {
+				_ = channel.SaveChannelInfo()
+			}
+			return keys[idx], idx, nil
+		}
+		return "", 0, types.NewError(errors.New("no enabled keys"), types.ErrorCodeChannelNoAvailableKey)
 	}
 
 	// Collect indexes of enabled keys
 	enabledIdx := make([]int, 0, len(keys))
 	for i := range keys {
-		if getStatus(i) == common.ChannelStatusEnabled {
+		if status, ok := statusList[i]; !ok || status == common.ChannelStatusEnabled {
 			enabledIdx = append(enabledIdx, i)
 		}
 	}
@@ -264,42 +297,6 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		// Randomly pick one enabled key
 		selectedIdx := enabledIdx[rand.Intn(len(enabledIdx))]
 		return keys[selectedIdx], selectedIdx, nil
-	case constant.MultiKeyModePolling:
-		// Use channel-specific lock to ensure thread-safe polling
-
-		channelInfo, err := CacheGetChannelInfo(channel.Id)
-		if err != nil {
-			return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
-		}
-		defer func() {
-			if common.DebugEnabled {
-				logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, channel.ChannelInfo.MultiKeyPollingIndex)
-			}
-			if !common.MemoryCacheEnabled {
-				_ = channel.SaveChannelInfo()
-			} else {
-				// CacheUpdateChannel(channel)
-			}
-		}()
-		// Start from the saved polling index and look for the next enabled key
-		start := channelInfo.MultiKeyPollingIndex
-		if start < 0 || start >= len(keys) {
-			start = 0
-		}
-		for i := range keys {
-			idx := (start + i) % len(keys)
-			if getStatus(idx) == common.ChannelStatusEnabled {
-				// Serialize cursor advancement with cache replacement.
-				if common.MemoryCacheEnabled {
-					channelSyncLock.Lock()
-					defer channelSyncLock.Unlock()
-				}
-				channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
-				return keys[idx], idx, nil
-			}
-		}
-		// Fallback – should not happen, but return first enabled key
-		return keys[enabledIdx[0]], enabledIdx[0], nil
 	default:
 		// Unknown mode, default to first enabled key (or original key string)
 		return keys[enabledIdx[0]], enabledIdx[0], nil
@@ -698,6 +695,11 @@ var ErrChannelEndpointChanged = errors.New("channel type or base URL changed, re
 // UpdateFrom commits the admin edit against the provider and URL used during
 // validation. A concurrent conversion must not admit an unchecked URL.
 func (channel *Channel) UpdateFrom(original *Channel, editKey func(string) (string, error)) error {
+	// Serialize the stored status snapshot through publication with
+	// UpdateChannelStatus. Always take this lock before the SQLite key lock.
+	pollingLock := GetChannelPollingLock(channel.Id)
+	pollingLock.Lock()
+	defer pollingLock.Unlock()
 	// Use the same lock as UpdateChannelLocked for credential refreshes.
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		lock := sqliteChannelKeyLock(channel.Id)
@@ -739,7 +741,7 @@ func (channel *Channel) UpdateFrom(original *Channel, editKey func(string) (stri
 	}
 	*channel = saved
 	if editKey != nil {
-		cacheUpdateChannelKey(channel.Id, channel.Key, &channel.ChannelInfo)
+		cacheUpdateChannelKey(channel.Id, channel.Key, channel)
 	}
 	BumpSyncTopic(SyncTopicChannels)
 	return nil
@@ -973,6 +975,10 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	defer pollingLock.Unlock()
 
 	if common.MemoryCacheEnabled {
+		// This path updates the cache before the row. A reload between the
+		// two would put the old enabled status back in the cache.
+		channelCacheReloadLock.RLock()
+		defer channelCacheReloadLock.RUnlock()
 		channelCache, _ := CacheGetChannel(channelId)
 		if channelCache == nil {
 			return false

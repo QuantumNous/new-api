@@ -40,6 +40,52 @@ func setupChannelManagementTest(t *testing.T) {
 	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.AuditLog{}))
 }
 
+func requireMultiKeyAction(t *testing.T, root *model.User, channelID int, action string) {
+	t.Helper()
+	payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channelID, Action: action, KeyIndex: common.GetPointer(0)})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Set("id", root.Id)
+	c.Set("role", common.RoleRootUser)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key", bytes.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	ManageMultiKeys(c)
+	var result struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+	require.True(t, result.Success, recorder.Body.String())
+}
+
+func TestMultiKeyDeleteKeepsManualDisable(t *testing.T) {
+	setupChannelManagementTest(t)
+	common.MemoryCacheEnabled = true
+	root := &model.User{Username: "multi-key-delete-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(root).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(root).Error) })
+	for _, action := range []string{"delete_key", "delete_disabled_keys"} {
+		t.Run(action, func(t *testing.T) {
+			ch := &model.Channel{
+				Key: "expired\nmanual\nactive", Models: "chat", Group: "default", Status: common.ChannelStatusEnabled,
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3,
+					MultiKeyStatusList: map[int]int{0: common.ChannelStatusAutoDisabled, 1: common.ChannelStatusManuallyDisabled}},
+			}
+			require.NoError(t, ch.Insert())
+			t.Cleanup(func() {
+				require.NoError(t, ch.Delete())
+				model.InitChannelCache()
+			})
+			model.InitChannelCache()
+			requireMultiKeyAction(t, root, ch.Id, action)
+			stored, err := model.GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "manual\nactive", stored.Key)
+			assert.Equal(t, map[int]int{0: common.ChannelStatusManuallyDisabled}, stored.ChannelInfo.MultiKeyStatusList)
+		})
+	}
+}
+
 func TestMultiKeyEnableRestoresOnlyExhaustedChannels(t *testing.T) {
 	setupChannelManagementTest(t)
 	database := model.DB
@@ -102,20 +148,7 @@ func TestMultiKeyEnableRestoresOnlyExhaustedChannels(t *testing.T) {
 								require.NoError(t, model.DisableChannelByTag(tag))
 							}
 						}
-						payload, err := common.Marshal(MultiKeyManageRequest{ChannelId: channel.Id, Action: operation, KeyIndex: common.GetPointer(0)})
-						require.NoError(t, err)
-						recorder := httptest.NewRecorder()
-						c, _ := gin.CreateTestContext(recorder)
-						c.Set("id", root.Id)
-						c.Set("role", common.RoleRootUser)
-						c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key", bytes.NewReader(payload))
-						c.Request.Header.Set("Content-Type", "application/json")
-						ManageMultiKeys(c)
-						var result struct {
-							Success bool `json:"success"`
-						}
-						require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
-						require.True(t, result.Success, recorder.Body.String())
+						requireMultiKeyAction(t, root, channel.Id, operation)
 					}
 					loaded, err := model.GetChannelById(channel.Id, true)
 					require.NoError(t, err)

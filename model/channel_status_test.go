@@ -136,15 +136,18 @@ func setupChannelStatusTest(t *testing.T) {
 	})
 }
 
-func TestCachedPollingAfterKeyEdit(t *testing.T) {
-	setupChannelStatusTest(t)
+func setupCachedPollingTest(t *testing.T) {
+	t.Helper()
+	useScheduledChannelDatabase(t)
 	oldChannels, oldGroups, oldConfigs := channelsIDM, group2model2channels, channel2advancedCustomConfig
 	channelsIDM = nil
-	common.MemoryCacheEnabled = true
 	t.Cleanup(func() {
 		channelsIDM, group2model2channels, channel2advancedCustomConfig = oldChannels, oldGroups, oldConfigs
 	})
+}
 
+func TestCachedPollingAfterKeyEdit(t *testing.T) {
+	setupCachedPollingTest(t)
 	ch := &Channel{
 		Type: constant.ChannelTypeOpenAI, Key: "a\nb", Status: common.ChannelStatusEnabled,
 		Group: "default", Models: "chat",
@@ -160,12 +163,17 @@ func TestCachedPollingAfterKeyEdit(t *testing.T) {
 		require.Nil(t, apiErr)
 		require.Equal(t, want, key)
 	}
-	poll("a")          // Only the cache has advanced to b.
+	poll("a") // Only the cache has advanced to b.
+	selected, err := CacheGetChannel(ch.Id)
+	require.NoError(t, err)
 	InitChannelCache() // No changes: keep the live cursor, not the database index.
 	edit := &Channel{Id: ch.Id, Key: "b\na", ChannelInfo: ch.ChannelInfo}
 	require.NoError(t, edit.UpdateFrom(ch, func(string) (string, error) { return edit.Key, nil }))
-	InitChannelCache()
-	poll("b")
+	// Selection preceded the reload and edit. Advance the replacement entry.
+	key, index, apiErr := selected.GetNextEnabledKey()
+	require.Nil(t, apiErr)
+	assert.Equal(t, "b", key)
+	assert.Zero(t, index)
 	InitChannelCache()
 	poll("a")
 
@@ -187,6 +195,47 @@ func TestCachedPollingAfterKeyEdit(t *testing.T) {
 	assert.Equal(t, 2, cached.ChannelInfo.MultiKeyPollingIndex)
 	reload("x\ny\nz")
 	poll("x")
+
+	// A request bound to the previous endpoint must not get its replacement's key.
+	selected, err = CacheGetChannel(ch.Id)
+	require.NoError(t, err)
+	changed := &Channel{Id: ch.Id, BaseURL: common.GetPointer("https://new.example"), ChannelInfo: ch.ChannelInfo}
+	require.NoError(t, changed.UpdateFrom(ch, func(string) (string, error) { return "new\nother", nil }))
+	poll("y") // The old endpoint still has its own keys until the full reload.
+	InitChannelCache()
+	key, _, apiErr = selected.GetNextEnabledKey()
+	require.NotNil(t, apiErr)
+	assert.Empty(t, key)
+	poll("new")
+}
+
+func TestCachedPollingAfterKeyDeletion(t *testing.T) {
+	setupCachedPollingTest(t)
+	ch := &Channel{
+		Type: constant.ChannelTypeOpenAI, Key: "a\nb\nc", Status: common.ChannelStatusEnabled,
+		Group: "default", Models: "chat",
+		ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeyMode: constant.MultiKeyModePolling, MultiKeySize: 3},
+	}
+	require.NoError(t, ch.Insert())
+	InitChannelCache()
+	require.True(t, UpdateChannelStatus(ch.Id, "b", common.ChannelStatusAutoDisabled, "unavailable"))
+	_, err := UpdateChannelLocked(ch.Id, func(stored *Channel) error {
+		stored.Key = "b\nc"
+		stored.ChannelInfo.MultiKeySize = 2
+		stored.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusAutoDisabled}
+		stored.ChannelInfo.MultiKeyDisabledReason = map[int]string{0: "unavailable"}
+		stored.ChannelInfo.MultiKeyDisabledTime = map[int]int64{0: stored.ChannelInfo.MultiKeyDisabledTime[1]}
+		return nil
+	})
+	require.NoError(t, err)
+	// Requests may arrive before the controller reloads the cache.
+	cached, err := CacheGetChannel(ch.Id)
+	require.NoError(t, err)
+	key, index, apiErr := cached.GetNextEnabledKey()
+	require.Nil(t, apiErr)
+	assert.Equal(t, "c", key)
+	assert.Equal(t, 1, index)
+	assert.Equal(t, "unavailable", cached.ChannelInfo.MultiKeyDisabledReason[0])
 }
 
 func TestUpdateChannelStatusPersistsMultiKeyState(t *testing.T) {
