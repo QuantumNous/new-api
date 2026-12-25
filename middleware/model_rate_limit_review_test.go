@@ -342,3 +342,26 @@ func TestModelRedisRateLimitLogsCompletionErrors(t *testing.T) {
 	assert.Contains(t, logged, "success limit")
 	assert.Contains(t, logged, "rateLimit:MRRLS")
 }
+
+// A completion lost while Redis is down is retried once Redis is back, so the
+// finished request's hold does not wait for the stale-hold bound.
+func TestModelRedisRateLimitRetriesCompletionAfterOutage(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	redisServer, _ := useRateLimitMiniRedis(t)
+	subject := strconv.Itoa(7300000 + int(modelRateLimitTestUsers.Add(1)))
+	h := newHeldRequests(redisRateLimitHandler(subject, 60, 0, 1))
+
+	h.start(t, "a")
+	redisServer.Close()
+	assert.Equal(t, http.StatusOK, h.finish("a", false))
+	require.NoError(t, redisServer.Restart())
+	deadline := time.Now().Add(5 * time.Second)
+	code := 0
+	for time.Now().Before(deadline) {
+		if code = performRateLimitRequest(h.router, "/b", "127.0.0.1:1000").Code; code == http.StatusOK {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	assert.Equal(t, http.StatusOK, code, "a's failed completion was applied after Redis recovered")
+}

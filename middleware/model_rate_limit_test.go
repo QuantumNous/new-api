@@ -30,7 +30,7 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 	id, allowed, err := reserveRedisSuccessSlot(ctx, redisClient, recordKeys, 2, 60)
 	require.NoError(t, err)
 	require.True(t, allowed)
-	completeRedisSuccessSlot(ctx, redisClient, recordKeys, id, true)
+	completeRedisSuccessSlot(ctx, redisClient, recordKeys, id, true, 60)
 	score, err := redisClient.ZScore(ctx, recordKeys[0], id).Result()
 	require.NoError(t, err)
 	assert.WithinDuration(t, time.Now(), time.UnixMilli(int64(score)), 2*time.Second)

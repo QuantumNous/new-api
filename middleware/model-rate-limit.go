@@ -2,10 +2,12 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -114,7 +116,7 @@ func reserveRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []stri
 	if err != nil {
 		// Redis may have added the hold before the reply was lost. The id is
 		// this request's own, so dropping it cannot touch another hold.
-		completeRedisSuccessSlot(ctx, rdb, keys, id, false)
+		completeRedisSuccessSlot(ctx, rdb, keys, id, false, duration)
 		return "", false, err
 	}
 	if allowed == 0 {
@@ -123,17 +125,59 @@ func reserveRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []stri
 	return id, true, nil
 }
 
+// Completions that Redis did not apply are retried in the background, with
+// backoff, until one is applied or the hold would have been dropped anyway.
+// Completion is idempotent, so a retry that repeats an applied one is safe.
+const (
+	redisCompletionRetryLimit   = 1000
+	redisCompletionRetryFirst   = time.Second
+	redisCompletionRetryLongest = 30 * time.Second
+)
+
+var redisCompletionRetries atomic.Int64
+
 // completeRedisSuccessSlot resolves the hold taken at admission and, if the
-// request succeeded, records it as a success. If Redis does not apply it, the
-// hold keeps its slot until the stale-hold bound, so the error is logged.
-func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []string, id string, success bool) {
+// request succeeded, records it as a success. If Redis does not apply it, it
+// is retried in the background so the hold does not wait for the stale-hold
+// bound once Redis is back.
+func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []string, id string, success bool, duration int64) {
 	outcome := "0"
 	if success {
 		outcome = "1"
 	}
-	if err := rdb.Eval(ctx, redisSuccessCompleteScript, keys, id, outcome, redisSuccessExpirySeconds()).Err(); err != nil {
-		common.SysError(fmt.Sprintf("failed to resolve success limit reservation %s on %s (success=%t): %s", id, keys[1], success, err.Error()))
+	resolve := func() error {
+		return rdb.Eval(ctx, redisSuccessCompleteScript, keys, id, outcome, redisSuccessExpirySeconds()).Err()
 	}
+	err := resolve()
+	if err == nil {
+		return
+	}
+	describe := fmt.Sprintf("success limit reservation %s on %s (success=%t)", id, keys[1], success)
+	if redisCompletionRetries.Add(1) > redisCompletionRetryLimit {
+		redisCompletionRetries.Add(-1)
+		common.SysError(fmt.Sprintf("failed to resolve %s, retry queue full, the hold stays until it goes stale: %s", describe, err.Error()))
+		return
+	}
+	common.SysError(fmt.Sprintf("failed to resolve %s, retrying in the background: %s", describe, err.Error()))
+	giveUp := time.Now().Add(time.Duration(redisSuccessStaleHoldSeconds(duration)) * time.Second)
+	go func() {
+		defer redisCompletionRetries.Add(-1)
+		for wait := redisCompletionRetryFirst; ; wait = min(2*wait, redisCompletionRetryLongest) {
+			time.Sleep(wait)
+			if time.Now().After(giveUp) {
+				common.SysError(fmt.Sprintf("gave up resolving %s; the hold has gone stale", describe))
+				return
+			}
+			err := resolve()
+			if err == nil {
+				common.SysLog(fmt.Sprintf("resolved %s after a retry", describe))
+				return
+			}
+			if errors.Is(err, redis.ErrClosed) {
+				return
+			}
+		}
+	}()
 }
 
 // Redis限流处理器
@@ -183,7 +227,7 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		succeeded := false
 		if reservationID != "" {
 			defer func() {
-				completeRedisSuccessSlot(ctx, rdb, successKeys, reservationID, succeeded)
+				completeRedisSuccessSlot(ctx, rdb, successKeys, reservationID, succeeded, duration)
 			}()
 		}
 
