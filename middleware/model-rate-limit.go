@@ -22,38 +22,53 @@ import (
 const (
 	ModelRequestRateLimitCountMark        = "MRRL"
 	ModelRequestRateLimitSuccessCountMark = "MRRLS"
-	modelRateLimitTimeFormat              = "2006-01-02T15:04:05.000Z"
+	// modelRequestRateLimitSuccessSetMark names the sorted set that holds the
+	// Redis success limit. It replaces the list kept under
+	// ModelRequestRateLimitSuccessCountMark, which is left to expire.
+	modelRequestRateLimitSuccessSetMark = "MRRLSZ"
 )
 
-// redisSuccessReserveScript admits a request against the success limit and
-// takes its slot in the same step, so concurrent requests cannot all pass the
-// check before any of them is recorded. KEYS[1] is the success list, newest
-// entry first. Entries use modelRateLimitTimeFormat in UTC, which sorts as text
-// in time order. ARGV: max count, now, window start, expiry in seconds.
+// The Redis success limit keeps one sorted-set member per request: a hold from
+// admission until the request ends, then the success it records, or nothing if
+// it failed. Members are per-request reservation ids; scores are Unix
+// milliseconds read from the Redis server clock, so every instance judges the
+// window by the same clock and order of arrival does not matter.
+
+// redisSuccessReserveScript drops members older than the window and admits the
+// request when fewer than the maximum remain, adding its hold in the same step.
+// An id that is already present returns its admission again, so a retried EVAL
+// does not take a second slot or count against its own hold.
+// ARGV: max count, window in seconds, reservation id, expiry in seconds.
 const redisSuccessReserveScript = `
-local maxCount = tonumber(ARGV[1])
-local oldest = redis.call('LINDEX', KEYS[1], maxCount - 1)
-if oldest and oldest > ARGV[3] then
-  redis.call('EXPIRE', KEYS[1], ARGV[4])
-  return 0
+if redis.replicate_commands then redis.replicate_commands() end
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - tonumber(ARGV[2]) * 1000)
+local admitted = 1
+if not redis.call('ZSCORE', KEYS[1], ARGV[3]) then
+  if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then
+    admitted = 0
+  else
+    redis.call('ZADD', KEYS[1], now, ARGV[3])
+  end
 end
-redis.call('LPUSH', KEYS[1], ARGV[2])
-redis.call('LTRIM', KEYS[1], 0, maxCount - 1)
 redis.call('EXPIRE', KEYS[1], ARGV[4])
-return 1
+return admitted
 `
 
-// redisSuccessCompleteScript releases a slot taken by redisSuccessReserveScript.
-// A successful request is recorded at its completion time, as the memory
-// limiter does; a failed one only frees the slot. ARGV: admission entry,
-// completion entry (empty for a failed request), max count, expiry in seconds.
+// redisSuccessCompleteScript resolves a hold. A success is recorded at its
+// completion time, as the memory limiter does, even if its hold already left
+// the window; a failure removes the hold. Both are safe to repeat.
+// ARGV: reservation id, "1" for success, expiry in seconds.
 const redisSuccessCompleteScript = `
-redis.call('LREM', KEYS[1], 1, ARGV[1])
-if ARGV[2] ~= '' then
-  redis.call('LPUSH', KEYS[1], ARGV[2])
-  redis.call('LTRIM', KEYS[1], 0, tonumber(ARGV[3]) - 1)
+if redis.replicate_commands then redis.replicate_commands() end
+if ARGV[2] == '1' then
+  local t = redis.call('TIME')
+  redis.call('ZADD', KEYS[1], tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000), ARGV[1])
+else
+  redis.call('ZREM', KEYS[1], ARGV[1])
 end
-redis.call('EXPIRE', KEYS[1], ARGV[4])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1
 `
 
@@ -61,40 +76,38 @@ func redisSuccessExpirySeconds() int64 {
 	return int64(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute / time.Second)
 }
 
-// reserveRedisSuccessSlot admits a request when fewer than maxCount accepted or
-// in-flight requests fall inside the window. It returns the admission entry to
-// pass to completeRedisSuccessSlot, or "" when maxCount is 0 (no limit).
+// reserveRedisSuccessSlot admits a request when fewer than maxCount successes
+// or in-flight requests fall inside the window. It returns the reservation id
+// to pass to completeRedisSuccessSlot, or "" when maxCount is 0 (no limit).
 func reserveRedisSuccessSlot(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (string, bool, error) {
 	// 如果maxCount为0，表示不限制
 	if maxCount == 0 {
 		return "", true, nil
 	}
 
-	now := time.Now().UTC()
-	windowStart := ""
-	if duration < int64(math.MaxInt64/time.Second) {
-		windowStart = now.Add(-time.Duration(duration) * time.Second).Format(modelRateLimitTimeFormat)
-	}
-	admittedAt := now.Format(modelRateLimitTimeFormat)
+	id := common.GetUUID()
 	allowed, err := rdb.Eval(ctx, redisSuccessReserveScript, []string{key},
-		maxCount, admittedAt, windowStart, redisSuccessExpirySeconds()).Int()
+		maxCount, duration, id, redisSuccessExpirySeconds()).Int()
 	if err != nil {
 		return "", false, err
 	}
 	if allowed == 0 {
 		return "", false, nil
 	}
-	return admittedAt, true, nil
+	return id, true, nil
 }
 
-// completeRedisSuccessSlot releases the slot taken at admission and, if the
-// request succeeded, records it in the success list.
-func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, key string, maxCount int, admittedAt string, success bool) {
-	completedAt := ""
+// completeRedisSuccessSlot resolves the hold taken at admission and, if the
+// request succeeded, records it as a success. If Redis does not apply it, the
+// hold keeps its slot until it leaves the window, so the error is logged.
+func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, key string, id string, success bool) {
+	outcome := "0"
 	if success {
-		completedAt = time.Now().UTC().Format(modelRateLimitTimeFormat)
+		outcome = "1"
 	}
-	rdb.Eval(ctx, redisSuccessCompleteScript, []string{key}, admittedAt, completedAt, maxCount, redisSuccessExpirySeconds())
+	if err := rdb.Eval(ctx, redisSuccessCompleteScript, []string{key}, id, outcome, redisSuccessExpirySeconds()).Err(); err != nil {
+		common.SysError(fmt.Sprintf("failed to resolve success limit reservation %s on %s (success=%t): %s", id, key, success, err.Error()))
+	}
 }
 
 // Redis限流处理器
@@ -104,8 +117,8 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		rdb := common.RDB
 
 		// 1. 检查成功请求数限制
-		successKey := fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject)
-		admittedAt, allowed, err := reserveRedisSuccessSlot(ctx, rdb, successKey, successMaxCount, duration)
+		successKey := fmt.Sprintf("rateLimit:%s:%s", modelRequestRateLimitSuccessSetMark, subject)
+		reservationID, allowed, err := reserveRedisSuccessSlot(ctx, rdb, successKey, successMaxCount, duration)
 		if err != nil {
 			fmt.Println(common.LogText("failed to check the successful request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -117,9 +130,9 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		}
 		// The slot is released when the request is rejected below, fails, or panics.
 		succeeded := false
-		if admittedAt != "" {
+		if reservationID != "" {
 			defer func() {
-				completeRedisSuccessSlot(ctx, rdb, successKey, successMaxCount, admittedAt, succeeded)
+				completeRedisSuccessSlot(ctx, rdb, successKey, reservationID, succeeded)
 			}()
 		}
 
