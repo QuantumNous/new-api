@@ -680,17 +680,24 @@ type ResponsesStreamResponse struct {
 	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
 }
 
-// IsFailure covers both the standard error event and compatible providers
-// that report the failure in a response event or its nested status.
-func (e *ResponsesStreamResponse) IsFailure() bool {
+// FailureType identifies the standard error event and its legacy variants.
+// A failed status under any other event is a failure, not a successful end.
+func (e *ResponsesStreamResponse) FailureType() string {
 	if e == nil {
-		return false
+		return ""
 	}
 	switch e.Type {
 	case "error", "response.error", "response.failed":
-		return true
+		return e.Type
 	}
-	return e.Response.StatusString() == "failed"
+	if e.Response.StatusString() == "failed" {
+		return "error"
+	}
+	return ""
+}
+
+func (e *ResponsesStreamResponse) IsFailure() bool {
+	return e.FailureType() != ""
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构

@@ -131,23 +131,27 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 }
 
 func responsesStreamAPIError(event *dto.ResponsesStreamResponse) *types.NewAPIError {
+	kind := event.FailureType()
+	detail := types.OpenAIError{Code: event.Code, Message: event.Message, Param: event.Param}
 	if event.Response != nil {
-		if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil && (oaiErr.Type != "" || oaiErr.Message != "") {
-			return types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
+		if nested := event.Response.GetOpenAIError(); nested != nil && (nested.Type != "" || nested.Message != "") {
+			// Keep the existing policy for recognized legacy failure payloads.
+			if nested.Type != "" && kind != "error" {
+				return types.WithOpenAIError(*nested, http.StatusInternalServerError)
+			}
+			detail = *nested
 		}
 	}
-	if event.Code != "" || event.Message != "" {
-		code := event.Code
-		if code == "" {
-			code = string(types.ErrorCodeBadResponse)
-		}
-		return types.WithOpenAIError(types.OpenAIError{
-			Code:    code,
-			Message: event.Message,
-			Param:   event.Param,
-		}, http.StatusInternalServerError)
+	// New provider diagnostics are for the client. Never use their arbitrary
+	// code or text as evidence for a fee, channel disable or retry exclusion.
+	failure := fmt.Errorf("responses stream error: %s", kind)
+	if detail.Code == nil || detail.Code == "" {
+		detail.Code = string(types.ErrorCodeBadResponse)
 	}
-	return types.NewOpenAIError(fmt.Errorf("responses stream error: %s", event.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+	if detail.Message == "" {
+		detail.Message = failure.Error()
+	}
+	return types.NewOpenAIError(failure, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithClientDetail(detail))
 }
 
 func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse) (any, *dto.Usage, error) {
@@ -326,6 +330,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
+		streamErr = streamErr.ForClient()
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
 		helper.StreamErrorEvent(c, info.RelayFormat, streamErr)
 		return usage, nil

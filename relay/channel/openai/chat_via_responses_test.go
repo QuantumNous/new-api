@@ -262,14 +262,33 @@ func TestOaiResponsesToChatHandlersRejectErrorEvents(t *testing.T) {
 				require.NotNil(t, apiErr, "an upstream error must fail before any output is sent")
 				assert.Nil(t, usage)
 				assert.Empty(t, recorder.Body.String(), "do not synthesize a successful response after an error")
-				assert.Equal(t, tc.code, apiErr.GetErrorCode())
-				assert.Equal(t, tc.message, apiErr.Error())
-				assert.Equal(t, tc.param, apiErr.ToOpenAIError().Param)
-				assert.Equal(t, string(tc.code), apiErr.ToClaudeError().Type)
+				clientErr := apiErr.ForClient()
+				assert.Equal(t, tc.code, clientErr.GetErrorCode())
+				assert.Equal(t, tc.message, clientErr.Error())
+				assert.Equal(t, tc.param, clientErr.ToOpenAIError().Param)
+				assert.Equal(t, string(tc.code), clientErr.ToClaudeError().Type)
 				assert.False(t, types.IsSkipRetryError(apiErr), "errors before output may retry")
 			})
 		}
 	}
+}
+
+func TestResponsesDiagnosticsDoNotDriveFailurePolicy(t *testing.T) {
+	const upstream = "private-upstream.example"
+	event := &dto.ResponsesStreamResponse{Type: "error", Code: string(types.ErrorCodeViolationFeeGrokCSAM), Message: service.CSAMViolationMarker, Param: upstream}
+	apiErr := service.NormalizeViolationFeeError(responsesStreamAPIError(event))
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+	assert.False(t, service.HasCSAMViolationMarker(apiErr))
+	assert.False(t, types.IsSkipRetryError(apiErr))
+	client := apiErr.ForClient()
+	assert.Equal(t, event.Code, client.ToOpenAIError(upstream).Code)
+	assert.Equal(t, event.Message, client.ToClaudeError(upstream).Message)
+	assert.Empty(t, client.ToOpenAIError(upstream).Param)
+	event.Code = upstream
+	client = responsesStreamAPIError(event).ForClient()
+	assert.NotEqual(t, upstream, client.ToOpenAIError(upstream).Code)
+	assert.NotEqual(t, upstream, client.ToClaudeError(upstream).Type)
 }
 
 func TestOaiResponsesToChatStreamHandlerStopsOnErrorAfterOutput(t *testing.T) {

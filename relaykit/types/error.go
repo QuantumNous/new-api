@@ -98,6 +98,7 @@ type NewAPIError struct {
 	errorType      ErrorType
 	errorCode      ErrorCode
 	localError     bool
+	clientDetail   *OpenAIError
 	StatusCode     int
 	Metadata       json.RawMessage
 }
@@ -222,6 +223,10 @@ func (e *NewAPIError) SetMessage(message string) {
 	e.Err = errors.New(message)
 }
 
+func unsafePublicErrorField(value string, upstreamURLs []string) bool {
+	return kitutil.PublicErrorText(value) != value || kitutil.MaskSensitiveInfo(value, upstreamURLs...) != value
+}
+
 // ToOpenAIError masks the upstream addresses in the message; pass those of the
 // channel that produced the error, or none when no channel did.
 func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
@@ -253,13 +258,13 @@ func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
 		result.Metadata = nil
 		result.Param = ""
 	}
-	if kitutil.PublicErrorText(result.Param) != result.Param {
+	if unsafePublicErrorField(result.Param, upstreamURLs) {
 		result.Param = ""
 	}
-	if kitutil.PublicErrorText(result.Type) != result.Type {
+	if unsafePublicErrorField(result.Type, upstreamURLs) {
 		result.Type = string(ErrorTypeUpstreamError)
 	}
-	if code := fmt.Sprint(result.Code); kitutil.PublicErrorText(code) != code || containsNetworkErrorDetail(result.Code) {
+	if code := fmt.Sprint(result.Code); unsafePublicErrorField(code, upstreamURLs) || containsNetworkErrorDetail(result.Code) {
 		result.Code = ErrorCodeBadResponseStatusCode
 	}
 	if result.Message == "" {
@@ -293,7 +298,7 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		}
 	}
 	result.Message = e.publicMessage(result.Message, upstreamURLs)
-	if kitutil.PublicErrorText(result.Type) != result.Type {
+	if unsafePublicErrorField(result.Type, upstreamURLs) {
 		result.Type = string(ErrorTypeUpstreamError)
 	}
 	if result.Message == "" {
@@ -445,6 +450,23 @@ func IsSkipRetryError(err *NewAPIError) bool {
 	}
 
 	return err.skipRetry
+}
+
+// ErrOptionWithClientDetail keeps diagnostics used to render a response
+// separate from the failure used by billing, retry and channel policy.
+func ErrOptionWithClientDetail(detail OpenAIError) NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.clientDetail = &detail
+	}
+}
+
+// ForClient selects the final wire error, after policy decisions are complete.
+// The regular protocol serializers still apply their public-field filters.
+func (e *NewAPIError) ForClient() *NewAPIError {
+	if e == nil || e.clientDetail == nil {
+		return e
+	}
+	return WithOpenAIError(*e.clientDetail, e.StatusCode)
 }
 
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {
