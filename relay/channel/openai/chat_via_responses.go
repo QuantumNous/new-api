@@ -61,7 +61,6 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	billing := service.NewResponsesUsageAccumulator(info)
 	defer billing.Finish()
 	var finalResponse *dto.OpenAIResponsesResponse
-	var streamErr *types.NewAPIError
 
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
@@ -82,8 +81,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		streamResp, err := billing.Decode(data)
 		if err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal buffered responses stream event: %s", err.Error()))
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-			break
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		if streamResp.IsFailure() {
+			return nil, responsesStreamAPIError(streamResp)
 		}
 		accumulator.ProcessEvent(streamResp)
 		switch streamResp.Type {
@@ -97,21 +98,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 					finalResponse.Status = []byte(`"incomplete"`)
 				}
 			}
-		case "response.failed", "response.error":
-			if streamResp.Response != nil {
-				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
-					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
-					break
-				}
-			}
-			streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 		}
-		if streamErr != nil || finalResponse != nil {
+		if finalResponse != nil {
 			break
 		}
-	}
-	if streamErr != nil {
-		return nil, streamErr
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
@@ -138,6 +128,30 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	return usage, nil
+}
+
+func responsesStreamAPIError(event *dto.ResponsesStreamResponse) *types.NewAPIError {
+	kind := event.FailureType()
+	detail := types.OpenAIError{Code: event.Code, Message: event.Message, Param: event.Param}
+	if event.Response != nil {
+		if nested := event.Response.GetOpenAIError(); nested != nil && (nested.Type != "" || nested.Message != "") {
+			// Keep the existing policy for recognized legacy failure payloads.
+			if nested.Type != "" && kind != "error" {
+				return types.WithOpenAIError(*nested, http.StatusInternalServerError)
+			}
+			detail = *nested
+		}
+	}
+	// New provider diagnostics are for the client. Never use their arbitrary
+	// code or text as evidence for a fee, channel disable or retry exclusion.
+	failure := fmt.Errorf("responses stream error: %s", kind)
+	if detail.Code == nil || detail.Code == "" {
+		detail.Code = string(types.ErrorCodeBadResponse)
+	}
+	if detail.Message == "" {
+		detail.Message = failure.Error()
+	}
+	return types.NewOpenAIError(failure, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithClientDetail(detail))
 }
 
 func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse) (any, *dto.Usage, error) {
@@ -180,10 +194,11 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	streamErr := (*types.NewAPIError)(nil)
-	// upstreamFailed records a response.failed / response.error event and
+	// upstreamFailed records an error / response.failed / response.error event and
 	// failedUsage the usage it reported, if any.
 	upstreamFailed := false
 	var failedUsage *dto.Usage
+	sentClientOutput := false
 	billing := service.NewResponsesUsageAccumulator(info)
 	defer billing.Finish()
 
@@ -203,59 +218,42 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return false
 	}
 
-	sendGeminiResponse := func(geminiResponse *dto.GeminiChatResponse) bool {
-		if geminiResponse == nil {
-			return true
-		}
-		geminiResponseStr, err := common.Marshal(geminiResponse)
-		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
-			return false
-		}
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(geminiResponseStr)})
-		_ = helper.FlushWriter(c)
-		return true
-	}
-
 	sendStreamResult := func(result relayconvert.ResponseResult) bool {
+		var writeErr error
 		switch value := result.Value.(type) {
 		case dto.ChatCompletionsStreamResponse:
 			if len(value.Choices) == 0 && value.Usage == nil {
 				return true
 			}
-			if err := helper.ObjectData(c, &value); err != nil {
-				return writeFailed(err)
-			}
-			return true
+			writeErr = helper.ObjectData(c, &value)
 		case *dto.ChatCompletionsStreamResponse:
 			if value == nil || (len(value.Choices) == 0 && value.Usage == nil) {
 				return true
 			}
-			if err := helper.ObjectData(c, value); err != nil {
-				return writeFailed(err)
-			}
-			return true
+			writeErr = helper.ObjectData(c, value)
 		case dto.ClaudeResponse:
-			if err := helper.ClaudeData(c, value); err != nil {
-				return writeFailed(err)
-			}
-			return true
+			writeErr = helper.ClaudeData(c, value)
 		case *dto.ClaudeResponse:
 			if value == nil {
 				return true
 			}
-			if err := helper.ClaudeData(c, *value); err != nil {
-				return writeFailed(err)
-			}
-			return true
+			writeErr = helper.ClaudeData(c, *value)
 		case dto.GeminiChatResponse:
-			return sendGeminiResponse(&value)
+			writeErr = helper.ObjectData(c, &value)
 		case *dto.GeminiChatResponse:
-			return sendGeminiResponse(value)
+			if value == nil {
+				return true
+			}
+			writeErr = helper.ObjectData(c, value)
 		default:
 			streamErr = types.NewOpenAIError(fmt.Errorf("unsupported converted stream response type %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 			return false
 		}
+		if writeErr != nil {
+			return writeFailed(writeErr)
+		}
+		sentClientOutput = true
+		return true
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -271,17 +269,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
+		if streamResp.IsFailure() {
 			upstreamFailed = true
 			if streamResp.Response != nil {
 				failedUsage = streamResp.Response.Usage
-				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
-					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
-					stopStream(sr, streamErr)
-					return
-				}
 			}
-			streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			streamErr = responsesStreamAPIError(streamResp)
 			stopStream(sr, streamErr)
 			return
 		}
@@ -303,6 +296,11 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 	if streamErr != nil {
 		if !upstreamFailed || state.UsageText() == "" {
+			if sentClientOutput {
+				// A role-only event commits the stream but is not billable output.
+				// Keep the failure/refund path without retrying a started response.
+				streamErr = types.NewError(streamErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			}
 			return nil, streamErr
 		}
 		// The upstream failed after output reached the client: bill the
@@ -332,12 +330,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
+		streamErr = streamErr.ForClient()
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
-		if info.RelayFormat == types.RelayFormatClaude {
-			c.JSON(streamErr.StatusCode, gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})
-		} else {
-			c.JSON(streamErr.StatusCode, gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)})
-		}
+		helper.StreamErrorEvent(c, info.RelayFormat, streamErr)
 		return usage, nil
 	}
 

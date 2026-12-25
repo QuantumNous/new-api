@@ -84,10 +84,15 @@ func (s *ResponsesToChatStreamState) UsageText() string {
 }
 
 func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state *ResponsesToChatStreamState) ([]dto.ChatCompletionsStreamResponse, error) {
-	if event == nil || state == nil {
+	if event == nil || state == nil || state.finalized {
 		return nil, nil
 	}
 
+	if event.IsFailure() {
+		state.applyResponseMetadata(event.Response)
+		state.finalized = true
+		return nil, fmt.Errorf("responses stream error: %s", event.Type)
+	}
 	switch event.Type {
 	case responsesEventCreated:
 		state.applyResponseMetadata(event.Response)
@@ -124,8 +129,6 @@ func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state 
 		}
 		chunks = append(chunks, state.finalize(response)...)
 		return chunks, nil
-	case responsesEventFailed, responsesEventError:
-		return nil, fmt.Errorf("responses stream error: %s", event.Type)
 	default:
 		return nil, nil
 	}

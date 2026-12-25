@@ -46,8 +46,7 @@ func (a *ResponsesUsageAccumulator) Decode(data string) (*dto.ResponsesStreamRes
 // 后台请求可以在 queued 或 in_progress 阶段返回空的 output。
 func ObserveResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse, raw []byte) {
 	info.ObserveResponseModel(response.Model)
-	var status string
-	_ = common.Unmarshal(response.Status, &status)
+	status := response.StatusString()
 	info.Generation.JSONUnfinished = status == "" || status == "failed" || status == "incomplete"
 	info.Generation.HasOutput = responsesHaveOutput(response, raw, "output.")
 	if responsesRejected(response) {
@@ -348,12 +347,7 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	if info == nil || info.StreamStatus == nil || event == nil {
 		return
 	}
-	var responseStatus string
-	if event.Response != nil {
-		_ = common.Unmarshal(event.Response.Status, &responseStatus)
-	}
-	switch {
-	case event.Type == "error" || event.Type == "response.failed" || event.Type == "response.error" || responseStatus == "failed":
+	if event.IsFailure() {
 		code, errorType := event.Code, ""
 		if event.Response != nil {
 			if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil {
@@ -364,6 +358,10 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 			}
 		}
 		info.StreamStatus.MarkFailed(code, errorType, 0)
+		return
+	}
+	responseStatus := event.Response.StatusString()
+	switch {
 	case event.Type == "response.incomplete" || responseStatus == "incomplete":
 		reason := ""
 		if event.Response != nil && event.Response.IncompleteDetails != nil {

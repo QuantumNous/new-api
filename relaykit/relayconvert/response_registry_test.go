@@ -560,6 +560,58 @@ func TestConvertStreamResponseStatefulDirectResponsesToClaude(t *testing.T) {
 	assert.Equal(t, 5, state.Usage().TotalTokens)
 }
 
+func TestConvertResponsesStreamErrorEvents(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
+		for _, eventType := range []string{"error", "response.error", "response.failed"} {
+			t.Run(string(target)+"/"+eventType, func(t *testing.T) {
+				state, err := NewResponseStreamState(types.RelayFormatOpenAIResponses, target, ResponseStreamOptions{Model: "gpt-test"})
+				require.NoError(t, err)
+				results, err := ConvertStreamResponseChunk(nil, &convmeta.Values{}, state, &dto.ResponsesStreamResponse{
+					Type:    eventType,
+					Message: "upstream overloaded",
+				})
+				require.Error(t, err)
+				assert.Empty(t, results)
+				results, err = FinalizeStreamResponse(nil, &convmeta.Values{}, state)
+				require.NoError(t, err)
+				assert.Empty(t, results)
+			})
+		}
+	}
+}
+
+func TestResponsesFailedTerminalKeepsReportedUsage(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
+		t.Run(string(target), func(t *testing.T) {
+			state, err := NewResponseStreamState(types.RelayFormatOpenAIResponses, target, ResponseStreamOptions{Model: "gpt-test"})
+			require.NoError(t, err)
+			info := &convmeta.Values{}
+			_, err = ConvertStreamResponseChunk(t.Context(), info, state, &dto.ResponsesStreamResponse{
+				Type: "response.created", Response: &dto.OpenAIResponsesResponse{Usage: &dto.Usage{InputTokens: 10}},
+			})
+			require.NoError(t, err)
+			_, err = ConvertStreamResponseChunk(t.Context(), info, state, &dto.ResponsesStreamResponse{
+				Type: "response.output_text.delta", Delta: "partial",
+			})
+			require.NoError(t, err)
+			results, err := ConvertStreamResponseChunk(t.Context(), info, state, &dto.ResponsesStreamResponse{
+				Type: "response.completed", Response: &dto.OpenAIResponsesResponse{
+					Status: []byte(`"failed"`), Usage: &dto.Usage{InputTokens: 10, OutputTokens: 2, TotalTokens: 12},
+				},
+			})
+			require.Error(t, err)
+			assert.Empty(t, results)
+			require.NotNil(t, state.Usage())
+			assert.Equal(t, 10, state.Usage().PromptTokens)
+			assert.Equal(t, 2, state.Usage().CompletionTokens)
+			assert.Equal(t, 12, state.Usage().TotalTokens)
+			results, err = FinalizeStreamResponse(t.Context(), info, state)
+			require.NoError(t, err)
+			assert.Empty(t, results)
+		})
+	}
+}
+
 // Gemini promptTokenCount includes cache reads; cachedContentTokenCount must
 // report them on every route that builds Gemini usage from chat usage.
 func TestConvertResponseToGeminiReportsCachedContentTokens(t *testing.T) {

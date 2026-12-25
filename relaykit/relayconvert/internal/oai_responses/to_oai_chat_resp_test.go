@@ -421,7 +421,7 @@ func TestFinalizeResponsesToChatStreamFlushesPendingDeltaOnlyArguments(t *testin
 }
 
 func TestResponsesStreamEventToChatChunksFailedEventReturnsError(t *testing.T) {
-	_, err := ResponsesStreamEventToChatChunks(&dto.ResponsesStreamResponse{Type: responsesEventFailed}, newTestResponsesStreamState())
+	_, err := ResponsesStreamEventToChatChunks(&dto.ResponsesStreamResponse{Type: "response.failed"}, newTestResponsesStreamState())
 	require.Error(t, err)
 }
 
