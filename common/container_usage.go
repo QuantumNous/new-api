@@ -1,6 +1,7 @@
 package common
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,7 +39,8 @@ func newContainerUsage() *containerUsage {
 
 // cpuSaturation 返回相对容器可用 CPU 的使用率（百分比）。
 // 可用 CPU 取 cgroup 配额与可调度 CPU 的较小者：配额大于 cpuset 或节点核数时，
-// 按配额计算会让容器打满也无法触发保护。
+// 按配额计算会让容器打满也无法触发保护。未设置配额时上限即可调度 CPU，仍按容器自身用量
+// 计算，不把同机其它负载算作本进程过载。
 // ok=false 表示当前环境没有可用的 cgroup CPU 数据，调用方应回退到宿主机口径。
 func (u *containerUsage) cpuSaturation(now time.Time) (float64, bool) {
 	limitCores, ok := u.readCgroupCPUQuotaCores()
@@ -105,12 +107,16 @@ func (u *containerUsage) memoryUsage() (float64, bool) {
 	return float64(workingSet) / float64(limit) * 100, true
 }
 
-// readCgroupCPUQuotaCores 返回 cgroup CPU 配额（核）。ok=false 表示未限制或不可读。
+// readCgroupCPUQuotaCores 返回 cgroup CPU 配额（核），未限制时为正无穷。ok=false 表示不可读。
+// 宿主机的 cgroup v2 根目录没有 cpu.max，因此非容器部署仍会回退宿主机口径。
 func (u *containerUsage) readCgroupCPUQuotaCores() (float64, bool) {
 	if raw, err := os.ReadFile(filepath.Join(u.cgroupRoot, "cpu.max")); err == nil {
 		quotaText, periodText, found := strings.Cut(strings.TrimSpace(string(raw)), " ")
-		if !found || quotaText == "max" {
+		if !found {
 			return 0, false
+		}
+		if quotaText == "max" {
+			return math.Inf(1), true
 		}
 		quota, err := strconv.ParseUint(quotaText, 10, 64)
 		if err != nil || quota == 0 {
@@ -123,10 +129,17 @@ func (u *containerUsage) readCgroupCPUQuotaCores() (float64, bool) {
 		return float64(quota) / float64(period), true
 	}
 
-	// cgroup v1 未限制时 cfs_quota_us 为 -1，解析失败即视为不可用。
 	v1Dir := filepath.Join(u.cgroupRoot, "cpu")
-	quota, ok := readCgroupUint(filepath.Join(v1Dir, "cpu.cfs_quota_us"))
-	if !ok || quota == 0 {
+	raw, err := os.ReadFile(filepath.Join(v1Dir, "cpu.cfs_quota_us"))
+	if err != nil {
+		return 0, false
+	}
+	quotaText := strings.TrimSpace(string(raw))
+	if quotaText == "-1" {
+		return math.Inf(1), true
+	}
+	quota, err := strconv.ParseUint(quotaText, 10, 64)
+	if err != nil || quota == 0 {
 		return 0, false
 	}
 	period, ok := readCgroupUint(filepath.Join(v1Dir, "cpu.cfs_period_us"))

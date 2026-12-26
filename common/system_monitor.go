@@ -115,8 +115,8 @@ func collectSystemStatus(usage *containerUsage) SystemStatus {
 	now := time.Now()
 	status := SystemStatus{SampledAt: now}
 
-	// CPU / 内存优先按容器 cgroup 配额计算；容器口径不可用时回退宿主机口径，
-	// 保持对未限制资源或被挂载为宿主 cgroup 的环境的兼容。
+	// CPU / 内存优先按容器 cgroup 计算；容器口径不可用时回退宿主机口径，
+	// 保持对非容器部署、未限制内存或被挂载为宿主 cgroup 的环境的兼容。
 	if saturation, ok := usage.cpuSaturation(now); ok {
 		status.CPUUsage = saturation
 	} else if percents, err := cpu.Percent(0, false); err == nil && len(percents) > 0 {
