@@ -24,9 +24,49 @@ var channelsIDM map[int]*Channel                     // all channels include dis
 var channel2advancedCustomConfig map[int]*kitdto.AdvancedCustomConfig
 var channelSyncLock sync.RWMutex
 
-// channelCacheReloadLock runs one channel cache reload at a time, so a reload
-// that read the database earlier never publishes over a later one.
-var channelCacheReloadLock sync.Mutex
+// Full reloads take the write lock from the first query through publication.
+// Local key and status updates take the read lock before publishing, so a
+// reload of older rows cannot overwrite them. They can run on different
+// channels concurrently. Always acquire this before channelSyncLock.
+var channelCacheReloadLock sync.RWMutex
+
+// inheritPollingPosition carries the node's live cursor across cache reloads.
+// The database cursor can lag behind requests handled with caching enabled.
+// Both channels are protected by channelSyncLock during publication.
+func (channel *Channel) inheritPollingPosition(old *Channel) {
+	if old == nil || !old.ChannelInfo.IsMultiKey || old.ChannelInfo.MultiKeyMode != constant.MultiKeyModePolling ||
+		!channel.ChannelInfo.IsMultiKey || channel.ChannelInfo.MultiKeyMode != constant.MultiKeyModePolling {
+		return
+	}
+	index := old.ChannelInfo.MultiKeyPollingIndex
+	if channel.Key == old.Key {
+		channel.ChannelInfo.MultiKeyPollingIndex = index
+		return
+	}
+
+	// Match duplicate keys in occurrence order, as in remapMultiKeyState.
+	channel.ChannelInfo.MultiKeyPollingIndex = 0
+	keys := old.GetKeys()
+	if index < 0 || index >= len(keys) {
+		return
+	}
+	target := keys[index]
+	skip := 0
+	for _, key := range keys[:index] {
+		if key == target {
+			skip++
+		}
+	}
+	for i, key := range channel.Keys {
+		if key == target {
+			if skip == 0 {
+				channel.ChannelInfo.MultiKeyPollingIndex = i
+				return
+			}
+			skip--
+		}
+	}
+}
 
 func InitChannelCache() {
 	channelCacheReloadLock.Lock()
@@ -104,14 +144,7 @@ func InitChannelCache() {
 	for i, channel := range newChannelId2channel {
 		if channel.ChannelInfo.IsMultiKey {
 			channel.Keys = channel.GetKeys()
-			if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
-				if oldChannel, ok := channelsIDM[i]; ok {
-					// 存在旧的渠道，如果是多key且轮询，保留轮询索引信息
-					if oldChannel.ChannelInfo.IsMultiKey && oldChannel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
-						channel.ChannelInfo.MultiKeyPollingIndex = oldChannel.ChannelInfo.MultiKeyPollingIndex
-					}
-				}
-			}
+			channel.inheritPollingPosition(channelsIDM[i])
 		}
 	}
 	channelsIDM = newChannelId2channel

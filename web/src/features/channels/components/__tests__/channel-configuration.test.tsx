@@ -34,6 +34,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
@@ -46,6 +47,7 @@ import type { TaskPluginOption } from '../../api'
 import {
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_GPUSTACK,
   CHANNEL_TYPE_VLLM,
 } from '../../constants'
 import { channelSchema, type Channel } from '../../types'
@@ -325,6 +327,50 @@ test.each([
     expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
   }
 )
+
+test.each([
+  { type: CHANNEL_TYPE_GPUSTACK, warnings: 0 },
+  { type: 1, warnings: 1 },
+])(
+  'type $type shows $warnings warnings for a /v1 suffix',
+  async ({ type, warnings }) => {
+    editingChannel.type = type
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const address = screen.getByRole('textbox', { name: /^Base URL/ })
+    const warning = vi.spyOn(toast, 'warning')
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(address, {
+        target: { value: 'https://server.example/v1' },
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(warning).toHaveBeenCalledTimes(warnings)
+    } finally {
+      vi.useRealTimers()
+      warning.mockRestore()
+    }
+  }
+)
+
+test('GPUStack shows connection help without suggesting a server', async () => {
+  editingChannel.type = CHANNEL_TYPE_GPUSTACK
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const address = screen.getByRole('textbox', { name: /^Base URL/ })
+  expect(address).toHaveValue('https://saved.example')
+  expect(address).not.toHaveAttribute('placeholder')
+  expect(
+    screen.getByText(
+      'Enter your GPUStack server URL. The /v1 suffix is optional.'
+    )
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Fill Related Models' })
+  ).not.toBeInTheDocument()
+})
 
 test.each([
   {

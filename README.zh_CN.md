@@ -244,6 +244,8 @@ docker compose logs -f new-api
 
 正式部署时使用 HTTPS，并配置反向代理支持流式响应与 WebSocket 升级。持久化并备份数据库和挂载数据。多节点必须共用主数据库和鉴权密钥；独立 Redis 或内存限流器会按节点分别计数。不同拓扑下的会话传播行为见鉴权文档。
 
+创建或启用 GPUStack 渠道前，先升级共享该数据库的所有中转节点。旧节点可能将 Messages 请求转发到错误的接口。回滚到不支持 GPUStack 的版本前，先停用这些渠道。确认 `abilities` 表中这些渠道的 `enabled` 均为假，未启用缓存的节点也依赖此表。如仍有启用的路由，先修复并复查。等待所有节点刷新路由缓存、在途请求结束后再回滚。
+
 从[发布页](https://github.com/QuantumNous/new-api/releases)选择明确的镜像版本，阅读升级说明并先备份再升级。`latest` 会随发布构建变化；已有实例应按实际版本评估迁移与兼容性。
 
 **已有 Compose 部署**请在本地 `docker-compose.yml` 的 `new-api` 服务下补上 `stop_grace_period: 3m`。仅拉取新镜像不会更新此配置。首次重建时运行 `docker compose up -d --timeout 180 new-api`，给旧容器也预留 3 分钟，以便服务完成正在处理的请求并将剩余的批量更新写入数据库。

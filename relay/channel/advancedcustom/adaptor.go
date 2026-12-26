@@ -365,6 +365,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 }
 
 func (a *Adaptor) GetModelList() []string {
+	// Only the configured GPUStack server knows its deployed model IDs.
+	if a.openaiAdaptor.ChannelType == constant.ChannelTypeGPUStack {
+		return nil
+	}
 	models := make([]string, 0, len(openai.ModelList)+len(claude.ModelList)+len(gemini.ModelList))
 	models = append(models, openai.ModelList...)
 	models = append(models, claude.ModelList...)

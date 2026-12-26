@@ -24,6 +24,7 @@ import {
   CHANNEL_TYPE_OPENCODE,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_GPUSTACK,
   CHANNEL_TYPE_OPTIONS,
   MODEL_FETCHABLE_TYPES,
 } from '../../constants'
@@ -108,6 +109,7 @@ describe('New API channel', () => {
 describe.each([
   { type: CHANNEL_TYPE_VLLM, name: 'vLLM', icon: 'Vllm' },
   { type: CHANNEL_TYPE_SGLANG, name: 'SGLang', icon: 'SGLang' },
+  { type: CHANNEL_TYPE_GPUSTACK, name: 'GPUStack', icon: 'GPUStack' },
 ])('$name channel', ({ type, name, icon }) => {
   test('can be selected and discover served models', () => {
     expect(CHANNEL_TYPE_OPTIONS).toContainEqual({
@@ -118,7 +120,9 @@ describe.each([
     expect(getChannelTypeIcon(type)).toBe(icon)
     expect(getChannelTypeConfig(type).icon).toBe(icon)
     expect(getKeyPromptForType(type)).toBe(
-      `${name} API key, or EMPTY if authentication is disabled`
+      type === CHANNEL_TYPE_GPUSTACK
+        ? 'Enter API key for this channel'
+        : `${name} API key, or EMPTY if authentication is disabled`
     )
   })
 
