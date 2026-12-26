@@ -23,6 +23,32 @@ const OMNI_USAGE_SCHEMA = {
     description: { en: "Video output token unit price", zh: "视频输出 Token 单价" },
   },
 };
+const DECISION_MODELS = ["gemini-decision-2", "gemini-decision-1"];
+const DECISION_ACTION = "decisions";
+const DECISION_MAX_INPUT_TOKENS = 262144;
+const DECISION_MAX_QUESTIONS = 1000;
+const DECISION_MAX_SETTLEMENT_TOKENS = DECISION_MAX_INPUT_TOKENS + DECISION_MAX_QUESTIONS * 1024;
+const DECISION_MAX_OPTIONS = 255;
+const DECISION_REQUEST_FIELDS = ["model", "input", "questions"];
+const DECISION_QUESTION_FIELDS = ["type", "instructions", "criteria"];
+const DECISION_BLOCK_FIELDS = {
+  text: ["type", "text"],
+  image: ["type", "data", "uri", "mime_type", "resolution"],
+  audio: ["type", "data", "uri", "mime_type"],
+  video: ["type", "data", "uri", "mime_type", "resolution"],
+  document: ["type", "data", "uri", "mime_type"],
+};
+const DECISION_RESOLUTIONS = {
+  image: ["low", "medium", "high", "ultra_high"],
+  video: ["low", "medium", "high"],
+};
+const DECISION_USAGE_SCHEMA = {
+  input_tokens: {
+    type: "number",
+    unit: "token",
+    description: { en: "Input token unit price", zh: "输入 Token 单价" },
+  },
+};
 // Input and text output are only known on completion, which reports them.
 function omniUsageFacts(seconds, resolution) {
   return { input_tokens: 0, output_tokens: 0, video_tokens: seconds * OMNI_VIDEO_TOKENS_PER_SECOND[resolution] };
@@ -31,13 +57,13 @@ function omniUsageFacts(seconds, resolution) {
 export const meta = {
   apiVersion: 1,
   key: "vertex-ai",
-  name: "Google Veo & Gemini Omni (Vertex AI)",
+  name: "Google Veo, Gemini Omni & Decisions (Vertex AI)",
   icon: "VertexAI.Color",
   description: {
-    en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
-    zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
+    en: "Google Veo, Gemini Omni video generation and Gemini Decisions on Vertex AI",
+    zh: "Vertex AI 上的 Google Veo、Gemini Omni 视频生成与 Gemini Decisions",
   },
-  version: "1.3.1",
+  version: "1.4.0",
   channelTypes: [41],
   author: { name: "QuantumNous" },
   models: [
@@ -48,10 +74,13 @@ export const meta = {
     "gemini-omni-1.2-flash",
     "gemini-omni-1.1-flash-preview",
     "gemini-omni-flash-preview",
+    "gemini-decision-2",
+    "gemini-decision-1",
   ],
   fetchMode: "per_task",
   auth: { type: "oauth2_jwt" },
   upstreams: ["vendor", "new_api"],
+  requiredCapabilities: ["json-order@1"],
   usageSchema: {
     // Requested video duration in seconds. Allowed values: 4, 6, 8.
     seconds: {
@@ -88,6 +117,14 @@ export const meta = {
         { label: "10s 4k", facts: omniUsageFacts(10, "4k") },
       ],
     },
+    {
+      models: ["gemini-decision-2", "gemini-decision-1"],
+      schema: DECISION_USAGE_SCHEMA,
+      examples: [
+        { label: "1K", facts: { input_tokens: 1000 } },
+        { label: "100K", facts: { input_tokens: 100000 } },
+      ],
+    },
   ],
   // Vertex AI request and response bodies, for clients and for a downstream New
   // API gateway, at both API versions Vertex serves them (google-genai defaults
@@ -96,6 +133,7 @@ export const meta = {
   // fetchPredictOperation polls. The gateway runs every request in its own
   // channel's project; the operation names it returns echo the path's project
   // and location and end with the gateway task id.
+  // Gemini Decisions runs synchronously on the global endpoint with retainResult: false.
   routes: [
     {
       method: "POST",
@@ -111,8 +149,52 @@ export const meta = {
       decode: "modelMethod",
       render: "operation",
     },
+    {
+      method: "POST",
+      path: "/v1beta1/projects/:project/locations/:location/decisions",
+      type: "submit",
+      decode: "decisions",
+      render: "decided",
+      retainResult: false,
+      models: ["gemini-decision-2", "gemini-decision-1"],
+    },
+    {
+      method: "POST",
+      path: "/v1beta/decisions",
+      type: "submit",
+      decode: "decisions",
+      render: "decided",
+      retainResult: false,
+      models: ["gemini-decision-2", "gemini-decision-1"],
+    },
   ],
-  protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
+  protocols: [
+    {
+      name: "openai_responses",
+      models: [
+        "veo-3.0-generate-001",
+        "veo-3.0-fast-generate-001",
+        "veo-3.1-generate-preview",
+        "veo-3.1-fast-generate-preview",
+        "gemini-omni-1.2-flash",
+        "gemini-omni-1.1-flash-preview",
+        "gemini-omni-flash-preview",
+      ],
+      supports: ["stream", "sync", "background"],
+    },
+    {
+      name: "openai_video",
+      models: [
+        "veo-3.0-generate-001",
+        "veo-3.0-fast-generate-001",
+        "veo-3.1-generate-preview",
+        "veo-3.1-fast-generate-preview",
+        "gemini-omni-1.2-flash",
+        "gemini-omni-1.1-flash-preview",
+        "gemini-omni-flash-preview",
+      ],
+    },
+  ],
 };
 
 function trimmed(value) {
@@ -135,6 +217,236 @@ function requestHeaders(ctx) {
 }
 function omniModel(ctx) {
   return trimmed(ctx.upstreamModel || ctx.model).startsWith("gemini-omni-");
+}
+function isDecision(ctx, data) {
+  if (ctx && ctx.action === DECISION_ACTION) return true;
+  if (ctx && DECISION_MODELS.includes(trimmed(ctx.upstreamModel || ctx.model))) return true;
+  return Boolean(plainObject(data) && plainObject(data.answers));
+}
+function nonEmptyString(value) {
+  return typeof value === "string" && value.length > 0;
+}
+function onlyFields(value, allowed, where) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) throw new Error(where + "." + key + " is not supported");
+  }
+}
+function validateDecisionMediaURI(raw, where) {
+  if (typeof raw !== "string") throw new Error(where + ".uri must be a string");
+  if (!/^https:\/\//i.test(raw) || /[\s\\]/.test(raw)) {
+    throw new Error(where + ".uri must be a public or signed HTTPS URL");
+  }
+  const rest = raw.slice(8);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx <= 0) throw new Error(where + ".uri must be a public or signed HTTPS URL");
+  const authority = rest.slice(0, slashIdx);
+  if (/[%@?#]/.test(authority)) {
+    throw new Error(where + ".uri authority must not contain credentials or percent-encoding");
+  }
+  let host = authority;
+  const colonIdx = authority.lastIndexOf(":");
+  if (colonIdx !== -1 && !authority.endsWith("]")) {
+    const port = authority.slice(colonIdx + 1);
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+      throw new Error(where + ".uri has an invalid port");
+    }
+    host = authority.slice(0, colonIdx);
+  }
+  const normalizedHost = host.replace(/\.+$/, "").toLowerCase();
+  if (!normalizedHost) throw new Error(where + ".uri must be a public or signed HTTPS URL");
+  // Prevent callers from addressing Google APIs or GCS download endpoints under
+  // the gateway's shared service account credentials.
+  if (
+    normalizedHost === "googleapis.com" ||
+    normalizedHost.endsWith(".googleapis.com") ||
+    normalizedHost === "storage.cloud.google.com" ||
+    normalizedHost.endsWith(".storage.cloud.google.com")
+  ) {
+    throw new Error(where + ".uri cannot target Google internal APIs; send inline data or a public HTTPS URL");
+  }
+}
+function validateDecisionBlock(block, where, textOnly) {
+  if (!plainObject(block)) throw new Error(where + " must be a content block object");
+  const fields = DECISION_BLOCK_FIELDS[block.type];
+  if (!fields || (textOnly && block.type !== "text")) {
+    throw new Error(where + ".type must be " + (textOnly ? "text" : "text, image, audio, video, or document"));
+  }
+  onlyFields(block, fields, where);
+  if (block.type === "text") {
+    if (typeof block.text !== "string") throw new Error(where + ".text must be a string");
+    return false;
+  }
+  const hasData = block.data !== undefined;
+  const hasURI = block.uri !== undefined;
+  if (hasData === hasURI) throw new Error(where + " needs exactly one of data or uri");
+  if (hasData && !nonEmptyString(block.data)) throw new Error(where + ".data must be base64 text");
+  if (hasURI) validateDecisionMediaURI(block.uri, where);
+  if (!nonEmptyString(block.mime_type)) throw new Error(where + ".mime_type is required");
+  if (block.resolution !== undefined && !DECISION_RESOLUTIONS[block.type].includes(block.resolution)) {
+    throw new Error(where + ".resolution must be one of " + DECISION_RESOLUTIONS[block.type].join(", "));
+  }
+  return true;
+}
+function validateDecisionContent(value, where, textOnly) {
+  if (typeof value === "string") {
+    if (!value) throw new Error(where + " cannot be empty");
+    return false;
+  }
+  const blocks = Array.isArray(value) ? value : [value];
+  if (blocks.length === 0) throw new Error(where + " cannot be empty");
+  let hasMedia = false;
+  for (let i = 0; i < blocks.length; i++) {
+    const label = Array.isArray(value) ? where + "[" + i + "]" : where;
+    if (validateDecisionBlock(blocks[i], label, textOnly)) hasMedia = true;
+  }
+  return hasMedia;
+}
+function validateDecisionCriteria(question, where) {
+  const criteria = question.criteria;
+  if (question.type === "noul") {
+    if (criteria === undefined || criteria === null) return;
+    if (!plainObject(criteria)) throw new Error(where + ".criteria must be an object");
+    onlyFields(criteria, ["true_description", "false_description"], where + ".criteria");
+    for (const key of Object.keys(criteria)) {
+      if (typeof criteria[key] !== "string") throw new Error(where + ".criteria." + key + " must be a string");
+    }
+    return;
+  }
+  if (question.type === "choice") {
+    if (!plainObject(criteria)) throw new Error(where + ".criteria must map option keys to descriptions");
+    const keys = Object.keys(criteria);
+    if (keys.length < 2 || keys.length > DECISION_MAX_OPTIONS) throw new Error(where + ".criteria must contain between 2 and 255 options");
+    for (const key of keys) {
+      if (!key || key.length > 128 || key !== key.trim()) {
+        throw new Error(where + " option keys must be 1 to 128 characters without leading or trailing spaces");
+      }
+      if (typeof criteria[key] !== "string") throw new Error(where + " option descriptions must be strings");
+    }
+    return;
+  }
+  if (!Array.isArray(criteria) || criteria.length < 2 || criteria.length > DECISION_MAX_OPTIONS) {
+    throw new Error(where + ".criteria must list between 2 and 255 levels");
+  }
+  if (!criteria.every(nonEmptyString)) throw new Error(where + " levels must be non-empty strings");
+}
+function validateDecisionRequest(body) {
+  if (!plainObject(body)) throw new Error("request body must be a JSON object");
+  onlyFields(body, DECISION_REQUEST_FIELDS, "request");
+  if (!trimmed(body.model)) throw new Error("model is required");
+  if (body.input === undefined || body.input === null) throw new Error("input is required");
+  const hasMedia = validateDecisionContent(body.input, "input", false);
+  if (!plainObject(body.questions)) throw new Error("questions must be a JSON object");
+  const ids = Object.keys(body.questions);
+  if (ids.length < 1 || ids.length > DECISION_MAX_QUESTIONS) throw new Error("questions must contain between 1 and 1000 items");
+  for (const id of ids) {
+    const where = "questions." + id;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+      throw new Error("question keys must be 1 to 64 characters of A-Z, a-z, 0-9, _ or -");
+    }
+    const question = body.questions[id];
+    if (!plainObject(question)) throw new Error(where + " must be an object");
+    onlyFields(question, DECISION_QUESTION_FIELDS, where);
+    if (!["noul", "choice", "score"].includes(question.type)) {
+      throw new Error(where + ".type must be noul, choice, or score");
+    }
+    if (question.instructions === undefined || question.instructions === null) {
+      throw new Error(where + ".instructions is required");
+    }
+    validateDecisionContent(question.instructions, where + ".instructions", true);
+    validateDecisionCriteria(question, where);
+  }
+  return { hasMedia: hasMedia, questionCount: ids.length };
+}
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+// Gemini Decisions runs synchronously on the Vertex AI global endpoint.
+function decisionSubmitRequest(ctx) {
+  const req = ctx.requestBody || {};
+  validateDecisionRequest(req);
+  const model = trimmed(ctx.upstreamModel || ctx.model);
+  if (!DECISION_MODELS.includes(model)) {
+    throw new Error("unsupported Gemini Decisions model; map aliases to gemini-decision-2 or gemini-decision-1");
+  }
+  const body = { model: model, input: req.input, questions: req.questions };
+  let base = trimmed(ctx.baseUrl).replace(/\/+$/, "");
+  if (viaGateway(ctx)) {
+    if (base.endsWith("/v1beta")) base = base.slice(0, -7);
+    return {
+      url: base + "/vertex-ai/v1beta/decisions",
+      method: "POST",
+      headers: requestHeaders(ctx),
+      body: body,
+      action: DECISION_ACTION,
+    };
+  }
+  const projectId = ctx.auth && typeof ctx.auth.projectId === "string" ? ctx.auth.projectId.trim() : "";
+  if (!projectId) throw new Error("Vertex AI service account JSON with project_id is required");
+  if (!ctx.authHeader) throw new Error("Vertex AI OAuth access token is missing");
+  if (!base) base = "https://aiplatform.googleapis.com";
+  if (base.endsWith("/v1beta1")) base = base.slice(0, -8);
+  else if (base.endsWith("/v1")) base = base.slice(0, -3);
+  return {
+    url: base + "/v1beta1/projects/" + encodeURIComponent(projectId) + "/locations/global/decisions",
+    method: "POST",
+    headers: requestHeaders(ctx),
+    body: body,
+    action: DECISION_ACTION,
+  };
+}
+function decisionSubmitResponse(ctx, resp) {
+  const body = resp && resp.body;
+  if (resp.statusCode < 200 || resp.statusCode >= 300) throw new Error("Vertex AI Decisions upstream request failed");
+  if (!plainObject(body) || !plainObject(body.answers)) throw new Error("Vertex AI Decisions response is missing answers");
+  const questions = (ctx.requestBody && ctx.requestBody.questions) || {};
+  for (const id of Object.keys(questions)) {
+    const answer = Object.prototype.hasOwnProperty.call(body.answers, id) ? body.answers[id] : null;
+    if (!plainObject(answer) || answer.type !== questions[id].type) {
+      throw new Error("Vertex AI Decisions response contains a mismatched answer for " + id);
+    }
+  }
+  if (!ctx.publicTaskId) throw new Error("missing gateway request ID");
+  return { taskId: ctx.publicTaskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%" } };
+}
+function decisionUsage(ctx) {
+  const info = validateDecisionRequest(ctx.requestBody || {});
+  if (!DECISION_MODELS.includes(trimmed(ctx.upstreamModel || ctx.model))) {
+    throw new Error("unsupported Gemini Decisions model; map aliases to gemini-decision-2 or gemini-decision-1");
+  }
+  if (ctx.usagePurpose === "billing_ratios") return null;
+  if (info.hasMedia) return { input_tokens: DECISION_MAX_INPUT_TOKENS };
+  const serialized = JSON.stringify({ input: ctx.requestBody.input, questions: ctx.requestBody.questions });
+  const reserved = Math.min(DECISION_MAX_INPUT_TOKENS, utf8ByteLength(serialized) + 512 + 128 * info.questionCount);
+  return { input_tokens: reserved };
+}
+function decisionUsageOnComplete(body) {
+  const usage = plainObject(body && body.usage);
+  if (!usage) throw new Error("Vertex AI Decisions token usage is missing");
+  const totalInput = usage.total_input_tokens;
+  if (!Number.isInteger(totalInput) || totalInput < 0 || totalInput > DECISION_MAX_SETTLEMENT_TOKENS) {
+    throw new Error("Vertex AI Decisions input token usage is invalid");
+  }
+  if (usage.total_output_tokens !== undefined) {
+    if (!Number.isInteger(usage.total_output_tokens) || usage.total_output_tokens < 0 || usage.total_output_tokens > DECISION_MAX_SETTLEMENT_TOKENS) {
+      throw new Error("Vertex AI Decisions output token usage is invalid");
+    }
+  }
+  if (usage.total_tokens !== undefined) {
+    if (!Number.isInteger(usage.total_tokens) || usage.total_tokens < totalInput || usage.total_tokens > DECISION_MAX_SETTLEMENT_TOKENS) {
+      throw new Error("Vertex AI Decisions total token usage is inconsistent");
+    }
+  }
+  return { input_tokens: totalInput };
 }
 // Gemini Omni runs through the Interactions API, which Vertex serves on the
 // global endpoint only, and returns the video inline in the interaction.
@@ -423,13 +735,25 @@ export const native = {
     }
     return output;
   },
+  decisions: function (ctx) {
+    if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
+    const body = ctx.body.value;
+    validateDecisionRequest(body);
+    return { kind: "submit", model: body.model, action: DECISION_ACTION, requestBody: body };
+  },
+  decided: function (ctx, task) {
+    return task.data;
+  },
   error: function (ctx, error) {
-    return { error: { code: error.httpStatus, message: error.message } };
+    const rawBody = typeof error.message === "string" && /^\s*[[<{]/.test(error.message);
+    const upstream = rawBody || error.httpStatus >= 500;
+    return { error: { code: error.httpStatus, message: upstream ? "Vertex AI upstream request failed" : error.message } };
   },
 };
 
 export function buildSubmitRequest(ctx) {
   if (ctx.authError) throw new Error(ctx.authError);
+  if (isDecision(ctx)) return decisionSubmitRequest(ctx);
   const req = ctx.requestBody || {},
     metadata = Object.assign({}, req.metadata || {}),
     model = ctx.upstreamModel || "veo-3.0-generate-001";
@@ -457,6 +781,7 @@ export function buildSubmitRequest(ctx) {
 
 export function parseSubmitResponse(ctx, resp) {
   const body = resp.body || {};
+  if (isDecision(ctx, body)) return decisionSubmitResponse(ctx, resp);
   if (omniModel(ctx)) {
     const id = trimmed(body.id);
     if (!id) throw new Error("missing interaction id");
@@ -466,6 +791,7 @@ export function parseSubmitResponse(ctx, resp) {
   return { taskId: utils.base64URL(body.name), taskData: body };
 }
 export function extractUsage(ctx) {
+  if (isDecision(ctx)) return decisionUsage(ctx);
   const req = ctx.requestBody || {};
   const metadata = req.metadata || {};
   if (omniModel(ctx)) return omniUsageFacts(omniDuration(req), omniResolution(req));
@@ -477,6 +803,7 @@ export function extractUsage(ctx) {
 }
 // Facts Vertex does not report are omitted so the host keeps the submit estimate.
 export function extractUsageOnComplete(ctx, _result, body) {
+  if (isDecision(ctx, body)) return decisionUsageOnComplete(body);
   if (!ctx || !omniModel(ctx)) return null;
   const usage = plainObject(body && body.usage);
   if (!usage) return null;
@@ -517,6 +844,7 @@ export function parseTaskResult(ctx, body) {
 // for the stored operation, which keeps its media type only, so a download
 // fetches the operation again.
 export function listArtifacts(task) {
+  if (plainObject(task && task.data) && plainObject(task.data.answers)) return [];
   if (isInteraction(task.data)) {
     const omni = omniVideo(task.data);
     if (task.status !== "SUCCESS" || !omni || omni.uri) return [];
