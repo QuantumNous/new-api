@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -81,16 +82,39 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 			}
 		}
 	}
+	crExp := float64(0)
+	if usedVars["cr_exp"] && strings.EqualFold(usage.EffectiveCacheType(), "ephemeral") {
+		cached := usage.PromptTokensDetails.CachedTokens
+		valid := cached >= 0 && (isClaudeUsageSemantic || cached <= usage.PromptTokens)
+		if valid {
+			if cr > 0 {
+				crExp = cr
+				cr = 0
+			}
+		} else {
+			common.SysError(common.LogText("invalid explicit cache token breakdown; using aggregate cache billing"))
+		}
+	}
 	ai := float64(usage.PromptTokensDetails.AudioTokens)
 	imgO := float64(usage.CompletionTokenDetails.ImageTokens)
 	ao := float64(usage.CompletionTokenDetails.AudioTokens)
+	r := float64(0)
+	if usedVars["r"] {
+		rawReasoning := usage.CompletionTokenDetails.ReasoningTokens
+		nonTextOutput := max(usage.CompletionTokenDetails.ImageTokens, 0) + max(usage.CompletionTokenDetails.AudioTokens, 0)
+		if rawReasoning < 0 || rawReasoning > usage.CompletionTokens || rawReasoning > usage.CompletionTokens-nonTextOutput {
+			common.SysError(common.LogText("invalid reasoning token breakdown; using aggregate completion billing"))
+		} else if rawReasoning > 0 {
+			r = float64(rawReasoning)
+		}
+	}
 
 	// len = total input context length for tier condition evaluation.
 	// Non-Claude: prompt_tokens already includes everything.
 	// Claude: input_tokens is text-only, so add cache read + cache creation.
 	inputLen := p
 	if isClaudeUsageSemantic {
-		inputLen = p + cr + cc + cc1h
+		inputLen = p + cr + crExp + cc + cc1h
 	}
 
 	if isClaudeUsageSemantic {
@@ -98,6 +122,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		// separate price, merge those tokens into the input category instead.
 		if !usedVars["cr"] {
 			p += cr
+		}
+		if !usedVars["cr_exp"] {
+			p += crExp
 		}
 		if !usedVars["cc1h"] {
 			cc += cc1h * hosttypes.ClaudeCacheCreation1hMultiplier
@@ -110,6 +137,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	} else {
 		if usedVars["cr"] {
 			p -= cr
+		}
+		if usedVars["cr_exp"] {
+			p -= crExp
 		}
 		// prompt_tokens counts every cache write once. A 12h write without
 		// its own price joins cc at twice its count; ccTokens keeps the real
@@ -149,6 +179,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 			c -= ao
 		}
 	}
+	if usedVars["r"] {
+		c -= r
+	}
 
 	// OpenAI cache-write usage reports unadjusted prefix counts, so cr + cc can
 	// exceed the prompt and drive the remainder negative. Clamp at zero.
@@ -164,6 +197,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		C:     c,
 		Len:   inputLen,
 		CR:    cr,
+		CRExp: crExp,
 		CC:    cc,
 		CC1h:  cc1h,
 		CC12h: cc12h,
@@ -172,6 +206,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		ImgO:  imgO,
 		AI:    ai,
 		AO:    ao,
+		R:     r,
 	}
 }
 
