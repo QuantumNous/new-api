@@ -150,7 +150,7 @@ func main() {
 	go authz.StartPolicySync(common.SyncFrequency)
 
 	// 数据看板
-	go model.UpdateQuotaData()
+	stopDashboard := model.StartQuotaDataUpdater()
 
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
@@ -276,13 +276,15 @@ func main() {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 		_ = srv.Close()
 	}
-	// Allow container stop grace for HTTP/SSE plus 15s for producers, 5s for
-	// submitted work and 30s for the periodic writer to finish and flush.
+	// After HTTP/SSE allow 15s for producers, 5s for submitted work,
+	// 30s for batch accounting and 5s for dashboard statistics.
 	err = shutdownAccounting(shutdown, 15*time.Second, 5*time.Second, 30*time.Second)
-	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+	// Leave room for database cleanup within the 3m compose grace period.
+	dashboard, cancelDashboard := context.WithTimeout(context.Background(), 5*time.Second)
+	if saveErr := stopDashboard(dashboard); saveErr != nil {
+		common.SysError(common.LogText("dashboard shutdown incomplete, recent statistics may be missing: %v", saveErr))
 	}
+	cancelDashboard()
 	if err != nil {
 		common.SysError(common.LogText("server exited with incomplete accounting drain: %v", err))
 	} else {

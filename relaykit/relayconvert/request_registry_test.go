@@ -15,6 +15,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResponsesChatJSONSchemaRoundTrip(t *testing.T) {
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"integer"}}}`
+	const fields = `"name":"answer","description":"example","strict":false,"schema":` + schema
+	const flat = `{"format":{"type":"json_schema",` + fields + `}}`
+	for _, tc := range []struct{ name, text string }{
+		{"flat", flat},
+		{"legacy wrapper", `{"format":{"type":"json_schema","json_schema":{` + fields + `}}}`},
+		{"outer values win", `{"format":{"type":"json_schema","name":"answer","strict":false,"json_schema":{"type":"json_schema","name":"old","strict":true,"description":"example","schema":` + schema + `}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-test", Input: []byte(`"hi"`), Text: []byte(tc.text)})
+			require.NoError(t, err)
+			require.NotNil(t, chat.ResponseFormat)
+			assert.Equal(t, "json_schema", chat.ResponseFormat.Type)
+			assert.JSONEq(t, `{`+fields+`}`, string(chat.ResponseFormat.JsonSchema))
+			assert.Equal(t, schema, string(kitutil.ObjectMember(chat.ResponseFormat.JsonSchema, "schema")))
+			back, err := ChatCompletionsRequestToResponsesRequest(chat)
+			require.NoError(t, err)
+			assert.JSONEq(t, flat, string(back.Text))
+			assert.Contains(t, string(back.Text), schema)
+		})
+	}
+}
+
 func TestClaudeMessagesToOpenAIChatPreservesAssistantTextWithToolCalls(t *testing.T) {
 	text := "I will look that up."
 	request := dto.ClaudeRequest{
@@ -1223,4 +1247,70 @@ func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatClaudeCacheControl(t *testing.T) {
+	const input = `{
+	"model":"claude-test","max_tokens":32,
+	"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}},"cache_control":{"type":"ephemeral","ttl":"1h"}}],
+	"messages":[
+	{"role":"developer","content":[{"type":"text","text":"rules","cache_control":{"type":"ephemeral"}}]},
+	{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"},"cache_control":{"type":"ephemeral"}},{"type":"text","text":"tail"}]},
+	{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+	{"role":"tool","tool_call_id":"read","content":[{"type":"text","text":"answer","cache_control":{"type":"ephemeral"}}]}
+	]}`
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(input), &req))
+	before, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	chatTools, err := kitutil.Marshal(req.Tools)
+	require.NoError(t, err)
+	assert.NotContains(t, string(chatTools), "cache_control")
+	result, err := ConvertRequest(t.Context(), nil, types.RelayFormatClaude, &req)
+	require.NoError(t, err)
+	body, err := kitutil.Marshal(result.Value)
+	require.NoError(t, err)
+	var wire struct {
+		Tools    []dto.Tool               `json:"tools"`
+		System   []dto.ClaudeMediaMessage `json:"system"`
+		Messages []struct {
+			Content []dto.ClaudeMediaMessage `json:"content"`
+		} `json:"messages"`
+	}
+	require.NoError(t, kitutil.Unmarshal(body, &wire))
+	require.Len(t, wire.Tools, 1)
+	assert.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(wire.Tools[0].CacheControl))
+	require.Len(t, wire.System, 1)
+	require.Len(t, wire.Messages, 3)
+	user, tool := wire.Messages[0].Content, wire.Messages[2].Content
+	require.Len(t, user, 2)
+	require.Len(t, tool, 1)
+	assert.Equal(t, "image", user[0].Type)
+	assert.Empty(t, user[1].CacheControl)
+	assert.Equal(t, "tool_result", tool[0].Type)
+	for _, part := range []dto.ClaudeMediaMessage{wire.System[0], user[0], tool[0]} {
+		assert.JSONEq(t, `{"type":"ephemeral"}`, string(part.CacheControl))
+	}
+	nested, err := kitutil.Marshal(tool[0].Content)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"type":"text","text":"answer"}]`, string(nested))
+	after, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(before), string(after))
+}
+
+func TestChatClaudeCacheControlText(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"prefix","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"suffix"}]}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`), &req))
+	out, err := OpenAIChatRequestToClaudeMessages(t.Context(), nil, req)
+	require.NoError(t, err)
+	require.Len(t, out.Messages, 1)
+	parts, err := out.Messages[0].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, parts, 2)
+	assert.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(parts[0].CacheControl))
+	assert.Empty(t, parts[1].CacheControl)
+	raw, err := kitutil.Marshal(out.Tools)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "cache_control")
 }

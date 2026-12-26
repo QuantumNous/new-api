@@ -101,6 +101,7 @@ type ResponseStreamState struct {
 
 	specs              []ResponseConverterSpec
 	stepStates         []any
+	upstreamFailed     bool
 	usage              *dto.Usage
 	geminiUsage        *dto.Usage // Responses counters for display only, independent of the Chat stream's usage events.
 	diagnostics        []types.ConversionDiagnostic
@@ -352,6 +353,10 @@ func ConvertStreamResponseChunk(c context.Context, info convmeta.Meta, state *Re
 
 	values, usage, err := executeResponseStreamSteps(c, info, state, []any{response}, 0)
 	if err != nil {
+		if from == types.RelayFormatOpenAIResponses {
+			event, _ := asOAIResponsesStreamResponse(response)
+			state.upstreamFailed = event.IsFailure()
+		}
 		return nil, err
 	}
 	state.rememberUsage(usage)
@@ -371,7 +376,9 @@ func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *Respon
 	if info == nil && state.fallbackInfo != nil {
 		info = state.fallbackInfo
 	}
-	if state.From == state.To {
+	// A later step (e.g. Chat to Gemini) may still have pending tools.
+	// Never flush those as successful output after upstream failure.
+	if state.From == state.To || state.upstreamFailed {
 		return nil, nil
 	}
 
@@ -562,6 +569,12 @@ func executeStatelessStreamResponseSpec(c context.Context, info convmeta.Meta, f
 	var usage *dto.Usage
 	resultSteps := make([]ResponseStep, 0, len(steps))
 	for _, step := range steps {
+		// Skip downstream converters for suppressed events. Preserve the
+		// concrete result type (including nil slices) of a completed route.
+		if isNilResponse(current) {
+			current = nil
+			break
+		}
 		if step.ConvertStream == nil {
 			return nil, fmt.Errorf("response converter %q has no stream implementation", step.ID)
 		}
@@ -599,6 +612,11 @@ func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFo
 	for i, step := range steps {
 		if step.NewStreamState != nil {
 			stepStates[i] = step.NewStreamState(options)
+			if gemini, ok := stepStates[i].(*oaichat.ChatToGeminiStreamState); ok {
+				// Claude owns the tool block boundaries. Its Chat step validates
+				// them and emits tool_calls only for a confirmed invocation.
+				gemini.RequireToolFinish = from == types.RelayFormatClaude
+			}
 		}
 		resultSteps = append(resultSteps, ResponseStep{
 			Converter: step.ID,
@@ -626,12 +644,13 @@ func executeResponseStreamSteps(c context.Context, info convmeta.Meta, state *Re
 		for _, value := range current {
 			prepareResponseStreamInfo(info, spec)
 			stepValues, stepUsage, err := executeResponseStreamStep(c, info, spec, state.stepStates[i], value)
-			if err != nil {
-				return nil, nil, err
-			}
+			// A failed terminal event can still carry the provider's final usage.
 			if stepUsage != nil {
 				usage = stepUsage
 				state.rememberUsage(stepUsage)
+			}
+			if err != nil {
+				return nil, usage, err
 			}
 			next = append(next, stepValues...)
 		}
@@ -1033,7 +1052,7 @@ func convertOAIResponsesStreamResponseToOAIChat(_ context.Context, _ convmeta.Me
 	}
 	chunks, err := ResponsesStreamEventToChatChunks(responsesResponse, streamState)
 	if err != nil {
-		return nil, nil, err
+		return nil, streamState.Usage, err
 	}
 	return streamValuesFromAny(chunks), streamState.Usage, nil
 }

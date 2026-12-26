@@ -2,6 +2,8 @@ package oaichat
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"context"
@@ -230,6 +232,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			Role: message.Role,
 		}
 		if message.Role == "tool" {
+			result := chatToolResultToClaude(message)
 			if len(claudeMessages) > 0 && claudeMessages[len(claudeMessages)-1].Role == "user" {
 				lastClaudeMessage := claudeMessages[len(claudeMessages)-1]
 				if content, ok := lastClaudeMessage.Content.(string); ok {
@@ -240,23 +243,13 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						},
 					}
 				}
-				lastClaudeMessage.Content = append(lastClaudeMessage.Content.([]dto.ClaudeMediaMessage), dto.ClaudeMediaMessage{
-					Type:      "tool_result",
-					ToolUseId: message.ToolCallId,
-					Content:   message.Content,
-				})
+				lastClaudeMessage.Content = append(lastClaudeMessage.Content.([]dto.ClaudeMediaMessage), result)
 				claudeMessages[len(claudeMessages)-1] = lastClaudeMessage
 				continue
 			}
 
 			claudeMessage.Role = "user"
-			claudeMessage.Content = []dto.ClaudeMediaMessage{
-				{
-					Type:      "tool_result",
-					ToolUseId: message.ToolCallId,
-					Content:   message.Content,
-				},
-			}
+			claudeMessage.Content = []dto.ClaudeMediaMessage{result}
 		} else if message.IsStringContent() && message.ToolCalls == nil {
 			text := message.StringContent()
 			if text == "" {
@@ -315,10 +308,11 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						}
 					}
 					claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-						Type:  "tool_use",
-						Id:    toolCall.ID,
-						Name:  toolCall.Function.Name,
-						Input: inputObj,
+						Type:         "tool_use",
+						Id:           toolCall.ID,
+						Name:         toolCall.Function.Name,
+						Input:        inputObj,
+						CacheControl: toolCall.CacheControl,
 					})
 				}
 			}
@@ -365,4 +359,40 @@ func parseClaudeStopSequences(stop any) []string {
 	default:
 		return nil
 	}
+}
+
+// Claude accepts a breakpoint on tool_result, never on its nested content.
+// Keep the last mark and leave the caller's request intact for retries.
+func chatToolResultToClaude(message dto.Message) dto.ClaudeMediaMessage {
+	result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: message.ToolCallId, Content: message.Content}
+	switch content := message.Content.(type) {
+	case []any:
+		var parts []any
+		for i, value := range content {
+			part, ok := value.(map[string]any)
+			if !ok || part["cache_control"] == nil {
+				continue
+			}
+			if parts == nil {
+				parts = slices.Clone(content)
+			}
+			result.CacheControl, _ = kitutil.Marshal(part["cache_control"])
+			clean := maps.Clone(part)
+			delete(clean, "cache_control")
+			parts[i] = clean
+		}
+		if parts != nil {
+			result.Content = parts
+		}
+	case []dto.MediaContent:
+		parts := slices.Clone(content)
+		for i := range parts {
+			if len(parts[i].CacheControl) > 0 {
+				result.CacheControl = parts[i].CacheControl
+				parts[i].CacheControl = nil
+			}
+		}
+		result.Content = parts
+	}
+	return result
 }

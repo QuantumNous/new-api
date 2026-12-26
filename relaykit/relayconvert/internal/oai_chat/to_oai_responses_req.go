@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/samber/lo"
@@ -50,25 +51,10 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	}
 
 	if reqFormat.Type == "json_schema" && len(reqFormat.JsonSchema) > 0 {
-		// Members stay raw JSON: the model fills the schema properties in
-		// their order, and a decoded map would sort them.
 		var chatSchema map[string]json.RawMessage
 		if err := kitutil.Unmarshal(reqFormat.JsonSchema, &chatSchema); err == nil {
-			for key, value := range chatSchema {
-				if key == "type" {
-					continue
-				}
+			for key, value := range sharedopenai.JSONSchemaFields(chatSchema) {
 				format[key] = value
-			}
-
-			var nested map[string]json.RawMessage
-			if err := kitutil.Unmarshal(chatSchema["json_schema"], &nested); err == nil && nested != nil {
-				for key, value := range nested {
-					if _, exists := format[key]; !exists {
-						format[key] = value
-					}
-				}
-				delete(format, "json_schema")
 			}
 		} else {
 			format["json_schema"] = reqFormat.JsonSchema

@@ -568,10 +568,11 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				))
 			}
 			tools = append(tools, &dto.Tool{
-				Name:        definition.Function.Name,
-				Description: definition.Function.Description,
-				InputSchema: inputSchema,
-				Strict:      definition.Function.Strict,
+				Name:         definition.Function.Name,
+				Description:  definition.Function.Description,
+				InputSchema:  inputSchema,
+				Strict:       definition.Function.Strict,
+				CacheControl: definition.Function.CacheControl,
 			})
 		case KindWebSearch:
 			if set.Source == types.RelayFormatGemini {

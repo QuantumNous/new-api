@@ -18,27 +18,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func decodeResponsesResponse(info *relaycommon.RelayInfo, statusCode int, body []byte, response *dto.OpenAIResponsesResponse) *types.NewAPIError {
-	if err := common.Unmarshal(body, response); err != nil {
-		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+// Only a fully decoded response can establish a terminal status. A response
+// may carry both a cancellation status and a typed upstream error.
+func decodeResponsesResponse(info *relaycommon.RelayInfo, statusCode int, body []byte) (*dto.OpenAIResponsesResponse, *types.NewAPIError) {
+	var response dto.OpenAIResponsesResponse
+	if err := common.Unmarshal(body, &response); err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if upstream := response.GetOpenAIError(); upstream != nil && upstream.Type != "" {
-		return types.WithOpenAIError(*upstream, statusCode)
+		return &response, types.WithOpenAIError(*upstream, statusCode)
 	}
-	service.ObserveResponsesJSON(info, response, body)
-	return nil
+	service.ObserveResponsesJSON(info, &response, body)
+	return &response, nil
 }
 
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
 	// read response body
-	var responsesResponse dto.OpenAIResponsesResponse
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	if apiErr := decodeResponsesResponse(info, resp.StatusCode, responseBody, &responsesResponse); apiErr != nil {
+	responsesResponse, apiErr := decodeResponsesResponse(info, resp.StatusCode, responseBody)
+	if apiErr != nil {
 		return nil, apiErr
 	}
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)

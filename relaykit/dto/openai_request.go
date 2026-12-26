@@ -422,11 +422,12 @@ func (r *GeneralOpenAIRequest) GetSystemRoleName() string {
 const CustomType = "custom"
 
 type ToolCallRequest struct {
-	ID           string          `json:"id,omitempty"`
-	Type         string          `json:"type"`
-	Function     FunctionRequest `json:"function"`
-	Custom       json.RawMessage `json:"custom,omitempty"`
-	CacheControl json.RawMessage `json:"cache_control,omitempty"`
+	ID       string          `json:"id,omitempty"`
+	Type     string          `json:"type"`
+	Function FunctionRequest `json:"function"`
+	Custom   json.RawMessage `json:"custom,omitempty"`
+	// Read the Claude extension for conversion only. Strict Chat endpoints do not accept it.
+	CacheControl json.RawMessage `json:"-"`
 	// Native is a complete vendor tool object sent instead of the fields
 	// above. Function has no omitempty, so a non-function tool would
 	// otherwise carry "function":{"name":""}, which vendor schemas with
@@ -437,10 +438,15 @@ type ToolCallRequest struct {
 
 func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
 	type alias ToolCallRequest
-	var decoded alias
-	if err := kitutil.Unmarshal(data, &decoded); err != nil {
+	var wire struct {
+		alias
+		CacheControl json.RawMessage `json:"cache_control"`
+	}
+	if err := kitutil.Unmarshal(data, &wire); err != nil {
 		return err
 	}
+	decoded := wire.alias
+	decoded.CacheControl = wire.CacheControl
 	if decoded.Type != "" && decoded.Type != "function" {
 		var keys map[string]json.RawMessage
 		if err := kitutil.Unmarshal(data, &keys); err == nil {
@@ -565,14 +571,14 @@ type Message struct {
 }
 
 type MediaContent struct {
-	Type       string `json:"type"`
-	Text       string `json:"text,omitempty"`
-	ImageUrl   any    `json:"image_url,omitempty"`
-	InputAudio any    `json:"input_audio,omitempty"`
-	File       any    `json:"file,omitempty"`
-	VideoUrl   any    `json:"video_url,omitempty"`
-	// OpenRouter Params
-	CacheControl json.RawMessage `json:"cache_control,omitempty"`
+	Type                  string          `json:"type"`
+	Text                  string          `json:"text,omitempty"`
+	ImageUrl              any             `json:"image_url,omitempty"`
+	InputAudio            any             `json:"input_audio,omitempty"`
+	File                  any             `json:"file,omitempty"`
+	VideoUrl              any             `json:"video_url,omitempty"`
+	CacheControl          json.RawMessage `json:"cache_control,omitempty"`
+	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (m *MediaContent) GetImageMedia() *MessageImageUrl {
@@ -841,20 +847,13 @@ func (m *Message) ParseContent() []MediaContent {
 		if !ok {
 			continue
 		}
-		var cacheControl json.RawMessage
-		if value := contentItem["cache_control"]; value != nil {
-			if raw, err := kitutil.Marshal(value); err == nil {
-				cacheControl = raw
-			}
-		}
-
+		start := len(contentList)
 		switch contentType {
 		case ContentTypeText:
 			if text, ok := contentItem["text"].(string); ok {
 				contentList = append(contentList, MediaContent{
-					Type:         ContentTypeText,
-					Text:         text,
-					CacheControl: cacheControl,
+					Type: ContentTypeText,
+					Text: text,
 				})
 			}
 
@@ -877,9 +876,8 @@ func (m *Message) ParseContent() []MediaContent {
 				}
 			}
 			contentList = append(contentList, MediaContent{
-				Type:         ContentTypeImageURL,
-				ImageUrl:     temp,
-				CacheControl: cacheControl,
+				Type:     ContentTypeImageURL,
+				ImageUrl: temp,
 			})
 
 		case ContentTypeInputAudio:
@@ -892,9 +890,8 @@ func (m *Message) ParseContent() []MediaContent {
 						Format: format,
 					}
 					contentList = append(contentList, MediaContent{
-						Type:         ContentTypeInputAudio,
-						InputAudio:   temp,
-						CacheControl: cacheControl,
+						Type:       ContentTypeInputAudio,
+						InputAudio: temp,
 					})
 				}
 			}
@@ -907,7 +904,6 @@ func (m *Message) ParseContent() []MediaContent {
 						File: &MessageFile{
 							FileId: fileId,
 						},
-						CacheControl: cacheControl,
 					})
 				} else {
 					fileName, ok1 := fileData["filename"].(string)
@@ -919,7 +915,6 @@ func (m *Message) ParseContent() []MediaContent {
 								FileName: fileName,
 								FileData: fileDataStr,
 							},
-							CacheControl: cacheControl,
 						})
 					}
 				}
@@ -931,9 +926,17 @@ func (m *Message) ParseContent() []MediaContent {
 					VideoUrl: &MessageVideoUrl{
 						Url: videoUrl,
 					},
-					CacheControl: cacheControl,
 				})
 			}
+		}
+		if len(contentList) == start {
+			continue
+		}
+		if hint := contentItem["cache_control"]; hint != nil {
+			contentList[start].CacheControl, _ = kitutil.Marshal(hint)
+		}
+		if point := contentItem["prompt_cache_breakpoint"]; point != nil {
+			contentList[start].PromptCacheBreakpoint, _ = kitutil.Marshal(point)
 		}
 	}
 
