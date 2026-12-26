@@ -15,6 +15,93 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAICacheBreakpointRoundTrip(t *testing.T) {
+	var chat dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+	"model":"gpt-5.6","prompt_cache_key":"stable","prompt_cache_options":{"mode":"explicit","ttl":"30m"},"prompt_cache_retention":"24h",
+	"messages":[
+	{"role":"developer","content":[{"type":"text","text":"rules","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"text","text":"rest"}]},
+	{"role":"user","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},{"type":"text","text":"question"}]},
+	{"role":"tool","tool_call_id":"fc","content":[{"type":"text","text":"result","prompt_cache_breakpoint":{"mode":"explicit"}}]}
+	]}`), &chat))
+	res, err := ChatCompletionsRequestToResponsesRequest(&chat)
+	require.NoError(t, err)
+	assert.Empty(t, res.Instructions)
+	assert.JSONEq(t, `[{"role":"developer","content":[{"type":"input_text","text":"rules","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"input_text","text":"rest"}]},
+	{"role":"user","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},{"type":"input_text","text":"question"}]},
+	{"type":"function_call_output","call_id":"fc","output":[{"type":"input_text","text":"result","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(res.Input))
+	out, err := ResponsesRequestToChatCompletionsRequest(res)
+	require.NoError(t, err)
+	assert.Equal(t, chat.PromptCacheKey, out.PromptCacheKey)
+	assert.JSONEq(t, string(chat.PromptCacheOptions), string(out.PromptCacheOptions))
+	assert.JSONEq(t, string(chat.PromptCacheRetention), string(out.PromptCacheRetention))
+	want, err := kitutil.Marshal(chat.Messages)
+	require.NoError(t, err)
+	got, err := kitutil.Marshal(out.Messages)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(got))
+}
+
+func TestResponsesPrewarmCannotBecomeGeneration(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
+		t.Run(string(target), func(t *testing.T) {
+			req := &dto.OpenAIResponsesRequest{Model: "target", Input: []byte(`"hi"`), MaxOutputTokens: kitutil.GetPointer(uint(32)), PromptCacheOptions: []byte(`{"prewarm":true}`)}
+			_, err := ConvertRequest(t.Context(), nil, target, req)
+			require.ErrorContains(t, err, "prompt_cache_options.prewarm")
+		})
+	}
+}
+
+func TestOpenAICachePrefixOrder(t *testing.T) {
+	var chat dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[
+		{"role":"user","content":[{"type":"text","text":"start","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"assistant","content":"reply"},{"role":"system","content":"later"}]}`), &chat))
+	res, err := ChatCompletionsRequestToResponsesRequest(&chat)
+	require.NoError(t, err)
+	assert.Empty(t, res.Instructions)
+	assert.JSONEq(t, `[{"role":"user","content":[{"type":"input_text","text":"start","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"assistant","content":"reply"},{"role":"system","content":"later"}]`, string(res.Input))
+}
+
+func TestResponsesCachePrefixCannotLoseEarlierMedia(t *testing.T) {
+	const mark = `{"type":"input_text","text":"marked","prompt_cache_breakpoint":{"mode":"explicit"}}`
+	const media = `{"type":"function_call_output","call_id":"a","output":[{"type":"input_image","image_url":"https://example.test/i.png"}]}`
+	for _, tc := range []struct{ name, input string }{
+		{"parallel calls", `[` + media + `,{"type":"function_call_output","call_id":"b","output":[` + mark + `]}]`},
+		{"parallel custom call", `[` + media + `,{"type":"custom_tool_call_output","call_id":"b","output":[` + mark + `]}]`},
+		{"same message", `[{"role":"user","content":[{"type":"input_file"},` + mark + `]}]`},
+		{"earlier message", `[{"role":"user","content":[{"type":"input_file"}]},{"role":"user","content":[` + mark + `]}]`},
+		{"earlier tool result", `[{"type":"function_call_output","call_id":"a","output":[{"type":"input_file"}]},{"role":"user","content":[` + mark + `]}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-5.6", Input: []byte(tc.input)})
+			require.ErrorContains(t, err, "prompt_cache_breakpoint")
+		})
+	}
+	res, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-5.6", Input: []byte(`[{"role":"user","content":[` + mark + `,{"type":"input_file"}]}]`)})
+	require.NoError(t, err)
+	require.Len(t, res.Messages, 1)
+	parts := res.Messages[0].ParseContent()
+	require.Len(t, parts, 1)
+	assert.JSONEq(t, `{"mode":"explicit"}`, string(parts[0].PromptCacheBreakpoint))
+}
+
+func TestOpenAIMarkedImageRoundTrip(t *testing.T) {
+	const mark = `{"mode":"explicit"}`
+	msg := dto.Message{Role: "user", Content: []dto.MediaContent{{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: "https://example.com/ref.png", Detail: "high"}, PromptCacheBreakpoint: []byte(mark)}}}
+	out, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{Model: "gpt-5.6", Messages: []dto.Message{msg}})
+	require.NoError(t, err)
+	assert.Empty(t, out.PromptCacheOptions)
+	assert.JSONEq(t, `[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/ref.png","detail":"high","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(out.Input))
+	back, err := ResponsesRequestToChatCompletionsRequest(out)
+	require.NoError(t, err)
+	require.Len(t, back.Messages, 1)
+	parts := back.Messages[0].ParseContent()
+	require.Len(t, parts, 1)
+	assert.JSONEq(t, mark, string(parts[0].PromptCacheBreakpoint))
+}
+
 func TestResponsesChatJSONSchemaRoundTrip(t *testing.T) {
 	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"integer"}}}`
 	const fields = `"name":"answer","description":"example","strict":false,"schema":` + schema
