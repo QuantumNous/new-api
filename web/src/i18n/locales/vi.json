@@ -3536,7 +3536,6 @@
     "JSON is invalid at line {{line}}, column {{column}}.": "JSON không hợp lệ tại dòng {{line}}, cột {{column}}.",
     "JSON is invalid at position {{position}}.": "JSON không hợp lệ tại vị trí {{position}}.",
     "JSON is invalid. Please check the syntax.": "JSON không hợp lệ. Vui lòng kiểm tra cú pháp.",
-    "JSON keys are request model names; values are upstream model names.": "Khóa JSON là tên mô hình trong yêu cầu; giá trị là tên mô hình thượng nguồn.",
     "JSON map of group → description exposed when users create API keys.": "Ánh xạ JSON của nhóm → mô tả được hiển thị khi người dùng tạo khóa API.",
     "JSON map of group → ratio applied when the user selects the group explicitly.": "Bản đồ JSON của nhóm → tỷ lệ được áp dụng khi người dùng chọn nhóm đó một cách rõ ràng.",
     "JSON map of model → multiplier applied to quota billing.": "Bản đồ JSON của mô hình → hệ số nhân áp dụng cho thanh toán hạn mức.",
@@ -3957,11 +3956,9 @@
     "Model Mapping": "Ánh xạ mô hình",
     "Model Mapping (JSON)": "Ánh xạ mô hình (JSON)",
     "Model Mapping must be a JSON object like": "Ánh xạ Mô hình phải là một đối tượng JSON như",
-    "Model mapping must be a JSON object with string values": "Ánh xạ mô hình phải là đối tượng JSON với giá trị chuỗi",
     "Model mapping must be a valid JSON object": "Ánh xạ mô hình phải là một đối tượng JSON hợp lệ",
     "Model mapping must be valid JSON": "Ánh xạ mô hình phải là JSON hợp lệ",
     "Model mapping must be valid JSON format": "Ánh xạ mô hình phải có định dạng JSON hợp lệ",
-    "Model mapping values must be strings": "Giá trị ánh xạ mô hình phải là chuỗi",
     "Model mappings are being edited in the floating panel.": "Ánh xạ mô hình đang được chỉnh sửa trong bảng nổi.",
     "Model metadata": "Siêu dữ liệu mô hình",
     "Model metadata saved": "Đã lưu siêu dữ liệu mô hình",
@@ -7848,6 +7845,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Model mapping values must be strings or arrays of strings": "Giá trị ánh xạ mô hình phải là chuỗi hoặc mảng chuỗi",
+    "Model mapping must be a JSON object with string or string-array values": "Ánh xạ mô hình phải là đối tượng JSON với giá trị chuỗi hoặc mảng chuỗi",
+    "JSON keys are request model names; values are an upstream model name or an array of candidate model names.": "Khóa JSON là tên mô hình trong yêu cầu; giá trị là tên mô hình thượng nguồn hoặc mảng tên mô hình ứng viên.",
+    "No valid candidates; this mapping has no effect": "Không có ứng viên hợp lệ; ánh xạ này sẽ không có hiệu lực",
+    "Candidate arrays are read-only here; edit them in JSON mode.": "Mảng ứng viên chỉ đọc tại đây; hãy chỉnh sửa chúng ở chế độ JSON.",
+    "{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.": "Đã bỏ qua {{count}} ánh xạ vì tên yêu cầu đã sử dụng mảng ứng viên. Hãy chỉnh sửa chúng ở chế độ JSON.",
+    "Skipped mappings": "Các ánh xạ bị bỏ qua"
   }
 }

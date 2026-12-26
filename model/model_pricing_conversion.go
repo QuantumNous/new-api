@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/shopspring/decimal"
 )
@@ -257,30 +256,16 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 				return &ModelPricingConversion{UnsupportedReason: "This OpenRouter Claude price derives cache-write usage from upstream cost and must be converted manually."}, nil
 			}
 		}
-		upstream := name
 		if channel.ModelMapping != nil && *channel.ModelMapping != "" {
-			var mapping map[string]string
-			if err := common.UnmarshalJsonStr(*channel.ModelMapping, &mapping); err != nil {
+			targets, err := ParseModelMappingTargets(*channel.ModelMapping)
+			if err != nil {
 				return &ModelPricingConversion{UnsupportedReason: "The model routing configuration could not be verified."}, nil
 			}
-			// Relay also resolves reasoning-suffixed names at any mapping hop.
-			candidates := []string{name}
-			for _, target := range mapping {
-				candidates = append(candidates, target)
-			}
-			for _, candidate := range candidates {
-				if mapping[candidate] == "" {
-					mapping[candidate] = mapping[hostreasoning.BaseModelName(candidate)]
-				}
-			}
-			var cycle bool
-			upstream, cycle = followChannelModelMapping(mapping, name)
+			upstreams, cycle := resolveModelMappingUpstreams(targets, name)
 			if cycle {
 				return &ModelPricingConversion{UnsupportedReason: "The model routing configuration could not be verified."}, nil
 			}
-			if upstream != name {
-				names = append(names, upstream)
-			}
+			names = append(names, upstreams...)
 		}
 	}
 	for _, modelName := range names {

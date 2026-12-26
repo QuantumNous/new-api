@@ -3536,7 +3536,6 @@
     "JSON is invalid at line {{line}}, column {{column}}.": "JSON は {{line}} 行目、{{column}} 列目で無効です。",
     "JSON is invalid at position {{position}}.": "JSON は位置 {{position}} で無効です。",
     "JSON is invalid. Please check the syntax.": "JSON が無効です。構文を確認してください。",
-    "JSON keys are request model names; values are upstream model names.": "JSON のキーはリクエストのモデル名、値は上流のモデル名です。",
     "JSON map of group → description exposed when users create API keys.": "ユーザーがAPIキーを作成する際に公開される、グループ → 説明のJSONマップ。",
     "JSON map of group → ratio applied when the user selects the group explicitly.": "ユーザーがグループを明示的に選択したときに適用される、グループ → 比率のJSONマップ。",
     "JSON map of model → multiplier applied to quota billing.": "モデル → クォータ請求に適用される乗数のJSONマップ。",
@@ -3957,11 +3956,9 @@
     "Model Mapping": "モデルマッピング",
     "Model Mapping (JSON)": "モデルマッピング (JSON)",
     "Model Mapping must be a JSON object like": "モデルマッピングは次のようなJSONオブジェクトである必要があります",
-    "Model mapping must be a JSON object with string values": "モデルマッピングは文字列値を持つ JSON オブジェクトである必要があります",
     "Model mapping must be a valid JSON object": "モデルマッピングは有効なJSONオブジェクトである必要があります",
     "Model mapping must be valid JSON": "モデルマッピングは有効な JSON である必要があります",
     "Model mapping must be valid JSON format": "モデルマッピングは有効なJSON形式である必要があります",
-    "Model mapping values must be strings": "モデルマッピングの値は文字列である必要があります",
     "Model mappings are being edited in the floating panel.": "モデルマッピングはフローティングパネルで編集中です。",
     "Model metadata": "モデルのメタデータ",
     "Model metadata saved": "モデルのメタデータを保存しました",
@@ -7848,6 +7845,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Model mapping values must be strings or arrays of strings": "モデルマッピングの値は文字列または文字列の配列である必要があります",
+    "Model mapping must be a JSON object with string or string-array values": "モデルマッピングは文字列値または文字列配列値を持つ JSON オブジェクトである必要があります",
+    "JSON keys are request model names; values are an upstream model name or an array of candidate model names.": "JSON のキーはリクエストのモデル名、値は上流のモデル名または候補モデル名の配列です。",
+    "No valid candidates; this mapping has no effect": "有効な候補がありません。このマッピングは効果がありません",
+    "Candidate arrays are read-only here; edit them in JSON mode.": "候補の配列はここでは読み取り専用です。JSON モードで編集してください。",
+    "{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.": "リクエスト名が既に候補の配列を使用しているため、{{count}} 件のマッピングをスキップしました。JSON モードで編集してください。",
+    "Skipped mappings": "スキップされたマッピング"
   }
 }

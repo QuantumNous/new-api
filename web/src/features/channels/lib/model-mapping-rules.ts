@@ -17,6 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import {
+  isModelMappingValue,
+  type ModelMappingValue,
+} from './model-mapping-validation'
+
 export type ModelMappingPair = {
   /** Request model name that users call. */
   from: string
@@ -104,35 +109,70 @@ export function deriveModelMappingPairs(
   return result
 }
 
+export type ModelMappingMergeResult = {
+  /** The merged JSON, or null when the current document is not a valid mapping. */
+  value: string | null
+  /**
+   * Pairs whose request name already maps to a candidate array. Those arrays
+   * are preserved as-is and the pairs are reported so the UI can surface them.
+   */
+  conflicts: ModelMappingPair[]
+}
+
 /**
- * Merges pairs into a model-mapping JSON document. Existing request names keep
- * their position and receive the new upstream name; new pairs are appended.
- * Returns `null` when the current document is not a valid mapping object.
+ * Merges pairs into a model-mapping JSON document. Existing string request
+ * names keep their position and receive the new upstream name; new pairs are
+ * appended. Existing candidate arrays are left untouched and the colliding
+ * pairs are returned in `conflicts` instead of being overwritten.
+ * Returns `value: null` when the current document is not a valid mapping.
  */
-export function mergeModelMappingPairs(
+export function mergeModelMappingPairsDetailed(
   current: string,
   pairs: readonly ModelMappingPair[]
-): string | null {
-  const mapping: Record<string, string> = {}
+): ModelMappingMergeResult {
+  const mapping = new Map<string, ModelMappingValue>()
   const trimmed = current.trim()
   if (trimmed) {
     let parsed: unknown
     try {
       parsed = JSON.parse(trimmed)
     } catch {
-      return null
+      return { value: null, conflicts: [] }
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return null
+      return { value: null, conflicts: [] }
     }
     for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value !== 'string') return null
-      mapping[key] = value
+      if (!isModelMappingValue(value)) return { value: null, conflicts: [] }
+      mapping.set(key, value)
     }
   }
+  const conflicts: ModelMappingPair[] = []
   for (const pair of pairs) {
-    mapping[pair.from] = pair.to
+    if (Array.isArray(mapping.get(pair.from))) {
+      conflicts.push(pair)
+      continue
+    }
+    mapping.set(pair.from, pair.to)
   }
-  if (Object.keys(mapping).length === 0) return ''
-  return JSON.stringify(mapping, null, 2)
+  if (mapping.size === 0) {
+    return { value: '', conflicts }
+  }
+  return {
+    value: JSON.stringify(Object.fromEntries(mapping), null, 2),
+    conflicts,
+  }
+}
+
+/**
+ * Merges pairs into a model-mapping JSON document. Existing request names keep
+ * their position and receive the new upstream name; new pairs are appended.
+ * Candidate-array entries are preserved. Returns `null` when the current
+ * document is not a valid mapping object.
+ */
+export function mergeModelMappingPairs(
+  current: string,
+  pairs: readonly ModelMappingPair[]
+): string | null {
+  return mergeModelMappingPairsDetailed(current, pairs).value
 }

@@ -3536,7 +3536,6 @@
     "JSON is invalid at line {{line}}, column {{column}}.": "Le JSON est invalide à la ligne {{line}}, colonne {{column}}.",
     "JSON is invalid at position {{position}}.": "Le JSON est invalide à la position {{position}}.",
     "JSON is invalid. Please check the syntax.": "Le JSON est invalide. Veuillez vérifier la syntaxe.",
-    "JSON keys are request model names; values are upstream model names.": "Les clés JSON sont les noms des modèles demandés ; les valeurs sont les noms des modèles en amont.",
     "JSON map of group → description exposed when users create API keys.": "Carte JSON de groupe → description exposée lorsque les utilisateurs créent des clés API.",
     "JSON map of group → ratio applied when the user selects the group explicitly.": "Carte JSON de groupe → ratio appliqué lorsque l'utilisateur sélectionne explicitement le groupe.",
     "JSON map of model → multiplier applied to quota billing.": "Carte JSON de modèle → multiplicateur appliqué à la facturation par quota.",
@@ -3957,11 +3956,9 @@
     "Model Mapping": "Mappage de modèle",
     "Model Mapping (JSON)": "Mappage de modèle (JSON)",
     "Model Mapping must be a JSON object like": "Le mappage de modèle doit être un objet JSON tel que",
-    "Model mapping must be a JSON object with string values": "Le mappage de modèles doit être un objet JSON avec des valeurs de chaîne",
     "Model mapping must be a valid JSON object": "Le mapping des modèles doit être un objet JSON valide",
     "Model mapping must be valid JSON": "La cartographie des modèles doit être un JSON valide",
     "Model mapping must be valid JSON format": "Le mapping des modèles doit être au format JSON valide",
-    "Model mapping values must be strings": "Les valeurs du mappage de modèles doivent être des chaînes",
     "Model mappings are being edited in the floating panel.": "Les correspondances de modèles sont en cours de modification dans le panneau flottant.",
     "Model metadata": "Métadonnées du modèle",
     "Model metadata saved": "Métadonnées enregistrées",
@@ -7848,6 +7845,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Model mapping values must be strings or arrays of strings": "Les valeurs du mappage de modèles doivent être des chaînes ou des tableaux de chaînes",
+    "Model mapping must be a JSON object with string or string-array values": "Le mappage de modèles doit être un objet JSON avec des valeurs de chaîne ou de tableau de chaînes",
+    "JSON keys are request model names; values are an upstream model name or an array of candidate model names.": "Les clés JSON sont les noms des modèles demandés ; les valeurs sont un nom de modèle en amont ou un tableau de noms de modèles candidats.",
+    "No valid candidates; this mapping has no effect": "Aucun candidat valide ; ce mappage n'a aucun effet",
+    "Candidate arrays are read-only here; edit them in JSON mode.": "Les tableaux de candidats sont en lecture seule ici ; modifiez-les en mode JSON.",
+    "{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.": "{{count}} mappage(s) ignoré(s) car le nom de la requête utilise déjà un tableau de candidats. Modifiez-les en mode JSON.",
+    "Skipped mappings": "Mappages ignorés"
   }
 }

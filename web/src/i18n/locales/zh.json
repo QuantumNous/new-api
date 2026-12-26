@@ -3536,7 +3536,6 @@
     "JSON is invalid at line {{line}}, column {{column}}.": "JSON 在第 {{line}} 行、第 {{column}} 列无效。",
     "JSON is invalid at position {{position}}.": "JSON 在位置 {{position}} 无效。",
     "JSON is invalid. Please check the syntax.": "JSON 无效，请检查语法。",
-    "JSON keys are request model names; values are upstream model names.": "JSON 的键是请求模型名称，值是上游模型名称。",
     "JSON map of group → description exposed when users create API keys.": "分组 → 描述的 JSON 映射，在用户创建 API 密钥时公开。",
     "JSON map of group → ratio applied when the user selects the group explicitly.": "分组 → 比率的 JSON 映射，当用户明确选择该分组时应用此比率。",
     "JSON map of model → multiplier applied to quota billing.": "模型 → 应用于配额计费的乘数的 JSON 映射。",
@@ -3957,11 +3956,9 @@
     "Model Mapping": "模型映射",
     "Model Mapping (JSON)": "模型映射 (JSON)",
     "Model Mapping must be a JSON object like": "模型映射必须是如下所示的 JSON 对象",
-    "Model mapping must be a JSON object with string values": "模型映射必须是值为字符串的 JSON 对象",
     "Model mapping must be a valid JSON object": "模型映射必须是有效的 JSON 对象",
     "Model mapping must be valid JSON": "模型映射必须是有效的 JSON",
     "Model mapping must be valid JSON format": "模型映射必须是有效的 JSON 格式",
-    "Model mapping values must be strings": "模型映射的值必须是字符串",
     "Model mappings are being edited in the floating panel.": "模型映射正在悬浮面板中编辑。",
     "Model metadata": "模型资料",
     "Model metadata saved": "模型资料已保存",
@@ -7848,6 +7845,13 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Model mapping values must be strings or arrays of strings": "模型映射的值必须是字符串或字符串数组",
+    "Model mapping must be a JSON object with string or string-array values": "模型映射必须是值为字符串或字符串数组的 JSON 对象",
+    "JSON keys are request model names; values are an upstream model name or an array of candidate model names.": "JSON 的键是请求模型名称，值是上游模型名称或候选模型名称数组。",
+    "No valid candidates; this mapping has no effect": "没有有效候选；此映射不会生效",
+    "Candidate arrays are read-only here; edit them in JSON mode.": "候选数组在此处为只读；请在 JSON 模式下编辑。",
+    "{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.": "跳过了 {{count}} 个映射，因为请求名称已使用候选数组。请在 JSON 模式下编辑。",
+    "Skipped mappings": "已跳过的映射"
   }
 }

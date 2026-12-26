@@ -21,6 +21,7 @@ import { describe, expect, test } from 'vitest'
 import {
   deriveModelMappingPairs,
   mergeModelMappingPairs,
+  mergeModelMappingPairsDetailed,
 } from '../model-mapping-rules'
 
 describe('deriveModelMappingPairs', () => {
@@ -124,5 +125,71 @@ describe('mergeModelMappingPairs', () => {
     expect(mergeModelMappingPairs('{"a":1}', [{ from: 'a', to: 'b' }])).toBe(
       null
     )
+  })
+})
+
+describe('mergeModelMappingPairsDetailed', () => {
+  test('keeps candidate arrays and reports colliding pairs as conflicts', () => {
+    const result = mergeModelMappingPairsDetailed(
+      '{"alias":["a","b"],"plain":"old"}',
+      [
+        { from: 'alias', to: 'replacement' },
+        { from: 'plain', to: 'new' },
+        { from: 'added', to: 'target' },
+      ]
+    )
+    expect(result.conflicts).toEqual([{ from: 'alias', to: 'replacement' }])
+    expect(result.value).toBe(
+      '{\n  "alias": [\n    "a",\n    "b"\n  ],\n  "plain": "new",\n  "added": "target"\n}'
+    )
+    expect(JSON.parse(result.value as string).alias).toEqual(['a', 'b'])
+  })
+
+  test('an empty candidate array also blocks overwriting and is reported', () => {
+    const result = mergeModelMappingPairsDetailed('{"empty":[]}', [
+      { from: 'empty', to: 'target' },
+    ])
+    expect(result.conflicts).toEqual([{ from: 'empty', to: 'target' }])
+    expect(JSON.parse(result.value as string)).toEqual({ empty: [] })
+  })
+
+  test('reports no conflicts for string-only documents', () => {
+    expect(
+      mergeModelMappingPairsDetailed('{"gpt-4o":"old"}', [
+        { from: 'gpt-4o', to: 'new' },
+      ])
+    ).toEqual({
+      value: '{\n  "gpt-4o": "new"\n}',
+      conflicts: [],
+    })
+  })
+
+  test('rejects documents with unsupported values', () => {
+    expect(
+      mergeModelMappingPairsDetailed('{"a":["b",null]}', [
+        { from: 'a', to: 'c' },
+      ])
+    ).toEqual({ value: null, conflicts: [] })
+  })
+
+  test('keeps __proto__ candidate arrays as ordinary keys when merging', () => {
+    const result = mergeModelMappingPairsDetailed(
+      '{"__proto__":["up-a","up-b"]}',
+      [{ from: 'other', to: 'target' }]
+    )
+    expect(result.conflicts).toEqual([])
+    const parsed = JSON.parse(result.value as string) as Record<string, unknown>
+    expect(Object.keys(parsed)).toEqual(['__proto__', 'other'])
+    expect(parsed['__proto__']).toEqual(['up-a', 'up-b'])
+    expect(parsed.other).toBe('target')
+  })
+
+  test('adds a __proto__ request name as an ordinary key', () => {
+    const value = mergeModelMappingPairs('{"plain":"old"}', [
+      { from: '__proto__', to: 'target' },
+    ])
+    const parsed = JSON.parse(value as string) as Record<string, unknown>
+    expect(Object.keys(parsed)).toEqual(['plain', '__proto__'])
+    expect(parsed['__proto__']).toBe('target')
   })
 })

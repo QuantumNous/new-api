@@ -3536,7 +3536,6 @@
     "JSON is invalid at line {{line}}, column {{column}}.": "JSON 在第 {{line}} 行、第 {{column}} 列無效。",
     "JSON is invalid at position {{position}}.": "JSON 在位置 {{position}} 無效。",
     "JSON is invalid. Please check the syntax.": "JSON 無效，請檢查語法。",
-    "JSON keys are request model names; values are upstream model names.": "JSON 的鍵是請求模型名稱，值是上游模型名稱。",
     "JSON map of group → description exposed when users create API keys.": "分組 → 描述的 JSON 映射，在用戶建立 API 金鑰時公開。",
     "JSON map of group → ratio applied when the user selects the group explicitly.": "分組 → 比率的 JSON 映射，當用戶明確選擇該分組時套用此比率。",
     "JSON map of model → multiplier applied to quota billing.": "模型 → 套用於配額收費的乘數的 JSON 映射。",
@@ -3957,11 +3956,9 @@
     "Model Mapping": "模型映射",
     "Model Mapping (JSON)": "模型映射 (JSON)",
     "Model Mapping must be a JSON object like": "模型映射必須是如下所示的 JSON 物件",
-    "Model mapping must be a JSON object with string values": "模型映射必須是值為字串的 JSON 物件",
     "Model mapping must be a valid JSON object": "模型映射必須是有效的 JSON 物件",
     "Model mapping must be valid JSON": "模型映射必須是有效的 JSON",
     "Model mapping must be valid JSON format": "模型映射必須是有效的 JSON 格式",
-    "Model mapping values must be strings": "模型映射的值必須是字串",
     "Model mappings are being edited in the floating panel.": "模型映射正在浮動面板中編輯。",
     "Model metadata": "模型資料",
     "Model metadata saved": "模型資料已儲存",
@@ -7848,6 +7845,13 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Model mapping values must be strings or arrays of strings": "模型映射的值必須是字串或字串陣列",
+    "Model mapping must be a JSON object with string or string-array values": "模型映射必須是值為字串或字串陣列的 JSON 物件",
+    "JSON keys are request model names; values are an upstream model name or an array of candidate model names.": "JSON 的鍵是請求模型名稱，值是上游模型名稱或候選模型名稱陣列。",
+    "No valid candidates; this mapping has no effect": "沒有有效候選；此映射不會生效",
+    "Candidate arrays are read-only here; edit them in JSON mode.": "候選陣列在此處為唯讀；請在 JSON 模式下編輯。",
+    "{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.": "略過了 {{count}} 個映射，因為請求名稱已使用候選陣列。請在 JSON 模式下編輯。",
+    "Skipped mappings": "已略過的映射"
   }
 }

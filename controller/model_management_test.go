@@ -268,6 +268,17 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, `tier("image", fixed(1)) * image_count`, preview.Expression)
 			assert.Empty(t, preview.UnsupportedReason)
 
+			require.NoError(t, (&model.Channel{Name: "Mapped image array", Models: "array-conversion-alias", Type: 1, ModelMapping: common.GetPointer(`{"array-conversion-alias":["conversion-hop","plain-target"],"conversion-hop":"gpt-image-2"}`)}).Insert())
+			preview, err = model.PreviewModelPricingConversion("array-conversion-alias", model.PricingValues{"ModelPrice": float64(1)})
+			require.NoError(t, err)
+			assert.Equal(t, `tier("image", fixed(1)) * image_count`, preview.Expression)
+			assert.Empty(t, preview.UnsupportedReason)
+
+			require.NoError(t, (&model.Channel{Name: "Cyclic mapping", Models: "cycle-alias", Type: 1, ModelMapping: common.GetPointer(`{"cycle-alias":["cycle-hop","plain-target"],"cycle-hop":"cycle-alias"}`)}).Insert())
+			preview, err = model.PreviewModelPricingConversion("cycle-alias", model.PricingValues{"ModelPrice": float64(1)})
+			require.NoError(t, err)
+			assert.Equal(t, "The model routing configuration could not be verified.", preview.UnsupportedReason)
+
 			t.Run("cache_writes_follow_configured_prices_and_claude_names", func(t *testing.T) {
 				for _, tc := range []struct {
 					name       string

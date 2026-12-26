@@ -20,6 +20,75 @@ For commercial licensing, please contact support@quantumnous.com
 // Model Mapping Validation Utilities
 // ============================================================================
 
+/** One model_mapping value: an upstream name or a list of candidate names. */
+export type ModelMappingValue = string | string[]
+
+/** True for a string or an array whose items are all strings. */
+export function isModelMappingValue(
+  value: unknown
+): value is ModelMappingValue {
+  return (
+    typeof value === 'string' ||
+    (Array.isArray(value) && value.every((item) => typeof item === 'string'))
+  )
+}
+
+/**
+ * Parse a model_mapping JSON document. Returns null when it is not a JSON object
+ * or any value is not a string / string array. Empty input parses to an empty
+ * object; individual value semantics are left to the callers.
+ */
+export function parseModelMapping(
+  value: string
+): Record<string, ModelMappingValue> | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return {}
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    const entries: [string, ModelMappingValue][] = []
+    for (const [key, item] of Object.entries(parsed)) {
+      if (!isModelMappingValue(item)) return null
+      entries.push([key, item])
+    }
+    return Object.fromEntries(entries)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Extract the effective upstream candidates from one mapping value. String
+ * values keep the legacy trimmed behavior. Array items are used as-is and only
+ * exact empty strings are ignored, matching the relay: an array of only empty
+ * strings means "no mapping", while a whitespace-only candidate is still sent.
+ * Candidate order is preserved.
+ *
+ * Do not use this for editor round-tripping: the editor must keep the raw array
+ * (order, duplicates and empty strings) intact.
+ */
+export function extractModelMappingCandidates(
+  value: ModelMappingValue
+): string[] {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? [trimmed] : []
+  }
+  return value.filter((item) => item !== '')
+}
+
+/** Compact UI summary for candidate names: first candidate plus "+N". */
+export function summarizeModelMappingCandidates(
+  candidates: readonly string[]
+): string {
+  if (candidates.length === 0) return ''
+  if (candidates.length === 1) return candidates[0]
+  return `${candidates[0]} +${candidates.length - 1}`
+}
+
 /**
  * Parse models string to array
  */
@@ -36,7 +105,7 @@ export function parseModelsString(modelsStr: string): string[] {
  * Format models array to string
  */
 export function formatModelsArray(models: string[]): string {
-  return Array.from(new Set(models)).join(',')
+  return [...new Set(models)].join(',')
 }
 
 /**
@@ -51,49 +120,30 @@ export function normalizeModelName(model: string): string {
  * (the keys of the mapping object — models being remapped FROM)
  */
 export function extractMappingSourceModels(modelMapping: string): string[] {
-  if (typeof modelMapping !== 'string') return []
-  const trimmed = modelMapping.trim()
-  if (!trimmed) return []
+  const parsed = parseModelMapping(modelMapping)
+  if (!parsed) return []
 
-  try {
-    const parsed = JSON.parse(trimmed)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return []
-    }
+  const keys = Object.entries(parsed)
+    .filter(([, value]) => extractModelMappingCandidates(value).length > 0)
+    .map(([key]) => key.trim())
+    .filter(Boolean)
 
-    const keys = Object.keys(parsed)
-      .map((key) => key.trim())
-      .filter(Boolean)
-
-    return Array.from(new Set(keys))
-  } catch {
-    return []
-  }
+  return [...new Set(keys)]
 }
 
 /**
- * Extract redirect models from model_mapping JSON
+ * Extract redirect models from model_mapping JSON. Candidate arrays are
+ * flattened and deduplicated; empty candidates are ignored.
  */
 export function extractRedirectModels(modelMapping: string): string[] {
-  const mapping = modelMapping
-  if (typeof mapping !== 'string') return []
-  const trimmed = mapping.trim()
-  if (!trimmed) return []
+  const parsed = parseModelMapping(modelMapping)
+  if (!parsed) return []
 
-  try {
-    const parsed = JSON.parse(trimmed)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return []
-    }
+  const values = Object.values(parsed).flatMap((value) =>
+    extractModelMappingCandidates(value)
+  )
 
-    const values = Object.values(parsed)
-      .map((value) => (typeof value === 'string' ? value.trim() : undefined))
-      .filter((value): value is string => Boolean(value))
-
-    return Array.from(new Set(values))
-  } catch {
-    return []
-  }
+  return [...new Set(values)]
 }
 
 /**
@@ -138,26 +188,18 @@ export function findMissingModelsInMapping(
     return []
   }
 
-  let parsedMapping: Record<string, unknown>
-  try {
-    parsedMapping = JSON.parse(modelMapping)
-    if (
-      !parsedMapping ||
-      typeof parsedMapping !== 'object' ||
-      Array.isArray(parsedMapping)
-    ) {
-      return []
-    }
-  } catch {
+  const parsedMapping = parseModelMapping(modelMapping)
+  if (!parsedMapping) {
     return []
   }
 
   const modelSet = new Set(currentModels.map((m) => normalizeModelName(m)))
-  const missingModels = Object.keys(parsedMapping)
-    .map((key) => normalizeModelName(key))
+  const missingModels = Object.entries(parsedMapping)
+    .filter(([, value]) => extractModelMappingCandidates(value).length > 0)
+    .map(([key]) => normalizeModelName(key))
     .filter((key) => key && !modelSet.has(key))
 
-  return Array.from(new Set(missingModels))
+  return [...new Set(missingModels)]
 }
 
 /**
@@ -179,10 +221,10 @@ export function validateModelMappingJson(modelMapping: string): {
         error: 'Model mapping must be a valid JSON object',
       }
     }
-    if (Object.values(parsed).some((value) => typeof value !== 'string')) {
+    if (Object.values(parsed).some((value) => !isModelMappingValue(value))) {
       return {
         valid: false,
-        error: 'Model mapping values must be strings',
+        error: 'Model mapping values must be strings or arrays of strings',
       }
     }
     return { valid: true }
@@ -239,9 +281,7 @@ export function categorizeModelsWithRedirect(
   ])
 
   const redirectOnlySet = new Set(
-    Array.from(normalizedRedirectModels).filter(
-      (m) => !normalizedCurrentModels.has(m)
-    )
+    [...normalizedRedirectModels].filter((m) => !normalizedCurrentModels.has(m))
   )
 
   return {
