@@ -522,6 +522,40 @@ describe('model cards', () => {
     expect(screen.queryByText('Per-task price')).not.toBeInTheDocument()
   })
 
+  it('shows usage prices that differ only by a qualifier as one range and keeps other prices separate', () => {
+    const image = { type: 'number', unit: 'count' } as const
+    render(
+      <ModelCard
+        model={pricingModel({
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            'tier("base", u("images_above_2k") * 0.52 + u("images_up_to_1_5k") * 0.13 + u("input_images") * 0.05)',
+          billing_usage_schema: {
+            images_above_2k: {
+              ...image,
+              description: { en: 'Image generation unit price (above 2K)' },
+            },
+            images_up_to_1_5k: {
+              ...image,
+              description: {
+                en: 'Image generation unit price (1.5K and below)',
+              },
+            },
+            input_images: {
+              ...image,
+              description: { en: 'Input image unit price' },
+            },
+          },
+        })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Image generation unit price')).toBeVisible()
+    expect(screen.getByText(/0\.13 – \$0\.52/)).toBeVisible()
+    expect(screen.getByText('Input image unit price')).toBeVisible()
+    expect(screen.getByText(/^\$0\.05$/)).toBeVisible()
+  })
+
   it('does not show the tier name of a single-tier task price', () => {
     render(
       <ModelCard
