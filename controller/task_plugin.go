@@ -124,12 +124,10 @@ func UploadTaskPlugin(c *gin.Context) {
 		}
 		marketplaceKind = setting.TaskPluginMarketplaceSourceKind(indexURL)
 	}
-	if expected := strings.TrimSpace(request.SourceSha256); expected != "" {
-		actual := fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source)))
-		if !strings.EqualFold(actual, expected) {
-			common.ApiErrorMsg(c, "plugin source sha256 mismatch")
-			return
-		}
+	sourceHash := fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source)))
+	if expected := strings.TrimSpace(request.SourceSha256); expected != "" && !strings.EqualFold(sourceHash, expected) {
+		common.ApiErrorMsg(c, "plugin source sha256 mismatch")
+		return
 	}
 	temporary := jsplugin.NewRegistry()
 	loaded, err := temporary.Register(request.Source, jsplugin.Options{})
@@ -140,6 +138,20 @@ func UploadTaskPlugin(c *gin.Context) {
 	if err = jsplugin.ValidateV1Meta(loaded.Meta); err != nil {
 		common.ApiErrorMsg(c, err.Error())
 		return
+	}
+	// Database versions already reject different code under the same key and
+	// version. Apply that rule to built-ins before a marketplace install can
+	// shadow them, including when an older override is currently active.
+	if marketplaceKind == setting.TaskPluginMarketplaceKindOfficial && taskPluginFactoryVersion(loaded.Meta.Key) == loaded.Meta.Version {
+		source, err := plugins.Source(loaded.Meta.Key)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if source != request.Source {
+			common.ApiErrorT(c, "This plugin has different code under the same version. Choose another version.")
+			return
+		}
 	}
 	// A plugin from a community or third-party source must not take the key
 	// of a built-in plugin, and its key carries its author's name.
@@ -186,7 +198,7 @@ func UploadTaskPlugin(c *gin.Context) {
 	}
 	plugin := model.TaskPlugin{
 		Key: loaded.Meta.Key, APIVersion: loaded.Meta.APIVersion, Version: loaded.Meta.Version,
-		Source: model.LongText(request.Source), SourceHash: fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source))),
+		Source: model.LongText(request.Source), SourceHash: sourceHash,
 		Icon: model.LongText(icon), Enabled: enabled, Remark: request.Remark,
 	}
 	if err = model.SaveTaskPlugin(&plugin); err != nil {
@@ -218,19 +230,20 @@ func GetTaskPluginVersions(c *gin.Context) {
 }
 
 type taskPluginListItem struct {
-	Meta          jsplugin.Meta  `json:"meta"`
-	Source        string         `json:"source"`
-	Enabled       bool           `json:"enabled"`
-	Active        bool           `json:"active"`
-	SourceHash    string         `json:"source_hash"`
-	HasIcon       bool           `json:"has_icon"`
-	Remark        string         `json:"remark"`
-	RuntimeStatus string         `json:"runtime_status"`
-	RuntimeError  string         `json:"runtime_error,omitempty"`
-	FactoryMeta   *jsplugin.Meta `json:"factory_meta,omitempty"`
-	ChannelCount  int            `json:"channel_count"`
-	InFlightCount int64          `json:"in_flight_count"`
-	SkippedRoutes []string       `json:"skipped_routes"`
+	Meta              jsplugin.Meta  `json:"meta"`
+	Source            string         `json:"source"`
+	Enabled           bool           `json:"enabled"`
+	Active            bool           `json:"active"`
+	SourceHash        string         `json:"source_hash"`
+	HasIcon           bool           `json:"has_icon"`
+	Remark            string         `json:"remark"`
+	RuntimeStatus     string         `json:"runtime_status"`
+	RuntimeError      string         `json:"runtime_error,omitempty"`
+	FactoryMeta       *jsplugin.Meta `json:"factory_meta,omitempty"`
+	FactorySourceHash string         `json:"factory_source_hash,omitempty"`
+	ChannelCount      int            `json:"channel_count"`
+	InFlightCount     int64          `json:"in_flight_count"`
+	SkippedRoutes     []string       `json:"skipped_routes"`
 	taskPluginParts
 }
 
@@ -328,6 +341,12 @@ func ListTaskPlugins(c *gin.Context) {
 	for key := range keys {
 		factoryMeta, hasFactory := factory[key]
 		row, hasOverride := activeRows[key]
+		var factoryHash string
+		if hasFactory {
+			if source, sourceErr := plugins.Source(key); sourceErr == nil {
+				factoryHash = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+			}
+		}
 		item := taskPluginListItem{Enabled: true, Active: true, RuntimeStatus: "registered"}
 		if hasOverride {
 			item.Source = "override"
@@ -335,6 +354,7 @@ func ListTaskPlugins(c *gin.Context) {
 				item.Source = "override_over_factory"
 				factoryCopy := factoryMeta
 				item.FactoryMeta = &factoryCopy
+				item.FactorySourceHash = factoryHash
 			}
 			item.Meta = jsplugin.Meta{Key: row.Key, Version: row.Version, APIVersion: row.APIVersion}
 			if compiled, compileErr := jsplugin.NewRegistry().Register(string(row.Source), jsplugin.Options{Key: row.Key, Version: row.Version}); compileErr == nil {
@@ -365,10 +385,7 @@ func ListTaskPlugins(c *gin.Context) {
 			item.Meta = factoryMeta
 			item.Enabled = !setting.IsTaskPluginFactoryDisabled(key)
 			_, _, item.HasIcon = plugins.Icon(key)
-			source, sourceErr := plugins.Source(key)
-			if sourceErr == nil {
-				item.SourceHash = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
-			}
+			item.SourceHash = factoryHash
 			if !item.Enabled {
 				item.RuntimeStatus = "disabled"
 			} else if message := runtimeErrors[key]; message != "" {
@@ -824,12 +841,16 @@ func SetTaskPluginStatus(c *gin.Context) {
 }
 
 func taskPluginHasFactory(key string) bool {
+	return taskPluginFactoryVersion(key) != ""
+}
+
+func taskPluginFactoryVersion(key string) string {
 	for _, meta := range jsplugin.DefaultRegistry.Snapshot().Factory {
 		if meta.Key == key {
-			return true
+			return meta.Version
 		}
 	}
-	return false
+	return ""
 }
 
 // rejectTaskPluginRoutingConflict answers the request and returns true when

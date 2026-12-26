@@ -43,11 +43,12 @@ const clients: QueryClient[] = []
 const source =
   '// comment\nconst plugin = "demo";\nfunction run() { return 42 }'
 function renderDialog(
-  upgrade = false,
+  upgrade: boolean | 'diverged' = false,
   sha256?: string,
   multiple = false,
   installedVersion = '1.0'
 ) {
+  const status = upgrade === 'diverged' ? 'diverged' : 'upgradable'
   const target: MarketplaceInstallTarget = {
     source: { name: 'Official', index_url: 'https://example.com/index.json' },
     plugin: {
@@ -65,7 +66,7 @@ function renderDialog(
     },
     version: '1.1',
     installState: upgrade
-      ? { status: 'upgradable', installedVersion, latestVersion: '1.1' }
+      ? { status, installedVersion, latestVersion: '1.1' }
       : { status: 'not_installed' },
   }
   if (multiple) {
@@ -572,7 +573,8 @@ test.each(['0.9', '1.1', '1.0'])(
     )
     api.getTaskPlugin.mockResolvedValue({
       meta: { version: installedVersion },
-      source: 'const current = 1',
+      source:
+        installedVersion === '1.0' ? 'const old = 0' : 'const current = 1',
     })
     api.installMarketplacePlugin.mockResolvedValue({
       meta: { key: 'demo', name: 'Demo', version: '1.0' },
@@ -600,8 +602,10 @@ test.each(['0.9', '1.1', '1.0'])(
     )
     if (installedVersion === '1.0') {
       await user.click(screen.getByRole('tab', { name: 'Version differences' }))
+      expect(await screen.findByText('No source changes')).toBeVisible()
+    } else {
+      expect(await screen.findByText('+ const old = 0')).toBeVisible()
     }
-    expect(await screen.findByText('+ const old = 0')).toBeVisible()
     expect(
       screen.getByText(`Current v${installedVersion} → install v1.0`)
     ).toBeVisible()
@@ -771,6 +775,79 @@ test('first installation opens plugin details and offers full source without a d
   expect(
     screen.queryByRole('tab', { name: 'Version differences' })
   ).not.toBeInTheDocument()
+})
+
+test('an older marketplace snapshot cannot replace an unlisted built-in version without confirmation', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('crypto', webcrypto)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(source))
+  )
+  api.getTaskPlugin.mockResolvedValue({
+    layer: 'factory',
+    meta: { version: '1.2' },
+    source: 'const factory = 2',
+  })
+  api.installMarketplacePlugin.mockResolvedValue({
+    meta: { key: 'demo', name: 'Demo', version: '1.1' },
+    plugin: { active: true },
+  })
+  renderDialog(
+    'diverged',
+    createHash('sha256').update(source).digest('hex'),
+    false,
+    '1.2'
+  )
+  const install = screen.getByRole('button', { name: 'Install and enable' })
+  await waitFor(() => expect(install).toBeEnabled())
+  await user.click(install)
+  const prompt = await screen.findByRole('alertdialog')
+  expect(prompt).toHaveTextContent('Installing replaces it with v1.1.')
+  await user.click(within(prompt).getByRole('button', { name: 'Cancel' }))
+  expect(api.installMarketplacePlugin).not.toHaveBeenCalled()
+  await user.click(install)
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Replace',
+    })
+  )
+  await waitFor(() =>
+    expect(api.installMarketplacePlugin).toHaveBeenCalledOnce()
+  )
+})
+
+test('different code under the active version blocks installation until a different version is selected', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('crypto', webcrypto)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async (url: string) =>
+        new Response(url.endsWith('old.js') ? 'const old = 0' : source)
+    )
+  )
+  api.getTaskPlugin.mockResolvedValue({
+    layer: 'factory',
+    meta: { version: '1.1' },
+    source: 'const factory = 1',
+  })
+  renderDialog(
+    true,
+    createHash('sha256').update(source).digest('hex'),
+    true,
+    '1.1'
+  )
+  expect(await screen.findByText('File integrity verified')).toBeVisible()
+  expect(await screen.findByText('Source mismatch')).toBeVisible()
+  const install = screen.getByRole('button', { name: 'Install and enable' })
+  expect(install).toBeDisabled()
+  await user.click(install)
+  expect(api.installMarketplacePlugin).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('combobox', { name: 'Select version' }))
+  await user.click(screen.getByRole('option', { name: '1.0' }))
+  await waitFor(() => expect(install).toBeEnabled())
+  expect(screen.queryByText('Source mismatch')).not.toBeInTheDocument()
 })
 
 test('a factory plugin uses its built-in source as the diff baseline and installs the selected override', async () => {

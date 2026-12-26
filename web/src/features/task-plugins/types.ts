@@ -261,6 +261,7 @@ export type TaskPluginListItem = TaskPluginParts & {
     | 'not_registered'
   runtime_error?: string
   factory_meta?: TaskPluginMeta
+  factory_source_hash?: string
   channel_count: number
   in_flight_count: number
   /** Declared routes the gateway serves only under /{key}, as "METHOD /path". */
