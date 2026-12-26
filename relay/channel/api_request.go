@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -535,6 +536,18 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// cancelOnCloseBody interrupts an in-flight upstream Read when Responses
+// streaming has already delivered a terminal event and starts cleanup.
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnCloseBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
@@ -567,7 +580,20 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	var cancelUpstream context.CancelFunc
+	if info.IsStream && info.RelayMode == constant.RelayModeResponses {
+		ctx, cancel := context.WithCancel(req.Context())
+		cancelUpstream = cancel
+		req = req.WithContext(ctx)
+	}
 	resp, err := relayClient.Do(req)
+	if cancelUpstream != nil {
+		if err != nil || resp == nil || resp.Body == nil {
+			cancelUpstream()
+		} else {
+			resp.Body = cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancelUpstream}
+		}
+	}
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
 		// credential: log its operation, the host and the cause only.
