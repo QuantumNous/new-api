@@ -85,7 +85,6 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 		Created: created,
 		Choices: make([]dto.OpenAITextResponseChoice, 0, len(response.Candidates)),
 	}
-	isToolCall := false
 	for _, candidate := range response.Candidates {
 		choice := dto.OpenAITextResponseChoice{
 			Index: int(candidate.Index),
@@ -136,7 +135,6 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 						content.WriteByte(')')
 					}
 				} else if part.FunctionCall != nil {
-					choice.FinishReason = types.FinishReasonToolCalls
 					if call := geminiResponseToolCall(&part); call != nil {
 						toolCalls = append(toolCalls, *call)
 					}
@@ -164,12 +162,14 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			}
 			if len(toolCalls) > 0 {
 				choice.Message.SetToolCalls(toolCalls)
-				isToolCall = true
 			}
 			choice.Message.SetStringContent(content.String())
 		}
-		if candidate.FinishReason != nil {
-			switch *candidate.FinishReason {
+		reason := candidate.FinishReason
+		if len(choice.Message.ToolCalls) > 0 && (reason == nil || *reason == "" || *reason == "STOP") {
+			choice.FinishReason = types.FinishReasonToolCalls
+		} else if reason != nil {
+			switch *reason {
 			case "STOP":
 				choice.FinishReason = types.FinishReasonStop
 			case "MAX_TOKENS", "CONTINUATION":
@@ -179,9 +179,6 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			default:
 				choice.FinishReason = types.FinishReasonContentFilter
 			}
-		}
-		if isToolCall {
-			choice.FinishReason = types.FinishReasonToolCalls
 		}
 		choice.Message.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, textParts, choice.Message.StringContent())
 

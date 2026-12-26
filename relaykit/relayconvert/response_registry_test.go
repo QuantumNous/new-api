@@ -1021,3 +1021,58 @@ func TestConvertResponseToResponsesRestoresRecordedCustomTools(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiToolCallFinishReason(t *testing.T) {
+	for _, tc := range []struct {
+		reason, chat, messages, responses string
+	}{
+		{"MAX_TOKENS", "length", "max_tokens", `"incomplete"`},
+		{"STOP", "tool_calls", "tool_use", `"completed"`},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			response := &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+				FinishReason: &tc.reason,
+				Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
+					{FunctionCall: &dto.FunctionCall{FunctionName: "lookup", Arguments: map[string]any{"q": "x"}}},
+				}},
+			}}}
+			info := &convmeta.Values{ChannelMetaAttached: true, UpstreamModelName: "gemini-test"}
+			chat, err := ConvertResponse(nil, info, types.RelayFormatOpenAI, response)
+			require.NoError(t, err)
+			choices := chat.Value.(*dto.OpenAITextResponse).Choices
+			require.Len(t, choices, 1)
+			assert.Equal(t, tc.chat, choices[0].FinishReason)
+			assert.Len(t, choices[0].Message.ParseToolCalls(), 1)
+
+			messages, err := ConvertResponse(nil, info, types.RelayFormatClaude, chat.Value)
+			require.NoError(t, err)
+			message := messages.Value.(*dto.ClaudeResponse)
+			assert.Equal(t, tc.messages, message.StopReason)
+			require.Len(t, message.Content, 1)
+			assert.Equal(t, "lookup", message.Content[0].Name)
+
+			responses, err := ConvertResponse(nil, info, types.RelayFormatOpenAIResponses, response)
+			require.NoError(t, err)
+			result := responses.Value.(*dto.OpenAIResponsesResponse)
+			assert.Equal(t, tc.responses, string(result.Status))
+			require.Len(t, result.Output, 1)
+			assert.Equal(t, "lookup", result.Output[0].Name)
+		})
+	}
+}
+
+func TestGeminiToolCallFinishReasonPerCandidate(t *testing.T) {
+	stop, safety, empty := "STOP", "SAFETY", ""
+	call := dto.GeminiChatContent{Parts: []dto.GeminiPart{{FunctionCall: &dto.FunctionCall{FunctionName: "lookup"}}}}
+	response := ResponseGeminiChat2OpenAI("test", 1, &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{
+		{Content: call},
+		{Index: 1, FinishReason: &stop, Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "hello"}}}},
+		{Index: 2, FinishReason: &safety, Content: call},
+		{Index: 3, FinishReason: &empty, Content: call},
+	}})
+	require.Len(t, response.Choices, 4)
+	assert.Equal(t, "tool_calls", response.Choices[0].FinishReason)
+	assert.Equal(t, "stop", response.Choices[1].FinishReason)
+	assert.Equal(t, "content_filter", response.Choices[2].FinishReason)
+	assert.Equal(t, "tool_calls", response.Choices[3].FinishReason)
+}
