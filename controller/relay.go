@@ -777,6 +777,17 @@ func executeTaskSubmissionWith(
 
 	stage = "insert"
 	task := model.InitTask(result.Platform, relayInfo)
+	if relayInfo.IsPlayground && string(result.Platform) == studioPlugin {
+		input := c.GetStringMap("task_request")
+		task.Properties.Input, _ = input["prompt"].(string)
+		relayInfo.Action = "text_to_video"
+		for _, field := range []string{"images", "videos", "audios"} {
+			if refs, _ := input[field].([]any); len(refs) > 0 {
+				relayInfo.Action = "reference_to_video"
+				break
+			}
+		}
+	}
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource

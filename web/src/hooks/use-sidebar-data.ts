@@ -25,6 +25,7 @@ import {
   FlaskConical,
   Key,
   LayoutDashboard,
+  Clapperboard,
   ListTodo,
   MessageSquare,
   PlugZap,
@@ -83,6 +84,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Dashboard'),
             url: '/dashboard/models',
             icon: LayoutDashboard,
+          },
+          {
+            title: t('Video creation'),
+            url: '/video-creation',
+            icon: Clapperboard,
           },
           {
             title: t('API Keys'),

@@ -68,6 +68,11 @@ func SetRelayRouter(router *gin.Engine) {
 	{
 		playgroundRouter.POST("/chat/completions", controller.Playground)
 	}
+	video := router.Group("/pg", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.UserAuth(), controller.VideoSession)
+	video.GET("/video/models", middleware.GlobalAPIRateLimit(), controller.VideoModels)
+	video.POST("/video/upload", middleware.UploadRateLimit(), controller.VideoUpload)
+	video.POST("/tasks/:key", middleware.ModelRequestRateLimit(), middleware.PrepareTaskPluginSubmit(), middleware.Distribute(), controller.RelayTask)
+
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
