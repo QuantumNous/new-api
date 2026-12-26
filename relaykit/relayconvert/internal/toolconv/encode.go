@@ -15,25 +15,28 @@ import (
 )
 
 func AttachRequest(format types.RelayFormat, request any, set Set, options *convmeta.Options) (any, []types.ConversionDiagnostic, error) {
-	if set.Empty() {
-		return request, nil, nil
-	}
 	var (
-		value       any
+		value       any = request
 		diagnostics []types.ConversionDiagnostic
 		err         error
 	)
-	switch format {
-	case types.RelayFormatOpenAI:
-		value, diagnostics, err = attachOpenAIChatRequest(request, set, options)
-	case types.RelayFormatOpenAIResponses:
-		value, diagnostics, err = attachOpenAIResponsesRequest(request, set, options)
-	case types.RelayFormatClaude:
-		value, diagnostics, err = attachClaudeRequest(request, set, options)
-	case types.RelayFormatGemini:
-		value, diagnostics, err = attachGeminiRequest(request, set, options)
-	default:
-		value = request
+	if !set.Empty() {
+		switch format {
+		case types.RelayFormatOpenAI:
+			value, diagnostics, err = attachOpenAIChatRequest(request, set, options)
+		case types.RelayFormatOpenAIResponses:
+			value, diagnostics, err = attachOpenAIResponsesRequest(request, set, options)
+		case types.RelayFormatClaude:
+			value, diagnostics, err = attachClaudeRequest(request, set, options)
+		case types.RelayFormatGemini:
+			value, diagnostics, err = attachGeminiRequest(request, set, options)
+		}
+	}
+	// Claude shares one breakpoint budget across tools, system and history.
+	// Include any omissions in the same policy decision, even without tools.
+	if out, ok := value.(*dto.ClaudeRequest); err == nil && ok && out != nil &&
+		(set.Source == types.RelayFormatOpenAI || set.Source == types.RelayFormatOpenAIResponses) {
+		diagnostics = append(diagnostics, sharedclaude.LimitCacheBreakpoints(out)...)
 	}
 	diagnostics = append(set.Diagnostics, diagnostics...)
 	if err != nil {
@@ -568,10 +571,11 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				))
 			}
 			tools = append(tools, &dto.Tool{
-				Name:        definition.Function.Name,
-				Description: definition.Function.Description,
-				InputSchema: inputSchema,
-				Strict:      definition.Function.Strict,
+				Name:         definition.Function.Name,
+				Description:  definition.Function.Description,
+				InputSchema:  inputSchema,
+				Strict:       definition.Function.Strict,
+				CacheControl: sharedclaude.CacheControl(definition.Function.CacheControl, nil),
 			})
 		case KindWebSearch:
 			if set.Source == types.RelayFormatGemini {

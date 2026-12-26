@@ -1,10 +1,12 @@
 package oaichat
 
 import (
-	"fmt"
-	"strings"
-
 	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
@@ -26,9 +28,10 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 		inputSchema, _, _ := sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters)
 		claudeTools = append(claudeTools, &dto.Tool{
-			Name:        tool.Function.Name,
-			Description: tool.Function.Description,
-			InputSchema: inputSchema,
+			Name:         tool.Function.Name,
+			Description:  tool.Function.Description,
+			InputSchema:  inputSchema,
+			CacheControl: sharedclaude.CacheControl(tool.CacheControl, nil),
 		})
 	}
 
@@ -151,8 +154,15 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
 			if lastMessage.IsStringContent() && message.IsStringContent() {
-				previousToolCalls := lastMessage.ParseToolCalls()
-				currentToolCalls := fmtMessage.ParseToolCalls()
+				// Keep the original objects until tool_use conversion. Re-encoding
+				// Chat DTOs here would drop input-only fields like cache_control.
+				var previousToolCalls, currentToolCalls []json.RawMessage
+				if lastMessage.ToolCalls != nil {
+					_ = kitutil.Unmarshal(lastMessage.ToolCalls, &previousToolCalls)
+				}
+				if fmtMessage.ToolCalls != nil {
+					_ = kitutil.Unmarshal(fmtMessage.ToolCalls, &currentToolCalls)
+				}
 				if len(previousToolCalls) > 0 || len(currentToolCalls) > 0 {
 					// Keep both messages' tool calls so later tool results still
 					// match a tool_use block.
@@ -208,8 +218,9 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 				for _, ctx := range message.ParseContent() {
 					if ctx.Type == "text" && ctx.Text != "" {
 						systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: kitutil.GetPointer[string](ctx.Text),
+							Type:         "text",
+							Text:         kitutil.GetPointer[string](ctx.Text),
+							CacheControl: sharedclaude.CacheControl(ctx.CacheControl, ctx.PromptCacheBreakpoint),
 						})
 					}
 				}
@@ -228,6 +239,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			Role: message.Role,
 		}
 		if message.Role == "tool" {
+			result := chatToolResultToClaude(message)
 			if len(claudeMessages) > 0 && claudeMessages[len(claudeMessages)-1].Role == "user" {
 				lastClaudeMessage := claudeMessages[len(claudeMessages)-1]
 				if content, ok := lastClaudeMessage.Content.(string); ok {
@@ -238,23 +250,13 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						},
 					}
 				}
-				lastClaudeMessage.Content = append(lastClaudeMessage.Content.([]dto.ClaudeMediaMessage), dto.ClaudeMediaMessage{
-					Type:      "tool_result",
-					ToolUseId: message.ToolCallId,
-					Content:   message.Content,
-				})
+				lastClaudeMessage.Content = append(lastClaudeMessage.Content.([]dto.ClaudeMediaMessage), result)
 				claudeMessages[len(claudeMessages)-1] = lastClaudeMessage
 				continue
 			}
 
 			claudeMessage.Role = "user"
-			claudeMessage.Content = []dto.ClaudeMediaMessage{
-				{
-					Type:      "tool_result",
-					ToolUseId: message.ToolCallId,
-					Content:   message.Content,
-				},
-			}
+			claudeMessage.Content = []dto.ClaudeMediaMessage{result}
 		} else if message.IsStringContent() && message.ToolCalls == nil {
 			text := message.StringContent()
 			if text == "" {
@@ -268,8 +270,9 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 				case "text":
 					if mediaMessage.Text != "" {
 						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: kitutil.GetPointer[string](mediaMessage.Text),
+							Type:         "text",
+							Text:         kitutil.GetPointer[string](mediaMessage.Text),
+							CacheControl: sharedclaude.CacheControl(mediaMessage.CacheControl, mediaMessage.PromptCacheBreakpoint),
 						})
 					}
 				default:
@@ -297,6 +300,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						})
 						continue
 					}
+					block.CacheControl = sharedclaude.CacheControl(mediaMessage.CacheControl, mediaMessage.PromptCacheBreakpoint)
 					claudeMediaMessages = append(claudeMediaMessages, block)
 					continue
 				}
@@ -311,10 +315,11 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						}
 					}
 					claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-						Type:  "tool_use",
-						Id:    toolCall.ID,
-						Name:  toolCall.Function.Name,
-						Input: inputObj,
+						Type:         "tool_use",
+						Id:           toolCall.ID,
+						Name:         toolCall.Function.Name,
+						Input:        inputObj,
+						CacheControl: sharedclaude.CacheControl(toolCall.CacheControl, nil),
 					})
 				}
 			}
@@ -361,4 +366,44 @@ func parseClaudeStopSequences(stop any) []string {
 	default:
 		return nil
 	}
+}
+
+// Claude accepts a breakpoint on tool_result, never on its nested content.
+// Keep the last mark and leave the caller's request intact for retries.
+func chatToolResultToClaude(message dto.Message) dto.ClaudeMediaMessage {
+	result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: message.ToolCallId, Content: message.Content}
+	switch content := message.Content.(type) {
+	case []any:
+		var parts []any
+		for i, value := range content {
+			part, ok := value.(map[string]any)
+			if !ok || (part["cache_control"] == nil && part["prompt_cache_breakpoint"] == nil) {
+				continue
+			}
+			if parts == nil {
+				parts = slices.Clone(content)
+			}
+			if mark := sharedclaude.BlockCacheControl(part); mark != nil {
+				result.CacheControl = mark
+			}
+			clean := maps.Clone(part)
+			delete(clean, "cache_control")
+			delete(clean, "prompt_cache_breakpoint")
+			parts[i] = clean
+		}
+		if parts != nil {
+			result.Content = parts
+		}
+	case []dto.MediaContent:
+		parts := slices.Clone(content)
+		for i := range parts {
+			if mark := sharedclaude.CacheControl(parts[i].CacheControl, parts[i].PromptCacheBreakpoint); mark != nil {
+				result.CacheControl = mark
+			}
+			parts[i].CacheControl = nil
+			parts[i].PromptCacheBreakpoint = nil
+		}
+		result.Content = parts
+	}
+	return result
 }
