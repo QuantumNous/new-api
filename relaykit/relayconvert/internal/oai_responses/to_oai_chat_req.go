@@ -45,7 +45,7 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 		return nil, err
 	}
 
-	promptCacheOptions, err := oaicache.OptionsToChat(req.PromptCacheOptions)
+	promptCacheOptions, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +148,15 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 	return nil
 }
 
+// Claude and Gemini share the stateless request checks with Chat. Their
+// converters do not carry OpenAI request-level cache options, but still
+// need to reject Responses-only operations such as prewarming.
 func ValidateRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
-	return validateResponsesRequestChatUnsupportedFields(req)
+	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
+		return err
+	}
+	_, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
+	return err
 }
 
 func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {

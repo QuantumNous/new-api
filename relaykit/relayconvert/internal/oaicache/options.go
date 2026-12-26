@@ -15,7 +15,9 @@ func OptionsToResponses(raw json.RawMessage) (json.RawMessage, error) {
 	return convertOptions(raw, "responses")
 }
 
-func OptionsToChat(raw json.RawMessage) (json.RawMessage, error) {
+// OptionsFromResponses checks execution semantics before any conversion
+// away from Responses. Prewarming must never become a generation request.
+func OptionsFromResponses(raw json.RawMessage) (json.RawMessage, error) {
 	return convertOptions(raw, "chat")
 }
 
@@ -47,14 +49,14 @@ func convertOptions(raw json.RawMessage, target string) (json.RawMessage, error)
 			if err := kitutil.Unmarshal(value, &options.TTL); err != nil {
 				return nil, fmt.Errorf("invalid prompt_cache_options.ttl: %w", err)
 			}
-			if options.TTL == "12h" && target == "chat" {
-				return nil, fmt.Errorf("conversion to chat does not support prompt_cache_options.ttl=12h")
+			if options.TTL == "12h" && target != "responses" {
+				return nil, fmt.Errorf("conversion from Responses does not support prompt_cache_options.ttl=12h")
 			}
 			if options.TTL != "30m" {
 				return nil, fmt.Errorf("invalid prompt_cache_options.ttl: expected 30m")
 			}
 		case "prewarm":
-			if target != "chat" {
+			if target == "responses" {
 				return nil, fmt.Errorf("invalid chat prompt_cache_options: unsupported field %q", key)
 			}
 			var prewarm *bool
@@ -66,14 +68,14 @@ func convertOptions(raw json.RawMessage, target string) (json.RawMessage, error)
 			}
 			// true suppresses generation; dropping it would generate a response.
 			if *prewarm {
-				return nil, fmt.Errorf("conversion to chat does not support prompt_cache_options.prewarm")
+				return nil, fmt.Errorf("conversion from Responses does not support prompt_cache_options.prewarm")
 			}
 		case "comparison_response_id":
-			if target != "chat" {
+			if target == "responses" {
 				return nil, fmt.Errorf("invalid chat prompt_cache_options: unsupported field %q", key)
 			}
 			if kitutil.GetJsonType(value) != "null" {
-				return nil, fmt.Errorf("conversion to chat does not support prompt_cache_options.comparison_response_id")
+				return nil, fmt.Errorf("conversion from Responses does not support prompt_cache_options.comparison_response_id")
 			}
 		default:
 			return nil, fmt.Errorf("invalid prompt_cache_options: unsupported field %q", key)

@@ -42,6 +42,16 @@ func TestOpenAICacheBreakpointRoundTrip(t *testing.T) {
 	assert.JSONEq(t, string(want), string(got))
 }
 
+func TestResponsesPrewarmCannotBecomeGeneration(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
+		t.Run(string(target), func(t *testing.T) {
+			req := &dto.OpenAIResponsesRequest{Model: "target", Input: []byte(`"hi"`), MaxOutputTokens: kitutil.GetPointer(uint(32)), PromptCacheOptions: []byte(`{"prewarm":true}`)}
+			_, err := ConvertRequest(t.Context(), nil, target, req)
+			require.ErrorContains(t, err, "prompt_cache_options.prewarm")
+		})
+	}
+}
+
 func TestOpenAICachePrefixOrder(t *testing.T) {
 	var chat dto.GeneralOpenAIRequest
 	require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[
