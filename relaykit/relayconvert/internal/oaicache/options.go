@@ -128,7 +128,7 @@ func ValidateBreakpoint(value any, path string) error {
 	}
 	for key := range point {
 		if key != "mode" && key != "ttl" {
-			return InvalidBreakpoint(path+".prompt_cache_breakpoint", fmt.Sprintf("unsupported field %q", key))
+			return InvalidBreakpoint(path+".prompt_cache_breakpoint", "unsupported field, only mode and ttl are accepted")
 		}
 	}
 	return nil

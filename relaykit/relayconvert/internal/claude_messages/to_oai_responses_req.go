@@ -213,7 +213,7 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints br
 				if err != nil {
 					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
 				}
-				if marker := prefix.Keep(breakpoints.marker(block)); len(marker) > 0 {
+				if marker := breakpoints.toolResultMarker(block, prefix); len(marker) > 0 {
 					switch v := output.(type) {
 					case string:
 						if v != "" {

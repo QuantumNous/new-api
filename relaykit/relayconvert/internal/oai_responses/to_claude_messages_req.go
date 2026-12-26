@@ -121,7 +121,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		default:
 			sourceRole := strings.TrimSpace(kitutil.Interface2String(item["role"]))
 			role := responsesClaudeRole(sourceRole)
-			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"], &cache)
+			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"], role, &cache)
 			if err != nil {
 				return nil, err
 			}
@@ -129,11 +129,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 				continue
 			}
 			if role == "system" {
-				for _, part := range parts {
-					if part.Type == "text" {
-						systemMessages = append(systemMessages, part)
-					}
-				}
+				systemMessages = append(systemMessages, parts...)
 				if len(claudeRequest.Messages) == 0 {
 					leadingInstructions = len(systemMessages)
 				}
@@ -191,7 +187,7 @@ func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest)
 	return tools
 }
 
-func responsesInputContentToClaudeMediaMessages(c context.Context, content any, cache *sharedclaude.MessageCache) ([]dto.ClaudeMediaMessage, error) {
+func responsesInputContentToClaudeMediaMessages(c context.Context, content any, role string, cache *sharedclaude.MessageCache) ([]dto.ClaudeMediaMessage, error) {
 	contentParts, err := ContentParts(content)
 	if err != nil {
 		return nil, err
@@ -239,6 +235,10 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any, 
 					Message:  reason + "; the part was omitted",
 					Severity: types.ConversionDiagnosticError,
 				})
+				continue
+			}
+			if role == "system" && block.Type != "text" {
+				cache.OmitContent(cacheControl)
 				continue
 			}
 			block.CacheControl = cacheControl
@@ -298,8 +298,10 @@ func responsesToolOutputToClaude(c context.Context, id string, value any, cache 
 	if err != nil {
 		return result, err
 	}
-	blocks, err := responsesInputContentToClaudeMediaMessages(c, result.Content, cache)
+	blocks, err := responsesInputContentToClaudeMediaMessages(c, result.Content, "tool", cache)
 	if err != nil {
+		// Serialized JSON cannot stand in for the media in a cached prefix.
+		cache.OmitContent(nil)
 		result.Content = responseToolOutputToChatContent(result.Content)
 	} else if len(blocks) == 0 {
 		// Every media part was omitted. Claude requires a nonempty result.

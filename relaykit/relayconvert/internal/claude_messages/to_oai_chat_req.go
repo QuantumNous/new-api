@@ -190,7 +190,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
 
 			lastResult := -1
-			if breakpoints != noBreakpoints {
+			if breakpoints != noBreakpoints || isOpenRouter {
 				for i := len(content) - 1; i >= 0; i-- {
 					if content[i].Type == "tool_result" {
 						lastResult = i
@@ -201,6 +201,13 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			for blockIndex, mediaMsg := range content {
 				if _, exists := toolNames[mediaMsg.Id]; !exists {
 					toolNames[mediaMsg.Id] = mediaMsg.Name
+				}
+				// Chat emits tool messages before the remaining user content.
+				// A marker on that content would now include a later tool result.
+				if blockIndex < lastResult && mediaMsg.Type != "tool_result" && len(mediaMsg.CacheControl) > 0 &&
+					(len(breakpoints.marker(mediaMsg)) > 0 || isOpenRouter && (mediaMsg.Type == "text" || mediaMsg.Type == "input_text")) {
+					prefix.Lose("cache_breakpoint_reordered", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "Chat would move a later tool result before the cache boundary")
+					mediaMsg.CacheControl = nil
 				}
 				switch mediaMsg.Type {
 				case "text", "input_text":
@@ -289,7 +296,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						// after the tool batch and keeps the tool messages contiguous.
 						mediaMessages = append(mediaMessages, media...)
 					}
-					if marker := prefix.Keep(breakpoints.marker(mediaMsg)); len(marker) > 0 {
+					if marker := breakpoints.toolResultMarker(mediaMsg, &prefix); len(marker) > 0 {
 						switch {
 						case len(mediaMessages) > 0 && blockIndex != lastResult:
 							// Parallel tool messages must precede all hoisted images.

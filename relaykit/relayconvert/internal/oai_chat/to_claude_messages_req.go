@@ -221,14 +221,18 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 				}
 			} else {
 				for i, ctx := range parts {
-					if i == omitted || ctx.Type != "text" {
+					if i == omitted {
 						cache.OmitContent(nil)
 					}
-					if ctx.Type == "text" && ctx.Text != "" {
-						mark, err := cache.Control(ctx.CacheControl, ctx.PromptCacheBreakpoint)
-						if err != nil {
-							return nil, err
-						}
+					mark, err := cache.Control(ctx.CacheControl, ctx.PromptCacheBreakpoint)
+					if err != nil {
+						return nil, err
+					}
+					if ctx.Type != "text" {
+						cache.OmitContent(mark)
+						continue
+					}
+					if ctx.Text != "" {
 						systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
 							Type:         "text",
 							Text:         kitutil.GetPointer[string](ctx.Text),

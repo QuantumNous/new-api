@@ -10,12 +10,14 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oaicache"
 	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 )
 
@@ -69,7 +71,7 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	return textRaw
 }
 
-func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
+func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta.Meta, req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
@@ -111,7 +113,20 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		marked := oaicache.BreakpointIndex(msg.Content)
 		// Unmarked tool output is serialized intact, including application JSON.
 		if marked >= 0 || (index < lastMarked && role != "tool" && role != "function") {
-			if err := validateChatBreakpoints(&msg, role, index, index < lastMarked); err != nil {
+			parts, omitted := chatContentParts(&msg)
+			if omitted >= 0 {
+				raw, _ := msg.Content.([]any)
+				if index < lastMarked || oaicache.BreakpointIndex(raw[omitted:]) >= 0 {
+					return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("messages[%d].content with prompt_cache_breakpoint", index), "unrecognized part in the cache prefix")
+				}
+				// The prefix is intact, but strict mode still rejects lost content.
+				var loss oaicache.Prefix
+				loss.Lose("unsupported_content_part", fmt.Sprintf("messages[%d].content[%d]", index, omitted), "Unrecognized content after the cache boundary was omitted")
+				if err := loss.Check(ctx, info, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses); err != nil {
+					return nil, err
+				}
+			}
+			if err := validateChatBreakpoints(parts, role, index); err != nil {
 				return nil, err
 			}
 		}
@@ -535,11 +550,7 @@ func chatContentParts(msg *dto.Message) ([]dto.MediaContent, int) {
 	return parts, -1
 }
 
-func validateChatBreakpoints(msg *dto.Message, role string, index int, laterMarker bool) error {
-	parts, omitted := chatContentParts(msg)
-	if omitted >= 0 && (laterMarker || oaicache.BreakpointIndex(msg.Content.([]any)[omitted:]) >= 0) {
-		return oaicache.InvalidBreakpoint(fmt.Sprintf("messages[%d].content with prompt_cache_breakpoint", index), "unrecognized part in the cache prefix")
-	}
+func validateChatBreakpoints(parts []dto.MediaContent, role string, index int) error {
 	for i, part := range parts {
 		if len(part.PromptCacheBreakpoint) == 0 {
 			continue

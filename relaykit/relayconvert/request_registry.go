@@ -420,7 +420,7 @@ func isNilRequest(request any) bool {
 	}
 }
 
-func convertChatRequestToResponses(c context.Context, _ convmeta.Meta, request any) (any, error) {
+func convertChatRequestToResponses(c context.Context, info convmeta.Meta, request any) (any, error) {
 	chatRequest, ok := request.(*dto.GeneralOpenAIRequest)
 	if !ok {
 		if value, ok := request.(dto.GeneralOpenAIRequest); ok {
@@ -430,7 +430,7 @@ func convertChatRequestToResponses(c context.Context, _ convmeta.Meta, request a
 	if chatRequest == nil {
 		return nil, fmt.Errorf("expected OpenAI chat completions request, got %T", request)
 	}
-	return oaichat.ChatCompletionsRequestToResponsesRequest(c, chatRequest)
+	return oaichat.ChatCompletionsRequestToResponsesRequest(c, info, chatRequest)
 }
 
 func convertClaudeRequestToOpenAI(c context.Context, info convmeta.Meta, request any) (any, error) {

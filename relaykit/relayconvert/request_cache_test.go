@@ -157,7 +157,7 @@ func TestClaudeToolCacheBoundary(t *testing.T) {
 
 func TestChatResponsesCacheInvalidBreakpoint(t *testing.T) {
 	for _, src := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
-		for _, mark := range []string{`{"mode":"explicit","ttl":"9h"}`, `{"mode":"other"}`, `{"mode":"explicit","extra":true}`} {
+		for _, mark := range []string{`{"mode":"explicit","ttl":"9h"}`, `{"mode":"other"}`, `{"mode":"explicit","caller_field":true}`} {
 			req := cacheHistory(t, src, `{"role":"user","content":[{"type":"text","text":"test","prompt_cache_breakpoint":`+mark+`}]}`)
 			for _, dst := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
 				if dst == src {
@@ -169,6 +169,7 @@ func TestChatResponsesCacheInvalidBreakpoint(t *testing.T) {
 				require.ErrorAs(t, err, &loss)
 				require.Len(t, loss.Diagnostics, 1)
 				assert.Equal(t, "invalid_cache_breakpoint", loss.Diagnostics[0].Code)
+				assert.NotContains(t, err.Error(), "caller_field")
 				assert.Equal(t, src, loss.Diagnostics[0].From)
 				assert.Equal(t, dst, loss.Diagnostics[0].To)
 			}
@@ -220,9 +221,13 @@ func TestChatResponsesCachePrefix(t *testing.T) {
 	const marked = `{"role":"user","content":[{"type":"text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}`
 	const refusal = `{"role":"assistant","content":[{"type":"refusal","refusal":"declined"}]}`
 	for _, tc := range []struct {
-		input string
-		lost  bool
-	}{{refusal + "," + marked, true}, {marked + "," + refusal, false}, {`{"role":"user","content":[{"type":"text","text":"ok","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"future"}]}`, false}} {
+		input        string
+		lost, suffix bool
+	}{
+		{input: refusal + "," + marked, lost: true},
+		{input: marked + "," + refusal},
+		{input: `{"role":"user","content":[{"type":"text","text":"ok","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"future"}]}`, suffix: true},
+	} {
 		req := cacheHistory(t, types.RelayFormatOpenAI, tc.input)
 		out, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
 		if tc.lost {
@@ -231,6 +236,12 @@ func TestChatResponsesCachePrefix(t *testing.T) {
 		}
 		require.NoError(t, err)
 		assert.Contains(t, string(out.Value.(*dto.OpenAIResponsesRequest).Input), "prompt_cache_breakpoint")
+		if tc.suffix {
+			assert.NotEmpty(t, out.Diagnostics)
+			_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
+			var loss *types.ConversionLossError
+			require.ErrorAs(t, err, &loss)
+		}
 	}
 }
 
@@ -298,4 +309,102 @@ func TestClaudeCacheInvalidToolBreakpoint(t *testing.T) {
 		_, err := ConvertRequest(t.Context(), cacheMeta(""), types.RelayFormatClaude, req)
 		require.ErrorContains(t, err, "prompt_cache_breakpoint.ttl")
 	}
+}
+
+func TestClaudeToolCacheMediaFallback(t *testing.T) {
+	const history = `{"role":"user","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"type":"function_call","call_id":"c","name":"inspect","arguments":"{}"},
+		{"type":"function_call_output","call_id":"c","output":[{"type":"input_image","image_url":"` + unavailableImageURL + `"},{"type":"input_text","text":"caption","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"user","content":[{"type":"input_text","text":"later","prompt_cache_breakpoint":{"mode":"explicit"}}]}`
+	req := cacheHistory(t, types.RelayFormatOpenAIResponses, history)
+	got, err := ConvertRequest(t.Context(), cacheMeta(""), types.RelayFormatClaude, req)
+	require.NoError(t, err)
+	messages := got.Value.(*dto.ClaudeRequest).Messages
+	require.Len(t, messages, 4)
+	first, err := messages[0].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	assert.NotEmpty(t, first[0].CacheControl)
+	result, err := messages[2].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	assert.Contains(t, result[0].GetStringContent(), "caption")
+	assert.Empty(t, result[0].CacheControl)
+	later, err := messages[3].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, later, 1)
+	assert.Empty(t, later[0].CacheControl)
+	require.Len(t, got.Diagnostics, 1)
+	assert.Equal(t, "cache_prefix_changed", got.Diagnostics[0].Code)
+
+	_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatClaude, req)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
+}
+
+func TestMessagesCacheToolOutputBoundaries(t *testing.T) {
+	const text = `{"type":"text","text":"before","cache_control":{"type":"ephemeral"}}`
+	const result = `{"type":"tool_result","tool_use_id":"a","content":"done"}`
+	const empty = `{"type":"tool_result","tool_use_id":"a","content":"","cache_control":{"type":"ephemeral"}}`
+	const emptyParts = `{"type":"tool_result","tool_use_id":"a","content":[],"cache_control":{"type":"ephemeral"}}`
+	for _, tc := range []struct {
+		name, content, loss string
+		dst                 types.RelayFormat
+		router              bool
+	}{
+		{"Chat reordered text", text + "," + result, "cache_breakpoint_reordered", types.RelayFormatOpenAI, false},
+		{"OpenRouter reordered text", text + "," + result, "cache_breakpoint_reordered", types.RelayFormatOpenAI, true},
+		{"Chat empty output", empty, "cache_tool_result_boundary", types.RelayFormatOpenAI, false},
+		{"Responses empty output", empty, "cache_tool_result_boundary", types.RelayFormatOpenAIResponses, false},
+		{"Chat empty array", emptyParts, "cache_tool_result_boundary", types.RelayFormatOpenAI, false},
+		{"Responses empty array", emptyParts, "cache_tool_result_boundary", types.RelayFormatOpenAIResponses, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[{"role":"user","content":"run"},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[`+tc.content+`]}]}`), &req))
+			meta := cacheMeta("")
+			meta.Options.NativeOpenAI = !tc.router
+			meta.Options.OpenRouterDialect = tc.router
+			got, err := ConvertRequest(t.Context(), meta, tc.dst, &req)
+			require.NoError(t, err)
+			raw, err := kitutil.Marshal(got.Value)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "prompt_cache_breakpoint")
+			assert.NotContains(t, string(raw), "cache_control")
+			if tc.loss == "cache_breakpoint_reordered" {
+				assert.Contains(t, string(raw), "before")
+				assert.Contains(t, string(raw), "done")
+			}
+			require.Len(t, got.Diagnostics, 1)
+			assert.Equal(t, tc.loss, got.Diagnostics[0].Code)
+			meta.Options.ToolLossPolicy = types.ConversionLossPolicyStrict
+			_, err = ConvertRequest(t.Context(), meta, tc.dst, &req)
+			var loss *types.ConversionLossError
+			require.ErrorAs(t, err, &loss)
+		})
+	}
+}
+
+func TestClaudeCacheSystemMedia(t *testing.T) {
+	req := cacheHistory(t, types.RelayFormatOpenAIResponses, `{"role":"developer","content":[
+		{"type":"input_text","text":"start","prompt_cache_breakpoint":{"mode":"explicit"}},
+		{"type":"input_image","image_url":"https://example.invalid/a.png"},
+		{"type":"input_text","text":"after","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"user","content":[{"type":"input_text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}`)
+	got, err := ConvertRequest(t.Context(), cacheMeta(""), types.RelayFormatClaude, req)
+	require.NoError(t, err)
+	out := got.Value.(*dto.ClaudeRequest)
+	system := out.ParseSystem()
+	require.Len(t, system, 2)
+	assert.NotEmpty(t, system[0].CacheControl)
+	assert.Empty(t, system[1].CacheControl)
+	require.Len(t, out.Messages, 1)
+	parts, err := out.Messages[0].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	assert.Empty(t, parts[0].CacheControl)
+	require.NotEmpty(t, got.Diagnostics)
+	_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatClaude, req)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
 }
