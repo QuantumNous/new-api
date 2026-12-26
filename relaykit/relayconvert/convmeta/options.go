@@ -23,6 +23,10 @@ type Options struct {
 	// it from the channel type.
 	OpenRouterDialect bool
 
+	// NativeOpenAI distinguishes the official endpoint from a compatible
+	// server that may reject OpenAI-specific extensions, even for a GPT alias.
+	NativeOpenAI bool
+
 	// WebSearch encodes hosted web search for the upstream dialect. Nil, or a
 	// nil result, keeps the default: web_search_options on Chat and the native
 	// hosted tool on Responses, Claude, and Gemini. The host sets it from the

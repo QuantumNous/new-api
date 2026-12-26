@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestPrepareResponsesRequestRetainsConvertedAdaptor(t *testing.T) {
@@ -352,6 +354,56 @@ func TestApplySystemPromptIfNeededSkipsToolLoadingMessages(t *testing.T) {
 			}
 			_, overrideSet := common.GetContextKey(c, constant.ContextKeySystemPromptOverride)
 			assert.Equal(t, tt.wantOverride, overrideSet)
+		})
+	}
+}
+
+func TestClaudeExplicitBreakpointsByUpstream(t *testing.T) {
+	const raw = `{
+	"model":"alias","system":[{"type":"text","text":"prefix","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"suffix"}],
+	"messages":[{"role":"user","content":[{"type":"text","text":"reference","cache_control":{"type":"ephemeral"}},{"type":"text","text":"question"}]},
+	{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"read","input":{}}]},
+	{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"result","cache_control":{"type":"ephemeral"}}]}]}`
+	native := constant.GetChannelBaseURL(constant.ChannelTypeOpenAI)
+	for _, tc := range []struct {
+		name       string
+		channel    int
+		url, model string
+		target     relaytypes.RelayFormat
+		want       bool
+	}{
+		{"chat", constant.ChannelTypeOpenAI, native, "gpt-5.6-sol", relaytypes.RelayFormatOpenAI, true},
+		{"responses", constant.ChannelTypeOpenAI, native + "/", "gpt-6.2-astra", relaytypes.RelayFormatOpenAIResponses, true},
+		{"snapshot", constant.ChannelTypeOpenAI, native, "gpt-5.6-2026-07-01", relaytypes.RelayFormatOpenAIResponses, true},
+		{"OpenRouter Responses", constant.ChannelTypeOpenRouter, "https://openrouter.ai/api", "anthropic/claude-sonnet-4", relaytypes.RelayFormatOpenAIResponses, true},
+		{"old model", constant.ChannelTypeOpenAI, native, "gpt-5.5", relaytypes.RelayFormatOpenAI, false},
+		{"unknown compat", constant.ChannelTypeOpenAI, "https://other.example", "gpt-5.6", relaytypes.RelayFormatOpenAIResponses, false},
+		{"strict", constant.ChannelTypeOpenCode, "https://other.example", "glm-5.2", relaytypes.RelayFormatOpenAI, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{ChannelType: tc.channel, ChannelBaseUrl: tc.url, UpstreamModelName: tc.model}}
+			result, err := relayconvert.ConvertRequest(t.Context(), info, tc.target, &req)
+			require.NoError(t, err)
+			wire, err := common.Marshal(result.Value)
+			require.NoError(t, err)
+			assert.NotContains(t, string(wire), "cache_control")
+			assert.NotContains(t, string(wire), "prompt_cache_options")
+			if !tc.want {
+				assert.NotContains(t, string(wire), "prompt_cache_breakpoint")
+				return
+			}
+			paths := []string{"messages.0.content.0", "messages.1.content.0", "messages.3.content.0"}
+			if tc.target == relaytypes.RelayFormatOpenAIResponses {
+				paths = []string{"input.0.content.0", "input.1.content.0", "input.3.output.0"}
+				assert.Equal(t, "developer", gjson.GetBytes(wire, "input.0.role").String())
+				assert.False(t, gjson.GetBytes(wire, "instructions").Exists())
+			}
+			assert.Equal(t, len(paths), strings.Count(string(wire), `"prompt_cache_breakpoint"`))
+			for _, path := range paths {
+				assert.JSONEq(t, `{"mode":"explicit"}`, gjson.GetBytes(wire, path+".prompt_cache_breakpoint").Raw, path)
+			}
 		})
 	}
 }

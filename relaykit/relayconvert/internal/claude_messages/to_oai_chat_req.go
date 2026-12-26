@@ -117,6 +117,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 	openAIRequest.Tools = openAITools
 
+	breakpoints := openAIBreakpoints(info, types.RelayFormatOpenAI)
 	openAIMessages := make([]dto.Message, 0)
 	if claudeRequest.System != nil {
 		if claudeRequest.IsStringSystem() && claudeRequest.GetStringSystem() != "" {
@@ -142,6 +143,12 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
 					openAIMessage.SetMediaContent(systemMediaMessages)
+				} else if breakpoints.markedSystem(systems) {
+					parts := make([]dto.MediaContent, 0, len(systems))
+					for _, system := range systems {
+						parts = append(parts, dto.MediaContent{Type: "text", Text: system.GetText(), PromptCacheBreakpoint: breakpoints.marker(system)})
+					}
+					openAIMessage.SetMediaContent(parts)
 				} else {
 					var systemStr strings.Builder
 					for _, system := range systems {
@@ -186,6 +193,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					if keepCacheControl {
 						message.CacheControl = mediaMsg.CacheControl
 					}
+					message.PromptCacheBreakpoint = breakpoints.marker(mediaMsg)
 					mediaMessages = append(mediaMessages, message)
 				case "image":
 					url := claudeImageSourceURL(mediaMsg.Source)
@@ -203,13 +211,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						continue
 					}
 					mediaMessages = append(mediaMessages, dto.MediaContent{
-						Type:     "image_url",
-						ImageUrl: &dto.MessageImageUrl{Url: url},
+						Type:                  "image_url",
+						ImageUrl:              &dto.MessageImageUrl{Url: url},
+						PromptCacheBreakpoint: breakpoints.marker(mediaMsg),
 					})
 				case "document":
 					if mediaMsg.Source != nil && mediaMsg.Source.Type == "text" {
 						// A plain-text document keeps its content as a Chat text part.
-						mediaMessages = append(mediaMessages, dto.MediaContent{Type: "text", Text: kitutil.Interface2String(mediaMsg.Source.Data)})
+						mediaMessages = append(mediaMessages, dto.MediaContent{Type: "text", Text: kitutil.Interface2String(mediaMsg.Source.Data), PromptCacheBreakpoint: breakpoints.marker(mediaMsg)})
 						continue
 					}
 					if mediaMsg.Source == nil || mediaMsg.Source.Type != "base64" || mediaMsg.Source.MediaType != "application/pdf" {
@@ -226,7 +235,8 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						continue
 					}
 					mediaMessages = append(mediaMessages, dto.MediaContent{
-						Type: dto.ContentTypeFile,
+						Type:                  dto.ContentTypeFile,
+						PromptCacheBreakpoint: breakpoints.marker(mediaMsg),
 						File: &dto.MessageFile{
 							FileName: "document.pdf",
 							FileData: "data:application/pdf;base64," + kitutil.Interface2String(mediaMsg.Source.Data),
@@ -261,6 +271,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						// join the user message this Claude message becomes, which lands right
 						// after the tool batch and keeps the tool messages contiguous.
 						mediaMessages = append(mediaMessages, media...)
+					}
+					if marker := breakpoints.marker(mediaMsg); len(marker) > 0 && oaiToolMessage.StringContent() != "" {
+						oaiToolMessage.SetMediaContent([]dto.MediaContent{{Type: "text", Text: oaiToolMessage.StringContent(), PromptCacheBreakpoint: marker}})
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
 				}

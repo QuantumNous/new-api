@@ -1058,7 +1058,9 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 				return channelType == constant.ChannelTypeVertexAi || model_setting.GetGeminiVersionSetting(modelName) != "v1"
 			},
 		},
-		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,
+		OpenRouterDialect: channelType == constant.ChannelTypeOpenRouter,
+		NativeOpenAI: channelType == constant.ChannelTypeOpenAI &&
+			strings.TrimRight(info.ChannelBaseUrl, "/") == constant.GetChannelBaseURL(constant.ChannelTypeOpenAI),
 		PreserveThinkingSuffix: model_setting.ShouldPreserveThinkingSuffix,
 		PreserveEffortTail:     model_setting.ShouldPreserveEffortTail,
 	}

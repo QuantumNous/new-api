@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -329,11 +330,12 @@ func IsOpenAIGPT5Model(modelName string) bool {
 
 // OpenAIChatCapabilities describes independent Chat Completions compatibility rules.
 type OpenAIChatCapabilities struct {
-	UseMaxCompletionTokens bool
-	UseDeveloperRole       bool
-	SupportsTemperature    bool
-	SupportsTopP           bool
-	SupportsLogProbs       bool // Also governs top_logprobs.
+	UseMaxCompletionTokens         bool
+	UseDeveloperRole               bool
+	SupportsTemperature            bool
+	SupportsTopP                   bool
+	SupportsLogProbs               bool // Also governs top_logprobs.
+	SupportsPromptCacheBreakpoints bool
 }
 
 // GetOpenAIChatCapabilities uses the mapped model and resolved reasoning effort.
@@ -361,6 +363,12 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	}
 	capabilities.UseMaxCompletionTokens = true
 	capabilities.UseDeveloperRole = true
+	// Only recognized GPT-6 models reach this point. Limit GPT-5 to the
+	// supported 5.6 variants and dated snapshots.
+	capabilities.SupportsPromptCacheBreakpoints = !isGPT5Model || slices.ContainsFunc(
+		[]string{"gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-pro"},
+		func(base string) bool { return isOpenAIModelSnapshot(modelName, base) },
+	)
 
 	// These standard GPT-5 models default to none and support sampling only
 	// without reasoning. Named variants (pro, codex, chat-latest, etc.) do not
