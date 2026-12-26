@@ -173,7 +173,9 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
           onClick={props.onInstall}
         >
           <Download />
-          {t('Install')}
+          {props.installState.status === 'source_mismatch'
+            ? t('Version differences')
+            : t('Install')}
         </Button>
       </div>
     </div>
@@ -245,6 +247,9 @@ function InstallStateBadge({ state }: { state: InstallState }) {
   const { t } = useTranslation()
   if (state.status === 'not_installed') {
     return <Badge variant='outline'>{t('Not installed')}</Badge>
+  }
+  if (state.status === 'source_mismatch') {
+    return <Badge variant='destructive'>{t('Source mismatch')}</Badge>
   }
   if (state.status === 'up_to_date') {
     return (

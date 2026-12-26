@@ -1738,6 +1738,73 @@ func TestDeletePureFactoryPluginIsRejected(t *testing.T) {
 	}
 }
 
+func TestOfficialMarketplaceCannotReplaceSameVersionBuiltInSource(t *testing.T) {
+	setupTaskPluginMarketplaceSourcesTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	const key = "google"
+	cleanupTaskPluginControllerRuntime(t, key)
+	source, err := plugins.Source(key)
+	require.NoError(t, err)
+	builtIn := listTaskPluginItem(t, key)
+	require.Equal(t, "factory", builtIn.Source)
+
+	// A valid download digest only proves agreement with the marketplace.
+	changed := source + "\n// different release\n"
+	for _, marketplace := range setting.GetTaskPluginMarketplaceSources() {
+		if setting.TaskPluginMarketplaceSourceKind(marketplace.IndexURL) != setting.TaskPluginMarketplaceKindOfficial {
+			continue
+		}
+		recorder := postTaskPluginUpload(t, map[string]any{
+			"source": changed, "sourceSha256": fmt.Sprintf("%x", sha256.Sum256([]byte(changed))),
+			"marketplaceIndexUrl": marketplace.IndexURL,
+		})
+		assert.Contains(t, recorder.Body.String(), `"success":false`)
+		assert.Contains(t, recorder.Body.String(), "same version")
+	}
+	versions, err := model.ListTaskPluginVersions(key)
+	require.NoError(t, err)
+	require.Empty(t, versions)
+	assert.Equal(t, builtIn.SourceHash, listTaskPluginItem(t, key).SourceHash)
+
+	recorder := postTaskPluginUpload(t, map[string]any{
+		"source": source, "marketplaceIndexUrl": setting.GetTaskPluginMarketplaceSources()[0].IndexURL,
+	})
+	require.Contains(t, recorder.Body.String(), `"success":true`)
+	installed := listTaskPluginItem(t, key)
+	assert.Equal(t, "override_over_factory", installed.Source)
+	assert.Equal(t, builtIn.SourceHash, installed.SourceHash)
+	assert.Equal(t, builtIn.SourceHash, installed.FactorySourceHash)
+}
+
+func TestOfficialMarketplaceChecksTheHiddenBuiltInBeforeSavingAnInactiveVersion(t *testing.T) {
+	setupTaskPluginMarketplaceSourcesTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	const key = "google"
+	cleanupTaskPluginControllerRuntime(t, key)
+	source, err := plugins.Source(key)
+	require.NoError(t, err)
+	// Manual overrides and version switches remain available to administrators.
+	manual := postTaskPluginUpload(t, map[string]any{"source": taskPluginControllerTestSource(key, "0.9.0")})
+	require.Contains(t, manual.Body.String(), `"success":true`)
+	current := listTaskPluginItem(t, key)
+	require.Equal(t, "override_over_factory", current.Source)
+	require.Equal(t, "0.9.0", current.Meta.Version)
+	require.NotEmpty(t, current.FactorySourceHash)
+	require.NotEqual(t, current.SourceHash, current.FactorySourceHash)
+
+	response := postTaskPluginUpload(t, map[string]any{
+		"marketplaceIndexUrl": setting.GetTaskPluginMarketplaceSources()[0].IndexURL,
+		"source":              source + "\n// different release", "enabled": false,
+	})
+	assert.Contains(t, response.Body.String(), `"success":false`)
+	assert.Contains(t, response.Body.String(), "same version")
+	versions, err := model.ListTaskPluginVersions(key)
+	require.NoError(t, err)
+	require.Len(t, versions, 1)
+	assert.Equal(t, current.SourceHash, versions[0].SourceHash)
+	assert.True(t, versions[0].Active)
+}
+
 func TestUploadTaskPluginSourceSha256(t *testing.T) {
 	setupTaskPluginControllerTest(t)
 	tests := []struct {

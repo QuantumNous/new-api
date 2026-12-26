@@ -535,6 +535,40 @@ describe('bulk update eligibility', () => {
     source_hash: oldHash.toUpperCase(),
   })
 
+  test('flags same-version source conflicts without offering a bulk reinstall', () => {
+    const current = installedPlugin('doubao', plugin.latest, {
+      source: 'factory',
+      source_hash: oldHash,
+    })
+    assert.equal(
+      deriveInstallState(plugin, [current]).status,
+      'source_mismatch'
+    )
+    assert.deepEqual(getMarketplaceUpdates(index, [current]), [])
+    assert.equal(
+      deriveInstallState(plugin, [
+        { ...current, source_hash: newHash.toUpperCase() },
+      ]).status,
+      'up_to_date'
+    )
+  })
+
+  test('a same-version override cannot hide a conflicting built-in release', () => {
+    const override = installedPlugin('doubao', plugin.latest, {
+      source: 'override_over_factory',
+      factory_meta: factoryMeta('doubao', plugin.latest),
+      factory_source_hash: oldHash,
+      source_hash: newHash,
+    })
+    assert.equal(
+      deriveInstallState(plugin, [override]).status,
+      'source_mismatch'
+    )
+    assert.equal(isStaleFactoryOverride(override), true)
+    const older = { ...override, meta: local.meta, source_hash: oldHash }
+    assert.equal(getMarketplaceUpdates(index, [older])[0]?.skip, 'modified')
+  })
+
   test('includes each eligible key once and leaves current, unlisted and uninstalled plugins alone', () => {
     const updates = getMarketplaceUpdates(
       { ...index, plugins: [plugin, plugin] },

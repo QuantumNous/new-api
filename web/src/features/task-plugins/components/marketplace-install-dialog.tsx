@@ -21,6 +21,7 @@ import { AlertTriangle, Download } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -94,12 +95,14 @@ function MarketplaceInstallContent(
   const queryClient = useQueryClient()
   const target = props.target
   const [selectedVersion, setSelectedVersion] = useState(target.version)
+  const [confirmReplacement, setConfirmReplacement] = useState(false)
   const pluginKey = target.plugin.key
   const entry = findMarketplaceVersion(target.plugin, selectedVersion)
   const hasInstalledPlugin = target.installState.status !== 'not_installed'
-  const [reviewTab, setReviewTab] = useState(
-    props.reviewOnly ? 'changelog' : 'details'
-  )
+  const [reviewTab, setReviewTab] = useState(() => {
+    if (props.reviewOnly) return 'changelog'
+    return target.installState.status === 'source_mismatch' ? 'diff' : 'details'
+  })
   const sourceKind = marketplaceSourceKind(target.source.index_url)
 
   const sourceQuery = useQuery({
@@ -127,15 +130,44 @@ function MarketplaceInstallContent(
     enabled: hasInstalledPlugin,
   })
 
+  // The download can match its own index and still be different from the
+  // installed release. Compare the selected version, including older entries.
+  const sameVersion =
+    target.installState.status !== 'not_installed' &&
+    selectedVersion === target.installState.installedVersion
+  const sourceConflict =
+    (target.installState.status === 'source_mismatch' &&
+      selectedVersion === target.plugin.latest) ||
+    (sameVersion &&
+      installedQuery.data != null &&
+      sourceQuery.data != null &&
+      installedQuery.data.source !== sourceQuery.data.text)
+  const digestMismatch = Boolean(
+    entry?.sha256 &&
+    sourceQuery.data?.digest &&
+    sourceQuery.data.digest.toLowerCase() !== entry.sha256.toLowerCase()
+  )
+  const installBlocked =
+    sourceQuery.isFetching ||
+    sourceQuery.isError ||
+    digestMismatch ||
+    sourceConflict ||
+    (sameVersion && (installedQuery.isFetching || installedQuery.isError))
+
+  const replacementWarning =
+    target.installState.status === 'diverged'
+      ? t(
+          'v{{installed}} is installed but this source does not list it. Installing replaces it with v{{target}}.',
+          {
+            installed: target.installState.installedVersion,
+            target: selectedVersion,
+          }
+        )
+      : undefined
+
   const installMutation = useMutation({
     mutationFn: async () => {
-      if (
-        !entry ||
-        !sourceQuery.data ||
-        sourceQuery.isFetching ||
-        sourceQuery.isError ||
-        digestMismatch
-      ) {
+      if (!entry || !sourceQuery.data || installBlocked) {
         throw new Error('source not fetched')
       }
       return installMarketplaceRelease(target.source, entry, sourceQuery.data)
@@ -153,15 +185,11 @@ function MarketplaceInstallContent(
     },
   })
 
+  const installDisabled =
+    !entry || !sourceQuery.data || installBlocked || installMutation.isPending
   const fetchErrorMessage = sourceQuery.error
     ? marketplaceErrorMessage(sourceQuery.error)
     : ''
-
-  const digestMismatch = Boolean(
-    entry?.sha256 &&
-    sourceQuery.data?.digest &&
-    sourceQuery.data.digest.toLowerCase() !== entry.sha256.toLowerCase()
-  )
 
   let confirmLabel = t('Install and enable')
   if (installMutation.isPending) confirmLabel = t('Installing...')
@@ -225,15 +253,14 @@ function MarketplaceInstallContent(
           </Button>
           {!props.reviewOnly && (
             <Button
-              disabled={
-                !entry ||
-                !sourceQuery.data ||
-                sourceQuery.isFetching ||
-                sourceQuery.isError ||
-                digestMismatch ||
-                installMutation.isPending
-              }
-              onClick={() => installMutation.mutate()}
+              disabled={installDisabled}
+              onClick={() => {
+                if (replacementWarning) {
+                  setConfirmReplacement(true)
+                  return
+                }
+                installMutation.mutate()
+              }}
             >
               <Download />
               {confirmLabel}
@@ -302,6 +329,17 @@ function MarketplaceInstallContent(
           version={entry}
           source={sourceQuery.data?.text}
         />
+      )}
+      {sourceConflict && (
+        <Alert variant='destructive'>
+          <AlertTriangle aria-hidden='true' />
+          <AlertTitle>{t('Source mismatch')}</AlertTitle>
+          <AlertDescription>
+            {t(
+              'This plugin has different code under the same version. Choose another version.'
+            )}
+          </AlertDescription>
+        </Alert>
       )}
       <Tabs
         value={reviewTab}
@@ -412,21 +450,27 @@ function MarketplaceInstallContent(
         </p>
       )}
 
-      {target.installState.status === 'diverged' && (
-        <Alert>
-          <AlertTitle>
-            {t('Installed version is not listed by this source')}
-          </AlertTitle>
-          <AlertDescription>
-            {t(
-              'v{{installed}} is installed but this source does not list it. Installing replaces it with v{{target}}.',
-              {
-                installed: target.installState.installedVersion,
-                target: selectedVersion,
-              }
-            )}
-          </AlertDescription>
-        </Alert>
+      {replacementWarning && (
+        <>
+          <Alert>
+            <AlertTitle>
+              {t('Installed version is not listed by this source')}
+            </AlertTitle>
+            <AlertDescription>{replacementWarning}</AlertDescription>
+          </Alert>
+          <ConfirmDialog
+            open={confirmReplacement}
+            onOpenChange={setConfirmReplacement}
+            title={t('Installed version is not listed by this source')}
+            desc={replacementWarning}
+            confirmText={t('Replace')}
+            disabled={installDisabled}
+            handleConfirm={() => {
+              setConfirmReplacement(false)
+              installMutation.mutate()
+            }}
+          />
+        </>
       )}
 
       {installMutation.error && (

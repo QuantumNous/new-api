@@ -241,12 +241,18 @@ export function PluginsTable(props: PluginsTableProps) {
           }
           if (row.original.source === 'override_over_factory') {
             const factoryVersion = row.original.factory_meta?.version
-            const staleHint = isStaleFactoryOverride(row.original)
-              ? t(
-                  'Built-in is v{{factory}}; delete the custom version to return to it',
-                  { factory: factoryVersion }
-                )
-              : undefined
+            let staleHint: string | undefined
+            if (isStaleFactoryOverride(row.original)) {
+              staleHint =
+                factoryVersion === row.original.meta.version
+                  ? t(
+                      'The active and built-in plugins have the same version but different code.'
+                    )
+                  : t(
+                      'Built-in is v{{factory}}; delete the custom version to return to it',
+                      { factory: factoryVersion }
+                    )
+            }
             return (
               <div className='flex min-w-0 flex-col gap-0.5' title={staleHint}>
                 <Badge>

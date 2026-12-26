@@ -68,7 +68,7 @@ function renderPlugins(
     in_flight_count: 0,
     ...overrides,
   }
-  if (source === 'override_over_factory') {
+  if (source === 'override_over_factory' && !item.factory_meta) {
     item.factory_meta = { ...item.meta, version: '0.9.0' }
   }
   const client = new QueryClient({
@@ -272,6 +272,30 @@ test('usage dialog offers one cancel button and force operation posts force para
     )
   )
 })
+
+test.each(['card', 'table'] as const)(
+  '%s view warns when a custom plugin shadows different built-in code under the same version',
+  (view) => {
+    renderPlugins(true, view, 'override_over_factory', {
+      source_hash: 'a'.repeat(64),
+      factory_source_hash: 'b'.repeat(64),
+      factory_meta: {
+        key: 'example',
+        name: 'Example',
+        version: '1.0.0',
+        apiVersion: 1,
+        author: { name: 'Example' },
+        models: [],
+        fetchMode: 'per_task',
+      },
+    })
+    expect(
+      screen.getAllByText(
+        'The active and built-in plugins have the same version but different code.'
+      )[0]
+    ).toBeVisible()
+  }
+)
 
 test.each(['factory', 'override_over_factory'] as const)(
   '%s deletion protects the factory plugin while allowing custom version removal',
