@@ -112,7 +112,7 @@ export function ModelPriceCell(props: {
             </span>
           )}
           {props.showExpression !== false && (
-            <code className='text-muted-foreground mt-1 line-clamp-2 block text-xs break-all whitespace-normal'>
+            <code className='text-muted-foreground mt-1 line-clamp-2 text-xs break-all whitespace-normal'>
               {dynamic.rawExpression}
             </code>
           )}
