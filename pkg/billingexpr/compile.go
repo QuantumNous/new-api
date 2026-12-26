@@ -117,6 +117,7 @@ type cachedEntry struct {
 	requestRules  []RequestRuleTrace
 	version       int
 	fixedPricing  bool
+	zeroPriced    bool
 }
 
 var (
@@ -210,6 +211,9 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 			return nil, fmt.Errorf("expr compile error: %w", err)
 		}
 	}
+	// The structural zero test runs on the parsed tree, before the request-rule
+	// patch wraps multipliers in trace calls.
+	zeroPriced := alwaysZero(tree.Node)
 	patcher := &requestRulePatcher{}
 	prog, err := expr.Compile(body, expr.Env(getCompileEnv(version)), expr.Patch(patcher), expr.AsFloat64())
 	if patcher.restrictedIdentifier != "" {
@@ -226,6 +230,7 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 		requestRules:  patcher.requestRules,
 		version:       version,
 		fixedPricing:  fixedPricing,
+		zeroPriced:    zeroPriced,
 	}
 	cacheMu.Lock()
 	if len(cache) >= maxCacheSize {
