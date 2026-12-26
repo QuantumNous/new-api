@@ -2273,8 +2273,9 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]any {
 }
 
 // claudePromptCacheKey supplies the read-only sync_fields source for Messages
-// converted to Chat or Responses. Scope client-provided identifiers to the
-// gateway user without sending them verbatim as a cache key.
+// converted to Chat or Responses. An explicit key is an opaque routing hint
+// chosen by the caller, just as on native Chat and Responses requests.
+// Only fallback identifiers are scoped to the gateway user and hashed.
 func claudePromptCacheKey(req *dto.ClaudeRequest, userID int, session string) string {
 	if req.PromptCacheKey != nil && strings.TrimSpace(*req.PromptCacheKey) != "" {
 		return *req.PromptCacheKey

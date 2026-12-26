@@ -423,3 +423,28 @@ test('reopening the editor discards an unsaved cache preset and allows editing t
   )
   expect(props.onSave).not.toHaveBeenCalled()
 })
+
+test('a saved context source keeps its read-only fields with the prefix casing and spacing accepted by the relay', () => {
+  render(
+    <ParamOverrideEditorDialog
+      open
+      value={JSON.stringify({
+        operations: [
+          {
+            mode: 'sync_fields',
+            from: 'CONTEXT: claude_prompt_cache_key',
+            to: 'json:prompt_cache_key',
+          },
+        ],
+      })}
+      onOpenChange={vi.fn()}
+      onSave={vi.fn()}
+    />
+  )
+  expect(screen.getByDisplayValue('claude_prompt_cache_key')).toHaveAttribute(
+    'readonly'
+  )
+  expect(screen.getByDisplayValue('prompt_cache_key')).toHaveAttribute(
+    'readonly'
+  )
+})

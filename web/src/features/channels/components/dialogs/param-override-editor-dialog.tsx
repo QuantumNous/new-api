@@ -244,7 +244,7 @@ const MODE_DESCRIPTIONS: Record<string, string> = {
   move_header: 'Move a request header',
 }
 
-const CLAUDE_CACHE_SOURCE = 'context:claude_prompt_cache_key'
+const CLAUDE_CACHE_CONTEXT_KEY = 'claude_prompt_cache_key'
 const SYNC_TARGET_TYPE_OPTIONS = [
   { label: 'Request Body Field', value: 'json' },
   { label: 'Request Header Field', value: 'header' },
@@ -688,13 +688,13 @@ const getModeValuePlaceholder = (mode: string): string => {
 const parseSyncTargetSpec = (spec: string): { type: string; key: string } => {
   const raw = String(spec ?? '').trim()
   if (!raw) return { type: 'json', key: '' }
-  if (raw === CLAUDE_CACHE_SOURCE) {
-    return { type: 'context', key: 'claude_prompt_cache_key' }
-  }
   const idx = raw.indexOf(':')
   if (idx < 0) return { type: 'json', key: raw }
   const prefix = raw.slice(0, idx).trim().toLowerCase()
   const key = raw.slice(idx + 1).trim()
+  if (prefix === 'context' && key === CLAUDE_CACHE_CONTEXT_KEY) {
+    return { type: 'context', key }
+  }
   return prefix === 'header' ? { type: 'header', key } : { type: 'json', key }
 }
 
@@ -3313,7 +3313,7 @@ function SyncFieldsEditor(syncFieldsEditorProps: SyncFieldsEditorProps) {
         {[
           {
             label: t('Claude prompt cache key'),
-            from: CLAUDE_CACHE_SOURCE,
+            from: `context:${CLAUDE_CACHE_CONTEXT_KEY}`,
             to: 'json:prompt_cache_key',
           },
           {
