@@ -2,9 +2,11 @@ package controller
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -26,5 +28,50 @@ func ListSystemInstances(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data":    responses,
+	})
+}
+
+// GetNodeSync answers whether each node runs the latest revision of every
+// sync topic.
+func GetNodeSync(c *gin.Context) {
+	status, err := service.GetNodeSyncStatus()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, status)
+}
+
+func DeleteStaleSystemInstances(c *gin.Context) {
+	deletedCount, err := model.DeleteStaleSystemInstances(common.GetTimestamp())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"deleted_count": deletedCount,
+	})
+}
+
+func DeleteStaleSystemInstance(c *gin.Context) {
+	nodeName := c.Param("node_name")
+	if strings.TrimSpace(nodeName) == "" {
+		common.ApiErrorMsg(c, "node name is required")
+		return
+	}
+
+	deleted, err := model.DeleteStaleSystemInstance(nodeName, common.GetTimestamp())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if !deleted {
+		common.ApiErrorMsg(c, "instance is not stale or no longer exists")
+		return
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"deleted_count": 1,
 	})
 }
