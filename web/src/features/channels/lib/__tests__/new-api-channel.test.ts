@@ -22,6 +22,7 @@ import type { TaskPluginOption } from '../../api'
 import {
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OPENCODE,
+  CHANNEL_TYPE_SPARKRAY,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_OPTIONS,
@@ -166,6 +167,20 @@ describe('OpenCode channel', () => {
     expect(getChannelTypeConfig(CHANNEL_TYPE_OPENCODE).icon).toBe('OpenCode')
     expect(getChannelTypeConfig(CHANNEL_TYPE_OPENCODE).name).toBe('OpenCode')
     expect(getKeyPromptForType(CHANNEL_TYPE_OPENCODE)).toBe('OpenCode API Key')
+  })
+})
+
+describe('SparkRay channel', () => {
+  test('can be selected, discovers served models, and uses the SparkRay icon', () => {
+    expect(CHANNEL_TYPE_OPTIONS).toContainEqual({
+      value: CHANNEL_TYPE_SPARKRAY,
+      label: 'SparkRay',
+    })
+    expect(MODEL_FETCHABLE_TYPES.has(CHANNEL_TYPE_SPARKRAY)).toBe(true)
+    expect(getChannelTypeIcon(CHANNEL_TYPE_SPARKRAY)).toBe('SparkRay')
+    expect(getChannelTypeConfig(CHANNEL_TYPE_SPARKRAY).icon).toBe('SparkRay')
+    expect(getChannelTypeConfig(CHANNEL_TYPE_SPARKRAY).name).toBe('SparkRay')
+    expect(getKeyPromptForType(CHANNEL_TYPE_SPARKRAY)).toBe('SparkRay API Key')
   })
 })
 

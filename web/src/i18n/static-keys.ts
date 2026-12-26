@@ -113,6 +113,9 @@ export const STATIC_I18N_KEYS = [
   'OpenCode',
   'OpenCode API Key',
   'Connect to OpenCode model inference services',
+  'SparkRay',
+  'SparkRay API Key',
+  'Connect to SparkRay model inference services',
 
   'Price per image',
   'Per image',

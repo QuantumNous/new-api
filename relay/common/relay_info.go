@@ -523,6 +523,7 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeVLLM:           true,
 	constant.ChannelTypeSGLang:         true,
 	constant.ChannelTypeOpenCode:       true,
+	constant.ChannelTypeSparkRay:       true,
 	constant.ChannelTypeTencent:        true,
 }
 

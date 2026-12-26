@@ -85,6 +85,7 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'Quota:',
   'Replicate',
   'SiliconFlow',
+  'SparkRay',
   'Stripe',
   'Submodel',
   'SunoAPI',
