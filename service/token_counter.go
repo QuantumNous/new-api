@@ -128,7 +128,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 
 	// 使用统一的文件服务获取文件类型
 	for _, file := range meta.Files {
-		if file.Source == nil {
+		if file == nil || file.Source == nil || file.FileType == types.FileTypeAudio {
 			continue
 		}
 
@@ -149,22 +149,27 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	}
 
 	for i, file := range meta.Files {
+		if file == nil {
+			continue
+		}
+		var fileTokens int
 		switch file.FileType {
 		case types.FileTypeImage:
 			token, err := getImageToken(c, file, model, info.IsStream)
 			if err != nil {
 				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %w", i, file.GetIdentifier(), err)
 			}
-			tkm += token
+			fileTokens = token
 		case types.FileTypeAudio:
-			tkm += 256
+			fileTokens = estimateAudioInputTokens(file, model)
 		case types.FileTypeVideo:
-			tkm += 4096 * 2
+			fileTokens = 4096 * 2
 		case types.FileTypeFile:
-			tkm += 4096
+			fileTokens = 4096
 		default:
-			tkm += 4096 // Default case for unknown file types
+			fileTokens = 4096 // Default case for unknown file types
 		}
+		tkm = common.QuotaFromFloat(float64(tkm) + float64(fileTokens))
 	}
 
 	common.SetContextKey(c, constant.ContextKeyPromptTokens, tkm)

@@ -115,3 +115,119 @@ func TestEmbeddingTokenCountMetaCountsChatStyleParts(t *testing.T) {
 		{FileType: types.FileTypeVideo, Source: types.NewURLFileSource("https://example.com/cat.mp4")},
 	}, meta.Files)
 }
+
+func TestResponsesTokenCountMetaCountsInputAudio(t *testing.T) {
+	const pcmDataURL = "data:audio/pcm;base64,AAAA"
+	const wavBase64 = "UklGRgAAAABXQVZF"
+
+	for _, tc := range []struct {
+		name           string
+		raw            string
+		wantText       string
+		wantFiles      int
+		wantFormat     string
+		wantSampleRate int
+		wantNilSource  bool
+		wantIsURL      bool
+		wantRawData    string
+		wantSourceMime string
+	}{
+		{
+			name: "flat audio_url with pcm format object",
+			raw: `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[` +
+				`{"type":"input_text","text":"transcribe"},` +
+				`{"type":"input_audio","audio_url":"` + pcmDataURL + `","format":{"type":"audio/pcm","sample_rate":16000}}]}]}`,
+			wantText:       "transcribe",
+			wantFiles:      1,
+			wantFormat:     "audio/pcm",
+			wantSampleRate: 16000,
+			wantRawData:    pcmDataURL,
+			wantSourceMime: "audio/pcm",
+		},
+		{
+			name: "flat file_id without inline bytes",
+			raw: `{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` +
+				`{"type":"input_audio","file_id":"file-abc123"}]}]}`,
+			wantFiles:     1,
+			wantNilSource: true,
+		},
+		{
+			name: "tool output content array with input_audio",
+			raw: `{"model":"gpt-6.3-astra","input":[{"type":"function_call_output","call_id":"c1","output":[` +
+				`{"type":"input_text","text":"recorded clip"},` +
+				`{"type":"input_audio","audio_url":"data:audio/wav;base64,` + wavBase64 + `","format":"wav"}]}]}`,
+			wantText:       "recorded clip",
+			wantFiles:      1,
+			wantFormat:     "wav",
+			wantRawData:    "data:audio/wav;base64," + wavBase64,
+			wantSourceMime: "audio/wav",
+		},
+		{
+			name: "legacy nested chat-style input_audio",
+			raw: `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[` +
+				`{"type":"input_audio","input_audio":{"data":"` + wavBase64 + `","format":"wav"}}]}]}`,
+			wantFiles:      1,
+			wantFormat:     "wav",
+			wantRawData:    wavBase64,
+			wantSourceMime: "audio/wav",
+		},
+		{
+			name: "out-of-range sample_rate ignored",
+			raw: `{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` +
+				`{"type":"input_audio","audio_url":"` + pcmDataURL + `","format":{"type":"audio/pcm","sample_rate":999999999}}]}]}`,
+			wantFiles:      1,
+			wantFormat:     "audio/pcm",
+			wantSampleRate: 0,
+			wantRawData:    pcmDataURL,
+			wantSourceMime: "audio/pcm",
+		},
+		{
+			name: "too-small sample_rate ignored",
+			raw: `{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` +
+				`{"type":"input_audio","audio_url":"` + pcmDataURL + `","format":{"type":"audio/pcm","sample_rate":100}}]}]}`,
+			wantFiles:      1,
+			wantFormat:     "audio/pcm",
+			wantSampleRate: 0,
+			wantRawData:    pcmDataURL,
+			wantSourceMime: "audio/pcm",
+		},
+		{
+			name: "format rate alias and object audio_url",
+			raw: `{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` +
+				`{"type":"input_audio","audio_url":{"url":"https://example.com/clip.mp3"},"format":{"type":"audio/pcm","rate":24000}}]}]}`,
+			wantFiles:      1,
+			wantFormat:     "audio/pcm",
+			wantSampleRate: 24000,
+			wantIsURL:      true,
+			wantRawData:    "https://example.com/clip.mp3",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req OpenAIResponsesRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(tc.raw, &req))
+
+			meta := req.GetTokenCountMeta()
+			assert.Equal(t, tc.wantText, meta.CombineText)
+			assert.NotContains(t, meta.CombineText, wavBase64)
+			assert.NotContains(t, meta.CombineText, pcmDataURL)
+			require.Len(t, meta.Files, tc.wantFiles)
+
+			file := meta.Files[0]
+			assert.Equal(t, types.FileTypeAudio, file.FileType)
+			assert.Equal(t, tc.wantFormat, file.AudioFormat)
+			assert.Equal(t, tc.wantSampleRate, file.AudioSampleRate)
+			if tc.wantNilSource {
+				assert.Nil(t, file.Source)
+				return
+			}
+			require.NotNil(t, file.Source)
+			assert.Equal(t, tc.wantIsURL, file.Source.IsURL())
+			assert.Equal(t, tc.wantRawData, file.Source.GetRawData())
+			if !tc.wantIsURL {
+				b64Source, ok := file.Source.(*types.Base64Source)
+				require.True(t, ok)
+				assert.Equal(t, tc.wantSourceMime, b64Source.MimeType)
+			}
+		})
+	}
+}

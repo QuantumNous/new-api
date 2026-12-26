@@ -33,8 +33,10 @@ type TokenCountMeta struct {
 
 type FileMeta struct {
 	FileType
-	Source FileSource // 统一的文件来源（URL 或 base64）
-	Detail string     // 图片细节级别（low/high/auto）
+	Source          FileSource // 统一的文件来源（URL 或 base64）
+	Detail          string     // 图片细节级别（low/high/auto）
+	AudioFormat     string     // 音频格式或 MIME 类型（如 wav、mp3、audio/pcm、pcm16）
+	AudioSampleRate int        // 原始 PCM 音频采样率（Hz，如 24000）
 }
 
 // NewFileMeta 创建新的 FileMeta
