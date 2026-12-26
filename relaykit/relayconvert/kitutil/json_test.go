@@ -85,3 +85,14 @@ func TestJSONHelpersRouteThroughInjectedCodec(t *testing.T) {
 		"Unmarshal", // UnmarshalNoCopy falls back for a codec without borrowing
 	}, fake.calls)
 }
+
+func TestUnmarshalUseNumberRequiresOneDocument(t *testing.T) {
+	t.Cleanup(func() { SetCodec(stdCodec{}) })
+	SetCodec(&recordingCodec{})
+	var value any
+	require.NoError(t, UnmarshalUseNumber([]byte("9007199254740993 \r\n"), &value))
+	assert.Equal(t, json.Number("9007199254740993"), value)
+	for _, input := range []string{"{} {}", "{}x", "{}\u00a0"} {
+		assert.Error(t, UnmarshalUseNumber([]byte(input), &value))
+	}
+}
