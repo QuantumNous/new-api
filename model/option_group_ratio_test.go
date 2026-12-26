@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -60,6 +61,17 @@ func requireOptionMapValue(t *testing.T, key string) string {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 	return common.OptionMap[key]
+}
+
+func failRatioAliasUpdate(t *testing.T, db *gorm.DB) error {
+	t.Helper()
+	failure := errors.New("alias update failed")
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_alias", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(map[string]any); ok {
+			tx.AddError(failure)
+		}
+	}))
+	return failure
 }
 
 func TestGroupRatioLoadPrefersPrimaryAndKeepsAliasInSync(t *testing.T) {
@@ -172,7 +184,7 @@ func TestGroupRatioAliasUpdateAndBulkSyncPrimary(t *testing.T) {
 	viaBulk := `{"default":1,"vip":0.8,"补偿分组":0.25}`
 	require.NoError(t, UpdateOptionsBulk(map[string]string{
 		groupRatioOptionKey:      viaBulk,
-		groupRatioAliasOptionKey: viaBulk,
+		groupRatioAliasOptionKey: `{ "补偿分组": 0.250, "default": 1.0, "vip": 0.8 }`,
 	}))
 	assert.Equal(t, viaBulk, requireOptionRowValue(t, db, groupRatioOptionKey))
 	assert.Equal(t, viaBulk, requireOptionRowValue(t, db, groupRatioAliasOptionKey))
@@ -195,10 +207,12 @@ func TestGroupRatioRejectsInvalidValuesWithoutPartialWrites(t *testing.T) {
 		})
 	}
 
-	require.Error(t, UpdateOptionsBulk(map[string]string{
-		groupRatioOptionKey:      `{"default":1,"补偿分组":0.2}`,
-		groupRatioAliasOptionKey: `{"default":1,"补偿分组":0.3}`,
-	}))
+	for _, alias := range []string{`{"default":1,"补偿分组":0.3}`, `{"default":`} {
+		require.Error(t, UpdateOptionsBulk(map[string]string{
+			groupRatioOptionKey:      `{"default":1,"补偿分组":0.2}`,
+			groupRatioAliasOptionKey: alias,
+		}))
+	}
 	assert.Equal(t, initial, requireOptionRowValue(t, db, groupRatioOptionKey))
 	assert.Equal(t, 0.15, ratio_setting.GetGroupRatio("补偿分组"))
 }
@@ -227,6 +241,27 @@ func TestGroupGroupRatioLoadPrefersPrimaryAndSyncsAlias(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 0.7, ratio)
 }
+
+func TestGroupRatioReloadLegacyNullClearsMaps(t *testing.T) {
+	db := useRatioOptionTestDB(t, "sqlite")
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"old":0.5}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"old":0.8}}`))
+	rows := []Option{
+		{Key: groupRatioAliasOptionKey, Value: `null`},
+		{Key: groupGroupRatioOptionKey, Value: ` null `},
+		{Key: groupGroupRatioAliasOptionKey, Value: `{"vip":{"old":0.9}}`},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	require.NoError(t, LoadOptionsFromDatabase())
+	assert.Empty(t, ratio_setting.GetGroupRatioCopy())
+	assert.JSONEq(t, `{}`, ratio_setting.GroupGroupRatio2JSONString())
+	for _, row := range rows {
+		assert.Equal(t, `{}`, requireOptionMapValue(t, row.Key))
+		assert.Equal(t, row.Value, requireOptionRowValue(t, db, row.Key))
+		require.Error(t, UpdateOption(row.Key, `null`))
+	}
+}
+
 func TestGroupRatioReloadPreservesValidOverrides(t *testing.T) {
 	db := useRatioOptionTestDB(t, "sqlite")
 	rows := []Option{
@@ -263,25 +298,75 @@ func TestGroupRatioDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, old, requireOptionMapValue(t, groupRatioOptionKey))
 			previousRetries := common.RetryTimes
 			t.Cleanup(func() { common.RetryTimes = previousRetries })
-			require.NoError(t, UpdateOptionsBulk(map[string]string{"RetryTimes": "2", groupRatioOptionKey: next}))
+			require.NoError(t, UpdateOptionsBulk(map[string]string{
+				"RetryTimes":             "2",
+				groupRatioOptionKey:      next,
+				groupRatioAliasOptionKey: `{"vip":0.150, "free":0}`,
+			}))
 			assert.Equal(t, 2, CurrentRequestPolicy().RetryTimes)
 			require.NoError(t, db.Model(&Option{}).Where(&Option{Key: groupRatioAliasOptionKey}).Update("value", old).Error)
 			require.NoError(t, LoadOptionsFromDatabase())
 			assert.Equal(t, 0.15, ratio_setting.GetGroupRatio("vip"))
 			require.NoError(t, UpdateOption(groupRatioOptionKey, next))
-			require.Error(t, UpdateOptionsBulk(map[string]string{"passkey.rp_id": "example.com", groupRatioOptionKey: old}))
-			failure := errors.New("alias update failed")
-			require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_alias", func(tx *gorm.DB) {
-				if _, ok := tx.Statement.Dest.(map[string]any); ok {
-					tx.AddError(failure)
-				}
-			}))
+			failure := failRatioAliasUpdate(t, db)
 			require.ErrorIs(t, UpdateOption(groupRatioOptionKey, old), failure)
 			for _, key := range []string{groupRatioOptionKey, groupRatioAliasOptionKey} {
 				assert.Equal(t, next, requireOptionRowValue(t, db, key))
 				assert.Equal(t, next, requireOptionMapValue(t, key))
 			}
 			assert.Equal(t, 0.15, ratio_setting.GetGroupRatio("vip"))
+		})
+	}
+}
+
+func TestGroupRatioPasskeyBatchDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useRatioOptionTestDB(t, dialect)
+			settings := system_setting.GetPasskeySettings()
+			previous, address := *settings, system_setting.ServerAddress
+			t.Cleanup(func() { *settings, system_setting.ServerAddress = previous, address })
+			system_setting.ServerAddress = "https://example.com"
+			*settings = system_setting.PasskeySettings{RPID: "example.com", Origins: "https://example.com,https://login.example.com"}
+			old, next := `{"vip":{"default":0.5}}`, `{"vip":{"default":0.1}}`
+			require.NoError(t, db.Create(&Option{Key: groupGroupRatioAliasOptionKey, Value: old}).Error)
+			require.NoError(t, LoadOptionsFromDatabase())
+			batch := map[string]string{"passkey.rp_id": "login.example.com", groupGroupRatioAliasOptionKey: next}
+			_, err := UpdatePasskeyDomainOptions(batch, true, "")
+			require.NoError(t, err)
+			assert.Equal(t, "example.com", settings.RPID)
+			assert.Equal(t, old, requireOptionRowValue(t, db, groupGroupRatioAliasOptionKey))
+			assert.Equal(t, old, requireOptionMapValue(t, groupGroupRatioOptionKey))
+			require.NoError(t, UpdateOptionsBulk(batch))
+			assert.Equal(t, "login.example.com", settings.RPID)
+			assert.Equal(t, "example.com", settings.LegacyRPIDs)
+			assert.Equal(t, next, requireOptionRowValue(t, db, groupGroupRatioAliasOptionKey))
+			assert.NotContains(t, batch, groupGroupRatioOptionKey)
+			require.ErrorIs(t, UpdateOptionsBulk(map[string]string{
+				"passkey.rp_id": "*.example.com", groupGroupRatioOptionKey: old,
+			}), system_setting.ErrPasskeyRPIDInvalid)
+			require.NoError(t, db.AutoMigrate(&PasskeyCredential{}))
+			t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&PasskeyCredential{})) })
+			legacy := "example.com"
+			require.NoError(t, db.Create(&PasskeyCredential{UserID: 1, RPID: &legacy, CredentialID: "existing", PublicKey: "key"}).Error)
+			require.ErrorIs(t, UpdateOptionsBulk(map[string]string{
+				"passkey.legacy_rp_ids": "", groupGroupRatioOptionKey: old,
+			}), ErrPasskeyDomainRemovalConfirmation)
+			assert.Equal(t, legacy, requireOptionRowValue(t, db, "passkey.legacy_rp_ids"))
+			assert.Equal(t, next, requireOptionRowValue(t, db, groupGroupRatioOptionKey))
+			failure := failRatioAliasUpdate(t, db)
+			require.ErrorIs(t, UpdateOptionsBulk(map[string]string{
+				"passkey.rp_id": "example.com", groupGroupRatioOptionKey: old,
+			}), failure)
+			assert.Equal(t, "login.example.com", settings.RPID)
+			assert.Equal(t, settings.RPID, requireOptionRowValue(t, db, "passkey.rp_id"))
+			ratio, ok := ratio_setting.GetGroupGroupRatio("vip", "default")
+			require.True(t, ok)
+			assert.Equal(t, 0.1, ratio)
+			for _, key := range []string{groupGroupRatioOptionKey, groupGroupRatioAliasOptionKey} {
+				assert.Equal(t, next, requireOptionRowValue(t, db, key))
+				assert.Equal(t, next, requireOptionMapValue(t, key))
+			}
 		})
 	}
 }

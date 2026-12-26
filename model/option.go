@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,8 +77,12 @@ func storedRatioValue(spec ratioOptionSpec, value string) (string, error) {
 		return value, nil
 	}
 	var groups map[string]any
-	if err := common.UnmarshalJsonStr(value, &groups); err != nil || groups == nil {
+	if err := common.UnmarshalJsonStr(value, &groups); err != nil {
 		return "", fmt.Errorf("%s: expected a JSON object", spec.primaryKey)
+	}
+	if groups == nil {
+		// A stored JSON null cleared the entire map in earlier releases.
+		return "{}", nil
 	}
 	for group, entry := range groups {
 		if spec.primaryKey == groupGroupRatioOptionKey {
@@ -436,6 +441,50 @@ func UpdateOption(key string, value string) error {
 	return updateOptionMap(key, value)
 }
 
+// prepareOptionBatch validates a private copy of the batch and reports whether
+// it changes ratios. Equivalent JSON keeps the primary key's representation.
+func prepareOptionBatch(values map[string]string) (bool, error) {
+	hasRatios := false
+	for _, spec := range ratioOptionSpecs {
+		primary, hasPrimary := values[spec.primaryKey]
+		alias, hasAlias := values[spec.aliasKey]
+		hasRatios = hasRatios || hasPrimary || hasAlias
+		if !hasAlias {
+			continue
+		}
+		if !hasPrimary {
+			values[spec.primaryKey] = alias
+		} else if primary != alias {
+			var left, right map[string]any
+			if common.UnmarshalJsonStr(primary, &left) != nil ||
+				common.UnmarshalJsonStr(alias, &right) != nil || !reflect.DeepEqual(left, right) {
+				return false, fmt.Errorf("conflicting values for %s and %s", spec.primaryKey, spec.aliasKey)
+			}
+		}
+		delete(values, spec.aliasKey)
+	}
+	for key, value := range values {
+		if err := validateOptionValue(key, value); err != nil {
+			return false, err
+		}
+	}
+	return hasRatios, nil
+}
+
+// Only installations with an existing alias need a second write.
+func syncRatioAliases(tx *gorm.DB, values map[string]string) error {
+	for _, spec := range ratioOptionSpecs {
+		value, ok := values[spec.primaryKey]
+		if !ok {
+			continue
+		}
+		if err := tx.Model(&Option{}).Where(&Option{Key: spec.aliasKey}).Update("value", value).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // UpdateOptionsBulk persists multiple key/value pairs in a single database
 // transaction, then dispatches them through updateOptionMap in one pass. If
 // any DB write fails the whole transaction rolls back and no in-memory state
@@ -445,36 +494,16 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
-	hasRatios := false
-	for _, spec := range ratioOptionSpecs {
-		primary, hasPrimary := values[spec.primaryKey]
-		alias, hasAlias := values[spec.aliasKey]
-		hasRatios = hasRatios || hasPrimary || hasAlias
-		if !hasAlias {
-			continue
-		}
-		if hasPrimary && primary != alias {
-			return fmt.Errorf("conflicting values for %s and %s", spec.primaryKey, spec.aliasKey)
-		}
-		values = maps.Clone(values)
-		values[spec.primaryKey] = alias
-		delete(values, spec.aliasKey)
-	}
 	for key := range values {
 		if IsPasskeyDomainOption(key) {
-			// The domain transaction cannot synchronize ratio aliases.
-			if hasRatios {
-				return common.NewMessage("Invalid parameters")
-			}
 			_, err := UpdatePasskeyDomainOptions(values, false, "")
 			return err
 		}
 	}
-
-	for key, value := range values {
-		if err := validateOptionValue(key, value); err != nil {
-			return err
-		}
+	values = maps.Clone(values)
+	hasRatios, err := prepareOptionBatch(values)
+	if err != nil {
+		return err
 	}
 	var policySnapshot *RequestPolicySnapshot
 	for key := range values {
@@ -487,7 +516,6 @@ func UpdateOptionsBulk(values map[string]string) error {
 					options[key] = value
 				}
 			}
-			var err error
 			policySnapshot, err = BuildRequestPolicy(options)
 			if err != nil {
 				return err
@@ -501,7 +529,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		ratioOptionMutex.Lock()
 		defer ratioOptionMutex.Unlock()
 	}
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		for k, v := range values {
 			option := Option{Key: k}
 			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
@@ -511,21 +539,14 @@ func UpdateOptionsBulk(values map[string]string) error {
 			if err := tx.Save(&option).Error; err != nil {
 				return err
 			}
-			if spec, ok := findRatioOptionSpec(k); ok {
-				// Only installations with an existing alias need a second write.
-				if err := tx.Model(&Option{}).Where(&Option{Key: spec.aliasKey}).Update("value", v).Error; err != nil {
-					return err
-				}
-			}
 		}
-		return nil
+		return syncRatioAliases(tx, values)
 	})
 	if err != nil {
 		return err
 	}
 	BumpSyncTopic(SyncTopicOptions)
 	for k, v := range values {
-
 		if err := updateOptionMap(k, v); err != nil {
 			return err
 		}
