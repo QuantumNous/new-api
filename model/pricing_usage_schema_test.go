@@ -283,6 +283,38 @@ func TestPricingSharedPluginVariantsUseEachSchemaAndExpression(t *testing.T) {
 	priced := pricingByModel(GetPricing())["pricing-usage-model"].BillingPluginVariants
 	require.Len(t, priced, 2)
 	assert.Equal(t, `tier("beta", u("credits") * 2)`, priced[1].BillingExpr)
+	// Only beta is bound. Its price uses credits, while the unchanged
+	// model-level expression uses seconds.
+	var channel Channel
+	require.NoError(t, DB.First(&channel, 930).Error)
+	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "pricing-beta"})
+	require.NoError(t, DB.Save(&channel).Error)
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		InitChannelCache()
+		bound := pricingByModel(GetPricing())["pricing-usage-model"]
+		require.Len(t, bound.BillingPluginVariants, 2)
+		assert.NotNil(t, bound.BillingPluginVariants[0].EnableGroups)
+		assert.Empty(t, bound.BillingPluginVariants[0].EnableGroups)
+		variant := bound.BillingPluginVariants[1]
+		assert.Equal(t, []string{"default"}, variant.EnableGroups)
+		assert.Equal(t, "pricing-beta", variant.PluginKey)
+		assert.Equal(t, "credit", variant.BillingUsageSchema["credits"].Unit)
+		assert.Equal(t, `tier("beta", u("credits") * 2)`, variant.BillingExpr)
+		assert.Contains(t, bound.BillingUsageSchema, "seconds")
+	}
+
+	insertPricingEndpointChannel(t, 931, constant.ChannelTypeNewAPI, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 931, "pricing-usage-model")
+	var extension Channel
+	require.NoError(t, DB.First(&extension, 931).Error)
+	extension.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"pricing-alpha"}})
+	require.NoError(t, DB.Save(&extension).Error)
+	InitChannelCache()
+	extended := pricingByModel(GetPricing())["pricing-usage-model"].BillingPluginVariants
+	require.Len(t, extended, 2)
+	assert.Equal(t, []string{"default"}, extended[0].EnableGroups)
+
 	previousPrice := ratio_setting.ModelPrice2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"pricing-usage-model":0.25}`))

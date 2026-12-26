@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useSearch } from '@tanstack/react-router'
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { SORT_OPTIONS } from '../constants'
@@ -168,6 +168,40 @@ test('sorts a plugin model by the token price its ordinary requests pay', () => 
     'expr-fixed',
     'expr-task',
   ])
+})
+
+test('reorders task examples by the active provider when switching groups', () => {
+  const schema = { seconds: { type: 'number', unit: 'second' } } as const
+  const shared = pricingModel('shared', {
+    enable_groups: ['default', 'premium'],
+    billing_usage_schema: schema,
+    billing_plugin_variants: [
+      { group: 'default', price: 0.1 },
+      { group: 'premium', price: 0.4 },
+    ].map(({ group, price }) => ({
+      plugin_key: group,
+      plugin_name: group,
+      enable_groups: [group],
+      billing_expr: `tier("video", u("seconds") * ${price})`,
+      billing_usage_schema: schema,
+      billing_usage_examples: [{ label: '5s', facts: { seconds: 5 } }],
+    })),
+  })
+  const fixed = pricingModel('fixed', {
+    id: 2,
+    enable_groups: ['default', 'premium'],
+    quota_type: 1,
+    model_price: 1,
+  })
+  vi.mocked(useSearch).mockReturnValue({
+    group: 'default',
+    sort: SORT_OPTIONS.REQUEST_PRICE_LOW,
+  })
+  const catalog = [shared, fixed]
+  const { result } = renderHook(() => useFilters(catalog))
+  expect(result.current.filteredModels).toEqual([shared, fixed])
+  act(() => result.current.setGroupFilter('premium'))
+  expect(result.current.filteredModels).toEqual([fixed, shared])
 })
 
 describe('model order sorting', () => {

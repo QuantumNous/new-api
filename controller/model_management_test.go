@@ -1511,6 +1511,61 @@ func TestModelDeletionDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestPerCallPricingKeepsSharedUsageUnits(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			t.Cleanup(model.InvalidatePricingCache)
+			const name = "shared-per-call"
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"shared-per-call":0.25}`))
+			for _, key := range []string{"archived-relay", "remaining-task"} {
+				source := taskPluginControllerModelSource(key, "1.0.0", name)
+				fields := `usageSchema: {amount:{type:"number",unit:"credit"}}`
+				if key == "archived-relay" {
+					fields = `usageSchema: {amount:{type:"number",unit:"second"}}, relay:[{incoming_path:"/v1/chat/completions",upstream_path:"/v1/chat/completions"}]`
+				}
+				_, err := jsplugin.DefaultRegistry.Register(strings.Replace(source, "fetchMode:", fields+", fetchMode:", 1), jsplugin.Options{})
+				require.NoError(t, err)
+				t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(key) })
+				channel := model.Channel{Name: key, Type: constant.ChannelTypeTaskPlugin, Group: "default", Models: name, Status: common.ChannelStatusEnabled}
+				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: key})
+				require.NoError(t, db.Create(&channel).Error)
+				require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Group: "default", Model: name, Enabled: key == "remaining-task"}).Error)
+			}
+			model.InvalidatePricingCache()
+			visible := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
+			require.Len(t, visible, 1)
+			assert.Equal(t, 0.25, visible[0].ModelPrice)
+			assert.Empty(t, visible[0].BillingPluginVariants)
+			assert.Equal(t, "credit", visible[0].BillingPluginUsageSchemas["remaining-task"]["amount"].Unit)
+			assert.Equal(t, "second", visible[0].BillingPluginUsageSchemas["archived-relay"]["amount"].Unit)
+		})
+	}
+}
+
+func TestVisibleOrdinaryPriceSurvivesProviderFiltering(t *testing.T) {
+	for _, price := range []float64{0, 0.25} {
+		item := model.Pricing{
+			EnableGroup:           []string{"default", "vip"},
+			OrdinaryPricing:       true,
+			OrdinaryPricingGroups: []string{"vip"},
+			QuotaType:             1,
+			ModelPrice:            price,
+			BillingPluginVariants: []model.PricingPluginVariant{{PluginKey: "video", EnableGroups: []string{"default"}}},
+		}
+		visible := filterPricingByUsableGroups([]model.Pricing{item}, map[string]string{"vip": ""})
+		require.Len(t, visible, 1)
+		assert.Empty(t, visible[0].BillingPluginVariants)
+		assert.True(t, visible[0].OrdinaryPricing)
+		assert.False(t, visible[0].PriceUnavailable)
+		assert.Equal(t, 1, visible[0].QuotaType)
+		assert.Equal(t, price, visible[0].ModelPrice)
+	}
+}
+
 func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 	const name = "shared-model::priced"
 	const base = `tier("base", u("seconds") * 0.4)`
@@ -1633,6 +1688,62 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 			final, err := model.GetModelPricingSnapshot([]string{name})
 			require.NoError(t, err)
 			assert.Equal(t, variant, final.Entries[0].PluginVariants[1].Effective)
+			t.Run("public provider groups and historical units", func(t *testing.T) {
+				// A legacy per-request price can coexist with a task expression.
+				previousPrices := ratio_setting.ModelPrice2JSONString()
+				t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+				require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"shared-model::priced":0.25}`))
+				previousCache := common.MemoryCacheEnabled
+				common.MemoryCacheEnabled = true
+				t.Cleanup(func() {
+					common.MemoryCacheEnabled = previousCache
+					model.InvalidatePricingCache()
+				})
+				for i, group := range []string{"default", "vip"} {
+					channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: group, Key: "sample", Status: common.ChannelStatusEnabled, Models: name, Group: group}
+					channel.SetSetting(dto.ChannelSettings{TaskPluginKey: []string{"matrix-alpha", "matrix-beta"}[i]})
+					require.NoError(t, db.Create(&channel).Error)
+					require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Model: name, Group: group, Enabled: true}).Error)
+					if i == 0 {
+						// The channel cache has not caught up with the second ability.
+						model.InitChannelCache()
+					}
+				}
+				prices := model.GetPricing()
+				both := filterPricingByUsableGroups(prices, map[string]string{"default": "", "vip": ""})
+				require.Len(t, both, 1)
+				assert.Len(t, both[0].BillingPluginVariants, 2)
+				for group, key := range map[string]string{"default": "matrix-alpha", "vip": "matrix-beta"} {
+					visible := filterPricingByUsableGroups(prices, map[string]string{group: ""})
+					require.Len(t, visible, 1)
+					require.Len(t, visible[0].BillingPluginVariants, 1)
+					assert.Equal(t, key, visible[0].BillingPluginVariants[0].PluginKey)
+					assert.Equal(t, []string{group}, visible[0].BillingPluginVariants[0].EnableGroups)
+					assert.NotContains(t, visible[0].BillingPluginUsageSchemas, key)
+				}
+				require.NoError(t, db.Model(&model.Ability{}).Where(map[string]any{"group": "vip", "model": name}).Update("enabled", false).Error)
+				model.InitChannelCache()
+				visible := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
+				require.Len(t, visible, 1)
+				require.Len(t, visible[0].BillingPluginVariants, 1)
+				assert.Equal(t, "credit", visible[0].BillingPluginUsageSchemas["matrix-beta"]["credits"].Unit)
+				require.NoError(t, db.Model(&model.Channel{}).Where("name = ?", "default").Update("setting", "{}").Error)
+				model.InvalidatePricingCache()
+				unbound := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"default": ""})
+				require.Len(t, unbound, 1)
+				assert.Empty(t, unbound[0].BillingPluginVariants)
+				assert.Empty(t, unbound[0].BillingExpr)
+				assert.Empty(t, unbound[0].BillingMode)
+				assert.True(t, unbound[0].PriceUnavailable)
+				assert.False(t, model.GetPricing()[0].PriceUnavailable)
+				assert.NotEqual(t, 1, unbound[0].QuotaType)
+				assert.Zero(t, unbound[0].ModelPrice)
+				assert.Equal(t, 0.25, model.GetPricing()[0].ModelPrice)
+				assert.Equal(t, 1, model.GetPricing()[0].QuotaType)
+				assert.Equal(t, "second", unbound[0].BillingPluginUsageSchemas["matrix-alpha"]["seconds"].Unit)
+				assert.Equal(t, base, model.GetPricing()[0].BillingExpr, "a filtered response must not clear the cached expression")
+			})
+
 			// A provider may disappear without making every legacy price save fail.
 			require.NoError(t, jsplugin.DefaultRegistry.Unregister("matrix-beta"))
 			stale, err := model.GetModelPricingSnapshot([]string{name})
