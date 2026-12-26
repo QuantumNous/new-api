@@ -1,7 +1,6 @@
 package ratio_setting
 
 import (
-	"encoding/json"
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
@@ -107,13 +106,36 @@ func UpdateGroupGroupRatioByJSONString(jsonStr string) error {
 
 func CheckGroupRatio(jsonStr string) error {
 	checkGroupRatio := make(map[string]float64)
-	err := json.Unmarshal([]byte(jsonStr), &checkGroupRatio)
-	if err != nil {
+	if err := common.UnmarshalJsonStr(jsonStr, &checkGroupRatio); err != nil {
 		return err
+	}
+	if checkGroupRatio == nil {
+		return errors.New("group ratio must be a JSON object")
 	}
 	for name, ratio := range checkGroupRatio {
 		if ratio < 0 {
 			return errors.New("group ratio must be not less than 0: " + name)
+		}
+	}
+	return nil
+}
+
+func CheckGroupGroupRatio(jsonStr string) error {
+	checkGroupGroupRatio := make(map[string]map[string]float64)
+	if err := common.UnmarshalJsonStr(jsonStr, &checkGroupGroupRatio); err != nil {
+		return err
+	}
+	if checkGroupGroupRatio == nil {
+		return errors.New("group group ratio must be a JSON object")
+	}
+	for userGroup, ratios := range checkGroupGroupRatio {
+		if ratios == nil {
+			return errors.New("group group ratio must be a JSON object: " + userGroup)
+		}
+		for usingGroup, ratio := range ratios {
+			if ratio < 0 {
+				return errors.New("group group ratio must be not less than 0: " + userGroup + "." + usingGroup)
+			}
 		}
 	}
 	return nil

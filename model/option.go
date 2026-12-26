@@ -1,9 +1,11 @@
 package model
 
 import (
+	"fmt"
 	"maps"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,6 +23,61 @@ import (
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
 	Value string `json:"value"`
+}
+
+const (
+	groupRatioOptionKey           = "GroupRatio"
+	groupRatioAliasOptionKey      = "group_ratio_setting.group_ratio"
+	groupGroupRatioOptionKey      = "GroupGroupRatio"
+	groupGroupRatioAliasOptionKey = "group_ratio_setting.group_group_ratio"
+)
+
+// ratioOptionSpec pairs an option key with its legacy alias. Both keys have
+// always addressed the same in-memory ratio map, so they must be saved and
+// loaded as one logical option.
+type ratioOptionSpec struct {
+	primaryKey string
+	aliasKey   string
+	validate   func(string) error
+	apply      func(string) error
+}
+
+var ratioOptionSpecs = []ratioOptionSpec{
+	{
+		primaryKey: groupRatioOptionKey,
+		aliasKey:   groupRatioAliasOptionKey,
+		validate:   ratio_setting.CheckGroupRatio,
+		apply:      ratio_setting.UpdateGroupRatioByJSONString,
+	},
+	{
+		primaryKey: groupGroupRatioOptionKey,
+		aliasKey:   groupGroupRatioAliasOptionKey,
+		validate:   ratio_setting.CheckGroupGroupRatio,
+		apply:      ratio_setting.UpdateGroupGroupRatioByJSONString,
+	},
+}
+
+var ratioOptionMutex sync.Mutex
+
+func findRatioOptionSpec(key string) (ratioOptionSpec, bool) {
+	for _, spec := range ratioOptionSpecs {
+		if key == spec.primaryKey || key == spec.aliasKey {
+			return spec, true
+		}
+	}
+	return ratioOptionSpec{}, false
+}
+
+func applyRatioOptionValue(spec ratioOptionSpec, value string) error {
+
+	if err := spec.apply(value); err != nil {
+		return err
+	}
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap[spec.primaryKey] = value
+	common.OptionMap[spec.aliasKey] = value
+	common.OptionMapRWMutex.Unlock()
+	return nil
 }
 
 func AllOption() ([]*Option, error) {
@@ -202,6 +259,8 @@ func LoadOptionsFromDatabase() error {
 	defer requestPolicyOptionMutex.Unlock()
 	passkeyOptionMutex.Lock()
 	defer passkeyOptionMutex.Unlock()
+	ratioOptionMutex.Lock()
+	defer ratioOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		return err
@@ -212,13 +271,34 @@ func LoadOptionsFromDatabase() error {
 		}
 	}()
 	passkeyOptions := make(map[string]string)
+	ratios := make(map[string]string)
 	for _, option := range options {
+		if spec, ok := findRatioOptionSpec(option.Key); ok {
+			// Each row replaces the entire map. Prefer the console key in either order.
+			if _, found := ratios[spec.primaryKey]; !found || option.Key == spec.primaryKey {
+				ratios[spec.primaryKey] = option.Value
+			}
+			continue
+		}
 		if IsPasskeyDomainOption(option.Key) {
 			passkeyOptions[option.Key] = option.Value
 			continue
 		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
+			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
+		}
+	}
+	for _, spec := range ratioOptionSpecs {
+		value, found := ratios[spec.primaryKey]
+		if !found {
+			continue
+		}
+		if err := spec.validate(value); err != nil {
+			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
+			continue
+		}
+		if err := applyRatioOptionValue(spec, value); err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
 	}
@@ -237,6 +317,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if spec, ok := findRatioOptionSpec(key); ok {
+		return spec.validate(value)
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -289,6 +372,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if _, ok := findRatioOptionSpec(key); ok {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -327,12 +413,32 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
+	hasRatios := false
+	for _, spec := range ratioOptionSpecs {
+		primary, hasPrimary := values[spec.primaryKey]
+		alias, hasAlias := values[spec.aliasKey]
+		hasRatios = hasRatios || hasPrimary || hasAlias
+		if !hasAlias {
+			continue
+		}
+		if hasPrimary && primary != alias {
+			return fmt.Errorf("conflicting values for %s and %s", spec.primaryKey, spec.aliasKey)
+		}
+		values = maps.Clone(values)
+		values[spec.primaryKey] = alias
+		delete(values, spec.aliasKey)
+	}
 	for key := range values {
 		if IsPasskeyDomainOption(key) {
+			// The domain transaction cannot synchronize ratio aliases.
+			if hasRatios {
+				return common.NewMessage("Invalid parameters")
+			}
 			_, err := UpdatePasskeyDomainOptions(values, false, "")
 			return err
 		}
 	}
+
 	for key, value := range values {
 		if err := validateOptionValue(key, value); err != nil {
 			return err
@@ -358,6 +464,11 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 
+	// Match the reload lock order and keep stale snapshots from racing publication.
+	if hasRatios {
+		ratioOptionMutex.Lock()
+		defer ratioOptionMutex.Unlock()
+	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		for k, v := range values {
 			option := Option{Key: k}
@@ -368,6 +479,12 @@ func UpdateOptionsBulk(values map[string]string) error {
 			if err := tx.Save(&option).Error; err != nil {
 				return err
 			}
+			if spec, ok := findRatioOptionSpec(k); ok {
+				// Only installations with an existing alias need a second write.
+				if err := tx.Model(&Option{}).Where(&Option{Key: spec.aliasKey}).Update("value", v).Error; err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -376,10 +493,12 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 	BumpSyncTopic(SyncTopicOptions)
 	for k, v := range values {
+
 		if err := updateOptionMap(k, v); err != nil {
 			return err
 		}
 	}
+
 	if policySnapshot != nil {
 		requestPolicySnapshot.Store(policySnapshot)
 	}
@@ -392,6 +511,9 @@ func updateOptionMap(key string, value string) (err error) {
 		delete(common.OptionMap, key)
 		common.OptionMapRWMutex.Unlock()
 		return nil
+	}
+	if spec, ok := findRatioOptionSpec(key); ok {
+		return applyRatioOptionValue(spec, value)
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
@@ -671,10 +793,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.DataExportDefaultTime = value
 	case "ModelRatio":
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
-	case "GroupRatio":
-		err = ratio_setting.UpdateGroupRatioByJSONString(value)
-	case "GroupGroupRatio":
-		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 	case "CompletionRatio":
