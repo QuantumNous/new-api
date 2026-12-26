@@ -83,6 +83,28 @@ function redirectToSignIn(): void {
   }
 }
 
+function isUpstreamRelayAuthError(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return false
+  }
+  const record = data as Record<string, unknown>
+  // Platform dashboard auth failures (middleware/auth.go -> common.ApiErrorStatus)
+  // return `{ success: false, message, code }`, whereas relay/upstream failures
+  // (controller/relay.go, controller/playground.go) return `{ error: { message } }`.
+  if (record.success === false) {
+    return false
+  }
+  const nestedError = record.error
+  if (
+    !nestedError ||
+    typeof nestedError !== 'object' ||
+    Array.isArray(nestedError)
+  ) {
+    return false
+  }
+  return typeof (nestedError as Record<string, unknown>).message === 'string'
+}
+
 api.interceptors.response.use(
   (response) => {
     if (response.config.acceptAuthRotation && response.data?.success === true) {
@@ -96,7 +118,7 @@ api.interceptors.response.use(
     const skipErrorHandler = config?.skipErrorHandler
     const status = error?.response?.status
 
-    if (status === 401) {
+    if (status === 401 && !isUpstreamRelayAuthError(error?.response?.data)) {
       if (config && !config.skipAuthRefresh && !config.authRetry) {
         config.authRetry = true
         const outcome = await refreshAuthentication()
