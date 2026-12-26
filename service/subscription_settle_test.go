@@ -270,3 +270,81 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
+
+func runSubscriptionFirstPreConsume(t *testing.T, userID int, tokenID int, tokenKey string, preConsume int) (*relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
+	c := newBillingTestContext(t)
+	info := &relaycommon.RelayInfo{
+		RequestId:       fmt.Sprintf("req-sub-overflow-%d", userID),
+		UserId:          userID,
+		TokenId:         tokenID,
+		TokenKey:        tokenKey,
+		OriginModelName: "test-model",
+		UserSetting: dto.UserSetting{
+			BillingPreference:   "subscription_first",
+			QuotaWarningEnabled: common.GetPointer(false),
+		},
+	}
+	return info, PreConsumeBilling(c, preConsume, info)
+}
+
+// Issue #8600: with allow_wallet_overflow enabled, a subscription whose remaining
+// quota cannot cover a single request's pre-consume must fall back to the wallet
+// instead of failing with "subscription quota insufficient".
+func TestSubscriptionFirstFallsBackToWalletWhenRemainBelowPreConsume(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+
+	const (
+		userID      = 904
+		tokenID     = 904
+		walletQuota = 1_000_000
+		preConsume  = 5_000
+	)
+
+	seedUser(t, userID, walletQuota)
+	seedToken(t, tokenID, userID, "sk-sub...ovf", 10_000_000)
+	// Remaining allowance is 2 quota, far below the 5_000 pre-consume.
+	sub := seedSubscriptionPlanAndInstance(t, userID, 100, 98, true, time.Hour)
+
+	info, apiErr := runSubscriptionFirstPreConsume(t, userID, tokenID, "sk-sub...ovf", preConsume)
+	require.Nil(t, apiErr, "wallet overflow must fall back to wallet when subscription remain < pre-consume")
+	require.NotNil(t, info.Billing)
+	require.Equal(t, BillingSourceWallet, info.Billing.(*BillingSession).funding.Source())
+	require.Zero(t, getSubscriptionUsed(t, sub.Id)-98, "subscription must not be charged when it cannot cover the pre-consume")
+}
+
+// Issue #8600 root cause: subscriptions created before allow_wallet_overflow was
+// enabled on the plan keep a false snapshot, so the pre-consume fallback is blocked
+// until the plan-level change is propagated to them.
+func TestStaleSubscriptionSnapshotBlocksFallbackUntilPlanSync(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+
+	const (
+		userID      = 905
+		tokenID     = 905
+		walletQuota = 1_000_000
+		preConsume  = 5_000
+	)
+
+	seedUser(t, userID, walletQuota)
+	seedToken(t, tokenID, userID, "sk-sub...stale", 10_000_000)
+	// Plan allows wallet overflow, but this subscription was created earlier with it disabled.
+	sub := seedSubscriptionPlanAndInstance(t, userID, 100, 98, false, time.Hour)
+	require.NoError(t, model.DB.Model(&model.SubscriptionPlan{}).Where("id = ?", sub.PlanId).
+		Update("allow_wallet_overflow", true).Error)
+
+	info, apiErr := runSubscriptionFirstPreConsume(t, userID, tokenID, "sk-sub...stale", preConsume)
+	require.NotNil(t, apiErr, "stale snapshot must block the wallet fallback")
+	require.Equal(t, types.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+	require.Nil(t, info.Billing)
+
+	// Propagating the plan setting to active subscriptions restores the fallback immediately.
+	synced, err := model.SyncPlanAllowWalletOverflowToActiveSubscriptions(nil, sub.PlanId, true)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), synced)
+
+	info, apiErr = runSubscriptionFirstPreConsume(t, userID, tokenID, "sk-sub...stale", preConsume)
+	require.Nil(t, apiErr, "synced subscription must fall back to wallet")
+	require.NotNil(t, info.Billing)
+	require.Equal(t, BillingSourceWallet, info.Billing.(*BillingSession).funding.Source())
+}
