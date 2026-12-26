@@ -803,3 +803,48 @@ it('summarises the model-level token price in list and card views when ordinary 
   expect(screen.queryByText(/providers/)).not.toBeInTheDocument()
   expect(screen.queryByText(/price not configured/)).not.toBeInTheDocument()
 })
+
+it.each([
+  { charges: [0.6, 0], expected: '0 – 0.6/request' },
+  { charges: [0, 0.6], expected: '0 – 0.6/request' },
+  { charges: [0.6, undefined], expected: '0.6/request' },
+  { charges: [0, 0], expected: '' },
+])(
+  'shows the request charge across configured providers with fees $charges',
+  ({ charges, expected }) => {
+    const shared: PricingModel = {
+      ...model,
+      billing_plugin_variants: charges.map((charge, index) => ({
+        plugin_key: String(index),
+        plugin_name: String(index),
+        billing_usage_schema: model.billing_usage_schema ?? {},
+        billing_expr:
+          charge === undefined
+            ? ''
+            : `tier("base", ${charge} + u("clips") * 0)`,
+      })),
+    }
+    const { container } = render(<ModelPriceCell model={shared} />)
+    if (expected) {
+      expect(container).toHaveTextContent(`Additional charge${expected}`)
+    } else {
+      expect(container).not.toHaveTextContent('Additional charge')
+    }
+  }
+)
+
+it('renders a usage field named constant beside a separate request charge without duplicate keys', () => {
+  const errors = vi.spyOn(console, 'error')
+  const { container } = render(
+    <ModelPriceCell
+      model={{
+        ...model,
+        billing_expr: 'tier("base", 0.6 + u("constant") * 0.2)',
+        billing_usage_schema: { constant: { type: 'number', unit: 'second' } },
+      }}
+    />
+  )
+  expect(container).toHaveTextContent('0.2/s')
+  expect(container).toHaveTextContent('0.6/request')
+  expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/i)
+})
