@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/base64"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -196,7 +197,7 @@ func generateRequestID() string {
 	return uuid.New().String()
 }
 
-func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest VolcengineTTSRequest, info *relaycommon.RelayInfo, encoding string) (usage any, err *types.NewAPIError) {
+func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest VolcengineTTSRequest, rawPayload []byte, info *relaycommon.RelayInfo, encoding string) (usage any, err *types.NewAPIError) {
 	_, token, parseErr := parseVolcengineAuth(info.ApiKey)
 	if parseErr != nil {
 		return nil, types.NewErrorWithStatusCode(
@@ -206,10 +207,16 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		)
 	}
 
-	header := http.Header{}
-	header.Set("Authorization", fmt.Sprintf("Bearer;%s", token))
+	handshakeRequest, requestErr := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL, nil)
+	if requestErr != nil {
+		return nil, types.NewOpenAIError(requestErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+	handshakeRequest.Header.Set("Authorization", fmt.Sprintf("Bearer;%s", token))
+	if requestErr = channel.ApplyHeaderOverride(info, c, handshakeRequest); requestErr != nil {
+		return nil, types.NewOpenAIError(requestErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
 
-	conn, resp, dialErr := websocket.DefaultDialer.DialContext(context.Background(), requestURL, header)
+	conn, resp, dialErr := websocket.DefaultDialer.DialContext(context.Background(), requestURL, handshakeRequest.Header)
 	if dialErr != nil {
 		if resp != nil {
 			return nil, types.NewErrorWithStatusCode(
@@ -226,13 +233,17 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 	}
 	defer conn.Close()
 
-	payload, marshalErr := json.Marshal(volcRequest)
-	if marshalErr != nil {
-		return nil, types.NewErrorWithStatusCode(
-			fmt.Errorf("failed to marshal request: %w", marshalErr),
-			types.ErrorCodeBadRequestBody,
-			http.StatusInternalServerError,
-		)
+	payload := rawPayload
+	if len(payload) == 0 {
+		var marshalErr error
+		payload, marshalErr = json.Marshal(volcRequest)
+		if marshalErr != nil {
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("failed to marshal request: %w", marshalErr),
+				types.ErrorCodeBadRequestBody,
+				http.StatusInternalServerError,
+			)
+		}
 	}
 
 	if sendErr := FullClientRequest(conn, payload); sendErr != nil {

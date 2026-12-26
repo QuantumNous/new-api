@@ -26,6 +26,7 @@ import (
 
 const (
 	contextKeyTTSRequest     = "volcengine_tts_request"
+	contextKeyTTSRequestBody = "volcengine_tts_request_body"
 	contextKeyResponseFormat = "response_format"
 )
 
@@ -44,6 +45,10 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 	adaptor := openai.Adaptor{}
 	return adaptor.ConvertClaudeRequest(c, info, req)
+}
+
+func (a *Adaptor) ConvertAudioSpeechRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
+	return a.ConvertAudioRequest(c, info, request)
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
@@ -81,7 +86,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 			ReqID:     generateRequestID(),
 			Text:      request.Input,
 			Operation: "submit",
-			Model:     info.OriginModelName,
+			Model:     request.Model,
 		},
 	}
 
@@ -332,15 +337,32 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
 	if info.RelayMode == constant.RelayModeAudioSpeech {
+		defaultBaseURL := channelconstant.GetChannelBaseURL(channelconstant.ChannelTypeVolcEngine)
 		baseUrl := info.ChannelBaseUrl
 		if baseUrl == "" {
-			baseUrl = channelconstant.GetChannelBaseURL(channelconstant.ChannelTypeVolcEngine)
+			baseUrl = defaultBaseURL
 		}
 
-		if baseUrl == channelconstant.GetChannelBaseURL(channelconstant.ChannelTypeVolcEngine) {
-			if info.IsStream {
-				return nil, nil
+		if requestBody != nil {
+			body, err := io.ReadAll(requestBody)
+			if err != nil {
+				return nil, fmt.Errorf("read volcengine TTS request: %w", err)
 			}
+			var ttsRequest VolcengineTTSRequest
+			if err = json.Unmarshal(body, &ttsRequest); err != nil {
+				return nil, fmt.Errorf("unmarshal volcengine TTS request: %w", err)
+			}
+			c.Set(contextKeyTTSRequest, ttsRequest)
+			// 保留原始 JSON，避免 WebSocket 重序列化时丢失扩展字段。
+			c.Set(contextKeyTTSRequestBody, body)
+			requestBody = bytes.NewReader(body)
+			if baseUrl == defaultBaseURL {
+				info.IsStream = ttsRequest.Request.Operation == "submit"
+			}
+		}
+
+		if baseUrl == defaultBaseURL && info.IsStream {
+			return nil, nil
 		}
 	}
 	return channel.DoApiRequest(a, c, info, requestBody)
@@ -356,6 +378,11 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 
 	if info.RelayMode == constant.RelayModeAudioSpeech {
 		encoding := mapEncoding(c.GetString(contextKeyResponseFormat))
+		if requestValue, exists := c.Get(contextKeyTTSRequest); exists {
+			if ttsRequest, ok := requestValue.(VolcengineTTSRequest); ok && ttsRequest.Audio.Encoding != "" {
+				encoding = ttsRequest.Audio.Encoding
+			}
+		}
 		if info.IsStream {
 			volcRequestInterface, exists := c.Get(contextKeyTTSRequest)
 			if !exists {
@@ -384,7 +411,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 					http.StatusInternalServerError,
 				)
 			}
-			return handleTTSWebSocketResponse(c, requestURL, volcRequest, info, encoding)
+			rawPayload, _ := c.Get(contextKeyTTSRequestBody)
+			requestPayload, _ := rawPayload.([]byte)
+			return handleTTSWebSocketResponse(c, requestURL, volcRequest, requestPayload, info, encoding)
 		}
 		return handleTTSResponse(c, resp, info, encoding)
 	}

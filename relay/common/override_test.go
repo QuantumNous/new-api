@@ -2219,6 +2219,29 @@ func TestApplyParamOverrideWithRelayInfoSyncRuntimeHeaders(t *testing.T) {
 	}
 }
 
+func TestResetRuntimeHeadersOverrideRestoresCurrentChannelHeaders(t *testing.T) {
+	info := &RelayInfo{
+		ChannelMeta: &ChannelMeta{
+			HeadersOverride: map[string]any{
+				"Authorization": "channel-b-secret",
+			},
+		},
+		RuntimeHeadersOverride: map[string]any{
+			"Authorization": "channel-a-secret",
+			"X-Channel-A":   "stale",
+		},
+		UseRuntimeHeadersOverride: true,
+	}
+
+	info.ResetRuntimeHeadersOverride()
+
+	require.False(t, info.UseRuntimeHeadersOverride)
+	require.Nil(t, info.RuntimeHeadersOverride)
+	headers := GetEffectiveHeaderOverride(info)
+	require.Equal(t, "channel-b-secret", headers["authorization"])
+	require.NotContains(t, headers, "x-channel-a")
+}
+
 func TestApplyParamOverrideWithRelayInfoMixedLegacyAndOperations(t *testing.T) {
 	info := &RelayInfo{
 		RequestHeaders: map[string]string{
