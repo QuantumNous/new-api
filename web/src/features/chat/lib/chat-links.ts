@@ -87,6 +87,13 @@ export function detectChatLinkType(url: string): ChatLinkType {
 const CINDY_IMPORT_TEMPLATE = 'cindy://provider/import?v=1&data={cindyConfig}'
 const HERMES_IMPORT_TEMPLATE = 'hermes://provider/import?v=1#{hermesConfig}'
 
+// The preset's display name is administrator-controlled, not a verified recipient.
+export function desktopImportClient(template: string) {
+  if (template === CINDY_IMPORT_TEMPLATE) return 'Cindy'
+  if (template === HERMES_IMPORT_TEMPLATE) return 'Hermes'
+  return undefined
+}
+
 export function chatLinkRequiresApiKey(url: string): boolean {
   if (url.includes('{cindyConfig}')) return url === CINDY_IMPORT_TEMPLATE
   if (url.includes('{hermesConfig}')) return url === HERMES_IMPORT_TEMPLATE
@@ -162,7 +169,7 @@ function encodeDraft(bytes: Uint8Array) {
     .replace(/=+$/, '')
 }
 
-function parseImportServer(address: string) {
+export function parseImportServer(address: string) {
   let server: URL
   try {
     server = new URL(address)

@@ -108,13 +108,20 @@ type LaunchState = {
 export function useActiveChatKey(
   preset: ChatPreset | undefined,
   serverAddress: string,
-  onComplete?: (result: LaunchResult) => void
+  onComplete?: (result: LaunchResult) => void,
+  rowKeyId?: number
 ) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const needsKey = Boolean(preset && chatLinkRequiresApiKey(preset.url))
   const scope =
     needsKey && userId
-      ? JSON.stringify([userId, preset?.id, preset?.url, serverAddress])
+      ? JSON.stringify([
+          userId,
+          preset?.id,
+          preset?.url,
+          serverAddress,
+          rowKeyId,
+        ])
       : ''
   const [state, setState] = useState<LaunchState>()
   if (state && state.scope !== scope) setState(undefined)
@@ -143,16 +150,16 @@ export function useActiveChatKey(
       })
     }
 
-    async function reveal(choice: ChatKeyOption) {
-      const current = await getApiKey(choice.id)
+    async function reveal(id: number) {
+      const current = await getApiKey(id)
       if (!active) return
-      if (!current.success || !current.data || current.data.id !== choice.id) {
+      if (!current.success || !current.data || current.data.id !== id) {
         throw createServerError(current, t('Failed to load API keys'))
       }
       if (!usable(current.data)) {
         throw new Error(t('No enabled tokens available'))
       }
-      const result = await fetchTokenKey(choice.id)
+      const result = await fetchTokenKey(id)
       if (!active) return
       if (!result.success || !result.data?.key) {
         throw createServerError(result, t('Failed to load API keys'))
@@ -161,9 +168,11 @@ export function useActiveChatKey(
     }
 
     async function prepare() {
+      // A key-row action is already scoped to a specific key.
+      if (rowKeyId !== undefined) return reveal(rowKeyId)
       const choices = await fetchChatKeyOptions()
       if (!active) return
-      if (choices.length === 1) return reveal(choices[0])
+      if (choices.length === 1) return reveal(choices[0].id)
       setState({
         scope,
         picker: {
@@ -172,7 +181,7 @@ export function useActiveChatKey(
             if (!active || selected || !choices.includes(choice)) return
             selected = true
             setState({ scope })
-            void reveal(choice).catch(fail)
+            void reveal(choice.id).catch(fail)
           },
         },
       })
@@ -182,7 +191,7 @@ export function useActiveChatKey(
     return () => {
       active = false
     }
-  }, [scope])
+  }, [scope, rowKeyId])
 
   return {
     data: state?.result?.data,

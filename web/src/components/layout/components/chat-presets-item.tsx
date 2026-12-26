@@ -18,9 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ExternalLink, Loader2, ChevronRight } from 'lucide-react'
-import { useMemo, useCallback, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
+import { useMemo } from 'react'
 
 import {
   Collapsible,
@@ -41,15 +39,9 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { ChatKeyDialog } from '@/features/chat/components/chat-key-dialog'
-import { useActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
+import { useChatLaunch } from '@/features/chat/hooks/use-chat-launch'
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
-import {
-  chatLinkRequiresApiKey,
-  resolveChatUrl,
-  type ChatPreset,
-} from '@/features/chat/lib/chat-links'
-import { handleServerError } from '@/lib/handle-server-error'
+import type { ChatPreset } from '@/features/chat/lib/chat-links'
 
 import { normalizeHref } from '../lib/url-utils'
 import type { NavChatPresets } from '../types'
@@ -160,66 +152,20 @@ function DropdownPresetItem({
  * Dynamic chat presets navigation item
  */
 export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
-  const { t } = useTranslation()
   const { chatPresets, serverAddress } = useChatPresets()
   const { state, isMobile, setOpenMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
-  const [pending, setPending] = useState<ChatPreset>()
-  const loadingPresetId = pending?.id
+  const {
+    start: handleOpenExternal,
+    dialog: picker,
+    loadingPresetId,
+  } = useChatLaunch(chatPresets, serverAddress, {
+    onOpened: () => setOpenMobile(false),
+  })
 
   const visiblePresets = useMemo(
     () => chatPresets.filter((preset) => preset.type !== 'fluent'),
     [chatPresets]
-  )
-
-  const openClient = useCallback(
-    (preset: ChatPreset, activeKey?: string) => {
-      const url = resolveChatUrl({
-        template: preset.url,
-        apiKey: activeKey,
-        serverAddress,
-      })
-
-      if (!url) {
-        toast.error(t('Invalid chat link. Please contact the administrator.'))
-        return
-      }
-
-      if (typeof window === 'undefined') return
-
-      window.open(url, '_blank', 'noopener')
-      setOpenMobile(false)
-    },
-    [serverAddress, setOpenMobile, t]
-  )
-
-  const handleOpenExternal = (preset: ChatPreset) => {
-    if (preset.type === 'web') return
-    if (!chatLinkRequiresApiKey(preset.url)) return openClient(preset)
-    if (pending) {
-      toast.info(t('Preparing your chat link, please try again in a moment.'))
-      return
-    }
-    setPending(preset)
-  }
-
-  const { picker: prompt } = useActiveChatKey(
-    pending,
-    serverAddress,
-    ({ data, error }) => {
-      setPending(undefined)
-      if (error) handleServerError(error, error.message)
-      else if (pending) openClient(pending, data)
-    }
-  )
-
-  const picker = pending && prompt && (
-    <ChatKeyDialog
-      name={pending.name}
-      choices={prompt.choices}
-      onSelect={prompt.select}
-      onCancel={() => setPending(undefined)}
-    />
   )
 
   const normalizedHref = normalizeHref(href)

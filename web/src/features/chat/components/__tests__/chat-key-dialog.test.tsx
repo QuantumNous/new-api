@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { Row } from '@tanstack/react-table'
 import {
   act,
   render,
@@ -25,11 +26,13 @@ import {
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import * as React from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { ChatPresetsItem } from '@/components/layout/components/chat-presets-item'
 import { SidebarProvider, SidebarMenu } from '@/components/ui/sidebar'
 import { fetchTokenKey, getApiKey, getApiKeys } from '@/features/keys/api'
+import { DataTableRowActions } from '@/features/keys/components/data-table-row-actions'
 import { apiKeySchema, type ApiKey } from '@/features/keys/types'
 
 import {
@@ -37,12 +40,22 @@ import {
   useActiveChatKey,
 } from '../../hooks/use-active-chat-key'
 
+vi.mock('react', async (importOriginal) => {
+  const react = await importOriginal<typeof React>()
+  return { ...react }
+})
+const resolveRealKey = vi.hoisted(() => vi.fn())
+vi.mock('@/features/keys/components/api-keys-provider', () => ({
+  useApiKeys: () => ({ loadingKeys: {}, resolveRealKey }),
+}))
+vi.mock('@/hooks/use-status', () => ({ useStatus: () => ({ status: {} }) }))
 vi.mock('@/features/keys/api', () => ({
   getApiKeys: vi.fn(),
   getApiKey: vi.fn(),
   fetchTokenKey: vi.fn(),
 }))
-vi.mock('@/stores/auth-store', () => ({ useAuthStore: () => 1 }))
+const launch = vi.hoisted(() => ({ server: 'https://example.org', userId: 1 }))
+vi.mock('@/stores/auth-store', () => ({ useAuthStore: () => launch.userId }))
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/react-router')>()),
   useLocation: () => '/chat/0',
@@ -62,9 +75,15 @@ vi.mock('../../hooks/use-chat-presets', () => ({
         name: 'AMA',
         url: 'ama://set-api-key?key={key}',
       },
+      {
+        id: '3',
+        type: 'custom-protocol',
+        name: 'Custom name',
+        url: 'hermes://provider/import?v=1#{hermesConfig}',
+      },
       { id: '2', type: 'custom-protocol', name: 'Help', url: 'demo://help' },
     ],
-    serverAddress: 'https://example.org',
+    serverAddress: launch.server,
   }),
 }))
 
@@ -91,6 +110,8 @@ function page(items: ApiKey[], p = 1, total = items.length) {
 }
 
 beforeEach(() => {
+  launch.server = 'https://example.org'
+  launch.userId = 1
   vi.mocked(getApiKeys).mockReset()
   vi.mocked(getApiKey)
     .mockReset()
@@ -106,7 +127,7 @@ beforeEach(() => {
 function setup() {
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
   const client = new QueryClient()
-  render(
+  const view = () => (
     <QueryClientProvider client={client}>
       <SidebarProvider>
         <SidebarMenu>
@@ -115,7 +136,13 @@ function setup() {
       </SidebarProvider>
     </QueryClientProvider>
   )
-  return { open, user: userEvent.setup(), client }
+  const { rerender } = render(view())
+  return {
+    open,
+    user: userEvent.setup(),
+    client,
+    refresh: () => rerender(view()),
+  }
 }
 
 it('asks before revealing one of two identically named keys on different pages', async () => {
@@ -124,6 +151,7 @@ it('asks before revealing one of two identically named keys on different pages',
     .mockResolvedValueOnce(page([{ ...key, id: 8 }], 2, 2))
   const { user, open, client } = setup()
   await user.click(screen.getByText('Cindy'))
+  await user.click(await screen.findByRole('button', { name: 'Share API key' }))
   expect(await screen.findByRole('dialog')).not.toHaveTextContent(key.key)
   expect(fetchTokenKey).not.toHaveBeenCalled()
   expect(open).not.toHaveBeenCalled()
@@ -134,8 +162,94 @@ it('asks before revealing one of two identically named keys on different pages',
   expect(JSON.stringify(client.getQueriesData({}))).not.toContain('demo-choice')
   vi.mocked(getApiKeys).mockResolvedValue(page([key, { ...key, id: 8 }]))
   await user.click(screen.getByText('Cindy'))
+  await user.click(await screen.findByRole('button', { name: 'Share API key' }))
   expect(await screen.findByRole('dialog')).toBeVisible()
   expect(fetchTokenKey).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['Cindy', 'Cindy'],
+  ['Custom name', 'Hermes'],
+])(
+  'requires explicit consent for %s before reading any key',
+  async (label, app) => {
+    vi.mocked(getApiKeys).mockResolvedValue(page([key]))
+    const { open, user } = setup()
+    await user.click(screen.getByText(label))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent(app)
+    expect(dialog).toHaveTextContent('https://example.org')
+    expect(dialog).not.toHaveTextContent(key.key)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(getApiKeys).not.toHaveBeenCalled()
+    expect(fetchTokenKey).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    await user.click(screen.getByText(label))
+    await user.click(
+      await screen.findByRole('button', { name: 'Share API key' })
+    )
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    expect(open.mock.calls[0][0]).toMatch(
+      new RegExp(`^${app.toLowerCase()}://provider/import`)
+    )
+    expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(7)
+  }
+)
+
+it.each(['server', 'account'])(
+  'cancels the sidebar click on %s change without starting another lookup',
+  async (change) => {
+    vi.mocked(getApiKeys).mockResolvedValue(page([key]))
+    let finish!: () => void
+    vi.mocked(fetchTokenKey).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ success: true, data: { key: 'stale' } })
+      })
+    )
+    const { open, user, refresh } = setup()
+    await user.click(screen.getByText('AMA'))
+    await waitFor(() => expect(fetchTokenKey).toHaveBeenCalledTimes(1))
+    if (change === 'server') launch.server = 'https://new.example.org'
+    else launch.userId = 2
+    refresh()
+    await act(async () => finish())
+    expect(getApiKeys).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
+    await user.click(screen.getByText('AMA'))
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    expect(getApiKeys).toHaveBeenCalledTimes(2)
+  }
+)
+
+it('dismisses approval if the gateway changes before confirmation', async () => {
+  const { user, refresh } = setup()
+  await user.click(screen.getByText('Cindy'))
+  expect(await screen.findByRole('alertdialog')).toBeVisible()
+  launch.server = 'https://new.example.org'
+  refresh()
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(getApiKeys).not.toHaveBeenCalled()
+})
+
+it('requires approval on the key row and shares only the clicked key', async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const user = userEvent.setup()
+  const row = { original: { ...key, id: 42 } } as Row<ApiKey>
+  render(<DataTableRowActions row={row} />)
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  const submenu = await screen.findByRole('menuitem', { name: 'Chat' })
+  act(() => submenu.focus())
+  await user.keyboard('{ArrowRight}')
+  const item = await screen.findByRole('menuitem', { name: 'Cindy' })
+  act(() => item.focus())
+  await user.keyboard('{Enter}')
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('Cindy')
+  expect(resolveRealKey).not.toHaveBeenCalled()
+  expect(fetchTokenKey).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Share API key' }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+  expect(getApiKeys).not.toHaveBeenCalled()
+  expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(42)
 })
 
 it('skips the picker for a single usable key, including other clients', async () => {
@@ -267,6 +381,58 @@ it('ignores a late callback after changing the import server', async () => {
     resolveOld({ success: true, data: { key: 'demo-stale' } })
   )
   expect(onComplete).toHaveBeenCalledExactlyOnceWith({ data: 'sk-demo-choice' })
+})
+
+it('rejects stale completion after commit but before passive cleanup', async () => {
+  vi.mocked(getApiKeys).mockResolvedValue(page([key]))
+  let resolveOld!: () => void
+  vi.mocked(fetchTokenKey).mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolveOld = () => resolve({ success: true, data: { key: 'stale' } })
+    })
+  )
+  // Keep the old request active while React commits the new effect event.
+  const registerPassive = React.useEffect
+  const cleanups: Array<() => void> = []
+  const passive = vi
+    .spyOn(React, 'useEffect')
+    .mockImplementation((effect, deps) =>
+      registerPassive(() => {
+        const cleanup = effect()
+        if (cleanup) {
+          return () => {
+            cleanups.push(cleanup)
+          }
+        }
+      }, deps)
+    )
+  const onComplete = vi.fn()
+  try {
+    const { rerender } = renderHook(
+      (enabled: boolean) =>
+        useActiveChatKey(
+          enabled
+            ? {
+                id: '1',
+                name: 'AMA',
+                type: 'custom-protocol',
+                url: 'ama://set-api-key?key={key}',
+              }
+            : undefined,
+          'https://example.org',
+          onComplete
+        ),
+      { initialProps: true }
+    )
+    await waitFor(() => expect(fetchTokenKey).toHaveBeenCalledTimes(1))
+    rerender(false)
+    expect(cleanups.length).toBeGreaterThan(0)
+    await act(async () => resolveOld())
+    expect(onComplete).not.toHaveBeenCalled()
+  } finally {
+    passive.mockRestore()
+    for (const cleanup of cleanups) cleanup()
+  }
 })
 
 it.each([true, false])(
