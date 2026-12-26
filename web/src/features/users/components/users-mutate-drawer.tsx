@@ -89,7 +89,12 @@ import {
   getGroups,
   getPermissionCatalog,
 } from '../api'
-import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
+import {
+  BINDING_FIELDS,
+  DEFAULT_GROUP,
+  ERROR_MESSAGES,
+  SUCCESS_MESSAGES,
+} from '../constants'
 import {
   userFormSchema,
   type UserFormValues,
@@ -121,9 +126,16 @@ export function UsersMutateDrawer({
   // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
   // routine edits of an administrator do not require step-up verification.
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
+  // Whether the administrator picked a group themselves in create mode.
+  const groupSelected = useRef(false)
+  const activeUpdateId = useRef<number | null>(null)
+
+  useEffect(() => {
+    activeUpdateId.current = open && isUpdate ? (currentRow?.id ?? null) : null
+  }, [open, isUpdate, currentRow])
 
   // Fetch groups
-  const { data: groupsData } = useQuery({
+  const { data: groupsData, isError: groupsError } = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
     staleTime: 5 * 60 * 1000,
@@ -143,25 +155,52 @@ export function UsersMutateDrawer({
     defaultValues: USER_FORM_DEFAULT_VALUES,
   })
 
+  // Reset create state when the drawer opens in create mode. Kept separate
+  // from the update-load effect so a language change does not clear the
+  // administrator's explicit group selection.
+  useEffect(() => {
+    if (!open || isUpdate) return
+    groupSelected.current = false
+    form.reset(USER_FORM_DEFAULT_VALUES)
+  }, [open, isUpdate, form])
+
   // Load existing data when updating
   useEffect(() => {
-    if (open && isUpdate && currentRow) {
-      // For update, fetch fresh data
-      getUser(currentRow.id)
-        .then((result) => {
-          if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
-            form.reset(transformUserToFormDefaults(result.data))
-          } else {
-            handleServerError(result, t('Failed to load'))
-          }
-        })
-        .catch((error) => handleServerError(error, t('Failed to load')))
-    } else if (open && !isUpdate) {
-      // For create, reset to defaults
-      form.reset(USER_FORM_DEFAULT_VALUES)
+    if (!open || !isUpdate || !currentRow) return
+    // For update, fetch fresh data
+    let active = true
+    getUser(currentRow.id)
+      .then((result) => {
+        if (!active) return
+        if (result.success && result.data) {
+          loadedPermissions.current = result.data.admin_permissions
+          form.reset(transformUserToFormDefaults(result.data))
+        } else {
+          handleServerError(result, t('Failed to load'))
+        }
+      })
+      .catch((error) => {
+        if (active) handleServerError(error, t('Failed to load'))
+      })
+    return () => {
+      active = false
     }
   }, [open, isUpdate, currentRow, form, t])
+
+  // Preselect the default group only after the loaded catalog confirms it, so
+  // create requests never submit an unverified or unavailable group. An
+  // explicit choice is left alone so a stale group is rejected by the server
+  // instead of silently falling back to the default group.
+  useEffect(() => {
+    if (!open || isUpdate || !groupsData || groupSelected.current) return
+    const loadedGroups = groupsError ? [] : groupsData.data || []
+    const automaticGroup = loadedGroups.includes(DEFAULT_GROUP)
+      ? DEFAULT_GROUP
+      : ''
+    if (form.getValues('group') !== automaticGroup) {
+      form.setValue('group', automaticGroup)
+    }
+  }, [open, isUpdate, groupsData, groupsError, form])
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
@@ -262,15 +301,22 @@ export function UsersMutateDrawer({
 
   const refreshUserData = async () => {
     if (!currentRow) return
+    const targetId = currentRow.id
     try {
-      const result = requireServerSuccess(await getUser(currentRow.id))
-      if (result.success && result.data) {
+      const result = requireServerSuccess(await getUser(targetId))
+      if (
+        activeUpdateId.current === targetId &&
+        result.success &&
+        result.data
+      ) {
         loadedPermissions.current = result.data.admin_permissions
         form.reset(transformUserToFormDefaults(result.data))
       }
       triggerRefresh()
     } catch (error) {
-      handleServerError(error, t('Failed to load'))
+      if (activeUpdateId.current === targetId) {
+        handleServerError(error, t('Failed to load'))
+      }
     }
   }
 
@@ -424,94 +470,104 @@ export function UsersMutateDrawer({
                 />
               </SideDrawerSection>
 
-              {/* Group & Quota Settings (Update only) */}
-              {isUpdate && (
-                <SideDrawerSection>
-                  <h3 className='text-sm font-medium'>{t('Group & Quota')}</h3>
+              {/* Group & Quota Settings */}
+              <SideDrawerSection>
+                <h3 className='text-sm font-medium'>
+                  {isUpdate ? t('Group & Quota') : t('Group')}
+                </h3>
 
-                  <FormField
-                    control={form.control}
-                    name='group'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Group')}</FormLabel>
-                        <FormControl>
-                          <Combobox
-                            options={groups.map((group) => ({
-                              value: group,
-                              label: group,
-                            }))}
-                            onValueChange={field.onChange}
-                            value={field.value}
-                            className='w-full'
-                            placeholder={t('Select a group')}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+                <FormField
+                  control={form.control}
+                  name='group'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Group')}</FormLabel>
+                      <FormControl>
+                        <Combobox
+                          options={groups.map((group) => ({
+                            value: group,
+                            label: group,
+                          }))}
+                          onValueChange={(value) => {
+                            groupSelected.current = true
+                            field.onChange(value)
+                          }}
+                          value={field.value}
+                          className='w-full'
+                          placeholder={t('Select a group')}
+                          aria-label={t('Group')}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-                  <FormField
-                    control={form.control}
-                    name='quota_dollars'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          {t('Remaining Quota ({{currency}})', {
-                            currency: currencyLabel,
-                          })}
-                        </FormLabel>
-                        <div className='flex gap-2'>
+                {isUpdate && (
+                  <>
+                    <FormField
+                      control={form.control}
+                      name='quota_dollars'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>
+                            {t('Remaining Quota ({{currency}})', {
+                              currency: currencyLabel,
+                            })}
+                          </FormLabel>
+                          <div className='flex gap-2'>
+                            <FormControl>
+                              <Input
+                                value={
+                                  tokensOnly
+                                    ? String(field.value || 0)
+                                    : (field.value || 0).toFixed(6)
+                                }
+                                readOnly
+                                className='flex-1'
+                              />
+                            </FormControl>
+                            <Button
+                              type='button'
+                              variant='outline'
+                              onClick={() => setQuotaDialogOpen(true)}
+                            >
+                              <Pencil className='mr-1 h-4 w-4' />
+                              {t('Adjust Quota')}
+                            </Button>
+                          </div>
+                          <FormDescription>
+                            {formatQuota(
+                              parseQuotaFromDollars(field.value || 0)
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    <FormField
+                      control={form.control}
+                      name='remark'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Remark')}</FormLabel>
                           <FormControl>
-                            <Input
-                              value={
-                                tokensOnly
-                                  ? String(field.value || 0)
-                                  : (field.value || 0).toFixed(6)
-                              }
-                              readOnly
-                              className='flex-1'
+                            <Textarea
+                              {...field}
+                              placeholder={t(
+                                'Admin notes (only visible to admins)'
+                              )}
+                              rows={3}
                             />
                           </FormControl>
-                          <Button
-                            type='button'
-                            variant='outline'
-                            onClick={() => setQuotaDialogOpen(true)}
-                          >
-                            <Pencil className='mr-1 h-4 w-4' />
-                            {t('Adjust Quota')}
-                          </Button>
-                        </div>
-                        <FormDescription>
-                          {formatQuota(parseQuotaFromDollars(field.value || 0))}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name='remark'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Remark')}</FormLabel>
-                        <FormControl>
-                          <Textarea
-                            {...field}
-                            placeholder={t(
-                              'Admin notes (only visible to admins)'
-                            )}
-                            rows={3}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </SideDrawerSection>
-              )}
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </>
+                )}
+              </SideDrawerSection>
 
               {canEditAdminPermissions &&
                 targetIsAdmin &&
