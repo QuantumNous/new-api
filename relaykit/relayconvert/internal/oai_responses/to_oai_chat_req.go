@@ -272,7 +272,9 @@ func validateResponsesItemBreakpoints(item map[string]any, field string, index i
 			continue
 		}
 		partType, _ := part["type"].(string)
-		if key == "output" && !slices.Contains([]string{"input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video"}, partType) {
+		// Tool output may also be plain application JSON. Only interpret the
+		// field as a breakpoint on recognized protocol parts, including refusal.
+		if key == "output" && !slices.Contains([]string{"input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal"}, strings.TrimSpace(partType)) {
 			continue
 		}
 		path := fmt.Sprintf("%s[%d].%s[%d]", field, index, key, i)

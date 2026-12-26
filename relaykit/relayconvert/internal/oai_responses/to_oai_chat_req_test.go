@@ -128,6 +128,11 @@ func TestResponsesRequestToChatCompletionsRequestCacheBreakpoints(t *testing.T) 
 			request: `{"instructions":"{\"prompt_cache_breakpoint\":{}}","input":"prompt_cache_breakpoint","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"prompt_cache_breakpoint":{"type":"string"}}}}]}`,
 		},
 		{
+			name:     "a refusal is a protocol part but cannot carry a tool output breakpoint",
+			request:  `{"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"refusal","refusal":"no","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			wantPath: "input[0].output[0].prompt_cache_breakpoint",
+		},
+		{
 			name:    "arbitrary JSON tool output",
 			request: `{"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"record","prompt_cache_breakpoint":{}}]}]}`,
 		},
