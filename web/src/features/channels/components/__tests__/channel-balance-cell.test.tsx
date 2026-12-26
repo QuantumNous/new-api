@@ -140,7 +140,7 @@ test('an unlimited balance says so', async () => {
   expect(await screen.findByText('Unlimited')).toBeInTheDocument()
 })
 
-test('a balance of limits only shows its fullest limit, and the hover lists every limit, the update time and the last error', async () => {
+test('a balance of limits only shows what is left of its fullest limit beside how much is used, and the hover lists every limit, the update time and the last error', async () => {
   const user = userEvent.setup()
   renderCell(
     pluginChannel('with-balance', {
@@ -155,11 +155,13 @@ test('a balance of limits only shows its fullest limit, and the hover lists ever
     })
   )
 
-  const badge = (await screen.findByText('90% used')).parentElement
+  expect(await screen.findByText('90% used')).toBeInTheDocument()
+
+  const badge = (await screen.findByText('10% left')).parentElement
   expect(badge).toHaveClass('text-destructive')
   expect(badge?.querySelector('svg')).not.toBeNull()
 
-  await user.hover(screen.getByText('90% used'))
+  await user.hover(screen.getByText('10% left'))
   expect(await screen.findByText(/^5-hour: 45 \/ 50 requests$/)).toBeVisible()
   expect(screen.getByText(/^Weekly: 10 \/ 100$/)).toBeVisible()
   expect(screen.getByText(/^Last updated:/)).toBeVisible()

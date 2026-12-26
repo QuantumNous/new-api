@@ -104,6 +104,7 @@
     "{{name}}: {{reason}}": "{{name}}: {{reason}}",
     "{{on}} of {{total}} on": "{{on}} of {{total}} on",
     "{{operation}} (ID: {{id}})": "{{operation}} (ID: {{id}})",
+    "{{percent}}% left": "{{percent}}% left",
     "{{percent}}% OFF": "{{percent}}% OFF",
     "{{percent}}% used": "{{percent}}% used",
     "{{processed}} of {{total}} log entries processed.": "{{processed}} of {{total}} log entries processed.",
