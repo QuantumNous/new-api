@@ -61,6 +61,14 @@ export function getLogCsvRow(
   t: Translate
 ): string[] {
   const other = parseLogOther(log.other ?? '')
+  const ms = other?.ut
+  const seconds =
+    other?.task_sync === true &&
+    typeof ms === 'number' &&
+    Number.isFinite(ms) &&
+    ms > 0
+      ? ms / 1000
+      : (log.use_time ?? 0)
   const usage = isDisplayableLogType(log.type)
   const cacheWrite =
     (other?.cache_creation_tokens_5m ?? 0) +
@@ -87,7 +95,7 @@ export function getLogCsvRow(
     usage ? String(other?.cache_tokens ?? 0) : '',
     usage ? String(cacheWrite) : '',
     usage ? formatLogQuota(log.quota ?? 0) : '',
-    isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
+    isTimingLogType(log.type) ? `${seconds}s` : '',
     log.ip ?? '',
     log.request_id ?? '',
     renderLogContent(other, t) ?? log.content ?? '',
