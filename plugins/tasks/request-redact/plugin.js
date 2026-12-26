@@ -10,7 +10,7 @@ export const meta = {
     en: "Replaces personal information and keys in request text before it is sent",
     zh: "发送前替换请求文本中的个人信息和密钥",
   },
-  version: "1.0.0",
+  version: "1.0.1",
   author: { name: "QuantumNous" },
   configSchema: {
     type: "object",
@@ -358,7 +358,7 @@ function activeRules(config) {
     let regex;
     try {
       regex = new RegExp(source, flags);
-    } catch (error) {
+    } catch {
       throw new Error('Rule "' + id + '" has an invalid regular expression');
     }
     rules.push({

@@ -6,7 +6,7 @@ export const meta = {
     en: "Rejects requests whose text matches a keyword or regular expression",
     zh: "拒绝文本命中关键词或正则表达式的请求",
   },
-  version: "1.0.0",
+  version: "1.0.1",
   author: { name: "QuantumNous" },
   configSchema: {
     type: "object",
@@ -319,7 +319,7 @@ function compileRule(rule, id) {
   }
   try {
     return { id: id, regex: new RegExp(source, insensitive ? "i" : "") };
-  } catch (error) {
+  } catch {
     throw new Error('Rule "' + id + '" has an invalid regular expression');
   }
 }
