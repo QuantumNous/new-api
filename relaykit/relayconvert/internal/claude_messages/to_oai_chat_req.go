@@ -3,6 +3,7 @@ package claudemessages
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -49,8 +50,6 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 
 	isOpenRouter := convmeta.OptionsOf(info).OpenRouterDialect
-	// System and message blocks must follow the same upstream dialect.
-	keepCacheControl := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
 	if isOpenRouter {
 		if effort := claudeRequest.GetEfforts(); effort != "" {
 			effortBytes, _ := kitutil.Marshal(effort)
@@ -131,7 +130,12 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				openAIMessage := dto.Message{
 					Role: "system",
 				}
-				if keepCacheControl {
+				// OpenRouter translates block hints for multiple providers. Keep
+				// the legacy string shape for unmarked non-Claude system prompts.
+				if isOpenRouter && (strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude") ||
+					slices.ContainsFunc(systems, func(part dto.ClaudeMediaMessage) bool {
+						return len(part.CacheControl) > 0
+					})) {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
 						message := dto.MediaContent{
@@ -183,7 +187,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				switch mediaMsg.Type {
 				case "text", "input_text":
 					message := dto.MediaContent{Type: "text", Text: mediaMsg.GetText()}
-					if keepCacheControl {
+					if isOpenRouter {
 						message.CacheControl = mediaMsg.CacheControl
 					}
 					mediaMessages = append(mediaMessages, message)

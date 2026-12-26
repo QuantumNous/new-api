@@ -12,7 +12,7 @@ import (
 )
 
 func TestClaudeChatCacheControlByUpstream(t *testing.T) {
-	const marker = `{"type":"ephemeral"}`
+	const marker = `{"type":"ephemeral","ttl":"5m"}`
 	req := dto.ClaudeRequest{
 		Model:    "claude-test",
 		Metadata: []byte(`{"user_id":"user-123"}`),
@@ -28,7 +28,10 @@ func TestClaudeChatCacheControlByUpstream(t *testing.T) {
 	}{
 		{"plain Chat", "gpt-4o", false, false},
 		{"Claude name alone", "anthropic/claude-sonnet-4", false, false},
-		{"OpenRouter other model", "openai/gpt-4o", true, false},
+		{"OpenRouter Qwen", "qwen/qwen3-coder-plus", true, true},
+		{"OpenRouter Gemini", "google/gemini-2.5-pro", true, true},
+		{"OpenRouter GPT", "openai/gpt-5.6", true, true},
+		{"strict Chat", "glm-5.2", false, false},
 		{"OpenRouter Claude", "anthropic/claude-sonnet-4", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,6 +56,17 @@ func TestClaudeChatCacheControlByUpstream(t *testing.T) {
 			assert.Empty(t, parts[1].CacheControl)
 		})
 	}
+}
+
+func TestOpenRouterUnmarkedSystemKeepsString(t *testing.T) {
+	meta := &convmeta.Values{ChannelMetaAttached: true, UpstreamModelName: "qwen/qwen3-coder-plus", Options: &convmeta.Options{OpenRouterDialect: true}}
+	req := dto.ClaudeRequest{Model: "qwen/qwen3-coder-plus", System: []dto.ClaudeMediaMessage{
+		{Type: "text", Text: lo.ToPtr("one")}, {Type: "text", Text: lo.ToPtr(" two")},
+	}}
+	got, err := ClaudeMessagesRequestToOpenAIChat(t.Context(), req, meta)
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	assert.Equal(t, "one two", got.Messages[0].Content)
 }
 
 func TestClaudeMessagesRequestToOpenAIChatToolResultContent(t *testing.T) {
