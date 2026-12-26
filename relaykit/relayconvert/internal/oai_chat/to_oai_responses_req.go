@@ -100,11 +100,9 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 	customCallIDs := make(map[string]struct{})
 
-	// instructions is a string. If a system block is marked, keep the whole
-	// instruction sequence in input so boundaries and relative order survive.
+	// Lifting a later instruction ahead of any breakpoint changes the prefix.
 	keepInstructions := slices.ContainsFunc(req.Messages, func(msg dto.Message) bool {
-		role := strings.TrimSpace(msg.Role)
-		return (role == "system" || role == "developer") && oaicache.BreakpointIndex(msg.Content) >= 0
+		return oaicache.BreakpointIndex(msg.Content) >= 0
 	})
 	for index, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)

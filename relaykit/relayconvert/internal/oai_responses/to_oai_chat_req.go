@@ -197,7 +197,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// Chat Completions requires the tool messages answering one assistant tool_calls
 		// batch to stay contiguous, so media hoisted out of tool output items is
 		// held back and emitted as a single user message once the batch ends.
-		var pendingMedia []any
+		var history responsesChatHistory
 		var pendingReasoning, assistantReasoning strings.Builder
 		for index, item := range items {
 			if err := validateResponsesItemBreakpoints(item, "input", index); err != nil {
@@ -208,16 +208,16 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 				appendSeparatedText(&pendingReasoning, responsesReasoningItemText(item))
 				continue
 			}
-			if len(pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
-				messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
-				pendingMedia = nil
+			if len(history.pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
+				messages = append(messages, dto.Message{Role: "user", Content: history.pendingMedia})
+				history.pendingMedia = nil
 			}
-			nextMessages, media, err := responsesInputItemToChatMessages(ctx, item, messages)
+			nextMessages, media, err := history.appendItem(ctx, item, messages)
 			if err != nil {
 				return nil, err
 			}
 			messages = nextMessages
-			pendingMedia = append(pendingMedia, media...)
+			history.pendingMedia = append(history.pendingMedia, media...)
 			// A tool call can follow assistant text from the same turn. Never
 			// carry pending reasoning past a user message or tool output.
 			if itemType == responsesInputTypeFunctionCall || itemType == responsesInputTypeCustomToolCall {
@@ -238,8 +238,8 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 				pendingReasoning.Reset()
 			}
 		}
-		if len(pendingMedia) > 0 {
-			messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
+		if len(history.pendingMedia) > 0 {
+			messages = append(messages, dto.Message{Role: "user", Content: history.pendingMedia})
 		}
 		return messages, nil
 	default:
@@ -299,10 +299,17 @@ func responsesReasoningItemText(item map[string]any) string {
 	return text.String()
 }
 
-// responsesInputItemToChatMessages appends the Chat messages for one Responses input item.
+// A breakpoint must still describe the same prefix after earlier items
+// have been converted. Chat can defer tool media or omit unsupported files.
+type responsesChatHistory struct {
+	pendingMedia []any
+	omittedFile  bool
+}
+
+// appendItem appends the Chat messages for one Responses input item.
 // The second result carries media content parts hoisted out of a tool output item,
 // already in Chat shape; the caller decides where that user message lands.
-func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
+func (history *responsesChatHistory) appendItem(ctx context.Context, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
 	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 	switch itemType {
 	case responsesInputTypeFunctionCall:
@@ -320,6 +327,9 @@ func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, 
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
 		if oaicache.BreakpointIndex(item["output"], "input_text", "text") >= 0 {
+			if len(history.pendingMedia) > 0 {
+				return nil, nil, fmt.Errorf("cannot defer earlier tool media past prompt_cache_breakpoint")
+			}
 			blocks, _ := item["output"].([]any)
 			for _, raw := range blocks {
 				part, _ := raw.(map[string]any)
@@ -327,13 +337,13 @@ func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, 
 					return nil, nil, fmt.Errorf("marked tool output must contain text only")
 				}
 			}
-			content, err := responsesInputContentToChatContent(ctx, blocks)
+			content, err := history.convertContent(ctx, blocks)
 			if err != nil {
 				return nil, nil, err
 			}
 			return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), nil, nil
 		}
-		content, media := responsesToolOutputToChat(ctx, item["output"])
+		content, media := history.convertToolOutput(ctx, item["output"])
 		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), media, nil
 	}
 
@@ -345,14 +355,14 @@ func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, 
 	if role == "" {
 		role = "user"
 	}
-	content, err := responsesInputContentToChatContent(ctx, item["content"])
+	content, err := history.convertContent(ctx, item["content"])
 	if err != nil {
 		return nil, nil, err
 	}
 	return append(messages, dto.Message{Role: role, Content: content}), nil, nil
 }
 
-func responsesInputContentToChatContent(ctx context.Context, content any) (any, error) {
+func (history *responsesChatHistory) convertContent(ctx context.Context, content any) (any, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -361,19 +371,19 @@ func responsesInputContentToChatContent(ctx context.Context, content any) (any, 
 	case string:
 		return value, nil
 	case []any:
-		return responsesContentPartsToChatContent(ctx, value)
+		return history.convertParts(ctx, value)
 	case []map[string]any:
 		parts := make([]any, 0, len(value))
 		for _, part := range value {
 			parts = append(parts, part)
 		}
-		return responsesContentPartsToChatContent(ctx, parts)
+		return history.convertParts(ctx, parts)
 	default:
 		return content, nil
 	}
 }
 
-func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, error) {
+func (history *responsesChatHistory) convertParts(ctx context.Context, parts []any) (any, error) {
 	chatParts := make([]any, 0, len(parts))
 	var textOnly strings.Builder
 	onlyText := true
@@ -416,6 +426,7 @@ func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, 
 					Severity: types.ConversionDiagnosticError,
 				})
 				droppedFile = true
+				history.omittedFile = true
 				continue
 			}
 			chatParts = append(chatParts, chatPart)
@@ -437,6 +448,9 @@ func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, 
 			continue
 		}
 		if mark := part["prompt_cache_breakpoint"]; mark != nil {
+			if history.omittedFile {
+				return nil, fmt.Errorf("cannot omit an input_file before prompt_cache_breakpoint")
+			}
 			onlyText = false
 			chatParts[len(chatParts)-1].(map[string]any)["prompt_cache_breakpoint"] = mark
 		}
@@ -760,12 +774,12 @@ func responseToolOutputToChatContent(value any) any {
 	}
 }
 
-// responsesToolOutputToChat maps a function_call_output payload onto Chat Completions, where a
+// convertToolOutput maps a function_call_output payload onto Chat Completions, where a
 // tool message may only carry text. A Responses content-part array keeps its text on the tool
 // message and returns the media parts in Chat shape for the caller to hoist into a user message;
 // stringifying them instead would hand base64 image data to the upstream text tokenizer. Any
 // other payload shape (string, object, plain JSON array) keeps the historical stringified form.
-func responsesToolOutputToChat(ctx context.Context, value any) (any, []any) {
+func (history *responsesChatHistory) convertToolOutput(ctx context.Context, value any) (any, []any) {
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
 		return responseToolOutputToChatContent(value), nil
@@ -799,7 +813,7 @@ func responsesToolOutputToChat(ctx context.Context, value any) (any, []any) {
 		return strings.Join(texts, "\n"), nil
 	}
 
-	converted, err := responsesContentPartsToChatContent(ctx, mediaParts)
+	converted, err := history.convertParts(ctx, mediaParts)
 	if err != nil {
 		return responseToolOutputToChatContent(value), nil
 	}

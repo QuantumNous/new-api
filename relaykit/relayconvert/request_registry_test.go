@@ -42,6 +42,41 @@ func TestOpenAICacheBreakpointRoundTrip(t *testing.T) {
 	assert.JSONEq(t, string(want), string(got))
 }
 
+func TestOpenAICachePrefixOrder(t *testing.T) {
+	var chat dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[
+		{"role":"user","content":[{"type":"text","text":"start","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"assistant","content":"reply"},{"role":"system","content":"later"}]}`), &chat))
+	res, err := ChatCompletionsRequestToResponsesRequest(&chat)
+	require.NoError(t, err)
+	assert.Empty(t, res.Instructions)
+	assert.JSONEq(t, `[{"role":"user","content":[{"type":"input_text","text":"start","prompt_cache_breakpoint":{"mode":"explicit"}}]},
+		{"role":"assistant","content":"reply"},{"role":"system","content":"later"}]`, string(res.Input))
+}
+
+func TestResponsesCachePrefixCannotLoseEarlierMedia(t *testing.T) {
+	const mark = `{"type":"input_text","text":"marked","prompt_cache_breakpoint":{"mode":"explicit"}}`
+	const media = `{"type":"function_call_output","call_id":"a","output":[{"type":"input_image","image_url":"https://example.test/i.png"}]}`
+	for _, tc := range []struct{ name, input string }{
+		{"parallel calls", `[` + media + `,{"type":"function_call_output","call_id":"b","output":[` + mark + `]}]`},
+		{"parallel custom call", `[` + media + `,{"type":"custom_tool_call_output","call_id":"b","output":[` + mark + `]}]`},
+		{"same message", `[{"role":"user","content":[{"type":"input_file"},` + mark + `]}]`},
+		{"earlier message", `[{"role":"user","content":[{"type":"input_file"}]},{"role":"user","content":[` + mark + `]}]`},
+		{"earlier tool result", `[{"type":"function_call_output","call_id":"a","output":[{"type":"input_file"}]},{"role":"user","content":[` + mark + `]}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-5.6", Input: []byte(tc.input)})
+			require.ErrorContains(t, err, "prompt_cache_breakpoint")
+		})
+	}
+	res, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-5.6", Input: []byte(`[{"role":"user","content":[` + mark + `,{"type":"input_file"}]}]`)})
+	require.NoError(t, err)
+	require.Len(t, res.Messages, 1)
+	parts := res.Messages[0].ParseContent()
+	require.Len(t, parts, 1)
+	assert.JSONEq(t, `{"mode":"explicit"}`, string(parts[0].PromptCacheBreakpoint))
+}
+
 func TestOpenAIMarkedImageRoundTrip(t *testing.T) {
 	const mark = `{"mode":"explicit"}`
 	msg := dto.Message{Role: "user", Content: []dto.MediaContent{{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: "https://example.com/ref.png", Detail: "high"}, PromptCacheBreakpoint: []byte(mark)}}}
