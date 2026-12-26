@@ -155,6 +155,12 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 - 用户被禁用期间，其令牌全部不可用，重新启用后恢复；注销或删除用户时，其令牌被删除。
 - 最后使用时间和 IP 每个令牌每分钟最多更新一次；更新失败不影响请求。
 
+## 自定义 OAuth 的用户名映射
+
+如果身份提供商只返回邮箱，可以在用户名字段路径末尾加上 `|@emailLocalPart`。例如，将用户名字段设为 `data.email|@emailLocalPart`，将邮箱字段设为 `data.email`。首次注册时，`Alex.Smith@example.org` 对应的候选用户名为 `alex.smith`，邮箱字段仍保留完整地址。
+
+该选项只处理用户名。邮箱缺失、格式无效、前缀超过 20 字节或用户名已被占用时，沿用自动生成用户名的规则。邮箱本身仍须通过原有的唯一性检查。已有账号不会自动改名，登录和绑定仍使用提供商返回的用户 ID。
+
 ## 临时鉴权流程与二次验证
 
 OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存放在 `auth_flows`。客户端只持有随机 `flow_token`，数据库仅保存 HMAC 摘要；流程具有用途、provider、intent、用户和登录会话绑定，并且只能原子消费一次。OAuth 注册的 affiliate code 也随登录 AuthFlow 保存。
