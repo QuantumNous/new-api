@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -111,6 +112,67 @@ func TestClaudeToChatStreamFinishesOnlyOnConfirmedStop(t *testing.T) {
 	}
 }
 
+func TestClaudeToolCompletionByFormat(t *testing.T) {
+	const (
+		start      = `{"type":"message_start","message":{"id":"msg","model":"claude"}}`
+		call       = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`
+		part       = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":"}}`
+		rest       = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"7}"}}`
+		closeBlock = `{"type":"content_block_stop","index":0}`
+		stop       = `{"type":"message_stop"}`
+	)
+	for _, tc := range []struct {
+		name     string
+		frames   []string
+		complete bool
+	}{
+		{"complete", []string{call, part, rest, closeBlock, stop}, true},
+		{"no parameters", []string{call, closeBlock, stop}, true},
+		{"missing ID", []string{strings.Replace(call, `"id":"t",`, "", 1), closeBlock, stop}, false},
+		{"missing name", []string{strings.Replace(call, `"name":"read",`, "", 1), closeBlock, stop}, false},
+		{"truncated JSON", []string{call, part, closeBlock, stop}, false},
+		{"explicit limit", []string{call, part, closeBlock, `{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`, stop}, false},
+		{"replayed start", []string{call, part, call, rest, closeBlock, stop}, true},
+		{"conflicting start", []string{call, strings.Replace(call, `"id":"t"`, `"id":"other"`, 1), closeBlock, stop}, false},
+		{"unclosed block", []string{call, part, rest, stop}, false},
+		{"bare EOF", []string{call, part, rest, closeBlock}, false},
+	} {
+		for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatGemini} {
+			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
+				stream := NewStream(c, info)
+				require.Nil(t, stream.HandleData(c, info, start))
+				for _, data := range tc.frames {
+					require.Nil(t, stream.HandleData(c, info, data))
+				}
+				_, err := stream.Finish(c, info, nil)
+				require.Nil(t, err)
+				body := w.Body.String()
+				if format == types.RelayFormatGemini {
+					assert.Equal(t, tc.complete, strings.Contains(body, `"functionCall":`), body)
+					assert.Equal(t, tc.complete, strings.Contains(body, `"finishReason":"STOP"`), body)
+					if tc.name == "complete" || tc.name == "replayed start" {
+						assert.Contains(t, body, `"id":7`)
+						assert.Equal(t, 1, strings.Count(body, `"functionCall":`))
+					}
+					if tc.name == "explicit limit" {
+						assert.Contains(t, body, `"finishReason":"MAX_TOKENS"`)
+					}
+				} else {
+					assert.Equal(t, tc.complete, strings.Contains(body, `"finish_reason":"tool_calls"`), body)
+					assert.NotContains(t, body, `"finish_reason":"stop"`)
+					if tc.name == "explicit limit" {
+						assert.Contains(t, body, `"finish_reason":"length"`)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -121,6 +183,30 @@ func TestClaudeChatRejectsLateBlocksBeforeAccounting(t *testing.T) {
 	require.NotNil(t, err)
 	assert.Zero(t, state.ToolUseCount)
 	assert.False(t, info.Generation.HasOutput)
+}
+
+func TestClaudeGeminiHTTPReadFailure(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const frames = `data: {"type":"message_start","message":{"id":"msg","model":"claude"}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_stop"}
+
+`
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatGemini, IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}}
+	resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(frames), iotest.ErrReader(io.ErrUnexpectedEOF)))}
+	_, err := ClaudeStreamHandler(c, resp, info)
+	require.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason)
+	assert.NotNil(t, err)
+	assert.Empty(t, w.Body.String())
 }
 
 func TestClaudeToGeminiStreamViaChat(t *testing.T) {

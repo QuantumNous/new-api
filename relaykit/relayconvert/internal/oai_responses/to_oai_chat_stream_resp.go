@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -847,10 +848,13 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 		resp.Output = output
 		return
 	}
-	if a.ambiguousOutput || len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
+	if a.ambiguousOutput || (status != "" && status != "completed" && status != "incomplete") {
 		return
 	}
-	if status != "" && status != "completed" && status != "incomplete" {
+	// A full terminal list can omit call_id too. Restore identity independently
+	// of whether we can safely recover missing output items.
+	resp.Output = a.restoreCallIDs(resp.Output)
+	if len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
 		return
 	}
 
@@ -886,6 +890,38 @@ func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAI
 	if next == len(resp.Output) && len(merged) > next && !conflictingOutputIDs(merged) {
 		resp.Output = merged
 	}
+}
+
+// Match only by a stable item ID. Positions may shift in a sparse terminal
+// list, and the same function can be called more than once.
+func (a *ResponsesBufferedAccumulator) restoreCallIDs(output []dto.ResponsesOutput) []dto.ResponsesOutput {
+	var restored []dto.ResponsesOutput
+	for i := range output {
+		out := &output[i]
+		if !isResponsesToolOutputType(out.Type) || strings.TrimSpace(out.CallId) != "" {
+			continue
+		}
+		index, ok := a.itemIDToItemIdx[strings.TrimSpace(out.ID)]
+		if !ok {
+			continue
+		}
+		item := a.items[index]
+		if item.Type != out.Type || item.ToolIndex < 0 {
+			continue
+		}
+		tool := a.tools[item.ToolIndex]
+		if tool.CallID == "" || tool.Name != strings.TrimSpace(out.Name) {
+			continue
+		}
+		if restored == nil {
+			restored = slices.Clone(output)
+		}
+		restored[i].CallId = tool.CallID
+	}
+	if restored == nil || conflictingOutputIDs(restored) {
+		return output
+	}
+	return restored
 }
 
 // Item and call IDs have distinct namespaces, but a missing call ID falls
@@ -940,8 +976,7 @@ func (a *ResponsesBufferedAccumulator) recoverableBufferedOutput(out *dto.Respon
 	case responsesOutputTypeReasoning:
 		return len(out.Content) > 0 || len(out.Summary) > 0
 	case responsesOutputTypeFunctionCall:
-		args := kitutil.StringToByteSlice(out.ArgumentsString())
-		return strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(args) == "object" && kitutil.Valid(args)
+		return strings.TrimSpace(out.Name) != "" && sharedopenai.IsToolArgumentObject(out.ArgumentsString())
 	case responsesOutputTypeCustomToolCall:
 		return !a.SkipCustomToolRecovery && strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
 	}

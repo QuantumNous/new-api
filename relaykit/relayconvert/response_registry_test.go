@@ -562,7 +562,7 @@ func TestConvertStreamResponseStatefulDirectResponsesToClaude(t *testing.T) {
 
 func TestConvertResponsesStreamErrorEvents(t *testing.T) {
 	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
-		for _, eventType := range []string{"error", "response.error", "response.failed"} {
+		for _, eventType := range []string{"error", "response.error", "response.failed", "response.cancelled", "response.canceled"} {
 			t.Run(string(target)+"/"+eventType, func(t *testing.T) {
 				state, err := NewResponseStreamState(types.RelayFormatOpenAIResponses, target, ResponseStreamOptions{Model: "gpt-test"})
 				require.NoError(t, err)

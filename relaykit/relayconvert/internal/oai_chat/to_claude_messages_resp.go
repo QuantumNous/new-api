@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/reasonmap"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -20,10 +21,6 @@ func generateStopBlock(index int) *dto.ClaudeResponse {
 		Index: kitutil.GetPointer[int](index),
 	}
 }
-
-// Bound the validation copy of active arguments. Deltas still go to the
-// client as soon as their tool is identifiable.
-const maxToolCallBufferBytes = 8 << 20
 
 func abortClaudeConversion(state *convmeta.ClaudeConvertInfo, message string) []*dto.ClaudeResponse {
 	state.Done = true
@@ -64,11 +61,6 @@ func claudeToolDelta(index int, arguments string) *dto.ClaudeResponse {
 		Type:  "content_block_delta",
 		Delta: &dto.ClaudeMediaMessage{Type: "input_json_delta", PartialJson: &arguments},
 	}
-}
-
-func isToolArgumentObject(arguments string) bool {
-	raw := kitutil.StringToByteSlice(strings.TrimSpace(arguments))
-	return len(raw) >= 2 && raw[0] == '{' && raw[len(raw)-1] == '}' && kitutil.Valid(raw)
 }
 
 // An ID or a previously bound index wins over position. When a provider
@@ -160,13 +152,13 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 		args := call.Function.Arguments
 		// A complete replay is unambiguous. Never reparse the accumulated
 		// prefix for each fragment that happens to look like an object.
-		if tool.ArgumentsClosed && isToolArgumentObject(args) {
+		if tool.ArgumentsClosed && sharedopenai.IsToolArgumentObject(args) {
 			if args != tool.Arguments.String() {
 				return abortClaudeConversion(state, "conflicting tool argument snapshots"), nil
 			}
 			args = ""
 		}
-		if len(args) > maxToolCallBufferBytes-state.ToolBufferBytes {
+		if len(args) > sharedopenai.MaxToolCallBufferBytes-state.ToolBufferBytes {
 			return abortClaudeConversion(state, "tool call arguments exceed the buffer limit"), nil
 		}
 		state.ToolBufferBytes += len(args)
@@ -201,7 +193,7 @@ func closeClaudeBlocks(state *convmeta.ClaudeConvertInfo) []*dto.ClaudeResponse 
 			switch state.FinishReason {
 			case "length", "max_tokens", "content_filter":
 			default:
-				if args := strings.TrimSpace(tool.Arguments.String()); args != "" && !isToolArgumentObject(args) {
+				if args := tool.Arguments.String(); args != "" && !sharedopenai.IsToolArgumentObject(args) {
 					return abortClaudeConversion(state, "tool arguments do not form a JSON object")
 				}
 			}

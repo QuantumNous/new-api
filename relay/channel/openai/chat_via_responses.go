@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -27,16 +28,19 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	defer service.CloseResponseBodyGracefully(resp)
 
-	var responsesResp dto.OpenAIResponsesResponse
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 
-	if apiErr := decodeResponsesResponse(info, resp.StatusCode, body, &responsesResp); apiErr != nil {
+	responsesResp, apiErr := decodeResponsesResponse(info, resp.StatusCode, body)
+	if responsesResp.FailureType() == dto.ResponsesEventCancelled {
+		return nil, cancelledResponsesError()
+	}
+	if apiErr != nil {
 		return nil, apiErr
 	}
-	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
+	responseValue, usage, err := convertResponsesResponseForClient(c, info, responsesResp)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -60,7 +64,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
 	// Only Chat can return a custom invocation and its result as custom.
 	accumulator.SkipCustomToolRecovery = info.RelayFormat != types.RelayFormatOpenAI
-	billing := service.NewResponsesUsageAccumulator(info)
+	billing := service.NewBufferedResponsesUsageAccumulator(info)
 	defer billing.Finish()
 	var finalResponse *dto.OpenAIResponsesResponse
 
@@ -116,6 +120,20 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		}
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
+	observed := billing.FinishBuffered(finalResponse)
+	terminal := finalResponse.Usage
+	if observed.CompletionTokens > 0 && (terminal == nil || terminal.OutputTokens == 0 && terminal.CompletionTokens == 0) {
+		// The accumulator has already applied the terminal snapshot, including
+		// explicit cache resets. Keep its details and project the final counters
+		// into the Responses fields even when they were estimated locally.
+		terminal = dto.MergeUsageNonZero(terminal, observed)
+		terminal.InputTokens = observed.PromptTokens
+		terminal.OutputTokens = observed.CompletionTokens
+		finalResponse.Usage = terminal
+		if billing.OutputEstimated {
+			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		}
+	}
 
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)
 	if err != nil {
@@ -130,8 +148,16 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	return usage, nil
 }
 
+// A cancelled generation must not be restarted on another channel.
+func cancelledResponsesError() *types.NewAPIError {
+	return types.NewOpenAIError(fmt.Errorf("upstream response cancelled"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+}
+
 func responsesStreamAPIError(event *dto.ResponsesStreamResponse) *types.NewAPIError {
 	kind := event.FailureType()
+	if kind == dto.ResponsesEventCancelled {
+		return cancelledResponsesError()
+	}
 	detail := types.OpenAIError{Code: event.Code, Message: event.Message, Param: event.Param}
 	if event.Response != nil {
 		if nested := event.Response.GetOpenAIError(); nested != nil && (nested.Type != "" || nested.Message != "") {
@@ -275,6 +301,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				failedUsage = streamResp.Response.Usage
 			}
 			streamErr = responsesStreamAPIError(streamResp)
+			// The accumulator already recorded this terminal. Stop(err) would
+			// overwrite cancellation with a transport failure.
+			if info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCancelled) {
+				sr.Done()
+				return
+			}
 			stopStream(sr, streamErr)
 			return
 		}
@@ -295,7 +327,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	info.StreamStatus.RequireTerminal()
 
 	if streamErr != nil {
-		if !upstreamFailed || state.UsageText() == "" {
+		// UsageText may be populated by an intermediate Chat step while the
+		// final protocol (e.g. Gemini) has not emitted a single candidate.
+		if !upstreamFailed || !sentClientOutput || state.UsageText() == "" {
 			if sentClientOutput {
 				// A role-only event commits the stream but is not billable output.
 				// Keep the failure/refund path without retrying a started response.

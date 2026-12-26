@@ -612,6 +612,11 @@ func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFo
 	for i, step := range steps {
 		if step.NewStreamState != nil {
 			stepStates[i] = step.NewStreamState(options)
+			if gemini, ok := stepStates[i].(*oaichat.ChatToGeminiStreamState); ok {
+				// Claude owns the tool block boundaries. Its Chat step validates
+				// them and emits tool_calls only for a confirmed invocation.
+				gemini.RequireToolFinish = from == types.RelayFormatClaude
+			}
 		}
 		resultSteps = append(resultSteps, ResponseStep{
 			Converter: step.ID,

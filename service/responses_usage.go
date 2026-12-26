@@ -22,13 +22,30 @@ type ResponsesUsageAccumulator struct {
 	info       *relaycommon.RelayInfo
 	usage      *dto.Usage
 	outputText strings.Builder
+	buffered   *bufferedResponseDeltas
 	tools      responsesToolUsage
 	started    bool
 	finished   bool
+	// OutputEstimated distinguishes a local stream count from a reported
+	// snapshot when the terminal response omitted usage.
+	OutputEstimated bool
 }
 
 func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
 	return &ResponsesUsageAccumulator{info: info, usage: &dto.Usage{}}
+}
+
+// Buffered streams can supply answer text only in output_item.done. Keep the
+// other generated deltas separate so replacing the answer never loses them.
+type bufferedResponseDeltas struct {
+	reasoning strings.Builder
+	other     strings.Builder
+}
+
+func NewBufferedResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
+	a := NewResponsesUsageAccumulator(info)
+	a.buffered = &bufferedResponseDeltas{}
+	return a
 }
 
 // Decode 先记录原始 Responses 事件再交给转换器。WebSocket 已解析外层信封，
@@ -282,18 +299,29 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	if responsesRejected(event.Response) {
 		a.info.PerformanceBusinessRejection = true
 	}
-	switch event.Type {
-	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
-		if event.Response != nil && a.outputText.Len() == 0 {
+	if event.IsTerminal() {
+		if event.Response != nil && a.outputText.Len() == 0 && (a.buffered == nil || event.IsFailure() && a.buffered.reasoning.Len() == 0) {
 			// Some upstreams carry the output only on the terminal event.
 			a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
 		}
 		a.tools.observeTerminal(a.info, event.Response, raw)
-	case "response.output_text.delta", "response.function_call_arguments.delta",
-		"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
-		// Every delta kind here is generated output that upstream bills as
-		// output tokens, so all of them feed the missing-usage estimate.
+		return
+	}
+	switch event.Type {
+	case "response.output_text.delta":
 		a.outputText.WriteString(event.Delta)
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		if a.buffered != nil {
+			a.buffered.reasoning.WriteString(event.Delta)
+		} else {
+			a.outputText.WriteString(event.Delta)
+		}
+	case "response.function_call_arguments.delta", "response.refusal.delta":
+		if a.buffered != nil {
+			a.buffered.other.WriteString(event.Delta)
+		} else {
+			a.outputText.WriteString(event.Delta)
+		}
 	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
 		item := event.Item
 		if item != nil && item.ID == "" && event.ItemID != "" {
@@ -311,6 +339,13 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 
 // Finish 为断流等缺少输出计数的情况补算已收到的内容。估算只用于计费，不改写上游事件。
 func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
+	return a.FinishBuffered(nil)
+}
+
+// FinishBuffered uses the assembled output only for a missing-usage estimate.
+// A message can arrive solely in output_item.done, or in both deltas and done.
+// Keep raw counters and tool accounting independent of the converted response.
+func (a *ResponsesUsageAccumulator) FinishBuffered(buffered *dto.OpenAIResponsesResponse) *dto.Usage {
 	if a.finished {
 		return a.usage
 	}
@@ -321,8 +356,19 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 		a.tools.images.Commit(a.info)
 	}
 	if a.usage.CompletionTokens == 0 {
-		if output := a.outputText.String(); output != "" {
+		output := a.outputText.String()
+		if d := a.buffered; d != nil {
+			if answer := relayconvert.ExtractAssistantTextFromResponses(buffered); answer != "" {
+				output = answer
+			}
+			if output == "" && d.reasoning.Len() == 0 {
+				output = relayconvert.ExtractReasoningTextFromResponses(buffered)
+			}
+			output = d.reasoning.String() + output + d.other.String()
+		}
+		if output != "" {
 			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)
+			a.OutputEstimated = true
 			if native, ok := usageFromBillingUsage(a.usage); ok {
 				a.usage.BillingUsage = native.BillingUsage
 			}
@@ -347,7 +393,11 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	if info == nil || info.StreamStatus == nil || event == nil {
 		return
 	}
-	if event.IsFailure() {
+	if kind := event.FailureType(); kind != "" {
+		if kind == dto.ResponsesEventCancelled {
+			info.StreamStatus.MarkCancelled()
+			return
+		}
 		code, errorType := event.Code, ""
 		if event.Response != nil {
 			if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil {
@@ -368,8 +418,6 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 			reason = event.Response.IncompleteDetails.Reason
 		}
 		info.StreamStatus.MarkIncomplete(reason)
-	case event.Type == "response.cancelled" || event.Type == "response.canceled" || responseStatus == "cancelled":
-		info.StreamStatus.MarkCancelled()
 	case event.Type == "response.completed" || event.Type == "response.done" || responseStatus == "completed":
 		info.StreamStatus.MarkCompleted()
 	}

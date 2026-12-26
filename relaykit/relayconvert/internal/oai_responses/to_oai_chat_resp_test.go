@@ -109,6 +109,11 @@ func TestResponsesReasoningIsNotChatContent(t *testing.T) {
 			},
 		},
 		{
+			name: "answer and reasoning", status: "completed", finish: "stop",
+			wantText: "answer", wantEstimate: "answer",
+			extra: []dto.ResponsesOutput{{Type: responsesOutputTypeMessage, Role: "assistant", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "answer"}}}},
+		},
+		{
 			name: "fallback text", status: "completed", finish: "stop",
 			wantText: "answer", wantEstimate: "reasoning marker\n\nplananswer",
 			extra: []dto.ResponsesOutput{
@@ -555,6 +560,10 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 	incomplete.Status = "incomplete"
 	broken := tool
 	broken.Arguments = []byte(`"{"`)
+	nonJSONSpace := tool
+	nonJSONSpace.Arguments = []byte(`"\u00a0{}\u00a0"`)
+	jsonSpace := tool
+	jsonSpace.Arguments = []byte(`" \t{}\r\n"`)
 	for _, tc := range []struct {
 		name           string
 		last           dto.ResponsesOutput
@@ -569,6 +578,8 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 		{"unidentified terminal", tool, []dto.ResponsesOutput{unknown}, []dto.ResponsesOutput{unknown}},
 		{"unfinished tool without terminal items", incomplete, nil, []dto.ResponsesOutput{msg}},
 		{"invalid arguments without terminal items", broken, nil, []dto.ResponsesOutput{msg}},
+		{"non-JSON whitespace around arguments", nonJSONSpace, nil, []dto.ResponsesOutput{msg}},
+		{"JSON whitespace around arguments", jsonSpace, nil, []dto.ResponsesOutput{msg, jsonSpace}},
 		{"unfinished tool", incomplete, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
 		{"partial arguments", broken, []dto.ResponsesOutput{final}, []dto.ResponsesOutput{final}},
 	} {
@@ -656,6 +667,30 @@ func TestResponsesBufferedAccumulatorPartialTerminalOutput(t *testing.T) {
 		resp := &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`)}
 		acc.SupplementResponseOutput(resp)
 		assert.Equal(t, []dto.ResponsesOutput{tool}, resp.Output)
+	})
+	t.Run("terminal omits a known call id", func(t *testing.T) {
+		acc := NewResponsesBufferedAccumulator()
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(0), Item: &msg})
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemAdded, OutputIndex: intPointer(1), Item: &tool})
+		without := tool
+		without.CallId = ""
+		acc.ProcessEvent(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, OutputIndex: intPointer(1), Item: &without})
+		for _, terminal := range [][]dto.ResponsesOutput{{without}, {msg, without}} {
+			resp := &dto.OpenAIResponsesResponse{Output: terminal}
+			acc.SupplementResponseOutput(resp)
+			assert.Equal(t, []dto.ResponsesOutput{msg, tool}, resp.Output)
+			assert.Empty(t, terminal[len(terminal)-1].CallId)
+		}
+		corrected := tool
+		corrected.CallId = "corrected"
+		resp := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{corrected}}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{msg, corrected}, resp.Output)
+		other := tool
+		other.ID = "different"
+		resp.Output = []dto.ResponsesOutput{without, other}
+		acc.SupplementResponseOutput(resp)
+		assert.Equal(t, []dto.ResponsesOutput{without, other}, resp.Output, "restoration must not duplicate a call ID")
 	})
 	t.Run("effective call IDs collide", func(t *testing.T) {
 		acc := NewResponsesBufferedAccumulator()

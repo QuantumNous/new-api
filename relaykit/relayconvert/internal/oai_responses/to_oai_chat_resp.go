@@ -60,7 +60,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 		return nil, nil, errors.New("response is nil")
 	}
 
-	text := extractOutputText(resp, false)
+	text := ExtractAssistantTextFromResponses(resp)
 	reasoning := ExtractReasoningTextFromResponses(resp)
 
 	usage := UsageFromResponsesUsage(resp.Usage)
@@ -241,6 +241,11 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 	return usage
 }
 
+// ExtractAssistantTextFromResponses excludes reasoning, which can have its own deltas.
+func ExtractAssistantTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return extractOutputText(resp, false)
+}
+
 // ExtractOutputTextFromResponses keeps the full fallback for callers that
 // estimate usage when the upstream omits it.
 func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
@@ -274,7 +279,12 @@ func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoning bool)
 		return sb.String()
 	}
 	for _, out := range resp.Output {
-		if !includeReasoning && out.Type == responsesOutputTypeReasoning {
+		if out.Type == responsesOutputTypeReasoning {
+			if includeReasoning {
+				// Empty terminal streams are reconstructed as summaries. Prefer
+				// reasoning content when both forms describe the same output.
+				appendSeparatedText(&sb, reasoningOutputText(&out))
+			}
 			continue
 		}
 		var outputText strings.Builder
