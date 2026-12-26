@@ -226,7 +226,7 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				dynamicTools = append(dynamicTools, messageTools...)
 			}
 		}
-		if message.Content != nil || (message.Role == "assistant" && message.Refusal != nil) {
+		if message.Content != nil || (message.Refusal != nil && strings.TrimSpace(message.Role) == "assistant") {
 			if message.Name != nil {
 				tokenCountMeta.NameCount++
 				texts = append(texts, *message.Name)
@@ -815,8 +815,15 @@ func (m *Message) IsStringContent() bool {
 // ContentWithRefusal normalizes the two Chat representations for consumers
 // that can carry assistant refusals, without changing the original request.
 func (m *Message) ContentWithRefusal() []MediaContent {
-	parts := m.ParseContent()
-	if m.Role != "assistant" || m.Refusal == nil {
+	if strings.TrimSpace(m.Role) != "assistant" {
+		return m.ParseContent()
+	}
+	// Legacy adaptors forward ParseContent directly. Keep the richer view
+	// separate from their cached content even when they parsed it first.
+	view := *m
+	view.parsedContent = nil
+	parts := view.parseContent(true)
+	if m.Refusal == nil {
 		return parts
 	}
 	for _, part := range parts {
@@ -831,6 +838,10 @@ func (m *Message) ContentWithRefusal() []MediaContent {
 }
 
 func (m *Message) ParseContent() []MediaContent {
+	return m.parseContent(false)
+}
+
+func (m *Message) parseContent(includeRefusal bool) []MediaContent {
 	if m.Content == nil {
 		return nil
 	}
@@ -881,7 +892,7 @@ func (m *Message) ParseContent() []MediaContent {
 		start := len(contentList)
 		switch contentType {
 		case ContentTypeRefusal:
-			if refusal, ok := contentItem["refusal"].(string); ok && m.Role == "assistant" {
+			if refusal, ok := contentItem["refusal"].(string); ok && includeRefusal {
 				contentList = append(contentList, MediaContent{Type: ContentTypeRefusal, Refusal: &refusal})
 			}
 		case ContentTypeText:
@@ -1416,7 +1427,7 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 						text, _ := item["text"].(string)
 						mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: text})
 					case ContentTypeRefusal:
-						if refusal, ok := item["refusal"].(string); ok && input.Role == "assistant" {
+						if refusal, ok := item["refusal"].(string); ok && strings.TrimSpace(input.Role) == "assistant" {
 							mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: refusal})
 						}
 					case "input_image":

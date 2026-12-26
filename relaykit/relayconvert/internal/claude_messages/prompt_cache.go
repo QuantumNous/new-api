@@ -92,14 +92,21 @@ func (target breakpointTarget) markedToolText(prefix *oaicache.Prefix, blocks []
 		return nil
 	}
 	parts := make([]dto.MediaContent, 0, len(blocks))
+	var marked bool
 	for _, block := range blocks {
 		if pendingMedia || (block.Type != "text" && block.Type != "input_text") {
 			prefix.Lose("cache_breakpoint_unrepresentable", "tool_result.content.cache_control", "Chat cannot preserve a nested breakpoint across tool media")
 			return nil
 		}
 		if text := block.GetText(); text != "" {
-			parts = append(parts, dto.MediaContent{Type: dto.ContentTypeText, Text: text, PromptCacheBreakpoint: prefix.Keep(target.marker(block))})
+			mark := prefix.Keep(target.marker(block))
+			marked = marked || len(mark) > 0
+			parts = append(parts, dto.MediaContent{Type: dto.ContentTypeText, Text: text, PromptCacheBreakpoint: mark})
 		}
+	}
+	// Unmarked tool arrays become JSON text on a subsequent hop to Responses.
+	if !marked {
+		return nil
 	}
 	return parts
 }
