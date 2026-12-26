@@ -105,7 +105,7 @@ func UpdateGroupGroupRatioByJSONString(jsonStr string) error {
 }
 
 func CheckGroupRatio(jsonStr string) error {
-	checkGroupRatio := make(map[string]float64)
+	var checkGroupRatio map[string]*float64
 	if err := common.UnmarshalJsonStr(jsonStr, &checkGroupRatio); err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func CheckGroupRatio(jsonStr string) error {
 		return errors.New("group ratio must be a JSON object")
 	}
 	for name, ratio := range checkGroupRatio {
-		if ratio < 0 {
+		if ratio == nil || *ratio < 0 {
 			return errors.New("group ratio must be not less than 0: " + name)
 		}
 	}
@@ -121,7 +121,7 @@ func CheckGroupRatio(jsonStr string) error {
 }
 
 func CheckGroupGroupRatio(jsonStr string) error {
-	checkGroupGroupRatio := make(map[string]map[string]float64)
+	var checkGroupGroupRatio map[string]map[string]*float64
 	if err := common.UnmarshalJsonStr(jsonStr, &checkGroupGroupRatio); err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func CheckGroupGroupRatio(jsonStr string) error {
 			return errors.New("group group ratio must be a JSON object: " + userGroup)
 		}
 		for usingGroup, ratio := range ratios {
-			if ratio < 0 {
+			if ratio == nil || *ratio < 0 {
 				return errors.New("group group ratio must be not less than 0: " + userGroup + "." + usingGroup)
 			}
 		}

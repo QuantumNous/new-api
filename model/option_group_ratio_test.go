@@ -227,6 +227,30 @@ func TestGroupGroupRatioLoadPrefersPrimaryAndSyncsAlias(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 0.7, ratio)
 }
+func TestGroupRatioReloadPreservesValidOverrides(t *testing.T) {
+	db := useRatioOptionTestDB(t, "sqlite")
+	rows := []Option{
+		{Key: groupRatioOptionKey, Value: `{"vip":0.8,"free":0,"bad":-1,"empty":null}`},
+		{Key: groupRatioAliasOptionKey, Value: `{"vip":1}`},
+		{Key: groupGroupRatioOptionKey, Value: `{"vip":{"default":0.5,"free":0,"bad":-1},"old":null}`},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	for range 2 {
+		require.NoError(t, LoadOptionsFromDatabase())
+		assert.JSONEq(t, `{"vip":0.8,"free":0}`, ratio_setting.GroupRatio2JSONString())
+		assert.JSONEq(t, `{"vip":{"default":0.5,"free":0}}`, ratio_setting.GroupGroupRatio2JSONString())
+		assert.JSONEq(t, ratio_setting.GroupRatio2JSONString(), requireOptionMapValue(t, groupRatioAliasOptionKey))
+	}
+	for _, row := range rows {
+		assert.Equal(t, row.Value, requireOptionRowValue(t, db, row.Key))
+	}
+	require.Error(t, UpdateOption(groupGroupRatioOptionKey, rows[2].Value))
+	require.Error(t, UpdateOption(groupRatioOptionKey, `{"vip":null}`))
+	require.NoError(t, db.Model(&Option{}).Where(&Option{Key: groupRatioOptionKey}).Update("value", "{").Error)
+	require.Error(t, LoadOptionsFromDatabase())
+	assert.Equal(t, 0.8, ratio_setting.GetGroupRatio("vip"))
+}
+
 func TestGroupRatioDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -68,8 +69,38 @@ func findRatioOptionSpec(key string) (ratioOptionSpec, bool) {
 	return ratioOptionSpec{}, false
 }
 
-func applyRatioOptionValue(spec ratioOptionSpec, value string) error {
+// Older writers allowed invalid entries alongside valid billing overrides.
+// Recover those overrides only on reload, without rewriting the stored row.
+func storedRatioValue(spec ratioOptionSpec, value string) (string, error) {
+	if err := spec.validate(value); err == nil {
+		return value, nil
+	}
+	var groups map[string]any
+	if err := common.UnmarshalJsonStr(value, &groups); err != nil || groups == nil {
+		return "", fmt.Errorf("%s: expected a JSON object", spec.primaryKey)
+	}
+	for group, entry := range groups {
+		if spec.primaryKey == groupGroupRatioOptionKey {
+			if overrides, ok := entry.(map[string]any); ok {
+				for target, raw := range overrides {
+					if ratio, ok := raw.(float64); !ok || ratio < 0 {
+						delete(overrides, target)
+						common.SysError(common.LogText("skipping invalid ratio in %s for %q.%q", spec.primaryKey, group, target))
+					}
+				}
+				continue
+			}
+		} else if ratio, ok := entry.(float64); ok && ratio >= 0 {
+			continue
+		}
+		delete(groups, group)
+		common.SysError(common.LogText("skipping invalid ratio in %s for %q", spec.primaryKey, group))
+	}
+	encoded, err := common.Marshal(groups)
+	return string(encoded), err
+}
 
+func applyRatioOptionValue(spec ratioOptionSpec, value string) error {
 	if err := spec.apply(value); err != nil {
 		return err
 	}
@@ -289,21 +320,22 @@ func LoadOptionsFromDatabase() error {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
 	}
+	var ratioErr error
 	for _, spec := range ratioOptionSpecs {
 		value, found := ratios[spec.primaryKey]
 		if !found {
 			continue
 		}
-		if err := spec.validate(value); err != nil {
-			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
-			continue
+		value, err := storedRatioValue(spec, value)
+		if err == nil {
+			err = applyRatioOptionValue(spec, value)
 		}
-		if err := applyRatioOptionValue(spec, value); err != nil {
-			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
+		if err != nil {
+			ratioErr = errors.Join(ratioErr, err)
 		}
 	}
 	applyPasskeyDomainOptions(passkeyOptions)
-	return nil
+	return ratioErr
 }
 
 func SyncOptions(frequency int) {
