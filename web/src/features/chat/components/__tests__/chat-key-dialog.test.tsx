@@ -252,6 +252,32 @@ it('requires approval on the key row and shares only the clicked key', async () 
   expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(42)
 })
 
+it.each([1, 2])(
+  'requires a choice when only page %i returned a usable key',
+  async (usablePage) => {
+    // A key on an earlier page can change status without changing totals or IDs.
+    vi.mocked(getApiKeys)
+      .mockResolvedValueOnce(
+        page([{ ...key, status: usablePage === 1 ? 1 : 2 }], 1, 2)
+      )
+      .mockResolvedValueOnce(
+        page([{ ...key, id: 8, status: usablePage === 2 ? 1 : 2 }], 2, 2)
+      )
+    const { open, user } = setup()
+    await user.click(screen.getByText('AMA'))
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    expect(getApiKey).not.toHaveBeenCalled()
+    expect(fetchTokenKey).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    const id = usablePage === 1 ? 7 : 8
+    await user.click(
+      screen.getByRole('button', { name: new RegExp(`Work.*Team.*#${id}`) })
+    )
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    expect(fetchTokenKey).toHaveBeenCalledExactlyOnceWith(id)
+  }
+)
+
 it('skips the picker for a single usable key, including other clients', async () => {
   vi.mocked(getApiKeys).mockResolvedValue(
     page([
@@ -383,57 +409,76 @@ it('ignores a late callback after changing the import server', async () => {
   expect(onComplete).toHaveBeenCalledExactlyOnceWith({ data: 'sk-demo-choice' })
 })
 
-it('rejects stale completion after commit but before passive cleanup', async () => {
-  vi.mocked(getApiKeys).mockResolvedValue(page([key]))
-  let resolveOld!: () => void
-  vi.mocked(fetchTokenKey).mockReturnValueOnce(
-    new Promise((resolve) => {
-      resolveOld = () => resolve({ success: true, data: { key: 'stale' } })
-    })
-  )
-  // Keep the old request active while React commits the new effect event.
-  const registerPassive = React.useEffect
-  const cleanups: Array<() => void> = []
-  const passive = vi
-    .spyOn(React, 'useEffect')
-    .mockImplementation((effect, deps) =>
-      registerPassive(() => {
-        const cleanup = effect()
-        if (cleanup) {
-          return () => {
-            cleanups.push(cleanup)
+it.each([
+  ['metadata', 'cancel'],
+  ['metadata', 'unmount'],
+  ['secret', 'cancel'],
+  ['secret', 'unmount'],
+] as const)(
+  'rejects stale %s completion after %s but before passive cleanup',
+  async (phase, transition) => {
+    vi.mocked(getApiKeys).mockResolvedValue(page([key]))
+    let resolveOld!: () => void
+    if (phase === 'metadata') {
+      vi.mocked(getApiKey).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = () => resolve({ success: true, data: key })
+        })
+      )
+    } else {
+      vi.mocked(fetchTokenKey).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = () => resolve({ success: true, data: { key: 'stale' } })
+        })
+      )
+    }
+    // Hold passive cleanup until the old request resolves after the commit.
+    const registerPassive = React.useEffect
+    const cleanups: Array<() => void> = []
+    const passive = vi
+      .spyOn(React, 'useEffect')
+      .mockImplementation((effect, deps) =>
+        registerPassive(() => {
+          const cleanup = effect()
+          if (cleanup) {
+            return () => {
+              cleanups.push(cleanup)
+            }
           }
-        }
-      }, deps)
-    )
-  const onComplete = vi.fn()
-  try {
-    const { rerender } = renderHook(
-      (enabled: boolean) =>
-        useActiveChatKey(
-          enabled
-            ? {
-                id: '1',
-                name: 'AMA',
-                type: 'custom-protocol',
-                url: 'ama://set-api-key?key={key}',
-              }
-            : undefined,
-          'https://example.org',
-          onComplete
-        ),
-      { initialProps: true }
-    )
-    await waitFor(() => expect(fetchTokenKey).toHaveBeenCalledTimes(1))
-    rerender(false)
-    expect(cleanups.length).toBeGreaterThan(0)
-    await act(async () => resolveOld())
-    expect(onComplete).not.toHaveBeenCalled()
-  } finally {
-    passive.mockRestore()
-    for (const cleanup of cleanups) cleanup()
+        }, deps)
+      )
+    const onComplete = vi.fn()
+    try {
+      const { rerender, unmount } = renderHook(
+        (enabled: boolean) =>
+          useActiveChatKey(
+            enabled
+              ? {
+                  id: '1',
+                  name: 'AMA',
+                  type: 'custom-protocol',
+                  url: 'ama://set-api-key?key={key}',
+                }
+              : undefined,
+            'https://example.org',
+            onComplete
+          ),
+        { initialProps: true }
+      )
+      const pending = phase === 'secret' ? fetchTokenKey : getApiKey
+      await waitFor(() => expect(pending).toHaveBeenCalledTimes(1))
+      if (transition === 'unmount') unmount()
+      else rerender(false)
+      expect(cleanups.length).toBeGreaterThan(0)
+      await act(async () => resolveOld())
+      expect(fetchTokenKey).toHaveBeenCalledTimes(phase === 'secret' ? 1 : 0)
+      expect(onComplete).not.toHaveBeenCalled()
+    } finally {
+      passive.mockRestore()
+      for (const cleanup of cleanups) cleanup()
+    }
   }
-})
+)
 
 it.each([true, false])(
   'uses fresh expiry after the picker was left open (renewed: %s)',
@@ -490,13 +535,14 @@ it.each([100, 101])(
         data: { items: keys.slice(100), page: 2, page_size: 100, total },
       })
     }
-    const options = await fetchChatKeyOptions()
+    const { choices, singlePage } = await fetchChatKeyOptions()
     expect(getApiKeys).toHaveBeenCalledTimes(total === 100 ? 1 : 2)
     expect(getApiKeys).toHaveBeenNthCalledWith(1, { p: 1, size: 100 })
     if (total > 100) {
       expect(getApiKeys).toHaveBeenNthCalledWith(2, { p: 2, size: 100 })
     }
-    expect(options.map((option) => option.id)).toEqual(
+    expect(singlePage).toBe(total === 100)
+    expect(choices.map((option) => option.id)).toEqual(
       keys.map((item) => item.id)
     )
     expect(fetchTokenKey).not.toHaveBeenCalled()
@@ -511,8 +557,8 @@ it('restarts from page one if a deletion shifts a second usable key off the last
       data: { items: [], page: 2, page_size: 2, total: 2 },
     })
     .mockResolvedValueOnce(page([key, { ...key, id: 5 }]))
-  const options = await fetchChatKeyOptions()
-  expect(options.map((k) => k.id)).toEqual([7, 5])
+  const { choices } = await fetchChatKeyOptions()
+  expect(choices.map((k) => k.id)).toEqual([7, 5])
   expect(fetchTokenKey).not.toHaveBeenCalled()
 })
 

@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { t } from 'i18next'
-import { useEffect, useEffectEvent, useState } from 'react'
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 
 import { fetchTokenKey, getApiKey, getApiKeys } from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
@@ -49,7 +55,7 @@ export async function fetchChatKeyOptions() {
   // Discard a shifted scan and retry once before refusing to auto-select.
   const options = (await readChatKeyPages()) ?? (await readChatKeyPages())
   if (!options) throw new Error(t('Failed to load API keys'))
-  if (!options.length) throw new Error(t('No enabled tokens available'))
+  if (!options.choices.length) throw new Error(t('No enabled tokens available'))
   return options
 }
 
@@ -87,9 +93,12 @@ async function readChatKeyPages() {
       const { id, name, group, expired_time } = key
       options.push({ id, name, group, expired_time })
     }
-    if (p * page.page_size >= page.total) break
+    if (p * page.page_size >= page.total) {
+      // Separate pages are not a snapshot. A status change on a page we
+      // already read can leave the count and every ID unchanged.
+      return { choices: options, singlePage: p === 1 }
+    }
   }
-  return options
 }
 
 type LaunchResult =
@@ -126,6 +135,15 @@ export function useActiveChatKey(
   const [state, setState] = useState<LaunchState>()
   if (state && state.scope !== scope) setState(undefined)
 
+  // Invalidate pending work on commit, before passive cleanup can run.
+  const committedScope = useRef('')
+  useLayoutEffect(() => {
+    committedScope.current = scope
+    return () => {
+      committedScope.current = ''
+    }
+  }, [scope])
+
   const finish = useEffectEvent(
     (requestScope: string, result: LaunchResult) => {
       // A previous request can finish before its effect cleanup runs.
@@ -139,9 +157,10 @@ export function useActiveChatKey(
     if (!scope) return
     let active = true
     let selected = false
+    const isCurrent = () => active && committedScope.current === scope
 
     function fail(error: unknown) {
-      if (!active) return
+      if (!isCurrent()) return
       finish(scope, {
         error:
           error instanceof Error
@@ -152,7 +171,7 @@ export function useActiveChatKey(
 
     async function reveal(id: number) {
       const current = await getApiKey(id)
-      if (!active) return
+      if (!isCurrent()) return
       if (!current.success || !current.data || current.data.id !== id) {
         throw createServerError(current, t('Failed to load API keys'))
       }
@@ -160,7 +179,7 @@ export function useActiveChatKey(
         throw new Error(t('No enabled tokens available'))
       }
       const result = await fetchTokenKey(id)
-      if (!active) return
+      if (!isCurrent()) return
       if (!result.success || !result.data?.key) {
         throw createServerError(result, t('Failed to load API keys'))
       }
@@ -170,15 +189,15 @@ export function useActiveChatKey(
     async function prepare() {
       // A key-row action is already scoped to a specific key.
       if (rowKeyId !== undefined) return reveal(rowKeyId)
-      const choices = await fetchChatKeyOptions()
-      if (!active) return
-      if (choices.length === 1) return reveal(choices[0].id)
+      const { choices, singlePage } = await fetchChatKeyOptions()
+      if (!isCurrent()) return
+      if (singlePage && choices.length === 1) return reveal(choices[0].id)
       setState({
         scope,
         picker: {
           choices,
           select(choice) {
-            if (!active || selected || !choices.includes(choice)) return
+            if (!isCurrent() || selected || !choices.includes(choice)) return
             selected = true
             setState({ scope })
             void reveal(choice.id).catch(fail)
