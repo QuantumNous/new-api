@@ -54,3 +54,15 @@ func (c *Collector) Diagnostics() []types.ConversionDiagnostic {
 	}
 	return append([]types.ConversionDiagnostic(nil), c.diagnostics...)
 }
+
+// FillFormats preserves a more specific step's formats in multi-step routes.
+func FillFormats(diagnostics []types.ConversionDiagnostic, from, target types.RelayFormat) {
+	for i := range diagnostics {
+		if diagnostics[i].From == "" {
+			diagnostics[i].From = from
+		}
+		if diagnostics[i].To == "" {
+			diagnostics[i].To = target
+		}
+	}
+}

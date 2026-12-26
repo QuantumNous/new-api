@@ -100,15 +100,18 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 	customCallIDs := make(map[string]struct{})
 
-	// Lifting a later instruction ahead of any breakpoint changes the prefix.
-	keepInstructions := slices.ContainsFunc(req.Messages, func(msg dto.Message) bool {
-		return oaicache.BreakpointIndex(msg.Content) >= 0
-	})
+	// A later instruction cannot be lifted ahead of a marker. Also check
+	// earlier messages: ParseContent may omit e.g. an assistant refusal.
+	lastMarked := len(req.Messages) - 1
+	for lastMarked >= 0 && oaicache.BreakpointIndex(req.Messages[lastMarked].Content) < 0 {
+		lastMarked--
+	}
 	for index, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)
 		marked := oaicache.BreakpointIndex(msg.Content)
-		if marked >= 0 {
-			if err := validateChatBreakpoints(&msg, role, index); err != nil {
+		// Unmarked tool output is serialized intact, including application JSON.
+		if marked >= 0 || (index < lastMarked && role != "tool" && role != "function") {
+			if err := validateChatBreakpoints(&msg, role, index, index < lastMarked); err != nil {
 				return nil, err
 			}
 		}
@@ -165,7 +168,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		}
 
 		// Prefer mapping system/developer messages into `instructions`.
-		if !keepInstructions && (role == "system" || role == "developer") {
+		if lastMarked < 0 && (role == "system" || role == "developer") {
 			if msg.Content == nil {
 				continue
 			}
@@ -510,9 +513,9 @@ func responsesTextPart(part dto.MediaContent, kind string) map[string]any {
 	return out
 }
 
-// ParseContent skips unrecognized parts. Losing one before a marker would
-// silently move the requested boundary onto a different prefix.
-func validateChatBreakpoints(msg *dto.Message, role string, index int) error {
+// chatContentParts reports where the first input part disappeared. Only
+// recheck individual parts on the exceptional path where parsing lost one.
+func chatContentParts(msg *dto.Message) ([]dto.MediaContent, int) {
 	if blocks, ok := msg.Content.([]map[string]any); ok {
 		parts := make([]any, len(blocks))
 		for i := range blocks {
@@ -522,7 +525,20 @@ func validateChatBreakpoints(msg *dto.Message, role string, index int) error {
 	}
 	parts := msg.ParseContent()
 	if raw, ok := msg.Content.([]any); ok && len(raw) != len(parts) {
-		return fmt.Errorf("cannot convert messages[%d].content with prompt_cache_breakpoint: unrecognized part", index)
+		for i := range raw {
+			one := dto.Message{Content: raw[i : i+1]}
+			if len(one.ParseContent()) == 0 {
+				return parts, i
+			}
+		}
+	}
+	return parts, -1
+}
+
+func validateChatBreakpoints(msg *dto.Message, role string, index int, laterMarker bool) error {
+	parts, omitted := chatContentParts(msg)
+	if omitted >= 0 && (laterMarker || oaicache.BreakpointIndex(msg.Content.([]any)[omitted:]) >= 0) {
+		return oaicache.InvalidBreakpoint(fmt.Sprintf("messages[%d].content with prompt_cache_breakpoint", index), "unrecognized part in the cache prefix")
 	}
 	for i, part := range parts {
 		if len(part.PromptCacheBreakpoint) == 0 {

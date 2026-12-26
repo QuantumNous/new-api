@@ -50,7 +50,7 @@ func (target breakpointTarget) marker(block dto.ClaudeMediaMessage) json.RawMess
 	default:
 		return nil
 	}
-	if sharedclaude.CacheControl(block.CacheControl, nil) == nil {
+	if sharedclaude.NativeCacheControl(block.CacheControl) == nil {
 		return nil
 	}
 	return json.RawMessage(`{"mode":"explicit"}`)

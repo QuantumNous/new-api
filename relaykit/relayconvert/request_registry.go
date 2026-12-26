@@ -260,14 +260,7 @@ func executeRequestSteps(c context.Context, info convmeta.Meta, from types.Relay
 	tools.Model = convmeta.UpstreamModelName(info)
 	current, toolDiagnostics, err := toolconv.AttachRequest(target, current, tools, convmeta.OptionsOf(info))
 	diagnostics := append(diagnosticCollector.Diagnostics(), toolDiagnostics...)
-	for i := range diagnostics {
-		if diagnostics[i].From == "" {
-			diagnostics[i].From = from
-		}
-		if diagnostics[i].To == "" {
-			diagnostics[i].To = target
-		}
-	}
+	convdiag.FillFormats(diagnostics, from, target)
 	if err != nil {
 		return &RequestResult{
 			Value:       current,
@@ -358,6 +351,11 @@ func executeRequestStep(c context.Context, info convmeta.Meta, spec RequestConve
 
 	value, err := spec.Convert(c, info, request)
 	if err != nil {
+		// A rejected step never reaches the result's diagnostic collector.
+		var loss *types.ConversionLossError
+		if errors.As(err, &loss) {
+			convdiag.FillFormats(loss.Diagnostics, spec.From, spec.To)
+		}
 		return nil, RequestStep{}, err
 	}
 	return value, RequestStep{
