@@ -160,7 +160,7 @@ func TestPasskeyDomainsPreserveCredentialsAcrossVerificationFlows(t *testing.T) 
 			begin := decodePasskeyDomainBegin(t, passkeyDomainRequest(t, beginPath, request, identity, "https://www.example.com", beginHandler))
 			assert.Equal(t, legacyRPID, begin.Options.PublicKey.RPID)
 			assert.Equal(t, []string{"example.com", legacyRPID}, begin.RPIDs)
-			before, err := model.GetPasskeyByUserID(user.Id)
+			before, err := storedPasskey(t, user.Id)
 			require.NoError(t, err)
 			require.Nil(t, before.RPID)
 			finish := map[string]any{"flow_token": begin.FlowToken, "credential": passkeyDomainAssertion(t, key, begin.Options.PublicKey.Challenge, legacyRPID, "https://www.example.com", user.Id, true)}
@@ -171,7 +171,7 @@ func TestPasskeyDomainsPreserveCredentialsAcrossVerificationFlows(t *testing.T) 
 			var result securityEnrollmentResponse
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 			require.True(t, result.Success, response.Body.String())
-			after, err := model.GetPasskeyByUserID(user.Id)
+			after, err := storedPasskey(t, user.Id)
 			require.NoError(t, err)
 			require.NotNil(t, after.RPID)
 			assert.Equal(t, legacyRPID, *after.RPID)
@@ -191,7 +191,7 @@ func TestPasskeyDomainsPreserveCredentialsAcrossVerificationFlows(t *testing.T) 
 			require.NoError(t, err)
 			assert.Equal(t, count, afterCount)
 			// Once identified, a browser hint cannot override the credential's binding.
-			wa, ids, err := passkeysvc.BuildLoginWebAuthn(httptest.NewRequest(http.MethodPost, beginPath, nil), "example.com", *after.RPID)
+			wa, ids, err := passkeysvc.BuildLoginWebAuthn(httptest.NewRequest(http.MethodPost, beginPath, nil), "example.com", []model.PasskeyCredential{*after})
 			require.NoError(t, err)
 			assert.Equal(t, legacyRPID, wa.Config.RPID)
 			assert.Equal(t, []string{legacyRPID}, ids)
@@ -247,7 +247,7 @@ func TestPasskeyDomainsRejectInvalidAssertions(t *testing.T) {
 			count, err := model.CountActiveUserSessions(user.Id, time.Now().Unix())
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, count)
-			stored, err := model.GetPasskeyByUserID(user.Id)
+			stored, err := storedPasskey(t, user.Id)
 			require.NoError(t, err)
 			if failure == "known different domain" {
 				assert.Equal(t, "example.com", *stored.RPID)
@@ -515,7 +515,7 @@ func TestPasskeyRegistrationAndDomainRemovalSerialize(t *testing.T) {
 	close(release)
 	require.NoError(t, <-registered)
 	assert.ErrorIs(t, <-removed, model.ErrPasskeyDomainRemovalConfirmation)
-	stored, err := model.GetPasskeyByUserID(user.Id)
+	stored, err := storedPasskey(t, user.Id)
 	require.NoError(t, err)
 	require.NotNil(t, stored.RPID)
 	assert.Equal(t, rpID, *stored.RPID)
@@ -628,14 +628,14 @@ func TestPasskeyRPIDRotationKeepsInFlightRegistration(t *testing.T) {
 	var result securityEnrollmentResponse
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
-	credential, err := model.GetPasskeyByUserID(user.Id)
+	credential, err := storedPasskey(t, user.Id)
 	require.NoError(t, err)
 	require.NotNil(t, credential.RPID)
 	assert.Equal(t, "example.com", *credential.RPID)
 	// A later registration uses the current primary, not the retained domain.
 	wa, err := passkeysvc.BuildWebAuthn(httptest.NewRequest(http.MethodPost, "https://www.example.com/api/user/passkey/register/begin", nil))
 	require.NoError(t, err)
-	options, _, err := wa.BeginRegistration(passkeysvc.NewWebAuthnUser(user, credential))
+	options, _, err := wa.BeginRegistration(passkeysvc.NewWebAuthnUser(user, []model.PasskeyCredential{*credential}))
 	require.NoError(t, err)
 	assert.Equal(t, "www.example.com", options.Response.RelyingParty.ID)
 }
@@ -721,7 +721,7 @@ func TestPasskeyRPIDMigrationPreservesExistingCredentials(t *testing.T) {
 		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
 			user, identity := setupSecurityEnrollmentTest(t)
 			key := newSecurityLoginPasskey(t, user.Id)
-			before, err := model.GetPasskeyByUserID(user.Id)
+			before, err := storedPasskey(t, user.Id)
 			require.NoError(t, err)
 			if upgrade {
 				// This schema is copied from the latest released model at
@@ -742,13 +742,16 @@ func TestPasskeyRPIDMigrationPreservesExistingCredentials(t *testing.T) {
 				pool.SetMaxIdleConns(0)
 				pool.SetMaxIdleConns(2)
 				require.NoError(t, model.DB.AutoMigrate(&model.PasskeyCredential{}))
+				require.NoError(t, model.MigratePasskeyUserIDIndex())
 			}
-			after, err := model.GetPasskeyByUserID(user.Id)
+			after, err := storedPasskey(t, user.Id)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
 			assert.True(t, model.DB.Migrator().HasIndex(&model.PasskeyCredential{}, "idx_passkey_credentials_deleted_at"))
-			assert.Error(t, model.DB.Create(&model.PasskeyCredential{UserID: user.Id, CredentialID: "another-key", PublicKey: "key"}).Error)
 			assert.Error(t, model.DB.Create(&model.PasskeyCredential{UserID: user.Id + 1, CredentialID: before.CredentialID, PublicKey: "key"}).Error)
+			second := &model.PasskeyCredential{UserID: user.Id, CredentialID: "another-key", PublicKey: "key"}
+			require.NoError(t, model.DB.Create(second).Error, "an account may hold several Passkeys")
+			require.NoError(t, model.DB.Unscoped().Delete(second).Error)
 			system_setting.GetPasskeySettings().LegacyRPIDs = "www.example.com"
 			system_setting.GetPasskeySettings().Origins = "https://example.com,https://www.example.com"
 			begin := decodePasskeyDomainBegin(t, passkeyDomainRequest(t, "/api/user/passkey/login/begin", map[string]string{"rp_id": "www.example.com"}, identity, "https://www.example.com", PasskeyLoginBegin))
@@ -801,11 +804,26 @@ func TestPasskeyRegisterFinishRejectsUnapprovedFlowWithoutConsumingIt(t *testing
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	assert.False(t, result.Success)
 	assert.Equal(t, "AUTH_FLOW_INVALID", result.Code)
-	_, err = model.GetPasskeyByUserID(identity.UserID)
+	_, err = storedPasskey(t, identity.UserID)
 	assert.ErrorIs(t, err, model.ErrPasskeyNotFound)
 	flow, err := model.GetAuthFlow(token, model.AuthFlowMatch{Purpose: model.AuthFlowPurposePasskeyRegister})
 	require.NoError(t, err)
 	assert.Nil(t, flow.ConsumedAt)
+}
+
+// storedPasskey returns the account's only credential and fails the test when
+// it holds more than one, so single-credential scenarios stay unambiguous.
+func storedPasskey(t *testing.T, userID int) (*model.PasskeyCredential, error) {
+	t.Helper()
+	credentials, err := model.ListPasskeysByUserID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(credentials) == 0 {
+		return nil, model.ErrPasskeyNotFound
+	}
+	require.Len(t, credentials, 1)
+	return &credentials[0], nil
 }
 
 type passkeyCredentialBeforeRPID struct {

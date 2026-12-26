@@ -127,7 +127,7 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 			name: "passkey reset", method: http.MethodDelete, path: "/api/user/:id/reset_passkey", handler: AdminResetPasskey,
 			params: func(target *model.User) gin.Params { return gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}} },
 			unchanged: func(t *testing.T, target *model.User) {
-				_, err := model.GetPasskeyByUserID(target.Id)
+				_, err := storedPasskey(t, target.Id)
 				assert.NoError(t, err)
 			},
 		},

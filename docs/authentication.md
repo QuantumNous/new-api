@@ -165,7 +165,7 @@ OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存�
 
 - `channel.key.read`：查看渠道密钥；
 - `passkey.register`：注册 Passkey；
-- `passkey.delete`：删除 Passkey。
+- `passkey.delete`（`{"passkey_id"}`）：`DELETE /api/user/passkey/:id`，Proof 只能用于所绑定的那一个 Passkey。
 
 管理员对其他用户执行的高风险操作同样要求 Proof，且 scope 的 context 绑定被操作用户，签发给某个用户的 Proof 不能改用于另一个用户或另一种动作：
 

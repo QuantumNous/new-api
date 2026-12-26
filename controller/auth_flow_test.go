@@ -488,7 +488,7 @@ func TestSecurityLoginPasskeyCanManageTwoFAWithScopedProofs(t *testing.T) {
 			stored, err := model.GetUserById(user.Id, false)
 			require.NoError(t, err)
 			assert.Equal(t, identity.UserAuthVersion+1, stored.AuthVersion)
-			_, err = model.GetPasskeyByUserID(user.Id)
+			_, err = storedPasskey(t, user.Id)
 			require.NoError(t, err, "managing 2FA must retain the alternative Passkey factor")
 			factor, err := model.GetTwoFAByUserId(user.Id)
 			require.NoError(t, err)
@@ -537,7 +537,7 @@ func TestSecurityLoginRegisteredPasskeyRequiresUserVerification(t *testing.T) {
 			var finished securityEnrollmentResponse
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &finished))
 			assert.Equal(t, verified, finished.Success, response.Body.String())
-			_, err = model.GetPasskeyByUserID(user.Id)
+			_, err = storedPasskey(t, user.Id)
 			if verified {
 				require.NoError(t, err)
 			} else {

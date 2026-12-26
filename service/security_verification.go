@@ -82,6 +82,11 @@ type AccountUnbindingContext struct {
 	ProviderID int `json:"provider_id"`
 }
 
+// PasskeyDeleteContext names the one credential a delete proof may remove.
+type PasskeyDeleteContext struct {
+	PasskeyID int `json:"passkey_id"`
+}
+
 type AdminUserContext struct {
 	UserID int `json:"user_id"`
 }
@@ -259,7 +264,13 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
-	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
+	case VerificationScopePasskeyDelete:
+		var context PasskeyDeleteContext
+		if len(fields) != 1 || common.Unmarshal(fields["passkey_id"], &context.PasskeyID) != nil || context.PasskeyID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
 		if len(fields) != 0 {

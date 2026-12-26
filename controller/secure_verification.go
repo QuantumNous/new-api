@@ -110,6 +110,10 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "TWOFA_NOT_ENABLED", "Two-factor authentication is not enabled."
 	case errors.Is(err, model.ErrPasskeyNotFound):
 		code, message = "PASSKEY_NOT_FOUND", "No Passkey is registered."
+	case errors.Is(err, model.ErrPasskeyAlreadyRegistered):
+		code, message = "PASSKEY_ALREADY_REGISTERED", model.ErrPasskeyAlreadyRegistered.Error()
+	case errors.Is(err, model.ErrPasskeyNameInvalid):
+		code, message = "PASSKEY_NAME_INVALID", model.ErrPasskeyNameInvalid.Error()
 	case errors.Is(err, model.ErrAuthFlowInvalid), errors.Is(err, model.ErrAuthFlowExpired), errors.Is(err, model.ErrAuthFlowConsumed):
 		code, message = "AUTH_FLOW_INVALID", "Verification flow expired"
 	case errors.Is(err, model.ErrUserSessionInvalid), errors.Is(err, model.ErrUserSessionInactive):
