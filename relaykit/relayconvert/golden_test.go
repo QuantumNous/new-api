@@ -24,12 +24,17 @@ import (
 
 var updateGolden = flag.Bool("update", false, "update golden files")
 
+const unavailableImageURL = "https://example.invalid/unavailable.png"
+
 // TestMain installs a deterministic media resolver so image-bearing fixtures
 // convert without network access.
 func TestMain(m *testing.M) {
 	flag.Parse()
 	SetMediaResolver(MediaResolver{
 		GetBase64Data: func(c context.Context, source types.FileSource, reason ...string) (string, string, error) {
+			if source.IsURL() && source.GetRawData() == unavailableImageURL {
+				return "", "", fmt.Errorf("image unavailable")
+			}
 			return "aGVsbG8=", "image/png", nil
 		},
 		DecodeBase64FileData: func(base64String string) (string, string, error) {

@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oaicache"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -26,8 +27,12 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 	if err != nil {
 		return nil, err
 	}
-	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages, breakpoints)
+	var prefix oaicache.Prefix
+	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages, breakpoints, &prefix)
 	if err != nil {
+		return nil, err
+	}
+	if err := prefix.Check(ctx, info, types.RelayFormatClaude, types.RelayFormatOpenAIResponses); err != nil {
 		return nil, err
 	}
 	tools, err := claudeToolsToResponsesTools(claudeRequest.Tools)
@@ -142,7 +147,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest, breakpoints
 	return kitutil.Marshal(instructions.String())
 }
 
-func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints breakpointTarget) (json.RawMessage, error) {
+func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints breakpointTarget, prefix *oaicache.Prefix) (json.RawMessage, error) {
 	input := make([]map[string]any, 0, len(messages))
 	for messageIndex := range messages {
 		message := messages[messageIndex]
@@ -176,32 +181,17 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints br
 
 		for blockIndex := range blocks {
 			block := blocks[blockIndex]
-			start := len(contentParts)
 			switch block.Type {
-			case "text", "input_text":
-				partType := "input_text"
-				if role == "assistant" {
-					partType = "output_text"
+			case "text", "input_text", "image", "document":
+				part := claudeResponsesPart(block, role)
+				if part == nil {
+					prefix.OmitContent(breakpoints.marker(block))
+					continue
 				}
-				contentParts = append(contentParts, map[string]any{
-					"type": partType,
-					"text": block.GetText(),
-				})
-			case "image":
-				if source := claudeSourceURL(block.Source); source != "" {
-					contentParts = append(contentParts, map[string]any{
-						"type":      "input_image",
-						"image_url": source,
-						"detail":    relaymedia.DefaultResponsesImageDetail,
-					})
+				if marker := prefix.Keep(breakpoints.marker(block)); role != "assistant" && len(marker) > 0 {
+					part["prompt_cache_breakpoint"] = marker
 				}
-			case "document":
-				if source := claudeSourceURL(block.Source); source != "" {
-					contentParts = append(contentParts, map[string]any{
-						"type":      "input_file",
-						"file_data": source,
-					})
-				}
+				contentParts = append(contentParts, part)
 			case "tool_use":
 				flushContent()
 				arguments, err := kitutil.Marshal(block.Input)
@@ -219,11 +209,11 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints br
 				})
 			case "tool_result":
 				flushContent()
-				output, err := claudeToolResultToResponsesOutput(block.Content)
+				output, err := claudeToolResultToResponsesOutput(block.Content, prefix)
 				if err != nil {
 					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
 				}
-				if marker := breakpoints.marker(block); len(marker) > 0 {
+				if marker := breakpoints.toolResultMarker(block, prefix); len(marker) > 0 {
 					switch v := output.(type) {
 					case string:
 						if v != "" {
@@ -243,11 +233,6 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints br
 					"call_id": block.ToolUseId,
 					"output":  output,
 				})
-			}
-			if role != "assistant" && len(contentParts) > start {
-				if marker := breakpoints.marker(block); len(marker) > 0 {
-					contentParts[start]["prompt_cache_breakpoint"] = marker
-				}
 			}
 		}
 		flushContent()
@@ -316,7 +301,29 @@ func claudeToolChoiceToResponses(value any) (json.RawMessage, json.RawMessage, e
 	return toolChoice, parallelToolCalls, nil
 }
 
-func claudeToolResultToResponsesOutput(content any) (any, error) {
+// A missing source in a tool result changes the same prefix as a missing
+// image or document in an ordinary message.
+func claudeResponsesPart(block dto.ClaudeMediaMessage, role string) map[string]any {
+	switch block.Type {
+	case "text", "input_text":
+		partType := "input_text"
+		if role == "assistant" {
+			partType = "output_text"
+		}
+		return map[string]any{"type": partType, "text": block.GetText()}
+	case "image":
+		if source := claudeSourceURL(block.Source); source != "" {
+			return map[string]any{"type": "input_image", "image_url": source, "detail": relaymedia.DefaultResponsesImageDetail}
+		}
+	case "document":
+		if source := claudeSourceURL(block.Source); source != "" {
+			return map[string]any{"type": "input_file", "file_data": source}
+		}
+	}
+	return nil
+}
+
+func claudeToolResultToResponsesOutput(content any, prefix *oaicache.Prefix) (any, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -329,21 +336,10 @@ func claudeToolResultToResponsesOutput(content any) (any, error) {
 	}
 	parts := make([]map[string]any, 0, len(blocks))
 	for _, block := range blocks {
-		switch block.Type {
-		case "text", "input_text":
-			parts = append(parts, map[string]any{"type": "input_text", "text": block.GetText()})
-		case "image":
-			if source := claudeSourceURL(block.Source); source != "" {
-				parts = append(parts, map[string]any{
-					"type":      "input_image",
-					"image_url": source,
-					"detail":    relaymedia.DefaultResponsesImageDetail,
-				})
-			}
-		case "document":
-			if source := claudeSourceURL(block.Source); source != "" {
-				parts = append(parts, map[string]any{"type": "input_file", "file_data": source})
-			}
+		if part := claudeResponsesPart(block, "user"); part != nil {
+			parts = append(parts, part)
+		} else {
+			prefix.OmitContent(nil)
 		}
 	}
 	if len(parts) == 0 {

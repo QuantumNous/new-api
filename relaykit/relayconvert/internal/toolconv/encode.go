@@ -36,7 +36,7 @@ func AttachRequest(format types.RelayFormat, request any, set Set, options *conv
 	// Include any omissions in the same policy decision, even without tools.
 	if out, ok := value.(*dto.ClaudeRequest); err == nil && ok && out != nil &&
 		(set.Source == types.RelayFormatOpenAI || set.Source == types.RelayFormatOpenAIResponses) {
-		diagnostics = append(diagnostics, sharedclaude.LimitCacheBreakpoints(out)...)
+		diagnostics = append(diagnostics, sharedclaude.FinalizeCacheControl(out)...)
 	}
 	diagnostics = append(set.Diagnostics, diagnostics...)
 	if err != nil {
@@ -575,7 +575,7 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				Description:  definition.Function.Description,
 				InputSchema:  inputSchema,
 				Strict:       definition.Function.Strict,
-				CacheControl: sharedclaude.CacheControl(definition.Function.CacheControl, nil),
+				CacheControl: sharedclaude.NativeCacheControl(definition.Function.CacheControl),
 			})
 		case KindWebSearch:
 			if set.Source == types.RelayFormatGemini {

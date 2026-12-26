@@ -35,7 +35,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		return nil, err
 	}
 
-	promptCaching := convmeta.OptionsOf(info).Claude.ResponsesPromptCaching
+	cache := sharedclaude.MessageCache{Enabled: convmeta.OptionsOf(info).Claude.ResponsesPromptCaching}
 	claudeRequest := &dto.ClaudeRequest{
 		Model:       req.Model,
 		Temperature: req.Temperature,
@@ -89,6 +89,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		}
 	}
 
+	leadingInstructions := len(systemMessages)
 	inputItems, err := InputItems(req.Input)
 	if err != nil {
 		return nil, err
@@ -112,22 +113,15 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 				Input: map[string]any{convmeta.CustomToolInputArgument: responsesArgumentsString(item["input"])},
 			})
 		case ResponsesInputTypeFunctionCallOutput, ResponsesInputTypeCustomToolOutput:
-			result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: CallID(item)}
-			result.Content = responsesToolOutputToClaude(c, item["output"], promptCaching)
-			// Claude permits a breakpoint on the result but not on a nested part.
-			if parts, ok := result.Content.([]dto.ClaudeMediaMessage); ok {
-				for i := range parts {
-					if len(parts[i].CacheControl) > 0 {
-						result.CacheControl = parts[i].CacheControl
-						parts[i].CacheControl = nil
-					}
-				}
+			result, err := responsesToolOutputToClaude(c, CallID(item), item["output"], &cache)
+			if err != nil {
+				return nil, err
 			}
 			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, result)
 		default:
 			sourceRole := strings.TrimSpace(kitutil.Interface2String(item["role"]))
 			role := responsesClaudeRole(sourceRole)
-			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"], promptCaching)
+			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"], role, &cache)
 			if err != nil {
 				return nil, err
 			}
@@ -135,10 +129,9 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 				continue
 			}
 			if role == "system" {
-				for _, part := range parts {
-					if part.Type == "text" {
-						systemMessages = append(systemMessages, part)
-					}
+				systemMessages = append(systemMessages, parts...)
+				if len(claudeRequest.Messages) == 0 {
+					leadingInstructions = len(systemMessages)
 				}
 				continue
 			}
@@ -162,6 +155,10 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 			return message.Role == "assistant" && !slices.ContainsFunc(claudeMessageContentParts(message.Content), func(part dto.ClaudeMediaMessage) bool { return part.Type == "tool_use" })
 		})
 
+	cache.ReconcileInstructions(systemMessages[leadingInstructions:], claudeRequest.Messages)
+	if err := cache.Check(c, info, types.RelayFormatOpenAIResponses, types.RelayFormatClaude); err != nil {
+		return nil, err
+	}
 	if len(systemMessages) > 0 {
 		claudeRequest.System = systemMessages
 	}
@@ -190,7 +187,7 @@ func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest)
 	return tools
 }
 
-func responsesInputContentToClaudeMediaMessages(c context.Context, content any, promptCaching bool) ([]dto.ClaudeMediaMessage, error) {
+func responsesInputContentToClaudeMediaMessages(c context.Context, content any, role string, cache *sharedclaude.MessageCache) ([]dto.ClaudeMediaMessage, error) {
 	contentParts, err := ContentParts(content)
 	if err != nil {
 		return nil, err
@@ -198,9 +195,9 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any, 
 
 	parts := make([]dto.ClaudeMediaMessage, 0, len(contentParts))
 	for _, contentPart := range contentParts {
-		var cacheControl []byte
-		if promptCaching {
-			cacheControl = sharedclaude.BlockCacheControl(contentPart)
+		cacheControl, err := cache.Block(contentPart)
+		if err != nil {
+			return nil, err
 		}
 		partType := strings.TrimSpace(kitutil.Interface2String(contentPart["type"]))
 		switch partType {
@@ -216,6 +213,7 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any, 
 		case "input_image", "input_file", "input_audio", "input_video":
 			source := ContentPartToFileSource(contentPart)
 			if source == nil {
+				cache.OmitContent(cacheControl)
 				continue
 			}
 			// Claude content blocks carry images, PDF documents, and text
@@ -230,6 +228,7 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any, 
 				block, reason = sharedclaude.MediaBlock(base64Data, mimeType, partType == "input_image")
 			}
 			if reason != "" {
+				cache.OmitContent(cacheControl)
 				convdiag.Add(c, types.ConversionDiagnostic{
 					Code:     "unsupported_media_type",
 					Path:     "input.content",
@@ -238,8 +237,14 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any, 
 				})
 				continue
 			}
+			if role == "system" && block.Type != "text" {
+				cache.OmitContent(cacheControl)
+				continue
+			}
 			block.CacheControl = cacheControl
 			parts = append(parts, block)
+		default:
+			cache.OmitContent(cacheControl)
 		}
 	}
 	return parts, nil
@@ -260,19 +265,21 @@ func responsesFunctionCallItemToClaudeToolUse(item map[string]any) dto.ClaudeMed
 // base64 media to the upstream text tokenizer. An array holding any other part
 // type, or media that cannot be resolved, keeps the stringified form, and other
 // payload shapes pass through unchanged.
-func responsesToolOutputToClaude(c context.Context, value any, promptCaching bool) any {
+func responsesToolOutputToClaude(c context.Context, id string, value any, cache *sharedclaude.MessageCache) (dto.ClaudeMediaMessage, error) {
+	result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: id, Content: value}
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
 		if value == nil {
-			return ""
+			result.Content = ""
 		}
-		return value
+		return result, nil
 	}
 	labels := make([]string, 0, len(rawParts))
 	for _, rawPart := range rawParts {
 		part, isMap := rawPart.(map[string]any)
 		if !isMap {
-			return responseToolOutputToChatContent(value)
+			result.Content = responseToolOutputToChatContent(value)
+			return result, nil
 		}
 		switch partType := strings.TrimSpace(kitutil.Interface2String(part["type"])); partType {
 		case "input_text", "output_text", "text":
@@ -281,19 +288,29 @@ func responsesToolOutputToClaude(c context.Context, value any, promptCaching boo
 				labels = append(labels, label)
 			}
 		default:
-			return responseToolOutputToChatContent(value)
+			result.Content = responseToolOutputToChatContent(value)
+			return result, nil
 		}
 	}
-	blocks, err := responsesInputContentToClaudeMediaMessages(c, rawParts, promptCaching)
+	// Only recognized arrays are content parts. Arbitrary tool JSON above
+	// may contain application fields named like protocol cache hints.
+	result, err := cache.ToolResult(id, rawParts)
 	if err != nil {
-		return responseToolOutputToChatContent(value)
+		return result, err
 	}
-	if len(blocks) == 0 {
-		// Every media part was omitted with a diagnostic; name what was there
-		// instead of sending the payload as text.
-		return strings.Join(labels, " ")
+	blocks, err := responsesInputContentToClaudeMediaMessages(c, result.Content, "tool", cache)
+	if err != nil {
+		// Serialized JSON cannot stand in for the media in a cached prefix.
+		cache.OmitContent(nil)
+		result.Content = responseToolOutputToChatContent(result.Content)
+	} else if len(blocks) == 0 {
+		// Every media part was omitted. Claude requires a nonempty result.
+		result.Content = strings.Join(labels, " ")
+	} else {
+		result.Content = blocks
 	}
-	return blocks
+	result.CacheControl = cache.Keep(result.CacheControl)
+	return result, nil
 }
 
 func appendClaudeToolUse(messages []dto.ClaudeMessage, toolUse dto.ClaudeMediaMessage) []dto.ClaudeMessage {

@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oaicache"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -173,6 +174,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 	toolNames := make(map[string]string)
 	var unnamedToolResults []unnamedToolResult
+	var prefix oaicache.Prefix
 	for messageIndex, claudeMessage := range claudeRequest.Messages {
 		openAIMessage := dto.Message{
 			Role: claudeMessage.Role,
@@ -188,7 +190,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
 
 			lastResult := -1
-			if breakpoints != noBreakpoints {
+			if breakpoints != noBreakpoints || isOpenRouter {
 				for i := len(content) - 1; i >= 0; i-- {
 					if content[i].Type == "tool_result" {
 						lastResult = i
@@ -200,17 +202,25 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				if _, exists := toolNames[mediaMsg.Id]; !exists {
 					toolNames[mediaMsg.Id] = mediaMsg.Name
 				}
+				// Chat emits tool messages before the remaining user content.
+				// A marker on that content would now include a later tool result.
+				if blockIndex < lastResult && mediaMsg.Type != "tool_result" && len(mediaMsg.CacheControl) > 0 &&
+					(len(breakpoints.marker(mediaMsg)) > 0 || isOpenRouter && (mediaMsg.Type == "text" || mediaMsg.Type == "input_text")) {
+					prefix.Lose("cache_breakpoint_reordered", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "Chat would move a later tool result before the cache boundary")
+					mediaMsg.CacheControl = nil
+				}
 				switch mediaMsg.Type {
 				case "text", "input_text":
 					message := dto.MediaContent{Type: "text", Text: mediaMsg.GetText()}
 					if isOpenRouter {
-						message.CacheControl = mediaMsg.CacheControl
+						message.CacheControl = prefix.Keep(mediaMsg.CacheControl)
 					}
-					message.PromptCacheBreakpoint = breakpoints.marker(mediaMsg)
+					message.PromptCacheBreakpoint = prefix.Keep(breakpoints.marker(mediaMsg))
 					mediaMessages = append(mediaMessages, message)
 				case "image":
 					url := claudeImageSourceURL(mediaMsg.Source)
 					if url == "" {
+						prefix.OmitContent(breakpoints.marker(mediaMsg))
 						sourceType := ""
 						if mediaMsg.Source != nil {
 							sourceType = mediaMsg.Source.Type
@@ -226,15 +236,16 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					mediaMessages = append(mediaMessages, dto.MediaContent{
 						Type:                  "image_url",
 						ImageUrl:              &dto.MessageImageUrl{Url: url},
-						PromptCacheBreakpoint: breakpoints.marker(mediaMsg),
+						PromptCacheBreakpoint: prefix.Keep(breakpoints.marker(mediaMsg)),
 					})
 				case "document":
 					if mediaMsg.Source != nil && mediaMsg.Source.Type == "text" {
 						// A plain-text document keeps its content as a Chat text part.
-						mediaMessages = append(mediaMessages, dto.MediaContent{Type: "text", Text: kitutil.Interface2String(mediaMsg.Source.Data), PromptCacheBreakpoint: breakpoints.marker(mediaMsg)})
+						mediaMessages = append(mediaMessages, dto.MediaContent{Type: "text", Text: kitutil.Interface2String(mediaMsg.Source.Data), PromptCacheBreakpoint: prefix.Keep(breakpoints.marker(mediaMsg))})
 						continue
 					}
 					if mediaMsg.Source == nil || mediaMsg.Source.Type != "base64" || mediaMsg.Source.MediaType != "application/pdf" {
+						prefix.OmitContent(breakpoints.marker(mediaMsg))
 						sourceType, mediaType := "", ""
 						if mediaMsg.Source != nil {
 							sourceType, mediaType = mediaMsg.Source.Type, mediaMsg.Source.MediaType
@@ -249,7 +260,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					}
 					mediaMessages = append(mediaMessages, dto.MediaContent{
 						Type:                  dto.ContentTypeFile,
-						PromptCacheBreakpoint: breakpoints.marker(mediaMsg),
+						PromptCacheBreakpoint: prefix.Keep(breakpoints.marker(mediaMsg)),
 						File: &dto.MessageFile{
 							FileName: "document.pdf",
 							FileData: "data:application/pdf;base64," + kitutil.Interface2String(mediaMsg.Source.Data),
@@ -285,23 +296,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						// after the tool batch and keeps the tool messages contiguous.
 						mediaMessages = append(mediaMessages, media...)
 					}
-					if marker := breakpoints.marker(mediaMsg); len(marker) > 0 {
+					if marker := breakpoints.toolResultMarker(mediaMsg, &prefix); len(marker) > 0 {
 						switch {
 						case len(mediaMessages) > 0 && blockIndex != lastResult:
 							// Parallel tool messages must precede all hoisted images.
-							loss := types.ConversionDiagnostic{
-								From: types.RelayFormatClaude, To: types.RelayFormatOpenAI,
-								Code:     "cache_breakpoint_reordered",
-								Path:     fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex),
-								Message:  "The cache boundary would split a Chat tool batch, so it was omitted",
-								Severity: types.ConversionDiagnosticWarning,
-							}
-							// Tool result content is converted before the tool definitions
-							// are attached. Use the same policy for this loss.
-							if err := types.RejectConversionLoss(convmeta.OptionsOf(info).EffectiveToolLossPolicy(), []types.ConversionDiagnostic{loss}); err != nil {
-								return nil, err
-							}
-							convdiag.Add(ctx, loss)
+							prefix.Lose("cache_breakpoint_reordered", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "The cache boundary would split a Chat tool batch, so it was omitted")
 						case len(mediaMessages) > 0:
 							mediaMessages[len(mediaMessages)-1].PromptCacheBreakpoint = marker
 						case oaiToolMessage.StringContent() != "":
@@ -327,6 +326,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		*openAIMessages[result.index].Name = toolNames[result.id]
 	}
 
+	if err := prefix.Check(ctx, info, types.RelayFormatClaude, types.RelayFormatOpenAI); err != nil {
+		return nil, err
+	}
 	openAIRequest.Messages = openAIMessages
 	return &openAIRequest, nil
 }

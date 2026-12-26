@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func OptionsToResponses(raw json.RawMessage) (json.RawMessage, error) {
@@ -120,15 +121,23 @@ func BreakpointIndex(content any, partTypes ...string) int {
 func ValidateBreakpoint(value any, path string) error {
 	point, err := kitutil.Any2Type[map[string]any](value)
 	if err != nil || point["mode"] != "explicit" {
-		return fmt.Errorf("invalid %s.prompt_cache_breakpoint.mode: expected explicit", path)
+		return InvalidBreakpoint(path+".prompt_cache_breakpoint.mode", "expected explicit")
 	}
 	if ttl, ok := point["ttl"]; ok && ttl != "30m" && ttl != "12h" {
-		return fmt.Errorf("invalid %s.prompt_cache_breakpoint.ttl: expected 30m or 12h", path)
+		return InvalidBreakpoint(path+".prompt_cache_breakpoint.ttl", "expected 30m or 12h")
 	}
 	for key := range point {
 		if key != "mode" && key != "ttl" {
-			return fmt.Errorf("unsupported field in %s.prompt_cache_breakpoint: %q", path, key)
+			return InvalidBreakpoint(path+".prompt_cache_breakpoint", "unsupported field, only mode and ttl are accepted")
 		}
 	}
 	return nil
+}
+
+// InvalidBreakpoint is always a request error. Dropping the invalid input
+// would silently replace the caller's settings with the target defaults.
+func InvalidBreakpoint(path, reason string) error {
+	return &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
+		Code: "invalid_cache_breakpoint", Path: path, Message: reason, Severity: types.ConversionDiagnosticError,
+	}}}
 }
