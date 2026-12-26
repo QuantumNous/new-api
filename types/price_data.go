@@ -19,6 +19,13 @@ type GroupRatioInfo struct {
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool
+	// NormalGroupRatio is the ratio that would apply without a per-user
+	// override (including the existing user-group/billing-group rule).
+	NormalGroupRatio float64
+	// UserOverrideRatio is a direct replacement for NormalGroupRatio.
+	UserOverrideRatio float64
+	HasUserOverride   bool
+	RatioSource       string
 }
 
 type PriceData struct {

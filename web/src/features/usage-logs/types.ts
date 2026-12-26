@@ -283,7 +283,10 @@ export interface LogOtherData {
   completion_ratio?: number
   model_price?: number
   group_ratio?: number
+  normal_group_ratio?: number
+  group_override_ratio?: number
   user_group_ratio?: number
+  ratio_source?: string
   cache_ratio?: number
   cache_creation_ratio?: number
   cache_creation_ratio_5m?: number
