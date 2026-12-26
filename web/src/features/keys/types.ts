@@ -24,6 +24,8 @@ import { z } from 'zod'
 
 export const apiKeySchema = z.object({
   id: z.number(),
+  user_id: z.number().optional(),
+  username: z.string().nullish().default(''),
   name: z.string(),
   key: z.string(),
   status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted
@@ -64,6 +66,7 @@ export interface ApiResponse<T = unknown> {
 export interface GetApiKeysParams {
   p?: number
   size?: number
+  user_id?: number
 }
 
 export interface GetApiKeysResponse {
@@ -82,6 +85,7 @@ export interface SearchApiKeysParams {
   token?: string
   p?: number
   size?: number
+  user_id?: number
 }
 
 export interface ApiKeyFormData {
@@ -96,6 +100,9 @@ export interface ApiKeyFormData {
   group: string
   auto_groups: string[]
   cross_group_retry: boolean
+  // Root only: owner of the key (create target or transfer target). Omitted
+  // for normal users.
+  user_id?: number
 }
 
 export interface TokenAutoGroupsConfig {

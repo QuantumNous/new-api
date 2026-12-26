@@ -117,6 +117,22 @@ export interface SearchUsersParams {
   sort_order?: UserSortOrder
 }
 
+/** Root-only user choice used by administrator token management. */
+export interface UserOption {
+  user_id: number
+  username: string
+  count?: number
+}
+
+export interface UserOptionsResponse {
+  success: boolean
+  message?: string
+  data?: {
+    options: UserOption[]
+    total: number
+  }
+}
+
 export interface UserFormData {
   username: string
   display_name: string

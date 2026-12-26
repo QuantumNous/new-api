@@ -45,6 +45,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -135,6 +137,9 @@ function renderQuota(apiKey: ApiKey = key) {
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: null },
+  })
   localStorage.clear()
   useSystemConfigStore
     .getState()
@@ -303,13 +308,27 @@ function KeysPage() {
   )
 }
 
+const ROOT_USER = { id: 1, username: 'root', role: ROLE.SUPER_ADMIN }
+
 async function renderKeysPage(
   status = 1,
   overrides: Partial<ApiKey> = {},
-  systemStatus: Record<string, unknown> = {}
+  systemStatus: Record<string, unknown> = {},
+  pageOptions: { userOptionsResponse?: Record<string, unknown> } = {}
 ) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/user/options?include_token_counts=true') {
+      return {
+        data: pageOptions.userOptionsResponse ?? {
+          success: true,
+          data: {
+            options: [{ user_id: 9, username: 'alice', count: 1 }],
+            total: 1,
+          },
+        },
+      }
+    }
     if (url.startsWith('/api/token/')) {
       return {
         data: { success: true, data: { items: [currentKey], total: 1 } },
@@ -350,7 +369,7 @@ async function renderKeysPage(
     </I18nextProvider>
   )
   await screen.findByText(currentKey.name)
-  return { post, put }
+  return { post, put, client }
 }
 
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
@@ -370,6 +389,94 @@ it('combines creation and last use while keeping expiry, models and IP restricti
   })
   expect(quotaHeader).not.toHaveClass('pr-8')
   expect(quotaTrigger.closest('td')).not.toHaveClass('pr-8')
+})
+
+it('lists token owners and filters the server query by user for root administrators', async () => {
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: ROOT_USER },
+  })
+  await renderKeysPage(1, { user_id: 9, username: 'alice' })
+  expect(
+    screen.getByRole('columnheader', { name: 'Username' })
+  ).toBeInTheDocument()
+  const headers = screen
+    .getAllByRole('columnheader')
+    .map((header) => header.textContent)
+  expect(headers.indexOf('Group')).toBeLessThan(headers.indexOf('Username'))
+  expect(headers.indexOf('Username')).toBeLessThan(headers.indexOf('Models'))
+  const tokenRow = screen.getByText('production').closest('tr')
+  expect(tokenRow).not.toBeNull()
+  expect(within(tokenRow as HTMLElement).getByText('alice')).toBeInTheDocument()
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Username' }))
+  expect(await screen.findByText('All users')).toBeInTheDocument()
+  await user.click(await screen.findByRole('option', { name: /alice/ }))
+
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(([url]) => url === '/api/token/?p=1&size=20&user_id=9')
+    ).toBe(true)
+  )
+})
+
+it('clears selected rows when the root owner filter changes', async () => {
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: ROOT_USER },
+  })
+  await renderKeysPage(1, { user_id: 9, username: 'alice' })
+  const user = userEvent.setup()
+  const rowCheckbox = screen.getByRole('checkbox', { name: 'Select row' })
+  await user.click(rowCheckbox)
+  expect(rowCheckbox).toBeChecked()
+
+  await user.click(screen.getByRole('button', { name: 'Username' }))
+  expect(await screen.findByText('All users')).toBeInTheDocument()
+  await user.click(await screen.findByRole('option', { name: /alice/ }))
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(([url]) => url === '/api/token/?p=1&size=20&user_id=9')
+    ).toBe(true)
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByRole('checkbox', { name: 'Select row' })
+    ).not.toBeChecked()
+  )
+})
+
+it('treats a failed root user options response as an error', async () => {
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: ROOT_USER },
+  })
+  const { client } = await renderKeysPage(
+    1,
+    { user_id: 9, username: 'alice' },
+    {},
+    { userOptionsResponse: { success: false, message: 'Options unavailable' } }
+  )
+  await waitFor(() =>
+    expect(client.getQueryState(['admin-user-options'])?.status).toBe('error')
+  )
+  expect(screen.getByText('production')).toBeInTheDocument()
+})
+
+it('refreshes root user options after a successful token mutation', async () => {
+  useAuthStore.setState({
+    auth: { ...useAuthStore.getState().auth, user: ROOT_USER },
+  })
+  await renderKeysPage(1, { user_id: 9, username: 'alice' })
+  const optionUrl = '/api/user/options?include_token_counts=true'
+  const countOptionCalls = () =>
+    vi.mocked(api.get).mock.calls.filter(([url]) => url === optionUrl).length
+  await waitFor(() => expect(countOptionCalls()).toBe(1))
+
+  await userEvent.click(screen.getByRole('button', { name: 'Disable' }))
+  await waitFor(() => expect(countOptionCalls()).toBeGreaterThan(1))
 })
 
 it('restores dates hidden by the old default and preserves unrelated column preferences', async () => {

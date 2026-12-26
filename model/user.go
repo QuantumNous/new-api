@@ -504,6 +504,42 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	return users, total, nil
 }
 
+// UserOption is a lightweight user choice for administrator token management.
+type UserOption struct {
+	UserId   int    `json:"user_id" gorm:"column:user_id"`
+	Username string `json:"username"`
+	Count    int64  `json:"count,omitempty" gorm:"column:token_count"`
+}
+
+// SearchUserOptions lists active users for token management selectors. Token
+// counts, when requested, exclude soft-deleted tokens and users without tokens
+// stay in the list with a zero count.
+func SearchUserOptions(includeTokenCounts bool) ([]UserOption, int64, error) {
+	options := make([]UserOption, 0)
+	if !includeTokenCounts {
+		err := DB.Model(&User{}).
+			Select("id AS user_id", "username").
+			Order("username ASC").
+			Find(&options).Error
+		return options, 0, err
+	}
+
+	err := DB.Model(&User{}).
+		Select("users.id AS user_id", "users.username", "COUNT(tokens.id) AS token_count").
+		Joins("LEFT JOIN tokens ON tokens.user_id = users.id AND tokens.deleted_at IS NULL").
+		Group("users.id, users.username").
+		Order("users.username ASC").
+		Find(&options).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	for _, option := range options {
+		total += option.Count
+	}
+	return options, total, nil
+}
+
 func GetUserById(id int, selectAll bool) (*User, error) {
 	if id == 0 {
 		return nil, common.NewMessage("ID is empty!")

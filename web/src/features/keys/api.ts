@@ -36,8 +36,10 @@ import type {
 export async function getApiKeys(
   params: GetApiKeysParams = {}
 ): Promise<GetApiKeysResponse> {
-  const { p = 1, size = 10 } = params
-  const res = await api.get(`/api/token/?p=${p}&size=${size}`)
+  const { p = 1, size = 10, user_id } = params
+  const queryParams = new URLSearchParams({ p: String(p), size: String(size) })
+  if (user_id) queryParams.set('user_id', String(user_id))
+  const res = await api.get(`/api/token/?${queryParams.toString()}`)
   return res.data
 }
 
@@ -45,10 +47,11 @@ export async function getApiKeys(
 export async function searchApiKeys(
   params: SearchApiKeysParams
 ): Promise<GetApiKeysResponse> {
-  const { keyword = '', token = '', p, size } = params
+  const { keyword = '', token = '', p, size, user_id } = params
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)
   if (token) queryParams.set('token', token)
+  if (user_id) queryParams.set('user_id', String(user_id))
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
   const res = await api.get(`/api/token/search?${queryParams.toString()}`)
@@ -61,11 +64,13 @@ export async function getApiKey(id: number): Promise<ApiResponse<ApiKey>> {
   return res.data
 }
 
-// Get the current user's global Auto order and the per-token selection limit.
-export async function getTokenAutoGroups(): Promise<
-  ApiResponse<TokenAutoGroupsConfig>
-> {
-  const res = await api.get('/api/token/auto-groups')
+// Get a user's global Auto order and the per-token selection limit. Root may
+// pass another user's ID to validate against that owner's groups.
+export async function getTokenAutoGroups(
+  userId?: number
+): Promise<ApiResponse<TokenAutoGroupsConfig>> {
+  const query = userId ? `?user_id=${userId}` : ''
+  const res = await api.get(`/api/token/auto-groups${query}`)
   return res.data
 }
 
