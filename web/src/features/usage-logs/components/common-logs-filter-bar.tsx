@@ -39,10 +39,18 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { getEnabledModels } from '@/features/channels/api'
+import { getApiKeys } from '@/features/keys/api'
 import { getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
-import { getUserGroups } from '@/lib/api'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
+import { getUserGroups, getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
 import { buildSearchParams } from '../lib/filter'
@@ -125,6 +133,12 @@ export function CommonLogsFilterBar<TData>(
   const queryClient = useQueryClient()
   const searchParams = route.useSearch()
   const { isAdminView: isAdmin } = useLogsViewScope()
+  const user = useAuthStore((state) => state.auth.user)
+  const canReadChannels = hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.READ
+  )
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
   const { data: adminGroups } = useQuery({
@@ -137,6 +151,21 @@ export function CommonLogsFilterBar<TData>(
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     enabled: !isAdmin,
   })
+  const { data: adminModels } = useQuery({
+    queryKey: ['enabled-models'],
+    queryFn: async () => requireServerSuccess(await getEnabledModels()),
+    enabled: isAdmin && canReadChannels,
+  })
+  const { data: userModels } = useQuery({
+    queryKey: ['user-models'],
+    queryFn: async () => requireServerSuccess(await getUserModels()),
+    enabled: !isAdmin,
+  })
+  const { data: ownTokens } = useQuery({
+    queryKey: ['usage-logs', 'token-options'],
+    queryFn: async () => requireServerSuccess(await getApiKeys({ size: 100 })),
+    enabled: !isAdmin,
+  })
   const groupOptions = useMemo(() => {
     const groups = isAdmin
       ? (adminGroups?.data ?? [])
@@ -145,6 +174,21 @@ export function CommonLogsFilterBar<TData>(
       .filter((group) => group !== 'auto')
       .map((group) => ({ label: group, value: group }))
   }, [isAdmin, adminGroups, userGroups])
+  const modelOptions = useMemo(() => {
+    const models = isAdmin ? adminModels?.data : userModels?.data
+    if (!Array.isArray(models)) return []
+    return [...new Set(models)]
+      .filter((model) => model.trim() !== '')
+      .sort((left, right) => left.localeCompare(right))
+      .map((model) => ({ label: model, value: model }))
+  }, [isAdmin, adminModels, userModels])
+  const tokenOptions = useMemo(() => {
+    const names = (ownTokens?.data?.items ?? []).map((token) => token.name)
+    return [...new Set(names)]
+      .filter((name) => name.trim() !== '')
+      .sort((left, right) => left.localeCompare(right))
+      .map((name) => ({ label: name, value: name }))
+  }, [ownTokens])
 
   const searchState = useMemo<CommonLogDraft>(() => {
     const { start, end } = getDefaultTimeRange()
@@ -336,10 +380,15 @@ export function CommonLogsFilterBar<TData>(
   )
   const modelFilter = (
     <LogsFilterField>
-      <LogsFilterInput
+      <Combobox
+        options={modelOptions}
+        allowCustomValue
+        aria-label={t('Model')}
+        emptyText={t('No matching models')}
         placeholder={t('Model Name')}
+        className='h-8 min-w-0 text-sm leading-5'
         value={filters.model || ''}
-        onChange={(e) => handleChange('model', e.target.value)}
+        onValueChange={(value) => handleChange('model', value ?? '')}
         onKeyDown={handleKeyDown}
       />
     </LogsFilterField>
@@ -433,17 +482,35 @@ export function CommonLogsFilterBar<TData>(
       </Select>
     </LogsFilterField>
   )
+  const tokenFilter = isAdmin ? (
+    <LogsFilterField>
+      <LogsFilterInput
+        placeholder={t('Token Name')}
+        className={sensitiveInputClass}
+        value={filters.token || ''}
+        onChange={(e) => handleChange('token', e.target.value)}
+        onKeyDown={handleKeyDown}
+      />
+    </LogsFilterField>
+  ) : (
+    <LogsFilterField className={sensitiveInputClass}>
+      <Combobox
+        options={tokenOptions}
+        allowCustomValue
+        aria-label={t('Token Name')}
+        emptyText={t('No matching items')}
+        placeholder={t('Token Name')}
+        className='h-8 min-w-0 text-sm leading-5'
+        popupClassName={sensitiveInputClass}
+        value={filters.token || ''}
+        onValueChange={(value) => handleChange('token', value ?? '')}
+        onKeyDown={handleKeyDown}
+      />
+    </LogsFilterField>
+  )
   const advancedFilters = (
     <>
-      <LogsFilterField>
-        <LogsFilterInput
-          placeholder={t('Token Name')}
-          className={sensitiveInputClass}
-          value={filters.token || ''}
-          onChange={(e) => handleChange('token', e.target.value)}
-          onKeyDown={handleKeyDown}
-        />
-      </LogsFilterField>
+      {tokenFilter}
       {isAdmin && (
         <LogsFilterField>
           <LogsFilterInput
