@@ -1297,6 +1297,7 @@
     "Claude cache write (1h) price": "Claude 缓存写入单价（1 小时）",
     "Claude CLI Header Passthrough": "Claude CLI 请求头透传",
     "Claude only": "仅 Claude",
+    "Claude prompt cache key": "Claude 提示词缓存键",
     "Clean": "无冲突",
     "Clean history logs": "清理历史日志",
     "Clean logs": "清理日志",

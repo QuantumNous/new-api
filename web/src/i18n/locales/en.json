@@ -1297,6 +1297,7 @@
     "Claude cache write (1h) price": "Claude cache write (1h) price",
     "Claude CLI Header Passthrough": "Claude CLI Header Passthrough",
     "Claude only": "Claude only",
+    "Claude prompt cache key": "Claude prompt cache key",
     "Clean": "Clean",
     "Clean history logs": "Clean history logs",
     "Clean logs": "Clean logs",

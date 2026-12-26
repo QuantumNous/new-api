@@ -353,3 +353,98 @@ test('prune-object conditions offer Regex and preserve literal and empty pattern
     ],
   })
 })
+
+test('the Claude cache preset survives a JSON round trip without turning into a body field', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  render(
+    <ParamOverrideEditorDialog
+      open
+      value={JSON.stringify({
+        operations: [
+          {
+            mode: 'sync_fields',
+            from: 'header:session_id',
+            to: 'json:prompt_cache_key',
+          },
+        ],
+      })}
+      onOpenChange={vi.fn()}
+      onSave={onSave}
+    />
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Claude prompt cache key' })
+  )
+  await user.click(screen.getByRole('button', { name: 'JSON Text' }))
+  await user.click(screen.getByRole('button', { name: 'Visual' }))
+  expect(screen.getByDisplayValue('claude_prompt_cache_key')).toHaveAttribute(
+    'readonly'
+  )
+  expect(screen.getByDisplayValue('prompt_cache_key')).toHaveAttribute(
+    'readonly'
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(JSON.parse(onSave.mock.calls[0][0])).toEqual({
+    operations: [
+      {
+        mode: 'sync_fields',
+        from: 'context:claude_prompt_cache_key',
+        to: 'json:prompt_cache_key',
+      },
+    ],
+  })
+})
+
+test('reopening the editor discards an unsaved cache preset and allows editing the saved rule', async () => {
+  const user = userEvent.setup()
+  const props = {
+    value: JSON.stringify({
+      operations: [
+        {
+          mode: 'sync_fields',
+          from: 'header:session_id',
+          to: 'json:prompt_cache_key',
+        },
+      ],
+    }),
+    onOpenChange: vi.fn(),
+    onSave: vi.fn(),
+  }
+  const { rerender } = render(<ParamOverrideEditorDialog {...props} open />)
+  await user.click(
+    screen.getByRole('button', { name: 'Claude prompt cache key' })
+  )
+  rerender(<ParamOverrideEditorDialog {...props} open={false} />)
+  rerender(<ParamOverrideEditorDialog {...props} open />)
+  expect(screen.getByDisplayValue('session_id')).not.toHaveAttribute('readonly')
+  expect(screen.getByDisplayValue('prompt_cache_key')).not.toHaveAttribute(
+    'readonly'
+  )
+  expect(props.onSave).not.toHaveBeenCalled()
+})
+
+test('a saved context source keeps its read-only fields with the prefix casing and spacing accepted by the relay', () => {
+  render(
+    <ParamOverrideEditorDialog
+      open
+      value={JSON.stringify({
+        operations: [
+          {
+            mode: 'sync_fields',
+            from: 'CONTEXT: claude_prompt_cache_key',
+            to: 'json:prompt_cache_key',
+          },
+        ],
+      })}
+      onOpenChange={vi.fn()}
+      onSave={vi.fn()}
+    />
+  )
+  expect(screen.getByDisplayValue('claude_prompt_cache_key')).toHaveAttribute(
+    'readonly'
+  )
+  expect(screen.getByDisplayValue('prompt_cache_key')).toHaveAttribute(
+    'readonly'
+  )
+})

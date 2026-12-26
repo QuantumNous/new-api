@@ -1297,6 +1297,7 @@
     "Claude cache write (1h) price": "Claude キャッシュ書き込み単価（1時間）",
     "Claude CLI Header Passthrough": "Claude CLI ヘッダーパススルー",
     "Claude only": "Claude のみ",
+    "Claude prompt cache key": "Claude プロンプトキャッシュキー",
     "Clean": "問題なし",
     "Clean history logs": "履歴ログをクリーンアップ",
     "Clean logs": "ログをクリア",

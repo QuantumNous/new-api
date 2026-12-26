@@ -1297,6 +1297,7 @@
     "Claude cache write (1h) price": "Цена записи в кеш Claude (1 ч)",
     "Claude CLI Header Passthrough": "Проброс заголовков Claude CLI",
     "Claude only": "Только Claude",
+    "Claude prompt cache key": "Ключ кеша промпта Claude",
     "Clean": "Без конфликта",
     "Clean history logs": "Очистить журналы истории",
     "Clean logs": "Очистить логи",
