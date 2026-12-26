@@ -20,7 +20,7 @@ import type { BillingUsageSchema } from '../../types'
 import { compileBillingExpression } from './parser'
 import { evaluateBillingCondition } from './runtime'
 import {
-  TIME_FUNCTIONS,
+  CLOCK_FUNCTIONS,
   expressionDependencies,
   type ExpressionNode,
   type CompiledBillingExpression,
@@ -248,10 +248,10 @@ export function isTimeCondition(node: ExpressionNode): boolean {
   return (
     dependencies.variables.size === 0 &&
     [...dependencies.functions].some((name) =>
-      (TIME_FUNCTIONS as readonly string[]).includes(name)
+      CLOCK_FUNCTIONS.includes(name)
     ) &&
     [...dependencies.functions].every((name) =>
-      [...TIME_FUNCTIONS, 'min', 'max', 'abs', 'ceil', 'floor'].includes(name)
+      [...CLOCK_FUNCTIONS, 'min', 'max', 'abs', 'ceil', 'floor'].includes(name)
     )
   )
 }

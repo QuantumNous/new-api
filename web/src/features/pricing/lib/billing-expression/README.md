@@ -48,7 +48,7 @@
 
 支持默认版本和 `v1:`，十进制数及科学计数法、单/双引号字符串及常用转义、`true` / `false` / `nil`、括号、`+ - * / %`、比较、`!`、`&&`、`||` 和三元条件。
 
-函数：`tier`、`param`、`header`、`has`、`u`、`hour`、`minute`、`weekday`、`month`、`day`、`min`、`max`、`abs`、`ceil`、`floor`。
+函数：`tier`、`param`、`header`、`has`、`u`、`hour`、`minute`、`weekday`、`month`、`day`、`holiday`、`min`、`max`、`abs`、`ceil`、`floor`。
 
 - 逻辑运算与条件分支短路执行；条件必须为布尔值，不采用 JavaScript 的 truthy 规则。
 - 数值与字符串不做 JavaScript 隐式转换。除法返回数值；取模要求整数操作数，token 和 JSON 数值按后端浮点语义处理。
@@ -57,6 +57,7 @@
 - `has` 区分空子串、nil；JSON 容器采用后端 `fmt.Sprint` 的表示形式。
 - `u` 读取显式任务事实，缺失字段返回 nil，缺失整个任务上下文报告 `missing_context`。
 - 五个时间函数按表达式指定的 IANA 时区计算。小时 0–23、分钟 0–59、星期日 0、月份 1–12。空时区或无效时区回退 UTC。`Local` 依赖服务端进程时区，浏览器明确不支持。
+- `holiday("CN")` 仅接受字面量 `"CN"`，按北京时间查询前后端共用的 `pkg/billingexpr/holiday-cn.json`。放假安排中的休息日返回 true，普通周末、补班日和未收录年份返回 false。可视化条件树支持添加和取反，DeepSeek 高峰条件另行排除所有周末。
 - 规则轨迹遵循后端：条件包含请求/时间探针、两个分支为数值字面量且 fallback 为 1 的三元节点才记录。被短路跳过的规则保留为未匹配。
 
 不支持完整 Expr 语言和完整 GJSON：高级查询、管道、通配符、任意函数和对象操作会报告无法模拟；原始表达式仍保留。超出 JavaScript 安全整数精度的整数运算不声称与 Go 等价。表达式长度、token 数量及深度均有限制，超限明确降级。

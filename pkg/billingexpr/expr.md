@@ -177,11 +177,34 @@ OpenAI 已于 2026-05-12 下线 DALL·E 2/3；其校验、默认值和倍率保�
 | `weekday` | `weekday(tz) → int` | Day of week (0=Sunday, 6=Saturday) |
 | `month` | `month(tz) → int` | Month (1-12) |
 | `day` | `day(tz) → int` | Day of month (1-31) |
+| `holiday` | `holiday("CN") → bool` | Published days off in mainland China, evaluated in Beijing time |
 | `max` | `max(a, b) → float64` | Math max |
 | `min` | `min(a, b) → float64` | Math min |
 | `abs` | `abs(x) → float64` | Absolute value |
 | `ceil` | `ceil(x) → float64` | Ceiling |
 | `floor` | `floor(x) → float64` | Floor |
+
+### Chinese holidays
+
+`holiday("CN")` accepts only the literal `"CN"`. It matches the full days off
+in the State Council holiday schedule, including adjusted days off. It returns
+false on ordinary weekends and makeup workdays. DeepSeek bills every weekend
+at the off-peak rate, so its peak condition also requires Monday through Friday.
+The clock and calendar use the same instant within each evaluation.
+
+Go embeds [holiday-cn.json](holiday-cn.json) and the browser imports it directly.
+The snapshot covers published schedules from 2026 onward. Outside the included
+years, `holiday("CN")` returns false and the server logs a warning once per
+process. The remaining weekday and time rules still apply.
+
+The [update workflow](../../.github/workflows/holiday-cn.yml) checks
+[holiday-cn releases](https://github.com/NateScarlet/holiday-cn/releases)
+weekly and proposes date changes in one PR. It needs permission to create PRs
+with the repository token or a repository-scoped `HOLIDAY_CN_PR_TOKEN` with
+contents and pull request write access. To regenerate the data from the repo
+root, run `python3 .github/scripts/update-holiday-cn.py YYYY.MM.DD` with a
+release tag. Compare the diff with the notices in each source file's `papers`
+before merging. Deploy the updated build to use the new dates.
 
 ### Expression Examples
 
@@ -258,7 +281,7 @@ At compile time, the engine instruments ternary factors with this exact shape:
 <request-probe condition> ? <numeric literal> : 1
 ```
 
-The condition must reference at least one request probe (`param`, `header`, `hour`, `minute`, `weekday`, `month`, or `day`). Both branches must be numeric literals and the fallback must equal `1`. Other conditionals, including `(condition ? 2 : 1.5)`, are evaluated normally but are not traced. Integer-only factors use an integer-preserving trace callback, so instrumentation does not change expressions that require an integer operand (for example, `%`). The internal trace callback names are reserved and cannot be used in stored expressions.
+The condition must reference at least one request probe (`param`, `header`, `hour`, `minute`, `weekday`, `month`, `day`, or `holiday`). Both branches must be numeric literals and the fallback must equal `1`. Other conditionals, including `(condition ? 2 : 1.5)`, are evaluated normally but are not traced. Integer-only factors use an integer-preserving trace callback, so instrumentation does not change expressions that require an integer operand (for example, `%`). The internal trace callback names are reserved and cannot be used in stored expressions.
 
 The compiled cache stores the canonical condition and multiplier for every instrumented node. Each run starts with the full detected rule list marked as unmatched; callbacks mark rules that actually evaluate true. Rules skipped by normal expression short-circuiting remain unmatched. This keeps the expression's numeric result unchanged and avoids reparsing it on each request.
 

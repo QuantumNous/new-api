@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import holidayCalendar from '../../../../../../pkg/billingexpr/holiday-cn.json'
 import { compileBillingExpression } from './parser'
 import {
   BillingExpressionError,
-  TIME_FUNCTIONS,
+  CLOCK_FUNCTIONS,
   expressionFailure,
   type BillingEvaluationResult,
   type BillingRequestRule,
@@ -30,6 +31,13 @@ import {
 } from './types'
 
 type RuntimeValue = { value: unknown; integer?: boolean }
+type BillingTime = Record<TimeFunction | 'year', number>
+const chinaHolidays = new Set(Object.values(holidayCalendar.years).flat())
+const calendarYears = Object.keys(holidayCalendar.years)
+export const chinaHolidayCoverage = {
+  start: calendarYears[0],
+  end: calendarYears.at(-1),
+}
 
 /** The supported, deterministic subset of GJSON paths (not JavaScript property access). */
 export function readRequestPath(body: unknown, rawPath: string): unknown {
@@ -113,10 +121,7 @@ function billingString(value: unknown, depth = 0): string {
   return String(value)
 }
 
-export function timeInBillingZone(
-  now: Date,
-  zone: string
-): Record<TimeFunction, number> {
+export function timeInBillingZone(now: Date, zone: string): BillingTime {
   if (!Number.isFinite(now.getTime())) {
     throw new BillingExpressionError({
       code: 'type',
@@ -144,6 +149,7 @@ export function timeInBillingZone(
       hour: 'numeric',
       minute: 'numeric',
       weekday: 'short',
+      year: 'numeric',
       month: 'numeric',
       day: 'numeric',
     })
@@ -159,6 +165,7 @@ export function timeInBillingZone(
       hour: now.getUTCHours(),
       minute: now.getUTCMinutes(),
       weekday: now.getUTCDay(),
+      year: now.getUTCFullYear(),
       month: now.getUTCMonth() + 1,
       day: now.getUTCDate(),
     }
@@ -173,6 +180,7 @@ export function timeInBillingZone(
       parts.weekday
     ),
     month: Number(parts.month),
+    year: Number(parts.year),
     day: Number(parts.day),
   }
 }
@@ -183,7 +191,7 @@ class BillingRuntime {
   billingUnit: 'token' | 'request' = 'token'
   fixedPrice?: number
   private readonly now: Date
-  private readonly timeValues = new Map<string, Record<TimeFunction, number>>()
+  private readonly timeValues = new Map<string, BillingTime>()
   private readonly headers = new Map<string, string>()
   private depth = 0
 
@@ -501,17 +509,22 @@ class BillingRuntime {
       case 'ceil':
         return { value: Math.ceil(this.numeric(args[0]).value) }
     }
-    if (!(TIME_FUNCTIONS as readonly string[]).includes(node.name)) {
+    if (!CLOCK_FUNCTIONS.includes(node.name)) {
       throw new BillingExpressionError({
         code: 'unsupported',
         detail: node.name,
       })
     }
-    const zone = this.string(args[0]).trim()
+    const zone =
+      node.name === 'holiday' ? 'Asia/Shanghai' : this.string(args[0]).trim()
     let values = this.timeValues.get(zone)
     if (!values) {
       values = timeInBillingZone(this.now, zone)
       this.timeValues.set(zone, values)
+    }
+    if (node.name === 'holiday') {
+      const date = `${values.year}-${String(values.month).padStart(2, '0')}-${String(values.day).padStart(2, '0')}`
+      return { value: chinaHolidays.has(date) }
     }
     return { value: values[node.name as TimeFunction], integer: true }
   }

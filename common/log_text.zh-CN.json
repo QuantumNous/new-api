@@ -135,6 +135,7 @@
   "New API %s started": "New API %s 已启动",
   "No .env file found, using default environment variables. If needed, please create a .env file and set the relevant variables.": "未找到 .env 文件，直接使用进程的环境变量。需要时可以新建 .env 文件，把变量写在里面。",
   "No available channel in group %s for model %s at priorityRetry %d, trying next group": "分组 %s 没有模型 %s 的可用渠道 (priorityRetry=%d)，尝试下一个分组",
+  "No Chinese holiday calendar for %d. Billing treats holiday(CN) as false.": "缺少 %d 年中国节假日日历，计费时 holiday(CN) 按 false 处理。",
   "No update needed for task %s": "任务 %s 没有变化，跳过更新",
   "OpenRouter parse failed from %s: %s": "解析 %s 返回的 OpenRouter 数据失败: %s",
   "PasskeyLogin: userHandle parse error for credential, length: %d": "PasskeyLogin: 凭证的 userHandle 无法解析为用户 ID，长度: %d",

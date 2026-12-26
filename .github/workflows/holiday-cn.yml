@@ -1,0 +1,47 @@
+name: Update Chinese holiday calendar
+
+on:
+  schedule:
+    - cron: '27 15 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: holiday-cn
+
+jobs:
+  update:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Check the latest holiday-cn release
+        id: calendar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/NateScarlet/holiday-cn/releases/latest --jq .tag_name)
+          python3 .github/scripts/update-holiday-cn.py "$tag"
+          if ! git diff --quiet -- pkg/billingexpr/holiday-cn.json; then
+            echo "release=$tag" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Propose calendar changes for review
+        if: steps.calendar.outputs.release != ''
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ secrets.HOLIDAY_CN_PR_TOKEN || github.token }}
+          branch: automation/holiday-cn
+          add-paths: pkg/billingexpr/holiday-cn.json
+          commit-message: "chore(billing): sync holiday-cn ${{ steps.calendar.outputs.release }}"
+          title: "chore(billing): sync holiday-cn ${{ steps.calendar.outputs.release }}"
+          body: |
+            Update the offline Chinese holiday calendar used by billing and price previews.
+
+            Check the dates against the State Council notices linked in the
+            [holiday-cn release](https://github.com/NateScarlet/holiday-cn/releases/tag/${{ steps.calendar.outputs.release }}).
+            Only days off are included. Weekend makeup shifts stay off-peak for DeepSeek.

@@ -98,10 +98,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # A rebase merge can span several commits. Only skip when the
-          # first-parent diff covers the entire PR, including the shared fixture.
+          # first-parent diff covers the entire PR, including shared billing data.
           if [[ "$(git rev-parse HEAD^1)" == "$BASE_SHA" ]] &&
              git diff --quiet HEAD^1 HEAD -- \
-               web/ pkg/billingexpr/testdata/frontend_simulation.json .github/workflows/ci.yml; then
+               web/ pkg/billingexpr/holiday-cn.json pkg/billingexpr/testdata/frontend_simulation.json .github/workflows/ci.yml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"

@@ -102,7 +102,7 @@ func usesRequestProbe(node ast.Node) bool {
 			return false
 		}
 		switch identifier.Value {
-		case "param", "header", "hour", "minute", "weekday", "month", "day":
+		case "param", "header", "hour", "minute", "weekday", "month", "day", "holiday":
 			return true
 		default:
 			return false
@@ -152,6 +152,7 @@ var compileEnvPrototypeV1 = map[string]any{
 	"weekday":     func(string) int { return 0 },
 	"month":       func(string) int { return 0 },
 	"day":         func(string) int { return 0 },
+	"holiday":     func(string) bool { return false },
 	"max":         math.Max,
 	"min":         math.Min,
 	"abs":         math.Abs,
@@ -200,6 +201,24 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	tree, err := parser.Parse(body)
 	if err != nil {
 		return nil, fmt.Errorf("expr compile error: %w", err)
+	}
+	// A misspelled calendar must fail validation even in an inactive branch.
+	if ast.Find(tree.Node, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallNode)
+		if !ok {
+			return false
+		}
+		name, ok := call.Callee.(*ast.IdentifierNode)
+		if !ok || name.Value != "holiday" {
+			return false
+		}
+		if len(call.Arguments) != 1 {
+			return true
+		}
+		region, ok := call.Arguments[0].(*ast.StringNode)
+		return !ok || region.Value != "CN"
+	}) != nil {
+		return nil, fmt.Errorf(`holiday requires the literal region "CN"`)
 	}
 	fixedPricing := ast.Find(tree.Node, func(node ast.Node) bool {
 		identifier, ok := node.(*ast.IdentifierNode)

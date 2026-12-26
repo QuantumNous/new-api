@@ -3,6 +3,8 @@ package billing_setting_test
 import (
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
@@ -175,7 +177,8 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 	responses := &dto.Usage{}
 	service.ApplyResponsesUsage(responses, &dto.Usage{InputTokens: 3000, OutputTokens: 500, InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 2000}})
 	anthropic := &dto.Usage{PromptTokens: 1000, CompletionTokens: 500, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 2000}, UsageSemantic: "anthropic"}
-	quota := func(expression string, usage *dto.Usage) billingexpr.TieredResult {
+	quota := func(t *testing.T, expression string, usage *dto.Usage) billingexpr.TieredResult {
+		t.Helper()
 		params := service.BuildTieredTokenParams(usage, usage.UsageSemantic == "anthropic", billingexpr.UsedVars(expression))
 		result, err := billingexpr.ComputeTieredQuota(&billingexpr.BillingSnapshot{
 			ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: 500000,
@@ -195,17 +198,34 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 			assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(model))
 			expression, ok := billing_setting.GetBillingExpr(model)
 			require.True(t, ok)
-			for name, usage := range map[string]*dto.Usage{"chat": chat, "responses": responses, "anthropic": anthropic} {
-				result := quota(expression, usage)
-				require.Contains(t, want, result.MatchedTier, name)
-				assert.Equal(t, want[result.MatchedTier], result.ActualQuotaAfterGroup, name)
+			for _, tc := range []struct {
+				at, tier string
+			}{
+				{"2027-01-01T10:00:00+08:00", "off_peak"}, // Friday, New Year
+				{"2027-01-02T10:00:00+08:00", "off_peak"},
+				{"2027-01-04T10:00:00+08:00", "peak"},
+				{"2027-01-31T10:00:00+08:00", "off_peak"}, // Sunday makeup workday
+				{"2027-02-10T15:00:00+08:00", "off_peak"}, // Spring Festival break
+				{"2027-02-15T14:00:00+08:00", "peak"},
+				{"2027-02-15T18:00:00+08:00", "off_peak"},
+			} {
+				at, err := time.Parse(time.RFC3339, tc.at)
+				require.NoError(t, err)
+				synctest.Test(t, func(t *testing.T) {
+					time.Sleep(time.Until(at))
+					for name, usage := range map[string]*dto.Usage{"chat": chat, "responses": responses, "anthropic": anthropic} {
+						result := quota(t, expression, usage)
+						assert.Equal(t, tc.tier, result.MatchedTier, "%s at %s", name, tc.at)
+						assert.Equal(t, want[tc.tier], result.ActualQuotaAfterGroup, "%s at %s", name, tc.at)
+					}
+				})
 			}
 		})
 	}
 	for _, model := range []string{"deepseek-search", "deepseek-fetch"} {
 		expression, ok := billing_setting.GetBillingExpr(model)
 		require.True(t, ok, model)
-		result := quota(expression, &dto.Usage{})
+		result := quota(t, expression, &dto.Usage{})
 		assert.Equal(t, billingexpr.BillingUnitRequest, result.BillingUnit, model)
 		assert.Equal(t, 375, result.ActualQuotaAfterGroup, model)
 	}
