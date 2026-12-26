@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +25,76 @@ func TestNewTaskAPIRequestInheritsClientCancellation(t *testing.T) {
 	cancel()
 
 	require.ErrorIs(t, upstream.Context().Err(), context.Canceled)
+}
+
+// stubAdaptor implements just enough of Adaptor for DoApiRequest and DoFormRequest.
+type stubAdaptor struct {
+	Adaptor
+	baseURL string
+}
+
+func (s *stubAdaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	return s.baseURL + "/v1/chat/completions", nil
+}
+
+func (s *stubAdaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
+	return nil
+}
+
+// TestDoApiRequestAndFormRequestInheritClientCancellation pins the non-stream
+// relay path to the client request: a client that goes away cancels the
+// outbound request instead of leaving it to RELAY_RESPONSE_HEADER_TIMEOUT.
+func TestDoApiRequestAndFormRequestInheritClientCancellation(t *testing.T) {
+	for name, call := range map[string]func(*gin.Context, *relaycommon.RelayInfo, *stubAdaptor) error{
+		"DoApiRequest": func(c *gin.Context, info *relaycommon.RelayInfo, a *stubAdaptor) error {
+			_, err := DoApiRequest(a, c, info, nil)
+			return err
+		},
+		"DoFormRequest": func(c *gin.Context, info *relaycommon.RelayInfo, a *stubAdaptor) error {
+			_, err := DoFormRequest(a, c, info, nil)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service.InitHttpClient()
+			started := make(chan struct{})
+			upstreamCanceled := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				select {
+				case <-r.Context().Done():
+					close(upstreamCanceled)
+				case <-time.After(5 * time.Second):
+				}
+			}))
+			defer server.Close()
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			requestContext, cancel := context.WithCancel(context.Background())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestContext)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- call(c, info, &stubAdaptor{baseURL: server.URL})
+			}()
+
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream never received the request")
+			}
+			cancel()
+
+			select {
+			case <-upstreamCanceled:
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream request was not cancelled when the client request was cancelled")
+			}
+			require.Error(t, <-errCh)
+		})
+	}
 }
 
 func TestProcessHeaderOverride_ChannelTestSkipsPassthroughRules(t *testing.T) {
