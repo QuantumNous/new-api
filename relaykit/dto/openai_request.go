@@ -226,12 +226,12 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				dynamicTools = append(dynamicTools, messageTools...)
 			}
 		}
-		if message.Content != nil {
+		if message.Content != nil || (message.Role == "assistant" && message.Refusal != nil) {
 			if message.Name != nil {
 				tokenCountMeta.NameCount++
 				texts = append(texts, *message.Name)
 			}
-			arrayContent := message.ParseContent()
+			arrayContent := message.ContentWithRefusal()
 			for _, m := range arrayContent {
 				source := m.ToFileSource()
 				if source != nil {
@@ -252,6 +252,8 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					fileMeta = append(fileMeta, meta)
 				} else if m.Type == ContentTypeText {
 					texts = append(texts, m.Text)
+				} else if m.Type == ContentTypeRefusal && m.Refusal != nil {
+					texts = append(texts, *m.Refusal)
 				}
 			}
 		}
@@ -562,6 +564,7 @@ func (r *GeneralOpenAIRequest) ParseInput() []string {
 type Message struct {
 	Role             string          `json:"role"`
 	Content          any             `json:"content"`
+	Refusal          *string         `json:"refusal,omitempty"`
 	Name             *string         `json:"name,omitempty"`
 	Prefix           *bool           `json:"prefix,omitempty"`
 	ReasoningContent *string         `json:"reasoning_content,omitempty"`
@@ -581,6 +584,7 @@ type Message struct {
 type MediaContent struct {
 	Type                  string          `json:"type"`
 	Text                  string          `json:"text,omitempty"`
+	Refusal               *string         `json:"refusal,omitempty"`
 	ImageUrl              any             `json:"image_url,omitempty"`
 	InputAudio            any             `json:"input_audio,omitempty"`
 	File                  any             `json:"file,omitempty"`
@@ -717,6 +721,7 @@ type MessageVideoUrl struct {
 
 const (
 	ContentTypeText       = "text"
+	ContentTypeRefusal    = "refusal"
 	ContentTypeImageURL   = "image_url"
 	ContentTypeInputAudio = "input_audio"
 	ContentTypeFile       = "file"
@@ -807,6 +812,24 @@ func (m *Message) IsStringContent() bool {
 	return false
 }
 
+// ContentWithRefusal normalizes the two Chat representations for consumers
+// that can carry assistant refusals, without changing the original request.
+func (m *Message) ContentWithRefusal() []MediaContent {
+	parts := m.ParseContent()
+	if m.Role != "assistant" || m.Refusal == nil {
+		return parts
+	}
+	for _, part := range parts {
+		if part.Type == ContentTypeRefusal && part.Refusal != nil && *part.Refusal == *m.Refusal {
+			return parts
+		}
+	}
+	if m.IsStringContent() && m.StringContent() == "" {
+		parts = nil
+	}
+	return append(slices.Clip(parts), MediaContent{Type: ContentTypeRefusal, Refusal: m.Refusal})
+}
+
 func (m *Message) ParseContent() []MediaContent {
 	if m.Content == nil {
 		return nil
@@ -857,6 +880,10 @@ func (m *Message) ParseContent() []MediaContent {
 		}
 		start := len(contentList)
 		switch contentType {
+		case ContentTypeRefusal:
+			if refusal, ok := contentItem["refusal"].(string); ok && m.Role == "assistant" {
+				contentList = append(contentList, MediaContent{Type: ContentTypeRefusal, Refusal: &refusal})
+			}
 		case ContentTypeText:
 			if text, ok := contentItem["text"].(string); ok {
 				contentList = append(contentList, MediaContent{
@@ -1319,7 +1346,7 @@ type MediaInput struct {
 // Reference implementation mirrors Message.ParseContent:
 //   - input can be a string, treated as an input_text item
 //   - input can be an array of objects with a `type` field
-//     supported types: input_text, output_text, input_image, input_file
+//     supported types: input_text, output_text, refusal, input_image, input_file
 //   - tool-call items contribute their name, arguments or input, and output as input_text
 func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	if r.Input == nil {
@@ -1388,6 +1415,10 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 					case "input_text", "output_text":
 						text, _ := item["text"].(string)
 						mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: text})
+					case ContentTypeRefusal:
+						if refusal, ok := item["refusal"].(string); ok && input.Role == "assistant" {
+							mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: refusal})
+						}
 					case "input_image":
 						// image_url may be string or object with url field
 						var imageUrl string

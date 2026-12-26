@@ -148,7 +148,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
 					openAIMessage.SetMediaContent(systemMediaMessages)
-				} else if breakpoints.markedSystem(systems) {
+				} else if breakpoints.hasMarker(systems) {
 					parts := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
 						parts = append(parts, dto.MediaContent{Type: "text", Text: system.GetText(), PromptCacheBreakpoint: breakpoints.marker(system)})
@@ -286,15 +286,20 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						Name:       &toolName,
 						ToolCallId: mediaMsg.ToolUseId,
 					}
+					var markedText []dto.MediaContent
 					if mediaMsg.IsStringContent() {
 						oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
 					} else {
-						content, media := claudeToolResultToChat(mediaMsg.ParseMediaContent())
-						oaiToolMessage.SetStringContent(content)
-						// A Chat tool message only carries text. Images from the tool result
-						// join the user message this Claude message becomes, which lands right
-						// after the tool batch and keeps the tool messages contiguous.
-						mediaMessages = append(mediaMessages, media...)
+						blocks := mediaMsg.ParseMediaContent()
+						markedText = breakpoints.markedToolText(&prefix, blocks, len(mediaMessages) > 0)
+						if len(markedText) == 0 {
+							content, media := claudeToolResultToChat(blocks)
+							oaiToolMessage.SetStringContent(content)
+							// A Chat tool message only carries text. Images from the tool result
+							// join the user message this Claude message becomes, which lands right
+							// after the tool batch and keeps the tool messages contiguous.
+							mediaMessages = append(mediaMessages, media...)
+						}
 					}
 					if marker := breakpoints.toolResultMarker(mediaMsg, &prefix); len(marker) > 0 {
 						switch {
@@ -303,9 +308,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 							prefix.Lose("cache_breakpoint_reordered", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "The cache boundary would split a Chat tool batch, so it was omitted")
 						case len(mediaMessages) > 0:
 							mediaMessages[len(mediaMessages)-1].PromptCacheBreakpoint = marker
+						case len(markedText) > 0:
+							markedText[len(markedText)-1].PromptCacheBreakpoint = marker
 						case oaiToolMessage.StringContent() != "":
 							oaiToolMessage.SetMediaContent([]dto.MediaContent{{Type: "text", Text: oaiToolMessage.StringContent(), PromptCacheBreakpoint: marker}})
 						}
+					}
+					if len(markedText) > 0 {
+						oaiToolMessage.SetMediaContent(markedText)
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
 				}

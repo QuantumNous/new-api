@@ -102,8 +102,9 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 	customCallIDs := make(map[string]struct{})
 
-	// A later instruction cannot be lifted ahead of a marker. Also check
-	// earlier messages: ParseContent may omit e.g. an assistant refusal.
+	// Markers constrain instruction order and whether content loss changes
+	// the prefix. A lost part is still a loss when no later marker exists.
+	var loss oaicache.Prefix
 	lastMarked := len(req.Messages) - 1
 	for lastMarked >= 0 && oaicache.BreakpointIndex(req.Messages[lastMarked].Content) < 0 {
 		lastMarked--
@@ -112,19 +113,14 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 		role := strings.TrimSpace(msg.Role)
 		marked := oaicache.BreakpointIndex(msg.Content)
 		// Unmarked tool output is serialized intact, including application JSON.
-		if marked >= 0 || (index < lastMarked && role != "tool" && role != "function") {
+		if marked >= 0 || (role != "tool" && role != "function" && msg.Content != nil && !msg.IsStringContent()) {
 			parts, omitted := chatContentParts(&msg)
 			if omitted >= 0 {
 				raw, _ := msg.Content.([]any)
 				if index < lastMarked || oaicache.BreakpointIndex(raw[omitted:]) >= 0 {
 					return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("messages[%d].content with prompt_cache_breakpoint", index), "unrecognized part in the cache prefix")
 				}
-				// The prefix is intact, but strict mode still rejects lost content.
-				var loss oaicache.Prefix
-				loss.Lose("unsupported_content_part", fmt.Sprintf("messages[%d].content[%d]", index, omitted), "Unrecognized content after the cache boundary was omitted")
-				if err := loss.Check(ctx, info, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses); err != nil {
-					return nil, err
-				}
+				loss.Lose("unsupported_content_part", fmt.Sprintf("messages[%d].content[%d]", index, omitted), "An unrecognized Chat content part was omitted")
 			}
 			if err := validateChatBreakpoints(parts, role, index); err != nil {
 				return nil, err
@@ -213,15 +209,21 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 			"role": role,
 		}
 
-		if msg.Content == nil {
+		hasRefusal := role == "assistant" && msg.Refusal != nil
+		if msg.Content == nil && !hasRefusal {
 			item["content"] = ""
-		} else if msg.IsStringContent() {
+		} else if msg.IsStringContent() && !hasRefusal {
 			item["content"] = msg.StringContent()
 		} else {
-			parts := msg.ParseContent()
+			parts := msg.ContentWithRefusal()
 			contentParts := make([]map[string]any, 0, len(parts))
 			for _, part := range parts {
 				switch part.Type {
+				case dto.ContentTypeRefusal:
+					if role != "assistant" || part.Refusal == nil {
+						return nil, fmt.Errorf("messages[%d]: expected an assistant refusal with a string value", index)
+					}
+					contentParts = append(contentParts, map[string]any{"type": "refusal", "refusal": *part.Refusal})
 				case dto.ContentTypeText:
 					textType := "input_text"
 					if role == "assistant" {
@@ -319,6 +321,9 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 		}
 	}
 
+	if err := loss.Check(ctx, info, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses); err != nil {
+		return nil, err
+	}
 	inputRaw, err := kitutil.Marshal(inputItems)
 	if err != nil {
 		return nil, err
@@ -541,7 +546,7 @@ func chatContentParts(msg *dto.Message) ([]dto.MediaContent, int) {
 	parts := msg.ParseContent()
 	if raw, ok := msg.Content.([]any); ok && len(raw) != len(parts) {
 		for i := range raw {
-			one := dto.Message{Content: raw[i : i+1]}
+			one := dto.Message{Role: msg.Role, Content: raw[i : i+1]}
 			if len(one.ParseContent()) == 0 {
 				return parts, i
 			}

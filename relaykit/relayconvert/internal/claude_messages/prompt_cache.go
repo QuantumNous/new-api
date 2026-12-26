@@ -57,8 +57,8 @@ func (target breakpointTarget) marker(block dto.ClaudeMediaMessage) json.RawMess
 	return json.RawMessage(`{"mode":"explicit"}`)
 }
 
-func (target breakpointTarget) markedSystem(system []dto.ClaudeMediaMessage) bool {
-	return target != noBreakpoints && slices.ContainsFunc(system, func(block dto.ClaudeMediaMessage) bool { return len(target.marker(block)) > 0 })
+func (target breakpointTarget) hasMarker(blocks []dto.ClaudeMediaMessage) bool {
+	return target != noBreakpoints && slices.ContainsFunc(blocks, func(block dto.ClaudeMediaMessage) bool { return len(target.marker(block)) > 0 })
 }
 
 // An empty output has no content part to carry a boundary on either endpoint.
@@ -70,4 +70,36 @@ func (target breakpointTarget) toolResultMarker(block dto.ClaudeMediaMessage, pr
 		return nil
 	}
 	return mark
+}
+
+// A missing marker does not change the content covered by a later marker.
+func (target breakpointTarget) markResponsesPart(prefix *oaicache.Prefix, part map[string]any, role string, mark json.RawMessage) {
+	if len(mark) == 0 {
+		return
+	}
+	if role == "assistant" || part == nil || (target == textBreakpoints && part["type"] != "input_text") {
+		prefix.Lose("cache_breakpoint_unrepresentable", "messages.content.cache_control", "The corresponding Responses part cannot carry a cache breakpoint")
+		return
+	}
+	part["prompt_cache_breakpoint"] = mark
+}
+
+// A single Chat tool string cannot retain an interior boundary. Keep a
+// text-only result structured when marked. Hoisted images would change the
+// prefix, so do not move a nested marker across them.
+func (target breakpointTarget) markedToolText(prefix *oaicache.Prefix, blocks []dto.ClaudeMediaMessage, pendingMedia bool) []dto.MediaContent {
+	if !target.hasMarker(blocks) {
+		return nil
+	}
+	parts := make([]dto.MediaContent, 0, len(blocks))
+	for _, block := range blocks {
+		if pendingMedia || (block.Type != "text" && block.Type != "input_text") {
+			prefix.Lose("cache_breakpoint_unrepresentable", "tool_result.content.cache_control", "Chat cannot preserve a nested breakpoint across tool media")
+			return nil
+		}
+		if text := block.GetText(); text != "" {
+			parts = append(parts, dto.MediaContent{Type: dto.ContentTypeText, Text: text, PromptCacheBreakpoint: prefix.Keep(target.marker(block))})
+		}
+	}
+	return parts
 }
