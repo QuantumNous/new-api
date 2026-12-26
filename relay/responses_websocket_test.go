@@ -562,6 +562,25 @@ func TestBuildResponsesWSErrorPayloadIncludesStatus(t *testing.T) {
 	}
 }
 
+func TestBuildResponsesWSErrorPayloadIncludesRetryAfter(t *testing.T) {
+	payload, err := buildResponsesWSErrorPayload("evt_limited", "stream_1", types.NewErrorWithStatusCode(
+		errors.New("rate limited"),
+		types.ErrorCode(""),
+		http.StatusTooManyRequests,
+		types.ErrOptionWithRetryAfter("17"),
+	))
+	require.NoError(t, err)
+	var data struct {
+		Type    string            `json:"type"`
+		Status  int               `json:"status"`
+		Headers map[string]string `json:"headers"`
+	}
+	require.NoError(t, common.Unmarshal(payload, &data))
+	assert.Equal(t, "error", data.Type)
+	assert.Equal(t, http.StatusTooManyRequests, data.Status)
+	assert.Equal(t, "17", data.Headers["retry-after"])
+}
+
 func TestResponsesWSInvalidRequestErrorUsesBadRequestStatus(t *testing.T) {
 	payload, err := buildResponsesWSErrorPayload("", "", newResponsesWSInvalidRequestError(errors.New("bad event")))
 	if err != nil {

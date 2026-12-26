@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -254,6 +255,10 @@ func TestResponsesWSRequestRunnerUsesExistingMemoryRateLimit(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, apiError.StatusCode)
 	message := i18n.Translate("", i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": 1, "Max": 1})
 	assert.Equal(t, common.MessageWithRequestId(message, "limited"), apiError.Error())
+	retryAfter, err := strconv.Atoi(apiError.GetRetryAfter())
+	require.NoError(t, err)
+	assert.Positive(t, retryAfter)
+	assert.LessOrEqual(t, retryAfter, 60)
 	assert.Equal(t, 1, called)
 }
 
@@ -280,6 +285,10 @@ func TestResponsesWSRequestRunnerSharesRedisSuccessLimitWithHTTP(t *testing.T) {
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, request)
 	assert.Equal(t, http.StatusTooManyRequests, response.Code)
+	retryAfter, err := strconv.Atoi(response.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.Positive(t, retryAfter)
+	assert.LessOrEqual(t, retryAfter, 60)
 	assert.False(t, called)
 }
 
@@ -1942,6 +1951,14 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 				assert.Equal(t, float64(http.StatusTooManyRequests), limited["status"])
 				assert.Equal(t, "planner", limited["stream_id"])
 				assert.Equal(t, "limited", limited["event_id"])
+				headers, ok := limited["headers"].(map[string]any)
+				require.True(t, ok, "rate-limit WebSocket event must include headers: %#v", limited)
+				retryAfter, ok := headers["retry-after"].(string)
+				require.True(t, ok, "rate-limit WebSocket event must include retry-after: %#v", limited)
+				seconds, err := strconv.Atoi(retryAfter)
+				require.NoError(t, err)
+				assert.Positive(t, seconds)
+				assert.LessOrEqual(t, seconds, 60)
 				fixture.closeAndWait(t)
 				assertResponsesWSAccounting(t, fixture, quotas)
 				var logs []model.Log
