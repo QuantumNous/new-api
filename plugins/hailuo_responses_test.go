@@ -10,12 +10,16 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/channel"
 	taskplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -624,6 +628,66 @@ func TestHailuoH3CompletionUsageFacts(t *testing.T) {
 			"seconds": float64(5), "resolution": "2K", "input_images": float64(6), "input_video_seconds": float64(7.5),
 		}, result.UsageFacts)
 	})
+}
+
+// The built-in prices are the default task price of the two /v2 models: each
+// one resolves for the plugin, reads only the keys its usage profile declares,
+// and charges what the price card asks for the facts the adaptor reports.
+func TestHailuoH3BuiltinBillingPricesSubmission(t *testing.T) {
+	plugin := loadHailuoPlugin(t)
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	saved := *settings
+	savedRatios, savedPrices := ratio_setting.ModelRatio2JSONString(), ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() {
+		*settings = saved
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatios))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+	})
+	*settings = billing_setting.BillingSetting{BillingMode: map[string]string{}, BillingExpr: map[string]string{}, PluginBillingExpr: map[string]string{}}
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{}`))
+
+	for _, tc := range []struct {
+		name     string
+		model    string
+		request  map[string]any
+		tier     string
+		reserved float64
+	}{
+		// 5 s at $0.08.
+		{"H3 768P 5s", "MiniMax-H3", map[string]any{"prompt": "p"}, "768p", 0.40},
+		// 12 s at $0.13.
+		{"H3 2K 12s", "MiniMax-H3", map[string]any{"prompt": "p", "duration": 12, "size": "2K"}, "2k", 1.56},
+		// 5 s at $0.05.
+		{"H3-Max 480P 5s", "MiniMax-H3-Max", map[string]any{"prompt": "p", "duration": 5, "size": "480P"}, "480p", 0.25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expression, overridden, ok := billing_setting.ResolveTaskBillingExpr("hailuo", tc.model, tc.model)
+			require.True(t, ok)
+			assert.False(t, overridden)
+			schema, _ := plugin.Meta.UsageForModel(tc.model)
+			assert.True(t, billing_setting.TaskExprCompatible(expression, schema))
+
+			info := &relaycommon.RelayInfo{
+				ChannelMeta:     &relaycommon.ChannelMeta{ApiKey: "test-ak", ChannelBaseUrl: "https://api.minimax.example", UpstreamModelName: tc.model},
+				OriginModelName: tc.model,
+				TaskRelayInfo:   &relaycommon.TaskRelayInfo{PublicTaskID: "task_public"},
+			}
+			adaptor := taskplugin.New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Set("task_request", maps.Clone(tc.request))
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+			facts, err := adaptor.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			cost, trace, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
+			require.NoError(t, err)
+			assert.Equal(t, tc.tier, trace.MatchedTier)
+			assert.InDelta(t, tc.reserved, cost, 1e-9)
+		})
+	}
 }
 
 // The /v2 result is a public CDN URL, so its artifact is proxied without
