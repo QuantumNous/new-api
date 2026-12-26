@@ -113,7 +113,8 @@ func UnbindUserOAuthForSession(identity AuthSessionIdentity, providerID int, ena
 }
 
 func UpdateUserBindColumnForSessionWithTx(tx *gorm.DB, identity AuthSessionIdentity, column, value string) error {
-	if !userBindColumns[column] || value == "" {
+	provider, ok := externalIdentityProviderByColumn[column]
+	if !userBindColumns[column] || !ok || value == "" {
 		return ErrAccountBindingChanged
 	}
 	if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
@@ -127,6 +128,13 @@ func UpdateUserBindColumnForSessionWithTx(tx *gorm.DB, identity AuthSessionIdent
 	}
 	if count != 0 {
 		return ErrExternalIdentityAlreadyClaimed
+	}
+	// Replacing a binding must not leave its previous identity claim behind.
+	if err := ReleaseExternalIdentityWithTx(tx, provider, identity.UserID); err != nil {
+		return err
+	}
+	if err := ClaimExternalIdentityWithTx(tx, provider, value, identity.UserID); err != nil {
+		return err
 	}
 	return tx.Model(&User{}).Where("id = ?", identity.UserID).Update(column, value).Error
 }
@@ -169,5 +177,14 @@ func MigrateLegacyGitHubBindingWithTx(tx *gorm.DB, userID int, legacyID, gitHubI
 	if result.Error != nil {
 		return false, result.Error
 	}
-	return result.RowsAffected == 1, nil
+	if result.RowsAffected != 1 {
+		return false, nil
+	}
+	if err := ReleaseExternalIdentityWithTx(tx, "github", userID); err != nil {
+		return false, err
+	}
+	if err := ClaimExternalIdentityWithTx(tx, "github", gitHubID, userID); err != nil {
+		return false, err
+	}
+	return true, nil
 }

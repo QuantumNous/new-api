@@ -304,6 +304,13 @@ func SetApiRouter(router *gin.Engine) {
 			tokenRoute.POST("/batch", controller.DeleteTokenBatch)
 			tokenRoute.POST("/batch/keys", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKeysBatch)
 		}
+		adminTokenRoute := apiRouter.Group("/admin")
+		adminTokenRoute.Use(middleware.RootAuth())
+		{
+			adminTokenRoute.POST("/users/ensure", controller.EnsureAdminUser)
+			adminTokenRoute.POST("/users/:id/tokens", controller.CreateAdminUserToken)
+			adminTokenRoute.DELETE("/tokens/:id", controller.DeleteAdminToken)
+		}
 
 		usageRoute := apiRouter.Group("/usage")
 		usageRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
