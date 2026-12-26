@@ -21,6 +21,7 @@ import {
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_OPENCODE,
+  CHANNEL_TYPE_SPARKRAY,
 } from '../constants'
 
 // ============================================================================
@@ -50,6 +51,14 @@ export interface ChannelTypeConfig {
  * Configuration for each channel type
  */
 export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
+  [CHANNEL_TYPE_SPARKRAY]: {
+    id: CHANNEL_TYPE_SPARKRAY,
+    name: CHANNEL_TYPES[CHANNEL_TYPE_SPARKRAY],
+    icon: 'SparkRay',
+    hints: {
+      key: 'SparkRay API Key',
+    },
+  },
   [CHANNEL_TYPE_OPENCODE]: {
     id: CHANNEL_TYPE_OPENCODE,
     name: CHANNEL_TYPES[CHANNEL_TYPE_OPENCODE],

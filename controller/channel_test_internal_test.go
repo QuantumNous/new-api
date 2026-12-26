@@ -49,6 +49,7 @@ func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	assert.NotContains(t, response.Data, constant.ChannelTypeNewAPI)
 	assert.NotContains(t, response.Data, constant.ChannelTypeTaskPlugin)
 	assert.Equal(t, "https://opencode.ai/inference/openai", response.Data[constant.ChannelTypeOpenCode])
+	assert.Equal(t, "https://api.sparkray.ai", response.Data[constant.ChannelTypeSparkRay])
 }
 
 func TestValidateChannelProxy(t *testing.T) {
@@ -147,6 +148,28 @@ func TestOpenCodeChannelRegistration(t *testing.T) {
 	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "gpt-image-2.5-sunburst"))
 }
 
+func TestSparkRayChannelRegistration(t *testing.T) {
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeSparkRay)
+
+	require.True(t, ok)
+	assert.Equal(t, constant.APITypeSparkRay, apiType)
+	assert.Equal(t, "SparkRay", constant.GetChannelTypeName(constant.ChannelTypeSparkRay))
+	assert.Equal(t, "https://api.sparkray.ai", constant.GetChannelBaseURL(constant.ChannelTypeSparkRay))
+	assert.Equal(t, "sparkray", channelOwnerName(constant.ChannelTypeSparkRay))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeSparkRay, "deepseek/v4.1-flash/chat"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeSparkRay, "o3-pro"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeImageGeneration,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeSparkRay, "alibaba/z-image-turbo/text-to-image"))
+}
+
 func TestResponsesCompactChannelSupport(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -161,6 +184,7 @@ func TestResponsesCompactChannelSupport(t *testing.T) {
 		{name: "Sub2API", channelType: constant.ChannelTypeSub2API, apiType: constant.APITypeSub2API, want: true},
 		{name: "New API", channelType: constant.ChannelTypeNewAPI, apiType: constant.APITypeNewAPI, want: true},
 		{name: "OpenCode", channelType: constant.ChannelTypeOpenCode, apiType: constant.APITypeOpenCode, want: false},
+		{name: "SparkRay", channelType: constant.ChannelTypeSparkRay, apiType: constant.APITypeSparkRay, want: false},
 		{name: "Anthropic", channelType: constant.ChannelTypeAnthropic, apiType: constant.APITypeAnthropic, want: false},
 	}
 

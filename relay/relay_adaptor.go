@@ -102,6 +102,8 @@ func GetAdaptor(apiType int) channel.Adaptor {
 		return &openai.Adaptor{}
 	case constant.APITypeOpenCode:
 		return &openai.Adaptor{}
+	case constant.APITypeSparkRay:
+		return &openai.Adaptor{}
 	case constant.APITypeXinference:
 		return &openai.Adaptor{}
 	case constant.APITypeXai:

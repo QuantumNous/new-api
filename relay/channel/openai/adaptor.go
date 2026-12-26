@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/lingyiwanwu"
 	"github.com/QuantumNous/new-api/relay/channel/opencode"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
+	"github.com/QuantumNous/new-api/relay/channel/sparkray"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	//"github.com/QuantumNous/new-api/relay/channel/minimax"
@@ -265,7 +266,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeAzure && info.ChannelType != constant.ChannelTypeOpenCode {
+	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeAzure && info.ChannelType != constant.ChannelTypeOpenCode && info.ChannelType != constant.ChannelTypeSparkRay {
 		request.StreamOptions = nil
 	}
 	// Nested reasoning is an OpenRouter-compatible input dialect and needs
@@ -425,7 +426,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 			request.ReasoningEffort = string(canonicalEffort)
 			info.SetReasoningEffort(string(canonicalEffort))
 		}
-		if info.ChannelType == constant.ChannelTypeOpenAI || info.ChannelType == constant.ChannelTypeAzure || info.ChannelType == constant.ChannelTypeOpenCode {
+		if info.ChannelType == constant.ChannelTypeOpenAI || info.ChannelType == constant.ChannelTypeAzure || info.ChannelType == constant.ChannelTypeOpenCode || info.ChannelType == constant.ChannelTypeSparkRay {
 			request.Reasoning = nil
 		}
 	}
@@ -820,6 +821,8 @@ func (a *Adaptor) GetModelList() []string {
 		return openrouter.ModelList
 	case constant.ChannelTypeOpenCode:
 		return opencode.ModelList
+	case constant.ChannelTypeSparkRay:
+		return sparkray.ModelList
 	default:
 		return ModelList
 	}
@@ -839,6 +842,8 @@ func (a *Adaptor) GetChannelName() string {
 		return openrouter.ChannelName
 	case constant.ChannelTypeOpenCode:
 		return opencode.ChannelName
+	case constant.ChannelTypeSparkRay:
+		return sparkray.ChannelName
 	default:
 		return ChannelName
 	}
