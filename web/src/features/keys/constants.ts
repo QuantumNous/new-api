@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type StatusBadgeProps } from '@/components/status-badge'
+import type { StatusBadgeProps } from '@/components/status-badge'
 
 // ============================================================================
 // API Key Status Configuration
@@ -80,6 +80,7 @@ export const ERROR_MESSAGES = {
   UNEXPECTED: 'An unexpected error occurred',
   LOAD_FAILED: 'Failed to load API keys',
   SEARCH_FAILED: 'Failed to search API keys',
+  SEARCH_USER_FAILED: 'Failed to search users',
   CREATE_FAILED: 'Failed to create API key',
   UPDATE_FAILED: 'Failed to update API key',
   DELETE_FAILED: 'Failed to delete API key',

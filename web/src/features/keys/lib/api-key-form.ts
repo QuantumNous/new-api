@@ -22,7 +22,7 @@ import { z } from 'zod'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
-import type { ApiKey, ApiKeyFormData } from '../types'
+import { sharedUserSchema, type ApiKey, type ApiKeyFormData } from '../types'
 
 // ============================================================================
 // Form Schema
@@ -46,6 +46,7 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
       tokenCount: z.number().min(1).optional(),
+      shared_user: sharedUserSchema.nullable(),
     })
     .superRefine((data, ctx) => {
       if (data.group === 'auto') {
@@ -117,6 +118,7 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   auto_groups: [],
   cross_group_retry: true,
   tokenCount: 1,
+  shared_user: null,
 }
 
 export function getApiKeyFormDefaultValues(
@@ -160,6 +162,7 @@ export function transformFormDataToPayload(
         ? data.auto_groups
         : [],
     cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
+    shared_user_id: data.shared_user?.id ?? 0,
   }
 }
 
@@ -196,5 +199,6 @@ export function transformApiKeyToFormDefaults(
     auto_groups: autoGroups,
     cross_group_retry: !!apiKey.cross_group_retry,
     tokenCount: 1,
+    shared_user: apiKey.shared_user ?? null,
   }
 }

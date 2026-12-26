@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type tokenAutoGroupsInput struct {
@@ -37,11 +39,16 @@ type tokenRequest struct {
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	// 指针区分“未传”（保留原值）和显式 0（移除只读使用者）。
+	SharedUserId *int `json:"shared_user_id"`
 }
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups []string `json:"auto_groups"`
+	AutoGroups    []string              `json:"auto_groups"`
+	SharedUser    *model.TokenShareUser `json:"shared_user,omitempty"`
+	Shared        bool                  `json:"shared,omitempty"`
+	OwnerUsername string                `json:"owner_username,omitempty"`
 }
 
 func maxTokenQuota() int {
@@ -71,12 +78,33 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+func buildMaskedTokenResponses(tokens []*model.Token) ([]*tokenResponse, error) {
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
 		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
 	}
-	return maskedTokens
+	return maskedTokens, attachTokenShareUsers(maskedTokens)
+}
+
+// attachTokenShareUsers fills the shared_user field of owner-facing responses
+// with the designated read-only consumer, if any.
+func attachTokenShareUsers(responses []*tokenResponse) error {
+	tokenIds := make([]int, 0, len(responses))
+	for _, resp := range responses {
+		if resp != nil && resp.Token != nil {
+			tokenIds = append(tokenIds, resp.Token.Id)
+		}
+	}
+	shareUsers, err := model.GetTokenShareUsersByTokenIds(tokenIds)
+	if err != nil {
+		return err
+	}
+	for _, resp := range responses {
+		if resp != nil && resp.Token != nil {
+			resp.SharedUser = shareUsers[resp.Token.Id]
+		}
+	}
+	return nil
 }
 
 func getTokenRequestUserGroup(c *gin.Context) (string, error) {
@@ -139,7 +167,12 @@ func GetAllTokens(c *gin.Context) {
 	}
 	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	items, err := buildMaskedTokenResponses(tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -156,7 +189,12 @@ func SearchTokens(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	items, err := buildMaskedTokenResponses(tokens)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -172,7 +210,79 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, buildMaskedTokenResponse(token))
+	response := buildMaskedTokenResponse(token)
+	if err := attachTokenShareUsers([]*tokenResponse{response}); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, response)
+}
+
+// GetSharedTokens lists the tokens other users have shared with the current
+// user. The tokens are read-only for the caller; management stays with the
+// owner.
+func GetSharedTokens(c *gin.Context) {
+	userId := c.GetInt("id")
+	pageInfo := common.GetPageQuery(c)
+	tokens, err := model.GetSharedTokens(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	total, err := model.CountSharedTokens(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	ownerNames := model.GetSharedTokenOwnerNames(tokens)
+	items := make([]*tokenResponse, 0, len(tokens))
+	for _, token := range tokens {
+		resp := buildMaskedTokenResponse(token)
+		resp.Shared = true
+		resp.OwnerUsername = ownerNames[token.Id]
+		items = append(items, resp)
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(items)
+	common.ApiSuccess(c, pageInfo)
+}
+
+// GetSharedTokenKey returns the full key of a token shared with the current
+// user. It mirrors GetTokenKey for the read-only consumer side.
+func GetSharedTokenKey(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	userId := c.GetInt("id")
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	token, err := model.GetSharedToken(id, userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	params := tokenAuditParams(c)
+	params["id"], params["name"] = token.Id, token.Name
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
+	common.ApiSuccess(c, gin.H{
+		"key": token.GetFullKey(),
+	})
+}
+
+// SearchTokenShareUsers searches enabled users by username or display name so
+// the token owner can pick a read-only consumer.
+func SearchTokenShareUsers(c *gin.Context) {
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	if len(keyword) < 2 {
+		common.ApiErrorT(c, "Search keywords must be at least 2 characters long")
+		return
+	}
+	users, err := model.SearchShareableUsers(keyword)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, users)
 }
 
 func GetTokenAutoGroups(c *gin.Context) {
@@ -364,7 +474,18 @@ func AddToken(c *gin.Context) {
 		AutoGroups:         token.AutoGroups,
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
-	err = cleanToken.Insert()
+	var sharedUser *model.TokenShareUser
+	if request.SharedUserId != nil && *request.SharedUserId != 0 {
+		sharedUser = resolveTokenConsumer(c, c.GetInt("id"), *request.SharedUserId)
+		if sharedUser == nil {
+			return
+		}
+	}
+	if sharedUser != nil {
+		err = cleanToken.InsertWithShare(sharedUser.Id)
+	} else {
+		err = cleanToken.Insert()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -375,6 +496,22 @@ func AddToken(c *gin.Context) {
 		"success": true,
 		"message": "",
 	})
+}
+
+// resolveTokenConsumer validates the designated read-only consumer for a
+// token: the user must exist, be enabled, and differ from the owner. On
+// failure it writes the error response and returns nil.
+func resolveTokenConsumer(c *gin.Context, ownerId int, consumerId int) *model.TokenShareUser {
+	if consumerId == ownerId {
+		common.ApiErrorT(c, "The shared user cannot be the token owner")
+		return nil
+	}
+	consumer, err := model.GetShareableUserById(consumerId)
+	if err != nil {
+		common.ApiErrorT(c, "Shared user does not exist or is disabled")
+		return nil
+	}
+	return consumer
 }
 
 func DeleteToken(c *gin.Context) {
@@ -435,6 +572,13 @@ func UpdateToken(c *gin.Context) {
 	}
 	params["name"] = cleanToken.Name
 	previous := *cleanToken
+	// The previous share only feeds the audit entry; without it, a share change
+	// cannot be told apart and is not reported.
+	previousShare, previousShareErr := model.GetTokenShare(cleanToken.Id)
+	previousShareKnown := previousShareErr == nil || errors.Is(previousShareErr, gorm.ErrRecordNotFound)
+	if !previousShareKnown {
+		common.SysError(common.LogText("failed to load token share users: %s", previousShareErr.Error()))
+	}
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
@@ -445,6 +589,7 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
+	var sharedUser *model.TokenShareUser
 	if statusOnly != "" {
 		cleanToken.Status = token.Status
 	} else {
@@ -469,8 +614,22 @@ func UpdateToken(c *gin.Context) {
 				return
 			}
 		}
+		if request.SharedUserId != nil && *request.SharedUserId != 0 {
+			sharedUser = resolveTokenConsumer(c, userId, *request.SharedUserId)
+			if sharedUser == nil {
+				return
+			}
+		}
 	}
-	err = cleanToken.Update()
+	if request.SharedUserId != nil && statusOnly == "" {
+		consumerId := 0
+		if sharedUser != nil {
+			consumerId = sharedUser.Id
+		}
+		err = cleanToken.UpdateWithShare(consumerId)
+	} else {
+		err = cleanToken.Update()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -496,6 +655,16 @@ func UpdateToken(c *gin.Context) {
 			{"group", previous.Group != cleanToken.Group},
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
+			{"shared_user", func() bool {
+				if request.SharedUserId == nil || !previousShareKnown {
+					return false
+				}
+				previousConsumer := 0
+				if previousShare != nil {
+					previousConsumer = previousShare.UserId
+				}
+				return *request.SharedUserId != previousConsumer
+			}()},
 		} {
 			if field.changed {
 				changedFields = append(changedFields, field.name)
@@ -504,10 +673,15 @@ func UpdateToken(c *gin.Context) {
 		params["changed_fields"] = changedFields
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
+	// The write is committed, so a failed lookup only omits shared_user here.
+	response := buildMaskedTokenResponse(cleanToken)
+	if err := attachTokenShareUsers([]*tokenResponse{response}); err != nil {
+		common.SysError(common.LogText("failed to load token share users: %s", err.Error()))
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    buildMaskedTokenResponse(cleanToken),
+		"data":    response,
 	})
 }
 

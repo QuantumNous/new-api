@@ -16,17 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
 import { ApiKeysProvider } from './components/api-keys-provider'
 import { ApiKeysTable } from './components/api-keys-table'
+import { SharedApiKeysTable } from './components/shared-api-keys-table'
 
 export function ApiKeys() {
   const { t } = useTranslation()
+  const [tab, setTab] = useState<'mine' | 'shared'>('mine')
   return (
     <ApiKeysProvider>
       <SectionPageLayout fixedContent>
@@ -35,7 +39,22 @@ export function ApiKeys() {
           <ApiKeysPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <ApiKeysTable />
+          <Tabs
+            value={tab}
+            onValueChange={(value) => setTab(value as 'mine' | 'shared')}
+            className='flex h-full min-h-0 flex-col gap-4'
+          >
+            <TabsList className='shrink-0'>
+              <TabsTrigger value='mine'>{t('My API Keys')}</TabsTrigger>
+              <TabsTrigger value='shared'>{t('Shared with me')}</TabsTrigger>
+            </TabsList>
+            <TabsContent value='mine' className='min-h-0 flex-1'>
+              <ApiKeysTable />
+            </TabsContent>
+            <TabsContent value='shared' className='min-h-0 flex-1'>
+              <SharedApiKeysTable />
+            </TabsContent>
+          </Tabs>
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

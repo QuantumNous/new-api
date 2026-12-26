@@ -310,13 +310,40 @@ func (token *Token) Insert() error {
 	return err
 }
 
+// InsertWithShare creates a token and its read-only consumer atomically.
+func (token *Token) InsertWithShare(consumerId int) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(token).Error; err != nil {
+			return err
+		}
+		return setTokenShare(tx, token.Id, consumerId)
+	})
+}
+
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (token *Token) Update() (err error) {
 	// 写库前失效缓存并设置 fence，防止并发读者把过期快照重新写回缓存。
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	return token.updateWithDB(DB)
+}
+
+// UpdateWithShare updates a token and its read-only consumer atomically.
+func (token *Token) UpdateWithShare(consumerId int) error {
+	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := token.updateWithDB(tx); err != nil {
+			return err
+		}
+		return setTokenShare(tx, token.Id, consumerId)
+	})
+}
+
+func (token *Token) updateWithDB(db *gorm.DB) error {
+	return db.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query").Updates(token).Error
 }
@@ -333,7 +360,12 @@ func (token *Token) Delete() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))
 	}
-	return DB.Delete(token).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(token).Error; err != nil {
+			return err
+		}
+		return tx.Where("token_id = ?", token.Id).Delete(&TokenShare{}).Error
+	})
 }
 
 func (token *Token) IsModelLimitsEnabled() bool {
@@ -463,6 +495,15 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	}
 
 	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	shareIds := make([]int, 0, len(tokens))
+	for _, t := range tokens {
+		shareIds = append(shareIds, t.Id)
+	}
+	if err := tx.Where("token_id IN (?)", shareIds).Delete(&TokenShare{}).Error; err != nil {
 		tx.Rollback()
 		return 0, err
 	}
