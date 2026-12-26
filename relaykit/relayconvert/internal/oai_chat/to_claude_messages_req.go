@@ -2,6 +2,7 @@ package oaichat
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -153,8 +154,15 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
 			if lastMessage.IsStringContent() && message.IsStringContent() {
-				previousToolCalls := lastMessage.ParseToolCalls()
-				currentToolCalls := fmtMessage.ParseToolCalls()
+				// Keep the original objects until tool_use conversion. Re-encoding
+				// Chat DTOs here would drop input-only fields like cache_control.
+				var previousToolCalls, currentToolCalls []json.RawMessage
+				if lastMessage.ToolCalls != nil {
+					_ = kitutil.Unmarshal(lastMessage.ToolCalls, &previousToolCalls)
+				}
+				if fmtMessage.ToolCalls != nil {
+					_ = kitutil.Unmarshal(fmtMessage.ToolCalls, &currentToolCalls)
+				}
 				if len(previousToolCalls) > 0 || len(currentToolCalls) > 0 {
 					// Keep both messages' tool calls so later tool results still
 					// match a tool_use block.

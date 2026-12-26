@@ -1342,3 +1342,43 @@ func TestChatClaudeBreakpointsShareBudget(t *testing.T) {
 	require.Len(t, res.Diagnostics, 1)
 	assert.Equal(t, "cache_breakpoint_limit", res.Diagnostics[0].Code)
 }
+
+func TestChatClaudeMergedToolCallsKeepCacheControl(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"max_tokens":32,"messages":[
+		{"role":"user","content":"run it"},
+		{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"look","arguments":"{}"},"cache_control":{"type":"ephemeral","ttl":"1h"}}]},
+		{"role":"assistant","content":"checking","tool_calls":[{"id":"b","type":"function","function":{"name":"next","arguments":"{}"}}]}
+	]}`), &req))
+	out, err := OpenAIChatRequestToClaudeMessages(t.Context(), nil, req)
+	require.NoError(t, err)
+	require.Len(t, out.Messages, 2)
+	blocks, err := out.Messages[1].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, blocks, 3)
+	assert.Equal(t, "a", blocks[1].Id)
+	assert.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(blocks[1].CacheControl))
+	assert.Equal(t, "b", blocks[2].Id)
+	assert.Empty(t, blocks[2].CacheControl)
+}
+
+func TestClaudeBreakpointLimitHonorsLossPolicy(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+		"max_tokens":32,
+		"messages":[{"role":"user","content":[
+			{"type":"text","text":"one","cache_control":{"type":"ephemeral"}},
+			{"type":"text","text":"two","cache_control":{"type":"ephemeral"}},
+			{"type":"text","text":"three","cache_control":{"type":"ephemeral"}},
+			{"type":"text","text":"four","cache_control":{"type":"ephemeral"}},
+			{"type":"text","text":"five","cache_control":{"type":"ephemeral"}}]}]
+	}`), &req))
+	meta := &convmeta.Values{Options: &convmeta.Options{ToolLossPolicy: types.ConversionLossPolicyStrict}}
+	_, err := ConvertRequest(t.Context(), meta, types.RelayFormatClaude, &req)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
+	require.Len(t, loss.Diagnostics, 1)
+	assert.Equal(t, "cache_breakpoint_limit", loss.Diagnostics[0].Code)
+	assert.Equal(t, types.RelayFormatOpenAI, loss.Diagnostics[0].From)
+	assert.Equal(t, types.RelayFormat(types.RelayFormatClaude), loss.Diagnostics[0].To)
+}
