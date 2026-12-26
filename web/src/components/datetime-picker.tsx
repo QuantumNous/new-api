@@ -47,6 +47,7 @@ interface DateTimePickerProps {
   onChange?: (date: Date | undefined) => void
   placeholder?: string
   className?: string
+  minDate?: Date
 }
 
 export function DateTimePicker({
@@ -54,24 +55,31 @@ export function DateTimePicker({
   onChange,
   placeholder,
   className,
+  minDate,
 }: DateTimePickerProps) {
   const { t, i18n } = useTranslation()
   const placeholderText = placeholder ?? t('Select date')
   const calendarLocale =
     calendarLocales[i18n.language as keyof typeof calendarLocales] ?? enUS
-  const currentYear = new Date().getFullYear()
+  const [currentYear] = React.useState(() => new Date().getFullYear())
   const [open, setOpen] = React.useState(false)
   const [date, setDate] = React.useState<Date | undefined>(value)
   const [month, setMonth] = React.useState<Date | undefined>(value)
-  const [time, setTime] = React.useState<string>('00:00:00')
+  const [time, setTime] = React.useState<string>(() =>
+    value ? dayjs(value).format('HH:mm:ss') : '00:00:00'
+  )
+  const valueTimestamp = value ? value.getTime() : undefined
+  const [previousTimestamp, setPreviousTimestamp] =
+    React.useState(valueTimestamp)
 
-  React.useEffect(() => {
+  if (!Object.is(previousTimestamp, valueTimestamp)) {
+    setPreviousTimestamp(valueTimestamp)
     setDate(value)
     setMonth(value)
     if (value) {
       setTime(dayjs(value).format('HH:mm:ss'))
     }
-  }, [value])
+  }
 
   const handleDateSelect = (selectedDate: Date | undefined) => {
     if (selectedDate) {
@@ -139,6 +147,7 @@ export function DateTimePicker({
             captionLayout='dropdown'
             onSelect={handleDateSelect}
             locale={calendarLocale}
+            disabled={minDate ? { before: minDate } : undefined}
             startMonth={new Date(currentYear - 100, 0)}
             endMonth={new Date(currentYear + 100, 11)}
           />
