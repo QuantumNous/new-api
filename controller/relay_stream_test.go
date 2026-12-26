@@ -262,7 +262,7 @@ func TestRelayKeepAliveHonorsStreamSettings(t *testing.T) {
 			c.Request.Header.Set("Content-Type", "application/json")
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-sonnet-4-20250514")
 			Relay(c, types.RelayFormatClaude)
-			require.Equal(t, http.StatusInternalServerError, recorder.Code)
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
 			require.Contains(t, recorder.Header().Get("Content-Type"), "application/json")
 			require.NotContains(t, recorder.Body.String(), ": PING")
 			var response map[string]any
@@ -283,7 +283,7 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://provider.example")
 			common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, "https://provider.example")
 			apiError := types.NewErrorWithStatusCode(errors.New("upstream rejected input at https://provider.example/v1/messages"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
-			writeRelayStreamError(c, format, apiError)
+			helper.StreamErrorData(c, format, apiError)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 			require.Contains(t, recorder.Body.String(), "upstream rejected input")

@@ -133,6 +133,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
+	if relayInfo.EmptyFailure && !relayInfo.IsStream {
+		other.SetPublic("empty_failure", true)
+	}
 	appendStreamStatus(relayInfo, other)
 	return other
 }
@@ -173,8 +176,12 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() {
+	emptyFailure := relayInfo.EmptyFailure || ss.EndedWithoutEvent()
+	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || emptyFailure {
 		status = "error"
+	}
+	if emptyFailure {
+		other.SetPublic("empty_failure", true)
 	}
 	streamInfo := map[string]any{
 		"status":     status,
@@ -184,13 +191,13 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		streamInfo["response_status"] = outcome
 	}
 	if ss.EndError != nil {
-		streamInfo["end_error"] = ss.EndError.Error()
+		streamInfo["end_error"] = common.PublicError(ss.EndError).Error()
 	}
 	if ss.ErrorCount > 0 {
 		streamInfo["error_count"] = ss.ErrorCount
 		messages := make([]string, 0, len(ss.Errors))
 		for _, e := range ss.Errors {
-			messages = append(messages, e.Message)
+			messages = append(messages, common.PublicErrorText(e.Message))
 		}
 		streamInfo["errors"] = messages
 	}

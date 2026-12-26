@@ -18,10 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
 import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
 import { getChannelTypeLabel } from '@/features/channels/lib'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
+import { modelRegexPattern } from '@/lib/model-rule'
 import { cn } from '@/lib/utils'
 
 import type { RequestPluginScope } from '../types'
@@ -64,6 +66,17 @@ export function PluginScopeSummary(props: {
           <span>{t('All models')}</span>
         ) : (
           props.scope.models.map((model) => {
+            if (modelRegexPattern(model) !== null) {
+              return (
+                <span
+                  key={model}
+                  className='inline-flex min-w-0 items-center gap-1.5'
+                >
+                  <Badge variant='outline'>{t('Regex')}</Badge>
+                  <code className='break-all whitespace-pre-wrap'>{model}</code>
+                </span>
+              )
+            }
             const provider = resolveModelProvider(model)
             return (
               <span key={model} className='inline-flex items-center gap-1.5'>

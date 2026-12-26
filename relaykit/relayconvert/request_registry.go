@@ -15,6 +15,7 @@ import (
 	geminichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/gemini_chat"
 	oaichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat"
 	oairesponses "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses"
+	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/toolconv"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -243,7 +244,7 @@ func executeRequestSpec(c context.Context, info convmeta.Meta, from types.RelayF
 
 func executeRequestSteps(c context.Context, info convmeta.Meta, from types.RelayFormat, target types.RelayFormat, request any, converter string, quality RequestConverterQuality, specs []RequestConverterSpec) (*RequestResult, error) {
 	c, diagnosticCollector := convdiag.WithCollector(c)
-	current, tools, err := toolconv.ExtractRequest(from, request)
+	current, tools, err := toolconv.ExtractRequest(from, target, request)
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +260,10 @@ func executeRequestSteps(c context.Context, info convmeta.Meta, from types.Relay
 
 	tools.Model = convmeta.UpstreamModelName(info)
 	current, toolDiagnostics, err := toolconv.AttachRequest(target, current, tools, convmeta.OptionsOf(info))
+	if out, ok := current.(*dto.ClaudeRequest); err == nil && ok && out != nil &&
+		(from == types.RelayFormatOpenAI || from == types.RelayFormatOpenAIResponses) {
+		toolDiagnostics = append(toolDiagnostics, sharedclaude.LimitCacheBreakpoints(out)...)
+	}
 	diagnostics := append(diagnosticCollector.Diagnostics(), toolDiagnostics...)
 	for i := range diagnostics {
 		if diagnostics[i].From == "" {

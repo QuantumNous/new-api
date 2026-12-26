@@ -246,6 +246,8 @@ docker compose logs -f new-api
 
 从[发布页](https://github.com/QuantumNous/new-api/releases)选择明确的镜像版本，阅读升级说明并先备份再升级。`latest` 会随发布构建变化；已有实例应按实际版本评估迁移与兼容性。
 
+**已有 Compose 部署**请在本地 `docker-compose.yml` 的 `new-api` 服务下补上 `stop_grace_period: 3m`。仅拉取新镜像不会更新此配置。首次重建时运行 `docker compose up -d --timeout 180 new-api`，给旧容器也预留 3 分钟，以便服务完成正在处理的请求并将剩余的批量更新写入数据库。
+
 <a id="development"></a>
 
 ## 开发与扩展
@@ -278,7 +280,7 @@ bun run dev -- --port 5173
 | `relay/` | 上游适配与请求调度 |
 | `service/`、`model/` | 业务逻辑与持久化 |
 | [relaykit/](./relaykit/README.md) | 可独立构建的协议 DTO 与转换 Go 模块 |
-| [plugins/tasks/](./plugins/tasks/) | JavaScript 任务插件；编写方式与宿主边界见 [Task Plugin API v1](./docs/plugin-api/v1.md) |
+| [plugins/tasks/](./plugins/tasks/) | JavaScript 任务插件；编写方式与宿主边界见 [Task Plugin API v1](./pluginkit/v1.md) |
 | `web/` | Web 控制台，参阅[前端开发约定](./web/AGENTS.md) |
 | [electron/](./electron/README.md) | 桌面封装与打包 |
 

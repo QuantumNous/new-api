@@ -81,6 +81,26 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// GenerationFacts 只保存本次尝试在格式转换前观察到的上游事实。Usage 保存上游
+// 用量快照，不能被下游回包的估算用量覆盖。流式终态由 StreamStatus 记录。
+// 无法识别的协议保持零值，不能仅凭零输出 Token 判定生成失败。
+type GenerationFacts struct {
+	Usage             *dto.Usage
+	OpenAIFields      OpenAIUsageFields
+	HasOutput         bool
+	JSONUnfinished    bool
+	DownstreamStopped bool
+	toolCalls         map[string]struct{}
+}
+
+// OpenAIUsageFields 记录原文中实际出现的字段。DTO 中缺失和显式 0 都会变成 int(0)。
+// 内层 billing_usage 独立计量，只能用同一口径的外层用量补缺。
+type OpenAIUsageFields struct {
+	CacheReadCleared bool
+	BillingInput     bool
+	BillingCacheRead bool
+}
+
 type RelayInfo struct {
 	TokenId           int
 	TokenKey          string
@@ -140,6 +160,11 @@ type RelayInfo struct {
 	// Billing 是计费会话，封装了预扣费/结算/退款的统一生命周期。
 	// 初始免费组可为 nil；若 auto 重试切换到付费组，会在发送前创建。
 	Billing BillingSettler
+	// A realtime response may already have been charged despite a lost
+	// commit acknowledgement. Neither cleanup nor the final bill may replay it.
+	RealtimeCommitUnknown bool
+	// Confirmed response charges count towards the final cumulative bill.
+	RealtimeChargedQuota int
 	// BillingSource indicates whether this request is billed from wallet quota or subscription.
 	// "" or "wallet" => wallet; "subscription" => subscription
 	BillingSource string
@@ -205,6 +230,9 @@ type RelayInfo struct {
 	FinalRequestRelayFormat types.RelayFormat
 
 	StreamStatus *StreamStatus
+	Generation   GenerationFacts
+	// EmptyFailure is the settlement classification recorded in the usage log.
+	EmptyFailure bool
 	// VendorToolUsage reads the upstream's own billed tool counts from a raw
 	// response body (non-stream) or the raw terminal stream frame. The channel
 	// adaptor's Init sets it for upstreams whose usage extension names a billed
@@ -228,7 +256,9 @@ type RelayInfo struct {
 	requestInferredToolKey string
 	// PerformanceOutputTokens is captured by settlement and sampled once at
 	// the request boundary, independently of billing success or failure.
-	PerformanceOutputTokens      int64
+	PerformanceOutputTokens int64
+	// PerformanceBusinessRejection records upstream moderation or refusal.
+	// Both settlement and health classification use the same observation.
 	PerformanceBusinessRejection bool
 
 	// convOptions caches the converter settings snapshot (see ConvOptions).
@@ -280,12 +310,26 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.Generation = GenerationFacts{}
+	info.EmptyFailure = false
+	if info.RetryIndex > 0 && info.ResponsesUsageInfo != nil {
+		// Keep declared tool names, but never bill calls from a failed attempt.
+		for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+			if tool != nil {
+				tool.CallCount = 0
+			}
+		}
+	}
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
-	// Per-attempt only. Do not clear StreamStatus, conversion diagnostics,
-	// LastError, or billing accumulators — those are request-scoped.
+	// Per-attempt only. Leave StreamStatus to the transport and preserve
+	// request-wide diagnostics, LastError, pricing and the reservation.
 	info.SendResponseCount = 0
+	info.ClaudeConvertInfo = nil
+	if info.RelayFormat == types.RelayFormatClaude {
+		info.EnsureClaudeConvertInfo()
+	}
 	info.ClaudeToChatStreamState = nil
 	info.ChatToGeminiStreamState = nil
 	info.RequestPluginHeaders = nil
@@ -337,7 +381,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	if (channelType == constant.ChannelTypeAdvancedCustom || providerPlugin) &&
 		!channelMeta.ChannelSetting.PassThroughBodyEnabled &&
 		c.Request != nil && c.Request.URL != nil {
-		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, info.OriginModelName)
+		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(common.NormalizeRelayPath(c.Request.URL.Path), info.OriginModelName)
 		if matched && route.PassThroughBodyEnabled {
 			channelMeta.ChannelSetting.PassThroughBodyEnabled = true
 		}
@@ -478,6 +522,7 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeNewAPI:         true,
 	constant.ChannelTypeVLLM:           true,
 	constant.ChannelTypeSGLang:         true,
+	constant.ChannelTypeOpenCode:       true,
 	constant.ChannelTypeTencent:        true,
 }
 
@@ -495,9 +540,7 @@ func GenRelayInfoClaude(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
 	info.RelayFormat = types.RelayFormatClaude
 	info.ShouldIncludeUsage = false
-	info.ClaudeConvertInfo = &ClaudeConvertInfo{
-		LastMessagesType: LastMessageTypeNone,
-	}
+	info.EnsureClaudeConvertInfo()
 	info.IsClaudeBetaQuery = c.Query("beta") == "true"
 	return info
 }
@@ -551,6 +594,17 @@ func GenRelayInfoGemini(c *gin.Context, request dto.Request) *RelayInfo {
 	info.ShouldIncludeUsage = false
 
 	return info
+}
+
+// IsNativeGeminiEmbedding uses the action already parsed by request validation.
+// Matching "embed" in the URL misses batchEmbedContents and can match a model name.
+func (info *RelayInfo) IsNativeGeminiEmbedding() bool {
+	switch info.Request.(type) {
+	case *dto.GeminiEmbeddingRequest, *dto.GeminiBatchEmbeddingRequest:
+		return true
+	default:
+		return false
+	}
 }
 
 func GenRelayInfoImage(c *gin.Context, request dto.Request) *RelayInfo {
@@ -1017,6 +1071,10 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 		info.convOptions = options
 	}
 	return options
+}
+
+func (info *RelayInfo) IsFirstResponsePending() bool {
+	return info != nil && info.isFirstResponse
 }
 
 func (info *RelayInfo) SetFirstResponseTime() {

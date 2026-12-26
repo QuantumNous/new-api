@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -176,8 +178,13 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// batch to stay contiguous, so media hoisted out of tool output items is
 		// held back and emitted as a single user message once the batch ends.
 		var pendingMedia []any
+		var pendingReasoning, assistantReasoning strings.Builder
 		for _, item := range items {
 			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+			if itemType == responsesOutputTypeReasoning {
+				appendSeparatedText(&pendingReasoning, responsesReasoningItemText(item))
+				continue
+			}
 			if len(pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
 				messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
 				pendingMedia = nil
@@ -188,6 +195,25 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 			}
 			messages = nextMessages
 			pendingMedia = append(pendingMedia, media...)
+			// A tool call can follow assistant text from the same turn. Never
+			// carry pending reasoning past a user message or tool output.
+			if itemType == responsesInputTypeFunctionCall || itemType == responsesInputTypeCustomToolCall {
+				assistant := &messages[len(messages)-1]
+				inline, _ := item["reasoning_content"].(string)
+				alias, _ := item["reasoning"].(string)
+				// Parallel calls share one assistant message. Keep new segments
+				// from the same turn without repeating an inline snapshot.
+				if assistant.ReasoningContent == nil {
+					assistantReasoning.Reset()
+				}
+				if text := cmp.Or(inline, alias, pendingReasoning.String()); text != "" && text != assistantReasoning.String() {
+					appendSeparatedText(&assistantReasoning, text)
+					assistant.ReasoningContent = kitutil.GetPointer(assistantReasoning.String())
+				}
+				pendingReasoning.Reset()
+			} else if item["role"] != "assistant" {
+				pendingReasoning.Reset()
+			}
 		}
 		if len(pendingMedia) > 0 {
 			messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
@@ -196,6 +222,24 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	default:
 		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
 	}
+}
+
+// Match reasoningOutputText: prefer visible content to its summary, and
+// never treat encrypted_content as replayable text.
+func responsesReasoningItemText(item map[string]any) string {
+	var text strings.Builder
+	for _, field := range []string{"content", "summary"} {
+		parts, _ := item[field].([]any)
+		for _, raw := range parts {
+			part, _ := raw.(map[string]any)
+			value, _ := part["text"].(string)
+			appendSeparatedText(&text, value)
+		}
+		if text.Len() > 0 {
+			break
+		}
+	}
+	return text.String()
 }
 
 // responsesInputItemToChatMessages appends the Chat messages for one Responses input item.
@@ -223,6 +267,10 @@ func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, 
 	}
 
 	role := strings.TrimSpace(kitutil.Interface2String(item["role"]))
+	// Bookkeeping items such as item_reference are not empty user turns.
+	if role == "" && item["content"] == nil {
+		return messages, nil, nil
+	}
 	if role == "" {
 		role = "user"
 	}
@@ -453,24 +501,26 @@ func responsesRequestTextToChatResponseFormat(raw json.RawMessage) (*dto.Respons
 		return nil, nil
 	}
 
-	var textConfig map[string]any
+	var textConfig map[string]json.RawMessage
 	if err := kitutil.Unmarshal(raw, &textConfig); err != nil {
 		return nil, fmt.Errorf("invalid text config: %w", err)
 	}
-	format, ok := textConfig["format"].(map[string]any)
-	if !ok {
+	var format map[string]json.RawMessage
+	if kitutil.Unmarshal(textConfig["format"], &format) != nil || format == nil {
+		return nil, nil
+	}
+	var formatType string
+	if kitutil.Unmarshal(format["type"], &formatType) != nil || strings.TrimSpace(formatType) == "" {
 		return nil, nil
 	}
 
-	formatType := strings.TrimSpace(kitutil.Interface2String(format["type"]))
-	if formatType == "" {
-		return nil, nil
-	}
-
-	out := &dto.ResponseFormat{Type: formatType}
-	if formatType == "json_schema" {
-		// The client's bytes keep the schema's property order.
-		out.JsonSchema = kitutil.ObjectMember(raw, "format")
+	out := &dto.ResponseFormat{Type: strings.TrimSpace(formatType)}
+	if out.Type == "json_schema" {
+		schema, err := kitutil.Marshal(sharedopenai.JSONSchemaFields(format))
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON schema format: %w", err)
+		}
+		out.JsonSchema = schema
 	}
 	return out, nil
 }

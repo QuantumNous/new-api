@@ -112,11 +112,18 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 				Input: map[string]any{convmeta.CustomToolInputArgument: responsesArgumentsString(item["input"])},
 			})
 		case ResponsesInputTypeFunctionCallOutput, ResponsesInputTypeCustomToolOutput:
-			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, dto.ClaudeMediaMessage{
-				Type:      "tool_result",
-				ToolUseId: CallID(item),
-				Content:   responsesToolOutputToClaude(c, item["output"]),
-			})
+			result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: CallID(item)}
+			result.Content = responsesToolOutputToClaude(c, item["output"], promptCaching)
+			// Claude permits a breakpoint on the result but not on a nested part.
+			if parts, ok := result.Content.([]dto.ClaudeMediaMessage); ok {
+				for i := range parts {
+					if len(parts[i].CacheControl) > 0 {
+						result.CacheControl = parts[i].CacheControl
+						parts[i].CacheControl = nil
+					}
+				}
+			}
+			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, result)
 		default:
 			sourceRole := strings.TrimSpace(kitutil.Interface2String(item["role"]))
 			role := responsesClaudeRole(sourceRole)
@@ -166,69 +173,14 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if claudeRequest.MaxTokens == nil {
 		return nil, sharedclaude.ErrMissingMaxTokens
 	}
-	if promptCaching {
-		if err := applyResponsesClaudePromptCaching(c, req, claudeRequest, systemMessages); err != nil {
-			return nil, err
-		}
-	}
+	// A cache key or prior turns alone do not authorize a billed cache write.
 	return claudeRequest, nil
-}
-
-const claudeEphemeralCacheControl = `{"type":"ephemeral"}`
-
-// Apply the slot limit after history normalization, so an omitted assistant
-// prefill or media block cannot consume a breakpoint. Explicit points win.
-func applyResponsesClaudePromptCaching(c context.Context, req *dto.OpenAIResponsesRequest, out *dto.ClaudeRequest, system []dto.ClaudeMediaMessage) error {
-	var options struct {
-		Mode string `json:"mode"`
-	}
-	if RawJSONPresent(req.PromptCacheOptions) {
-		if err := kitutil.Unmarshal(req.PromptCacheOptions, &options); err != nil {
-			return fmt.Errorf("invalid prompt_cache_options: %w", err)
-		}
-	}
-
-	const maxBreakpoints = 4
-	explicit := 0
-	keepBreakpoints := func(blocks []dto.ClaudeMediaMessage) {
-		for i := range blocks {
-			if len(blocks[i].CacheControl) == 0 {
-				continue
-			}
-			explicit++
-			if explicit > maxBreakpoints {
-				blocks[i].CacheControl = nil
-			}
-		}
-	}
-	keepBreakpoints(system)
-	for _, message := range out.Messages {
-		blocks, _ := message.Content.([]dto.ClaudeMediaMessage)
-		keepBreakpoints(blocks)
-	}
-	if explicit > maxBreakpoints {
-		convdiag.Add(c, types.ConversionDiagnostic{
-			Code: "cache_breakpoint_limit", Path: "input",
-			Message:  "Claude accepts four cache breakpoints; later explicit breakpoints were omitted",
-			Severity: types.ConversionDiagnosticWarning,
-		})
-	}
-	if explicit >= maxBreakpoints || (options.Mode != "" && options.Mode != "implicit") {
-		return nil
-	}
-	// Don't charge an ordinary one-shot prompt for a cache write. A cache key
-	// is a reuse hint, not content or an Anthropic cache key.
-	hasCacheKey := kitutil.GetJsonType(req.PromptCacheKey) == "string" && kitutil.JsonRawMessageToString(req.PromptCacheKey) != ""
-	if options.Mode == "implicit" || explicit > 0 || len(out.Messages) > 1 || hasCacheKey {
-		out.CacheControl = []byte(claudeEphemeralCacheControl)
-	}
-	return nil
 }
 
 func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest) []any {
 	tools := make([]any, 0, len(functions))
 	for _, function := range functions {
-		inputSchema, _ := sharedclaude.FunctionParametersToInputSchema(function.Parameters)
+		inputSchema, _, _ := sharedclaude.FunctionParametersToInputSchema(function.Parameters)
 		tools = append(tools, &dto.Tool{
 			Name:        function.Name,
 			Description: function.Description,
@@ -247,8 +199,8 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any, 
 	parts := make([]dto.ClaudeMediaMessage, 0, len(contentParts))
 	for _, contentPart := range contentParts {
 		var cacheControl []byte
-		if marker, ok := contentPart["prompt_cache_breakpoint"].(map[string]any); promptCaching && ok && marker["mode"] == "explicit" {
-			cacheControl = []byte(claudeEphemeralCacheControl)
+		if promptCaching {
+			cacheControl = sharedclaude.BlockCacheControl(contentPart)
 		}
 		partType := strings.TrimSpace(kitutil.Interface2String(contentPart["type"]))
 		switch partType {
@@ -308,7 +260,7 @@ func responsesFunctionCallItemToClaudeToolUse(item map[string]any) dto.ClaudeMed
 // base64 media to the upstream text tokenizer. An array holding any other part
 // type, or media that cannot be resolved, keeps the stringified form, and other
 // payload shapes pass through unchanged.
-func responsesToolOutputToClaude(c context.Context, value any) any {
+func responsesToolOutputToClaude(c context.Context, value any, promptCaching bool) any {
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
 		if value == nil {
@@ -332,7 +284,7 @@ func responsesToolOutputToClaude(c context.Context, value any) any {
 			return responseToolOutputToChatContent(value)
 		}
 	}
-	blocks, err := responsesInputContentToClaudeMediaMessages(c, rawParts, false)
+	blocks, err := responsesInputContentToClaudeMediaMessages(c, rawParts, promptCaching)
 	if err != nil {
 		return responseToolOutputToChatContent(value)
 	}

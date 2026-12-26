@@ -3,9 +3,12 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
 
 	"gorm.io/gorm"
 )
@@ -18,6 +21,7 @@ type TwoFA struct {
 	IsEnabled      bool           `json:"is_enabled"`
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
 	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
+	LastUsedStep   int64          `json:"-" gorm:"not null;default:0"` // Recovery codes update LastUsedAt, never this counter.
 	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
@@ -280,25 +284,41 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
-	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
-		// 增加失败次数
-		if err := t.IncrementFailedAttempts(); err != nil {
-			return false, err
-		}
-		return false, nil
+	if !t.IsEnabled {
+		return false, ErrTwoFANotEnabled
 	}
+	ok, err := t.consumeTOTP(DB, code)
+	if errors.Is(err, ErrTwoFACodeInvalid) {
+		return false, t.IncrementFailedAttempts()
+	}
+	return ok, err
+}
 
-	// 验证成功，重置失败次数并更新最后使用时间
+// consumeTOTP shares the same single-use boundary between initial activation
+// and subsequent checks. A duplicate valid submission is not a bad guess.
+func (t *TwoFA) consumeTOTP(tx *gorm.DB, code string) (bool, error) {
+	const period = 30
 	now := time.Now()
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	t.LastUsedAt = &now
-
-	if err := t.updateUsageState(); err != nil {
-		return false, err
+	valid, err := totp.ValidateCustom(strings.ReplaceAll(code, " ", ""), t.Secret, now, totp.ValidateOpts{
+		Period: period, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+	})
+	if err != nil || !valid {
+		return false, ErrTwoFACodeInvalid
 	}
-
+	step := now.Unix() / period
+	write := tx.Model(&TwoFA{}).
+		Where("id = ? AND user_id = ? AND is_enabled = ?", t.Id, t.UserId, t.IsEnabled).
+		Where("last_used_step < ?", step).
+		Where("locked_until IS NULL OR locked_until <= ?", now).
+		Updates(map[string]any{
+			"is_enabled": true, "last_used_step": step, "last_used_at": now,
+			"locked_until": nil, "failed_attempts": 0,
+		})
+	if write.Error != nil || write.RowsAffected != 1 {
+		return false, write.Error
+	}
+	t.IsEnabled, t.LastUsedStep, t.LastUsedAt = true, step, &now
+	t.FailedAttempts, t.LockedUntil = 0, nil
 	return true, nil
 }
 

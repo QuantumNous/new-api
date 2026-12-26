@@ -1,11 +1,13 @@
 package request_plugin_setting
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
@@ -15,8 +17,8 @@ const InstancesOption = "request_plugin_setting.instances"
 // Instance is one configured use of a request plugin. Global instances run
 // on every request, group instances on the requests of their groups, and a
 // channel runs the instances its request_plugins setting lists. Models
-// narrows any of them to requests for those models; empty means every
-// model. Whether a failure stops the request is the plugin's meta.optional;
+// narrows any of them by exact client model name or re: expression. An
+// empty list accepts every model. Failure handling follows meta.optional;
 // the required member of older saved lists is dropped on load.
 //
 // A plugin scope instance runs where its plugin's meta.scope says instead,
@@ -33,16 +35,21 @@ type Instance struct {
 	Groups  []string        `json:"groups"`
 	Models  []string        `json:"models"`
 	Config  json.RawMessage `json:"config"`
+	// Only this exact plugin source may read inline Base64 in this instance.
+	MediaReadHash string `json:"media_read_hash,omitempty"`
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
 	// an instance placed by hand.
 	PluginScope *Scope `json:"plugin_scope,omitempty"`
 }
 
-// Scope is a plugin's scope as an administrator confirmed it: its models
-// and channel types; an empty list leaves that side open.
+// Scope holds the model rules and channel types an administrator confirmed.
+// An empty list leaves that side open.
 type Scope struct {
 	Models       []string `json:"models"`
 	ChannelTypes []int    `json:"channel_types"`
+	// Written by the host when a confirmation includes regexes. Older
+	// confirmations granted only literal names, even those starting in re:.
+	ModelRuleVersion int `json:"model_rule_version,omitempty"`
 }
 
 // Instances is the stored instance list. Every load replaces the whole list
@@ -60,6 +67,18 @@ func (list *Instances) UnmarshalJSON(data []byte) error {
 	for index := range decoded {
 		if decoded[index].Models == nil {
 			decoded[index].Models = []string{}
+		}
+		// Import old approvals as exact rules. A declaration with the same
+		// text now describes a different scope and needs the usual review.
+		scope := decoded[index].PluginScope
+		if scope == nil || scope.ModelRuleVersion != 0 {
+			continue
+		}
+		for i, name := range scope.Models {
+			if rule := match.LiteralModelRule(name); rule != name {
+				scope.Models[i] = rule
+				scope.ModelRuleVersion = 1
+			}
 		}
 	}
 	instancesMu.Lock()
@@ -86,12 +105,23 @@ func GetInstances() []Instance {
 	return requestPluginSetting.Instances
 }
 
+// Both manual filters and plugin scopes check the full client name and
+// its base without trailing modifiers.
+func matchesClientModel(rules []string, model, base string) bool {
+	return len(rules) == 0 || match.ModelRule.Any(model, rules) || base != model && match.ModelRule.Any(base, rules)
+}
+
+// MatchesModel applies the administrator's filter to a manually placed instance.
+func (i *Instance) MatchesModel(model, base string) bool {
+	return matchesClientModel(i.Models, model, base)
+}
+
 // Covers reports whether the scope holds a request for model, whose name
 // without its @ modifiers is base, sent through a channel of channelType; 0
 // before a channel is selected, when only a scope without channel types
 // holds it.
 func (s *Scope) Covers(model, base string, channelType int) bool {
-	if len(s.Models) > 0 && !slices.Contains(s.Models, base) && !slices.Contains(s.Models, model) {
+	if !matchesClientModel(s.Models, model, base) {
 		return false
 	}
 	return len(s.ChannelTypes) == 0 || channelType > 0 && slices.Contains(s.ChannelTypes, channelType)
@@ -103,19 +133,27 @@ func (s *Scope) Equal(models []string, channelTypes []int) bool {
 	return sameItems(s.Models, models) && sameItems(s.ChannelTypes, channelTypes)
 }
 
-func sameItems[T comparable](a, b []T) bool {
+func sameItems[T cmp.Ordered](a, b []T) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	for _, item := range a {
-		if !slices.Contains(b, item) {
-			return false
-		}
+	if slices.Equal(a, b) {
+		return true
 	}
-	return true
+	// Compare the rules themselves, including multiplicity, without
+	// changing the order shown to the administrator.
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
-// Clone returns a copy with empty lists, never nil ones.
+// Clone normalizes the confirmation for storage. The version is derived
+// from the confirmed strings, independent of any client-supplied value.
 func (s *Scope) Clone() *Scope {
-	return &Scope{Models: append([]string{}, s.Models...), ChannelTypes: append([]int{}, s.ChannelTypes...)}
+	confirmed := &Scope{Models: append([]string{}, s.Models...), ChannelTypes: append([]int{}, s.ChannelTypes...)}
+	if slices.ContainsFunc(s.Models, match.IsModelRegex) {
+		confirmed.ModelRuleVersion = 1
+	}
+	return confirmed
 }
