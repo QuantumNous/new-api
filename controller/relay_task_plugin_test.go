@@ -578,6 +578,17 @@ func setupTaskBillingDatabase(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestImmediateTaskTimingInvalidStart(t *testing.T) {
+	finish := time.Unix(3_000_000_000, 0)
+	for _, start := range []time.Time{{}, finish, finish.Add(time.Second), time.Unix(1, 0)} {
+		task := &model.Task{SubmitTime: finish.Unix()}
+		assert.Zero(t, recordImmediateTaskTiming(task, start, finish))
+		assert.Zero(t, task.StartTime)
+		assert.Equal(t, finish.Unix(), task.SubmitTime)
+		assert.Equal(t, finish.Unix(), task.FinishTime)
+	}
+}
+
 func TestImmediateTaskSettlementDatabase(t *testing.T) {
 	db := setupTaskBillingDatabase(t)
 	const expression = `u("units") == 7 ? tier("missing", u("missing") * 1.0) : u("units") == 8 ? tier("invalid", -1.0) : u("units") > 3 ? tier("bulk", u("units") * 0.01) : tier("small", u("units") * 0.01)`
@@ -638,6 +649,7 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			info.UserSetting.BillingPreference = "wallet_only"
 			info.PublicTaskID = model.GenerateTaskID()
 			info.LockedChannel = &ch
+			info.StartTime = time.Now().Add(-2 * time.Second)
 			outcome, taskErr := executeTaskSubmission(c, info)
 			require.Nil(t, taskErr)
 			require.NotNil(t, outcome)
@@ -648,7 +660,9 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			require.NoError(t, db.Where("task_id = ?", info.PublicTaskID).First(&stored).Error)
 			assert.Equal(t, want, stored.Quota)
 			assert.Equal(t, model.TaskStatus(tc.status), stored.Status)
-			assert.Positive(t, stored.FinishTime)
+			assert.Equal(t, info.StartTime.Unix(), stored.SubmitTime)
+			assert.Equal(t, stored.SubmitTime, stored.StartTime)
+			assert.Greater(t, stored.FinishTime, stored.StartTime)
 			assert.Equal(t, float64(4), info.TieredBillingSnapshot.EstimatedQuotaBeforeGroup/(0.01*common.QuotaPerUnit))
 			if tc.status == "SUCCESS" {
 				assert.Equal(t, tc.count, stored.PrivateData.BillingContext.TieredSnapshot.UsageFacts["units"])
@@ -663,6 +677,8 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			assert.Equal(t, want, logs[0].Quota)
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
+			assert.GreaterOrEqual(t, logs[0].UseTime, 2)
+			assert.GreaterOrEqual(t, other["ut"], float64(2000))
 			if tc.status == "SUCCESS" {
 				assert.Equal(t, tc.count, other["usage_facts"].(map[string]any)["units"])
 			}
