@@ -197,14 +197,12 @@ The snapshot covers published schedules from 2026 onward. Outside the included
 years, `holiday("CN")` returns false and the server logs a warning once per
 process. The remaining weekday and time rules still apply.
 
-The [update workflow](../../.github/workflows/holiday-cn.yml) checks
-[holiday-cn releases](https://github.com/NateScarlet/holiday-cn/releases)
-weekly and proposes date changes in one PR. It needs permission to create PRs
-with the repository token or a repository-scoped `HOLIDAY_CN_PR_TOKEN` with
-contents and pull request write access. To regenerate the data from the repo
-root, run `python3 .github/scripts/update-holiday-cn.py YYYY.MM.DD` with a
-release tag. Compare the diff with the notices in each source file's `papers`
-before merging. Deploy the updated build to use the new dates.
+To update the calendar manually, choose a [holiday-cn release](https://github.com/NateScarlet/holiday-cn/releases)
+and run `python3 .github/scripts/update-holiday-cn.py YYYY.MM.DD` from the
+repository root, replacing `YYYY.MM.DD` with the release tag. The script only
+updates `pkg/billingexpr/holiday-cn.json` locally. Check the diff against the
+State Council notices listed in each source file's `papers` field, then
+rebuild and deploy to use the new dates.
 
 ### Expression Examples
 
