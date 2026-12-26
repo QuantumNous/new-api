@@ -6974,6 +6974,7 @@
     "Token ID or user ID is empty": "L'ID du jeton ou l'ID de l'utilisateur est vide",
     "Token identifier": "Identifiant du jeton",
     "Token IDs cannot be empty": "Les ID de jetons ne peuvent pas être vides",
+    "Token IP whitelist must not exceed {{max}} bytes": "La liste blanche IP du jeton ne doit pas dépasser {{max}} octets",
     "Token Limits": "Limites de jetons",
     "Token management": "Gestion des jetons",
     "Token Management": "Gestion des tokens",

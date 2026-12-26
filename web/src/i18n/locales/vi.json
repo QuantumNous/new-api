@@ -6974,6 +6974,7 @@
     "Token ID or user ID is empty": "ID token hoặc ID người dùng bị trống",
     "Token identifier": "Mã định danh token",
     "Token IDs cannot be empty": "ID token không được để trống",
+    "Token IP whitelist must not exceed {{max}} bytes": "Danh sách trắng IP của token không được vượt quá {{max}} byte",
     "Token Limits": "Giới hạn token",
     "Token management": "Quản lý token",
     "Token Management": "Quản lý token",

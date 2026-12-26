@@ -6974,6 +6974,7 @@
     "Token ID or user ID is empty": "Token ID or user ID is empty",
     "Token identifier": "Token identifier",
     "Token IDs cannot be empty": "Token IDs cannot be empty",
+    "Token IP whitelist must not exceed {{max}} bytes": "Token IP whitelist must not exceed {{max}} bytes",
     "Token Limits": "Token Limits",
     "Token management": "Token management",
     "Token Management": "Token Management",

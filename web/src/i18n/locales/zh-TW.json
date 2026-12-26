@@ -6974,6 +6974,7 @@
     "Token ID or user ID is empty": "令牌 ID 或使用者 ID 為空",
     "Token identifier": "權杖識別碼",
     "Token IDs cannot be empty": "令牌 ID 不能為空",
+    "Token IP whitelist must not exceed {{max}} bytes": "令牌 IP 白名單不能超過 {{max}} 位元組",
     "Token Limits": "令牌限制",
     "Token management": "令牌管理",
     "Token Management": "令牌管理",

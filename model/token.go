@@ -11,6 +11,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// MaxTokenAllowIpsBytes matches the byte capacity of a MySQL TEXT column.
+const MaxTokenAllowIpsBytes = 65535
+
 type Token struct {
 	Id                 int            `json:"id"`
 	UserId             int            `json:"user_id" gorm:"index"`
@@ -24,7 +27,7 @@ type Token struct {
 	UnlimitedQuota     bool           `json:"unlimited_quota"`
 	ModelLimitsEnabled bool           `json:"model_limits_enabled"`
 	ModelLimits        string         `json:"model_limits" gorm:"type:text"`
-	AllowIps           *string        `json:"allow_ips" gorm:"default:''"`
+	AllowIps           *string        `json:"allow_ips" gorm:"type:text"`
 	UsedQuota          int            `json:"used_quota" gorm:"default:0"` // used quota
 	Group              string         `json:"group" gorm:"default:''"`
 	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
