@@ -564,14 +564,14 @@ type Message struct {
 }
 
 type MediaContent struct {
-	Type       string `json:"type"`
-	Text       string `json:"text,omitempty"`
-	ImageUrl   any    `json:"image_url,omitempty"`
-	InputAudio any    `json:"input_audio,omitempty"`
-	File       any    `json:"file,omitempty"`
-	VideoUrl   any    `json:"video_url,omitempty"`
-	// OpenRouter Params
-	CacheControl json.RawMessage `json:"cache_control,omitempty"`
+	Type                  string          `json:"type"`
+	Text                  string          `json:"text,omitempty"`
+	ImageUrl              any             `json:"image_url,omitempty"`
+	InputAudio            any             `json:"input_audio,omitempty"`
+	File                  any             `json:"file,omitempty"`
+	VideoUrl              any             `json:"video_url,omitempty"`
+	CacheControl          json.RawMessage `json:"cache_control,omitempty"`
+	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (m *MediaContent) GetImageMedia() *MessageImageUrl {
@@ -840,7 +840,7 @@ func (m *Message) ParseContent() []MediaContent {
 		if !ok {
 			continue
 		}
-
+		start := len(contentList)
 		switch contentType {
 		case ContentTypeText:
 			if text, ok := contentItem["text"].(string); ok {
@@ -921,6 +921,15 @@ func (m *Message) ParseContent() []MediaContent {
 					},
 				})
 			}
+		}
+		if len(contentList) == start {
+			continue
+		}
+		if hint := contentItem["cache_control"]; hint != nil {
+			contentList[start].CacheControl, _ = kitutil.Marshal(hint)
+		}
+		if point := contentItem["prompt_cache_breakpoint"]; point != nil {
+			contentList[start].PromptCacheBreakpoint, _ = kitutil.Marshal(point)
 		}
 	}
 
