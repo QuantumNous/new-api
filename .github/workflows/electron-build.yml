@@ -9,7 +9,13 @@ on:
   workflow_dispatch:  # Allows manual triggering
 
 jobs:
+  plugin-sync:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/plugin-sync.yml
+
   build:
+    needs: plugin-sync
     strategy:
       matrix:
         # os: [macos-latest, windows-latest]

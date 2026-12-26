@@ -1,9 +1,10 @@
 package oaichat
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -830,15 +831,15 @@ func (s *ChatToResponsesStreamState) nextHostedIndex(id string) int {
 }
 
 func (s *ChatToResponsesStreamState) sortedTools() []*chatToResponsesStreamTool {
-	indexes := make([]int, 0, len(s.toolsByIndex))
-	for index := range s.toolsByIndex {
-		indexes = append(indexes, index)
+	// Chat indexes may arrive out of order. Finish calls in the order in
+	// which their Responses output items were announced.
+	tools := make([]*chatToResponsesStreamTool, 0, len(s.toolsByIndex))
+	for _, tool := range s.toolsByIndex {
+		tools = append(tools, tool)
 	}
-	sort.Ints(indexes)
-	tools := make([]*chatToResponsesStreamTool, 0, len(indexes))
-	for _, index := range indexes {
-		tools = append(tools, s.toolsByIndex[index])
-	}
+	slices.SortFunc(tools, func(a, b *chatToResponsesStreamTool) int {
+		return cmp.Compare(a.OutputIndex, b.OutputIndex)
+	})
 	return tools
 }
 

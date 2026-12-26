@@ -150,13 +150,18 @@ func TestChatCompletionsRequestToResponsesRequestCacheBreakpoints(t *testing.T) 
 		name, request, wantPath string
 	}{
 		{
+			name:     "cannot drop malformed marked content",
+			request:  `{"messages":[{"role":"user","content":[{"type":"other","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"text","text":"rest"}]}]}`,
+			wantPath: "messages[0].content with prompt_cache_breakpoint",
+		},
+		{
 			name:     "implicit mode by omission",
 			request:  `{"messages":[{"role":"user","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{}}]}]}`,
 			wantPath: "messages[0].content[0].prompt_cache_breakpoint",
 		},
 		{
-			name:     "implicit mode with developer instructions",
-			request:  `{"prompt_cache_options":{"mode":"implicit"},"messages":[{"role":"developer","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			name:     "assistant output text cannot hold a breakpoint",
+			request:  `{"prompt_cache_options":{"mode":"implicit"},"messages":[{"role":"assistant","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
 			wantPath: "messages[0].content[0].prompt_cache_breakpoint",
 		},
 		{

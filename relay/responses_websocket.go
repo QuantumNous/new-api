@@ -546,8 +546,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}
-			switch event.Type {
-			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+			if event.IsTerminal() {
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}
@@ -726,7 +725,7 @@ func connectionOtherSettings(c *gin.Context, channel *appmodel.Channel) dto.Chan
 	otherSettings := channel.GetOtherSettings()
 	pinned, _ := common.GetContextKey(c, appconstant.ContextKeyProviderPlugin)
 	if plugin, ok := pinned.(jsplugin.PinnedPlugin); ok && channel.Type == appconstant.ChannelTypeTaskPlugin {
-		otherSettings.AdvancedCustom = plugin.Plugin.Meta.ChannelRelayConfig(plugin.Plugin.ChannelConfigFor(otherSettings.PluginConfig))
+		otherSettings.AdvancedCustom = plugin.Plugin.Meta.ChannelRelayConfig(plugin.Plugin.ChannelConfigFor(otherSettings.PluginConfig), otherSettings.PluginRoutes)
 	}
 	return otherSettings
 }

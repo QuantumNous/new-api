@@ -42,6 +42,24 @@ type ollamaChatStreamChunk struct {
 	EvalDuration       int64  `json:"eval_duration"`
 }
 
+// observeGeneration reads both /api/chat and /api/generate before a missing
+// done_reason is filled with "stop" for the OpenAI response.
+func (chunk *ollamaChatStreamChunk) observeGeneration(info *relaycommon.RelayInfo) {
+	info.Generation.HasOutput = info.Generation.HasOutput || chunk.Response != "" || chunk.EvalCount > 0
+	if msg := chunk.Message; msg != nil && !info.Generation.HasOutput {
+		thinking := strings.TrimSpace(string(msg.Thinking))
+		info.Generation.HasOutput = msg.Content != "" || len(msg.ToolCalls) != 0 ||
+			thinking != "" && thinking != "null" && thinking != `""`
+	}
+	if info.StreamStatus == nil {
+		info.Generation.JSONUnfinished = !chunk.Done || chunk.DoneReason == "error"
+	} else if chunk.DoneReason == "error" {
+		info.StreamStatus.MarkFailed(chunk.DoneReason, "", 0)
+	} else if chunk.Done {
+		info.StreamStatus.MarkCompleted()
+	}
+}
+
 func ollamaToolCallsToOpenAI(toolCalls []OllamaToolCall, startIndex int, includeIndex bool) ([]dto.ToolCallResponse, int) {
 	if len(toolCalls) == 0 {
 		return nil, startIndex
@@ -148,6 +166,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	helper.SetEventStreamHeaders(c)
 	scanner := helper.NewStreamScanner(resp.Body)
+	defer helper.TrackGenerationStream(c, info, scanner)()
 	usage := &dto.Usage{}
 	var model = info.UpstreamModelName
 	var responseId = common.GetUUID()
@@ -169,6 +188,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			logger.LogError(c, common.LogText("ollama stream json decode error: %s line=%s", err.Error(), line))
 			return usage, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		chunk.observeGeneration(info)
 		if chunk.Model != "" {
 			model = chunk.Model
 		}
@@ -253,6 +273,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			}
 			continue
 		}
+		ck.observeGeneration(info)
 		parsedAny = true
 		lastChunk = ck
 		if ck.Message != nil && len(ck.Message.Thinking) > 0 {
@@ -285,6 +306,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		if err := common.Unmarshal(body, &single); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		single.observeGeneration(info)
 		lastChunk = single
 		if single.Message != nil {
 			if len(single.Message.Thinking) > 0 {

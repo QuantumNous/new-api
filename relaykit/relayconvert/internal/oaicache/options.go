@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -95,8 +96,13 @@ func BreakpointIndex(content any, partTypes ...string) int {
 		return len(partTypes) == 0 || slices.Contains(partTypes, strings.TrimSpace(partType))
 	}
 	switch parts := content.(type) {
+	case []dto.MediaContent:
+		return slices.IndexFunc(parts, func(part dto.MediaContent) bool { return len(part.PromptCacheBreakpoint) > 0 })
 	case []any:
 		return slices.IndexFunc(parts, func(value any) bool {
+			if media, ok := value.(dto.MediaContent); ok {
+				return len(media.PromptCacheBreakpoint) > 0
+			}
 			part, _ := value.(map[string]any)
 			return hasBreakpoint(part)
 		})
@@ -105,4 +111,22 @@ func BreakpointIndex(content any, partTypes ...string) int {
 	default:
 		return -1
 	}
+}
+
+// ValidateBreakpoint is shared by both OpenAI endpoints. Unlike the Chat
+// request-level option, an individual content part may carry a 12h TTL.
+func ValidateBreakpoint(value any, path string) error {
+	point, err := kitutil.Any2Type[map[string]any](value)
+	if err != nil || point["mode"] != "explicit" {
+		return fmt.Errorf("invalid %s.prompt_cache_breakpoint.mode: expected explicit", path)
+	}
+	if ttl, ok := point["ttl"]; ok && ttl != "30m" && ttl != "12h" {
+		return fmt.Errorf("invalid %s.prompt_cache_breakpoint.ttl: expected 30m or 12h", path)
+	}
+	for key := range point {
+		if key != "mode" && key != "ttl" {
+			return fmt.Errorf("unsupported field in %s.prompt_cache_breakpoint: %q", path, key)
+		}
+	}
+	return nil
 }

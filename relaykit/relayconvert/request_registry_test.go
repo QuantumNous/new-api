@@ -15,6 +15,72 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAICacheBreakpointRoundTrip(t *testing.T) {
+	var chat dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+	"model":"gpt-5.6","prompt_cache_key":"stable","prompt_cache_options":{"mode":"explicit","ttl":"30m"},"prompt_cache_retention":"24h",
+	"messages":[
+	{"role":"developer","content":[{"type":"text","text":"rules","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"text","text":"rest"}]},
+	{"role":"user","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},{"type":"text","text":"question"}]},
+	{"role":"tool","tool_call_id":"fc","content":[{"type":"text","text":"result","prompt_cache_breakpoint":{"mode":"explicit"}}]}
+	]}`), &chat))
+	res, err := ChatCompletionsRequestToResponsesRequest(&chat)
+	require.NoError(t, err)
+	assert.Empty(t, res.Instructions)
+	assert.JSONEq(t, `[{"role":"developer","content":[{"type":"input_text","text":"rules","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"input_text","text":"rest"}]},
+	{"role":"user","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},{"type":"input_text","text":"question"}]},
+	{"type":"function_call_output","call_id":"fc","output":[{"type":"input_text","text":"result","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(res.Input))
+	out, err := ResponsesRequestToChatCompletionsRequest(res)
+	require.NoError(t, err)
+	assert.Equal(t, chat.PromptCacheKey, out.PromptCacheKey)
+	assert.JSONEq(t, string(chat.PromptCacheOptions), string(out.PromptCacheOptions))
+	assert.JSONEq(t, string(chat.PromptCacheRetention), string(out.PromptCacheRetention))
+	want, err := kitutil.Marshal(chat.Messages)
+	require.NoError(t, err)
+	got, err := kitutil.Marshal(out.Messages)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(got))
+}
+
+func TestOpenAIMarkedImageRoundTrip(t *testing.T) {
+	const mark = `{"mode":"explicit"}`
+	msg := dto.Message{Role: "user", Content: []dto.MediaContent{{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: "https://example.com/ref.png", Detail: "high"}, PromptCacheBreakpoint: []byte(mark)}}}
+	out, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{Model: "gpt-5.6", Messages: []dto.Message{msg}})
+	require.NoError(t, err)
+	assert.Empty(t, out.PromptCacheOptions)
+	assert.JSONEq(t, `[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/ref.png","detail":"high","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(out.Input))
+	back, err := ResponsesRequestToChatCompletionsRequest(out)
+	require.NoError(t, err)
+	require.Len(t, back.Messages, 1)
+	parts := back.Messages[0].ParseContent()
+	require.Len(t, parts, 1)
+	assert.JSONEq(t, mark, string(parts[0].PromptCacheBreakpoint))
+}
+
+func TestResponsesChatJSONSchemaRoundTrip(t *testing.T) {
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"integer"}}}`
+	const fields = `"name":"answer","description":"example","strict":false,"schema":` + schema
+	const flat = `{"format":{"type":"json_schema",` + fields + `}}`
+	for _, tc := range []struct{ name, text string }{
+		{"flat", flat},
+		{"legacy wrapper", `{"format":{"type":"json_schema","json_schema":{` + fields + `}}}`},
+		{"outer values win", `{"format":{"type":"json_schema","name":"answer","strict":false,"json_schema":{"type":"json_schema","name":"old","strict":true,"description":"example","schema":` + schema + `}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "gpt-test", Input: []byte(`"hi"`), Text: []byte(tc.text)})
+			require.NoError(t, err)
+			require.NotNil(t, chat.ResponseFormat)
+			assert.Equal(t, "json_schema", chat.ResponseFormat.Type)
+			assert.JSONEq(t, `{`+fields+`}`, string(chat.ResponseFormat.JsonSchema))
+			assert.Equal(t, schema, string(kitutil.ObjectMember(chat.ResponseFormat.JsonSchema, "schema")))
+			back, err := ChatCompletionsRequestToResponsesRequest(chat)
+			require.NoError(t, err)
+			assert.JSONEq(t, flat, string(back.Text))
+			assert.Contains(t, string(back.Text), schema)
+		})
+	}
+}
+
 func TestClaudeMessagesToOpenAIChatPreservesAssistantTextWithToolCalls(t *testing.T) {
 	text := "I will look that up."
 	request := dto.ClaudeRequest{
@@ -148,10 +214,11 @@ func TestRequestConverterRegistryListsSupportedTextConverters(t *testing.T) {
 			advancedCustom: true,
 		},
 		{
-			converter: requestConverterResponsesToClaude,
-			from:      types.RelayFormatOpenAIResponses,
-			to:        types.RelayFormatClaude,
-			quality:   RequestConverterQualityFair,
+			converter:      requestConverterResponsesToClaude,
+			from:           types.RelayFormatOpenAIResponses,
+			to:             types.RelayFormatClaude,
+			quality:        RequestConverterQualityFair,
+			advancedCustom: true,
 		},
 		{
 			converter:      ConverterOpenAIResponsesToGemini,
@@ -211,6 +278,70 @@ func TestConvertRequestToTargetRecordsConversionChain(t *testing.T) {
 		},
 	}, result.Steps)
 	assert.Equal(t, []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses}, info.ConversionChain)
+}
+
+func TestConvertRequestChatToResponsesCustomTools(t *testing.T) {
+	const flatTool = `{"type":"custom","name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark","definition":"start: \"x\""}}`
+	const nestedTool = `{"type":"custom","custom":{"name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`
+	const flatChoice = `{"type":"custom","name":"ApplyPatch"}`
+	const nestedChoice = `{"type":"custom","custom":{"name":"ApplyPatch"}}`
+
+	for _, tc := range []struct {
+		name, tool, choice, wantTool, wantChoice string
+	}{
+		{"flat tool and choice", flatTool, flatChoice, flatTool, flatChoice},
+		{"nested tool and flat choice", nestedTool, flatChoice, flatTool, flatChoice},
+		{"flat tool and nested choice", flatTool, nestedChoice, flatTool, flatChoice},
+		{
+			"nested takes precedence over flat",
+			`{"type":"custom","name":"FlatPatch","custom":{"name":"ApplyPatch","description":"Apply a patch","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`,
+			`{"type":"custom","name":"FlatPatch","custom":{"name":"ApplyPatch"}}`,
+			flatTool,
+			flatChoice,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{
+				"model":"gpt-test","messages":[{"role":"user","content":"edit"}],
+				"tools":[`+tc.tool+`],"tool_choice":`+tc.choice+`
+			}`, &req))
+
+			result, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, &req)
+			require.NoError(t, err)
+			responses, ok := result.Value.(*dto.OpenAIResponsesRequest)
+			require.True(t, ok)
+			assert.JSONEq(t, "["+tc.wantTool+"]", string(responses.Tools))
+			assert.JSONEq(t, tc.wantChoice, string(responses.ToolChoice))
+		})
+	}
+}
+
+func TestConvertRequestRejectsInvalidChatCustomTools(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  types.RelayFormat
+		fields  string
+		wantErr string
+	}{
+		{"missing name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","format":{"type":"text"}}]`, "tools[0]"},
+		{"non-string name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","name":123}]`, "tools[0]"},
+		{"empty nested custom does not fall back to flat", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","custom":{},"name":"edit"}]`, "tools[0]"},
+		{"blank choice", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","custom":{"name":"edit"}}],"tool_choice":{"type":"custom","name":" "}`, "tool_choice"},
+		{"non-string choice name", types.RelayFormatOpenAIResponses, `"tools":[{"type":"custom","name":"edit"}],"tool_choice":{"type":"custom","name":123}`, "tool_choice"},
+		{"unsupported tool", types.RelayFormatOpenAIResponses, `"tools":[{"type":"unknown","name":"edit"}]`, "unsupported type"},
+		{"flat custom tool rejected for claude", types.RelayFormatClaude, `"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}}]`, "without a native payload"},
+		{"flat custom choice rejected for claude", types.RelayFormatClaude, `"tools":[{"type":"custom","custom":{"name":"ApplyPatch"}}],"tool_choice":{"type":"custom","name":"ApplyPatch"}`, "tool_choice"},
+		{"flat custom tool rejected for gemini", types.RelayFormatGemini, `"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}}]`, "without a native payload"},
+		{"flat custom choice rejected for gemini", types.RelayFormatGemini, `"tools":[{"type":"custom","custom":{"name":"ApplyPatch"}}],"tool_choice":{"type":"custom","name":"ApplyPatch"}`, "tool_choice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gpt-test",`+tc.fields+`}`, &req))
+			_, err := ConvertRequest(t.Context(), nil, tc.target, &req)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestConvertRequestClaudeToResponsesUsesDirectPath(t *testing.T) {

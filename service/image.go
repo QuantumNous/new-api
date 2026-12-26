@@ -19,25 +19,29 @@ import (
 // return image.Config, format, clean base64 string, error
 func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
 	// 去除base64数据的URL前缀（如果有）
-	if idx := strings.Index(base64String, ","); idx != -1 {
-		base64String = base64String[idx+1:]
+	if _, after, ok := strings.Cut(base64String, ","); ok {
+		base64String = after
 	}
+	base64String = strings.TrimSpace(base64String)
 
 	if len(base64String) == 0 {
-		return image.Config{}, "", "", errors.New("base64 string is empty")
+		return image.Config{}, "", "", asMediaInputError(errors.New("base64 string is empty"))
 	}
 
 	// 将base64字符串解码为字节切片
-	decodedData, err := base64.StdEncoding.DecodeString(base64String)
+	decodedData, normalizedBase64, err := decodeBase64Payload(base64String)
 	if err != nil {
 		fmt.Println(common.LogText("Error: Failed to decode base64 string"))
-		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
+		return image.Config{}, "", "", asMediaInputError(fmt.Errorf("failed to decode base64 string: %w", err))
 	}
 
 	// 创建一个bytes.Buffer用于存储解码后的数据
 	reader := bytes.NewReader(decodedData)
 	config, format, err := getImageConfig(reader)
-	return config, format, base64String, err
+	if err != nil {
+		return image.Config{}, "", normalizedBase64, asMediaInputError(err)
+	}
+	return config, format, normalizedBase64, nil
 }
 
 func DecodeBase64FileData(base64String string) (string, string, error) {
