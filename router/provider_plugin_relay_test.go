@@ -2136,6 +2136,146 @@ export function egress(ctx, req) {
 	assert.Equal(t, "openai_responses temperature 0.2", record.Get(`#(stage=="egress").notice.en`).Str)
 }
 
+func TestReportAzureAttempts(t *testing.T) {
+	registerRelayPlugin(t, `export const meta = {apiVersion: 1, key: "rp-azure-report", name: "Report", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {url: {type: "string", title: "URL", format: "url"}}}};
+export function report(ctx, record) {
+  utils.fetch({url: ctx.config.url, method: "POST", body: JSON.stringify({channel: ctx.channel, attempt: ctx.attempt, record})});
+}`)
+	previousRetry, previousDisable := common.RetryTimes, common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = false
+	t.Cleanup(func() {
+		common.RetryTimes, common.AutomaticDisableChannelEnabled = previousRetry, previousDisable
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+	})
+
+	const success = `{"attempt":0,"channelId":%d,"status":200,"apimRequestId":"apim-1","xRequestId":"x-1","xMsRequestId":"ms-1"}`
+	const limited = `{"attempt":0,"channelId":%d,"status":429,"apimRequestId":"apim-1","xRequestId":"x-1","xMsRequestId":"ms-1"}`
+	for _, tc := range []struct {
+		name     string
+		first    int
+		retry    int
+		stream   bool
+		nonAzure bool
+		noIDs    bool
+		want     string
+	}{
+		{name: "JSON", first: 200, want: success},
+		{name: "SSE", first: 200, stream: true, want: success},
+		{name: "no IDs", first: 200, noIDs: true, want: `{"attempt":0,"channelId":%d,"status":200}`},
+		{name: "retry with partial IDs", first: 429, retry: constant.ChannelTypeAzure, want: limited + `,{"attempt":1,"channelId":%d,"status":200,"xRequestId":"x-2"}`},
+		{name: "final error", first: 503, want: `{"attempt":0,"channelId":%d,"status":503,"apimRequestId":"apim-1","xRequestId":"x-1","xMsRequestId":"ms-1"}`},
+		{name: "switch to OpenAI", first: 429, retry: constant.ChannelTypeOpenAI, want: limited},
+		{name: "OpenAI", first: 200, nonAzure: true},
+		{name: "no HTTP response", first: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRelayHarness(t)
+			received := make(chan string, 1)
+			sink := newFakeUpstream(t)
+			sink.respond = func(w http.ResponseWriter, _ int, request capturedRequest) {
+				received <- request.Body
+				w.WriteHeader(http.StatusNoContent)
+			}
+			// Only the last channel binds the report instance, even on a retry.
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[
+				{"id":"sink","name":"Sink","plugin":"rp-azure-report","enabled":true,"config":{"url":"` + sink.URL + `"}}]`}))
+			first := h.newChannel(constant.ChannelTypeAzure, "first-key")
+			if tc.nonAzure {
+				first.Type = constant.ChannelTypeOpenAI
+			}
+			last := first
+			common.RetryTimes = 0
+			if tc.retry != 0 {
+				common.RetryTimes = 1
+				first.Priority = common.GetPointer(int64(1))
+				last = h.newChannel(tc.retry, "second-key")
+			}
+			last.SetSetting(dto.ChannelSettings{RequestPlugins: []string{"sink"}})
+			h.install(t, first)
+			if last != first {
+				require.NoError(t, last.Insert())
+				model.InitChannelCache()
+			}
+			h.upstream.respond = func(w http.ResponseWriter, attempt int, request capturedRequest) {
+				if tc.first == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Authorization", "private-header")
+				w.Header().Set("X-Unrelated", "unrelated-value")
+				if tc.noIDs {
+					writeChat(w, request)
+					return
+				}
+				w.Header().Set("x-request-id", fmt.Sprintf("x-%d", attempt))
+				if attempt == 1 {
+					w.Header().Set("apim-request-id", "apim-1")
+					w.Header().Set("x-ms-request-id", "ms-1")
+					if tc.first != http.StatusOK {
+						respondWith(tc.first, "application/json", `{"error":{"message":"try later","type":"server_error"}}`)(w, attempt, request)
+						return
+					}
+				}
+				writeChat(w, request)
+			}
+			body := relayTestBody
+			if tc.stream {
+				body = strings.Replace(body, `{`, `{"stream":true,`, 1)
+			}
+			out := h.post(t, "/v1/chat/completions", body)
+			require.Len(t, h.upstream.captured(), common.RetryTimes+1, out.body)
+			var sent string
+			select {
+			case sent = <-received:
+			case <-time.After(10 * time.Second):
+				t.Fatal("report did not reach the sink")
+			}
+			assert.NotContains(t, sent, "private-header")
+			assert.NotContains(t, sent, "unrelated-value")
+			assert.NotContains(t, sent, "first-key")
+			assert.NotContains(t, sent, "second-key")
+			assert.NotContains(t, sent, relayTestToken)
+			report := gjson.Parse(sent)
+			assert.Equal(t, int64(last.Id), report.Get("channel.id").Int())
+			assert.Equal(t, int64(common.RetryTimes), report.Get("attempt").Int())
+			attempts := report.Get("record.azureAttempts")
+			if tc.want == "" {
+				assert.False(t, attempts.Exists())
+			} else {
+				ids := []any{first.Id}
+				if tc.retry == constant.ChannelTypeAzure {
+					ids = append(ids, last.Id)
+				}
+				assert.JSONEq(t, fmt.Sprintf("["+tc.want+"]", ids...), attempts.Raw)
+			}
+			assert.Equal(t, int64(out.status), report.Get("record.response.status").Int())
+			assert.Equal(t, tc.stream, report.Get("record.response.stream").Bool())
+			switch {
+			case tc.first == 0:
+				assert.GreaterOrEqual(t, out.status, 400)
+			case tc.first == 503:
+				assert.Equal(t, 503, out.status)
+				assert.Equal(t, int64(503), report.Get("record.error.status").Int())
+			case tc.stream:
+				assert.Equal(t, 200, out.status)
+				assert.Contains(t, out.header.Get("Content-Type"), "text/event-stream")
+				assert.Contains(t, out.body, `"content":"hi"`)
+				assert.Equal(t, 1, strings.Count(out.body, "data: [DONE]"))
+				assert.Equal(t, "hi", report.Get("record.response.events.0.data.choices.0.delta.content").Str)
+			default:
+				assert.Equal(t, 200, out.status)
+				assert.JSONEq(t, chatReply, out.body)
+				assert.JSONEq(t, out.body, report.Get("record.response.body").Raw)
+				if tc.noIDs {
+					assert.Empty(t, out.header.Get("x-request-id"))
+				} else {
+					assert.Equal(t, fmt.Sprintf("x-%d", common.RetryTimes+1), out.header.Get("x-request-id"))
+				}
+			}
+		})
+	}
+}
+
 // Reply checks run on the answer the real handlers write: the client gets the
 // masked text, the request is billed from the upstream usage, a stop ends a
 // stream and its upstream request, and the logs show what the checks did.

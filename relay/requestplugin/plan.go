@@ -82,6 +82,8 @@ type Plan struct {
 	// such an instance is in scope.
 	reports  bool
 	response *responseCapture
+	// A later retry may bring the first report instance into scope.
+	azureAttempts []azureAttempt
 	// socket is set on a Responses WebSocket response.
 	socket bool
 	// replies is set when an instance's plugin exports the reply hook.
