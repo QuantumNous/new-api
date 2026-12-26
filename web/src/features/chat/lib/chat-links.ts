@@ -84,7 +84,19 @@ export function detectChatLinkType(url: string): ChatLinkType {
   return 'custom-protocol'
 }
 
+const CINDY_IMPORT_TEMPLATE = 'cindy://provider/import?v=1&data={cindyConfig}'
+const HERMES_IMPORT_TEMPLATE = 'hermes://provider/import?v=1#{hermesConfig}'
+
+// The preset's display name is administrator-controlled, not a verified recipient.
+export function desktopImportClient(template: string) {
+  if (template === CINDY_IMPORT_TEMPLATE) return 'Cindy'
+  if (template === HERMES_IMPORT_TEMPLATE) return 'Hermes'
+  return undefined
+}
+
 export function chatLinkRequiresApiKey(url: string): boolean {
+  if (url.includes('{cindyConfig}')) return url === CINDY_IMPORT_TEMPLATE
+  if (url.includes('{hermesConfig}')) return url === HERMES_IMPORT_TEMPLATE
   return (
     url.includes('{key}') ||
     url.includes('{cherryConfig}') ||
@@ -150,6 +162,62 @@ function normalizeApiKey(apiKey: string): string {
   return trimmed.startsWith('sk-') ? trimmed : `sk-${trimmed}`
 }
 
+function encodeDraft(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '')
+}
+
+export function parseImportServer(address: string) {
+  let server: URL
+  try {
+    server = new URL(address)
+  } catch {
+    return null
+  }
+  if (
+    server.protocol !== 'https:' ||
+    server.username ||
+    server.password ||
+    server.href.includes('?') ||
+    server.href.includes('#')
+  ) {
+    return null
+  }
+  // Strip only a version path segment. The hostname itself may be "v1".
+  const path = server.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
+  return { server, root: server.origin + path }
+}
+
+// Cindy expects unpadded base64url of a UTF-8 custom provider draft.
+function cindyImportUrl(address: string, apiKey: string): string {
+  const target = parseImportServer(address)
+  if (!apiKey || !target) return ''
+  const { server, root } = target
+  const baseUrl = `${root}/v1`
+  const payload = {
+    kind: 'custom',
+    name: `New API (${server.host})`.slice(0, 60),
+    auth: { method: 'apiKey', apiKey },
+    endpoints: [
+      { protocol: 'openai-responses', targets: ['codex'], baseUrl },
+      { protocol: 'openai-chat', targets: ['pi'], baseUrl },
+      {
+        protocol: 'anthropic-messages',
+        targets: ['claude-code'],
+        baseUrl: root,
+        modelsUrl: `${baseUrl}/models`,
+      },
+    ],
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  if (bytes.length > 24 * 1024) return ''
+  const data = encodeDraft(bytes)
+  const link = `cindy://provider/import?v=1&data=${data}`
+  return link.length <= 32 * 1024 ? link : ''
+}
+
 export function resolveChatUrl({
   template,
   apiKey,
@@ -159,6 +227,42 @@ export function resolveChatUrl({
   const safeServerAddress = serverAddress || ''
 
   const safeApiKey = normalizeApiKey(apiKey || '')
+
+  if (url.includes('{cindyConfig}')) {
+    if (url !== CINDY_IMPORT_TEMPLATE) return ''
+    return cindyImportUrl(safeServerAddress, safeApiKey)
+  }
+
+  if (url.includes('{hermesConfig}')) {
+    // Keep the credential-bearing draft out of web links and arbitrary handlers.
+    if (
+      url !== HERMES_IMPORT_TEMPLATE ||
+      !/^sk-[A-Za-z0-9._~-]{1,512}$/.test(safeApiKey)
+    ) {
+      return ''
+    }
+    const target = parseImportServer(safeServerAddress)
+    if (
+      !target ||
+      target.server.href.length > 1024 ||
+      /%2f|%5c/i.test(target.server.pathname)
+    ) {
+      return ''
+    }
+    const baseUrl = target.root
+    const draft = JSON.stringify({
+      baseUrl,
+      apiKey: safeApiKey,
+      protocols: [
+        'openai-chat',
+        'openai-responses',
+        'anthropic-messages',
+        'gemini-generate-content',
+      ],
+    })
+    const data = encodeDraft(new TextEncoder().encode(draft))
+    return replaceToken(url, '{hermesConfig}', data)
+  }
 
   if (url.includes('{cherryConfig}')) {
     const payload = {
