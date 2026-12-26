@@ -430,6 +430,14 @@ func TestClaudeToolResultBreakpointFollowsImages(t *testing.T) {
 				assert.NotContains(t, string(wire), "prompt_cache_breakpoint")
 				require.Len(t, out.Diagnostics, 1)
 				assert.Equal(t, "cache_breakpoint_reordered", out.Diagnostics[0].Code)
+				strict := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: info.ChannelBaseUrl, UpstreamModelName: req.Model,
+					ChannelOtherSettings: dto.ChannelOtherSettings{ToolLossPolicy: "strict"},
+				}}
+				_, err = relayconvert.ConvertRequest(t.Context(), strict, relaytypes.RelayFormatOpenAI, &req)
+				var loss *relaytypes.ConversionLossError
+				require.ErrorAs(t, err, &loss)
+				assert.Equal(t, out.Diagnostics, loss.Diagnostics)
 				return
 			}
 			assert.Equal(t, 1, strings.Count(string(wire), "prompt_cache_breakpoint"))

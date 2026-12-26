@@ -285,12 +285,19 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						switch {
 						case len(mediaMessages) > 0 && blockIndex != lastResult:
 							// Parallel tool messages must precede all hoisted images.
-							convdiag.Add(ctx, types.ConversionDiagnostic{
+							loss := types.ConversionDiagnostic{
+								From: types.RelayFormatClaude, To: types.RelayFormatOpenAI,
 								Code:     "cache_breakpoint_reordered",
 								Path:     fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex),
 								Message:  "The cache boundary would split a Chat tool batch, so it was omitted",
 								Severity: types.ConversionDiagnosticWarning,
-							})
+							}
+							// Tool result content is converted before the tool definitions
+							// are attached. Use the same policy for this loss.
+							if err := types.RejectConversionLoss(convmeta.OptionsOf(info).EffectiveToolLossPolicy(), []types.ConversionDiagnostic{loss}); err != nil {
+								return nil, err
+							}
+							convdiag.Add(ctx, loss)
 						case len(mediaMessages) > 0:
 							mediaMessages[len(mediaMessages)-1].PromptCacheBreakpoint = marker
 						case oaiToolMessage.StringContent() != "":
