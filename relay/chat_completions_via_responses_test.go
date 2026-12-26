@@ -407,3 +407,34 @@ func TestClaudeExplicitBreakpointsByUpstream(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeToolResultBreakpointFollowsImages(t *testing.T) {
+	const image = `{"type":"image","source":{"type":"url","url":"https://example.test/i.png"}}`
+	const mark = `,"cache_control":{"type":"ephemeral"}`
+	for _, tc := range []struct{ name, results, path string }{
+		{"image only", `{"type":"tool_result","tool_use_id":"a","content":[` + image + `]` + mark + `}`, "messages.1.content.0"},
+		{"text and image", `{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"seen"},` + image + `]` + mark + `}`, "messages.1.content.0"},
+		{"earlier parallel image", `{"type":"tool_result","tool_use_id":"a","content":[` + image + `]},{"type":"tool_result","tool_use_id":"b","content":"ok"` + mark + `}`, "messages.2.content.0"},
+		{"later parallel result", `{"type":"tool_result","tool_use_id":"a","content":[` + image + `]` + mark + `},{"type":"tool_result","tool_use_id":"b","content":"ok"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[{"role":"user","content":[`+tc.results+`,{"type":"text","text":"next"}]}]}`), &req))
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: constant.GetChannelBaseURL(constant.ChannelTypeOpenAI), UpstreamModelName: req.Model}}
+			out, err := relayconvert.ConvertRequest(t.Context(), info, relaytypes.RelayFormatOpenAI, &req)
+			require.NoError(t, err)
+			wire, err := common.Marshal(out.Value)
+			require.NoError(t, err)
+			assert.Contains(t, string(wire), "https://example.test/i.png")
+			if tc.path == "" {
+				assert.NotContains(t, string(wire), "prompt_cache_breakpoint")
+				require.Len(t, out.Diagnostics, 1)
+				assert.Equal(t, "cache_breakpoint_reordered", out.Diagnostics[0].Code)
+				return
+			}
+			assert.Equal(t, 1, strings.Count(string(wire), "prompt_cache_breakpoint"))
+			assert.Equal(t, "image_url", gjson.GetBytes(wire, tc.path+".type").String())
+			assert.Equal(t, "explicit", gjson.GetBytes(wire, tc.path+".prompt_cache_breakpoint.mode").String())
+		})
+	}
+}

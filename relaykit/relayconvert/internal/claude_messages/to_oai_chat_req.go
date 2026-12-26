@@ -183,6 +183,15 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			var toolCalls []dto.ToolCallRequest
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
 
+			lastResult := -1
+			if breakpoints != noBreakpoints {
+				for i := len(content) - 1; i >= 0; i-- {
+					if content[i].Type == "tool_result" {
+						lastResult = i
+						break
+					}
+				}
+			}
 			for blockIndex, mediaMsg := range content {
 				if _, exists := toolNames[mediaMsg.Id]; !exists {
 					toolNames[mediaMsg.Id] = mediaMsg.Name
@@ -272,8 +281,21 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						// after the tool batch and keeps the tool messages contiguous.
 						mediaMessages = append(mediaMessages, media...)
 					}
-					if marker := breakpoints.marker(mediaMsg); len(marker) > 0 && oaiToolMessage.StringContent() != "" {
-						oaiToolMessage.SetMediaContent([]dto.MediaContent{{Type: "text", Text: oaiToolMessage.StringContent(), PromptCacheBreakpoint: marker}})
+					if marker := breakpoints.marker(mediaMsg); len(marker) > 0 {
+						switch {
+						case len(mediaMessages) > 0 && blockIndex != lastResult:
+							// Parallel tool messages must precede all hoisted images.
+							convdiag.Add(ctx, types.ConversionDiagnostic{
+								Code:     "cache_breakpoint_reordered",
+								Path:     fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex),
+								Message:  "The cache boundary would split a Chat tool batch, so it was omitted",
+								Severity: types.ConversionDiagnosticWarning,
+							})
+						case len(mediaMessages) > 0:
+							mediaMessages[len(mediaMessages)-1].PromptCacheBreakpoint = marker
+						case oaiToolMessage.StringContent() != "":
+							oaiToolMessage.SetMediaContent([]dto.MediaContent{{Type: "text", Text: oaiToolMessage.StringContent(), PromptCacheBreakpoint: marker}})
+						}
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
 				}
