@@ -50,6 +50,13 @@ type ImageRequest struct {
 	WatermarkEnabled json.RawMessage `json:"watermark_enabled,omitempty"`
 	UserId           json.RawMessage `json:"user_id,omitempty"`
 	Image            json.RawMessage `json:"image,omitempty"`
+	// xAI grok-imagine tier parameters, e.g. aspect_ratio "9:20" and resolution
+	// "2k". Without typed fields the relay entry binding leaves them in Extra,
+	// which is not written back on marshal, so a channel can only steer tiers
+	// through size. nil keeps the upstream body of channels that do not set
+	// them unchanged.
+	AspectRatio *string `json:"aspect_ratio,omitempty"`
+	Resolution  *string `json:"resolution,omitempty"`
 	// 用匿名参数接收额外参数
 	Extra             map[string]json.RawMessage `json:"-"`
 	BillingParameters *ImageBillingParameters    `json:"-"`

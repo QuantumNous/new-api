@@ -113,6 +113,7 @@ func usesRequestProbe(node ast.Node) bool {
 type cachedEntry struct {
 	prog          *vm.Program
 	usedVars      map[string]bool
+	usedParamKeys map[string]bool
 	usedUsageKeys map[string]bool
 	requestRules  []RequestRuleTrace
 	version       int
@@ -222,6 +223,7 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	entry := &cachedEntry{
 		prog:          prog,
 		usedVars:      extractUsedVars(prog),
+		usedParamKeys: extractUsedParamKeys(prog),
 		usedUsageKeys: extractUsedUsageKeys(prog),
 		requestRules:  patcher.requestRules,
 		version:       version,
@@ -268,6 +270,30 @@ func extractUsedVars(prog *vm.Program) map[string]bool {
 		return false
 	})
 	return vars
+}
+
+// extractUsedParamKeys returns the literal keys referenced by param("...")
+// calls. Calls with dynamic arguments are intentionally omitted because they
+// cannot be read statically.
+func extractUsedParamKeys(prog *vm.Program) map[string]bool {
+	keys := make(map[string]bool)
+	ast.Find(prog.Node(), func(node ast.Node) bool {
+		call, ok := node.(*ast.CallNode)
+		if !ok || len(call.Arguments) != 1 {
+			return false
+		}
+		callee, ok := call.Callee.(*ast.IdentifierNode)
+		if !ok || callee.Value != "param" {
+			return false
+		}
+		literal, ok := call.Arguments[0].(*ast.StringNode)
+		if !ok {
+			return false
+		}
+		keys[strings.TrimSpace(literal.Value)] = true
+		return false
+	})
+	return keys
 }
 
 func extractUsedUsageKeys(prog *vm.Program) map[string]bool {
@@ -357,6 +383,32 @@ func UsedUsageKeys(exprStr string) map[string]bool {
 	cacheMu.RUnlock()
 	if ok {
 		return entry.usedUsageKeys
+	}
+	return nil
+}
+
+// UsedParamKeysByHash returns the literal keys referenced by param("...")
+// calls, reusing the digest captured by the host's billing snapshot, the way
+// UsedVarsByHash does.
+func UsedParamKeysByHash(exprStr, hash string) map[string]bool {
+	if exprStr == "" {
+		return nil
+	}
+	cacheMu.RLock()
+	if entry, ok := cache[hash]; ok {
+		cacheMu.RUnlock()
+		return entry.usedParamKeys
+	}
+	cacheMu.RUnlock()
+
+	if _, err := compileFromCacheByHash(exprStr, hash); err != nil {
+		return nil
+	}
+	cacheMu.RLock()
+	entry, ok := cache[hash]
+	cacheMu.RUnlock()
+	if ok {
+		return entry.usedParamKeys
 	}
 	return nil
 }

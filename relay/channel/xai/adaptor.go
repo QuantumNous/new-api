@@ -45,6 +45,14 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		N:              int(lo.FromPtrOr(request.N, uint(1))),
 		ResponseFormat: request.ResponseFormat,
 	}
+	// The upstream applies its own defaults to an omitted tier, so an unset
+	// or empty one is left out.
+	if lo.FromPtrOr(request.AspectRatio, "") != "" {
+		xaiRequest.AspectRatio = request.AspectRatio
+	}
+	if lo.FromPtrOr(request.Resolution, "") != "" {
+		xaiRequest.Resolution = request.Resolution
+	}
 	return xaiRequest, nil
 }
 
