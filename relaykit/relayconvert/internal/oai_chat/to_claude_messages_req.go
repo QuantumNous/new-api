@@ -1,12 +1,11 @@
 package oaichat
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
-
-	"context"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
@@ -31,7 +30,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			Name:         tool.Function.Name,
 			Description:  tool.Function.Description,
 			InputSchema:  inputSchema,
-			CacheControl: tool.CacheControl,
+			CacheControl: sharedclaude.CacheControl(tool.CacheControl, nil),
 		})
 	}
 
@@ -213,7 +212,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
 							Type:         "text",
 							Text:         kitutil.GetPointer[string](ctx.Text),
-							CacheControl: ctx.CacheControl,
+							CacheControl: sharedclaude.CacheControl(ctx.CacheControl, ctx.PromptCacheBreakpoint),
 						})
 					}
 				}
@@ -265,7 +264,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
 							Type:         "text",
 							Text:         kitutil.GetPointer[string](mediaMessage.Text),
-							CacheControl: mediaMessage.CacheControl,
+							CacheControl: sharedclaude.CacheControl(mediaMessage.CacheControl, mediaMessage.PromptCacheBreakpoint),
 						})
 					}
 				default:
@@ -293,7 +292,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						})
 						continue
 					}
-					block.CacheControl = mediaMessage.CacheControl
+					block.CacheControl = sharedclaude.CacheControl(mediaMessage.CacheControl, mediaMessage.PromptCacheBreakpoint)
 					claudeMediaMessages = append(claudeMediaMessages, block)
 					continue
 				}
@@ -312,7 +311,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 						Id:           toolCall.ID,
 						Name:         toolCall.Function.Name,
 						Input:        inputObj,
-						CacheControl: toolCall.CacheControl,
+						CacheControl: sharedclaude.CacheControl(toolCall.CacheControl, nil),
 					})
 				}
 			}
@@ -370,15 +369,18 @@ func chatToolResultToClaude(message dto.Message) dto.ClaudeMediaMessage {
 		var parts []any
 		for i, value := range content {
 			part, ok := value.(map[string]any)
-			if !ok || part["cache_control"] == nil {
+			if !ok || (part["cache_control"] == nil && part["prompt_cache_breakpoint"] == nil) {
 				continue
 			}
 			if parts == nil {
 				parts = slices.Clone(content)
 			}
-			result.CacheControl, _ = kitutil.Marshal(part["cache_control"])
+			if mark := sharedclaude.BlockCacheControl(part); mark != nil {
+				result.CacheControl = mark
+			}
 			clean := maps.Clone(part)
 			delete(clean, "cache_control")
+			delete(clean, "prompt_cache_breakpoint")
 			parts[i] = clean
 		}
 		if parts != nil {
@@ -387,10 +389,11 @@ func chatToolResultToClaude(message dto.Message) dto.ClaudeMediaMessage {
 	case []dto.MediaContent:
 		parts := slices.Clone(content)
 		for i := range parts {
-			if len(parts[i].CacheControl) > 0 {
-				result.CacheControl = parts[i].CacheControl
-				parts[i].CacheControl = nil
+			if mark := sharedclaude.CacheControl(parts[i].CacheControl, parts[i].PromptCacheBreakpoint); mark != nil {
+				result.CacheControl = mark
 			}
+			parts[i].CacheControl = nil
+			parts[i].PromptCacheBreakpoint = nil
 		}
 		result.Content = parts
 	}

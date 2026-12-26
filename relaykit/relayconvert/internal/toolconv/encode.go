@@ -572,7 +572,7 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				Description:  definition.Function.Description,
 				InputSchema:  inputSchema,
 				Strict:       definition.Function.Strict,
-				CacheControl: definition.Function.CacheControl,
+				CacheControl: sharedclaude.CacheControl(definition.Function.CacheControl, nil),
 			})
 		case KindWebSearch:
 			if set.Source == types.RelayFormatGemini {

@@ -1314,3 +1314,31 @@ func TestChatClaudeCacheControlText(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "cache_control")
 }
+
+func TestChatClaudeBreakpointsShareBudget(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+		"max_tokens":32,"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}},"cache_control":{"type":"ephemeral","ttl":"1h"}}],
+		"messages":[{"role":"user","content":[
+		{"type":"text","text":"native","cache_control":{"type":"ephemeral","ttl":"1h"},"prompt_cache_breakpoint":{"mode":"explicit"}},
+		{"type":"text","text":"unsupported","cache_control":{"type":"other"}},
+		{"type":"text","text":"a","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},
+		{"type":"text","text":"b","prompt_cache_breakpoint":{"mode":"explicit"}},
+		{"type":"text","text":"extra","prompt_cache_breakpoint":{"mode":"explicit"}}]}]
+	}`), &req))
+	res, err := ConvertRequest(t.Context(), nil, types.RelayFormatClaude, &req)
+	require.NoError(t, err)
+	out := res.Value.(*dto.ClaudeRequest)
+	require.Len(t, out.Messages, 1)
+	blocks, err := out.Messages[0].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, blocks, 5)
+	assert.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(blocks[0].CacheControl))
+	assert.Empty(t, blocks[1].CacheControl)
+	for _, index := range []int{2, 3} {
+		assert.JSONEq(t, `{"type":"ephemeral"}`, string(blocks[index].CacheControl))
+	}
+	assert.Empty(t, blocks[4].CacheControl)
+	require.Len(t, res.Diagnostics, 1)
+	assert.Equal(t, "cache_breakpoint_limit", res.Diagnostics[0].Code)
+}
