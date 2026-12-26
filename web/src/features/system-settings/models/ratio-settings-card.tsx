@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
+import { useSearch } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -173,6 +174,11 @@ export function RatioSettingsCard({
   visibleTabs = ['models', 'groups', 'tool-prices', 'upstream-sync'],
 }: RatioSettingsCardProps) {
   const { t } = useTranslation()
+  const requestedTab = useSearch({
+    from: '/_authenticated/system-settings/billing/$section',
+    shouldThrow: false,
+    select: (search) => search.tab,
+  })
   const isMobile = useMediaQuery('(max-width: 639px)')
   const updateOption = useUpdateOption()
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -470,7 +476,10 @@ export function RatioSettingsCard({
       4: 'grid-cols-4',
       5: 'grid-cols-5',
     }[visibleTabs.length] ?? 'grid-cols-4'
-  const defaultTab = visibleTabs[0] ?? 'models'
+  const defaultTab =
+    requestedTab && visibleTabs.includes(requestedTab)
+      ? requestedTab
+      : (visibleTabs[0] ?? 'models')
 
   const renderTabContent = (tab: RatioTabId) => {
     if (tab === 'models' || tab === 'unset-models') {
@@ -559,7 +568,11 @@ export function RatioSettingsCard({
           {renderTabContent(defaultTab)}
         </SettingsSection>
       ) : (
-        <Tabs defaultValue={defaultTab} className='h-full min-h-0 gap-6'>
+        <Tabs
+          key={defaultTab}
+          defaultValue={defaultTab}
+          className='h-full min-h-0 gap-6'
+        >
           {/* The phone title row is too narrow for the tabs. */}
           {isMobile ? (
             renderTabSwitcher()

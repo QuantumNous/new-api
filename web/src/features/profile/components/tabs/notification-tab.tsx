@@ -72,7 +72,7 @@ export function NotificationTab({
   quotaRemindEnabled,
   quotaRemindThreshold,
 }: NotificationTabProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const role = profile?.role ?? 0
   const isAdmin = role >= ROLE.ADMIN
   const [loading, setLoading] = useState(false)
@@ -423,12 +423,27 @@ export function NotificationTab({
             <Label htmlFor='acceptUnsetPrice'>
               {t('Accept Unpriced Models')}
             </Label>
-            <p className='text-muted-foreground text-xs sm:text-sm'>
-              {t('Allow using models without price configuration')}
+            <p
+              id='acceptUnsetPrice-description'
+              className='text-muted-foreground text-xs sm:text-sm'
+            >
+              {t(
+                'Allow this account to use unpriced models. When ratio-based billing has no configured model ratio, requests deduct site quota using the default input ratio of 37.5.'
+              )}{' '}
+              {t('The upstream provider may charge a different amount.')}
+              <a
+                href={`https://docs.newapi.ai/${i18n.language.startsWith('zh') ? 'zh' : 'en'}/docs/guide/feature-guide/user/pricing`}
+                target='_blank'
+                rel='noopener noreferrer'
+                className='text-primary mt-1 block w-fit underline underline-offset-4'
+              >
+                {t('Billing guide')}
+              </a>
             </p>
           </div>
           <Switch
             id='acceptUnsetPrice'
+            aria-describedby='acceptUnsetPrice-description'
             className='shrink-0'
             checked={settings.accept_unset_model_ratio_model}
             onCheckedChange={(checked) =>

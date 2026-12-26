@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import i18next from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 
@@ -234,6 +236,31 @@ describe('notifications a user receives', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
     await waitFor(() => expect(onUpdate).toHaveBeenCalled())
   }
+
+  it('describes the unpriced-model charge and links to the selected language', async () => {
+    renderNotificationTab(ROLE.USER, { notify_type: 'email' })
+    expect(
+      screen.getByRole('switch', { name: 'Accept Unpriced Models' })
+    ).toHaveAccessibleDescription(
+      /37\.5.*upstream provider may charge a different amount/
+    )
+    expect(screen.getByRole('link', { name: 'Billing guide' })).toHaveAttribute(
+      'href',
+      'https://docs.newapi.ai/en/docs/guide/feature-guide/user/pricing'
+    )
+
+    i18next.addResourceBundle('zhCN', 'translation', zh.translation)
+    try {
+      await act(() => i18next.changeLanguage('zhCN'))
+      expect(screen.getByRole('link', { name: '计费说明' })).toHaveAttribute(
+        'href',
+        'https://docs.newapi.ai/zh/docs/guide/feature-guide/user/pricing'
+      )
+    } finally {
+      await act(() => i18next.changeLanguage('en'))
+      i18next.removeResourceBundle('zhCN', 'translation')
+    }
+  })
 
   it.each([
     { name: 'user', role: ROLE.USER, channel: undefined },
