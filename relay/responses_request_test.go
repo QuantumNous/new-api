@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
@@ -322,46 +323,78 @@ func TestChatPromptCachePreservesToolData(t *testing.T) {
 	assert.Equal(t, extended, string(wire))
 }
 
-// Capture the final JSON without connecting to the official endpoint.
-type cacheProbeAdaptor struct {
-	openai.Adaptor
+// Inspect the wire body through a private test proxy client. Stop at the
+// transport boundary so these cases cannot run inference or settlement.
+type cacheProbeTransport struct {
 	body []byte
 }
 
-func (a *cacheProbeAdaptor) DoRequest(_ *gin.Context, _ *relaycommon.RelayInfo, body io.Reader) (any, error) {
-	data, err := io.ReadAll(body)
+func (p *cacheProbeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	data, err := io.ReadAll(req.Body)
 	if err != nil {
 		return nil, err
 	}
-	a.body = data
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.5","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`))}, nil
+	p.body = data
+	return &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","message":"end of capture"}}`)),
+	}, nil
 }
 
-func TestChatViaResponsesExplicitCache(t *testing.T) {
-	const raw = `{"model":"gpt-5.5","messages":[{"role":"user","content":[{"type":"text","text":"hello","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`
+func TestExplicitCacheOnConvertedRequests(t *testing.T) {
+	const chat = `{"model":"gpt-5.5","messages":[{"role":"user","content":[{"type":"text","text":"hello","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`
+	const messages = `{"model":"gpt-5.6-sol","max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}]}`
+	settings := model_setting.GetGlobalSettings()
+	saved := settings.ChatCompletionsToResponsesPolicy
+	t.Cleanup(func() { settings.ChatCompletionsToResponsesPolicy = saved })
+	channelSettings := dto.ChannelSettings{Proxy: "http://cache-probe.invalid:8080"}
+	client, err := service.GetHttpClientWithProxySettings(channelSettings.Proxy, channelSettings)
+	require.NoError(t, err)
+	t.Cleanup(func() { service.InvalidateProxyClient(channelSettings.Proxy) })
+	native := constant.GetChannelBaseURL(constant.ChannelTypeOpenAI)
 	for _, tc := range []struct {
-		endpoint string
-		keep     bool
+		name, endpoint, path, raw, model, override, field string
+		keep                                              bool
 	}{
-		{constant.GetChannelBaseURL(constant.ChannelTypeOpenAI), false},
-		{"https://compatible.example", true},
+		{"chat via responses", native, "/v1/chat/completions", chat, "gpt-5.5", "", "input", false},
+		{"compatible proxy", "https://compatible.example", "/v1/chat/completions", chat, "gpt-5.5", "", "input", true},
+		{"messages native", native, "/v1/messages", messages, "gpt-5.6-sol", "", "messages", true},
+		{"messages late downgrade", native, "/v1/messages", messages, "gpt-5.6-sol", "gpt-5.5", "messages", false},
 	} {
-		t.Run(tc.endpoint, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &cacheProbeTransport{}
+			client.Transport = probe
+			settings.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{
+				Enabled: tc.field == "input", AllChannels: true, ModelPatterns: []string{".*"},
+			}
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(raw))
-			var req dto.GeneralOpenAIRequest
-			require.NoError(t, common.Unmarshal([]byte(raw), &req))
-			common.SetContextKey(c, constant.ContextKeyOriginalModel, req.Model)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
 			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, tc.endpoint)
-			info := relaycommon.GenRelayInfoOpenAI(c, &req)
-			info.InitChannelMeta(c)
-			upstream := &cacheProbeAdaptor{}
-			upstream.Init(info)
-			_, apiErr := textRequestViaResponses(c, info, upstream, &req)
-			require.Nil(t, apiErr)
-			assert.Equal(t, "hello", gjson.GetBytes(upstream.body, "input.0.content.0.text").String())
-			assert.Equal(t, tc.keep, gjson.GetBytes(upstream.body, "input.0.content.0.prompt_cache_breakpoint").Exists())
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, channelSettings)
+			if tc.override != "" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"model": tc.override})
+			}
+			var apiErr *types.NewAPIError
+			if tc.path == "/v1/messages" {
+				var req dto.ClaudeRequest
+				require.NoError(t, common.Unmarshal([]byte(tc.raw), &req))
+				apiErr = ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, &req))
+			} else {
+				var req dto.GeneralOpenAIRequest
+				require.NoError(t, common.Unmarshal([]byte(tc.raw), &req))
+				apiErr = TextHelper(c, relaycommon.GenRelayInfoOpenAI(c, &req))
+			}
+			require.ErrorContains(t, apiErr, "end of capture")
+			if tc.override != "" {
+				assert.Equal(t, tc.override, gjson.GetBytes(probe.body, "model").String())
+			}
+			assert.Equal(t, "hello", gjson.GetBytes(probe.body, tc.field+".0.content.0.text").String())
+			assert.Equal(t, tc.keep, gjson.GetBytes(probe.body, tc.field+".0.content.0.prompt_cache_breakpoint").Exists())
 		})
 	}
 }

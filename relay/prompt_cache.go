@@ -20,6 +20,10 @@ import (
 // its base URL and a parameter override can replace the mapped model. Azure
 // deployment names and third-party model aliases don't establish capability.
 func unsupportedPromptCacheHints(info *relaycommon.RelayInfo, adaptor channel.Adaptor, body []byte) ([]string, error) {
+	format := info.GetFinalRequestRelayFormat()
+	if format != types.RelayFormatOpenAI && format != types.RelayFormatOpenAIResponses {
+		return nil, nil
+	}
 	switch info.ChannelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeCodex, constant.ChannelTypeAdvancedCustom:
 	default:
@@ -52,7 +56,7 @@ func unsupportedPromptCacheHints(info *relaycommon.RelayInfo, adaptor channel.Ad
 	default:
 		return nil, nil
 	}
-	return relayconvert.OpenAIPromptCacheHintPaths(body, info.GetFinalRequestRelayFormat())
+	return relayconvert.OpenAIPromptCacheHintPaths(body, format)
 }
 
 // finalizeTextRequest runs after conversion and parameter overrides. Egress
