@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,7 +128,9 @@ func TestSystemTaskClaimPassDispatchesByType(t *testing.T) {
 	_, err := model.CreateSystemTask(handler.taskType, nil, nil)
 	require.NoError(t, err)
 
-	runSystemTaskClaimPass("runner-dispatch")
+	var running sync.WaitGroup
+	defer running.Wait()
+	runSystemTaskClaimPass(t.Context(), "runner-dispatch", &running)
 
 	select {
 	case got := <-ran:
@@ -184,7 +187,9 @@ func TestSystemTaskClaimPassDispatchesEarliestPendingByType(t *testing.T) {
 	firstB, err := model.CreateSystemTask(handlerB.taskType, nil, nil)
 	require.NoError(t, err)
 
-	runSystemTaskClaimPass("runner-dispatch")
+	var running sync.WaitGroup
+	defer running.Wait()
+	runSystemTaskClaimPass(t.Context(), "runner-dispatch", &running)
 
 	got := map[string]bool{}
 	for range 2 {
@@ -231,4 +236,75 @@ func TestEnqueueSystemTaskReportsCreatedAndExistingActive(t *testing.T) {
 	require.True(t, created)
 	require.NotNil(t, second)
 	assert.NotEqual(t, first.TaskID, second.TaskID)
+}
+
+func TestStopSystemTaskRunnerJoinsSettlementAndPreventsNewClaims(t *testing.T) {
+	truncate(t)
+	oldMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	seedUser(t, 1, 900)
+	handler := &stubScheduledHandler{taskType: "shutdown_settlement", onRun: func(ctx context.Context, task *model.SystemTask, runnerID string) {
+		close(entered)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		_ = model.IncreaseUserQuota(1, 100, false)
+		_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, nil, "")
+	}}
+	withSystemTaskRegistry(t, handler)
+	t.Cleanup(func() {
+		unblock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, StopSystemTaskRunner(ctx))
+		systemTaskRunner.mu.Lock()
+		systemTaskRunner.cancel, systemTaskRunner.done, systemTaskRunner.stopped = nil, nil, false
+		systemTaskRunner.mu.Unlock()
+		common.IsMasterNode = oldMaster
+	})
+	first, err := model.CreateSystemTask(handler.taskType, nil, nil)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	StartSystemTaskRunner()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("runner did not claim settlement")
+	}
+
+	expired, stop := context.WithCancel(ctx)
+	stop()
+	require.ErrorIs(t, StopSystemTaskRunner(expired), context.Canceled)
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("runner did not cancel handler")
+	}
+	done := make(chan error, 1)
+	go func() { done <- StopSystemTaskRunner(ctx) }()
+	StartSystemTaskRunner() // A concurrent startup cannot re-enable claims.
+	select {
+	case err := <-done:
+		t.Fatalf("stop returned before settlement: %v", err)
+	default:
+	}
+	unblock()
+	require.NoError(t, <-done)
+	require.NoError(t, StopSystemTaskRunner(expired))
+	var user model.User
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	assert.Equal(t, 1000, user.Quota)
+	finished, err := model.GetSystemTaskByTaskID(first.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	second, _, err := EnqueueSystemTask(handler.taskType, nil)
+	require.NoError(t, err)
+	StartSystemTaskRunner()
+	require.NoError(t, StopSystemTaskRunner(ctx))
+	pending, err := model.GetSystemTaskByTaskID(second.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusPending, pending.Status)
 }

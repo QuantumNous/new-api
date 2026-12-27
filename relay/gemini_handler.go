@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
@@ -100,6 +100,11 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
+		// Token counting normalizes its own file cache, not the request. Only
+		// change this attempt's copy so a later pass-through retry stays intact.
+		if err := normalizeGeminiInlineData(request); err != nil {
+			return newConvertRequestFailedError(c, info, err)
+		}
 		// 使用 ConvertGeminiRequest 转换请求格式
 		convertedRequest, err := adaptor.ConvertGeminiRequest(c, info, request)
 		if err != nil {
@@ -136,63 +141,111 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		requestBody = body
 	}
 
-	resp, err := adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		logger.LogError(c, common.LogText("Do gemini request failed: %s", err.Error()))
-		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	usage, apiErr := doTextRequest(c, info, adaptor, requestBody)
+	if apiErr != nil {
+		return apiErr
 	}
+	service.PostTextConsumeQuota(c, info, usage, nil)
+	return nil
+}
 
-	statusCodeMappingStr := c.GetString("status_code_mapping")
-
-	var httpResp *http.Response
-	if resp != nil {
-		httpResp = resp.(*http.Response)
-		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
-		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			// reset status code 重置状态码
-			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-			return newAPIError
+func normalizeGeminiInlineData(request *dto.GeminiChatRequest) error {
+	if request.SystemInstructions != nil {
+		if err := normalizeGeminiParts(request.SystemInstructions.Parts); err != nil {
+			return fmt.Errorf("systemInstruction: %w", err)
 		}
 	}
-
-	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
-	if openaiErr == nil {
-		openaiErr = WaiveEmptyStreamFailure(c, info)
+	for i, content := range request.Contents {
+		if err := normalizeGeminiParts(content.Parts); err != nil {
+			return fmt.Errorf("contents[%d]: %w", i, err)
+		}
 	}
-	if openaiErr != nil {
-		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
-		return openaiErr
+	for i := range request.Requests {
+		if err := normalizeGeminiInlineData(&request.Requests[i]); err != nil {
+			return fmt.Errorf("requests[%d]: %w", i, err)
+		}
 	}
+	return nil
+}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+func normalizeGeminiParts(parts []dto.GeminiPart) error {
+	for i, part := range parts {
+		if inline := part.InlineData; inline != nil {
+			data, err := service.NormalizeBase64Data(inline.Data)
+			if err != nil {
+				return fmt.Errorf("parts[%d].inlineData.data: %w", i, err)
+			}
+			inline.Data = data
+		}
+		if response := part.FunctionResponse; response != nil && len(response.Parts) > 0 {
+			if err := normalizeGeminiFunctionMedia(response); err != nil {
+				return fmt.Errorf("parts[%d].functionResponse: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
+
+// Function response parts are raw JSON. Edit only the media field so provider
+// metadata and arbitrary tool output survive the round trip.
+func normalizeGeminiFunctionMedia(response *dto.GeminiFunctionResponse) error {
+	parts := ojson.GetBytesNoCopy(response.Parts, "@this")
+	if !parts.IsArray() {
+		return nil
+	}
+	var doc *ojson.Doc
+	for i, part := range parts.Array() {
+		for _, key := range []string{"inlineData", "inline_data"} {
+			value := part.Get(key + ".data")
+			if value.Type != ojson.String {
+				continue
+			}
+			data, err := service.NormalizeBase64Data(value.Str)
+			if err != nil {
+				return fmt.Errorf("parts[%d].%s.data: %w", i, key, err)
+			}
+			if data == value.Str {
+				continue
+			}
+			if doc == nil {
+				doc = ojson.NewDoc(response.Parts)
+			}
+			if err := relaycommon.SetJSONMember(doc, fmt.Sprintf("%d.%s", i, key), "data", data); err != nil {
+				return err
+			}
+		}
+	}
+	if doc != nil {
+		response.Parts = doc.Bytes()
+	}
 	return nil
 }
 
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
-	isBatch := strings.HasSuffix(c.Request.URL.Path, "batchEmbedContents")
-	info.IsGeminiBatchEmbedding = isBatch
+	_, info.IsGeminiBatchEmbedding = info.Request.(*dto.GeminiBatchEmbeddingRequest)
 
 	var req dto.Request
 	var err error
-	var inputTexts []string
+	var embeddings []*dto.GeminiEmbeddingRequest
 
-	if isBatch {
+	if info.IsGeminiBatchEmbedding {
+		// 只有原生 Gemini 和透传原生路径的适配器能处理 batchEmbedContents。
+		// 其他适配器仍在本地拒绝，避免把向量请求发到 generateContent 后重试。
+		switch info.ApiType {
+		case constant.APITypeGemini, constant.APITypeNewAPI, constant.APITypeSub2API,
+			constant.APITypeAdvancedCustom, constant.APITypeProviderPlugin:
+		default:
+			return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected *dto.GeminiChatRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, batchRequest)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = batchRequest
-		for _, r := range batchRequest.Requests {
-			for _, part := range r.Content.Parts {
-				if part.Text != "" {
-					inputTexts = append(inputTexts, part.Text)
-				}
-			}
-		}
+		embeddings = batchRequest.Requests
 	} else {
 		singleRequest := &dto.GeminiEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, singleRequest)
@@ -200,9 +253,12 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = singleRequest
-		for _, part := range singleRequest.Content.Parts {
-			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
+		embeddings = []*dto.GeminiEmbeddingRequest{singleRequest}
+	}
+	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled && !info.ChannelSetting.PassThroughBodyEnabled {
+		for _, embedding := range embeddings {
+			if err := normalizeGeminiParts(embedding.Content.Parts); err != nil {
+				return newConvertRequestFailedError(c, info, err)
 			}
 		}
 	}

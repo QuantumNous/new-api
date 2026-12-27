@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -1027,6 +1028,16 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 	}
 }
 
+type geminiStreamCancelOnClose struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (s geminiStreamCancelOnClose) Close() error {
+	s.cancel()
+	return nil
+}
+
 func TestNativeImageQuotaAtSettlement(t *testing.T) {
 	previous := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -1076,6 +1087,42 @@ func TestNativeImageQuotaAtSettlement(t *testing.T) {
 			assert.Equal(t, tc.want, cost)
 			assert.Equal(t, tc.reserved, info.RequestedImageCount())
 			assert.Contains(t, w.Body.String(), "inlineData")
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		first    string
+		reserved int
+		want     int
+	}{
+		{"disconnect keeps reservation after buffered DONE", frame, 3, 15000},
+		{"disconnect charges additional images already seen", mixed, 1, 15000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1beta/models/test:streamGenerateContent", nil)
+			info := &relaycommon.RelayInfo{
+				RelayMode: relaymode.RelayModeGemini, IsStream: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"},
+				TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+					BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+					QuotaPerUnit: 500000, GroupRatio: 1, EstimatedImageCount: new(tc.reserved),
+				},
+			}
+			body := "data: " + tc.first + "\n\n" + single + single + "data: [DONE]\n\n"
+			resp := &http.Response{Body: geminiStreamCancelOnClose{strings.NewReader(body), cancel}}
+			_, apiErr := geminiStreamHandler(c, info, resp, func(string, *dto.GeminiChatResponse) bool {
+				// Stall the first write until the scanner has buffered the rest and closed the upstream.
+				<-ctx.Done()
+				return false
+			})
+			require.Nil(t, apiErr)
+			ok, cost, _ := service.TryTieredSettle(info, billingexpr.TokenParams{})
+			require.True(t, ok)
+			assert.Equal(t, tc.want, cost)
 		})
 	}
 

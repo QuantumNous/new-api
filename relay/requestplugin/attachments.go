@@ -276,6 +276,10 @@ type callMedia struct {
 	view    []byte
 	media   []inlineMedia
 	form    *formBody
+	// rawRead suppresses scalar string values in the patch audit.
+	rawRead bool
+	// Reading the raw payload cannot make a truncated text rewrite safe.
+	truncatedText map[string]bool
 	// files are the contents of the form's files, read on first use.
 	files    [][]byte
 	filesErr error
@@ -298,6 +302,9 @@ func mediaRef(index int) string {
 // parseMediaRef returns N of "[media:N]".
 func parseMediaRef(ref string) (int, bool) {
 	digits, found := strings.CutPrefix(ref, "[media:")
+	if !found {
+		return 0, false
+	}
 	if digits, found = strings.CutSuffix(digits, "]"); !found || digits == "" || len(digits) > 6 {
 		return 0, false
 	}
@@ -491,6 +498,23 @@ func (m *callMedia) Media(ref string) (jsplugin.MediaInfo, bool) {
 	return info, true
 }
 
+// ReadMedia returns the string seen on the wire, without a data URL's
+// header. Multipart files and remote references stay outside this API.
+func (m *callMedia) ReadMedia(ref string, maxBytes int) (string, bool, error) {
+	index, ok := parseMediaRef(ref)
+	if !ok || index >= len(m.media) {
+		return "", false, nil
+	}
+	data := m.media[index].data
+	if len(data) > maxBytes {
+		m.mark(ref, attachmentUnchecked, uncheckedTooLarge)
+		return "", true, errors.New("inline media exceeds the byte limit")
+	}
+	m.rawRead = true
+	m.mark(ref, attachmentChecked, "")
+	return data, true, nil
+}
+
 // MediaText reads the text of the media ref names: once per request, at
 // most maxChars UTF-16 code units of it.
 func (m *callMedia) MediaText(ctx context.Context, ref string, maxChars int) (jsplugin.MediaText, bool) {
@@ -511,8 +535,13 @@ func (m *callMedia) MediaText(ctx context.Context, ref string, maxChars int) (js
 		text, truncated = cutUTF16(text, maxChars), true
 	}
 	if truncated {
+		if m.truncatedText == nil {
+			m.truncatedText = make(map[string]bool)
+		}
+		m.truncatedText[ref] = true
 		m.mark(ref, attachmentTruncated, "")
 	} else {
+		delete(m.truncatedText, ref)
 		m.mark(ref, attachmentChecked, "")
 	}
 	return jsplugin.MediaText{Text: text, Truncated: truncated}, true
@@ -570,12 +599,6 @@ func (m *callMedia) markNotRewritable(ref string) {
 // exists reports whether index names inline media or a form file of the call.
 func (m *callMedia) exists(index int) bool {
 	return index >= 0 && (index < len(m.media) || m.form != nil && index-len(m.media) < len(m.form.files))
-}
-
-// readInPart reports whether the call read only part of the text of ref.
-func (m *callMedia) readInPart(ref string) bool {
-	mark := m.marks[ref]
-	return mark != nil && mark.Status == attachmentTruncated
 }
 
 // record is the attachments part of the call's record entry: every

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"io"
 	"math/rand/v2"
@@ -202,13 +203,24 @@ func TestStageGuardsAndFailures(t *testing.T) {
 		"egress returns an effect":   {StageEgress, `{"effects":{"egress":[{"type":"json.patch","ops":[{"op":"add","path":"/x","value":1}]}]}}`, errorInvalidEffect},
 		"ingress returns a header":   {StageIngress, `{"effects":{"ingress":[{"type":"header.patch","set":{"X-A":"1"}}]}}`, errorInvalidEffect},
 		"media placeholder in patch": {StageOutbound, `{"effects":{"outbound":[{"type":"json.patch","ops":[{"op":"add","path":"/x","value":"[media:0]"}]}]}}`, errorInvalidEffect},
+		"missing inline media":       {StageIngress, `{"effects":{"ingress":[{"type":"media.normalize","media":1,"encoding":"base64"}]}}`, errorInvalidEffect},
+		"media index required":       {StageIngress, `{"effects":{"ingress":[{"type":"media.normalize","media":null,"encoding":"base64"}]}}`, errorInvalidEffect},
+		"unsupported encoding":       {StageOutbound, `{"effects":{"outbound":[{"type":"media.normalize","media":0,"encoding":"hex"}]}}`, errorInvalidEffect},
+		"egress cannot normalize":    {StageEgress, `{"effects":{"egress":[{"type":"media.normalize","media":0,"encoding":"base64"}]}}`, errorInvalidEffect},
+		"force must be boolean":      {StageOutbound, `{"effects":{"outbound":[{"type":"media.reencode","media":0,"format":"png","force":1}]}}`, errorInvalidEffect},
 		"hook throws":                {StageOutbound, `{"throw":"outbound"}`, jsplugin.TransformErrorThrow},
 		"hook runs out of memory":    {StageOutbound, `{"alloc":"outbound"}`, jsplugin.TransformErrorMemory},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			if tc.class == jsplugin.TransformErrorMemory {
+				// Hit the memory limit before the hook deadline even under -race.
+				previous := constant.PluginMemoryLimitMB
+				constant.PluginMemoryLimitMB = 8
+				t.Cleanup(func() { constant.PluginMemoryLimitMB = previous })
+			}
 			setupPlugins(t, `[{"id":"rp","name":"Rp","plugin":"rp-stages","enabled":true,"global":true,"config":`+tc.config+`}]`)
-			body := []byte(`{"model":"gpt","messages":[]}`)
+			body := []byte(`{"model":"gpt","messages":[],"inlineData":{"mimeType":"image/png","data":"YQ"}}`)
 			outcome := NewPlan().Run(context.Background(), Call{Stage: tc.stage, Body: body})
 			require.NotNil(t, outcome.Failed)
 			assert.Equal(t, tc.class, outcome.Failed.Class)
@@ -507,6 +519,176 @@ func TestMediaReencode(t *testing.T) {
 	assert.Equal(t, bad, outcome.Body)
 	require.Len(t, outcome.Record, 1)
 	assert.Empty(t, outcome.Record[0].Media)
+
+	// A channel requiring JPEG may opt into a larger result. Normalization
+	// runs first even if listed after the conversion.
+	setInstances(t, `[{"id":"rp","name":"Rp","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"outbound":[
+		{"type":"media.reencode","media":0,"format":"jpeg","force":true},
+		{"type":"media.normalize","media":0,"encoding":"base64"}]}}}]`)
+	input := []byte(`{"inlineData":{"mimeType":"image/png","data":"data:image/png;base64,` + small + `"}}`)
+	forced := NewPlan().Run(t.Context(), Call{Stage: StageOutbound, Body: input})
+	require.Nil(t, forced.Failed)
+	assert.Equal(t, "image/jpeg", gjson.GetBytes(forced.Body, "inlineData.mimeType").Str)
+	payload := gjson.GetBytes(forced.Body, "inlineData.data").Str
+	assert.Greater(t, len(payload), len(small))
+	decoded, err = base64.StdEncoding.DecodeString(payload)
+	require.NoError(t, err)
+	_, format, err = image.DecodeConfig(bytes.NewReader(decoded))
+	require.NoError(t, err)
+	assert.Equal(t, "jpeg", format)
+
+	frame := image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.White, color.Black})
+	var animation bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&animation, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{1, 1}}))
+	input = []byte(`{"url":"` + dataURI("image/gif", animation.Bytes()) + `"}`)
+	forced = NewPlan().Run(t.Context(), Call{Stage: StageOutbound, Body: input})
+	require.NotNil(t, forced.Failed)
+	assert.Equal(t, errorMedia, forced.Failed.Class)
+	assert.Equal(t, input, forced.Body)
+}
+
+func TestNormalizeInlineMedia(t *testing.T) {
+	const original = `{"inlineData":{"mimeType":"image/webp","data":"-_8"},"inline_data":{"mime_type":"audio/wav","data":"data:audio/wav;base64,YQ"},"url":"data:text/plain;charset=utf-8;base64,YWJj\r\nZA","text":"-_8"}`
+	const normalized = `{"inlineData":{"mimeType":"image/webp","data":"+/8="},"inline_data":{"mime_type":"audio/wav","data":"YQ=="},"url":"data:text/plain;charset=utf-8;base64,YWJjZA==","text":"-_8"}`
+	const effects = `[{"type":"media.normalize","media":0,"encoding":"base64"},{"type":"media.normalize","media":1,"encoding":"base64"},{"type":"media.normalize","media":2,"encoding":"base64"}]`
+	setupPlugins(t, `[{"id":"rp","name":"Rp","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"ingress":`+effects+`,"outbound":`+effects+`}}}]`)
+	for _, stage := range []string{StageIngress, StageOutbound} {
+		plan := NewPlan()
+		got := plan.Run(t.Context(), Call{Stage: stage, Body: []byte(original)})
+		require.Nil(t, got.Failed)
+		assert.JSONEq(t, normalized, string(got.Body))
+		require.Len(t, got.Record, 1)
+		require.Len(t, got.Record[0].Attachments, 3)
+		for _, attachment := range got.Record[0].Attachments {
+			assert.True(t, attachment.Rewritten)
+		}
+		again := plan.Run(t.Context(), Call{Stage: stage, Body: got.Body})
+		require.Nil(t, again.Failed)
+		assert.Equal(t, got.Body, again.Body)
+		require.Len(t, again.Record, 1)
+		assert.Empty(t, again.Record[0].Attachments)
+	}
+	bad := []byte(strings.Replace(original, "YQ", "bad!", 1))
+	failed := NewPlan().Run(t.Context(), Call{Stage: StageIngress, Body: bad})
+	require.NotNil(t, failed.Failed)
+	assert.Equal(t, errorMedia, failed.Failed.Class)
+	assert.NotContains(t, failed.Failed.Detail, "bad!")
+	assert.Equal(t, bad, failed.Body)
+}
+
+func TestMediaReadRequiresApprovedSource(t *testing.T) {
+	const source = `export const meta = {apiVersion: 1, key: "read-media", version: "1.0.0", author: {name:"Test"}, name:"Read", requiredCapabilities:["media-read@1"]};
+let saved;
+export function outbound(ctx, req) {
+  const ref = req.body.inlineData.data;
+  if (saved || ref !== "[media:0]" || !utils.hasCapability("media-read@1")) throw new Error("unexpected view");
+  try { saved = utils.mediaRead(ref, {encoding:"base64",maxBytes:3}); }
+  catch (e) { return {action:"reject", code:"denied"}; }
+  if (utils.mediaRead("[media:1]") !== null || utils.mediaRead("0]") !== null || utils.mediaRead("[media:-1]") !== null) throw new Error("unexpected ref");
+  console.log(saved);
+  return {action:"continue", effects:[{type:"json.patch",ops:[
+    {op:"replace",path:req.media[0].path,value:saved.replace("-","+").replace("_","/")+"="}
+  ]}]};
+}`
+	var logs []string
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{Log: func(line string) { logs = append(logs, line) }})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	hash := plugin.MediaReadHash()
+	require.NotEmpty(t, hash)
+	setInstances(t, `[
+		{"id":"approved","name":"Approved","plugin":"read-media","enabled":true,"media_read_hash":"`+hash+`"},
+		{"id":"default","name":"Default","plugin":"read-media","enabled":true,"config":{"media_read_hash":"`+hash+`"}}
+	]`)
+	call := Call{Stage: StageOutbound, Bound: []string{"approved"}, Body: []byte(`{"inlineData":{"mimeType":"image/webp","data":"-_8"}}`)}
+	got := NewPlan().Run(t.Context(), call)
+	require.Nil(t, got.Failed)
+	require.Nil(t, got.Rejected)
+	assert.Equal(t, "+/8=", gjson.GetBytes(got.Body, "inlineData.data").Str)
+	require.Len(t, got.Record, 1)
+	assert.Equal(t, []relaycommon.RequestPluginAttachment{{Kind: "image", Mime: "image/webp", Status: "checked"}}, got.Record[0].Attachments)
+	record, err := common.Marshal(got.Record)
+	require.NoError(t, err)
+	assert.NotContains(t, string(record), "+/8=")
+	assert.NotContains(t, strings.Join(logs, ""), "-_8")
+
+	// Neither a second instance nor a changed source under the very same
+	// key and version inherits the approval or the previous module global.
+	call.Bound = []string{"default"}
+	denied := NewPlan().Run(t.Context(), call)
+	require.NotNil(t, denied.Rejected)
+	assert.Equal(t, "denied", denied.Rejected.Code)
+	_, err = jsplugin.DefaultRegistry.Register(source+"\n// changed", jsplugin.Options{})
+	require.NoError(t, err)
+	call.Bound = []string{"approved"}
+	denied = NewPlan().Run(t.Context(), call)
+	require.NotNil(t, denied.Rejected)
+	assert.Equal(t, "denied", denied.Rejected.Code)
+}
+
+func TestMediaReadLimits(t *testing.T) {
+	const source = `export const meta = {apiVersion:1,key:"bounded-read",version:"1.0.0",author:{name:"Test"},name:"Read",requiredCapabilities:["media-read@1"]};
+export function ingress(ctx, req) {
+  const ref = req.body.url;
+  for (const options of [{encoding:"bytes"},{maxBytes:0},{maxBytes:1.5},{maxBytes:1048577},{maxBytes:1048575},{unknown:true}]) {
+    try { utils.mediaRead(ref, options); } catch { continue; }
+    throw new Error("invalid option or oversized read accepted");
+  }
+  for (let i=0; i<4; i++) {
+    const data = utils.mediaRead(ref);
+    if (data.length !== 1048576 || !data.startsWith("-_")) throw new Error("unexpected payload");
+  }
+  try { utils.mediaRead(ref); } catch { return {action:"continue"}; }
+  throw new Error("read budget exceeded");
+}`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	setInstances(t, `[{"id":"rp","name":"Rp","plugin":"bounded-read","enabled":true,"global":true,"media_read_hash":"`+plugin.MediaReadHash()+`"}]`)
+	body := []byte(`{"url":"data:image/webp;base64,-_` + strings.Repeat("A", (1<<20)-2) + `"}`)
+	got := NewPlan().Run(t.Context(), Call{Stage: StageIngress, Body: body})
+	require.Nil(t, got.Failed)
+	require.Len(t, got.Steps, 1)
+	assert.Equal(t, "continue", got.Steps[0].Action)
+	assert.Equal(t, body, got.Body)
+}
+
+func TestMediaReadPreservesTextAndFormRestrictions(t *testing.T) {
+	const source = `export const meta = {apiVersion:1,key:"read-file",version:"1.0.0",author:{name:"Test"},name:"Read",requiredCapabilities:["media-read@1"]};
+export function ingress(ctx, req) {
+  const ref = utils.attachments()[0].ref;
+  if (req.form) {
+    if (utils.mediaRead(ref) !== null) throw new Error("unexpected multipart access");
+    return {action:"continue"};
+  }
+  const partial = utils.mediaText(ref, {maxChars:2});
+  if (!partial.truncated || utils.mediaRead(ref) !== "YWJj") throw new Error("unexpected content");
+  return {action:"continue",effects:[{type:"media.text",media:0,text:partial.text}]};
+}`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	setInstances(t, `[{"id":"rp","name":"Rp","plugin":"read-file","enabled":true,"global":true,"media_read_hash":"`+plugin.MediaReadHash()+`"}]`)
+	body := []byte(`{"file":"data:text/plain;base64,YWJj"}`)
+	got := NewPlan().Run(t.Context(), Call{Stage: StageIngress, Body: body})
+	require.Nil(t, got.Failed)
+	assert.Equal(t, body, got.Body)
+	require.Len(t, got.Record, 1)
+	assert.Equal(t, []relaycommon.RequestPluginAttachment{{Kind: "document", Mime: "text/plain", Status: "unchecked", Reason: "not_rewritable"}}, got.Record[0].Attachments)
+
+	var raw bytes.Buffer
+	writer := multipart.NewWriter(&raw)
+	file, err := writer.CreateFormFile("attachment", "notes.txt")
+	require.NoError(t, err)
+	_, err = io.WriteString(file, "abc")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	form, fields, err := readForm(writer.Boundary(), raw.Bytes())
+	require.NoError(t, err)
+	got = NewPlan().Run(t.Context(), Call{Stage: StageIngress, Body: fields, form: form})
+	require.Nil(t, got.Failed)
+	require.Len(t, got.Record, 1)
+	assert.Equal(t, []relaycommon.RequestPluginAttachment{{Kind: "document", Mime: "text/plain", Status: "unchecked"}}, got.Record[0].Attachments)
 }
 
 func TestMediaReencodeSharesCapacityAcrossRequests(t *testing.T) {
@@ -674,7 +856,7 @@ func TestPublicRecordCaps(t *testing.T) {
 	for index := range ops {
 		ops[index] = requestpatch.Operation{Op: "add", Path: "/k" + strconv.Itoa(index), Value: []byte("1")}
 	}
-	changes, more := describeChanges([]requestpatch.Effect{{Type: requestpatch.EffectJSONPatch, Ops: ops}}, []byte(`{}`), []byte(`{}`))
+	changes, more := describeChanges([]requestpatch.Effect{{Type: requestpatch.EffectJSONPatch, Ops: ops}}, []byte(`{}`), []byte(`{}`), false)
 	assert.Len(t, changes, 20)
 	assert.Equal(t, 5, more)
 	assert.Len(t, []rune(dottedPath("/"+strings.Repeat("a", 300), []byte(`{}`))), 256)
@@ -1676,6 +1858,38 @@ func TestPlanScopeModels(t *testing.T) {
 	assert.Equal(t, []string{"any"}, ids("GPT-4O"))
 }
 
+func TestRequestPluginModelRules(t *testing.T) {
+	setupPlugins(t, `[
+		{"id":"group","plugin":"rp-stages","enabled":true,"groups":["vip"],"models":["re:^gpt-","claude"]},
+		{"id":"literal","plugin":"rp-stages","enabled":true,"global":true,"models":["gpt-*"]},
+		{"id":"bound","plugin":"rp-stages","enabled":true,"models":["re:^gpt-4o$"]},
+		{"id":"effort","plugin":"rp-stages","enabled":true,"global":true,"models":["re:@effort:high$"]}
+	]`)
+	for _, tc := range []struct {
+		model, group string
+		bound, want  []string
+	}{
+		{"gpt-4o", "vip", nil, []string{"group"}},
+		{"gpt-4o@effort:high", "vip", []string{"bound", "group"}, []string{"effort", "group", "bound"}},
+		{"gpt-4o-mini", "vip", []string{"bound"}, []string{"group"}},
+		{"claude@effort:low", "vip", nil, []string{"group"}},
+		{"glm-5", "vip", nil, nil},
+		{"vendor/gpt-4o", "vip", nil, nil},
+		{"gpt-4o", "default", nil, nil},
+		{"gpt-*", "default", nil, []string{"literal"}},
+	} {
+		t.Run(tc.group+"/"+tc.model, func(t *testing.T) {
+			out := NewPlan().Run(t.Context(), Call{Stage: StageIngress, Group: tc.group, Model: tc.model, Bound: tc.bound, Body: []byte(`{}`)})
+			require.Nil(t, out.Failed)
+			var ids []string
+			for _, step := range out.Steps {
+				ids = append(ids, step.Instance)
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
+}
+
 // scopedPlugin declares a scope: requests for gpt-4o or claude sent through
 // OpenAI (1) or Azure (3) channels.
 const scopedPlugin = `export const meta = {apiVersion: 1, key: "rp-scoped", name: "Scoped", version: "1.0.0", author: {name: "Test"},
@@ -1705,6 +1919,10 @@ func TestPlanScopeFollowsThePluginScope(t *testing.T) {
 	assert.Empty(t, ids(StageOutbound, "gpt-4o-mini", 1), "another model")
 	// Before a channel is selected a scope with channel types does not hold.
 	assert.Empty(t, ids(StageIngress, "gpt-4o", 0))
+
+	// A confirmation saved before regex support cannot grant a whole family.
+	setInstances(t, `[{"id":"confirmed","plugin":"rp-scoped","enabled":true,"plugin_scope":{"models":["re:^gpt-"],"channel_types":[1]}}]`)
+	assert.Empty(t, ids(StageOutbound, "gpt-4o", 1))
 
 	// A plugin update that narrows its scope applies at once; one that widens
 	// it reaches nothing new until confirmed again.
@@ -1758,6 +1976,39 @@ func TestPlanScopeFollowsThePluginScope(t *testing.T) {
 		{"id":"confirmed","name":"Scoped","plugin":"rp-scoped","enabled":false,"plugin_scope":{"models":["claude"],"channel_types":[1]}},
 		{"id":"manual","name":"Manual","plugin":"rp-scoped","enabled":true,"global":true}]`)
 	assert.Equal(t, []string{"manual"}, ids(StageOutbound, "gemini", 14))
+}
+
+func TestPluginScopeModelRulesRequireBothScopes(t *testing.T) {
+	source := strings.Replace(scopedPlugin, `["gpt-4o", "claude"]`, `["re:^gpt-4", "claude"]`, 1)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+	for _, tc := range []struct {
+		confirmed string
+		model     string
+		channel   int
+		want      bool
+	}{
+		{"gpt-4o", "gpt-4o@effort:high", 1, true},
+		{"gpt-4o", "gpt-4o-mini", 1, false},
+		{"re:^gpt-", "gpt-4o-mini", 1, true},
+		{"re:^gpt-", "gpt-5", 1, false},
+		{"re:^gpt-4o$", "gpt-4o@effort:high", 1, true},
+		{"re:@effort:high$", "gpt-4o@effort:high", 1, true},
+		{"re:@effort:high$", "gpt-4o@effort:low", 1, false},
+		{"re:^claude", "claude", 1, true},
+		{"re:^gpt-", "gpt-4o", 0, false},
+		{"re:^gpt-", "gpt-4o", 3, false},
+		{"re:^gpt-", "gpt-4o", 14, false},
+	} {
+		plan := newPlanOf([]request_plugin_setting.Instance{{
+			ID: "confirmed", Plugin: plugin.Meta.Key, Enabled: true,
+			PluginScope: &request_plugin_setting.Scope{Models: []string{tc.confirmed}, ChannelTypes: []int{1, 14}},
+		}})
+		got := plan.scope(StageIngress, "vip", tc.model, tc.channel, nil)
+		assert.Equal(t, tc.want, len(got) == 1, "confirmed %q, model %q, channel %d", tc.confirmed, tc.model, tc.channel)
+	}
 }
 
 func TestStageContextCarriesUserAndToken(t *testing.T) {

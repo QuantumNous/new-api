@@ -118,6 +118,8 @@ export type TaskPluginOption = {
   optional?: boolean
   /** The request processing stages the plugin runs at. */
   transform_hooks?: string[] | null
+  /** SHA-256 of the loaded source, only for plugins requesting media-read@1. */
+  media_read_hash?: string
   /** The models and channel types the plugin is made for, if it names them. */
   scope?: { models?: string[] | null; channelTypes?: number[] | null } | null
   configSchema?: RequestPluginConfigSchema

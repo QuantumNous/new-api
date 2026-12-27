@@ -65,10 +65,11 @@ func extractOpenAIChatRequest(request any, allowFlatCustom bool) (any, Set, erro
 				Kind:      KindFunction,
 				Execution: ExecutionClient,
 				Function: &Function{
-					Name:        tool.Function.Name,
-					Description: tool.Function.Description,
-					Parameters:  tool.Function.Parameters,
-					Strict:      tool.Function.Strict,
+					Name:         tool.Function.Name,
+					Description:  tool.Function.Description,
+					Parameters:   tool.Function.Parameters,
+					Strict:       tool.Function.Strict,
+					CacheControl: tool.CacheControl,
 				},
 			})
 			continue

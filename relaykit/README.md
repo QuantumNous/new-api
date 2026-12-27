@@ -59,11 +59,18 @@ go get github.com/QuantumNous/new-api/relaykit@latest
 |---|---|
 | `relaykit/dto` | 四种协议的请求、响应、流式事件和 usage 结构，以及 new-api 宿主共用的渠道、定价和用户设置结构 |
 | `relaykit/types` | 协议格式、错误、诊断、文件来源等共享类型 |
+| `relaykit/match` | 模型名规则的统一校验与匹配，支持精确名称、`re:` 正则和已有配置指定的匹配方式 |
 | `relaykit/relayconvert` | 请求、响应和流式转换入口 |
 | `relaykit/relayconvert/convmeta` | 转换上下文接口 `Meta`、默认实现 `Values` 和选项 `Options` |
 | `relaykit/relayconvert/reasoning` | 推理设置的解析、合并和渲染，包括模型名尾缀解析 |
 | `relaykit/relayconvert/kitutil` | JSON 编解码和日志钩子 |
 | `relaykit/reasonmap` | Claude 和 OpenAI 之间的结束原因映射 |
+
+### 模型名匹配
+
+混合填写模型名与正则的列表，保存时逐条调用 `match.ValidateModelRule(rule)`，运行时调用 `match.ModelRule.Any(name, rules)`。例如 `[]string{"gpt-4o", "re:^claude-"}` 匹配完整的 `gpt-4o` 和所有以 `claude-` 开头的模型。普通名称区分大小写，`*` 按字面量处理。
+
+已有配置显式指定匹配方式时，选用 `match.Exact`、`match.Prefix`、`match.Suffix`、`match.Contains` 或 `match.Regex`。这些模式都提供 `Match(value, pattern)` 和 `Any(value, patterns)`，直接使用传入的表达式。`Any` 对空列表返回 `false`，调用方负责处理不限模型、模型修饰符和规则优先级。
 
 ## 快速开始
 

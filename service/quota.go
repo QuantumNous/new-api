@@ -172,6 +172,8 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	return quota, nil
 }
 
+// PostWssConsumeQuota 结算 Realtime 会话。会话可以只产生输入用量，
+// 与通过 WebSocket 传输的单次 Responses 生成请求分开处理。
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	usage *dto.RealtimeUsage, extraContent []*common.Message) {
 
@@ -253,7 +255,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
 	}
-	quota, settlementAdmin := settleUsageQuota(ctx, relayInfo, quota, totalTokens != 0)
+	quota, settlementAdmin := settleUsageQuota(ctx, relayInfo, nil, quota, totalTokens != 0)
 
 	logModel := modelName
 	logContent = append(logContent, extraContent...)
@@ -306,7 +308,10 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 	return quota
 }
 
+// PostAudioConsumeQuota 也处理带音频的 Chat 和 Responses。免扣费由 settleUsageQuota
+// 统一判断，不能只看文本输出或在这里提前返回。
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	usage = usageForSettlement(relayInfo, usage)
 	if usage == nil {
 		usage = &dto.Usage{PromptTokens: relayInfo.GetEstimatePromptTokens(), TotalTokens: relayInfo.GetEstimatePromptTokens()}
 	}
@@ -351,6 +356,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		},
 		ModelName:  billingModelName,
 		UsePrice:   usePrice,
+		ModelPrice: modelPrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
 	}
@@ -387,7 +393,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
 	}
-	quota, settlementAdmin := settleUsageQuota(ctx, relayInfo, quota, totalTokens != 0 || fixedPriceBilling)
+	quota, settlementAdmin := settleUsageQuota(ctx, relayInfo, usage, quota, totalTokens != 0 || fixedPriceBilling)
 
 	logModel := billingModelName
 	logContent = append(logContent, extraContent...)
@@ -437,6 +443,8 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	return nil
 }
 
+// PostConsumeQuota 执行钱包或订阅的额度变动，quota 是差额，负值用于退回预扣。
+// 无输出失败的免扣费判断须在 settleUsageQuota 中完成，不能在这里把差额清零。
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
 	token := settlementToken(relayInfo)
 	if relayInfo.BillingSource == BillingSourceSubscription {
@@ -519,6 +527,9 @@ func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 // threshold together while still reminding once per drop.
 func walletQuotaReminderDue(userId int, threshold float64) (int, bool) {
 	balance, err := model.GetSettledUserQuota(userId)
+	if errors.Is(err, model.ErrQuotaReminderBusy) {
+		return 0, false
+	}
 	if err != nil {
 		common.SysError(common.LogText("failed to read the balance for the quota reminder of user %d: %s", userId, err.Error()))
 		return 0, false

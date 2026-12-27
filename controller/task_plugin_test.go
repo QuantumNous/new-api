@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -2049,6 +2050,7 @@ export function parseTaskResult() { return {}; }`,
 	}
 	for name, tc := range map[string]struct{ body, message string }{
 		"enabled missing plugin": {`{"instances":[{"name":"A","plugin":"missing","enabled":true}]}`, "Plugin missing is not installed or is turned off"},
+		"undeclared media":       {`{"instances":[{"name":"A","plugin":"rp-api","media_read_hash":"unapproved"}]}`, "Review media access for rp-api"},
 		"no stage hooks":         {`{"instances":[{"name":"A","plugin":"rp-api-task"}]}`, "Plugin rp-api-task has no request processing hooks"},
 		"schema":                 {`{"instances":[{"name":"A","plugin":"rp-api","config":{"limit":0}}]}`, "Request plugin instance A has an invalid config"},
 		"validateConfig":         {`{"instances":[{"name":"A","plugin":"rp-api","config":{"limit":13}}]}`, "13 is unlucky"},
@@ -2058,6 +2060,8 @@ export function parseTaskResult() { return {}; }`,
 		"empty group":            {`{"instances":[{"name":"A","plugin":"rp-api","groups":["vip",""]}]}`, "has an empty group"},
 		"too large":              {`{"instances":[{"name":"A","plugin":"rp-api","groups":["` + strings.Repeat("g", maxRequestPluginOptionBytes) + `"]}]}`, fmt.Sprintf("must not exceed %d bytes", maxRequestPluginOptionBytes)},
 		"empty model":            {`{"instances":[{"name":"A","plugin":"rp-api","models":["gpt"," "]}]}`, "Request plugin instance A has an empty model name"},
+		"empty model regex":      {`{"instances":[{"name":"A","plugin":"rp-api","models":[" re: "]}]}`, "Request plugin instance A has an invalid model regex"},
+		"invalid model regex":    {`{"instances":[{"name":"A","plugin":"rp-api","models":["gpt","re:["]}]}`, "Request plugin instance A has an invalid model regex"},
 		"long model":             {`{"instances":[{"name":"A","plugin":"rp-api","models":["` + strings.Repeat("m", 129) + `"]}]}`, "has a model name longer than 128 characters"},
 		"too many models":        {`{"instances":[{"name":"A","plugin":"rp-api","models":["` + strings.Join(models, `","`) + `"]}]}`, "lists more than 100 models"},
 	} {
@@ -2072,7 +2076,7 @@ export function parseTaskResult() { return {}; }`,
 	// An older console still sends required; the plugin decides failures now.
 	code, body := call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[
 		{"name":" First ","plugin":"rp-api","enabled":true,"required":true,"global":true},
-		{"id":"rp_keepme1","name":"Second","plugin":"rp-api","groups":["vip"],"models":[" gpt-4o ","gpt-4o","claude"],"config":{"limit":5}},
+		{"id":"rp_keepme1","name":"Second","plugin":"rp-api","groups":["vip"],"models":[" gpt-4o ","gpt-4o"," re:^claude- ","re:^claude-"],"config":{"limit":5}},
 		{"name":"Gone","plugin":"missing"}]}`)
 	require.Equal(t, http.StatusOK, code, body)
 	assert.NotContains(t, body, `"required"`)
@@ -2091,7 +2095,7 @@ export function parseTaskResult() { return {}; }`,
 	// Models are trimmed and listed once; none means every model.
 	assert.Equal(t, []string{}, instances[0].Models)
 	assert.Contains(t, body, `"models":[]`)
-	assert.Equal(t, []string{"gpt-4o", "claude"}, instances[1].Models)
+	assert.Equal(t, []string{"gpt-4o", "re:^claude-"}, instances[1].Models)
 	assert.Equal(t, "rp_keepme1", instances[1].ID)
 	assert.JSONEq(t, `{"limit":5}`, string(instances[1].Config))
 	assert.JSONEq(t, `{}`, string(instances[2].Config))
@@ -2145,13 +2149,48 @@ export function parseTaskResult() { return {}; }`,
 		assert.Equal(t, http.StatusBadRequest, code, bad)
 		assert.Contains(t, body, `"success":false`)
 	}
+
+	const reader = `export const meta = {apiVersion:1, key:"rp-read", name:"Reader", version:"1.0.0", author:{name:"Test"}, requiredCapabilities:["media-read@1"]};
+export function ingress(ctx, req) { utils.mediaRead(req.body.image); return {action:"continue"}; }`
+	plugin, err := jsplugin.DefaultRegistry.Register(reader, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(reader)))
+	code, body = call(GetTaskPluginOptions, http.MethodGet, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, `"media_read_hash":"`+hash+`"`)
+	instance := `{"id":"rp_media","name":"Reader","plugin":"rp-read","enabled":true,"global":true,"media_read_hash":"` + hash + `"}`
+	code, body = call(DryRunRequestPlugins, http.MethodPost, `{"format":"openai","model":"gpt","body":{"image":"data:image/png;base64,YQ=="},"instance":`+instance+`}`)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Contains(t, body, `"status":"checked"`)
+	code, body = call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[`+instance+`]}`)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, hash, request_plugin_setting.GetInstances()[0].MediaReadHash)
+	_, err = jsplugin.DefaultRegistry.Register(reader+"\n// updated", jsplugin.Options{})
+	require.NoError(t, err)
+	code, body = call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[`+instance+`]}`)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, hash, request_plugin_setting.GetInstances()[0].MediaReadHash)
+	code, body = call(UpdateRequestPluginInstances, http.MethodPut, `{"instances":[`+strings.Replace(instance, "rp_media", "rp_new", 1)+`]}`)
+	assert.Equal(t, http.StatusBadRequest, code)
+	assert.Contains(t, body, "Review media access for rp-read")
 }
 
 func TestRequestPluginInstancesConfirmThePluginScope(t *testing.T) {
-	setupTaskPluginControllerTest(t)
-	originalOptions := common.OptionMap
-	common.OptionMap = map[string]string{}
-	t.Cleanup(func() { common.OptionMap = originalOptions })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			testRequestPluginScopeConfirmation(t, db)
+		})
+	}
+}
+
+func testRequestPluginScopeConfirmation(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	register := func(scope string) {
 		t.Helper()
 		plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion: 1, key: "rp-scoped", name: "Scoped", version: "1.0.0", author: {name: "Test"}`+scope+`};
@@ -2208,6 +2247,45 @@ export function outbound() { return {action: "continue"}; }`, jsplugin.Options{}
 		"plugin_scope":{"models":["gpt-4o","claude","gemini"],"channel_types":[1,3]}}]}`)
 	require.Equal(t, http.StatusOK, code, body)
 	assert.Equal(t, []int{1, 3}, request_plugin_setting.GetInstances()[0].PluginScope.ChannelTypes)
+
+	// Matching a requested model is different from confirming the exact rules
+	// on screen. A client cannot substitute a broader expression.
+	register(`, scope: {models: ["re:^gpt-", "claude"], channelTypes: [1]}`)
+	for _, rules := range []string{`["re:.*","claude"]`, `["re:^gpt-","re:^gpt-"]`} {
+		code, body = save(`{"instances":[{"id":"rp_scoped1","name":"Scoped","plugin":"rp-scoped","enabled":true,
+			"plugin_scope":{"models":` + rules + `,"channel_types":[1]}}]}`)
+		require.Equal(t, http.StatusBadRequest, code, body)
+	}
+
+	// Before regex support this exact text did not grant the GPT family.
+	// Re-saving the whole list must not silently confirm the broader scope.
+	const previous = `[{"id":"rp_scoped1","name":"Scoped","plugin":"rp-scoped","enabled":true,
+		"plugin_scope":{"models":["claude","re:^gpt-"],"channel_types":[1]}}]`
+	require.NoError(t, model.UpdateOption(request_plugin_setting.InstancesOption, previous))
+	before := request_plugin_setting.GetInstances()
+	require.Len(t, before, 1)
+	require.NotNil(t, before[0].PluginScope)
+	assert.True(t, before[0].PluginScope.Covers("re:^gpt-", "re:^gpt-", 1))
+	assert.False(t, before[0].PluginScope.Covers("gpt-next", "gpt-next", 1))
+	payload, err := common.Marshal(requestPluginInstancesRequest{Instances: before})
+	require.NoError(t, err)
+	code, body = save(string(payload))
+	require.Equal(t, http.StatusOK, code, body)
+	resaved := request_plugin_setting.GetInstances()
+	require.Len(t, resaved, 1)
+	assert.Equal(t, before[0].PluginScope, resaved[0].PluginScope)
+
+	// Sending the current declaration confirms the expression.
+	code, body = save(`{"instances":` + previous + `}`)
+	require.Equal(t, http.StatusOK, code, body)
+	var persisted model.Option
+	require.NoError(t, db.Where(&model.Option{Key: request_plugin_setting.InstancesOption}).First(&persisted).Error)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: persisted.Value}))
+	saved = request_plugin_setting.GetInstances()
+	require.Len(t, saved, 1)
+	require.NotNil(t, saved[0].PluginScope)
+	assert.True(t, saved[0].PluginScope.Covers("gpt-next", "gpt-next", 1))
+	assert.False(t, saved[0].PluginScope.Covers("glm-5", "glm-5", 1))
 
 	// A plugin without a scope has none to confirm.
 	register(``)

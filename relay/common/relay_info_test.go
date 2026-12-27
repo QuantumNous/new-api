@@ -344,6 +344,7 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	require.NoError(t, err)
 
 	info.SendResponseCount = 3
+	info.EnsureClaudeConvertInfo().Done = true
 	info.ClaudeToChatStreamState = claudeState
 	info.ChatToGeminiStreamState = geminiState
 	info.LastError = types.NewError(assert.AnError, types.ErrorCodeBadResponseBody)
@@ -397,4 +398,81 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 
 func ptr[T any](value T) *T {
 	return &value
+}
+
+func TestClaudePromptCacheKeyOverride(t *testing.T) {
+	const rule = "context:claude_prompt_cache_key"
+	run := func(user int, header, metadata, key string, target types.RelayFormat, enabled bool, existing string) string {
+		t.Helper()
+		raw, err := common.Marshal(map[string]any{
+			"model": "gpt-5.4", "messages": []any{map[string]any{"role": "user", "content": "hello"}},
+			"metadata": map[string]any{"user_id": metadata}, "prompt_cache_key": key,
+		})
+		require.NoError(t, err)
+		var req dto.ClaudeRequest
+		require.NoError(t, common.Unmarshal(raw, &req))
+		info := &RelayInfo{
+			ChannelMeta: &ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: req.Model},
+			RelayFormat: types.RelayFormatClaude, Request: &req, UserId: user,
+			RequestHeaders: map[string]string{"X-Claude-Code-Session-Id": header},
+		}
+		if enabled {
+			info.ParamOverride = map[string]any{"operations": []any{map[string]any{
+				"mode": "sync_fields", "from": rule, "to": "json:prompt_cache_key",
+			}}}
+		}
+		request, err := common.DeepCopy(&req)
+		require.NoError(t, err)
+		converted, err := relayconvert.ConvertRequest(t.Context(), info, target, request)
+		require.NoError(t, err)
+		AppendRequestConversionFromRequest(info, converted.Value)
+		if existing != "" {
+			converted.Value.(*dto.GeneralOpenAIRequest).PromptCacheKey = existing
+		}
+		body, err := common.Marshal(converted.Value)
+		require.NoError(t, err)
+		out, err := ApplyParamOverrideWithRelayInfo(body, info)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, common.Unmarshal(out, &fields))
+		got, _ := fields["prompt_cache_key"].(string)
+		if got == "" {
+			assert.NotContains(t, fields, "prompt_cache_key")
+		}
+		assert.NotContains(t, fields, "prompt_cache_options")
+		assert.NotContains(t, fields, "cache_control")
+		assert.Empty(t, GetEffectiveHeaderOverride(info))
+		return got
+	}
+	const chat, responses types.RelayFormat = types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses
+	const session = `{"account_uuid":"a","session_id":"s-1"}`
+	got := run(37, "", "client@example.test", "", chat, true, "")
+	require.Regexp(t, "^[a-f0-9]{64}$", got)
+	assert.Equal(t, got, run(37, "", "client@example.test", "", responses, true, ""))
+	assert.NotEqual(t, got, run(38, "", "client@example.test", "", chat, true, ""))
+	assert.NotEqual(t, got, run(37, "", "another-client", "", chat, true, ""))
+	nested := run(37, "", session, "", responses, true, "")
+	require.NotEmpty(t, nested)
+	assert.Equal(t, nested, run(37, "s-1", "unrelated", "", chat, true, ""))
+	assert.NotEqual(t, nested, run(37, "s-2", session, "", chat, true, ""))
+	assert.Equal(t, "explicit", run(37, "s-2", session, "explicit", responses, true, ""))
+	assert.Equal(t, "outbound", run(37, "s-2", session, "explicit", chat, true, "outbound"))
+	assert.Empty(t, run(37, "s-2", session, "", chat, false, ""))
+	assert.Empty(t, run(37, "s-2", session, "explicit", types.RelayFormatClaude, true, ""))
+	for _, missing := range []string{"", "  ", `{"session_id":`, `{"session_id":""}`, `{"account_uuid":"a"}`} {
+		assert.Empty(t, run(37, "", missing, "", chat, true, ""))
+	}
+}
+
+func TestClaudePromptCacheRuleCannotReadArbitraryContextOrWriteHeaders(t *testing.T) {
+	for _, spec := range [][2]string{
+		{"context:user_id", "json:prompt_cache_key"},
+		{"context:claude_prompt_cache_key", "header:session_id"},
+		{"json:prompt_cache_key", "context:claude_prompt_cache_key"},
+	} {
+		_, err := ApplyParamOverride([]byte(`{}`), map[string]any{"operations": []any{
+			map[string]any{"mode": "sync_fields", "from": spec[0], "to": spec[1]},
+		}}, map[string]any{"user_id": 37})
+		require.Error(t, err)
+	}
 }

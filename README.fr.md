@@ -231,6 +231,8 @@ En production, utilisez HTTPS et configurez le proxy inverse pour le streaming e
 
 Choisissez une version précise d'image dans les [versions publiées](https://github.com/QuantumNous/new-api/releases), lisez ses notes et sauvegardez avant toute mise à niveau. Le tag `latest` évolue avec les publications ; évaluez les migrations et la compatibilité de votre installation.
 
+**Si vous utilisez déjà Compose**, ajoutez `stop_grace_period: 3m` au service `new-api` dans votre fichier `docker-compose.yml`. Le téléchargement de la nouvelle image ne modifie pas ce fichier. Lors de la première mise à niveau, exécutez `docker compose up -d --timeout 180 new-api` pour laisser à l’ancien conteneur jusqu’à trois minutes pour terminer les requêtes en cours et enregistrer les mises à jour en attente dans la base de données.
+
 <a id="development"></a>
 
 ## Développement et extensions

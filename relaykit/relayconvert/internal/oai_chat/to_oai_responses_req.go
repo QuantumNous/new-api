@@ -6,13 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oaicache"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 )
 
@@ -50,25 +55,10 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	}
 
 	if reqFormat.Type == "json_schema" && len(reqFormat.JsonSchema) > 0 {
-		// Members stay raw JSON: the model fills the schema properties in
-		// their order, and a decoded map would sort them.
 		var chatSchema map[string]json.RawMessage
 		if err := kitutil.Unmarshal(reqFormat.JsonSchema, &chatSchema); err == nil {
-			for key, value := range chatSchema {
-				if key == "type" {
-					continue
-				}
+			for key, value := range sharedopenai.JSONSchemaFields(chatSchema) {
 				format[key] = value
-			}
-
-			var nested map[string]json.RawMessage
-			if err := kitutil.Unmarshal(chatSchema["json_schema"], &nested); err == nil && nested != nil {
-				for key, value := range nested {
-					if _, exists := format[key]; !exists {
-						format[key] = value
-					}
-				}
-				delete(format, "json_schema")
 			}
 		} else {
 			format["json_schema"] = reqFormat.JsonSchema
@@ -81,7 +71,7 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	return textRaw
 }
 
-func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
+func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta.Meta, req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
@@ -92,21 +82,75 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		return nil, fmt.Errorf("n>1 is not supported in responses compatibility mode")
 	}
 
+	promptCacheOptions, err := oaicache.OptionsToResponses(req.PromptCacheOptions)
+	if err != nil {
+		return nil, err
+	}
+
+	if kitutil.GetJsonType(req.Prediction) == "object" {
+		var prediction struct {
+			Content any `json:"content"`
+		}
+		if err := kitutil.Unmarshal(req.Prediction, &prediction); err == nil {
+			if index := oaicache.BreakpointIndex(prediction.Content); index >= 0 {
+				return nil, fmt.Errorf("conversion to responses does not support prediction.content[%d].prompt_cache_breakpoint", index)
+			}
+		}
+	}
+
 	var instructionsParts []string
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 	customCallIDs := make(map[string]struct{})
 
-	for _, msg := range req.Messages {
+	// Markers constrain instruction order and whether content loss changes
+	// the prefix. A lost part is still a loss when no later marker exists.
+	var loss oaicache.Prefix
+	lastMarked := len(req.Messages) - 1
+	for lastMarked >= 0 && oaicache.BreakpointIndex(req.Messages[lastMarked].Content) < 0 {
+		lastMarked--
+	}
+	for index, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)
+		marked := oaicache.BreakpointIndex(msg.Content)
+		isTool := role == "tool" || role == "function"
+		hasRefusal := role == "assistant" && msg.Refusal != nil
+		// Unmarked tool output is serialized intact, including application JSON.
+		var parts []dto.MediaContent
+		if marked >= 0 || hasRefusal || (!isTool && msg.Content != nil && !msg.IsStringContent()) {
+			msg.Role = role
+			var omitted int
+			parts, omitted = chatContentParts(&msg)
+			if omitted >= 0 {
+				raw, _ := msg.Content.([]any)
+				if err := recordChatPartLoss(&loss, index, omitted, index < lastMarked || oaicache.BreakpointIndex(raw[omitted:]) >= 0); err != nil {
+					return nil, err
+				}
+			}
+			if err := validateChatBreakpoints(parts, role, index); err != nil {
+				return nil, err
+			}
+		}
 		if role == "" {
 			continue
 		}
 
-		if role == "tool" || role == "function" {
+		if isTool {
 			callID := strings.TrimSpace(msg.ToolCallId)
 
 			var output any
-			if msg.Content == nil {
+			if marked >= 0 {
+				if callID == "" {
+					return nil, fmt.Errorf("messages[%d] requires a tool_call_id for prompt_cache_breakpoint", index)
+				}
+				var content []map[string]any
+				for _, part := range parts {
+					if part.Type != dto.ContentTypeText {
+						return nil, fmt.Errorf("messages[%d]: marked tool output must contain text only", index)
+					}
+					content = append(content, responsesTextPart(part, "input_text"))
+				}
+				output = content
+			} else if msg.Content == nil {
 				output = ""
 			} else if msg.IsStringContent() {
 				output = msg.StringContent()
@@ -139,7 +183,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		}
 
 		// Prefer mapping system/developer messages into `instructions`.
-		if role == "system" || role == "developer" {
+		if lastMarked < 0 && (role == "system" || role == "developer") {
 			if msg.Content == nil {
 				continue
 			}
@@ -149,7 +193,6 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 				}
 				continue
 			}
-			parts := msg.ParseContent()
 			var sb strings.Builder
 			for _, part := range parts {
 				if part.Type == dto.ContentTypeText && strings.TrimSpace(part.Text) != "" {
@@ -169,24 +212,25 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 			"role": role,
 		}
 
-		if msg.Content == nil {
+		if msg.Content == nil && !hasRefusal {
 			item["content"] = ""
-		} else if msg.IsStringContent() {
+		} else if msg.IsStringContent() && !hasRefusal {
 			item["content"] = msg.StringContent()
 		} else {
-			parts := msg.ParseContent()
 			contentParts := make([]map[string]any, 0, len(parts))
-			for _, part := range parts {
+			for i, part := range parts {
 				switch part.Type {
+				case dto.ContentTypeRefusal:
+					if role != "assistant" || part.Refusal == nil {
+						return nil, fmt.Errorf("messages[%d]: expected an assistant refusal with a string value", index)
+					}
+					contentParts = append(contentParts, map[string]any{"type": "refusal", "refusal": *part.Refusal})
 				case dto.ContentTypeText:
 					textType := "input_text"
 					if role == "assistant" {
 						textType = "output_text"
 					}
-					contentParts = append(contentParts, map[string]any{
-						"type": textType,
-						"text": part.Text,
-					})
+					contentParts = append(contentParts, responsesTextPart(part, textType))
 				case dto.ContentTypeImageURL:
 					var sourceDetail string
 					if img := part.GetImageMedia(); img != nil {
@@ -223,9 +267,14 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 						"video_url": part.VideoUrl,
 					})
 				default:
-					contentParts = append(contentParts, map[string]any{
-						"type": part.Type,
-					})
+					// Typed MediaContent values bypass the raw JSON parser.
+					if err := recordChatPartLoss(&loss, index, i, index < lastMarked || oaicache.BreakpointIndex(parts[i:]) >= 0); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if part.Type != dto.ContentTypeText && len(part.PromptCacheBreakpoint) > 0 {
+					contentParts[len(contentParts)-1]["prompt_cache_breakpoint"] = part.PromptCacheBreakpoint
 				}
 			}
 			item["content"] = contentParts
@@ -275,6 +324,9 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		}
 	}
 
+	if err := loss.Check(ctx, info, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses); err != nil {
+		return nil, err
+	}
 	inputRaw, err := kitutil.Marshal(inputItems)
 	if err != nil {
 		return nil, err
@@ -439,24 +491,26 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 	}
 
 	out := &dto.OpenAIResponsesRequest{
-		Model:             req.Model,
-		Input:             inputRaw,
-		Instructions:      instructionsRaw,
-		Stream:            req.Stream,
-		Temperature:       req.Temperature,
-		Text:              textRaw,
-		ToolChoice:        toolChoiceRaw,
-		Tools:             toolsRaw,
-		TopP:              topP,
-		FrequencyPenalty:  frequencyPenaltyRaw,
-		PresencePenalty:   presencePenaltyRaw,
-		User:              req.User,
-		ParallelToolCalls: parallelToolCallsRaw,
-		Store:             req.Store,
-		Metadata:          req.Metadata,
-		PromptCacheKey:    promptCacheKeyRaw,
-		EnableThinking:    req.EnableThinking,
-		ThinkingBudget:    req.ThinkingBudget,
+		Model:                req.Model,
+		Input:                inputRaw,
+		Instructions:         instructionsRaw,
+		Stream:               req.Stream,
+		Temperature:          req.Temperature,
+		Text:                 textRaw,
+		ToolChoice:           toolChoiceRaw,
+		Tools:                toolsRaw,
+		TopP:                 topP,
+		FrequencyPenalty:     frequencyPenaltyRaw,
+		PresencePenalty:      presencePenaltyRaw,
+		User:                 req.User,
+		ParallelToolCalls:    parallelToolCallsRaw,
+		Store:                req.Store,
+		Metadata:             req.Metadata,
+		PromptCacheKey:       promptCacheKeyRaw,
+		PromptCacheOptions:   promptCacheOptions,
+		PromptCacheRetention: req.PromptCacheRetention,
+		EnableThinking:       req.EnableThinking,
+		ThinkingBudget:       req.ThinkingBudget,
 	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
@@ -472,4 +526,61 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 	}
 
 	return out, nil
+}
+
+func responsesTextPart(part dto.MediaContent, kind string) map[string]any {
+	out := map[string]any{"type": kind, "text": part.Text}
+	if len(part.PromptCacheBreakpoint) > 0 {
+		out["prompt_cache_breakpoint"] = part.PromptCacheBreakpoint
+	}
+	return out
+}
+
+// chatContentParts reports where the first input part disappeared. Only
+// recheck individual parts on the exceptional path where parsing lost one.
+func chatContentParts(msg *dto.Message) ([]dto.MediaContent, int) {
+	if blocks, ok := msg.Content.([]map[string]any); ok {
+		parts := make([]any, len(blocks))
+		for i := range blocks {
+			parts[i] = blocks[i]
+		}
+		msg.Content = parts
+	}
+	parts := msg.ContentWithRefusal()
+	// A scalar refusal can replace the count of a skipped array element.
+	if raw, ok := msg.Content.([]any); ok && (len(raw) != len(parts) || msg.Refusal != nil) {
+		for i := range raw {
+			one := dto.Message{Role: msg.Role, Content: raw[i : i+1]}
+			if len(one.ContentWithRefusal()) == 0 {
+				return parts, i
+			}
+		}
+	}
+	return parts, -1
+}
+
+func recordChatPartLoss(loss *oaicache.Prefix, index, part int, affectsPrefix bool) error {
+	if affectsPrefix {
+		return oaicache.InvalidBreakpoint(fmt.Sprintf("messages[%d].content with prompt_cache_breakpoint", index), "unrecognized part in the cache prefix")
+	}
+	loss.Lose("unsupported_content_part", fmt.Sprintf("messages[%d].content[%d]", index, part), "An unrecognized Chat content part was omitted")
+	return nil
+}
+
+func validateChatBreakpoints(parts []dto.MediaContent, role string, index int) error {
+	for i, part := range parts {
+		if len(part.PromptCacheBreakpoint) == 0 {
+			continue
+		}
+		path := fmt.Sprintf("messages[%d].content[%d]", index, i)
+		if err := oaicache.ValidateBreakpoint(part.PromptCacheBreakpoint, path); err != nil {
+			return err
+		}
+		text := part.Type == dto.ContentTypeText && slices.Contains([]string{"system", "developer", "tool", "function", "user"}, role)
+		media := role == "user" && (part.Type == dto.ContentTypeImageURL || part.Type == dto.ContentTypeFile)
+		if !text && !media {
+			return fmt.Errorf("conversion to responses does not support %s.prompt_cache_breakpoint", path)
+		}
+	}
+	return nil
 }
