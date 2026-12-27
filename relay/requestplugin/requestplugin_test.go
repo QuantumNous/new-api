@@ -2394,3 +2394,264 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
 }
+
+func TestReplySkippedWhenHookWhenInactive(t *testing.T) {
+	const gatedSrc = `export const meta = {
+  apiVersion: 1, key: "rp-gated", name: "Gated", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    replies: {type: "boolean", title: "Replies", default: false}
+  }},
+  hookWhen: {reply: {replies: true}}
+};
+export function ingress() { return {action: "continue"}; }
+export function reply(ctx, res) {
+  const mask = [];
+  for (const out of res.outputs) {
+    const idx = out.text.indexOf("secret");
+    if (idx >= 0) mask.push({index: out.index, start: idx, end: idx + 6, category: "secret"});
+  }
+  return {action: "continue", mask};
+}`
+	const replyOnlySrc = `export const meta = {
+  apiVersion: 1, key: "rp-reply-only", name: "ReplyOnly", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    replies: {type: "boolean", title: "Replies", default: false}
+  }},
+  hookWhen: {reply: {replies: true}}
+};
+export function reply() { return {action: "pass"}; }`
+	const alwaysSrc = `export const meta = {
+  apiVersion: 1, key: "rp-always", name: "Always", version: "1.0.0", author: {name: "Test"}
+};
+export function reply() { return {action: "pass"}; }`
+
+	for _, src := range []string{gatedSrc, replyOnlySrc, alwaysSrc} {
+		plugin, err := jsplugin.DefaultRegistry.Register(src, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	}
+
+	t.Run("skips replyWriter when replies is false or omitted", func(t *testing.T) {
+		for _, cfg := range []string{`{}`, `{"replies":false}`} {
+			setupPlugins(t, `[{"id":"g","name":"G","plugin":"rp-gated","enabled":true,"global":true,"config":`+cfg+`}]`)
+			c, recorder := replyContext(t, "/v1beta/models/gemini:generateContent", types.RelayFormatGemini)
+			origWriter, origReq := c.Writer, c.Request
+			info := replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini)
+			finish := Reply(c, types.RelayFormatGemini, info)
+			assert.True(t, c.Writer == origWriter, cfg)
+			assert.True(t, c.Request == origReq, cfg)
+			_, isReplyWriter := c.Writer.(*replyWriter)
+			assert.False(t, isReplyWriter, cfg)
+			answer := `{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"secret"}]},"finishReason":"STOP"}]}`
+			writeAnswer(c, answer)
+			finish()
+			assert.Equal(t, answer, recorder.Body.String(), cfg)
+			assert.Nil(t, ResponsesSocket(c, info, func([]byte) {}), cfg)
+			rt := NewRealtime(c, info, func([]byte) {}, func([]byte) {})
+			require.NotNil(t, rt, cfg)
+			assert.Len(t, rt.ingress, 1, cfg)
+			assert.Empty(t, rt.reply, cfg)
+		}
+
+		setupPlugins(t, `[{"id":"ro","name":"RO","plugin":"rp-reply-only","enabled":true,"global":true,"config":{"replies":false}}]`)
+		c, _ := replyContext(t, "/v1beta/models/gemini:generateContent", types.RelayFormatGemini)
+		info := replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini)
+		assert.Nil(t, ResponsesSocket(c, info, func([]byte) {}))
+		assert.Nil(t, NewRealtime(c, info, func([]byte) {}, func([]byte) {}))
+	})
+
+	t.Run("mounts replyWriter when replies is true or another reply plugin is active", func(t *testing.T) {
+		for _, instances := range []string{
+			`[{"id":"g","name":"G","plugin":"rp-gated","enabled":true,"global":true,"config":{"replies":true}}]`,
+			`[{"id":"g","name":"G","plugin":"rp-gated","enabled":true,"global":true,"config":{"replies":false}},{"id":"a","name":"A","plugin":"rp-always","enabled":true,"global":true}]`,
+		} {
+			setupPlugins(t, instances)
+			c, _ := replyContext(t, "/v1beta/models/gemini:generateContent", types.RelayFormatGemini)
+			info := replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini)
+			finish := Reply(c, types.RelayFormatGemini, info)
+			_, isReplyWriter := c.Writer.(*replyWriter)
+			assert.True(t, isReplyWriter, instances)
+			finish()
+		}
+	})
+
+	t.Run("gates report capture via hookWhen", func(t *testing.T) {
+		const reportGatedSrc = `export const meta = {
+  apiVersion: 1, key: "rp-report-gated", name: "ReportGated", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    enabled: {type: "boolean", title: "Enabled", default: false}
+  }},
+  hookWhen: {report: {enabled: true}}
+};
+export function report() {}`
+		plugin, err := jsplugin.DefaultRegistry.Register(reportGatedSrc, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+		setupPlugins(t, `[{"id":"rg","name":"RG","plugin":"rp-report-gated","enabled":true,"global":true,"config":{"enabled":false}}]`)
+		c, _ := replyContext(t, "/v1/chat/completions", types.RelayFormatOpenAI)
+		info := replyInfo(types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions)
+		Reply(c, types.RelayFormatOpenAI, info)()
+		assert.False(t, planOf(c).reports)
+		assert.Nil(t, planOf(c).response)
+
+		setupPlugins(t, `[{"id":"rg","name":"RG","plugin":"rp-report-gated","enabled":true,"global":true,"config":{"enabled":true}}]`)
+		c, _ = replyContext(t, "/v1/chat/completions", types.RelayFormatOpenAI)
+		info = replyInfo(types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions)
+		Reply(c, types.RelayFormatOpenAI, info)()
+		assert.True(t, planOf(c).reports)
+		assert.NotNil(t, planOf(c).response)
+	})
+
+	t.Run("gates async task report at submit and completion via hookWhen", func(t *testing.T) {
+		const taskReportGatedSrc = `export const meta = {
+  apiVersion: 1, key: "rp-task-report-gated", name: "TaskReportGated", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    enabled: {type: "boolean", title: "Enabled", default: false},
+    url: {type: "string", title: "URL", format: "url"}
+  }},
+  hookWhen: {report: {enabled: true}}
+};
+export function report(ctx, record) {
+  utils.fetch({url: ctx.config.url, method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({taskId: record.task && record.task.id})});
+}`
+		server, received := newService(t)
+		plugin, err := jsplugin.DefaultRegistry.Register(taskReportGatedSrc, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+		setupPlugins(t, `[{"id":"trg","name":"TRG","plugin":"rp-task-report-gated","enabled":true,"global":true,"config":{"enabled":false,"url":"`+server.URL+`/off"}}]`)
+		c, _ := reportContext(t, `{"model":"video","prompt":"a cat"}`, time.Now())
+		_, _, _, apiErr := SubmitIngress(c, types.RelayFormatTask, "video")
+		require.Nil(t, apiErr)
+		info := newInfo()
+		info.OriginModelName = "video"
+		assert.Nil(t, TaskReport(c, info))
+
+		setInstances(t, `[{"id":"trg","name":"TRG","plugin":"rp-task-report-gated","enabled":true,"global":true,"config":{"enabled":true,"url":"`+server.URL+`/on"}}]`)
+		c, _ = reportContext(t, `{"model":"video","prompt":"a cat"}`, time.Now())
+		_, _, _, apiErr = SubmitIngress(c, types.RelayFormatTask, "video")
+		require.Nil(t, apiErr)
+		info = newInfo()
+		info.OriginModelName = "video"
+		stored := TaskReport(c, info)
+		require.NotNil(t, stored)
+		assert.Equal(t, []string{"trg"}, stored.Instances)
+		TaskCreated(c)
+
+		task := &model.Task{
+			TaskID:     "task_gated",
+			UserId:     5,
+			Group:      "default",
+			ChannelId:  7,
+			Status:     model.TaskStatusSuccess,
+			FinishTime: time.Now().Unix(),
+			Properties: model.Properties{OriginModelName: "video", UpstreamModelName: "video-up"},
+		}
+		task.PrivateData.RequestPlugins = stored
+
+		setInstances(t, `[{"id":"trg","name":"TRG","plugin":"rp-task-report-gated","enabled":true,"global":true,"config":{"enabled":false,"url":"`+server.URL+`/off"}}]`)
+		ReportTask(task)
+
+		setInstances(t, `[{"id":"trg","name":"TRG","plugin":"rp-task-report-gated","enabled":true,"global":true,"config":{"enabled":true,"url":"`+server.URL+`/on"}}]`)
+		ReportTask(task)
+
+		req := receive(t, received)
+		assert.Equal(t, "/on", req.Path)
+		assert.Equal(t, "task_gated", gjson.Get(req.Body, "taskId").Str)
+		assert.Empty(t, received)
+	})
+}
+
+type benchDiscardWriter struct {
+	gin.ResponseWriter
+	header http.Header
+	status int
+}
+
+func (w *benchDiscardWriter) Header() http.Header         { return w.header }
+func (w *benchDiscardWriter) WriteHeader(code int)        { w.status = code }
+func (w *benchDiscardWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *benchDiscardWriter) WriteString(s string) (int, error) {
+	return len(s), nil
+}
+func (w *benchDiscardWriter) Flush() {}
+
+func BenchmarkGeminiNonStreamReplyOff(b *testing.B) {
+	const gatedSrc = `export const meta = {
+  apiVersion: 1, key: "rp-bench-gated", name: "BenchGated", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {replies: {type: "boolean", title: "Replies", default: false}}},
+  hookWhen: {reply: {replies: true}}
+};
+export function ingress() { return {action: "continue"}; }
+export function reply() { return {action: "pass"}; }`
+	const ungatedSrc = `export const meta = {
+  apiVersion: 1, key: "rp-bench-ungated", name: "BenchUngated", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {replies: {type: "boolean", title: "Replies", default: false}}}
+};
+export function ingress() { return {action: "continue"}; }
+export function reply() { return {action: "pass"}; }`
+
+	for _, src := range []string{gatedSrc, ungatedSrc} {
+		plugin, err := jsplugin.DefaultRegistry.Register(src, jsplugin.Options{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	}
+
+	const payloadBytes = 40 * 1024 * 1024
+	prefix := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"`)
+	suffix := []byte(`"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1400,"totalTokenCount":1410}}`)
+	body := make([]byte, 0, len(prefix)+payloadBytes+len(suffix))
+	body = append(body, prefix...)
+	block := bytes.Repeat([]byte("QUJD"), 1024)
+	for len(body)-len(prefix) < payloadBytes {
+		rem := payloadBytes - (len(body) - len(prefix))
+		if rem < len(block) {
+			body = append(body, block[:rem]...)
+		} else {
+			body = append(body, block...)
+		}
+	}
+	body = append(body, suffix...)
+	contentLen := strconv.Itoa(len(body))
+
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name      string
+		instances string
+	}{
+		{"no_hookWhen_pass", `[{"id":"u","name":"U","plugin":"rp-bench-ungated","enabled":true,"global":true,"config":{"replies":false}}]`},
+		{"hookWhen_inactive", `[{"id":"g","name":"G","plugin":"rp-bench-gated","enabled":true,"global":true,"config":{"replies":false}}]`},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if err := config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: tc.instances}); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
+			})
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			for b.Loop() {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Writer = &benchDiscardWriter{ResponseWriter: c.Writer, header: make(http.Header)}
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:generateContent", nil)
+				c.Set("group", "default")
+				c.Set(common.RequestIdKey, "bench-req")
+				c.Set(planContextKey, NewPlan())
+				info := replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini)
+				finish := Reply(c, types.RelayFormatGemini, info)
+				c.Writer.Header().Set("Content-Type", "application/json")
+				c.Writer.Header().Set("Content-Length", contentLen)
+				c.Writer.WriteHeader(http.StatusOK)
+				for off := 0; off < len(body); off += 32 * 1024 {
+					end := min(off+32*1024, len(body))
+					_, _ = c.Writer.Write(body[off:end])
+				}
+				finish()
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ export const meta = {
   },
   version: "1.0.0",
   author: { name: "QuantumNous" },
+  hookWhen: { reply: { replies: true } },
   configSchema: {
     type: "object",
     properties: {

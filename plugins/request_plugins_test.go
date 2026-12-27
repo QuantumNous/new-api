@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -915,37 +916,90 @@ func TestContentModerationLongText(t *testing.T) {
 	assert.Equal(t, long, joined())
 }
 
-// A built-in whose reply option is off lets the reply pass in a dry run: the
-// step shows continue and the text comes back unchanged.
+// Built-ins whose reply option is off skip the reply hook entirely through
+// meta.hookWhen, avoiding reply buffering and JS calls. With replies on, the
+// reply hook runs normally.
 func TestReplyOptionOffDryRun(t *testing.T) {
+	var moderationCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		moderationCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(moderationResult(map[string]bool{"violence": false})))
 	}))
 	t.Cleanup(server.Close)
 	reply := "Mail jane.doe@example.com now."
-	for key, raw := range map[string]string{
-		"request-redact":     `{}`,
-		"request-filter":     `{"rules": [{"pattern": "jane"}]}`,
-		"content-moderation": `{"url": "` + server.URL + `/v1/moderations"}`,
+	for _, caseItem := range []struct {
+		key string
+		raw string
+	}{
+		{"request-redact", `{}`},
+		{"request-redact", `{"replies": false}`},
+		{"request-filter", `{"rules": [{"pattern": "jane"}]}`},
+		{"request-filter", `{"rules": [{"pattern": "jane"}], "replies": false}`},
+		{"content-moderation", `{"url": "` + server.URL + `/v1/moderations"}`},
+		{"content-moderation", `{"url": "` + server.URL + `/v1/moderations", "replies": false}`},
 	} {
-		t.Run(key, func(t *testing.T) {
-			plugin, found := jsplugin.DefaultRegistry.Generation().Get(key)
+		name := caseItem.key + "_omitted"
+		if strings.Contains(caseItem.raw, `"replies": false`) {
+			name = caseItem.key + "_false"
+		}
+		t.Run(name, func(t *testing.T) {
+			before := moderationCalls.Load()
+			plugin, found := jsplugin.DefaultRegistry.Generation().Get(caseItem.key)
 			require.True(t, found)
-			config, err := plugin.ValidateConfig(json.RawMessage(raw))
+			config, err := plugin.ValidateConfig(json.RawMessage(caseItem.raw))
 			require.NoError(t, err)
 			result := requestplugin.DryRun(t.Context(), requestplugin.DryRunInput{Format: "openai", Model: "gpt", Group: "default",
 				Body: []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`), Reply: &reply,
-				Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: key, Config: config}})
+				Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: caseItem.key, Config: config}})
 			require.Nil(t, result.Failed)
 			assert.JSONEq(t, `{"text":"`+reply+`","stopped":null}`, string(result.Reply))
-			index := slices.IndexFunc(result.Steps, func(step requestplugin.Step) bool { return step.Stage == requestplugin.StageReply })
-			require.GreaterOrEqual(t, index, 0)
-			assert.Equal(t, "continue", result.Steps[index].Action)
-			assert.Zero(t, result.Steps[index].Effects)
+			assert.False(t, slices.ContainsFunc(result.Steps, func(step requestplugin.Step) bool { return step.Stage == requestplugin.StageReply }))
 			assert.False(t, slices.ContainsFunc(result.Record, func(entry relaycommon.RequestPluginRecord) bool { return entry.Stage == requestplugin.StageReply }))
+			if caseItem.key == "content-moderation" {
+				assert.Equal(t, int32(1), moderationCalls.Load()-before, "only ingress should call the moderation API")
+			}
 		})
 	}
+	t.Run("request-redact_on", func(t *testing.T) {
+		plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-redact")
+		require.True(t, found)
+		config, err := plugin.ValidateConfig(json.RawMessage(`{"replies": true}`))
+		require.NoError(t, err)
+		result := requestplugin.DryRun(t.Context(), requestplugin.DryRunInput{Format: "openai", Model: "gpt", Group: "default",
+			Body: []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`), Reply: &reply,
+			Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: "request-redact", Config: config}})
+		require.Nil(t, result.Failed)
+		assert.True(t, slices.ContainsFunc(result.Steps, func(step requestplugin.Step) bool { return step.Stage == requestplugin.StageReply }))
+		assert.Equal(t, "Mail *** now.", gjson.GetBytes(result.Reply, "text").Str)
+		assert.Equal(t, gjson.Null, gjson.GetBytes(result.Reply, "stopped").Type)
+	})
+	t.Run("request-filter_on", func(t *testing.T) {
+		plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
+		require.True(t, found)
+		config, err := plugin.ValidateConfig(json.RawMessage(`{"rules": [{"pattern": "jane"}], "replies": true}`))
+		require.NoError(t, err)
+		result := requestplugin.DryRun(t.Context(), requestplugin.DryRunInput{Format: "openai", Model: "gpt", Group: "default",
+			Body: []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`), Reply: &reply,
+			Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: "request-filter", Config: config}})
+		require.Nil(t, result.Failed)
+		assert.True(t, slices.ContainsFunc(result.Steps, func(step requestplugin.Step) bool { return step.Stage == requestplugin.StageReply }))
+		assert.NotEqual(t, gjson.Null, gjson.GetBytes(result.Reply, "stopped").Type)
+		assert.Equal(t, "request_filtered", gjson.GetBytes(result.Reply, "stopped.code").Str)
+	})
+	t.Run("content-moderation_on", func(t *testing.T) {
+		before := moderationCalls.Load()
+		plugin, found := jsplugin.DefaultRegistry.Generation().Get("content-moderation")
+		require.True(t, found)
+		config, err := plugin.ValidateConfig(json.RawMessage(`{"url": "` + server.URL + `/v1/moderations", "replies": true}`))
+		require.NoError(t, err)
+		result := requestplugin.DryRun(t.Context(), requestplugin.DryRunInput{Format: "openai", Model: "gpt", Group: "default",
+			Body: []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`), Reply: &reply,
+			Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: "content-moderation", Config: config}})
+		require.Nil(t, result.Failed)
+		assert.True(t, slices.ContainsFunc(result.Steps, func(step requestplugin.Step) bool { return step.Stage == requestplugin.StageReply }))
+		assert.Equal(t, int32(2), moderationCalls.Load()-before, "ingress and reply should both call the moderation API")
+	})
 }
 
 func TestAutoReasoningDefaultRules(t *testing.T) {

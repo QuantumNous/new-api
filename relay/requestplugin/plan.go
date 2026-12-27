@@ -188,8 +188,8 @@ func newPlanOf(instances []request_plugin_setting.Instance) *Plan {
 			plan.unavailable[instance.Plugin] = loadErr
 			continue
 		}
-		plan.reports = plan.reports || slices.Contains(plugin.TransformHooks(), jsplugin.ReportHook)
-		plan.replies = plan.replies || slices.Contains(plugin.TransformHooks(), jsplugin.ReplyHook)
+		plan.reports = plan.reports || plugin.HookActive(jsplugin.ReportHook, instance.Config)
+		plan.replies = plan.replies || plugin.HookActive(jsplugin.ReplyHook, instance.Config)
 	}
 	return plan
 }
@@ -212,7 +212,7 @@ func (p *Plan) scope(stage, group, model string, channelType int, bound []string
 		if slices.Contains(scoped, instance) {
 			return
 		}
-		if plugin := p.plugins[instance.Plugin]; plugin == nil && stage != StageIngress || plugin != nil && !slices.Contains(plugin.TransformHooks(), stage) {
+		if plugin := p.plugins[instance.Plugin]; plugin == nil && stage != StageIngress || plugin != nil && !plugin.HookActive(stage, instance.Config) {
 			return
 		}
 		// A plugin scope instance takes its models from its scope alone.

@@ -1,6 +1,7 @@
 package pluginkit
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1027,4 +1028,362 @@ func TestMetaFieldsMatchSchemaProperties(t *testing.T) {
 	}
 	require.NoError(t, unmarshalJSON(SchemaV1, &schema))
 	assert.ElementsMatch(t, slices.Collect(maps.Keys(schema.Properties)), metaFields)
+}
+
+func TestHookWhen(t *testing.T) {
+	const validSrc = `export const meta = {
+  apiVersion: 1, key: "gated", name: "Gated", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    replies: {type: "boolean", title: "Replies", default: false},
+    mode: {type: "string", title: "Mode", enum: ["off", "fast", "strict"], default: "off"},
+    level: {type: "integer", title: "Level", minimum: 1, maximum: 5},
+    ratio: {type: "number", title: "Ratio", default: 1.5}
+  }},
+  hookWhen: {
+    reply: {replies: true, mode: ["fast", "strict"], level: 1, ratio: 1.5},
+    report: {replies: true}
+  }
+};
+export function ingress() { return {action: "continue"}; }
+export function reply() { return {action: "pass"}; }
+export function report() {}`
+
+	plugin, err := CompilePlugin(validSrc, Options{})
+	require.NoError(t, err)
+	require.Contains(t, plugin.Meta.HookWhen, "reply")
+	assert.JSONEq(t, `{"level":[1],"mode":["fast","strict"],"ratio":[1.5],"replies":[true]}`, mustJSON(t, plugin.Meta.HookWhen["reply"]))
+	assert.JSONEq(t, `{"replies":[true]}`, mustJSON(t, plugin.Meta.HookWhen["report"]))
+
+	// Clone must not share maps, outer slices, or json.RawMessage backing bytes.
+	cloned := plugin.Meta.Clone()
+	cloned.HookWhen["reply"]["replies"][0][0] = 'X'
+	assert.Equal(t, `true`, string(plugin.Meta.HookWhen["reply"]["replies"][0]))
+	cloned.HookWhen["reply"]["replies"][0] = json.RawMessage(`false`)
+	cloned.hookWhen["reply"][0].values[0] = float64(99)
+	assert.Equal(t, `true`, string(plugin.Meta.HookWhen["reply"]["replies"][0]))
+	assert.NotEqual(t, float64(99), plugin.Meta.hookWhen["reply"][0].values[0])
+
+	// Active/inactive evaluation matrix.
+	assert.False(t, plugin.HookActive("egress", json.RawMessage(`{"replies":true}`)))
+	assert.True(t, plugin.HookActive("ingress", json.RawMessage(`{}`)))
+	assert.False(t, plugin.HookActive("report", nil))
+	assert.False(t, plugin.HookActive("report", json.RawMessage(`   `)))
+	assert.False(t, plugin.HookActive("report", json.RawMessage(`{"replies":false}`)))
+	assert.True(t, plugin.HookActive("report", json.RawMessage(`{"replies":true}`)))
+
+	// Multi-field AND + multi-value OR + default fallback + missing required-like scalar.
+	assert.False(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"fast"}`)), "missing level without default")
+	assert.False(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"off","level":1}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"fast","level":1}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"strict","level":1.0,"ratio":1.5}`)))
+	assert.False(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"strict","level":2}`)))
+	assert.False(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"strict","level":1,"ratio":2.0}`)))
+
+	// Fail-safe on malformed, null, or mismatched scalar types.
+	assert.True(t, plugin.HookActive("report", json.RawMessage(`{bad json`)))
+	assert.True(t, plugin.HookActive("report", json.RawMessage(`[]`)))
+	assert.True(t, plugin.HookActive("report", json.RawMessage(`{"replies":null}`)))
+	assert.True(t, plugin.HookActive("report", json.RawMessage(`{"replies":"yes"}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"fast","level":1.5}`)))
+
+	// Duplicate keys follow moego/json last-value-wins semantics; keys are case-sensitive.
+	assert.False(t, plugin.HookActive("report", json.RawMessage(`{"replies":true,"replies":false}`)))
+	assert.True(t, plugin.HookActive("report", json.RawMessage(`{"replies":false,"replies":true}`)))
+	assert.False(t, plugin.HookActive("report", json.RawMessage(`{"Replies":true}`)))
+
+	// Order independence for multiple conditions and fail-safe on invalid scalars regardless of order.
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"level":1,"ratio":1.5,"mode":"fast","replies":true}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":true,"mode":"fast","ratio":1.5,"level":1}`)))
+	assert.False(t, plugin.HookActive("reply", json.RawMessage(`{"mode":"off","level":1,"replies":true}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":false,"mode":null,"level":1}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":false,"mode":"bad-type-later","ratio":"oops"}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"mode":"off","replies":true,"level":1.5}`)))
+	assert.False(t, plugin.HookActive("reply", json.RawMessage(`{"mode":"fast","replies":false}`)))
+	assert.True(t, plugin.HookActive("reply", json.RawMessage(`{"replies":false,"mode":"fast","level":"bad"}`)))
+
+	twoBools, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "two-bools", name: "TwoBools", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    a: {type: "boolean", title: "A", default: false},
+    z: {type: "boolean", title: "Z", default: false}
+  }},
+  hookWhen: {reply: {a: true, z: true}}
+};
+export function reply() { return {action: "pass"}; }`, Options{})
+	require.NoError(t, err)
+	assert.True(t, twoBools.HookActive("reply", json.RawMessage(`{"a":false,"z":null}`)))
+	assert.True(t, twoBools.HookActive("reply", json.RawMessage(`{"a":false,"z":"invalid"}`)))
+	assert.True(t, twoBools.HookActive("reply", json.RawMessage(`{"a":null,"z":false}`)))
+	assert.False(t, twoBools.HookActive("reply", json.RawMessage(`{"a":false,"z":true}`)))
+
+	// Numeric and integer boundaries: -0 equals 0; integers beyond +/-2^53 or non-integers fail safe.
+	numBounds, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "num-bounds", name: "NumBounds", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    zero: {type: "integer", title: "Zero", default: 0},
+    num: {type: "number", title: "Num", default: 0},
+    big: {type: "integer", title: "Big", default: 0}
+  }},
+  hookWhen: {reply: {zero: 0, num: 0, big: 9007199254740992}}
+};
+export function reply() { return {action: "pass"}; }`, Options{})
+	require.NoError(t, err)
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":-0,"num":-0.0,"big":9007199254740992}`)))
+	assert.False(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9007199254740990}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9007199254740993}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":-9007199254740993}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9.007199254740993e15}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9007199254740993.0}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9007199254740992.0}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9.007199254740992e15}`)))
+	assert.False(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":-9007199254740992}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":9007199254740994}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":-9007199254740994}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0,"num":0,"big":1e20}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0e99999,"num":-0.0,"big":9007199254740992}`)))
+	assert.False(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":1.5e1,"num":0,"big":9007199254740992}`)))
+	assert.False(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":100e-2,"num":0,"big":9007199254740992}`)))
+	assert.False(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0.005e3,"num":0,"big":9007199254740992}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0.005e2,"num":0,"big":9007199254740992}`)))
+	assert.True(t, numBounds.HookActive("reply", json.RawMessage(`{"zero":0.5,"num":0,"big":9007199254740992}`)))
+	intField := &configField{Type: "integer"}
+	require.ErrorContains(t, intField.checkValue("9007199254740993", "level"), "must be an integer")
+	require.ErrorContains(t, intField.checkValue("-9007199254740993", "level"), "must be an integer")
+	require.NoError(t, intField.checkValue("9007199254740992", "level"))
+
+	// Defaulted keywords fields (including leading-colon names) agree between ctx.config summary and utils.keywords without overwriting sibling keys.
+	kwDefault, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "kw-default", name: "KwDefault", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    ":words": {type: "string", title: "Words", format: "keywords", default: "apple\nbanana"},
+    words: {type: "string", title: "Mode", default: "keep"}
+  }}
+};
+export function reply(ctx, res) {
+  if (ctx.config[":words"] && ctx.config[":words"].count === 2 && ctx.config[":words"].longest === 6 && ctx.config.words === "keep" && utils.keywords(":words", res.outputs[0].text).includes("apple")) {
+    return {action: "stop", code: "kw", message: "kw"};
+  }
+  return {action: "pass"};
+}`, Options{})
+	require.NoError(t, err)
+	kwRes, err := kwDefault.CallReply(context.Background(), TransformContext{
+		Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+		Instance: TransformInstance{ID: "kw1", Name: "KW1"}, Config: json.RawMessage(`{}`),
+	}, false, []ReplyOutput{{Index: 0, Text: "eat apple", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "stop", kwRes.Action)
+
+	// Special property names (leading colon, numeric, dotted, wildcard, quote, backslash) receive defaults under their exact keys.
+	specialKeys, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "special-keys", name: "SpecialKeys", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    ":mode": {type: "string", title: "ColonMode", default: "compact"},
+    "0": {type: "string", title: "Zero", default: "zero"},
+    "a.b": {type: "string", title: "Dot", default: "dot"},
+    "a*b": {type: "string", title: "Star", default: "star"},
+    "a\"b": {type: "string", title: "Quote", default: "quote"},
+    "a\\b": {type: "string", title: "Backslash", default: "slash"}
+  }},
+  hookWhen: {reply: {":mode": "compact", "0": "zero", "a.b": "dot", "a*b": "star", "a\"b": "quote", "a\\b": "slash"}}
+};
+export function reply(ctx) {
+  if (ctx.config[":mode"] === "compact" && ctx.config["0"] === "zero" && ctx.config["a.b"] === "dot" && ctx.config["a*b"] === "star" && ctx.config["a\"b"] === "quote" && ctx.config["a\\b"] === "slash" && ctx.config.mode === undefined) {
+    return {action: "stop", code: "ok", message: "ok"};
+  }
+  return {action: "pass"};
+}`, Options{})
+	require.NoError(t, err)
+	assert.True(t, specialKeys.HookActive("reply", json.RawMessage(`{}`)))
+	skRes, err := specialKeys.CallReply(context.Background(), TransformContext{
+		Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+		Instance: TransformInstance{ID: "sk1", Name: "SK1"}, Config: json.RawMessage(`{}`),
+	}, false, []ReplyOutput{{Index: 0, Text: "ok", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "stop", skRes.Action)
+
+	// Defaulted URL fields apply consistently across HookActive and ConfigURLHosts.
+	urlDefault, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "url-default", name: "UrlDefault", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    endpoint: {type: "string", title: "Endpoint", format: "url", default: "https://example.com/check"}
+  }},
+  hookWhen: {ingress: {endpoint: "https://example.com/check"}}
+};
+export function ingress() { return {action: "continue"}; }`, Options{})
+	require.NoError(t, err)
+	assert.True(t, urlDefault.HookActive("ingress", json.RawMessage(`{}`)))
+	assert.Equal(t, []string{"example.com"}, urlDefault.ConfigURLHosts(json.RawMessage(`{}`)))
+	assert.Equal(t, []string{"example.com"}, urlDefault.ConfigURLHosts(nil))
+	assert.False(t, urlDefault.HookActive("ingress", json.RawMessage(`{"endpoint":"https://other.example/x"}`)))
+	assert.Equal(t, []string{"other.example"}, urlDefault.ConfigURLHosts(json.RawMessage(`{"endpoint":"https://other.example/x"}`)))
+
+	// Nested object and array-item defaults apply recursively in ConfigURLHosts and runtime hooks.
+	nestedDefaults, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "nested-defaults", name: "NestedDefaults", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    service: {type: "object", title: "Service", default: {}, properties: {
+      endpoint: {type: "string", title: "Endpoint", format: "url", default: "https://nested.example/check"}
+    }},
+    rules: {type: "array", title: "Rules", items: {type: "object", title: "Rule", properties: {
+      mode: {type: "string", title: "Mode", default: "strict"}
+    }}}
+  }}
+};
+export function reply(ctx) {
+  const hasEndpoint = ctx.config.service && ctx.config.service.endpoint === "https://nested.example/check";
+  const hasRule = !ctx.config.rules || (ctx.config.rules.length === 1 && ctx.config.rules[0].mode === "strict");
+  if (hasEndpoint && hasRule) return {action: "stop", code: "ok", message: "ok"};
+  return {action: "pass"};
+}`, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"nested.example"}, nestedDefaults.ConfigURLHosts(json.RawMessage(`{}`)))
+	assert.Equal(t, []string{"nested.example"}, nestedDefaults.ConfigURLHosts(json.RawMessage(`{"service":{}}`)))
+	nestedEmptyRes, err := nestedDefaults.CallReply(context.Background(), TransformContext{
+		Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+		Instance: TransformInstance{ID: "nd1", Name: "ND1"}, Config: json.RawMessage(`{}`),
+	}, false, []ReplyOutput{{Index: 0, Text: "ok", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "stop", nestedEmptyRes.Action)
+	nestedPartialRes, err := nestedDefaults.CallReply(context.Background(), TransformContext{
+		Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+		Instance: TransformInstance{ID: "nd2", Name: "ND2"}, Config: json.RawMessage(`{"service":{},"rules":[{}]}`),
+	}, false, []ReplyOutput{{Index: 0, Text: "ok", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "stop", nestedPartialRes.Action)
+
+	// Schema evolution: absent defaulted property matches in both HookActive and JS ctx.config.
+	evolved, err := CompilePlugin(`export const meta = {
+  apiVersion: 1, key: "evolved", name: "Evolved", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {
+    style: {type: "string", title: "Style", default: "compact"}
+  }},
+  hookWhen: {reply: {style: "compact"}}
+};
+export function reply(ctx) {
+  if (ctx.config.style === "compact") return {action: "stop", code: "compact", message: "compact"};
+  return {action: "pass"};
+}`, Options{})
+	require.NoError(t, err)
+	legacyCfg := json.RawMessage(`{}`)
+	assert.True(t, evolved.HookActive("reply", legacyCfg))
+	res, err := evolved.CallReply(context.Background(), TransformContext{
+		Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+		Instance: TransformInstance{ID: "i1", Name: "I1"}, Config: legacyCfg,
+	}, false, []ReplyOutput{{Index: 0, Text: "ok", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "stop", res.Action)
+	assert.Equal(t, `{}`, string(legacyCfg))
+	wrongCaseCfg := json.RawMessage(`{"Style":"full"}`)
+	assert.True(t, evolved.HookActive("reply", wrongCaseCfg))
+	res, err = evolved.CallReply(context.Background(), TransformContext{
+		Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+		Instance: TransformInstance{ID: "i1", Name: "I1"}, Config: wrongCaseCfg,
+	}, false, []ReplyOutput{{Index: 0, Text: "ok", Final: true}})
+	require.NoError(t, err)
+	assert.Equal(t, "stop", res.Action)
+	assert.False(t, evolved.HookActive("reply", json.RawMessage(`{"style":"full"}`)))
+
+	// Published SchemaV1 restricts hookWhen hook names and requires configSchema.
+	var schema struct {
+		Properties struct {
+			HookWhen struct {
+				PropertyNames struct {
+					Enum []string `json:"enum"`
+				} `json:"propertyNames"`
+			} `json:"hookWhen"`
+		} `json:"properties"`
+		DependentRequired map[string][]string `json:"dependentRequired"`
+	}
+	require.NoError(t, unmarshalJSON(SchemaV1, &schema))
+	assert.Equal(t, []string{"ingress", "request", "outbound", "egress", "reply", "report"}, schema.Properties.HookWhen.PropertyNames.Enum)
+	assert.Equal(t, []string{"configSchema"}, schema.DependentRequired["hookWhen"])
+
+	// Compile-time rejection matrix.
+	baseSchema := `configSchema: {type: "object", properties: {
+    replies: {type: "boolean", title: "Replies", default: false},
+    mode: {type: "string", title: "Mode", enum: ["a", "b"]},
+    tags: {type: "array", title: "Tags"},
+    extra: {type: "object", title: "Extra"},
+    words: {type: "string", title: "Words", format: "keywords"}
+  }}`
+	for name, tc := range map[string]struct {
+		src, want string
+	}{
+		"non-object": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: "bad"}; export function reply() { return {action: "pass"}; }`,
+			"hookWhen must be a non-empty object",
+		},
+		"null": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: null}; export function reply() { return {action: "pass"}; }`,
+			"hookWhen must be a non-empty object",
+		},
+		"empty object": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {}}; export function reply() { return {action: "pass"}; }`,
+			"hookWhen must be a non-empty object",
+		},
+		"unexported hook": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {egress: {replies: true}}}; export function reply() { return {action: "pass"}; }`,
+			"names unexported hook",
+		},
+		"no transform part": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}], hookWhen: {reply: {replies: true}}};`,
+			"hookWhen belongs to the request processing part",
+		},
+		"missing configSchema": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, hookWhen: {reply: {replies: true}}}; export function reply() { return {action: "pass"}; }`,
+			"hookWhen requires meta configSchema",
+		},
+		"empty condition": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {}}}; export function reply() { return {action: "pass"}; }`,
+			"must be a non-empty object",
+		},
+		"unknown property": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {missing: true}}}; export function reply() { return {action: "pass"}; }`,
+			"must name a top-level property of configSchema",
+		},
+		"array property": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {tags: "x"}}}; export function reply() { return {action: "pass"}; }`,
+			"must name a property of type string, number, integer or boolean",
+		},
+		"object property": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {extra: {}}}}; export function reply() { return {action: "pass"}; }`,
+			"must name a property of type string, number, integer or boolean",
+		},
+		"keywords property": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {words: "foo"}}}; export function reply() { return {action: "pass"}; }`,
+			"must not reference a keywords property",
+		},
+		"wrong value type": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {replies: "true"}}}; export function reply() { return {action: "pass"}; }`,
+			"must be a boolean",
+		},
+		"outside enum": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {mode: "c"}}}; export function reply() { return {action: "pass"}; }`,
+			"must be one of the listed values",
+		},
+		"empty list": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {mode: []}}}; export function reply() { return {action: "pass"}; }`,
+			"must be a value or a non-empty array of values",
+		},
+		"duplicate values": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, ` + baseSchema + `, hookWhen: {reply: {mode: ["a", "a"]}}}; export function reply() { return {action: "pass"}; }`,
+			"values must be unique",
+		},
+		"integer beyond 2^53": {
+			`export const meta = {apiVersion: 1, key: "k", name: "K", version: "1.0.0", author: {name: "T"}, configSchema: {type: "object", properties: {level: {type: "integer", title: "Level"}}}, hookWhen: {reply: {level: 9007199254740994}}}; export function reply() { return {action: "pass"}; }`,
+			"must be an integer",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := CompilePlugin(tc.src, Options{})
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := marshalJSON(v)
+	require.NoError(t, err)
+	return string(b)
 }
