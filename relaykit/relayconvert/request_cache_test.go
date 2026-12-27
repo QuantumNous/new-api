@@ -99,6 +99,7 @@ func TestClaudeCachePrefix(t *testing.T) {
 
 func TestChatToolJSONIsNotCacheMetadata(t *testing.T) {
 	for _, payload := range []string{
+		`{"id":"abc","cache_control":"private"}`,
 		`[{"id":"abc","prompt_cache_breakpoint":"app","cache_control":"private"}]`,
 		`[{"type":"record","id":7,"prompt_cache_breakpoint":{"mode":"explicit"},"cache_control":{"type":"ephemeral"}}]`,
 		`[{"type":"text","text":"log"},{"type":"record","prompt_cache_breakpoint":"app"}]`,
@@ -125,15 +126,33 @@ func TestChatToolJSONIsNotCacheMetadata(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, blocks, 2)
 				assert.Empty(t, blocks[1].CacheControl)
-				raw, err := kitutil.Marshal(blocks[1].Content)
-				require.NoError(t, err)
-				assert.JSONEq(t, payload, string(raw))
+				text, ok := blocks[1].Content.(string)
+				require.True(t, ok, "Claude needs JSON text for non-block tool output")
+				assert.JSONEq(t, payload, text)
 			}
 		}
 		after, err := kitutil.Marshal(req)
 		require.NoError(t, err)
 		assert.JSONEq(t, string(before), string(after))
 	}
+}
+
+func TestChatToolResultKeepsClaudeBlocks(t *testing.T) {
+	const blocks = `[
+		{"type":"text","text":"matches"},
+		{"type":"image","source":{"type":"url","url":"https://example.test/p.png"}},
+		{"type":"document","source":{"type":"text","media_type":"text/plain","data":"notes"}},
+		{"type":"search_result","source":"https://example.test","title":"source","content":[{"type":"text","text":"found"}]}
+	]`
+	req := cacheHistory(t, types.RelayFormatOpenAI, `{"role":"user","content":"run"},{"role":"tool","tool_call_id":"c","content":`+blocks+`}`)
+	got, err := ConvertRequest(t.Context(), cacheMeta(""), types.RelayFormatClaude, req)
+	require.NoError(t, err)
+	parts, err := got.Value.(*dto.ClaudeRequest).Messages[0].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, parts, 2)
+	raw, err := kitutil.Marshal(parts[1].Content)
+	require.NoError(t, err)
+	assert.JSONEq(t, blocks, string(raw))
 }
 
 func TestClaudeToolCacheBoundary(t *testing.T) {

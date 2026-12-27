@@ -780,21 +780,6 @@ func responsesArgumentsString(value any) string {
 	}
 }
 
-func responseToolOutputToChatContent(value any) any {
-	switch v := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	default:
-		raw, err := kitutil.Marshal(v)
-		if err != nil {
-			return fmt.Sprintf("%v", v)
-		}
-		return string(raw)
-	}
-}
-
 // convertToolOutput maps a function_call_output payload onto Chat Completions, where a
 // tool message may only carry text. A Responses content-part array keeps its text on the tool
 // message and returns the media parts in Chat shape for the caller to hoist into a user message;
@@ -803,7 +788,7 @@ func responseToolOutputToChatContent(value any) any {
 func (history *responsesChatHistory) convertToolOutput(ctx context.Context, index int, value any) (any, []any, error) {
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
-		return responseToolOutputToChatContent(value), nil, nil
+		return sharedopenai.ToolOutputText(value), nil, nil
 	}
 
 	marked := oaicache.BreakpointIndex(rawParts, "input_text", "text")
@@ -841,7 +826,7 @@ func (history *responsesChatHistory) convertToolOutput(ctx context.Context, inde
 			if marked >= 0 {
 				return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, marked), "Chat cannot stringify tool output with a cache breakpoint")
 			}
-			return responseToolOutputToChatContent(value), nil, nil
+			return sharedopenai.ToolOutputText(value), nil, nil
 		}
 	}
 

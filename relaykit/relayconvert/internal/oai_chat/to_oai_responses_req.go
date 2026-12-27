@@ -150,16 +150,8 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 					content = append(content, responsesTextPart(part, "input_text"))
 				}
 				output = content
-			} else if msg.Content == nil {
-				output = ""
-			} else if msg.IsStringContent() {
-				output = msg.StringContent()
 			} else {
-				if b, err := kitutil.Marshal(msg.Content); err == nil {
-					output = string(b)
-				} else {
-					output = fmt.Sprintf("%v", msg.Content)
-				}
+				output = sharedopenai.ToolOutputText(msg.Content)
 			}
 
 			if callID == "" {
@@ -571,7 +563,8 @@ func isChatToolContent(content any) bool {
 
 func isChatToolPart(part map[string]any) bool {
 	switch part["type"] {
-	case dto.ContentTypeText, dto.ContentTypeImageURL, dto.ContentTypeInputAudio, dto.ContentTypeFile, dto.ContentTypeVideoUrl, "image", "document":
+	case dto.ContentTypeText, dto.ContentTypeImageURL, dto.ContentTypeInputAudio, dto.ContentTypeFile, dto.ContentTypeVideoUrl,
+		"image", "document", "search_result", "tool_reference":
 		return true
 	}
 	return false
