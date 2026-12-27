@@ -25,6 +25,7 @@ import type {
   ProcessedUserChartData,
 } from '@/features/dashboard/types'
 import { getCurrencyDisplay } from '@/lib/currency'
+import dayjs from '@/lib/dayjs'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
 type TFunction = (key: string) => string
@@ -264,8 +265,27 @@ export function processChartData(
     })
   })
 
+  // Fill gaps between observations without extending the time range.
+  if (timeTimestamps.size > 1 && timeTimestamps.size < MAX_CHART_TREND_POINTS) {
+    const observed = [...timeTimestamps.values()]
+    const first = Math.min(...observed)
+    const last = dayjs.unix(Math.max(...observed))
+    // Week labels start on the observed day. A generated week could overlap
+    // an observed one if the labels start on different weekdays.
+    const aligned =
+      timeGranularity !== 'week' ||
+      observed.every((ts) => dayjs.unix(ts).day() === last.day())
+    for (let step = 1; step < MAX_CHART_TREND_POINTS; step++) {
+      if (!aligned || timeTimestamps.size >= MAX_CHART_TREND_POINTS) break
+      const timestamp = last.subtract(step, timeGranularity).unix()
+      if (timestamp <= first) break
+      const label = formatChartTime(timestamp, timeGranularity)
+      if (!timeTimestamps.has(label)) timeTimestamps.set(label, timestamp)
+    }
+  }
+
   const allModels = [...modelTotalsMap.keys()]
-  const sortedTimes = [...timeTimestamps]
+  const chartTimes = [...timeTimestamps]
     .sort((a, b) => a[1] - b[1])
     .map(([time]) => time)
   const sortedModels = [...allModels].sort()
@@ -279,29 +299,6 @@ export function processChartData(
     domain: modelColorDomain,
     range: modelColorRange,
   }
-
-  // Pad time points if too few (default 7 points)
-  const MAX_TREND_POINTS = MAX_CHART_TREND_POINTS
-  const fillTimePoints = (times: string[]) => {
-    if (times.length >= MAX_TREND_POINTS) return times
-    const lastTime = Math.max(
-      ...data.map((item) => Number(item.created_at) || 0)
-    )
-    let intervalSec = 3600
-    if (timeGranularity === 'week') {
-      intervalSec = 604800
-    } else if (timeGranularity === 'day') {
-      intervalSec = 86400
-    }
-    const padded = Array.from({ length: MAX_TREND_POINTS }, (_, i) =>
-      formatChartTime(
-        lastTime - (MAX_TREND_POINTS - 1 - i) * intervalSec,
-        timeGranularity
-      )
-    )
-    return padded
-  }
-  const chartTimes = fillTimePoints(sortedTimes)
 
   const totalTimes = [...modelTotalsMap.values()].reduce(
     (sum, x) => sum + (Number(x.count) || 0),
@@ -496,6 +493,12 @@ export function processChartData(
     spec_line: {
       type: 'bar',
       data: [{ id: 'barData', values: lineValues }],
+      // VChart measures percentages against each time slot. Keep sparse bars
+      // close to their width on a seven-slot axis without adding empty dates.
+      barMaxWidth:
+        chartTimes.length < MAX_CHART_TREND_POINTS
+          ? `${(100 * chartTimes.length) / MAX_CHART_TREND_POINTS}%`
+          : undefined,
       xField: 'Time',
       yField: 'Usage',
       seriesField: 'Model',
@@ -575,7 +578,7 @@ export function processChartData(
           curveType: 'monotone',
         },
       },
-      point: { visible: false },
+      point: { visible: chartTimes.length === 1 },
       background: { fill: 'transparent' },
       animation: true,
     },
@@ -653,7 +656,7 @@ export function processChartData(
           curveType: 'monotone',
         },
       },
-      point: { visible: false },
+      point: { visible: chartTimes.length === 1 },
       background: { fill: 'transparent' },
       animation: true,
     },
