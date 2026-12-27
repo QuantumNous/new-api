@@ -285,6 +285,8 @@ func TestRankingsHistoricalVendors(t *testing.T) {
 	}).Error)
 	model.InvalidatePricingCache()
 	t.Cleanup(model.InvalidatePricingCache)
+	service.InvalidateRankingsCache("week")
+	t.Cleanup(func() { service.InvalidateRankingsCache("week") })
 
 	now := time.Now().Unix()
 	require.NoError(t, db.Create(&[]model.QuotaData{
@@ -309,6 +311,14 @@ func TestRankingsHistoricalVendors(t *testing.T) {
 	pricing := model.GetPricing()
 	require.Len(t, pricing, 1)
 	assert.Equal(t, "gemini-live", pricing[0].ModelName)
+
+	// A channel refresh between reading pricing and resolving historical
+	// models must not replace the configured vendor with the default.
+	catalog := model.GetPricingSnapshot()
+	model.InvalidatePricingCache()
+	resolved := catalog.ResolveModelVendors([]string{hidden.ModelName})
+	require.NotNil(t, resolved[hidden.ModelName])
+	assert.Equal(t, vendor.Name, resolved[hidden.ModelName].Name)
 }
 
 func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {

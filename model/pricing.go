@@ -82,18 +82,28 @@ var (
 	modelSupportEndpointsLock = sync.RWMutex{}
 )
 
-func GetPricing() []Pricing {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing()
-		}
+// PricingSnapshot holds read-only slices from the same catalog refresh.
+// Invalidation replaces the slices, so readers can use them after unlocking.
+type PricingSnapshot struct {
+	Pricing  []Pricing
+	Vendors  []PricingVendor
+	metadata []Model
+}
+
+func GetPricingSnapshot() PricingSnapshot {
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+
+	if time.Since(lastGetPricingTime) > time.Minute || len(pricingMap) == 0 {
+		modelSupportEndpointsLock.Lock()
+		defer modelSupportEndpointsLock.Unlock()
+		updatePricing()
 	}
-	return pricingMap
+	return PricingSnapshot{Pricing: pricingMap, Vendors: vendorsList, metadata: pricingMetadata}
+}
+
+func GetPricing() []Pricing {
+	return GetPricingSnapshot().Pricing
 }
 
 func InvalidatePricingCache() {
@@ -108,28 +118,21 @@ func InvalidatePricingCache() {
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
-	}
-	return vendorsList
+	return GetPricingSnapshot().Vendors
 }
 
 // ResolveModelVendors applies the catalog rules even when a model is hidden
 // or has no enabled channel. Default vendors stay local to this lookup.
-func ResolveModelVendors(names []string) map[string]*Vendor {
+func (s PricingSnapshot) ResolveModelVendors(names []string) map[string]*Vendor {
 	if len(names) == 0 {
 		return nil
 	}
-	updatePricingLock.Lock()
-	records, vendors := pricingMetadata, vendorsList
-	updatePricingLock.Unlock()
 
-	byID := make(map[int]*Vendor, len(vendors))
-	for _, v := range vendors {
+	byID := make(map[int]*Vendor, len(s.Vendors))
+	for _, v := range s.Vendors {
 		byID[v.ID] = &Vendor{Id: v.ID, Name: v.Name, Icon: v.Icon}
 	}
-	resolved := resolveModelMetadata(records, names)
+	resolved := resolveModelMetadata(s.metadata, names)
 	initDefaultVendorMapping(resolved, byID, names)
 
 	result := make(map[string]*Vendor, len(names))

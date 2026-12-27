@@ -135,6 +135,12 @@ var (
 	rankingCache   = map[string]rankingCacheItem{}
 )
 
+func InvalidateRankingsCache(period string) {
+	rankingCacheMu.Lock()
+	defer rankingCacheMu.Unlock()
+	delete(rankingCache, period)
+}
+
 func GetRankingsSnapshot(period string) (*RankingsResponse, error) {
 	config, err := rankingConfig(period)
 	if err != nil {
@@ -235,13 +241,14 @@ func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (i
 }
 
 func buildRankingModelMeta(periods ...[]model.RankingQuotaTotal) map[string]rankingModelMeta {
+	catalog := model.GetPricingSnapshot()
 	vendorByID := make(map[int]model.PricingVendor)
-	for _, vendor := range model.GetVendors() {
+	for _, vendor := range catalog.Vendors {
 		vendorByID[vendor.ID] = vendor
 	}
 
 	meta := make(map[string]rankingModelMeta)
-	for _, pricing := range model.GetPricing() {
+	for _, pricing := range catalog.Pricing {
 		item := rankingModelMeta{vendor: rankingUnknownVendor}
 		if vendor, ok := vendorByID[pricing.VendorID]; ok {
 			item.vendor = vendor.Name
@@ -261,7 +268,7 @@ func buildRankingModelMeta(periods ...[]model.RankingQuotaTotal) map[string]rank
 			}
 		}
 	}
-	for name, vendor := range model.ResolveModelVendors(missing) {
+	for name, vendor := range catalog.ResolveModelVendors(missing) {
 		meta[name] = rankingModelMeta{vendor: vendor.Name, vendorIcon: vendor.Icon}
 	}
 	return meta
