@@ -250,6 +250,27 @@ func TestResponsesToolMediaCacheBoundary(t *testing.T) {
 	const file = `{"type":"input_file","file_id":"file_1"}`
 	const tool = `{"type":"function_call_output","call_id":"a","output":[`
 	const custom = `{"type":"custom_tool_call_output","call_id":"b","output":[`
+	const later = `{"role":"user","content":[` + marked + `]}`
+
+	for _, tc := range []struct{ name, batch string }{
+		{"unmarked mixed result", tool + image + `,{"type":"input_text","text":"tail"}]}`},
+		{"unmarked parallel batch", tool + image + `]},` + custom + `{"type":"input_text","text":"tail"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cacheHistory(t, types.RelayFormatOpenAIResponses, tc.batch+","+later)
+			got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAI, req)
+			require.NoError(t, err)
+			assert.Empty(t, got.Diagnostics)
+			messages := got.Value.(*dto.GeneralOpenAIRequest).Messages
+			require.GreaterOrEqual(t, len(messages), 3)
+			wire, err := kitutil.Marshal(messages[len(messages)-2:])
+			require.NoError(t, err)
+			assert.JSONEq(t, `[
+				{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]},
+				{"role":"user","content":[{"type":"text","text":"fixed","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}}]}
+			]`, string(wire))
+		})
+	}
 
 	t.Run("keep text boundary before media and keep tools together", func(t *testing.T) {
 		req := cacheHistory(t, types.RelayFormatOpenAIResponses, tool+marked+`,{"type":"input_text","text":"tail"},`+image+","+file+`]},`+custom+`{"type":"input_text","text":"ok"}]}`)
@@ -265,21 +286,27 @@ func TestResponsesToolMediaCacheBoundary(t *testing.T) {
 		]`, string(wire))
 	})
 
-	t.Run("do not drop a missing file after the marker", func(t *testing.T) {
-		req := cacheHistory(t, types.RelayFormatOpenAIResponses, tool+marked+","+image+`,{"type":"input_file"}]}`)
-		_, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAI, req)
-		var loss *types.ConversionLossError
-		require.ErrorAs(t, err, &loss)
-		require.Len(t, loss.Diagnostics, 1)
-		assert.Equal(t, "unsupported_media_type", loss.Diagnostics[0].Code)
-		assert.Equal(t, "input[0].output[2]", loss.Diagnostics[0].Path)
-	})
+	for _, tc := range []struct{ name, part string }{
+		{"missing file", `{"type":"input_file"}`},
+		{"uploaded image without a Chat URL", `{"type":"input_image","file_id":"file_1"}`},
+		{"uploaded audio without inline data", `{"type":"input_audio","file_id":"file_1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cacheHistory(t, types.RelayFormatOpenAIResponses, tool+marked+","+image+","+tc.part+`]}`)
+			_, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAI, req)
+			var loss *types.ConversionLossError
+			require.ErrorAs(t, err, &loss)
+			require.Len(t, loss.Diagnostics, 1)
+			assert.Equal(t, "unsupported_media_type", loss.Diagnostics[0].Code)
+			assert.Equal(t, "input[0].output[2]", loss.Diagnostics[0].Path)
+		})
+	}
 
 	for _, tc := range []struct{ name, history, path string }{
 		{"media before marker", tool + image + "," + marked + `]}`, "input[0].output[1]"},
 		{"second marker crosses media", custom + marked + "," + file + "," + marked + `]}`, "input[0].output[2]"},
 		{"previous tool media", tool + image + `]},` + custom + marked + `]}`, "input[1].output[0]"},
-		{"later marker after media moved", tool + marked + "," + image + `,{"type":"input_text","text":"tail"}]},{"role":"user","content":[` + marked + `]}`, "input[1].content[0]"},
+		{"later marker after media moved", tool + marked + "," + image + `,{"type":"input_text","text":"tail"}]},` + later, "input[1].content[0]"},
 		{"marker on tool image", tool + `{"type":"input_image","image_url":"https://example.test/a.png","prompt_cache_breakpoint":{"mode":"explicit"}}]}`, "input[0].output[0]"},
 		{"unknown part cannot stringify marker", tool + marked + `,{"type":"record"}]}`, "input[0].output[0]"},
 		{"previous file omitted", `{"role":"user","content":[{"type":"input_file"}]},` + tool + marked + `]}`, "input[1].output[0]"},

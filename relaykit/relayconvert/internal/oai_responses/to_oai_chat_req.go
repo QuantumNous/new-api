@@ -218,6 +218,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 			if len(history.pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
 				messages = append(messages, dto.Message{Role: "user", Content: history.pendingMedia})
 				history.pendingMedia = nil
+				history.pendingMarkedMedia = false
 			}
 			nextMessages, media, err := history.appendItem(ctx, index, item, messages)
 			if err != nil {
@@ -311,8 +312,9 @@ func responsesReasoningItemText(item map[string]any) string {
 // A breakpoint must still describe the same prefix after earlier items
 // have been converted. Chat can defer tool media or omit unsupported files.
 type responsesChatHistory struct {
-	pendingMedia  []any
-	prefixChanged bool
+	pendingMedia       []any
+	pendingMarkedMedia bool
+	prefixChanged      bool
 }
 
 // appendItem appends the Chat messages for one Responses input item.
@@ -335,8 +337,9 @@ func (history *responsesChatHistory) appendItem(ctx context.Context, index int, 
 		return appendToolCallToLastAssistant(messages, toolCall), nil, nil
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
-		// Earlier media will now land after this tool, even once the batch flushes.
-		if len(history.pendingMedia) > 0 {
+		// Another tool splits a marked result from its trailing media.
+		// An unmarked batch still finishes before the next user turn.
+		if history.pendingMarkedMedia {
 			history.prefixChanged = true
 		}
 		content, media, err := history.convertToolOutput(ctx, index, item["output"])
@@ -382,8 +385,17 @@ func (history *responsesChatHistory) convertContent(ctx context.Context, index i
 	}
 }
 
+func unsupportedMarkedToolMedia(index, position int, message string) error {
+	return &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
+		Code:     "unsupported_media_type",
+		Path:     fmt.Sprintf("input[%d].output[%d]", index, position),
+		Message:  message,
+		Severity: types.ConversionDiagnosticError,
+	}}}
+}
+
 // For media split from a marked tool result, keep the original output
-// positions so a failed file conversion can identify the offending part.
+// positions so a failed conversion can identify the offending part.
 func (history *responsesChatHistory) convertParts(ctx context.Context, index int, parts []any, markedToolPositions []int) (any, error) {
 	chatParts := make([]any, 0, len(parts))
 	var textOnly strings.Builder
@@ -408,22 +420,26 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, index int
 				"text": text,
 			})
 		case "input_image":
+			imageURL := responsesImagePartToChatImageURL(part)
+			if markedToolPositions != nil {
+				// Responses also accepts a file_id alone. Chat image parts need a URL.
+				image, _ := imageURL.(map[string]any)
+				url, _ := image["url"].(string)
+				if strings.TrimSpace(url) == "" {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat requires a URL or data URL for this image")
+				}
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type":      dto.ContentTypeImageURL,
-				"image_url": responsesImagePartToChatImageURL(part),
+				"image_url": imageURL,
 			})
 		case "input_file":
 			onlyText = false
 			chatPart, reason := responsesFilePartToChat(ctx, part)
 			if reason != "" {
 				if markedToolPositions != nil {
-					return nil, &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
-						Code:     "unsupported_media_type",
-						Path:     fmt.Sprintf("input[%d].output[%d]", index, markedToolPositions[i]),
-						Message:  "Chat cannot represent this file in a marked tool result",
-						Severity: types.ConversionDiagnosticError,
-					}}}
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat cannot represent this file in a marked tool result")
 				}
 				if part["prompt_cache_breakpoint"] != nil {
 					return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].content[%d].prompt_cache_breakpoint", index, i), "Chat cannot preserve a breakpoint on an omitted file")
@@ -440,10 +456,19 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, index int
 			}
 			chatParts = append(chatParts, chatPart)
 		case "input_audio":
+			inputAudio := responsesPartPayload(part, "input_audio")
+			if markedToolPositions != nil {
+				audio, _ := inputAudio.(map[string]any)
+				data, _ := audio["data"].(string)
+				format, _ := audio["format"].(string)
+				if strings.TrimSpace(data) == "" || (format != "wav" && format != "mp3") {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat requires inline WAV or MP3 data for this audio")
+				}
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type":        dto.ContentTypeInputAudio,
-				"input_audio": responsesPartPayload(part, "input_audio"),
+				"input_audio": inputAudio,
 			})
 		case "input_video":
 			onlyText = false
@@ -806,11 +831,9 @@ func (history *responsesChatHistory) convertToolOutput(ctx context.Context, inde
 		case "input_text", "output_text", "text":
 			// Hoisting media after a marker leaves its prefix intact. A marker
 			// after that media would move ahead of it, changing the prefix.
-			if len(mediaParts) > 0 {
-				reordered = true
-			}
 			if marked >= 0 {
-				if part["prompt_cache_breakpoint"] != nil && (history.prefixChanged || reordered) {
+				reordered = len(mediaParts) > 0
+				if part["prompt_cache_breakpoint"] != nil && (history.prefixChanged || len(history.pendingMedia) > 0 || reordered) {
 					return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, i), "Earlier media was omitted or reordered")
 				}
 				markedText = append(markedText, part)
@@ -842,13 +865,14 @@ func (history *responsesChatHistory) convertToolOutput(ctx context.Context, inde
 		if err != nil {
 			return nil, nil, err
 		}
+		history.prefixChanged = history.prefixChanged || reordered
+		history.pendingMarkedMedia = len(mediaParts) > 0
 	} else if len(texts) == 0 {
 		// Upstreams reject empty tool content. Media rides on the user message.
 		content = strings.Join(labels, " ")
 	} else {
 		content = strings.Join(texts, "\n")
 	}
-	history.prefixChanged = history.prefixChanged || reordered
 	if len(mediaParts) == 0 {
 		return content, nil, nil
 	}
