@@ -155,6 +155,30 @@ func TestClaudeToolCacheBoundary(t *testing.T) {
 	}
 }
 
+func TestChatResponsesAssistantCacheBoundary(t *testing.T) {
+	req := cacheHistory(t, types.RelayFormatOpenAI, `{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"text","text":"answer","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},{"type":"text","text":"tail"}]},
+		{"role":"user","content":[{"type":"text","text":"next","prompt_cache_breakpoint":{"mode":"explicit"}}]}`)
+	before, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	for _, policy := range []types.ConversionLossPolicy{types.ConversionLossPolicyAllow, types.ConversionLossPolicySafe} {
+		got, err := ConvertRequest(t.Context(), cacheMeta(policy), types.RelayFormatOpenAIResponses, req)
+		require.NoError(t, err)
+		require.Len(t, got.Diagnostics, 1)
+		assert.Equal(t, "cache_breakpoint_unrepresentable", got.Diagnostics[0].Code)
+		assert.Equal(t, "messages[1].content[0].prompt_cache_breakpoint", got.Diagnostics[0].Path)
+		assert.JSONEq(t, `[{"role":"user","content":"hi"},
+			{"role":"assistant","content":[{"type":"output_text","text":"answer"},{"type":"output_text","text":"tail"}]},
+			{"role":"user","content":[{"type":"input_text","text":"next","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(got.Value.(*dto.OpenAIResponsesRequest).Input))
+	}
+	_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
+	after, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(before), string(after))
+}
+
 func TestChatResponsesCacheInvalidBreakpoint(t *testing.T) {
 	for _, src := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
 		for _, mark := range []string{`{"mode":"explicit","ttl":"9h"}`, `{"mode":"other"}`, `{"mode":"explicit","caller_field":true}`} {

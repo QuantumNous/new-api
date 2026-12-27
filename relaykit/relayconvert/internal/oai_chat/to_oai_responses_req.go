@@ -126,7 +126,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 					return nil, err
 				}
 			}
-			if err := validateChatBreakpoints(parts, role, index); err != nil {
+			if err := validateChatBreakpoints(parts, role, index, &loss); err != nil {
 				return nil, err
 			}
 		}
@@ -535,7 +535,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 
 func responsesTextPart(part dto.MediaContent, kind string) map[string]any {
 	out := map[string]any{"type": kind, "text": part.Text}
-	if len(part.PromptCacheBreakpoint) > 0 {
+	if kind == "input_text" && len(part.PromptCacheBreakpoint) > 0 {
 		out["prompt_cache_breakpoint"] = part.PromptCacheBreakpoint
 	}
 	return out
@@ -572,7 +572,7 @@ func recordChatPartLoss(loss *oaicache.Prefix, index, part int, affectsPrefix bo
 	return nil
 }
 
-func validateChatBreakpoints(parts []dto.MediaContent, role string, index int) error {
+func validateChatBreakpoints(parts []dto.MediaContent, role string, index int, loss *oaicache.Prefix) error {
 	for i, part := range parts {
 		if len(part.PromptCacheBreakpoint) == 0 {
 			continue
@@ -581,10 +581,15 @@ func validateChatBreakpoints(parts []dto.MediaContent, role string, index int) e
 		if err := oaicache.ValidateBreakpoint(part.PromptCacheBreakpoint, path); err != nil {
 			return err
 		}
+		if role == "assistant" && part.Type == dto.ContentTypeText {
+			// Losing a marker leaves the text and every later prefix intact.
+			loss.Lose("cache_breakpoint_unrepresentable", path+".prompt_cache_breakpoint", "Responses output_text cannot carry a cache breakpoint")
+			continue
+		}
 		text := part.Type == dto.ContentTypeText && slices.Contains([]string{"system", "developer", "tool", "function", "user"}, role)
 		media := role == "user" && (part.Type == dto.ContentTypeImageURL || part.Type == dto.ContentTypeFile)
 		if !text && !media {
-			return fmt.Errorf("conversion to responses does not support %s.prompt_cache_breakpoint", path)
+			return oaicache.InvalidBreakpoint(path+".prompt_cache_breakpoint", "Responses cannot preserve a breakpoint on this part")
 		}
 	}
 	return nil

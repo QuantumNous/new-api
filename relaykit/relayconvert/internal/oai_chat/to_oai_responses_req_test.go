@@ -162,8 +162,8 @@ func TestChatCompletionsRequestToResponsesRequestCacheBreakpoints(t *testing.T) 
 			wantPath: "messages[0].content[0].prompt_cache_breakpoint",
 		},
 		{
-			name:     "assistant output text cannot hold a breakpoint",
-			request:  `{"prompt_cache_options":{"mode":"implicit"},"messages":[{"role":"assistant","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			name:     "assistant breakpoint must still be valid",
+			request:  `{"messages":[{"role":"assistant","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"invalid"}}]}]}`,
 			wantPath: "messages[0].content[0].prompt_cache_breakpoint",
 		},
 		{
