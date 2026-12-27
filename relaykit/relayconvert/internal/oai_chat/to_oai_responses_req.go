@@ -82,7 +82,7 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 		return nil, fmt.Errorf("n>1 is not supported in responses compatibility mode")
 	}
 
-	promptCacheOptions, err := oaicache.OptionsToResponses(req.PromptCacheOptions)
+	promptCacheOptions, err := oaicache.ConvertOptions(ctx, info, types.RelayFormatOpenAIResponses, req.PromptCacheOptions)
 	if err != nil {
 		return nil, err
 	}

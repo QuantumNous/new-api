@@ -31,7 +31,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if req.Model == "" {
 		return nil, fmt.Errorf("model is required")
 	}
-	if err := ValidateRequestChatUnsupportedFields(req); err != nil {
+	if _, err := statelessRequestOptions(c, info, types.RelayFormatClaude, req); err != nil {
 		return nil, err
 	}
 

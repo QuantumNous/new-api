@@ -1,6 +1,7 @@
 package oaicache
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -8,84 +9,96 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
-func OptionsToResponses(raw json.RawMessage) (json.RawMessage, error) {
-	return convertOptions(raw, "responses")
-}
-
-// OptionsFromResponses checks execution semantics before any conversion
-// away from Responses. Prewarming must never become a generation request.
-func OptionsFromResponses(raw json.RawMessage) (json.RawMessage, error) {
-	return convertOptions(raw, "chat")
-}
-
-// convertOptions maps only request-level settings that both endpoints can express.
-func convertOptions(raw json.RawMessage, target string) (json.RawMessage, error) {
+// ConvertOptions distinguishes optional cache settings from requests that
+// suppress generation. Only Chat and Responses can carry the options object.
+func ConvertOptions(ctx context.Context, info convmeta.Meta, target types.RelayFormat, raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-
 	var source map[string]json.RawMessage
 	if err := kitutil.Unmarshal(raw, &source); err != nil {
-		return nil, fmt.Errorf("invalid prompt_cache_options: %w", err)
+		return nil, invalidOption("prompt_cache_options", "expected an object")
 	}
+
+	var from types.RelayFormat = types.RelayFormatOpenAIResponses
+	if target == types.RelayFormatOpenAIResponses {
+		from = types.RelayFormatOpenAI
+	}
+	var loss Prefix
 	var options struct {
-		Mode string `json:"mode,omitempty"`
-		TTL  string `json:"ttl,omitempty"`
+		Mode                 string `json:"mode,omitempty"`
+		TTL                  string `json:"ttl,omitempty"`
+		ComparisonResponseID string `json:"comparison_response_id,omitempty"`
 	}
 	for _, key := range slices.Sorted(maps.Keys(source)) {
 		value := source[key]
+		path := "prompt_cache_options." + key
 		switch key {
 		case "mode":
-			if err := kitutil.Unmarshal(value, &options.Mode); err != nil {
-				return nil, fmt.Errorf("invalid prompt_cache_options.mode: %w", err)
+			var mode string
+			if kitutil.Unmarshal(value, &mode) != nil || (mode != "implicit" && mode != "explicit") {
+				return nil, invalidOption(path, "expected implicit or explicit")
 			}
-			if options.Mode != "implicit" && options.Mode != "explicit" {
-				return nil, fmt.Errorf("invalid prompt_cache_options.mode: expected implicit or explicit")
+			if target == types.RelayFormatOpenAI || target == types.RelayFormatOpenAIResponses {
+				options.Mode = mode
+			} else {
+				loss.Lose("cache_mode_unsupported", path, "The target cannot select the OpenAI cache mode")
 			}
 		case "ttl":
-			if err := kitutil.Unmarshal(value, &options.TTL); err != nil {
-				return nil, fmt.Errorf("invalid prompt_cache_options.ttl: %w", err)
+			var ttl string
+			if kitutil.Unmarshal(value, &ttl) != nil || (ttl != "30m" && ttl != "12h") {
+				return nil, invalidOption(path, "expected 30m or 12h")
 			}
-			if options.TTL == "12h" && target != "responses" {
-				return nil, fmt.Errorf("conversion from Responses does not support prompt_cache_options.ttl=12h")
-			}
-			if options.TTL != "30m" {
-				return nil, fmt.Errorf("invalid prompt_cache_options.ttl: expected 30m")
+			// Native Chat supports 12h on parts, not at request level.
+			chatTTL := target == types.RelayFormatOpenAI && (ttl == "30m" || convmeta.OptionsOf(info).OpenRouterDialect)
+			if target == types.RelayFormatOpenAIResponses || chatTTL {
+				options.TTL = ttl
+			} else {
+				loss.Lose("cache_ttl_unsupported", path, "The target cannot preserve the requested cache lifetime")
 			}
 		case "prewarm":
-			if target == "responses" {
-				return nil, fmt.Errorf("invalid chat prompt_cache_options: unsupported field %q", key)
-			}
 			var prewarm *bool
-			if err := kitutil.Unmarshal(value, &prewarm); err != nil {
-				return nil, fmt.Errorf("invalid prompt_cache_options.prewarm: %w", err)
+			if kitutil.Unmarshal(value, &prewarm) != nil || prewarm == nil {
+				return nil, invalidOption(path, "expected a boolean")
 			}
-			if prewarm == nil {
-				return nil, fmt.Errorf("invalid prompt_cache_options.prewarm: expected a boolean")
-			}
-			// true suppresses generation; dropping it would generate a response.
 			if *prewarm {
-				return nil, fmt.Errorf("conversion from Responses does not support prompt_cache_options.prewarm")
+				return nil, invalidOption(path, "prewarming cannot be converted to a generation request")
 			}
 		case "comparison_response_id":
-			if target == "responses" {
-				return nil, fmt.Errorf("invalid chat prompt_cache_options: unsupported field %q", key)
+			if kitutil.GetJsonType(value) == "null" {
+				continue
 			}
-			if kitutil.GetJsonType(value) != "null" {
-				return nil, fmt.Errorf("conversion from Responses does not support prompt_cache_options.comparison_response_id")
+			var id string
+			if kitutil.Unmarshal(value, &id) != nil || strings.TrimSpace(id) == "" {
+				return nil, invalidOption(path, "expected a response ID")
+			}
+			if target == types.RelayFormatOpenAIResponses {
+				options.ComparisonResponseID = id
+			} else {
+				loss.Lose("cache_comparison_unsupported", path, "The target cannot provide prompt cache diagnostics")
 			}
 		default:
-			return nil, fmt.Errorf("invalid prompt_cache_options: unsupported field %q", key)
+			return nil, invalidOption("prompt_cache_options", fmt.Sprintf("unsupported field %q", key))
 		}
 	}
-	if options.Mode == "" && options.TTL == "" {
+	if err := loss.Check(ctx, info, from, target); err != nil {
+		return nil, err
+	}
+	if options.Mode == "" && options.TTL == "" && options.ComparisonResponseID == "" {
 		return nil, nil
 	}
 	return kitutil.Marshal(options)
+}
+
+func invalidOption(path, reason string) error {
+	return &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
+		Code: "invalid_cache_option", Path: path, Message: reason, Severity: types.ConversionDiagnosticError,
+	}}}
 }
 
 // BreakpointIndex returns the index of the first block with a cache breakpoint,

@@ -34,18 +34,14 @@ const (
 	ResponsesInputTypeCustomToolOutput   = responsesInputTypeCustomToolOutput
 )
 
-func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
+func ResponsesRequestToChatCompletionsRequest(ctx context.Context, info convmeta.Meta, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
 	if req.Model == "" {
 		return nil, errors.New("model is required")
 	}
-	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
-		return nil, err
-	}
-
-	promptCacheOptions, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
+	promptCacheOptions, err := statelessRequestOptions(ctx, info, types.RelayFormatOpenAI, req)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +124,9 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 	return out, nil
 }
 
-func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
+// All conversions away from Responses require a stateless request and must
+// reject prewarming, even when the target has no cache options of its own.
+func statelessRequestOptions(ctx context.Context, info convmeta.Meta, target types.RelayFormat, req *dto.OpenAIResponsesRequest) (json.RawMessage, error) {
 	unsupported := make([]string, 0, 4)
 	if rawJSONPresent(req.Conversation) {
 		unsupported = append(unsupported, "conversation")
@@ -143,20 +141,9 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 		unsupported = append(unsupported, "context_management")
 	}
 	if len(unsupported) > 0 {
-		return fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
+		return nil, fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
 	}
-	return nil
-}
-
-// Claude and Gemini share the stateless request checks with Chat. Their
-// converters do not carry OpenAI request-level cache options, but still
-// need to reject Responses-only operations such as prewarming.
-func ValidateRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
-	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
-		return err
-	}
-	_, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
-	return err
+	return oaicache.ConvertOptions(ctx, info, target, req.PromptCacheOptions)
 }
 
 func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {

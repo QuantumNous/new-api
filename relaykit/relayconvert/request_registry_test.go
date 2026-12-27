@@ -48,8 +48,44 @@ func TestResponsesPrewarmCannotBecomeGeneration(t *testing.T) {
 			req := &dto.OpenAIResponsesRequest{Model: "target", Input: []byte(`"hi"`), MaxOutputTokens: kitutil.GetPointer(uint(32)), PromptCacheOptions: []byte(`{"prewarm":true}`)}
 			_, err := ConvertRequest(t.Context(), nil, target, req)
 			require.ErrorContains(t, err, "prompt_cache_options.prewarm")
+			var loss *types.ConversionLossError
+			require.ErrorAs(t, err, &loss)
 		})
 	}
+}
+
+func TestResponsesCacheOptionLoss(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini} {
+		for _, policy := range []types.ConversionLossPolicy{types.ConversionLossPolicyAllow, types.ConversionLossPolicySafe, types.ConversionLossPolicyStrict} {
+			t.Run(string(target)+"/"+string(policy), func(t *testing.T) {
+				req := &dto.OpenAIResponsesRequest{
+					Model: "target", Input: []byte(`"question"`), MaxOutputTokens: kitutil.GetPointer(uint(32)),
+					PromptCacheOptions: []byte(`{"ttl":"12h","comparison_response_id":"resp_123"}`),
+				}
+				result, err := ConvertRequest(t.Context(), cacheMeta(policy), target, req)
+				if policy == types.ConversionLossPolicyStrict {
+					var loss *types.ConversionLossError
+					require.ErrorAs(t, err, &loss)
+					assert.Len(t, loss.Diagnostics, 2)
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, result.Diagnostics, 2)
+				assert.Equal(t, "prompt_cache_options.comparison_response_id", result.Diagnostics[0].Path)
+				assert.Equal(t, "prompt_cache_options.ttl", result.Diagnostics[1].Path)
+				body, err := kitutil.Marshal(result.Value)
+				require.NoError(t, err)
+				assert.Contains(t, string(body), "question")
+				assert.NotContains(t, string(body), "prompt_cache_options")
+			})
+		}
+	}
+	req := &dto.OpenAIResponsesRequest{Model: "openai/gpt-5.6", Input: []byte(`"hi"`), PromptCacheOptions: []byte(`{"mode":"implicit","ttl":"12h"}`)}
+	meta := &convmeta.Values{Options: &convmeta.Options{OpenRouterDialect: true, ToolLossPolicy: types.ConversionLossPolicyStrict}}
+	out, err := ConvertRequest(t.Context(), meta, types.RelayFormatOpenAI, req)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(req.PromptCacheOptions), string(out.Value.(*dto.GeneralOpenAIRequest).PromptCacheOptions))
+	assert.Empty(t, out.Diagnostics)
 }
 
 func TestOpenAICachePrefixOrder(t *testing.T) {
