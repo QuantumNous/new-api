@@ -446,3 +446,43 @@ func TestClaudeToolResultBreakpointFollowsImages(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeResponsesSchemaForwardedWithoutDebugDisclosure(t *testing.T) {
+	var logs strings.Builder
+	previousDebug, previousWriter := common.DebugEnabled, gin.DefaultErrorWriter
+	common.DebugEnabled, gin.DefaultErrorWriter = true, &logs
+	defer func() { common.DebugEnabled, gin.DefaultErrorWriter = previousDebug, previousWriter }()
+
+	captured := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		captured <- body
+		// Stop before billing. The provider has already received the schema.
+		http.Error(w, "test rejection", http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-test")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAdvancedCustom)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "test-key")
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+			IncomingPath: "/v1/messages", UpstreamPath: "/v1/responses", Converter: relayconvert.ConverterClaudeMessagesToOpenAIResponses,
+		}}},
+	})
+	request := &dto.ClaudeRequest{
+		Model:        "gpt-test",
+		Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hello"}},
+		OutputConfig: json.RawMessage(`{"format":{"type":"json_schema","schema":{"type":"object","description":"private-schema-marker"}}}`),
+	}
+	apiErr := ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, request))
+	require.NotNil(t, apiErr)
+	require.Len(t, captured, 1, "%v", apiErr)
+	assert.Equal(t, "private-schema-marker", gjson.GetBytes(<-captured, "text.format.schema.description").String())
+	assert.NotContains(t, logs.String(), "private-schema-marker")
+}
