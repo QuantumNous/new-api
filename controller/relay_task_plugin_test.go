@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	kittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -935,4 +936,250 @@ func TestExecuteTaskSubmissionRefundsWhenFinalReserveFails(t *testing.T) {
 	assert.Equal(t, []string{"reserve", "refund"}, events)
 	assert.Equal(t, 1, billing.refunds)
 	assert.False(t, c.Writer.Written())
+}
+
+// 令牌预扣失败属于本机校验拒绝：不发起上游请求、不触发重试、不归因成上游响应，也不写渠道错误日志或触发渠道自动禁用。
+func TestTaskPreConsumeFailureIsLocalAndDoesNotRetryOrLogChannelError(t *testing.T) {
+	db := setupTaskBillingDatabase(t)
+	previousRetries, previousDisable, previousErrorLog := common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled
+	common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = 2, true, true
+	t.Cleanup(func() {
+		common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = previousRetries, previousDisable, previousErrorLog
+	})
+	service.InitHttpClient()
+	withTieredBillingConfig(t, map[string]string{"document-model": "tiered_expr"}, map[string]string{"document-model": `tier("fixed",0.01)`})
+
+	const source = `
+export const meta={apiVersion:1,key:"preconsume-local",name:"Preconsume local",version:"1.0.0",author:{name:"Test"},models:["document-model"],fetchMode:"per_task",
+routes:[{method:"POST",path:"/plugin/preconsume",type:"submit",decode:"create",render:"show"}]};
+export const native={
+  create(ctx){return {kind:"submit",model:ctx.body.value.model,requestBody:ctx.body.value};},
+  show(ctx,task){return {id:task.task_id};}
+};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit",body:ctx.requestBody};}
+export function parseSubmitResponse(ctx,resp){return {taskId:resp.body.id,taskData:resp.body};}
+export function buildQueryRequest(){return {};}
+export function parseTaskResult(){return {status:"SUCCESS"};}
+`
+	registry := pluginruntime.NewRegistry()
+	_, err := registry.Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	gen := registry.Generation()
+	candidates := gen.LookupDeclaredRoutes("POST", "/plugin/preconsume")
+	require.Len(t, candidates, 1)
+
+	var upstreamCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"should-not-run"}`))
+	}))
+	defer server.Close()
+
+	user := model.User{Username: "preconsume_user", AffCode: "preconsume_u", Quota: int(20 * common.QuotaPerUnit)}
+	require.NoError(t, db.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "preconsume-exhausted-token", Name: "exhausted-key", RemainQuota: -17065, UnlimitedQuota: false}
+	require.NoError(t, db.Create(&token).Error)
+	channel := model.Channel{
+		Name:    "upstream-channel",
+		Type:    constant.ChannelTypeTaskPlugin,
+		Key:     "test-key",
+		Status:  common.ChannelStatusEnabled,
+		AutoBan: common.GetPointer(1),
+		BaseURL: &server.URL,
+	}
+	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: candidates[0].Plugin.Meta.Key})
+	require.NoError(t, db.Create(&channel).Error)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/plugin/preconsume", strings.NewReader(`{"model":"document-model"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("group", "default")
+	c.Set("username", user.Username)
+	c.Set("id", user.Id)
+	c.Set("token_id", token.Id)
+	c.Set("token_name", token.Name)
+	c.Set("original_model", "document-model")
+	c.Set("auto_ban", true)
+	c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{
+		Generation: gen,
+		Plugin:     candidates[0].Plugin,
+		Route:      candidates[0].Route,
+		Candidates: candidates,
+	})
+	middleware.PrepareTaskPluginRoute()(c)
+	require.False(t, c.IsAborted(), rec.Body.String())
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, &channel, "document-model"))
+
+	info := taskSubmissionRelayInfo(nil)
+	info.RequestId = "preconsume-local-req"
+	info.UserId, info.TokenId, info.TokenKey = user.Id, token.Id, token.Key
+	info.UserGroup, info.OriginModelName = "default", "document-model"
+	info.UserSetting.BillingPreference = "wallet_only"
+	info.PublicTaskID, info.LockedChannel = model.GenerateTaskID(), &channel
+
+	outcome, taskErr := executeTaskSubmissionWith(c, info, relay.RelayTaskSubmit)
+	require.Nil(t, outcome)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, http.StatusForbidden, taskErr.StatusCode)
+	assert.Equal(t, string(kittypes.ErrorCodePreConsumeTokenQuotaFailed), taskErr.Code)
+	assert.True(t, taskErr.LocalError)
+	assert.Contains(t, taskErr.Message, "token quota is not enough")
+	assert.Zero(t, upstreamCalls.Load(), "预扣费失败不得向上游发请求")
+	assert.Equal(t, 1, service.RequestPolicy(c).Attempts, "本机令牌额度不足不得重试")
+	assert.Len(t, c.GetStringSlice("use_channel"), 1)
+
+	events := service.RequestPolicy(c).Events()
+	require.Len(t, events, 3)
+	assert.Equal(t, service.PolicyDecision{Action: "attempt", Reason: "channel_selected", Source: "routing"}, events[0].Decision)
+	assert.Equal(t, "local", events[1].ErrorSource)
+	assert.Equal(t, string(kittypes.ErrorCodePreConsumeTokenQuotaFailed), events[1].ErrorCode)
+	assert.Equal(t, service.PolicyDecision{Action: "failure", Reason: "local_rejection", Source: "local"}, events[1].Decision)
+	assert.Equal(t, service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"}, events[2].Decision)
+	assert.Equal(t, "unchanged", events[2].Health)
+
+	var errorLogCount int64
+	require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeError).Count(&errorLogCount).Error)
+	assert.Zero(t, errorLogCount, "本机预扣费失败不应写入渠道错误日志")
+
+	var storedChannel model.Channel
+	require.NoError(t, db.First(&storedChannel, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, storedChannel.Status)
+
+	respondTaskSubmissionError(c, taskErr)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Len(t, service.RequestPolicy(c).Events(), 3, "已有终止决策时不重复追加终态事件")
+}
+
+func TestTaskErrorAdaptationAndRetryPolicy(t *testing.T) {
+	previousAutoDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousAutoDisable })
+
+	assert.Nil(t, service.TaskErrorFromAPIError(nil))
+	assert.Nil(t, taskSubmissionAPIError(nil))
+
+	nilCauseLocalErr := kittypes.NewErrorWithStatusCode(
+		errors.New("placeholder"),
+		kittypes.ErrorCodePreConsumeTokenQuotaFailed,
+		http.StatusForbidden,
+		kittypes.ErrOptionWithSkipRetry(),
+	)
+	nilCauseLocalErr.Err = nil
+
+	for _, tc := range []struct {
+		name           string
+		taskErr        *dto.TaskError
+		retryTimes     int
+		wantLocal      bool
+		wantSource     string
+		wantCode       kittypes.ErrorCode
+		wantDisable    bool
+		wantDecision   service.PolicyDecision
+		wantMsgContain string
+	}{
+		{
+			name: "pre-consume token quota 403",
+			taskErr: service.TaskErrorFromAPIError(kittypes.NewErrorWithStatusCode(
+				errors.New("token quota is not enough, token remain quota: ＄-0.034130, need quota: ＄0.002764"),
+				kittypes.ErrorCodePreConsumeTokenQuotaFailed,
+				http.StatusForbidden,
+				kittypes.ErrOptionWithSkipRetry(),
+				kittypes.ErrOptionWithNoRecordErrorLog(),
+			)),
+			retryTimes:     2,
+			wantLocal:      true,
+			wantSource:     "local",
+			wantCode:       kittypes.ErrorCodePreConsumeTokenQuotaFailed,
+			wantDisable:    false,
+			wantDecision:   service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"},
+			wantMsgContain: "token quota is not enough",
+		},
+		{
+			name: "pre-consume db 500 skip retry",
+			taskErr: service.TaskErrorFromAPIError(kittypes.NewError(
+				errors.New("database unavailable"),
+				kittypes.ErrorCodeUpdateDataError,
+				kittypes.ErrOptionWithSkipRetry(),
+			)),
+			retryTimes:   2,
+			wantLocal:    true,
+			wantSource:   "local",
+			wantCode:     kittypes.ErrorCodeUpdateDataError,
+			wantDisable:  false,
+			wantDecision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"},
+		},
+		{
+			name:         "TaskErrorFromAPIError handles nil inner Err",
+			taskErr:      service.TaskErrorFromAPIError(nilCauseLocalErr),
+			retryTimes:   1,
+			wantLocal:    true,
+			wantSource:   "local",
+			wantCode:     kittypes.ErrorCodePreConsumeTokenQuotaFailed,
+			wantDisable:  false,
+			wantDecision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"},
+		},
+		{
+			name: "TaskErrorFromAPIError preserves upstream error",
+			taskErr: service.TaskErrorFromAPIError(kittypes.NewOpenAIError(
+				errors.New("Permission denied"),
+				kittypes.ErrorCodeBadResponseStatusCode,
+				http.StatusForbidden,
+			)),
+			retryTimes:   1,
+			wantLocal:    false,
+			wantSource:   "upstream",
+			wantCode:     kittypes.ErrorCodeBadResponseStatusCode,
+			wantDisable:  true,
+			wantDecision: service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"},
+		},
+		{
+			name:         "local wrapper without NewAPIError stays local",
+			taskErr:      &dto.TaskError{Code: "get_channel_failed", Message: "Permission denied", StatusCode: http.StatusForbidden, LocalError: true},
+			retryTimes:   2,
+			wantLocal:    true,
+			wantSource:   "local",
+			wantCode:     kittypes.ErrorCodeGetChannelFailed,
+			wantDisable:  false,
+			wantDecision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"},
+		},
+		{
+			name:         "transport error keeps transport source",
+			taskErr:      service.TaskErrorWrapper(errors.New("dial tcp timeout"), "do_request_failed", http.StatusInternalServerError),
+			retryTimes:   1,
+			wantLocal:    false,
+			wantSource:   "transport",
+			wantCode:     kittypes.ErrorCodeDoRequestFailed,
+			wantDisable:  false,
+			wantDecision: service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"},
+		},
+		{
+			name:         "upstream 403 keeps upstream source and disable check",
+			taskErr:      service.TaskErrorWrapper(errors.New("Permission denied"), "fail_to_fetch_task", http.StatusForbidden),
+			retryTimes:   1,
+			wantLocal:    false,
+			wantSource:   "upstream",
+			wantCode:     kittypes.ErrorCodeBadResponseStatusCode,
+			wantDisable:  true,
+			wantDecision: service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotNil(t, tc.taskErr)
+			assert.Equal(t, tc.wantLocal, tc.taskErr.LocalError)
+			if tc.wantMsgContain != "" {
+				assert.Contains(t, tc.taskErr.Message, tc.wantMsgContain)
+			}
+
+			apiErr := taskSubmissionAPIError(tc.taskErr)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.wantSource, service.RelayErrorSource(apiErr))
+			assert.Equal(t, tc.wantCode, apiErr.GetErrorCode())
+			assert.Equal(t, tc.wantDisable, service.ShouldDisableChannel(apiErr))
+
+			c := taskSubmissionTestContext()
+			assert.Equal(t, tc.wantDecision, decideTaskRetry(c, tc.taskErr, tc.retryTimes))
+		})
+	}
 }
