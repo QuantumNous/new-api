@@ -28,10 +28,8 @@ import (
 )
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
+	disableGlobalPassThrough(t)
 	settings := model_setting.GetGlobalSettings()
-	previous := settings.PassThroughRequestEnabled
-	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
-	settings.PassThroughRequestEnabled = false
 	const input = `[{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{}"}]`
 	for _, tc := range []struct {
 		name, effort, override, endpoint         string
@@ -112,10 +110,7 @@ export function egress(ctx, req) {
 }`
 
 func TestPrepareResponsesRequestEgressReadsTheFinalizedBody(t *testing.T) {
-	settings := model_setting.GetGlobalSettings()
-	previous := settings.PassThroughRequestEnabled
-	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
-	settings.PassThroughRequestEnabled = false
+	disableGlobalPassThrough(t)
 	require.NoError(t, i18n.Init())
 	plugin, err := jsplugin.DefaultRegistry.Register(finalizedEgressPlugin, jsplugin.Options{})
 	require.NoError(t, err)
@@ -148,10 +143,7 @@ func TestPrepareResponsesRequestEgressReadsTheFinalizedBody(t *testing.T) {
 }
 
 func TestPrepareResponsesClaudeCacheBreakpoints(t *testing.T) {
-	settings := model_setting.GetGlobalSettings()
-	previous := settings.PassThroughRequestEnabled
-	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
-	settings.PassThroughRequestEnabled = false
+	disableGlobalPassThrough(t)
 	const marked = `[{"role":"developer","content":[{"type":"input_text","text":"rules","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}}]},
 	{"role":"user","content":"run"},{"type":"function_call","call_id":"fc","name":"read","arguments":"{}"},
 	{"type":"function_call_output","call_id":"fc","output":[{"type":"input_text","text":"result","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`
@@ -205,7 +197,16 @@ func TestPrepareResponsesClaudeCacheBreakpoints(t *testing.T) {
 	}
 }
 
+func disableGlobalPassThrough(t *testing.T) {
+	t.Helper()
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
+	settings.PassThroughRequestEnabled = false
+}
+
 func TestResponsesPromptCacheByDestination(t *testing.T) {
+	disableGlobalPassThrough(t)
 	const marked = `{"mode":"explicit"}`
 	const input = `[{"role":"user","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":` + marked + `}]},
 		{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"result","prompt_cache_breakpoint":` + marked + `}]},
@@ -220,6 +221,8 @@ func TestResponsesPromptCacheByDestination(t *testing.T) {
 		reject                                         string
 	}{
 		{name: "old snapshot", model: "gpt-4o-2024-08-06", drop: true},
+		{name: "short snapshot", model: "gpt-4-0613", drop: true},
+		{name: "preview snapshot", model: "gpt-4-1106-preview", drop: true},
 		{name: "mapped down", model: current, mapped: old, drop: true, policy: "safe"},
 		{name: "mapped up", model: old, mapped: current},
 		{name: "override wins", model: old, override: current},
@@ -234,6 +237,8 @@ func TestResponsesPromptCacheByDestination(t *testing.T) {
 		{name: "Codex passthrough", model: old, channel: constant.ChannelTypeCodex, pass: true},
 		{name: "strict", model: old, policy: "strict", reject: "prompt_cache"},
 		{name: "prewarm", model: current, channel: constant.ChannelTypeCodex, options: `{"prewarm":true}`, reject: "prewarm"},
+		{name: "last prewarm true", model: old, options: `{"prewarm":false,"prewarm":true}`, reject: "prewarm"},
+		{name: "last prewarm false", model: old, options: `{"prewarm":true,"prewarm":false}`, drop: true},
 		{name: "unknown option stays upstream", model: old, options: `{"action":"future"}`},
 		{name: "native prewarm", model: current, options: `{"prewarm":true}`},
 	} {
@@ -344,6 +349,7 @@ func (p *cacheProbeTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 func TestExplicitCacheOnConvertedRequests(t *testing.T) {
+	disableGlobalPassThrough(t)
 	const chat = `{"model":"gpt-5.5","messages":[{"role":"user","content":[{"type":"text","text":"hello","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`
 	const messages = `{"model":"gpt-5.6-sol","max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}]}`
 	settings := model_setting.GetGlobalSettings()
@@ -400,6 +406,7 @@ func TestExplicitCacheOnConvertedRequests(t *testing.T) {
 }
 
 func TestResponsesPromptCacheUsesResolvedChatRoute(t *testing.T) {
+	disableGlobalPassThrough(t)
 	const raw = `{"model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`
 	for _, tc := range []struct {
 		base, route string

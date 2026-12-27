@@ -20,82 +20,106 @@ func ConvertOptions(ctx context.Context, info convmeta.Meta, target types.RelayF
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	var source map[string]json.RawMessage
-	if err := kitutil.Unmarshal(raw, &source); err != nil {
-		return nil, invalidOption("prompt_cache_options", "expected an object")
+	source, err := generationOptions(raw)
+	if err != nil {
+		return nil, err
 	}
-
+	options, err := parseCacheHints(source)
+	if err != nil {
+		return nil, err
+	}
 	var from types.RelayFormat = types.RelayFormatOpenAIResponses
 	if target == types.RelayFormatOpenAIResponses {
 		from = types.RelayFormatOpenAI
 	}
+	var loss Prefix
+	if options.ComparisonResponseID != "" && target != types.RelayFormatOpenAIResponses {
+		loss.Lose("cache_comparison_unsupported", "prompt_cache_options.comparison_response_id", "The target cannot provide prompt cache diagnostics")
+		options.ComparisonResponseID = ""
+	}
+	// Native Chat supports 12h on parts, not at request level.
+	if options.TTL == "12h" && target != types.RelayFormatOpenAIResponses {
+		opts := convmeta.OptionsOf(info)
+		if target != types.RelayFormatOpenAI || (!opts.OpenRouterDialect && !opts.ChatCacheTTL12h) {
+			loss.Lose("cache_ttl_unsupported", "prompt_cache_options.ttl", "The target cannot preserve the requested cache lifetime")
+			options.TTL = ""
+		}
+	}
 	// Claude and Gemini have always ignored validated Chat mode and 30m
 	// settings. Keep those requests working under strict policy as well.
-	toOpenAI := target == types.RelayFormatOpenAI || target == types.RelayFormatOpenAIResponses
-	var loss Prefix
-	var options struct {
-		Mode                 string `json:"mode,omitempty"`
-		TTL                  string `json:"ttl,omitempty"`
-		ComparisonResponseID string `json:"comparison_response_id,omitempty"`
+	if err := loss.Check(ctx, info, from, target); err != nil {
+		return nil, err
 	}
+	toOpenAI := target == types.RelayFormatOpenAI || target == types.RelayFormatOpenAIResponses
+	if !toOpenAI || options == (cacheHints{}) {
+		return nil, nil
+	}
+	return kitutil.Marshal(options)
+}
+
+// CanOmitOptions leaves unknown extensions intact on same-protocol requests.
+// Prewarming is an operation, not a hint. Reject it before considering loss.
+func CanOmitOptions(raw json.RawMessage) (bool, error) {
+	source, err := generationOptions(raw)
+	if err != nil {
+		return false, err
+	}
+	_, err = parseCacheHints(source)
+	return err == nil, nil
+}
+
+// Decode once so the effective prewarm flag follows the same last-key-wins
+// semantics as every other option, including after parameter overrides.
+func generationOptions(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	var source map[string]json.RawMessage
+	if err := kitutil.Unmarshal(raw, &source); err != nil {
+		return nil, invalidOption("prompt_cache_options", "expected an object")
+	}
+	if value, ok := source["prewarm"]; ok {
+		var prewarm *bool
+		if kitutil.Unmarshal(value, &prewarm) != nil || prewarm == nil {
+			return nil, invalidOption("prompt_cache_options.prewarm", "expected a boolean")
+		}
+		if *prewarm {
+			return nil, invalidOption("prompt_cache_options.prewarm", "prewarming cannot be converted to a generation request")
+		}
+		delete(source, "prewarm")
+	}
+	return source, nil
+}
+
+type cacheHints struct {
+	Mode                 string `json:"mode,omitempty"`
+	TTL                  string `json:"ttl,omitempty"`
+	ComparisonResponseID string `json:"comparison_response_id,omitempty"`
+}
+
+func parseCacheHints(source map[string]json.RawMessage) (cacheHints, error) {
+	var options cacheHints
 	for _, key := range slices.Sorted(maps.Keys(source)) {
 		value := source[key]
 		path := "prompt_cache_options." + key
 		switch key {
 		case "mode":
-			var mode string
-			if kitutil.Unmarshal(value, &mode) != nil || (mode != "implicit" && mode != "explicit") {
-				return nil, invalidOption(path, "expected implicit or explicit")
-			}
-			if toOpenAI {
-				options.Mode = mode
+			if kitutil.Unmarshal(value, &options.Mode) != nil || (options.Mode != "implicit" && options.Mode != "explicit") {
+				return cacheHints{}, invalidOption(path, "expected implicit or explicit")
 			}
 		case "ttl":
-			var ttl string
-			if kitutil.Unmarshal(value, &ttl) != nil || (ttl != "30m" && ttl != "12h") {
-				return nil, invalidOption(path, "expected 30m or 12h")
-			}
-			// Native Chat supports 12h on parts, not at request level.
-			opts := convmeta.OptionsOf(info)
-			longTTL := target == types.RelayFormatOpenAIResponses ||
-				target == types.RelayFormatOpenAI && (opts.OpenRouterDialect || opts.ChatCacheTTL12h)
-			if ttl == "12h" && !longTTL {
-				loss.Lose("cache_ttl_unsupported", path, "The target cannot preserve the requested cache lifetime")
-			} else if toOpenAI {
-				options.TTL = ttl
-			}
-		case "prewarm":
-			var prewarm *bool
-			if kitutil.Unmarshal(value, &prewarm) != nil || prewarm == nil {
-				return nil, invalidOption(path, "expected a boolean")
-			}
-			if *prewarm {
-				return nil, invalidOption(path, "prewarming cannot be converted to a generation request")
+			if kitutil.Unmarshal(value, &options.TTL) != nil || (options.TTL != "30m" && options.TTL != "12h") {
+				return cacheHints{}, invalidOption(path, "expected 30m or 12h")
 			}
 		case "comparison_response_id":
 			if kitutil.GetJsonType(value) == "null" {
 				continue
 			}
-			var id string
-			if kitutil.Unmarshal(value, &id) != nil || strings.TrimSpace(id) == "" {
-				return nil, invalidOption(path, "expected a response ID")
-			}
-			if target == types.RelayFormatOpenAIResponses {
-				options.ComparisonResponseID = id
-			} else {
-				loss.Lose("cache_comparison_unsupported", path, "The target cannot provide prompt cache diagnostics")
+			if kitutil.Unmarshal(value, &options.ComparisonResponseID) != nil || strings.TrimSpace(options.ComparisonResponseID) == "" {
+				return cacheHints{}, invalidOption(path, "expected a response ID")
 			}
 		default:
-			return nil, invalidOption("prompt_cache_options", fmt.Sprintf("unsupported field %q", key))
+			return cacheHints{}, invalidOption("prompt_cache_options", fmt.Sprintf("unsupported field %q", key))
 		}
 	}
-	if err := loss.Check(ctx, info, from, target); err != nil {
-		return nil, err
-	}
-	if options.Mode == "" && options.TTL == "" && options.ComparisonResponseID == "" {
-		return nil, nil
-	}
-	return kitutil.Marshal(options)
+	return options, nil
 }
 
 func invalidOption(path, reason string) error {

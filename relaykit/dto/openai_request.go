@@ -406,8 +406,14 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 // A false SupportsPromptCacheBreakpoints also covers aliases and future models,
 // so it cannot by itself justify removing client-supplied cache hints.
 func RejectsOpenAIPromptCacheBreakpoints(modelName string) bool {
+	// Earlier releases also used MMDD and MMDD-preview identifiers.
+	switch modelName {
+	case "gpt-3.5-turbo-0613", "gpt-3.5-turbo-1106", "gpt-3.5-turbo-0125", "gpt-3.5-turbo-16k-0613",
+		"gpt-4-0613", "gpt-4-32k-0613", "gpt-4-1106-preview", "gpt-4-0125-preview":
+		return true
+	}
 	for _, base := range []string{
-		"gpt-3.5-turbo", "gpt-4", "gpt-4-turbo", "gpt-4o", "gpt-4o-mini",
+		"gpt-3.5-turbo", "gpt-3.5-turbo-16k", "gpt-4", "gpt-4-32k", "gpt-4-turbo", "gpt-4o", "gpt-4o-mini",
 		"gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4.5-preview",
 		"o1", "o1-preview", "o1-mini", "o1-pro", "o3", "o3-mini", "o3-pro",
 		"o3-deep-research", "o4-mini", "o4-mini-deep-research",

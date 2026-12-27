@@ -2,7 +2,6 @@ package relayconvert
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -30,13 +29,8 @@ func OpenAIPromptCacheHintPaths(body []byte, format types.RelayFormat) ([]string
 
 	var paths []string
 	if options := ojson.GetBytesNoCopy(body, "prompt_cache_options"); options.Exists() {
-		if _, err := oaicache.ConvertOptions(context.Background(), nil, format, json.RawMessage(options.Raw)); err != nil {
-			// Never turn a prewarm into a generation. Otherwise leave unknown
-			// extensions to the upstream, as same-protocol forwarding always did.
-			if options.Get("prewarm").Bool() {
-				return nil, err
-			}
-			return nil, nil
+		if ok, err := oaicache.CanOmitOptions(json.RawMessage(options.Raw)); !ok || err != nil {
+			return nil, err
 		}
 		paths = append(paths, "prompt_cache_options")
 	}
