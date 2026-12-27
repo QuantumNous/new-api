@@ -88,6 +88,23 @@ func TestResponsesCacheOptionLoss(t *testing.T) {
 	assert.Empty(t, out.Diagnostics)
 }
 
+func TestResponsesExistingCacheOptionsStayCompatible(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatGemini} {
+		for _, mode := range []string{"implicit", "explicit"} {
+			req := &dto.OpenAIResponsesRequest{
+				Model: "target", Input: []byte(`"question"`), MaxOutputTokens: kitutil.GetPointer(uint(32)),
+				PromptCacheOptions: []byte(`{"mode":"` + mode + `","ttl":"30m"}`),
+			}
+			got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), target, req)
+			require.NoError(t, err, "%s %s", target, mode)
+			body, err := kitutil.Marshal(got.Value)
+			require.NoError(t, err)
+			assert.NotContains(t, string(body), "prompt_cache_options")
+			assert.Contains(t, string(body), "question")
+		}
+	}
+}
+
 func TestOpenAICachePrefixOrder(t *testing.T) {
 	var chat dto.GeneralOpenAIRequest
 	require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[

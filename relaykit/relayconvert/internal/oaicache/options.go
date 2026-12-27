@@ -29,6 +29,9 @@ func ConvertOptions(ctx context.Context, info convmeta.Meta, target types.RelayF
 	if target == types.RelayFormatOpenAIResponses {
 		from = types.RelayFormatOpenAI
 	}
+	// Claude and Gemini have always ignored validated Chat mode and 30m
+	// settings. Keep those requests working under strict policy as well.
+	toOpenAI := target == types.RelayFormatOpenAI || target == types.RelayFormatOpenAIResponses
 	var loss Prefix
 	var options struct {
 		Mode                 string `json:"mode,omitempty"`
@@ -44,10 +47,8 @@ func ConvertOptions(ctx context.Context, info convmeta.Meta, target types.RelayF
 			if kitutil.Unmarshal(value, &mode) != nil || (mode != "implicit" && mode != "explicit") {
 				return nil, invalidOption(path, "expected implicit or explicit")
 			}
-			if target == types.RelayFormatOpenAI || target == types.RelayFormatOpenAIResponses {
+			if toOpenAI {
 				options.Mode = mode
-			} else {
-				loss.Lose("cache_mode_unsupported", path, "The target cannot select the OpenAI cache mode")
 			}
 		case "ttl":
 			var ttl string
@@ -56,11 +57,12 @@ func ConvertOptions(ctx context.Context, info convmeta.Meta, target types.RelayF
 			}
 			// Native Chat supports 12h on parts, not at request level.
 			opts := convmeta.OptionsOf(info)
-			chatTTL := target == types.RelayFormatOpenAI && (ttl == "30m" || opts.OpenRouterDialect || opts.ChatCacheTTL12h)
-			if target == types.RelayFormatOpenAIResponses || chatTTL {
-				options.TTL = ttl
-			} else {
+			longTTL := target == types.RelayFormatOpenAIResponses ||
+				target == types.RelayFormatOpenAI && (opts.OpenRouterDialect || opts.ChatCacheTTL12h)
+			if ttl == "12h" && !longTTL {
 				loss.Lose("cache_ttl_unsupported", path, "The target cannot preserve the requested cache lifetime")
+			} else if toOpenAI {
+				options.TTL = ttl
 			}
 		case "prewarm":
 			var prewarm *bool
