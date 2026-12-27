@@ -312,9 +312,10 @@ func (o *geminiInlineOutput) observeWithStreamMeta(response *dto.GeminiChatRespo
 			if !hasMeta {
 				meta, hasMeta = streamMeta[geminiPartKey{candidate: candidateIdx, part: partIdx}]
 			}
+			useMeta := hasMeta && meta.compacted
 			if strings.HasPrefix(mediaType, "image/") {
 				nonEmpty := strings.TrimSpace(part.InlineData.Data) != ""
-				if hasMeta {
+				if useMeta {
 					nonEmpty = meta.nonEmpty
 				}
 				if nonEmpty {
@@ -325,7 +326,7 @@ func (o *geminiInlineOutput) observeWithStreamMeta(response *dto.GeminiChatRespo
 				}
 				continue
 			}
-			if hasMeta {
+			if useMeta {
 				if meta.pcmValid && meta.pcmDecodedLen > 0 {
 					o.audio += geminiPCMDurationFromLen(mediaType, params, meta.pcmDecodedLen)
 				}

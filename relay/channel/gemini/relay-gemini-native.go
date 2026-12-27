@@ -137,7 +137,7 @@ func handleStreamingGeminiTextGeneration(c *gin.Context, info *relaycommon.Relay
 		}
 		if readErr != nil {
 			if headersWritten && writeErr == nil && compactor.invalidJSON == nil && len(compactor.stack) == 0 && !compactor.inString {
-				trimmed := bytes.TrimSpace(compactor.compact.Bytes())
+				trimmed := bytes.Trim(compactor.compact.Bytes(), " \t\r\n")
 				if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
 					var geminiResponse dto.GeminiChatResponse
 					if err := common.DecodeJsonBody(bytes.NewReader(trimmed), &geminiResponse); err == nil {
@@ -168,6 +168,7 @@ type geminiPartKey struct {
 }
 
 type geminiInlineDataMeta struct {
+	compacted     bool
 	nonEmpty      bool
 	pcmValid      bool
 	pcmDecodedLen int64
@@ -345,6 +346,7 @@ type geminiStreamCompactor struct {
 	readingKey    bool
 	skippingData  bool
 	keyOverflow   bool
+	keyHasEscape  bool
 	keyBuf        []byte
 	skipNonEmpty  bool
 	utf8Buf       [4]byte
@@ -575,14 +577,26 @@ func (s *geminiStreamCompactor) write(p []byte) {
 		if s.inString {
 			if s.escaped {
 				s.escaped = false
-				if s.readingKey {
-					s.keyOverflow = true
+				if s.readingKey && !s.keyOverflow {
+					if len(s.keyBuf) < 128 {
+						s.keyBuf = append(s.keyBuf, ch)
+					} else {
+						s.keyOverflow = true
+					}
 				}
 				i++
 				continue
 			}
 			if ch == '\\' {
 				s.escaped = true
+				if s.readingKey && !s.keyOverflow {
+					s.keyHasEscape = true
+					if len(s.keyBuf) < 128 {
+						s.keyBuf = append(s.keyBuf, ch)
+					} else {
+						s.keyOverflow = true
+					}
+				}
 				i++
 				continue
 			}
@@ -590,17 +604,29 @@ func (s *geminiStreamCompactor) write(p []byte) {
 				if n := len(s.stack); n > 0 && s.readingKey {
 					if s.keyOverflow {
 						s.stack[n-1].key = ""
+					} else if s.keyHasEscape {
+						quoted := make([]byte, 0, len(s.keyBuf)+2)
+						quoted = append(quoted, '"')
+						quoted = append(quoted, s.keyBuf...)
+						quoted = append(quoted, '"')
+						var decoded string
+						if err := common.Unmarshal(quoted, &decoded); err == nil {
+							s.stack[n-1].key = decoded
+						} else {
+							s.stack[n-1].key = ""
+						}
 					} else {
 						s.stack[n-1].key = string(s.keyBuf)
 					}
 				}
 				s.readingKey = false
+				s.keyHasEscape = false
 				s.inString = false
 				i++
 				continue
 			}
 			if s.readingKey && !s.keyOverflow {
-				if len(s.keyBuf) < 64 {
+				if len(s.keyBuf) < 128 {
 					s.keyBuf = append(s.keyBuf, ch)
 				} else {
 					s.keyOverflow = true
@@ -618,6 +644,7 @@ func (s *geminiStreamCompactor) write(p []byte) {
 				if top.expectKey {
 					s.readingKey = true
 					s.keyOverflow = false
+					s.keyHasEscape = false
 					s.keyBuf = s.keyBuf[:0]
 				} else if top.inInlineData && top.key == "data" {
 					s.compact.Write(p[start : i+1])
@@ -711,6 +738,7 @@ func (s *geminiStreamCompactor) recordInlineMeta() {
 		s.inlineMeta = make(map[geminiPartKey]geminiInlineDataMeta)
 	}
 	s.inlineMeta[geminiPartKey{candidate: top.candidate, part: top.part, snake: top.isSnakeData}] = geminiInlineDataMeta{
+		compacted:     true,
 		nonEmpty:      s.skipNonEmpty,
 		pcmValid:      valid,
 		pcmDecodedLen: decodedLen,
