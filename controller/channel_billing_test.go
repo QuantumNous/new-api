@@ -234,8 +234,13 @@ func TestResolveMoonshotBalanceEndpoint(t *testing.T) {
 func TestUpdateChannelMoonshotBalanceRespectsBaseURL(t *testing.T) {
 	setupSub2APIBalanceTest(t)
 	origPrice := operation_setting.Price
-	operation_setting.Price = 7.3
-	t.Cleanup(func() { operation_setting.Price = origPrice })
+	origRate := operation_setting.USDExchangeRate
+	operation_setting.Price = 9.9
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() {
+		operation_setting.Price = origPrice
+		operation_setting.USDExchangeRate = origRate
+	})
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v1/users/me/balance", r.URL.Path)

@@ -439,7 +439,7 @@ func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
 	if !response.Status || response.Code != 0 {
 		return 0, fmt.Errorf("failed to update moonshot balance, status: %v, code: %d, scode: %s", response.Status, response.Code, response.Scode)
 	}
-	availableBalanceUsd, err := convertMoonshotBalanceToUSD(response.Data.AvailableBalance, isUSD, operation_setting.Price)
+	availableBalanceUsd, err := convertMoonshotBalanceToUSD(response.Data.AvailableBalance, isUSD, operation_setting.USDExchangeRate)
 	if err != nil {
 		return 0, err
 	}
