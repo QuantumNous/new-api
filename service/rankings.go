@@ -199,7 +199,7 @@ func buildRankingsSnapshot(config rankingPeriodConfig, now time.Time) (*Rankings
 		}
 	}
 
-	meta := buildRankingModelMeta()
+	meta := buildRankingModelMeta(currentTotals, previousTotals)
 	totalTokens := sumRankingTokens(currentTotals)
 	previousRankByModel := rankingRankMap(previousTotals)
 	previousTokensByModel := rankingTokenMap(previousTotals)
@@ -234,7 +234,7 @@ func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (i
 	return previousStart, previousEnd
 }
 
-func buildRankingModelMeta() map[string]rankingModelMeta {
+func buildRankingModelMeta(periods ...[]model.RankingQuotaTotal) map[string]rankingModelMeta {
 	vendorByID := make(map[int]model.PricingVendor)
 	for _, vendor := range model.GetVendors() {
 		vendorByID[vendor.ID] = vendor
@@ -250,6 +250,19 @@ func buildRankingModelMeta() map[string]rankingModelMeta {
 			item.vendor = pricing.OwnerBy
 		}
 		meta[pricing.ModelName] = item
+	}
+
+	var missing []string
+	for _, totals := range periods {
+		for _, row := range totals {
+			if _, ok := meta[row.ModelName]; !ok {
+				missing = append(missing, row.ModelName)
+				meta[row.ModelName] = rankingModelMeta{vendor: rankingUnknownVendor}
+			}
+		}
+	}
+	for name, vendor := range model.ResolveModelVendors(missing) {
+		meta[name] = rankingModelMeta{vendor: vendor.Name, vendorIcon: vendor.Icon}
 	}
 	return meta
 }

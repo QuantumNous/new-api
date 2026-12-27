@@ -65,6 +65,7 @@ type PricingVendor struct {
 
 var (
 	pricingMap           []Pricing
+	pricingMetadata      []Model
 	vendorsList          []PricingVendor
 	supportedEndpointMap map[string]common.EndpointInfo
 	lastGetPricingTime   time.Time
@@ -100,6 +101,7 @@ func InvalidatePricingCache() {
 	defer updatePricingLock.Unlock()
 
 	pricingMap = nil
+	pricingMetadata = nil
 	vendorsList = nil
 	lastGetPricingTime = time.Time{}
 }
@@ -111,6 +113,32 @@ func GetVendors() []PricingVendor {
 		GetPricing()
 	}
 	return vendorsList
+}
+
+// ResolveModelVendors applies the catalog rules even when a model is hidden
+// or has no enabled channel. Default vendors stay local to this lookup.
+func ResolveModelVendors(names []string) map[string]*Vendor {
+	if len(names) == 0 {
+		return nil
+	}
+	updatePricingLock.Lock()
+	records, vendors := pricingMetadata, vendorsList
+	updatePricingLock.Unlock()
+
+	byID := make(map[int]*Vendor, len(vendors))
+	for _, v := range vendors {
+		byID[v.ID] = &Vendor{Id: v.ID, Name: v.Name, Icon: v.Icon}
+	}
+	resolved := resolveModelMetadata(records, names)
+	initDefaultVendorMapping(resolved, byID, names)
+
+	result := make(map[string]*Vendor, len(names))
+	for _, name := range names {
+		if vendor := byID[resolved[name].VendorID]; vendor != nil {
+			result[name] = vendor
+		}
+	}
+	return result
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -239,7 +267,8 @@ func updatePricing() {
 	}
 
 	// 初始化默认供应商映射
-	initDefaultVendorMapping(metaMap, vendorMap, enableAbilities)
+	initDefaultVendorMapping(metaMap, vendorMap, names)
+	pricingMetadata = allMeta
 
 	// 构建对前端友好的供应商列表
 	vendorsList = make([]PricingVendor, 0, len(vendorMap))
