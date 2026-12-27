@@ -244,6 +244,102 @@ func TestChatResponsesCacheRefusal(t *testing.T) {
 	}
 }
 
+func TestResponsesToolMediaCacheBoundary(t *testing.T) {
+	const marked = `{"type":"input_text","text":"fixed","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}}`
+	const image = `{"type":"input_image","image_url":"https://example.test/a.png"}`
+	const file = `{"type":"input_file","file_id":"file_1"}`
+	const tool = `{"type":"function_call_output","call_id":"a","output":[`
+	const custom = `{"type":"custom_tool_call_output","call_id":"b","output":[`
+
+	t.Run("keep text boundary before media and keep tools together", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAIResponses, tool+marked+`,{"type":"input_text","text":"tail"},`+image+","+file+`]},`+custom+`{"type":"input_text","text":"ok"}]}`)
+		got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAI, req)
+		require.NoError(t, err)
+		assert.Empty(t, got.Diagnostics)
+		wire, err := kitutil.Marshal(got.Value.(*dto.GeneralOpenAIRequest).Messages)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[
+			{"role":"tool","tool_call_id":"a","content":[{"type":"text","text":"fixed","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},{"type":"text","text":"tail"}]},
+			{"role":"tool","tool_call_id":"b","content":"ok"},
+			{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/a.png"}},{"type":"file","file":{"file_id":"file_1"}}]}
+		]`, string(wire))
+	})
+
+	t.Run("do not drop a missing file after the marker", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAIResponses, tool+marked+","+image+`,{"type":"input_file"}]}`)
+		_, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAI, req)
+		var loss *types.ConversionLossError
+		require.ErrorAs(t, err, &loss)
+		require.Len(t, loss.Diagnostics, 1)
+		assert.Equal(t, "unsupported_media_type", loss.Diagnostics[0].Code)
+		assert.Equal(t, "input[0].output[2]", loss.Diagnostics[0].Path)
+	})
+
+	for _, tc := range []struct{ name, history, path string }{
+		{"media before marker", tool + image + "," + marked + `]}`, "input[0].output[1]"},
+		{"second marker crosses media", custom + marked + "," + file + "," + marked + `]}`, "input[0].output[2]"},
+		{"previous tool media", tool + image + `]},` + custom + marked + `]}`, "input[1].output[0]"},
+		{"later marker after media moved", tool + marked + "," + image + `,{"type":"input_text","text":"tail"}]},{"role":"user","content":[` + marked + `]}`, "input[1].content[0]"},
+		{"marker on tool image", tool + `{"type":"input_image","image_url":"https://example.test/a.png","prompt_cache_breakpoint":{"mode":"explicit"}}]}`, "input[0].output[0]"},
+		{"unknown part cannot stringify marker", tool + marked + `,{"type":"record"}]}`, "input[0].output[0]"},
+		{"previous file omitted", `{"role":"user","content":[{"type":"input_file"}]},` + tool + marked + `]}`, "input[1].output[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cacheHistory(t, types.RelayFormatOpenAIResponses, tc.history)
+			_, err := ConvertRequest(t.Context(), cacheMeta(""), types.RelayFormatOpenAI, req)
+			var loss *types.ConversionLossError
+			require.ErrorAs(t, err, &loss)
+			require.Len(t, loss.Diagnostics, 1)
+			d := loss.Diagnostics[0]
+			assert.Equal(t, tc.path+".prompt_cache_breakpoint", d.Path)
+			assert.Equal(t, types.ConversionDiagnosticError, d.Severity)
+			assert.Equal(t, types.RelayFormat(types.RelayFormatOpenAIResponses), d.From)
+			assert.Equal(t, types.RelayFormatOpenAI, d.To)
+		})
+	}
+}
+
+func TestChatResponsesInstructionMedia(t *testing.T) {
+	const image = `{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}`
+	const user = `{"role":"user","content":"run"}`
+	for _, tc := range []struct{ name, message, path, instructions string }{
+		{"system image only", `{"role":"system","content":[` + image + `]}`, "messages[0].content[0]", ""},
+		{"developer media between texts", `{"role":"developer","content":[{"type":"text","text":"first"},{"type":"file","file":{"file_id":"file_1"}},{"type":"text","text":"last"}]}`, "messages[0].content[1]", `"first\nlast"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cacheHistory(t, types.RelayFormatOpenAI, tc.message+","+user).(*dto.GeneralOpenAIRequest)
+			req.PromptCacheKey = "key"
+			for _, policy := range []types.ConversionLossPolicy{"", types.ConversionLossPolicySafe, types.ConversionLossPolicyStrict} {
+				got, err := ConvertRequest(t.Context(), cacheMeta(policy), types.RelayFormatOpenAIResponses, req)
+				if policy == types.ConversionLossPolicyStrict {
+					var loss *types.ConversionLossError
+					require.ErrorAs(t, err, &loss)
+					require.Len(t, loss.Diagnostics, 1)
+					assert.Equal(t, tc.path, loss.Diagnostics[0].Path)
+					continue
+				}
+				require.NoError(t, err)
+				out := got.Value.(*dto.OpenAIResponsesRequest)
+				assert.Equal(t, tc.instructions, string(out.Instructions))
+				assert.JSONEq(t, "["+user+"]", string(out.Input))
+				require.Len(t, got.Diagnostics, 1)
+				assert.Equal(t, "unsupported_content_part", got.Diagnostics[0].Code)
+				assert.Equal(t, tc.path, got.Diagnostics[0].Path)
+			}
+		})
+	}
+
+	t.Run("marked history retains structured instructions", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAI, `{"role":"system","content":[`+image+`]},{"role":"user","content":[{"type":"text","text":"run","prompt_cache_breakpoint":{"mode":"explicit"}}]}`)
+		got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
+		require.NoError(t, err)
+		assert.Empty(t, got.Diagnostics)
+		out := got.Value.(*dto.OpenAIResponsesRequest)
+		assert.Empty(t, out.Instructions)
+		assert.JSONEq(t, `[{"role":"system","content":[{"type":"input_image","image_url":"https://example.test/a.png","detail":"auto"}]},{"role":"user","content":[{"type":"input_text","text":"run","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(out.Input))
+	})
+}
+
 func TestChatResponsesCachePrefix(t *testing.T) {
 	const marked = `{"role":"user","content":[{"type":"text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}`
 	const unknown = `{"role":"assistant","content":[{"type":"text","text":"kept"},{"type":"future"}]}`

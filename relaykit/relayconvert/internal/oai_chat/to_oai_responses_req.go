@@ -194,13 +194,18 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 				continue
 			}
 			var sb strings.Builder
-			for _, part := range parts {
-				if part.Type == dto.ContentTypeText && strings.TrimSpace(part.Text) != "" {
-					if sb.Len() > 0 {
-						sb.WriteString("\n")
-					}
-					sb.WriteString(part.Text)
+			for i, part := range parts {
+				if part.Type != dto.ContentTypeText {
+					loss.Lose("unsupported_content_part", fmt.Sprintf("messages[%d].content[%d]", index, i), "Responses instructions only carry text")
+					continue
 				}
+				if strings.TrimSpace(part.Text) == "" {
+					continue
+				}
+				if sb.Len() > 0 {
+					sb.WriteString("\n")
+				}
+				sb.WriteString(part.Text)
 			}
 			if s := strings.TrimSpace(sb.String()); s != "" {
 				instructionsParts = append(instructionsParts, s)
