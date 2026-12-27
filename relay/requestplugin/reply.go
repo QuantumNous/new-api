@@ -116,6 +116,29 @@ func Reply(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInfo
 	return writer.finish
 }
 
+// HasReplyCheck reports whether the current attempt has a replyWriter mounted
+// in c.Writer's unwrap chain. Non-SSE streaming passthrough paths use this to
+// fall back to buffered writes with Content-Length so whole-body reply checks
+// avoid repeated O(N^2) prefix validation and never release partial JSON on a
+// mid-stream upstream read error.
+func HasReplyCheck(c *gin.Context) bool {
+	if c == nil || c.Writer == nil {
+		return false
+	}
+	var w http.ResponseWriter = c.Writer
+	for w != nil {
+		if _, ok := w.(*replyWriter); ok {
+			return true
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = unwrapper.Unwrap()
+	}
+	return false
+}
+
 // replyTarget is one instance of a reply check and what it did over the whole
 // answer, which the steps and the record show once.
 type replyTarget struct {

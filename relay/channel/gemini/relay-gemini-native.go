@@ -3,16 +3,22 @@ package gemini
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
+	"unsafe"
 
+	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -34,6 +40,9 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 
 func shouldBufferGeminiNativeResponse(c *gin.Context, resp *http.Response) bool {
 	if common.DebugEnabled || c == nil || c.Writer == nil || resp == nil || resp.Body == nil {
+		return true
+	}
+	if requestplugin.HasReplyCheck(c) {
 		return true
 	}
 	if resp.Header != nil && resp.Header.Get("Content-Encoding") != "" {
@@ -65,6 +74,16 @@ func handleStreamingGeminiTextGeneration(c *gin.Context, info *relaycommon.Relay
 	buf := make([]byte, geminiStreamCopyBufSize)
 	headersWritten := false
 	var writeErr error
+	var writeBudget helper.StreamWriteBudget
+	rc := http.NewResponseController(c.Writer)
+	deadlineSupported := true
+	deadlineApplied := false
+	flushErrorSupported := true
+	defer func() {
+		if deadlineApplied && writeErr == nil {
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+	}()
 
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -88,9 +107,26 @@ func handleStreamingGeminiTextGeneration(c *gin.Context, info *relaycommon.Relay
 				headersWritten = true
 			}
 			if writeErr == nil {
+				if deadlineSupported {
+					if err := rc.SetWriteDeadline(writeBudget.Deadline(time.Now(), len(chunk))); err == nil {
+						deadlineApplied = true
+					} else if errors.Is(err, http.ErrNotSupported) {
+						deadlineSupported = false
+					}
+				}
 				if _, err := c.Writer.Write(chunk); err != nil {
 					writeErr = err
 					logger.LogError(c, common.LogText("failed to copy response body: %s", err.Error()))
+				} else if flushErrorSupported {
+					if err := rc.Flush(); err != nil {
+						if errors.Is(err, http.ErrNotSupported) {
+							flushErrorSupported = false
+							c.Writer.Flush()
+						} else {
+							writeErr = err
+							logger.LogError(c, common.LogText("failed to flush response body: %s", err.Error()))
+						}
+					}
 				} else {
 					c.Writer.Flush()
 				}
@@ -100,6 +136,19 @@ func handleStreamingGeminiTextGeneration(c *gin.Context, info *relaycommon.Relay
 			break
 		}
 		if readErr != nil {
+			if headersWritten && writeErr == nil && compactor.invalidJSON == nil && len(compactor.stack) == 0 && !compactor.inString {
+				trimmed := bytes.TrimSpace(compactor.compact.Bytes())
+				if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+					var geminiResponse dto.GeminiChatResponse
+					if err := common.DecodeJsonBody(bytes.NewReader(trimmed), &geminiResponse); err == nil {
+						var grounding geminiGroundingCounter
+						observeGeminiResponse(c, info, &geminiResponse, trimmed, &grounding)
+						usage := buildUsageFromGeminiResponseWithStreamMeta(c, info, &geminiResponse, compactor.inlineMeta)
+						logger.LogWarn(c, common.LogText("upstream read error after delivering complete Gemini response: %s", readErr.Error()))
+						return &usage, nil
+					}
+				}
+			}
 			return nil, types.NewOpenAIError(readErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 	}
@@ -130,28 +179,29 @@ type geminiJSONFrame struct {
 	key          string
 	index        int
 	isCandidates bool
+	isCandidate  bool
+	isContent    bool
 	isParts      bool
 	isPart       bool
 	inInlineData bool
 	isSnakeData  bool
-	isImageMime  bool
 	candidate    int
 	part         int
 }
 
-var base64DataByteTable = func() [256]bool {
-	var t [256]bool
+var base64DataByteTable = func() [256]byte {
+	var t [256]byte
 	for c := byte('A'); c <= 'Z'; c++ {
-		t[c] = true
+		t[c] = 1
 	}
 	for c := byte('a'); c <= 'z'; c++ {
-		t[c] = true
+		t[c] = 1
 	}
 	for c := byte('0'); c <= '9'; c++ {
-		t[c] = true
+		t[c] = 1
 	}
-	t['+'] = true
-	t['/'] = true
+	t['+'] = 1
+	t['/'] = 1
 	return t
 }()
 
@@ -171,7 +221,7 @@ func (b *streamingBase64Counter) addByte(ch byte) {
 	if !b.valid {
 		return
 	}
-	if base64DataByteTable[ch] {
+	if base64DataByteTable[ch] != 0 {
 		if b.padLen > 0 {
 			b.valid = false
 			return
@@ -197,14 +247,40 @@ func (b *streamingBase64Counter) addPlain(plain []byte) error {
 	valid := b.valid
 	dataLen := b.dataLen
 	padLen := b.padLen
-	for _, ch := range plain {
+	if valid && padLen == 0 && len(plain) >= 64 {
+		prefixLen := len(plain) &^ 3
+		if prefixLen >= 4 && plain[prefixLen-1] == '=' {
+			prefixLen -= 4
+		}
+		if prefixLen >= 64 {
+			decodedLen, err := base64.RawStdEncoding.ValidateString(unsafe.String(unsafe.SliceData(plain), prefixLen))
+			if err == nil && decodedLen == (prefixLen/4)*3 {
+				dataLen += int64(prefixLen)
+				plain = plain[prefixLen:]
+			}
+		}
+	}
+	for i, ch := range plain {
 		if ch < 0x20 {
 			return fmt.Errorf("invalid control character 0x%02x in inlineData.data", ch)
 		}
 		if !valid {
-			continue
+			rest := plain[i+1:]
+			for len(rest) >= 8 {
+				w := binary.LittleEndian.Uint64(rest)
+				if (w-0x2020202020202020)&^w&0x8080808080808080 != 0 {
+					break
+				}
+				rest = rest[8:]
+			}
+			for _, rch := range rest {
+				if rch < 0x20 {
+					return fmt.Errorf("invalid control character 0x%02x in inlineData.data", rch)
+				}
+			}
+			break
 		}
-		if base64DataByteTable[ch] {
+		if base64DataByteTable[ch] != 0 {
 			if padLen > 0 {
 				valid = false
 				continue
@@ -267,12 +343,12 @@ type geminiStreamCompactor struct {
 	inString      bool
 	escaped       bool
 	readingKey    bool
-	readingMime   bool
 	skippingData  bool
-	skipImageOnly bool
 	keyOverflow   bool
 	keyBuf        []byte
 	skipNonEmpty  bool
+	utf8Buf       [4]byte
+	utf8Len       int
 	unicodeLeft   int
 	unicodeVal    rune
 	highSurrogate rune
@@ -280,15 +356,74 @@ type geminiStreamCompactor struct {
 }
 
 func (s *geminiStreamCompactor) observeDecodedRune(r rune) {
+	s.flushPendingUTF8()
 	if !unicode.IsSpace(r) {
 		s.skipNonEmpty = true
 	}
-	if !s.skipImageOnly {
-		if r >= 0 && r < 128 {
-			s.b64.addByte(byte(r))
-		} else {
-			s.b64.valid = false
+	if r >= 0 && r < 128 {
+		s.b64.addByte(byte(r))
+	} else {
+		s.b64.valid = false
+	}
+}
+
+func (s *geminiStreamCompactor) flushPendingUTF8() {
+	if s.utf8Len > 0 {
+		s.utf8Len = 0
+		s.skipNonEmpty = true
+	}
+}
+
+func (s *geminiStreamCompactor) scanPlainWhitespace(plain []byte) {
+	j := 0
+	if s.utf8Len > 0 {
+		for j < len(plain) && s.utf8Len < len(s.utf8Buf) {
+			ch := plain[j]
+			if ch < 0x80 {
+				s.utf8Len = 0
+				s.skipNonEmpty = true
+				return
+			}
+			s.utf8Buf[s.utf8Len] = ch
+			s.utf8Len++
+			j++
+			if utf8.FullRune(s.utf8Buf[:s.utf8Len]) {
+				r, size := utf8.DecodeRune(s.utf8Buf[:s.utf8Len])
+				s.utf8Len = 0
+				if (r == utf8.RuneError && size == 1) || !unicode.IsSpace(r) {
+					s.skipNonEmpty = true
+					return
+				}
+				break
+			}
 		}
+		if s.utf8Len > 0 {
+			return
+		}
+	}
+	for j < len(plain) {
+		ch := plain[j]
+		if ch < 0x80 {
+			if ch == ' ' {
+				j++
+				continue
+			}
+			if ch < 0x20 {
+				return
+			}
+			s.skipNonEmpty = true
+			return
+		}
+		if !utf8.FullRune(plain[j:]) {
+			s.utf8Len = copy(s.utf8Buf[:], plain[j:])
+			return
+		}
+		r, size := utf8.DecodeRune(plain[j:])
+		if (r == utf8.RuneError && size == 1) || !unicode.IsSpace(r) {
+			s.skipNonEmpty = true
+			return
+		}
+		j += size
 	}
 }
 
@@ -301,6 +436,7 @@ func (s *geminiStreamCompactor) flushPendingSurrogate() {
 }
 
 func (s *geminiStreamCompactor) write(p []byte) {
+	quotePos, slashPos := -1, -1
 	start := 0
 	for i := 0; i < len(p); {
 		if s.inString && s.skippingData {
@@ -382,63 +518,30 @@ func (s *geminiStreamCompactor) write(p []byte) {
 				start = i
 				continue
 			}
+			if quotePos < i {
+				if idx := bytes.IndexByte(p[i:], '"'); idx >= 0 {
+					quotePos = i + idx
+				} else {
+					quotePos = len(p)
+				}
+			}
+			if slashPos < i {
+				if idx := bytes.IndexByte(p[i:], '\\'); idx >= 0 {
+					slashPos = i + idx
+				} else {
+					slashPos = len(p)
+				}
+			}
 			rem := p[i:]
-			quoteIdx := bytes.IndexByte(rem, '"')
-			slashIdx := bytes.IndexByte(rem, '\\')
-			end := len(rem)
-			if quoteIdx >= 0 && quoteIdx < end {
-				end = quoteIdx
-			}
-			if slashIdx >= 0 && slashIdx < end {
-				end = slashIdx
-			}
+			end := min(quotePos, slashPos) - i
 			if end > 0 {
 				plain := rem[:end]
 				s.flushPendingSurrogate()
-				if s.skipImageOnly {
-					if !s.skipNonEmpty {
-						for j, ch := range plain {
-							if ch < 0x20 {
-								if s.invalidJSON == nil {
-									s.invalidJSON = fmt.Errorf("invalid control character 0x%02x in inlineData.data", ch)
-								}
-								plain = nil
-								break
-							}
-							if ch != ' ' {
-								s.skipNonEmpty = true
-								plain = plain[j+1:]
-								break
-							}
-						}
-					}
-					if s.invalidJSON == nil {
-						for len(plain) >= 8 {
-							w := binary.LittleEndian.Uint64(plain)
-							if (w-0x2020202020202020)&^w&0x8080808080808080 != 0 {
-								break
-							}
-							plain = plain[8:]
-						}
-						for _, ch := range plain {
-							if ch < 0x20 {
-								s.invalidJSON = fmt.Errorf("invalid control character 0x%02x in inlineData.data", ch)
-								break
-							}
-						}
-					}
-				} else {
-					if !s.skipNonEmpty {
-						for _, ch := range plain {
-							if ch != ' ' {
-								s.skipNonEmpty = true
-								break
-							}
-						}
-					}
-					if err := s.b64.addPlain(plain); err != nil && s.invalidJSON == nil {
-						s.invalidJSON = err
-					}
+				if !s.skipNonEmpty {
+					s.scanPlainWhitespace(plain)
+				}
+				if err := s.b64.addPlain(plain); err != nil && s.invalidJSON == nil {
+					s.invalidJSON = err
 				}
 				i += end
 				start = i
@@ -448,11 +551,13 @@ func (s *geminiStreamCompactor) write(p []byte) {
 			}
 			ch := p[i]
 			if ch == '\\' {
+				s.flushPendingUTF8()
 				s.escaped = true
 				i++
 				start = i
 				continue
 			}
+			s.flushPendingUTF8()
 			s.flushPendingSurrogate()
 			if s.skipNonEmpty {
 				s.compact.WriteByte('x')
@@ -461,7 +566,6 @@ func (s *geminiStreamCompactor) write(p []byte) {
 			s.recordInlineMeta()
 			s.inString = false
 			s.skippingData = false
-			s.skipImageOnly = false
 			i++
 			start = i
 			continue
@@ -471,7 +575,7 @@ func (s *geminiStreamCompactor) write(p []byte) {
 		if s.inString {
 			if s.escaped {
 				s.escaped = false
-				if s.readingKey || s.readingMime {
+				if s.readingKey {
 					s.keyOverflow = true
 				}
 				i++
@@ -483,24 +587,19 @@ func (s *geminiStreamCompactor) write(p []byte) {
 				continue
 			}
 			if ch == '"' {
-				if n := len(s.stack); n > 0 {
-					if s.readingKey {
-						if s.keyOverflow {
-							s.stack[n-1].key = ""
-						} else {
-							s.stack[n-1].key = string(s.keyBuf)
-						}
-					} else if s.readingMime && !s.keyOverflow {
-						s.stack[n-1].isImageMime = bytes.HasPrefix(s.keyBuf, []byte("image/"))
+				if n := len(s.stack); n > 0 && s.readingKey {
+					if s.keyOverflow {
+						s.stack[n-1].key = ""
+					} else {
+						s.stack[n-1].key = string(s.keyBuf)
 					}
 				}
 				s.readingKey = false
-				s.readingMime = false
 				s.inString = false
 				i++
 				continue
 			}
-			if (s.readingKey || s.readingMime) && !s.keyOverflow {
+			if s.readingKey && !s.keyOverflow {
 				if len(s.keyBuf) < 64 {
 					s.keyBuf = append(s.keyBuf, ch)
 				} else {
@@ -520,15 +619,11 @@ func (s *geminiStreamCompactor) write(p []byte) {
 					s.readingKey = true
 					s.keyOverflow = false
 					s.keyBuf = s.keyBuf[:0]
-				} else if top.inInlineData && (top.key == "mimeType" || top.key == "mime_type") {
-					s.readingMime = true
-					s.keyOverflow = false
-					s.keyBuf = s.keyBuf[:0]
 				} else if top.inInlineData && top.key == "data" {
 					s.compact.Write(p[start : i+1])
 					s.skippingData = true
-					s.skipImageOnly = top.isImageMime
 					s.skipNonEmpty = false
+					s.utf8Len = 0
 					s.unicodeLeft = 0
 					s.unicodeVal = 0
 					s.highSurrogate = 0
@@ -540,17 +635,25 @@ func (s *geminiStreamCompactor) write(p []byte) {
 			frame := geminiJSONFrame{isObject: true, expectKey: true, candidate: -1, part: -1}
 			if n := len(s.stack); n > 0 {
 				parent := &s.stack[n-1]
-				frame.candidate = parent.candidate
-				frame.part = parent.part
 				if parent.isCandidates {
+					frame.isCandidate = true
 					frame.candidate = parent.index
-					frame.part = -1
+				} else if parent.isCandidate && parent.key == "content" {
+					frame.isContent = true
+					frame.candidate = parent.candidate
 				} else if parent.isParts {
-					frame.part = parent.index
 					frame.isPart = true
+					frame.candidate = parent.candidate
+					frame.part = parent.index
 				} else if parent.isPart && (parent.key == "inlineData" || parent.key == "inline_data") {
 					frame.inInlineData = true
 					frame.isSnakeData = parent.key == "inline_data"
+					frame.candidate = parent.candidate
+					frame.part = parent.part
+					if s.inlineMeta == nil {
+						s.inlineMeta = make(map[geminiPartKey]geminiInlineDataMeta)
+					}
+					s.inlineMeta[geminiPartKey{candidate: frame.candidate, part: frame.part, snake: frame.isSnakeData}] = geminiInlineDataMeta{}
 				}
 			}
 			s.stack = append(s.stack, frame)
@@ -562,12 +665,11 @@ func (s *geminiStreamCompactor) write(p []byte) {
 			frame := geminiJSONFrame{isObject: false, candidate: -1, part: -1}
 			if n := len(s.stack); n > 0 {
 				parent := &s.stack[n-1]
-				frame.candidate = parent.candidate
-				frame.part = parent.part
-				if parent.isObject && parent.key == "candidates" && n == 1 {
+				if parent.isObject && n == 1 && parent.key == "candidates" {
 					frame.isCandidates = true
-				} else if parent.isObject && parent.key == "parts" && n >= 2 && s.stack[n-2].key == "content" {
+				} else if parent.isContent && parent.key == "parts" {
 					frame.isParts = true
+					frame.candidate = parent.candidate
 				}
 			}
 			s.stack = append(s.stack, frame)

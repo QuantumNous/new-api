@@ -1474,6 +1474,333 @@ func TestGeminiTextGenerationStreamingPreservesBytesAndBilling(t *testing.T) {
 	})
 }
 
+type deadlineTestHTTPWriter struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *deadlineTestHTTPWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
+}
+
+type deadlineGinWriter struct {
+	gin.ResponseWriter
+	base *deadlineTestHTTPWriter
+}
+
+func (w *deadlineGinWriter) Header() http.Header         { return w.base.Header() }
+func (w *deadlineGinWriter) WriteHeader(code int)        { w.base.WriteHeader(code) }
+func (w *deadlineGinWriter) Write(p []byte) (int, error) { return w.base.Write(p) }
+func (w *deadlineGinWriter) Flush()                      { w.base.Flush() }
+func (w *deadlineGinWriter) Unwrap() http.ResponseWriter { return w.base }
+
+func TestGeminiTextGenerationStreamingReviewFixes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	pcmPayload := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x01, 0x00}, 24000)) // 1s at 24kHz mono 16-bit
+
+	newInfo := func(withImageBilling bool) *relaycommon.RelayInfo {
+		info := &relaycommon.RelayInfo{
+			RelayMode:   relaymode.RelayModeGemini,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"},
+		}
+		if withImageBilling {
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+				BillingMode: "tiered_expr", EstimatedImageCount: new(1),
+			}
+		}
+		return info
+	}
+
+	t.Run("applies and clears write deadline via ResponseController", func(t *testing.T) {
+		body := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+		base := &deadlineTestHTTPWriter{ResponseRecorder: httptest.NewRecorder()}
+		c, _ := gin.CreateTestContext(base.ResponseRecorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-test:generateContent", nil)
+		c.Writer = &deadlineGinWriter{ResponseWriter: c.Writer, base: base}
+
+		before := time.Now()
+		usage, apiErr := handleStreamingGeminiTextGeneration(c, newInfo(false), &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.GreaterOrEqual(t, len(base.deadlines), 2)
+		assert.False(t, base.deadlines[0].Before(before.Add(30*time.Second)))
+		assert.True(t, base.deadlines[len(base.deadlines)-1].IsZero())
+		assert.Equal(t, body, base.Body.String())
+	})
+
+	t.Run("settles complete JSON delivered before unexpected EOF and rejects truncated or trailing garbage", func(t *testing.T) {
+		complete := `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"QUJDRA=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":0,"totalTokenCount":5}}`
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-test:generateContent", nil)
+		info := newInfo(true)
+		usage, apiErr := handleStreamingGeminiTextGeneration(c, info, &http.Response{
+			StatusCode: http.StatusOK,
+			Body: &chunkedTestReader{
+				chunks:    [][]byte{[]byte(complete)},
+				failAfter: 1,
+				failErr:   io.ErrUnexpectedEOF,
+			},
+		})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Equal(t, 1400, usage.CompletionTokens)
+		require.NotNil(t, info.BillingImageCount)
+		assert.Equal(t, 1, *info.BillingImageCount)
+		assert.Equal(t, complete, rec.Body.String())
+
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{"truncated object", `{"candidates":[{"content":{"parts":[{"text":"hi"}]}}`},
+			{"trailing garbage", complete + `garbage`},
+			{"multiple json objects", complete + complete},
+		} {
+			badRec := httptest.NewRecorder()
+			badC, _ := gin.CreateTestContext(badRec)
+			badC.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-test:generateContent", nil)
+			badUsage, badErr := handleStreamingGeminiTextGeneration(badC, newInfo(true), &http.Response{
+				StatusCode: http.StatusOK,
+				Body: &chunkedTestReader{
+					chunks:    [][]byte{[]byte(tc.raw)},
+					failAfter: 1,
+					failErr:   io.ErrUnexpectedEOF,
+				},
+			})
+			assert.Nil(t, badUsage, tc.name)
+			require.NotNil(t, badErr, tc.name)
+			assert.Equal(t, types.ErrorCodeBadResponseBody, badErr.GetErrorCode(), tc.name)
+		}
+	})
+
+	t.Run("handles escape-dense base64 payload in a single chunk", func(t *testing.T) {
+		escapedChunk := strings.Repeat(`QUJ\/`, 10000) // 40,000 base64 chars = 30,000 decoded bytes
+		body := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"%s"}}]},"finishReason":"STOP"}]}`, escapedChunk)
+		var compactor geminiStreamCompactor
+		compactor.write([]byte(body))
+		require.NoError(t, compactor.invalidJSON)
+		meta, ok := compactor.inlineMeta[geminiPartKey{candidate: 0, part: 0}]
+		require.True(t, ok)
+		assert.True(t, meta.nonEmpty)
+		assert.True(t, meta.pcmValid)
+		assert.Equal(t, int64(30000), meta.pcmDecodedLen)
+	})
+
+	t.Run("matches buffered Unicode whitespace semantics across chunk boundaries", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			rawData    []byte
+			wantTokens int
+			wantImages *int
+		}{
+			{"literal U+00A0", []byte("\u00a0"), 0, nil},
+			{"literal U+2000 and spaces", []byte(" \u2000\u00a0 "), 0, nil},
+			{"non-whitespace UTF-8", []byte("\u4e2d"), 1400, new(1)},
+			{"truncated UTF-8 byte", []byte{0xc2}, 1400, new(1)},
+			{"invalid UTF-8 sequence before ASCII", []byte{0xc2, ' '}, 1400, new(1)},
+		} {
+			body := append(append([]byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"`), tc.rawData...), []byte(`"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`)...)
+			bufInfo := newInfo(true)
+			bufC, _ := gin.CreateTestContext(httptest.NewRecorder())
+			bufUsage, bufErr := handleBufferedGeminiTextGeneration(bufC, bufInfo, &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			})
+			require.Nil(t, bufErr, tc.name)
+			assert.Equal(t, tc.wantTokens, bufUsage.CompletionTokens, tc.name)
+			assert.Equal(t, tc.wantImages, bufInfo.BillingImageCount, tc.name)
+
+			for _, chunkSize := range []int{1, 2, len(body)} {
+				var compactor geminiStreamCompactor
+				for i := 0; i < len(body); i += chunkSize {
+					compactor.write(body[i:min(i+chunkSize, len(body))])
+				}
+				require.NoError(t, compactor.invalidJSON, "%s chunkSize=%d", tc.name, chunkSize)
+				strInfo := newInfo(true)
+				strC, _ := gin.CreateTestContext(httptest.NewRecorder())
+				var parsed dto.GeminiChatResponse
+				strUsage, strErr := decodeGeminiResponseWithStreamMeta(strC, strInfo, compactor.compact.Bytes(), &parsed, compactor.inlineMeta)
+				require.Nil(t, strErr, "%s chunkSize=%d", tc.name, chunkSize)
+				assert.Equal(t, tc.wantTokens, strUsage.CompletionTokens, "%s chunkSize=%d", tc.name, chunkSize)
+				assert.Equal(t, tc.wantImages, strInfo.BillingImageCount, "%s chunkSize=%d", tc.name, chunkSize)
+			}
+		}
+	})
+
+	t.Run("preserves PCM length regardless of MIME field order and alias precedence", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"snake before camel before data", fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"inlineData":{"mime_type":"audio/pcm;rate=24000","mimeType":"image/png","data":"%s"}}]},"finishReason":"STOP"}]}`, pcmPayload)},
+			{"camel before data before snake", fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"%s","mime_type":"audio/pcm;rate=24000"}}]},"finishReason":"STOP"}]}`, pcmPayload)},
+		} {
+			bufC, _ := gin.CreateTestContext(httptest.NewRecorder())
+			bufUsage, bufErr := handleBufferedGeminiTextGeneration(bufC, newInfo(false), &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			require.Nil(t, bufErr, tc.name)
+
+			strC, _ := gin.CreateTestContext(httptest.NewRecorder())
+			strUsage, strErr := handleStreamingGeminiTextGeneration(strC, newInfo(false), &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			require.Nil(t, strErr, tc.name)
+			assert.Equal(t, bufUsage, strUsage, tc.name)
+			assert.Equal(t, 25, strUsage.CompletionTokens, tc.name)
+			assert.Equal(t, 25, strUsage.CompletionTokenDetails.AudioTokens, tc.name)
+		}
+	})
+
+	t.Run("ignores nested content.parts inside a candidate part", func(t *testing.T) {
+		extraOnly := `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"},"extra":{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":""}}]}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`
+		var extraCompactor geminiStreamCompactor
+		extraCompactor.write([]byte(extraOnly))
+		require.NoError(t, extraCompactor.invalidJSON)
+		assert.Contains(t, extraCompactor.compact.String(), `"extra":{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":""}}]}}`)
+
+		extraBufInfo := newInfo(true)
+		extraBufC, _ := gin.CreateTestContext(httptest.NewRecorder())
+		extraBufUsage, extraBufErr := handleBufferedGeminiTextGeneration(extraBufC, extraBufInfo, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(extraOnly)),
+		})
+		require.Nil(t, extraBufErr)
+
+		extraStrInfo := newInfo(true)
+		extraStrC, _ := gin.CreateTestContext(httptest.NewRecorder())
+		extraStrUsage, extraStrErr := handleStreamingGeminiTextGeneration(extraStrC, extraStrInfo, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(extraOnly)),
+		})
+		require.Nil(t, extraStrErr)
+		assert.Equal(t, extraBufUsage, extraStrUsage)
+		assert.Equal(t, extraBufInfo.BillingImageCount, extraStrInfo.BillingImageCount)
+		require.NotNil(t, extraStrInfo.BillingImageCount)
+		assert.Equal(t, 1, *extraStrInfo.BillingImageCount)
+		assert.Equal(t, 1400, extraStrUsage.CompletionTokens)
+
+		withFn := `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"},"extra":{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":""}}]}},"functionCall":{"name":"fn","args":{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"nested-keep"}}]}}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`
+		var fnCompactor geminiStreamCompactor
+		fnCompactor.write([]byte(withFn))
+		require.NoError(t, fnCompactor.invalidJSON)
+		assert.Contains(t, fnCompactor.compact.String(), `"nested-keep"`)
+
+		fnBufInfo := newInfo(true)
+		fnBufC, _ := gin.CreateTestContext(httptest.NewRecorder())
+		fnBufUsage, fnBufErr := handleBufferedGeminiTextGeneration(fnBufC, fnBufInfo, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(withFn)),
+		})
+		require.Nil(t, fnBufErr)
+
+		fnStrInfo := newInfo(true)
+		fnStrC, _ := gin.CreateTestContext(httptest.NewRecorder())
+		fnStrUsage, fnStrErr := handleStreamingGeminiTextGeneration(fnStrC, fnStrInfo, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(withFn)),
+		})
+		require.Nil(t, fnStrErr)
+		assert.Equal(t, fnBufUsage, fnStrUsage)
+		assert.Equal(t, fnBufInfo.BillingImageCount, fnStrInfo.BillingImageCount)
+		require.NotNil(t, fnStrInfo.BillingImageCount)
+		assert.Equal(t, 1, *fnStrInfo.BillingImageCount)
+	})
+
+	t.Run("validates SIMD base64 fast path boundaries and rejects embedded control characters", func(t *testing.T) {
+		pure64 := strings.Repeat("QUJD", 20) // 80 chars = 60 decoded bytes
+		var b streamingBase64Counter
+		b.reset()
+		require.NoError(t, b.addPlain([]byte(pure64)))
+		gotLen, ok := b.finish()
+		assert.True(t, ok)
+		assert.Equal(t, int64(60), gotLen)
+
+		for _, tc := range []struct {
+			name    string
+			payload string
+			wantLen int64
+		}{
+			{"single pad", strings.Repeat("QUJD", 20) + "QUI=", 62},
+			{"double pad", strings.Repeat("QUJD", 20) + "QU==", 61},
+			{"exact 64", strings.Repeat("QUJD", 16), 48},
+			{"64 plus tail", strings.Repeat("QUJD", 16) + "QUJD", 51},
+		} {
+			var c streamingBase64Counter
+			c.reset()
+			require.NoError(t, c.addPlain([]byte(tc.payload)), tc.name)
+			n, valid := c.finish()
+			assert.True(t, valid, tc.name)
+			assert.Equal(t, tc.wantLen, n, tc.name)
+		}
+
+		for _, tc := range []struct {
+			name string
+			bad  string
+		}{
+			{"embedded LF", strings.Repeat("QUJD", 10) + "\n" + strings.Repeat("QUJD", 10)},
+			{"embedded CR", strings.Repeat("QUJD", 10) + "\r" + strings.Repeat("QUJD", 10)},
+			{"four embedded LFs", strings.Repeat("QUJD", 8) + "\n\n\n\n" + strings.Repeat("QUJD", 8)},
+			{"embedded NUL", strings.Repeat("QUJD", 10) + "\x00" + strings.Repeat("QUJD", 10)},
+		} {
+			var c streamingBase64Counter
+			c.reset()
+			err := c.addPlain([]byte(tc.bad))
+			require.Error(t, err, tc.name)
+			assert.Contains(t, err.Error(), "invalid control character", tc.name)
+		}
+	})
+
+	t.Run("does not fall back from empty inline_data object to inlineData while null still falls back", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			body       string
+			wantTokens int
+			wantImages *int
+		}{
+			{
+				name:       "empty inline_data object without data field",
+				body:       `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"},"inline_data":{"mimeType":"image/png"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`,
+				wantTokens: 0,
+				wantImages: nil,
+			},
+			{
+				name:       "null inline_data falls back to inlineData",
+				body:       `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"},"inline_data":null}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0,"totalTokenCount":1}}`,
+				wantTokens: 1400,
+				wantImages: new(1),
+			},
+		} {
+			bufInfo := newInfo(true)
+			bufC, _ := gin.CreateTestContext(httptest.NewRecorder())
+			bufUsage, bufErr := handleBufferedGeminiTextGeneration(bufC, bufInfo, &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			require.Nil(t, bufErr, tc.name)
+			assert.Equal(t, tc.wantTokens, bufUsage.CompletionTokens, tc.name)
+			assert.Equal(t, tc.wantImages, bufInfo.BillingImageCount, tc.name)
+
+			strInfo := newInfo(true)
+			strC, _ := gin.CreateTestContext(httptest.NewRecorder())
+			strUsage, strErr := handleStreamingGeminiTextGeneration(strC, strInfo, &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			require.Nil(t, strErr, tc.name)
+			assert.Equal(t, tc.wantTokens, strUsage.CompletionTokens, tc.name)
+			assert.Equal(t, tc.wantImages, strInfo.BillingImageCount, tc.name)
+		}
+	})
+}
+
 type ginResponseWriterAdapter struct {
 	gin.ResponseWriter
 	flushWriter *recordingFlushWriter
