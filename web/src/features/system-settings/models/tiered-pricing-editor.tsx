@@ -1003,6 +1003,7 @@ Important: len is NOT affected by auto-exclusion. Tier conditions should use len
 - param(path) — reads a request body JSON path (gjson syntax)
 - has(source, substr) — substring check
 - hour(tz), minute(tz), weekday(tz), month(tz), day(tz) — time functions, tz is a timezone like "Asia/Shanghai"
+- holiday("CN") — true on published days off in Beijing time, false on makeup workdays, ordinary weekends and dates outside the bundled calendar. Use a separate weekday check for weekends.
 
 ### Price Coefficients
 
