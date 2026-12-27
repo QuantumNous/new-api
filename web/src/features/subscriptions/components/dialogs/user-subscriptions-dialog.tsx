@@ -203,7 +203,7 @@ export function UserSubscriptionsDialog(props: Props) {
       } else {
         const res = await deleteUserSubscription(confirmAction.subId)
         if (res.success) {
-          toast.success(t('Deleted'))
+          toast.success(t('Deleted successfully'))
           await loadData()
           props.onSuccess?.()
         } else {
