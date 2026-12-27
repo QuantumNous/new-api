@@ -2550,15 +2550,27 @@ export function report(ctx, record) {
 		}
 		task.PrivateData.RequestPlugins = stored
 
+		origReports := reports
+		queue := newReportQueue(4, maxQueuedReportBytes, 0)
+		reports = queue
+		t.Cleanup(func() { reports = origReports })
+
 		setInstances(t, `[{"id":"trg","name":"TRG","plugin":"rp-task-report-gated","enabled":true,"global":true,"config":{"enabled":false,"url":"`+server.URL+`/off"}}]`)
 		ReportTask(task)
+		assert.Empty(t, queue.jobs)
+		assert.Empty(t, received)
 
 		setInstances(t, `[{"id":"trg","name":"TRG","plugin":"rp-task-report-gated","enabled":true,"global":true,"config":{"enabled":true,"url":"`+server.URL+`/on"}}]`)
 		ReportTask(task)
+		require.Len(t, queue.jobs, 1)
+		job := <-queue.jobs
+		job.run()
+		queue.bytes.Add(-job.size)
 
 		req := receive(t, received)
 		assert.Equal(t, "/on", req.Path)
 		assert.Equal(t, "task_gated", gjson.Get(req.Body, "taskId").Str)
+		assert.Empty(t, queue.jobs)
 		assert.Empty(t, received)
 	})
 }
