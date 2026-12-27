@@ -66,7 +66,7 @@ func claudeToolDelta(index int, arguments string) *dto.ClaudeResponse {
 // An ID or a previously bound index wins over position. When a provider
 // starts without indexes, only a full, aligned batch can establish them
 // by position. A subset must identify the calls it continues.
-func matchClaudeTool(state *convmeta.ClaudeConvertInfo, id string, index *int, position, batchSize int) (*convmeta.ClaudeStreamToolCall, error) {
+func matchClaudeTool(state *convmeta.ClaudeConvertInfo, id, name string, index *int, position, batchSize int) (*convmeta.ClaudeStreamToolCall, error) {
 	tool := state.ToolCallByID[id]
 	if index != nil {
 		indexed := state.ToolCallByIndex[*index]
@@ -75,6 +75,12 @@ func matchClaudeTool(state *convmeta.ClaudeConvertInfo, id string, index *int, p
 		}
 		if indexed != nil {
 			if id != "" && indexed.ID != "" && id != indexed.ID {
+				// Some Chat servers index the tool definition, not the call.
+				// Rebind only after a complete call, with an unambiguous new ID
+				// and name. Later index-only deltas then belong to the new call.
+				if indexed.Started && name != "" && indexed.ArgumentsClosed && sharedopenai.IsToolArgumentObject(indexed.Arguments.String()) {
+					return nil, nil
+				}
 				return nil, fmt.Errorf("tool call changed id")
 			}
 			return indexed, nil
@@ -118,7 +124,8 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 	seen := make(map[*convmeta.ClaudeStreamToolCall]bool, len(calls))
 	for position, call := range calls {
 		id := strings.TrimSpace(call.ID)
-		tool, err := matchClaudeTool(state, id, call.Index, position, len(calls))
+		name := strings.TrimSpace(call.Function.Name)
+		tool, err := matchClaudeTool(state, id, name, call.Index, position, len(calls))
 		if err != nil {
 			return abortClaudeConversion(state, err.Error()), nil
 		}
@@ -142,7 +149,7 @@ func streamClaudeToolCalls(state *convmeta.ClaudeConvertInfo, calls []dto.ToolCa
 			tool.ID = id
 			state.ToolCallByID[id] = tool
 		}
-		if name := strings.TrimSpace(call.Function.Name); name != "" {
+		if name != "" {
 			if tool.Name != "" && tool.Name != name {
 				return abortClaudeConversion(state, "tool call changed name"), nil
 			}

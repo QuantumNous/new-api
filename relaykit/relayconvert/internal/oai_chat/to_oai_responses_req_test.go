@@ -113,9 +113,11 @@ func TestChatCompletionsRequestToResponsesRequestCacheControls(t *testing.T) {
 		{name: "null", options: `null`},
 		{name: "empty", options: `{}`},
 		{name: "explicit without breakpoints", options: `{"mode":"explicit"}`, wantOptions: `{"mode":"explicit"}`},
-		{name: "Responses-only TTL", options: `{"ttl":"12h"}`, wantError: "prompt_cache_options.ttl"},
-		{name: "Responses-only prewarm", options: `{"prewarm":true}`, wantError: "unsupported field \"prewarm\""},
-		{name: "malformed mode", options: `{"mode":true}`, wantError: "invalid prompt_cache_options.mode"},
+		{name: "long TTL accepted by Responses", options: `{"ttl":"12h"}`, wantOptions: `{"ttl":"12h"}`},
+		{name: "diagnostics supported by Responses", options: `{"comparison_response_id":"resp_1","prewarm":false}`, wantOptions: `{"comparison_response_id":"resp_1"}`},
+		{name: "invalid lifetime", options: `{"ttl":"24h"}`, wantError: "prompt_cache_options.ttl"},
+		{name: "Responses-only prewarm", options: `{"prewarm":true}`, wantError: "prompt_cache_options.prewarm"},
+		{name: "malformed mode", options: `{"mode":true}`, wantError: "prompt_cache_options.mode"},
 		{name: "unknown option", options: `{"extra":true}`, wantError: "unsupported field \"extra\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,8 +162,8 @@ func TestChatCompletionsRequestToResponsesRequestCacheBreakpoints(t *testing.T) 
 			wantPath: "messages[0].content[0].prompt_cache_breakpoint",
 		},
 		{
-			name:     "assistant output text cannot hold a breakpoint",
-			request:  `{"prompt_cache_options":{"mode":"implicit"},"messages":[{"role":"assistant","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			name:     "assistant breakpoint must still be valid",
+			request:  `{"messages":[{"role":"assistant","content":[{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"invalid"}}]}]}`,
 			wantPath: "messages[0].content[0].prompt_cache_breakpoint",
 		},
 		{

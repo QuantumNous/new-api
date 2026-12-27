@@ -50,7 +50,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		return nil, reasoning.AsClientError(err)
 	}
 
-	isOpenRouter := convmeta.OptionsOf(info).OpenRouterDialect
+	opts := convmeta.OptionsOf(info)
+	isOpenRouter := opts.OpenRouterDialect
+	keepCacheControl := isOpenRouter || opts.ChatCacheControl
 	if isOpenRouter {
 		if effort := claudeRequest.GetEfforts(); effort != "" {
 			effortBytes, _ := kitutil.Marshal(effort)
@@ -132,12 +134,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				openAIMessage := dto.Message{
 					Role: "system",
 				}
-				// OpenRouter translates block hints for multiple providers. Keep
-				// the legacy string shape for unmarked non-Claude system prompts.
-				if isOpenRouter && (strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude") ||
-					slices.ContainsFunc(systems, func(part dto.ClaudeMediaMessage) bool {
-						return len(part.CacheControl) > 0
-					})) {
+				// Preserve the existing shape of unmarked system prompts.
+				routerClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
+				if routerClaude || keepCacheControl && slices.ContainsFunc(systems, func(part dto.ClaudeMediaMessage) bool {
+					return len(part.CacheControl) > 0
+				}) {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
 						message := dto.MediaContent{
@@ -190,7 +191,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
 
 			lastResult := -1
-			if breakpoints != noBreakpoints || isOpenRouter {
+			if breakpoints != noBreakpoints || keepCacheControl {
 				for i := len(content) - 1; i >= 0; i-- {
 					if content[i].Type == "tool_result" {
 						lastResult = i
@@ -205,14 +206,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				// Chat emits tool messages before the remaining user content.
 				// A marker on that content would now include a later tool result.
 				if blockIndex < lastResult && mediaMsg.Type != "tool_result" && len(mediaMsg.CacheControl) > 0 &&
-					(len(breakpoints.marker(mediaMsg)) > 0 || isOpenRouter && (mediaMsg.Type == "text" || mediaMsg.Type == "input_text")) {
+					(len(breakpoints.marker(mediaMsg)) > 0 || keepCacheControl && (mediaMsg.Type == "text" || mediaMsg.Type == "input_text")) {
 					prefix.Lose("cache_breakpoint_reordered", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "Chat would move a later tool result before the cache boundary")
 					mediaMsg.CacheControl = nil
 				}
 				switch mediaMsg.Type {
 				case "text", "input_text":
 					message := dto.MediaContent{Type: "text", Text: mediaMsg.GetText()}
-					if isOpenRouter {
+					if keepCacheControl {
 						message.CacheControl = prefix.Keep(mediaMsg.CacheControl)
 					}
 					message.PromptCacheBreakpoint = prefix.Keep(breakpoints.marker(mediaMsg))

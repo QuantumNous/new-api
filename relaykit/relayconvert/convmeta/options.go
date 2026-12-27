@@ -23,6 +23,11 @@ type Options struct {
 	// it from the channel type.
 	OpenRouterDialect bool
 
+	// Compatible Chat endpoints can accept cache hints without accepting
+	// OpenRouter's reasoning fields. These apply only when targeting Chat.
+	ChatCacheControl bool
+	ChatCacheTTL12h  bool
+
 	// NativeOpenAI distinguishes the official endpoint from a compatible
 	// server that may reject OpenAI-specific extensions, even for a GPT alias.
 	NativeOpenAI bool
