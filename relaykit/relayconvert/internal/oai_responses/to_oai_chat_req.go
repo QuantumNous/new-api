@@ -218,8 +218,9 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 			if len(history.pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
 				messages = append(messages, dto.Message{Role: "user", Content: history.pendingMedia})
 				history.pendingMedia = nil
+				history.pendingMarkedMedia = false
 			}
-			nextMessages, media, err := history.appendItem(ctx, item, messages)
+			nextMessages, media, err := history.appendItem(ctx, index, item, messages)
 			if err != nil {
 				return nil, err
 			}
@@ -281,7 +282,7 @@ func validateResponsesItemBreakpoints(item map[string]any, field string, index i
 		text := partType == "input_text" || partType == "text"
 		media := key == "content" && (partType == "input_image" || partType == "input_file")
 		if field == "instructions" || (!text && !media) {
-			return fmt.Errorf("conversion to chat does not support %s.prompt_cache_breakpoint", path)
+			return oaicache.InvalidBreakpoint(path+".prompt_cache_breakpoint", "Chat cannot preserve a breakpoint on this part")
 		}
 		if err := oaicache.ValidateBreakpoint(mark, path); err != nil {
 			return err
@@ -311,14 +312,15 @@ func responsesReasoningItemText(item map[string]any) string {
 // A breakpoint must still describe the same prefix after earlier items
 // have been converted. Chat can defer tool media or omit unsupported files.
 type responsesChatHistory struct {
-	pendingMedia []any
-	omittedFile  bool
+	pendingMedia       []any
+	pendingMarkedMedia bool
+	prefixChanged      bool
 }
 
 // appendItem appends the Chat messages for one Responses input item.
 // The second result carries media content parts hoisted out of a tool output item,
 // already in Chat shape; the caller decides where that user message lands.
-func (history *responsesChatHistory) appendItem(ctx context.Context, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
+func (history *responsesChatHistory) appendItem(ctx context.Context, index int, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
 	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 	switch itemType {
 	case responsesInputTypeFunctionCall:
@@ -335,24 +337,15 @@ func (history *responsesChatHistory) appendItem(ctx context.Context, item map[st
 		return appendToolCallToLastAssistant(messages, toolCall), nil, nil
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
-		if oaicache.BreakpointIndex(item["output"], "input_text", "text") >= 0 {
-			if len(history.pendingMedia) > 0 {
-				return nil, nil, fmt.Errorf("cannot defer earlier tool media past prompt_cache_breakpoint")
-			}
-			blocks, _ := item["output"].([]any)
-			for _, raw := range blocks {
-				part, _ := raw.(map[string]any)
-				if part["type"] != "input_text" && part["type"] != "text" {
-					return nil, nil, fmt.Errorf("marked tool output must contain text only")
-				}
-			}
-			content, err := history.convertContent(ctx, blocks)
-			if err != nil {
-				return nil, nil, err
-			}
-			return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), nil, nil
+		// Another tool splits a marked result from its trailing media.
+		// An unmarked batch still finishes before the next user turn.
+		if history.pendingMarkedMedia {
+			history.prefixChanged = true
 		}
-		content, media := history.convertToolOutput(ctx, item["output"])
+		content, media, err := history.convertToolOutput(ctx, index, item["output"])
+		if err != nil {
+			return nil, nil, err
+		}
 		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), media, nil
 	}
 
@@ -364,14 +357,14 @@ func (history *responsesChatHistory) appendItem(ctx context.Context, item map[st
 	if role == "" {
 		role = "user"
 	}
-	content, err := history.convertContent(ctx, item["content"])
+	content, err := history.convertContent(ctx, index, item["content"])
 	if err != nil {
 		return nil, nil, err
 	}
 	return append(messages, dto.Message{Role: role, Content: content}), nil, nil
 }
 
-func (history *responsesChatHistory) convertContent(ctx context.Context, content any) (any, error) {
+func (history *responsesChatHistory) convertContent(ctx context.Context, index int, content any) (any, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -380,25 +373,36 @@ func (history *responsesChatHistory) convertContent(ctx context.Context, content
 	case string:
 		return value, nil
 	case []any:
-		return history.convertParts(ctx, value)
+		return history.convertParts(ctx, index, value, nil)
 	case []map[string]any:
 		parts := make([]any, 0, len(value))
 		for _, part := range value {
 			parts = append(parts, part)
 		}
-		return history.convertParts(ctx, parts)
+		return history.convertParts(ctx, index, parts, nil)
 	default:
 		return content, nil
 	}
 }
 
-func (history *responsesChatHistory) convertParts(ctx context.Context, parts []any) (any, error) {
+func unsupportedMarkedToolMedia(index, position int, message string) error {
+	return &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
+		Code:     "unsupported_media_type",
+		Path:     fmt.Sprintf("input[%d].output[%d]", index, position),
+		Message:  message,
+		Severity: types.ConversionDiagnosticError,
+	}}}
+}
+
+// For media split from a marked tool result, keep the original output
+// positions so a failed conversion can identify the offending part.
+func (history *responsesChatHistory) convertParts(ctx context.Context, index int, parts []any, markedToolPositions []int) (any, error) {
 	chatParts := make([]any, 0, len(parts))
 	var textOnly strings.Builder
 	onlyText := true
 	droppedFile := false
 
-	for _, rawPart := range parts {
+	for i, rawPart := range parts {
 		part, ok := rawPart.(map[string]any)
 		if !ok {
 			onlyText = false
@@ -416,17 +420,29 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, parts []a
 				"text": text,
 			})
 		case "input_image":
+			imageURL := responsesImagePartToChatImageURL(part)
+			if markedToolPositions != nil {
+				// Responses also accepts a file_id alone. Chat image parts need a URL.
+				image, _ := imageURL.(map[string]any)
+				url, _ := image["url"].(string)
+				if strings.TrimSpace(url) == "" {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat requires a URL or data URL for this image")
+				}
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type":      dto.ContentTypeImageURL,
-				"image_url": responsesImagePartToChatImageURL(part),
+				"image_url": imageURL,
 			})
 		case "input_file":
 			onlyText = false
 			chatPart, reason := responsesFilePartToChat(ctx, part)
 			if reason != "" {
+				if markedToolPositions != nil {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat cannot represent this file in a marked tool result")
+				}
 				if part["prompt_cache_breakpoint"] != nil {
-					return nil, fmt.Errorf("cannot omit input_file with prompt_cache_breakpoint: %s", reason)
+					return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].content[%d].prompt_cache_breakpoint", index, i), "Chat cannot preserve a breakpoint on an omitted file")
 				}
 				convdiag.Add(ctx, types.ConversionDiagnostic{
 					Code:     "unsupported_media_type",
@@ -435,15 +451,24 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, parts []a
 					Severity: types.ConversionDiagnosticError,
 				})
 				droppedFile = true
-				history.omittedFile = true
+				history.prefixChanged = true
 				continue
 			}
 			chatParts = append(chatParts, chatPart)
 		case "input_audio":
+			inputAudio := responsesPartPayload(part, "input_audio")
+			if markedToolPositions != nil {
+				audio, _ := inputAudio.(map[string]any)
+				data, _ := audio["data"].(string)
+				format, _ := audio["format"].(string)
+				if strings.TrimSpace(data) == "" || (format != "wav" && format != "mp3") {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat requires inline WAV or MP3 data for this audio")
+				}
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type":        dto.ContentTypeInputAudio,
-				"input_audio": responsesPartPayload(part, "input_audio"),
+				"input_audio": inputAudio,
 			})
 		case "input_video":
 			onlyText = false
@@ -457,8 +482,8 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, parts []a
 			continue
 		}
 		if mark := part["prompt_cache_breakpoint"]; mark != nil {
-			if history.omittedFile {
-				return nil, fmt.Errorf("cannot omit an input_file before prompt_cache_breakpoint")
+			if history.prefixChanged {
+				return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].content[%d].prompt_cache_breakpoint", index, i), "Earlier media was omitted or reordered")
 			}
 			onlyText = false
 			chatParts[len(chatParts)-1].(map[string]any)["prompt_cache_breakpoint"] = mark
@@ -788,50 +813,76 @@ func responseToolOutputToChatContent(value any) any {
 // message and returns the media parts in Chat shape for the caller to hoist into a user message;
 // stringifying them instead would hand base64 image data to the upstream text tokenizer. Any
 // other payload shape (string, object, plain JSON array) keeps the historical stringified form.
-func (history *responsesChatHistory) convertToolOutput(ctx context.Context, value any) (any, []any) {
+func (history *responsesChatHistory) convertToolOutput(ctx context.Context, index int, value any) (any, []any, error) {
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
-		return responseToolOutputToChatContent(value), nil
+		return responseToolOutputToChatContent(value), nil, nil
 	}
 
-	texts := make([]string, 0, len(rawParts))
-	mediaParts := make([]any, 0, len(rawParts))
-	labels := make([]string, 0, len(rawParts))
-	for _, rawPart := range rawParts {
-		part, ok := rawPart.(map[string]any)
-		if !ok {
-			return responseToolOutputToChatContent(value), nil
-		}
+	marked := oaicache.BreakpointIndex(rawParts, "input_text", "text")
+	var texts, labels []string
+	var markedText, mediaParts []any
+	var mediaPositions []int
+	var reordered bool
+	for i, rawPart := range rawParts {
+		part, _ := rawPart.(map[string]any)
 		partType := strings.TrimSpace(kitutil.Interface2String(part["type"]))
 		switch partType {
 		case "input_text", "output_text", "text":
-			if text := kitutil.Interface2String(part["text"]); text != "" {
+			// Hoisting media after a marker leaves its prefix intact. A marker
+			// after that media would move ahead of it, changing the prefix.
+			if marked >= 0 {
+				reordered = len(mediaParts) > 0
+				if part["prompt_cache_breakpoint"] != nil && (history.prefixChanged || len(history.pendingMedia) > 0 || reordered) {
+					return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, i), "Earlier media was omitted or reordered")
+				}
+				markedText = append(markedText, part)
+			} else if text := kitutil.Interface2String(part["text"]); text != "" {
 				texts = append(texts, text)
 			}
 		case "input_image", "input_file", "input_audio", "input_video":
 			mediaParts = append(mediaParts, part)
+			if marked >= 0 {
+				mediaPositions = append(mediaPositions, i)
+				continue
+			}
 			label := "[" + strings.TrimPrefix(partType, "input_") + "]"
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		default:
-			return responseToolOutputToChatContent(value), nil
+			if marked >= 0 {
+				return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, marked), "Chat cannot stringify tool output with a cache breakpoint")
+			}
+			return responseToolOutputToChatContent(value), nil, nil
 		}
 	}
+
+	var content any
+	if marked >= 0 {
+		var err error
+		content, err = history.convertParts(ctx, index, markedText, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		history.prefixChanged = history.prefixChanged || reordered
+		history.pendingMarkedMedia = len(mediaParts) > 0
+	} else if len(texts) == 0 {
+		// Upstreams reject empty tool content. Media rides on the user message.
+		content = strings.Join(labels, " ")
+	} else {
+		content = strings.Join(texts, "\n")
+	}
 	if len(mediaParts) == 0 {
-		return strings.Join(texts, "\n"), nil
+		return content, nil, nil
 	}
 
-	converted, err := history.convertParts(ctx, mediaParts)
+	converted, err := history.convertParts(ctx, index, mediaParts, mediaPositions)
 	if err != nil {
-		return responseToolOutputToChatContent(value), nil
+		return nil, nil, err
 	}
 	media, _ := converted.([]any)
-	if len(texts) == 0 {
-		// Upstreams reject empty tool content; the media itself rides on the hoisted user message.
-		return strings.Join(labels, " "), media
-	}
-	return strings.Join(texts, "\n"), media
+	return content, media, nil
 }
 
 func responsesRawFloat(raw json.RawMessage) (*float64, error) {
