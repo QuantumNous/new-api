@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -180,4 +181,96 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 			assert.InDelta(t, tc.want, channel.Balance, 1e-9)
 		})
 	}
+}
+
+func TestResolveMoonshotBalanceEndpoint(t *testing.T) {
+	tests := []struct {
+		name      string
+		baseURL   string
+		wantURL   string
+		wantIsUSD bool
+	}{
+		{
+			name:      "empty defaults to CN endpoint in CNY",
+			baseURL:   "",
+			wantURL:   "https://api.moonshot.cn/v1/users/me/balance",
+			wantIsUSD: false,
+		},
+		{
+			name:      "CN base URL uses CNY",
+			baseURL:   "https://api.moonshot.cn/",
+			wantURL:   "https://api.moonshot.cn/v1/users/me/balance",
+			wantIsUSD: false,
+		},
+		{
+			name:      "global base URL uses USD",
+			baseURL:   "https://api.moonshot.ai",
+			wantURL:   "https://api.moonshot.ai/v1/users/me/balance",
+			wantIsUSD: true,
+		},
+		{
+			name:      "global base URL with /v1 suffix avoids duplicate /v1",
+			baseURL:   "https://api.moonshot.ai/v1/",
+			wantURL:   "https://api.moonshot.ai/v1/users/me/balance",
+			wantIsUSD: true,
+		},
+		{
+			name:      "custom proxy preserves base URL",
+			baseURL:   "https://moonshot-proxy.example.com/v1",
+			wantURL:   "https://moonshot-proxy.example.com/v1/users/me/balance",
+			wantIsUSD: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotURL, gotUSD := resolveMoonshotBalanceEndpoint(tc.baseURL)
+			assert.Equal(t, tc.wantURL, gotURL)
+			assert.Equal(t, tc.wantIsUSD, gotUSD)
+		})
+	}
+}
+
+func TestUpdateChannelMoonshotBalanceRespectsBaseURL(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	origPrice := operation_setting.Price
+	operation_setting.Price = 7.3
+	t.Cleanup(func() { operation_setting.Price = origPrice })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/users/me/balance", r.URL.Path)
+		assert.Equal(t, "Bearer sk-moonshot-test", r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":73.0,"voucher_balance":0,"cash_balance":73.0}}`))
+	}))
+	defer server.Close()
+
+	baseURL := server.URL
+	channel := &model.Channel{
+		Type:    constant.ChannelTypeMoonshot,
+		BaseURL: &baseURL,
+		Key:     "sk-moonshot-test",
+		Name:    "moonshot-custom",
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	result, err := updateChannelBalance(channel)
+	require.NoError(t, err)
+	assert.InDelta(t, 10.0, result.Balance, 1e-9)
+	assert.InDelta(t, 10.0, channel.Balance, 1e-9)
+}
+
+func TestConvertMoonshotBalanceToUSD(t *testing.T) {
+	usd, err := convertMoonshotBalanceToUSD(42.5, true, 0)
+	require.NoError(t, err)
+	assert.InDelta(t, 42.5, usd, 1e-9)
+
+	cnyToUSD, err := convertMoonshotBalanceToUSD(73.0, false, 7.3)
+	require.NoError(t, err)
+	assert.InDelta(t, 10.0, cnyToUSD, 1e-9)
+
+	_, err = convertMoonshotBalanceToUSD(73.0, false, 0)
+	require.ErrorContains(t, err, "exchange rate")
+
+	_, err = convertMoonshotBalanceToUSD(math.NaN(), true, 7.3)
+	require.ErrorContains(t, err, "finite")
 }
