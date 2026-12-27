@@ -106,12 +106,12 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, info convmeta
 	// the prefix. A lost part is still a loss when no later marker exists.
 	var loss oaicache.Prefix
 	lastMarked := len(req.Messages) - 1
-	for lastMarked >= 0 && oaicache.BreakpointIndex(req.Messages[lastMarked].Content) < 0 {
+	for lastMarked >= 0 && chatMessageBreakpoint(&req.Messages[lastMarked]) < 0 {
 		lastMarked--
 	}
 	for index, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)
-		marked := oaicache.BreakpointIndex(msg.Content)
+		marked := chatMessageBreakpoint(&msg)
 		isTool := role == "tool" || role == "function"
 		hasRefusal := role == "assistant" && msg.Refusal != nil
 		// Unmarked tool output is serialized intact, including application JSON.
@@ -539,6 +539,54 @@ func responsesTextPart(part dto.MediaContent, kind string) map[string]any {
 		out["prompt_cache_breakpoint"] = part.PromptCacheBreakpoint
 	}
 	return out
+}
+
+// A tool may return arbitrary application JSON. Treat an array containing
+// records as one opaque value, even when a record uses a cache field name.
+func isChatToolContent(content any) bool {
+	switch parts := content.(type) {
+	case []dto.MediaContent:
+		return true
+	case []map[string]any:
+		for _, part := range parts {
+			if !isChatToolPart(part) {
+				return false
+			}
+		}
+	case []any:
+		for _, value := range parts {
+			if _, ok := value.(dto.MediaContent); ok {
+				continue
+			}
+			part, _ := value.(map[string]any)
+			if !isChatToolPart(part) {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+func isChatToolPart(part map[string]any) bool {
+	switch part["type"] {
+	case dto.ContentTypeText, dto.ContentTypeImageURL, dto.ContentTypeInputAudio, dto.ContentTypeFile, dto.ContentTypeVideoUrl, "image", "document":
+		return true
+	}
+	return false
+}
+
+func chatMessageBreakpoint(msg *dto.Message) int {
+	index := oaicache.BreakpointIndex(msg.Content)
+	if index < 0 {
+		return -1
+	}
+	role := strings.TrimSpace(msg.Role)
+	if (role == "tool" || role == "function") && !isChatToolContent(msg.Content) {
+		return -1
+	}
+	return index
 }
 
 // chatContentParts reports where the first input part disappeared. Only

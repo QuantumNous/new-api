@@ -97,6 +97,45 @@ func TestClaudeCachePrefix(t *testing.T) {
 	}
 }
 
+func TestChatToolJSONIsNotCacheMetadata(t *testing.T) {
+	for _, payload := range []string{
+		`[{"id":"abc","prompt_cache_breakpoint":"app","cache_control":"private"}]`,
+		`[{"type":"record","id":7,"prompt_cache_breakpoint":{"mode":"explicit"},"cache_control":{"type":"ephemeral"}}]`,
+		`[{"type":"text","text":"log"},{"type":"record","prompt_cache_breakpoint":"app"}]`,
+	} {
+		req := cacheHistory(t, types.RelayFormatOpenAI, `{"role":"system","content":"rules"},{"role":"user","content":"run"},{"role":"tool","tool_call_id":"call","content":`+payload+`}`)
+		before, err := kitutil.Marshal(req)
+		require.NoError(t, err)
+		for _, dst := range []types.RelayFormat{types.RelayFormatOpenAIResponses, types.RelayFormatClaude} {
+			result, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), dst, req)
+			require.NoError(t, err)
+			assert.Empty(t, result.Diagnostics)
+			switch out := result.Value.(type) {
+			case *dto.OpenAIResponsesRequest:
+				assert.JSONEq(t, `"rules"`, string(out.Instructions))
+				var items []struct {
+					Output string `json:"output"`
+				}
+				require.NoError(t, kitutil.Unmarshal(out.Input, &items))
+				require.Len(t, items, 2)
+				assert.JSONEq(t, payload, items[1].Output)
+			case *dto.ClaudeRequest:
+				require.Len(t, out.Messages, 1)
+				blocks, err := out.Messages[0].ParseContent()
+				require.NoError(t, err)
+				require.Len(t, blocks, 2)
+				assert.Empty(t, blocks[1].CacheControl)
+				raw, err := kitutil.Marshal(blocks[1].Content)
+				require.NoError(t, err)
+				assert.JSONEq(t, payload, string(raw))
+			}
+		}
+		after, err := kitutil.Marshal(req)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(before), string(after))
+	}
+}
+
 func TestClaudeToolCacheBoundary(t *testing.T) {
 	const marked = `{"type":"text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit"}}`
 	const last = `{"type":"text","text":"tail","cache_control":{"type":"ephemeral","ttl":"1h"}}`

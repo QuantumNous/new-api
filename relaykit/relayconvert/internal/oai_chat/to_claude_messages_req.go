@@ -261,9 +261,12 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			Role: message.Role,
 		}
 		if message.Role == "tool" {
-			result, err := cache.ToolResult(message.ToolCallId, message.Content)
-			if err != nil {
-				return nil, err
+			result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: message.ToolCallId, Content: message.Content}
+			if isChatToolContent(message.Content) {
+				result, err = cache.ToolResult(message.ToolCallId, message.Content)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if len(claudeMessages) > 0 && claudeMessages[len(claudeMessages)-1].Role == "user" {
 				lastClaudeMessage := claudeMessages[len(claudeMessages)-1]
