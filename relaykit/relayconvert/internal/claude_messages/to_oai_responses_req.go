@@ -127,7 +127,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest, breakpoints
 	}
 	// Top-level instructions cannot carry a breakpoint. A developer
 	// message keeps the exact boundary and the unmarked suffix together.
-	if breakpoints.markedSystem(systemBlocks) {
+	if breakpoints.hasMarker(systemBlocks) {
 		for i := range systemBlocks {
 			if systemBlocks[i].Type == "" {
 				systemBlocks[i].Type = "text"
@@ -188,9 +188,7 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints br
 					prefix.OmitContent(breakpoints.marker(block))
 					continue
 				}
-				if marker := prefix.Keep(breakpoints.marker(block)); role != "assistant" && len(marker) > 0 {
-					part["prompt_cache_breakpoint"] = marker
-				}
+				breakpoints.markResponsesPart(prefix, part, role, prefix.Keep(breakpoints.marker(block)))
 				contentParts = append(contentParts, part)
 			case "tool_use":
 				flushContent()
@@ -209,24 +207,22 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints br
 				})
 			case "tool_result":
 				flushContent()
-				output, err := claudeToolResultToResponsesOutput(block.Content, prefix)
+				output, err := claudeToolResultToResponsesOutput(block.Content, breakpoints, prefix)
 				if err != nil {
 					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
 				}
 				if marker := breakpoints.toolResultMarker(block, prefix); len(marker) > 0 {
+					var last map[string]any
 					switch v := output.(type) {
 					case string:
-						if v != "" {
-							output = []map[string]any{{"type": "input_text", "text": v, "prompt_cache_breakpoint": marker}}
-						}
+						last = map[string]any{"type": "input_text", "text": v}
+						output = []map[string]any{last}
 					case []map[string]any:
 						if len(v) > 0 {
-							last := v[len(v)-1]
-							if breakpoints == nativeBreakpoints || last["type"] == "input_text" {
-								last["prompt_cache_breakpoint"] = marker
-							}
+							last = v[len(v)-1]
 						}
 					}
+					breakpoints.markResponsesPart(prefix, last, "tool", marker)
 				}
 				input = append(input, map[string]any{
 					"type":    "function_call_output",
@@ -323,7 +319,7 @@ func claudeResponsesPart(block dto.ClaudeMediaMessage, role string) map[string]a
 	return nil
 }
 
-func claudeToolResultToResponsesOutput(content any, prefix *oaicache.Prefix) (any, error) {
+func claudeToolResultToResponsesOutput(content any, breakpoints breakpointTarget, prefix *oaicache.Prefix) (any, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -337,9 +333,10 @@ func claudeToolResultToResponsesOutput(content any, prefix *oaicache.Prefix) (an
 	parts := make([]map[string]any, 0, len(blocks))
 	for _, block := range blocks {
 		if part := claudeResponsesPart(block, "user"); part != nil {
+			breakpoints.markResponsesPart(prefix, part, "tool", prefix.Keep(breakpoints.marker(block)))
 			parts = append(parts, part)
 		} else {
-			prefix.OmitContent(nil)
+			prefix.OmitContent(breakpoints.marker(block))
 		}
 	}
 	if len(parts) == 0 {

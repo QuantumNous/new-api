@@ -217,31 +217,53 @@ func TestMessagesCacheOmittedPrefix(t *testing.T) {
 	}
 }
 
+func TestChatResponsesCacheRefusal(t *testing.T) {
+	const mark = `{"role":"user","content":[{"type":"text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}`
+	const converted = `{"role":"user","content":[{"type":"input_text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}`
+	const refusal = `{"type":"refusal","refusal":"declined"}`
+	const assistant = `{"role":"assistant","content":[` + refusal + `]}`
+	for _, tc := range []struct{ name, history, want string }{
+		{"before", assistant + "," + mark, assistant + "," + converted},
+		{"after", mark + "," + assistant, converted + "," + assistant},
+		{"mixed without marker", `{"role":"assistant","content":[{"type":"text","text":"one"},` + refusal + `,{"type":"text","text":"two"}]}`, `{"role":"assistant","content":[{"type":"output_text","text":"one"},` + refusal + `,{"type":"output_text","text":"two"}]}`},
+		{"message field", `{"role":"assistant","content":null,"refusal":"declined"}`, assistant},
+		{"normalized role", `{"role":" assistant ","content":null,"refusal":"declined"}`, assistant},
+		{"normalized role block", `{"role":" assistant ","content":[` + refusal + `]}`, assistant},
+		{"both forms", `{"role":"assistant","refusal":"declined","content":[` + refusal + `]}`, assistant},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cacheHistory(t, types.RelayFormatOpenAI, tc.history)
+			got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
+			require.NoError(t, err)
+			assert.Empty(t, got.Diagnostics)
+			out := got.Value.(*dto.OpenAIResponsesRequest)
+			assert.JSONEq(t, "["+tc.want+"]", string(out.Input))
+			assert.Equal(t, 1, strings.Count(req.(*dto.GeneralOpenAIRequest).GetTokenCountMeta().CombineText, "declined"))
+			assert.Equal(t, 1, strings.Count(out.GetTokenCountMeta().CombineText, "declined"))
+		})
+	}
+}
+
 func TestChatResponsesCachePrefix(t *testing.T) {
 	const marked = `{"role":"user","content":[{"type":"text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}`
-	const refusal = `{"role":"assistant","content":[{"type":"refusal","refusal":"declined"}]}`
-	for _, tc := range []struct {
-		input        string
-		lost, suffix bool
-	}{
-		{input: refusal + "," + marked, lost: true},
-		{input: marked + "," + refusal},
-		{input: `{"role":"user","content":[{"type":"text","text":"ok","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"future"}]}`, suffix: true},
-	} {
-		req := cacheHistory(t, types.RelayFormatOpenAI, tc.input)
+	const unknown = `{"role":"assistant","content":[{"type":"text","text":"kept"},{"type":"future"}]}`
+	for _, earlier := range []string{unknown, `{"role":"assistant","refusal":"declined","content":[{"type":"future"}]}`} {
+		req := cacheHistory(t, types.RelayFormatOpenAI, earlier+","+marked)
+		_, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
+		require.ErrorContains(t, err, "prompt_cache_breakpoint")
+	}
+	for _, history := range []string{marked + "," + unknown, unknown, `{"role":"user","content":[{"type":"text","text":"kept","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"future"}]}`} {
+		req := cacheHistory(t, types.RelayFormatOpenAI, history)
 		out, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
-		if tc.lost {
-			require.ErrorContains(t, err, "prompt_cache_breakpoint")
-			continue
-		}
 		require.NoError(t, err)
-		assert.Contains(t, string(out.Value.(*dto.OpenAIResponsesRequest).Input), "prompt_cache_breakpoint")
-		if tc.suffix {
-			assert.NotEmpty(t, out.Diagnostics)
-			_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
-			var loss *types.ConversionLossError
-			require.ErrorAs(t, err, &loss)
-		}
+		input := string(out.Value.(*dto.OpenAIResponsesRequest).Input)
+		assert.Contains(t, input, "kept")
+		assert.Equal(t, strings.Count(history, "prompt_cache_breakpoint"), strings.Count(input, "prompt_cache_breakpoint"))
+		require.Len(t, out.Diagnostics, 1)
+		assert.Equal(t, "unsupported_content_part", out.Diagnostics[0].Code)
+		_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
+		var loss *types.ConversionLossError
+		require.ErrorAs(t, err, &loss)
 	}
 }
 
@@ -407,4 +429,171 @@ func TestClaudeCacheSystemMedia(t *testing.T) {
 	_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatClaude, req)
 	var loss *types.ConversionLossError
 	require.ErrorAs(t, err, &loss)
+}
+
+func TestMessagesCacheUnrepresentableParts(t *testing.T) {
+	const hint = `"cache_control":{"type":"ephemeral"}`
+	const image = `{"type":"image","source":{"type":"url","url":"https://example.test/shot.png"}}`
+	const tool = `{"role":"user","content":[{"type":"tool_result","tool_use_id":"c",` + hint + `,"content":[{"type":"text","text":"caption"},` + image + `]}]}`
+	const assistant = `{"role":"assistant","content":[{"type":"text","text":"answer",` + hint + `}]}`
+	const tail = `{"role":"user","content":[{"type":"text","text":"next",` + hint + `}]}`
+	for _, tc := range []struct {
+		name, history, kept string
+		router              bool
+	}{
+		{"assistant", assistant, "answer", false},
+		{"router assistant", assistant, "answer", true},
+		{"router image at end", tool, "shot.png", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[`+tc.history+","+tail+`]}`), &req))
+			for _, policy := range []types.ConversionLossPolicy{"", types.ConversionLossPolicySafe, types.ConversionLossPolicyStrict} {
+				meta := cacheMeta(policy)
+				meta.Options.OpenRouterDialect = tc.router
+				meta.Options.NativeOpenAI = !tc.router
+				got, err := ConvertRequest(t.Context(), meta, types.RelayFormatOpenAIResponses, &req)
+				if policy == types.ConversionLossPolicyStrict {
+					var loss *types.ConversionLossError
+					require.ErrorAs(t, err, &loss)
+					require.Len(t, loss.Diagnostics, 1)
+					assert.Equal(t, "cache_breakpoint_unrepresentable", loss.Diagnostics[0].Code)
+					continue
+				}
+				require.NoError(t, err)
+				var items []struct {
+					Output  []dto.MediaContent `json:"output"`
+					Content []dto.MediaContent `json:"content"`
+				}
+				input := got.Value.(*dto.OpenAIResponsesRequest).Input
+				require.NoError(t, kitutil.Unmarshal(input, &items))
+				require.Len(t, items, 2)
+				assert.Contains(t, string(input), tc.kept)
+				assert.Equal(t, 1, strings.Count(string(input), "prompt_cache_breakpoint"))
+				require.Len(t, items[1].Content, 1)
+				assert.NotEmpty(t, items[1].Content[0].PromptCacheBreakpoint)
+				if tc.history == tool {
+					require.Len(t, items[0].Output, 2)
+					assert.Equal(t, "caption", items[0].Output[0].Text)
+					assert.Equal(t, "input_image", items[0].Output[1].Type)
+				}
+				require.Len(t, got.Diagnostics, 1)
+				assert.Equal(t, "cache_breakpoint_unrepresentable", got.Diagnostics[0].Code)
+			}
+		})
+	}
+}
+
+func TestMessagesCacheNestedToolText(t *testing.T) {
+	const mark = `,"cache_control":{"type":"ephemeral","ttl":"1h"}`
+	const point = `,"prompt_cache_breakpoint":{"mode":"explicit"}`
+	for _, dst := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		for _, outer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/outer=%t", dst, outer), func(t *testing.T) {
+				var req dto.ClaudeRequest
+				extra, tail := "", ""
+				if outer {
+					extra, tail = mark, point
+				}
+				raw := `{"model":"gpt-5.6","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"fixed"` + mark + `},{"type":"text","text":"changing"}]` + extra + `}]}]}`
+				require.NoError(t, kitutil.Unmarshal([]byte(raw), &req))
+				got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), dst, &req)
+				require.NoError(t, err)
+				assert.Empty(t, got.Diagnostics)
+				var wire []byte
+				kind := "text"
+				if dst == types.RelayFormatOpenAI {
+					messages := got.Value.(*dto.GeneralOpenAIRequest).Messages
+					require.Len(t, messages, 1)
+					wire, err = kitutil.Marshal(messages[0].Content)
+					require.NoError(t, err)
+				} else {
+					var items []struct {
+						Output []dto.MediaContent `json:"output"`
+					}
+					require.NoError(t, kitutil.Unmarshal(got.Value.(*dto.OpenAIResponsesRequest).Input, &items))
+					require.Len(t, items, 1)
+					wire, err = kitutil.Marshal(items[0].Output)
+					require.NoError(t, err)
+					kind = "input_text"
+				}
+				assert.JSONEq(t, `[{"type":"`+kind+`","text":"fixed"`+point+`},{"type":"`+kind+`","text":"changing"`+tail+`}]`, string(wire))
+			})
+		}
+	}
+}
+
+func TestMessagesCacheNestedToolMedia(t *testing.T) {
+	const raw = `{"model":"gpt-5.6","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","cache_control":{"type":"ephemeral"},"content":[{"type":"text","text":"fixed","cache_control":{"type":"ephemeral"}},{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}]}`
+	var req dto.ClaudeRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(raw), &req))
+
+	// Responses can keep both boundaries. Chat has to move the image to a user message.
+	got, err := ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, &req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"fixed","prompt_cache_breakpoint":{"mode":"explicit"}},{"type":"input_image","image_url":"https://example.test/a.png","detail":"auto","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(got.Value.(*dto.OpenAIResponsesRequest).Input))
+
+	got, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicySafe), types.RelayFormatOpenAI, &req)
+	require.NoError(t, err)
+	messages := got.Value.(*dto.GeneralOpenAIRequest).Messages
+	require.Len(t, messages, 2)
+	assert.Equal(t, "fixed", messages[0].StringContent())
+	image := messages[1].ParseContent()
+	require.Len(t, image, 1)
+	assert.NotEmpty(t, image[0].PromptCacheBreakpoint)
+	require.Len(t, got.Diagnostics, 1)
+	assert.Equal(t, "cache_breakpoint_unrepresentable", got.Diagnostics[0].Code)
+	_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAI, &req)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
+}
+
+func TestChatResponsesCacheRefusalIsolation(t *testing.T) {
+	req := cacheHistory(t, types.RelayFormatOpenAI, `{"role":"assistant","content":[{"type":"text","text":"intro"},{"type":"refusal","refusal":"declined"}]}`).(*dto.GeneralOpenAIRequest)
+	// Other channel adaptors marshal ParseContent directly. The Responses
+	// view must not affect that representation, regardless of call order.
+	message := &req.Messages[0]
+	textOnly := []dto.MediaContent{{Type: dto.ContentTypeText, Text: "intro"}}
+	assert.Equal(t, textOnly, message.ParseContent())
+	got, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"role":"assistant","content":[{"type":"output_text","text":"intro"},{"type":"refusal","refusal":"declined"}]}]`, string(got.Value.(*dto.OpenAIResponsesRequest).Input))
+	assert.Equal(t, textOnly, message.ParseContent())
+	assert.Equal(t, 1, strings.Count(req.GetTokenCountMeta().CombineText, "declined"))
+}
+
+func TestMessagesCacheIncompleteToolPrefix(t *testing.T) {
+	var req dto.ClaudeRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[
+		{"role":"user","content":[{"type":"image","source":{"type":"file","file_id":"omitted"}}]},
+		{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"ok","cache_control":{"type":"ephemeral"}}]}]}]}`), &req))
+	got, err := ConvertRequestVia(t.Context(), cacheMeta(""), &req, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses)
+	require.NoError(t, err)
+	var input []struct {
+		Type   string `json:"type"`
+		Output any    `json:"output"`
+	}
+	require.NoError(t, kitutil.Unmarshal(got.Value.(*dto.OpenAIResponsesRequest).Input, &input))
+	require.NotEmpty(t, input)
+	last := input[len(input)-1]
+	assert.Equal(t, "function_call_output", last.Type)
+	assert.Equal(t, "ok", last.Output)
+	assert.NotEmpty(t, got.Diagnostics)
+}
+
+func TestChatResponsesCacheTypedLoss(t *testing.T) {
+	parts := []dto.MediaContent{{Type: "text", Text: "known", PromptCacheBreakpoint: []byte(`{"mode":"explicit"}`)}, {Type: "future"}}
+	req := &dto.GeneralOpenAIRequest{Model: "gpt-5.6", Messages: []dto.Message{{Role: "user", Content: parts}}}
+	got, err := ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"role":"user","content":[{"type":"input_text","text":"known","prompt_cache_breakpoint":{"mode":"explicit"}}]}]`, string(got.Value.(*dto.OpenAIResponsesRequest).Input))
+	require.Len(t, got.Diagnostics, 1)
+	assert.Equal(t, "unsupported_content_part", got.Diagnostics[0].Code)
+	_, err = ConvertRequest(t.Context(), cacheMeta(types.ConversionLossPolicyStrict), types.RelayFormatOpenAIResponses, req)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
+	req.Messages[0].Content = []dto.MediaContent{parts[1], parts[0]}
+	_, err = ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
+	require.ErrorContains(t, err, "prompt_cache_breakpoint")
 }
