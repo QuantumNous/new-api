@@ -329,6 +329,19 @@ func (token *Token) SelectUpdate() (err error) {
 	return DB.Model(token).Select("accessed_time", "status").Updates(token).Error
 }
 
+// RevokeTokenByID disables an owned token and invalidates its cache entry.
+func RevokeTokenByID(id int, userID int) error {
+	token, err := GetTokenByIds(id, userID)
+	if err != nil {
+		return err
+	}
+	if token.Status == common.TokenStatusDisabled {
+		return nil
+	}
+	token.Status = common.TokenStatusDisabled
+	return token.SelectUpdate()
+}
+
 func (token *Token) Delete() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))

@@ -21,6 +21,7 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 
+import { captureInitialOAuthAuthorizeLocation } from '@/features/oauth-consent/lib/oauth-location'
 import { installBuildMetadata } from '@/lib/build-metadata'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
@@ -42,6 +43,7 @@ import './styles/index.css'
 // VChart theme is driven by our ThemeProvider (html.light/html.dark) via per-chart `theme` prop.
 initializeFrontendCache()
 installBuildMetadata()
+captureInitialOAuthAuthorizeLocation()
 
 const queryClient = createAppQueryClient(() => {
   void router.navigate({ to: '/500' })

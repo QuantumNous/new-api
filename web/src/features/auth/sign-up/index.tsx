@@ -25,8 +25,13 @@ import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
 import { SignUpForm } from './components/sign-up-form'
 
-export function SignUp() {
+type SignUpProps = {
+  redirectTo?: string
+}
+
+export function SignUp(props: SignUpProps = {}) {
   const { t } = useTranslation()
+  const redirect = props.redirectTo
   const { status } = useStatus()
 
   return (
@@ -40,6 +45,7 @@ export function SignUp() {
             {t('Already have an account?')}{' '}
             <Link
               to='/sign-in'
+              search={redirect ? { redirect } : {}}
               className='hover:text-primary font-medium underline underline-offset-4'
             >
               {t('Sign in')}
@@ -48,7 +54,7 @@ export function SignUp() {
           </p>
         </div>
 
-        <SignUpForm />
+        <SignUpForm redirectTo={props.redirectTo} />
 
         <TermsFooter
           variant='sign-up'

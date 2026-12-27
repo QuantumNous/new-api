@@ -191,15 +191,24 @@ function OAuthCallback() {
       }
     }
 
-    const safeNavigate = (target: unknown, fallback = '/dashboard') => {
-      const href =
-        sanitizeAuthRedirect(target, window.location.origin) ?? fallback
-      void navigate({ href, replace: true })
+    const navigateToSignIn = () => {
+      const storedRedirect =
+        search.redirect ??
+        (state ? consumeOAuthLoginRedirect(state) : undefined)
+      const safeRedirect = sanitizeAuthRedirect(
+        storedRedirect,
+        window.location.origin
+      )
+      void navigate({
+        to: '/sign-in',
+        search: safeRedirect ? { redirect: safeRedirect } : {},
+        replace: true,
+      })
     }
 
     if (!code && !search.error) {
       toast.error(i18next.t('Missing code'))
-      safeNavigate('/sign-in', '/sign-in')
+      navigateToSignIn()
       return
     }
 
@@ -251,7 +260,7 @@ function OAuthCallback() {
           AuthOperationError.from(error, i18next.t('OAuth failed'))
         )
       }
-      safeNavigate('/sign-in', '/sign-in')
+      navigateToSignIn()
     })()
     return () => {
       active = false

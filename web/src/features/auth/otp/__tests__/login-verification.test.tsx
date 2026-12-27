@@ -52,12 +52,20 @@ const bundle: AuthBundle = {
   },
 }
 
-function PrimaryLoginHarness(props: { result: LoginResult }) {
+function PrimaryLoginHarness(props: {
+  result: LoginResult
+  redirectTo?: string
+}) {
   const { handleLoginResult } = useAuthRedirect()
   return (
     <button
       type='button'
-      onClick={() => void handleLoginResult(props.result, '/pricing?view=grid')}
+      onClick={() =>
+        void handleLoginResult(
+          props.result,
+          props.redirectTo ?? '/pricing?view=grid'
+        )
+      }
     >
       Primary authentication succeeded
     </button>
@@ -66,7 +74,8 @@ function PrimaryLoginHarness(props: { result: LoginResult }) {
 
 function renderLoginVerification(
   hasChallenge = true,
-  primaryResult?: LoginResult
+  primaryResult?: LoginResult,
+  primaryRedirect?: string
 ) {
   useAuthStore.getState().auth.reset('complete')
   if (hasChallenge) {
@@ -101,7 +110,12 @@ function renderLoginVerification(
       getParentRoute: () => root,
       path: '/primary-login',
       component: () =>
-        primaryResult ? <PrimaryLoginHarness result={primaryResult} /> : null,
+        primaryResult ? (
+          <PrimaryLoginHarness
+            result={primaryResult}
+            redirectTo={primaryRedirect}
+          />
+        ) : null,
     }),
   ]
   const router = createRouter({
@@ -178,6 +192,32 @@ it('accepts a completed Passkey login without opening another verification dialo
   expect(post).not.toHaveBeenCalled()
 })
 
+it('returns to a raw OAuth authorize URL via full navigation after login', async () => {
+  const rawRedirect =
+    '/oauth2/authorize?response_type=code&client_id=opencode&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&state=1e3&state=a&state=b'
+  const { router } = renderLoginVerification(false, bundle, rawRedirect)
+  const user = userEvent.setup()
+  const assign = vi.fn()
+  vi.stubGlobal('location', {
+    origin: window.location.origin,
+    pathname: window.location.pathname,
+    search: window.location.search,
+    hash: window.location.hash,
+    assign,
+  })
+  try {
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Primary authentication succeeded',
+      })
+    )
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(rawRedirect))
+    expect(router.state.location.pathname).toBe('/primary-login')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('writes authentication only after verification and preserves the original destination', async () => {
   const pending = pendingLoginResponse()
   const post = vi.spyOn(api, 'post').mockReturnValue(pending.promise)
@@ -210,6 +250,9 @@ it('cancels verification with Escape and returns to sign-in without authenticati
   await screen.findByLabelText('Authenticator code or backup code')
   await user.keyboard('{Escape}')
   await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'))
+  expect(router.state.location.search).toMatchObject({
+    redirect: '/pricing?view=grid',
+  })
   expect(post).not.toHaveBeenCalled()
   expect(useAuthStore.getState().auth.user).toBeNull()
   expect(useAuthStore.getState().auth.pendingLoginVerification).toBeNull()

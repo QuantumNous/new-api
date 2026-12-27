@@ -59,6 +59,11 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/oauth/telegram/bind/:flow_token", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.TelegramLegacyAuth)
 		// Standard OAuth providers (GitHub, Discord, OIDC, LinuxDO, Telegram) - unified route
 		apiRouter.GET("/oauth/:provider", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), controller.HandleOAuth)
+		oauth2ConsentRoute := apiRouter.Group("/oauth2")
+		{
+			oauth2ConsentRoute.GET("/authorize", middleware.DisableCache(), middleware.OAuth2SecurityHeaders(), middleware.UserAuth(), controller.OAuth2ServerAuthorizeInfo)
+			oauth2ConsentRoute.POST("/authorize/decision", middleware.DisableCache(), middleware.OAuth2SecurityHeaders(), middleware.UserAuth(), middleware.CriticalRateLimit(), controller.OAuth2ServerAuthorizeDecision)
+		}
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
 
 		apiRouter.POST("/stripe/webhook", anonymousRequestBodyLimit, controller.StripeWebhook)

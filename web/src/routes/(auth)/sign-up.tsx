@@ -16,19 +16,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute, redirect, useSearch } from '@tanstack/react-router'
+import { z } from 'zod'
 
+import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
 import { SignUp } from '@/features/auth/sign-up'
 import { useAuthStore } from '@/stores/auth-store'
 
+const searchSchema = z.object({
+  redirect: z.string().optional(),
+})
+
+function SignUpRoute() {
+  const { redirect: redirectTo } = useSearch({ from: '/(auth)/sign-up' })
+  return <SignUp redirectTo={redirectTo} />
+}
+
 export const Route = createFileRoute('/(auth)/sign-up')({
-  component: SignUp,
-  beforeLoad: async () => {
+  component: SignUpRoute,
+  validateSearch: searchSchema,
+  beforeLoad: async ({ search }) => {
     const { auth } = useAuthStore.getState()
 
-    // 如果已经有用户信息，说明已登录，注册页对其无意义，跳转到 dashboard
+    // 如果已经有用户信息，说明已登录，注册页对其无意义，跳转到目标页
     if (auth.user) {
-      throw redirect({ to: '/dashboard' })
+      const target =
+        sanitizeAuthRedirect(search?.redirect, window.location.origin) ??
+        '/dashboard'
+      throw redirect({ href: target, replace: true })
     }
   },
 })

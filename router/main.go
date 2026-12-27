@@ -14,6 +14,7 @@ import (
 
 func SetRouter(router *gin.Engine, assets WebAssets) {
 	SetApiRouter(router)
+	SetOAuth2Router(router)
 	SetDashboardRouter(router)
 	SetRelayRouter(router)
 	SetTaskPluginProtocolRouter(router)
@@ -34,6 +35,9 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 			middleware.RouteTag("web"),
 			middleware.AccessTokenAudit(),
 			func(c *gin.Context) {
+				if middleware.IsOAuth2AuthorizePath(c.Request.URL.Path) {
+					middleware.SetOAuth2SecurityHeaders(c)
+				}
 				c.Redirect(http.StatusMovedPermanently, fmt.Sprintf("%s%s", frontendBaseUrl, c.Request.RequestURI))
 			},
 		)

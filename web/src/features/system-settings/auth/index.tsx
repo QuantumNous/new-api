@@ -71,6 +71,10 @@ const defaultAuthSettings: AuthSettings = {
   'passkey.allow_insecure_origin': false,
   'passkey.user_verification': 'preferred',
   'passkey.attachment_preference': '',
+  'oauth2_server.issuer': '',
+  'oauth2_server.default_token_expire_days': 30,
+  'oauth2_server.allow_never_expire': true,
+  'oauth2_server.clients': '[]',
 }
 
 export function AuthSettings() {

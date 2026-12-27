@@ -31,6 +31,7 @@ const (
 	AuthFlowPurposeSecurityProof     = "security_proof"
 	AuthFlowPurposeEmailBinding      = "email_binding"
 	AuthFlowPurposePluginLogin       = "plugin_login"
+	AuthFlowPurposeOAuth2Code        = "oauth2_code"
 	AuthFlowTokenBytes               = 32
 	AuthFlowDefaultCleanupRetention  = 24 * time.Hour
 )
@@ -39,6 +40,10 @@ var (
 	ErrAuthFlowInvalid  = errors.New("auth flow is invalid")
 	ErrAuthFlowExpired  = errors.New("auth flow has expired")
 	ErrAuthFlowConsumed = errors.New("auth flow has already been consumed")
+	// ErrAuthFlowBurn may be returned or wrapped by a ConsumeAuthFlowWithAction
+	// action to commit the flow consumption while failing the action. It must
+	// only be returned before writes that should not commit.
+	ErrAuthFlowBurn = errors.New("auth flow should be burned")
 )
 
 // AuthFlow stores one-time, short-lived state for authentication ceremonies.
@@ -212,6 +217,22 @@ func ClaimExternalAuthAssertionWithTx(tx *gorm.DB, purpose, assertion string, ex
 	return nil
 }
 
+// GetAuthFlowByTokenAnyState returns a flow even after consumption so callers
+// can inspect it for replay handling.
+func GetAuthFlowByTokenAnyState(token string, purpose string) (*AuthFlow, error) {
+	if token == "" || purpose == "" {
+		return nil, ErrAuthFlowInvalid
+	}
+	var flow AuthFlow
+	if err := DB.Where("token_hash = ? AND purpose = ?", authFlowTokenHash(token), purpose).First(&flow).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAuthFlowInvalid
+		}
+		return nil, err
+	}
+	return &flow, nil
+}
+
 // GetAuthFlow validates a flow without consuming it. Callers must still use
 // ConsumeAuthFlow with all identity-bound fields before performing the action.
 func GetAuthFlow(token string, match AuthFlowMatch) (*AuthFlow, error) {
@@ -241,12 +262,15 @@ func ConsumeAuthFlow(token string, match AuthFlowMatch) (*AuthFlow, error) {
 }
 
 // ConsumeAuthFlowWithAction consumes a flow and runs action in the same
-// database transaction. An action failure rolls the consumption back.
+// database transaction. An action failure rolls the consumption back, except
+// for an error wrapping ErrAuthFlowBurn, which commits the consumption and is
+// returned to the caller with the consumed flow.
 func ConsumeAuthFlowWithAction(token string, match AuthFlowMatch, action func(tx *gorm.DB, flow *AuthFlow) error) (*AuthFlow, error) {
 	if token == "" || match.Purpose == "" {
 		return nil, ErrAuthFlowInvalid
 	}
 	var consumed AuthFlow
+	var burnErr error
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// Claim with the first write, rather than upgrading a prior read lock.
 		// SQLite cannot reliably upgrade two concurrent deferred read transactions.
@@ -275,6 +299,10 @@ func ConsumeAuthFlowWithAction(token string, match AuthFlowMatch, action func(tx
 		}
 		if action != nil {
 			if err := action(tx, &consumed); err != nil {
+				if errors.Is(err, ErrAuthFlowBurn) {
+					burnErr = err
+					return nil
+				}
 				return err
 			}
 		}
@@ -282,6 +310,9 @@ func ConsumeAuthFlowWithAction(token string, match AuthFlowMatch, action func(tx
 	})
 	if err != nil {
 		return nil, err
+	}
+	if burnErr != nil {
+		return &consumed, burnErr
 	}
 	return &consumed, nil
 }

@@ -35,6 +35,14 @@ describe('authentication redirect validation', () => {
         origin
       )
     ).toBe('/dashboard?tab=quota#daily')
+    expect(
+      sanitizeAuthRedirect(
+        '/oauth2/authorize?client_id=opencode&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&state=s',
+        origin
+      )
+    ).toBe(
+      '/oauth2/authorize?client_id=opencode&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&state=s'
+    )
   })
 
   test('rejects external and ambiguously parsed redirect targets', () => {

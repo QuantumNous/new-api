@@ -65,6 +65,10 @@ export function useAuthRedirect() {
 
       const targetPath =
         sanitizeAuthRedirect(redirectTo, window.location.origin) ?? '/dashboard'
+      if (targetPath.startsWith('/oauth2/authorize')) {
+        window.location.assign(targetPath)
+        return
+      }
       await navigate({ href: targetPath, replace: true })
     },
     [navigate, sessionID]
@@ -107,9 +111,24 @@ export function useAuthRedirect() {
   /**
    * Redirect to login page
    */
-  const redirectToLogin = useCallback(() => {
-    void navigate({ to: '/sign-in', replace: true })
-  }, [navigate])
+  const redirectToLogin = useCallback(
+    (redirectTo?: string) => {
+      const safeRedirect = sanitizeAuthRedirect(
+        redirectTo,
+        window.location.origin
+      )
+      if (safeRedirect) {
+        void navigate({
+          to: '/sign-in',
+          search: { redirect: safeRedirect },
+          replace: true,
+        })
+        return
+      }
+      void navigate({ to: '/sign-in', replace: true })
+    },
+    [navigate]
+  )
 
   /**
    * Redirect to register page

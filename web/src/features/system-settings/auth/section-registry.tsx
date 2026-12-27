@@ -22,6 +22,7 @@ import { BasicAuthSection } from './basic-auth-section'
 import { BotProtectionSection } from './bot-protection-section'
 import { CustomOAuthSection } from './custom-oauth/custom-oauth-section'
 import { OAuthSection } from './oauth-section'
+import { OAuth2ServerSection } from './oauth2-server-section'
 import { PasskeySection } from './passkey-section'
 
 const AUTH_SECTIONS = [
@@ -75,6 +76,22 @@ const AUTH_SECTIONS = [
           WeChatServerAddress: settings.WeChatServerAddress,
           WeChatServerToken: settings.WeChatServerToken,
           WeChatAccountQRCodeImageURL: settings.WeChatAccountQRCodeImageURL,
+        }}
+      />
+    ),
+  },
+  {
+    id: 'oauth2-server',
+    titleKey: 'OAuth 2.0 Authorization Server',
+    build: (settings: AuthSettings) => (
+      <OAuth2ServerSection
+        defaultValues={{
+          'oauth2_server.issuer': settings['oauth2_server.issuer'],
+          'oauth2_server.default_token_expire_days':
+            settings['oauth2_server.default_token_expire_days'],
+          'oauth2_server.allow_never_expire':
+            settings['oauth2_server.allow_never_expire'],
+          'oauth2_server.clients': settings['oauth2_server.clients'],
         }}
       />
     ),

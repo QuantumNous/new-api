@@ -55,6 +55,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/oauth/wechat/bind":         accessTokenScopeRule("account_security:write"),
 	"POST /api/oauth/telegram/bind/start": accessTokenSessionRule,
 	"GET /api/oauth/:provider":            accessTokenSessionRule,
+	"GET /api/oauth2/authorize":           accessTokenSessionRule,
+	"POST /api/oauth2/authorize/decision": accessTokenSessionRule,
 	"GET /api/verify/methods":             accessTokenAnyRule,
 	"POST /api/verify":                    accessTokenAnyRule,
 

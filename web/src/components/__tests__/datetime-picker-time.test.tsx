@@ -59,6 +59,20 @@ test('reads a time without seconds as zero seconds', () => {
   expect(onChange).toHaveBeenLastCalledWith(new Date(2026, 9, 11, 9, 15, 0))
 })
 
+test('keeps typed time when rerendered with the same timestamp', () => {
+  const timestamp = new Date(2026, 9, 11, 8, 0, 0).getTime()
+  const { rerender } = render(
+    <DateTimePicker value={new Date(timestamp)} onChange={() => undefined} />
+  )
+  fireEvent.change(screen.getByLabelText('Time'), {
+    target: { value: '09:15:30' },
+  })
+  rerender(
+    <DateTimePicker value={new Date(timestamp)} onChange={() => undefined} />
+  )
+  expect(screen.getByLabelText('Time')).toHaveValue('09:15:30')
+})
+
 test('keeps the current time when the time field is emptied', () => {
   const onChange = vi.fn()
   render(
