@@ -2806,7 +2806,7 @@ export function ingress(ctx, req) {
 }`
 		const optNormFailSrc = `export const meta = {apiVersion: 1, key: "rp-opt-norm", name: "OptNorm", version: "1.0.0", author: {name: "Test"}, optional: true};
 export function ingress(ctx, req) {
-  return {action: "continue", effects: [{type: "media.normalize", media: 0}, {type: "json.patch", ops: [{op: "replace", path: "/missing/x", value: 1}]}]};
+  return {action: "continue", effects: [{type: "media.normalize", media: 0, encoding: "base64"}, {type: "json.patch", ops: [{op: "replace", path: "/missing/x", value: 1}]}]};
 }`
 		const checkRawSrc = `export const meta = {apiVersion: 1, key: "rp-check-raw", name: "CheckRaw", version: "1.0.0", author: {name: "Test"}, requiredCapabilities: ["media-read@1"]};
 export function ingress(ctx, req) {
