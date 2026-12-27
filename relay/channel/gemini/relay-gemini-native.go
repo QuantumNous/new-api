@@ -32,6 +32,7 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	responseBody = common.StringToByteSlice(patchGeminiPromptTokenCountFromTotal(string(responseBody), geminiResponse.GetUsageMetadata()))
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	return usage, nil
@@ -80,7 +81,12 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 func GeminiTextGenerationStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	helper.SetEventStreamHeaders(c)
 
+	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	return geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
+			accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
+			data = patchGeminiPromptTokenCountFromTotal(data, accumulatedUsageMetadata)
+		}
 		err := helper.StringData(c, data)
 		if err != nil {
 			logger.LogError(c, common.LogText("failed to write stream data: %s", err.Error()))

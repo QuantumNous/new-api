@@ -330,9 +330,29 @@ func (usage *BillingUsage) canonicalClaudeUsage() *Usage {
 	return canonical
 }
 
+// InputTokenCount returns the input token count of a Gemini usage snapshot.
+// Reported prompt and tool-use prompt counts win. When both are zero but the
+// snapshot reports a positive totalTokenCount, input is derived from
+// totalTokenCount - candidatesTokenCount - thoughtsTokenCount (clamped to zero),
+// because thoughtsTokenCount is billed on the completion side. The boolean
+// result reports whether the snapshot is complete enough to use that derivation.
+func (metadata *GeminiUsageMetadata) InputTokenCount() (int, bool) {
+	if metadata == nil {
+		return 0, false
+	}
+	if reported := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount; reported > 0 {
+		return reported, true
+	}
+	if metadata.TotalTokenCount <= 0 {
+		return 0, false
+	}
+	derived := metadata.TotalTokenCount - metadata.CandidatesTokenCount - metadata.ThoughtsTokenCount
+	return max(derived, 0), true
+}
+
 func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 	metadata := usage.GeminiUsageMetadata
-	promptTokens := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount
+	promptTokens, _ := metadata.InputTokenCount()
 	canonical := &Usage{
 		PromptTokens:     promptTokens,
 		CompletionTokens: metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount,

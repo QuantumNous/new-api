@@ -304,7 +304,7 @@ func TestGeminiTextGenerationHandlerPromptTokensIncludeToolUsePromptTokens(t *te
 	require.Equal(t, 1120, usage.CompletionTokenDetails.ReasoningTokens)
 }
 
-func TestGeminiChatHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *testing.T) {
+func TestGeminiChatHandlerDerivesPromptTokensWhenUsagePromptMissing(t *testing.T) {
 	t.Parallel()
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -349,12 +349,12 @@ func TestGeminiChatHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *tes
 	usage, newAPIError := GeminiChatHandler(c, info, resp)
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
-	require.Equal(t, 20, usage.PromptTokens)
+	require.Equal(t, 10, usage.PromptTokens)
 	require.Equal(t, 100, usage.CompletionTokens)
 	require.Equal(t, 110, usage.TotalTokens)
 }
 
-func TestGeminiStreamHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *testing.T) {
+func TestGeminiStreamHandlerDerivesPromptTokensWhenUsagePromptMissing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -406,12 +406,12 @@ func TestGeminiStreamHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *t
 	})
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
-	require.Equal(t, 20, usage.PromptTokens)
+	require.Equal(t, 10, usage.PromptTokens)
 	require.Equal(t, 100, usage.CompletionTokens)
 	require.Equal(t, 110, usage.TotalTokens)
 }
 
-func TestGeminiTextGenerationHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *testing.T) {
+func TestGeminiTextGenerationHandlerDerivesPromptTokensWhenUsagePromptMissing(t *testing.T) {
 	t.Parallel()
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -455,7 +455,7 @@ func TestGeminiTextGenerationHandlerUsesEstimatedPromptTokensWhenUsagePromptMiss
 	usage, newAPIError := GeminiTextGenerationHandler(c, info, resp)
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
-	require.Equal(t, 20, usage.PromptTokens)
+	require.Equal(t, 10, usage.PromptTokens)
 	require.Equal(t, 100, usage.CompletionTokens)
 	require.Equal(t, 110, usage.TotalTokens)
 }
@@ -1144,4 +1144,106 @@ func TestNativeImageQuotaAtSettlement(t *testing.T) {
 		require.Nil(t, err)
 		assert.Nil(t, info.BillingImageCount)
 	})
+}
+
+func TestGeminiNativeHandlersRecoverMissingPromptTokenCountFromTotal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	issueMetadata := `{"promptTokenCount":0,"candidatesTokenCount":1258,"totalTokenCount":1947,"thoughtsTokenCount":178,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1120}]}`
+
+	t.Run("non-stream native response is billed and forwarded with recovered input", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:generateContent", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gemini-3-flash-preview",
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-3-flash-preview"},
+		}
+		info.SetEstimatePromptTokens(20)
+		body := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":` + issueMetadata + `}`)
+		resp := &http.Response{Body: io.NopCloser(bytes.NewReader(body))}
+
+		usage, apiErr := GeminiTextGenerationHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.Equal(t, 511, usage.PromptTokens)
+		require.Equal(t, 1436, usage.CompletionTokens)
+		require.Equal(t, 1947, usage.TotalTokens)
+		require.NotNil(t, usage.BillingUsage)
+		canonical, ok := usage.BillingUsage.CanonicalUsage()
+		require.True(t, ok)
+		require.Equal(t, 511, canonical.PromptTokens)
+
+		var forwarded dto.GeminiChatResponse
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &forwarded))
+		require.Equal(t, 511, forwarded.UsageMetadata.PromptTokenCount)
+		require.Equal(t, 1947, forwarded.UsageMetadata.TotalTokenCount)
+	})
+
+	t.Run("native stream derives from accumulated metadata across frames", func(t *testing.T) {
+		oldStreamingTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 300
+		t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gemini-3-flash-preview",
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-3-flash-preview"},
+		}
+		info.SetEstimatePromptTokens(20)
+		// First frame reports only an incomplete snapshot (input 0, total 600);
+		// deriving before accumulating output would wrongly infer 600 input tokens.
+		frame1 := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]}}],"usageMetadata":{"promptTokenCount":0,"totalTokenCount":600}}`
+		frame2 := `{"candidates":[{"content":{"role":"model","parts":[{"text":" world"}]}}],"usageMetadata":` + issueMetadata + `}`
+		streamBody := "data: " + frame1 + "\n\ndata: " + frame2 + "\n\ndata: [DONE]\n\n"
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(streamBody))}
+
+		usage, apiErr := GeminiTextGenerationStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.Equal(t, 511, usage.PromptTokens)
+		require.Equal(t, 1436, usage.CompletionTokens)
+		require.Equal(t, 1947, usage.TotalTokens)
+		require.NotNil(t, usage.BillingUsage)
+		canonical, ok := usage.BillingUsage.CanonicalUsage()
+		require.True(t, ok)
+		require.Equal(t, 511, canonical.PromptTokens)
+
+		lines := strings.Split(w.Body.String(), "\n")
+		var forwardedPromptCounts []int
+		for _, line := range lines {
+			data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+			if !ok || strings.TrimSpace(data) == "[DONE]" {
+				continue
+			}
+			var frame dto.GeminiChatResponse
+			require.NoError(t, common.Unmarshal([]byte(strings.TrimSpace(data)), &frame))
+			if frame.UsageMetadata.TotalTokenCount > 0 {
+				forwardedPromptCounts = append(forwardedPromptCounts, frame.UsageMetadata.PromptTokenCount)
+			}
+		}
+		require.NotEmpty(t, forwardedPromptCounts)
+		require.Equal(t, 511, forwardedPromptCounts[len(forwardedPromptCounts)-1])
+	})
+}
+
+func TestGeminiNativeHandlerFallsBackToLocalEstimateWhenTotalMissing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:generateContent", nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "gemini-3-flash-preview",
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-3-flash-preview"},
+	}
+	info.SetEstimatePromptTokens(20)
+	body := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":10,"totalTokenCount":0}}`)
+	resp := &http.Response{Body: io.NopCloser(bytes.NewReader(body))}
+
+	usage, apiErr := GeminiTextGenerationHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	require.Equal(t, 20, usage.PromptTokens)
+	require.Equal(t, 10, usage.CompletionTokens)
 }
