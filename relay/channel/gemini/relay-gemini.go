@@ -224,16 +224,24 @@ func billsGeminiImages(info *relaycommon.RelayInfo) bool {
 
 // decodeGeminiResponse 统一处理原生、Chat、Claude 和 Responses 使用的非流式回包。
 func decodeGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, body []byte, response *dto.GeminiChatResponse) (*dto.Usage, *types.NewAPIError) {
+	return decodeGeminiResponseWithStreamMeta(c, info, body, response, nil)
+}
+
+func decodeGeminiResponseWithStreamMeta(c *gin.Context, info *relaycommon.RelayInfo, body []byte, response *dto.GeminiChatResponse, streamMeta map[geminiPartKey]geminiInlineDataMeta) (*dto.Usage, *types.NewAPIError) {
 	if err := common.Unmarshal(body, response); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	var grounding geminiGroundingCounter
 	observeGeminiResponse(c, info, response, body, &grounding)
-	usage := buildUsageFromGeminiResponse(c, info, response)
+	usage := buildUsageFromGeminiResponseWithStreamMeta(c, info, response, streamMeta)
 	return &usage, nil
 }
 
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
+	return buildUsageFromGeminiResponseWithStreamMeta(c, info, response, nil)
+}
+
+func buildUsageFromGeminiResponseWithStreamMeta(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse, streamMeta map[geminiPartKey]geminiInlineDataMeta) dto.Usage {
 	var usage *dto.Usage
 	if metadata := response.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
 		mapped := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
@@ -242,7 +250,7 @@ func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, r
 	perImage := billsGeminiImages(info)
 	var inlineOutput geminiInlineOutput
 	if perImage || usage == nil || usage.CompletionTokens == 0 {
-		inlineOutput.observe(response)
+		inlineOutput.observeWithStreamMeta(response, streamMeta)
 	}
 	if perImage {
 		info.UpdateImageCount(inlineOutput.rendered)
@@ -284,11 +292,15 @@ type geminiInlineOutput struct {
 }
 
 func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
+	o.observeWithStreamMeta(response, nil)
+}
+
+func (o *geminiInlineOutput) observeWithStreamMeta(response *dto.GeminiChatResponse, streamMeta map[geminiPartKey]geminiInlineDataMeta) {
 	if response == nil {
 		return
 	}
-	for _, candidate := range response.Candidates {
-		for _, part := range candidate.Content.Parts {
+	for candidateIdx, candidate := range response.Candidates {
+		for partIdx, part := range candidate.Content.Parts {
 			if part.InlineData == nil {
 				continue
 			}
@@ -296,12 +308,26 @@ func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 			if err != nil {
 				continue
 			}
+			meta, hasMeta := streamMeta[geminiPartKey{candidate: candidateIdx, part: partIdx, snake: true}]
+			if !hasMeta {
+				meta, hasMeta = streamMeta[geminiPartKey{candidate: candidateIdx, part: partIdx}]
+			}
 			if strings.HasPrefix(mediaType, "image/") {
-				if strings.TrimSpace(part.InlineData.Data) != "" {
+				nonEmpty := strings.TrimSpace(part.InlineData.Data) != ""
+				if hasMeta {
+					nonEmpty = meta.nonEmpty
+				}
+				if nonEmpty {
 					o.images++
 					if !part.Thought && mediaType != "image/*" {
 						o.rendered++
 					}
+				}
+				continue
+			}
+			if hasMeta {
+				if meta.pcmValid && meta.pcmDecodedLen > 0 {
+					o.audio += geminiPCMDurationFromLen(mediaType, params, meta.pcmDecodedLen)
 				}
 				continue
 			}
@@ -347,6 +373,17 @@ func geminiPCMDuration(mediaType string, params map[string]string, data string) 
 	if mediaType != "audio/l16" && mediaType != "audio/pcm" {
 		return 0
 	}
+	decodedLen, err := base64.StdEncoding.ValidateString(data)
+	if err != nil || decodedLen == 0 {
+		return 0
+	}
+	return geminiPCMDurationFromLen(mediaType, params, int64(decodedLen))
+}
+
+func geminiPCMDurationFromLen(mediaType string, params map[string]string, pcmBytes int64) time.Duration {
+	if mediaType != "audio/l16" && mediaType != "audio/pcm" {
+		return 0
+	}
 	rate, err := strconv.Atoi(params["rate"])
 	if err != nil || rate < 8000 || rate > 192000 {
 		return 0
@@ -358,15 +395,10 @@ func geminiPCMDuration(mediaType string, params map[string]string, data string) 
 			return 0
 		}
 	}
-	decodedLen, err := base64.StdEncoding.ValidateString(data)
-	if err != nil || decodedLen == 0 {
+	if pcmBytes <= 0 || pcmBytes%int64(channels*2) != 0 {
 		return 0
 	}
-	pcmBytes := int64(decodedLen)
 	bytesPerSecond := int64(rate * channels * 2)
-	if pcmBytes%int64(channels*2) != 0 {
-		return 0
-	}
 	return time.Duration(pcmBytes/bytesPerSecond)*time.Second +
 		time.Duration(pcmBytes%bytesPerSecond)*time.Second/time.Duration(bytesPerSecond)
 }
