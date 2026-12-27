@@ -62,6 +62,7 @@ const (
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
 	ChannelTypeOpenCode       = 64
+	ChannelTypeVoyage         = 65
 	ChannelTypeDummy          // this one is only for count, do not add any channel after this
 
 )
@@ -134,6 +135,7 @@ var ChannelBaseURLs = []string{
 	"",                                          //62
 	"",                                          //63
 	"https://opencode.ai/inference/openai",      //64
+	"https://api.voyageai.com",                  //65
 }
 
 func GetChannelBaseURL(channelType int) string {
@@ -205,6 +207,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
 	ChannelTypeOpenCode:       "OpenCode",
+	ChannelTypeVoyage:         "Voyage AI",
 }
 
 func GetChannelTypeName(channelType int) string {

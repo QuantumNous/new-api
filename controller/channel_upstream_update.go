@@ -423,6 +423,10 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return service.FetchCodexChannelModels(channel)
 	}
 
+	if channel.Type == constant.ChannelTypeVoyage {
+		return nil, errors.New("Voyage AI has no model list endpoint; enter the model names by hand")
+	}
+
 	var url string
 	switch channel.Type {
 	case constant.ChannelTypeAli:

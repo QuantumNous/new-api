@@ -650,3 +650,16 @@ func TestOpenCodeModelDiscovery(t *testing.T) {
 	assert.Equal(t, "/v1/models", gotPath)
 	assert.Equal(t, "Bearer test-opencode-key", gotAuth)
 }
+
+func TestFetchModelsOfVoyageChannelSendsNoRequest(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+	baseURL := server.URL
+	channel := &model.Channel{Type: constant.ChannelTypeVoyage, Key: "key", BaseURL: &baseURL}
+
+	_, err := fetchChannelUpstreamModelIDs(channel)
+
+	require.ErrorContains(t, err, "no model list endpoint")
+	require.Zero(t, requests)
+}

@@ -113,6 +113,8 @@ export const STATIC_I18N_KEYS = [
   'OpenCode',
   'OpenCode API Key',
   'Connect to OpenCode model inference services',
+  'Voyage AI',
+  'Connect to Voyage AI embedding and rerank models',
 
   'Price per image',
   'Per image',
