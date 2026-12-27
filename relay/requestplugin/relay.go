@@ -95,7 +95,7 @@ func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (
 	if apiErr := settle(c, outcome); apiErr != nil {
 		return false, steps, outcome.Record, apiErr
 	}
-	if read.body == nil || bytes.Equal(outcome.Body, read.body) {
+	if read.body == nil || sameBytes(outcome.Body, read.body) {
 		return false, steps, outcome.Record, nil
 	}
 	if err := read.replace(c, outcome.Body); err != nil {
@@ -153,7 +153,7 @@ func TaskAttempt(c *gin.Context, info *relaycommon.RelayInfo) (bool, *types.NewA
 	if apiErr := settle(c, outcome); apiErr != nil {
 		return changed, apiErr
 	}
-	if read.body == nil || bytes.Equal(outcome.Body, read.body) {
+	if read.body == nil || sameBytes(outcome.Body, read.body) {
 		return changed, nil
 	}
 	base := read.raw
@@ -188,7 +188,7 @@ func TaskEgress(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (io
 		}
 		body = bytes.NewReader(raw)
 	}
-	if gjson.ValidBytes(raw) {
+	if common.Valid(raw) {
 		call.Body = raw
 	}
 	outcome := plan.Run(c.Request.Context(), call)
@@ -244,7 +244,7 @@ func readStageBody(c *gin.Context) stageBody {
 	}
 	read.storage, read.raw = storage, raw
 	if boundary == "" {
-		if gjson.ValidBytes(raw) {
+		if common.Valid(raw) {
 			read.body = raw
 		}
 		return read
@@ -406,7 +406,7 @@ func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.Bod
 	for _, attempt := range attemptStages {
 		call.Stage, call.Late = attempt.stage, attempt.late
 		if attempt.stage == StageEgress && storage != nil && jsonRequest(c) && len(plan.scope(StageEgress, call.Group, call.Model, call.channelType(), call.Bound)) > 0 {
-			if body, err := storage.Bytes(); err == nil && gjson.ValidBytes(body) {
+			if body, err := storage.Bytes(); err == nil && common.Valid(body) {
 				call.Body = body
 			}
 		}

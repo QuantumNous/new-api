@@ -196,14 +196,14 @@ func (m mediaItem) size() int {
 
 func (m mediaItem) reader() io.Reader {
 	if m.inline != nil {
-		return base64.NewDecoder(base64.StdEncoding, strings.NewReader(m.inline.data))
+		return base64.NewDecoder(base64.StdEncoding, m.inline.payloadReader())
 	}
 	return bytes.NewReader(m.raw)
 }
 
 func (m mediaItem) hash() uint64 {
 	if m.inline != nil {
-		return maphash.String(mediaSeed, m.inline.data)
+		return m.inline.payloadHash()
 	}
 	return maphash.Bytes(mediaSeed, m.raw)
 }
@@ -505,14 +505,13 @@ func (m *callMedia) ReadMedia(ref string, maxBytes int) (string, bool, error) {
 	if !ok || index >= len(m.media) {
 		return "", false, nil
 	}
-	data := m.media[index].data
-	if len(data) > maxBytes {
+	if m.media[index].payloadLen() > maxBytes {
 		m.mark(ref, attachmentUnchecked, uncheckedTooLarge)
 		return "", true, errors.New("inline media exceeds the byte limit")
 	}
 	m.rawRead = true
 	m.mark(ref, attachmentChecked, "")
-	return data, true, nil
+	return m.media[index].payloadString(), true, nil
 }
 
 // MediaText reads the text of the media ref names: once per request, at
@@ -720,7 +719,10 @@ func (m *callMedia) FetchBody(body string) (io.Reader, int64, error) {
 func dataURL(item mediaItem) (io.Reader, int64, error) {
 	header := `"data:` + safeMime(item.mime) + `;base64,`
 	if item.inline != nil {
-		data := item.inline.data
+		data := item.inline.raw
+		if len(data) == 0 {
+			data = []byte(item.inline.data)
+		}
 		length := 0
 		for index := 0; index < len(data); index++ {
 			switch char := data[index]; {
@@ -731,7 +733,7 @@ func dataURL(item mediaItem) (io.Reader, int64, error) {
 				return nil, 0, errors.New("a media payload is not base64")
 			}
 		}
-		payload := io.Reader(strings.NewReader(data))
+		payload := io.Reader(bytes.NewReader(data))
 		if length != len(data) {
 			payload = &spaceSkipper{data: data}
 		}
@@ -757,7 +759,7 @@ func safeMime(mime string) string {
 
 // spaceSkipper reads data without its whitespace.
 type spaceSkipper struct {
-	data string
+	data []byte
 }
 
 func (s *spaceSkipper) Read(p []byte) (int, error) {
