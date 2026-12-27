@@ -11,9 +11,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -198,6 +200,200 @@ func TestPrepareResponsesClaudeCacheBreakpoints(t *testing.T) {
 				}
 				assert.False(t, gjson.GetBytes(wire, "messages.2.content.0.content.0.cache_control").Exists())
 			}
+		})
+	}
+}
+
+func TestResponsesPromptCacheByDestination(t *testing.T) {
+	const marked = `{"mode":"explicit"}`
+	const input = `[{"role":"user","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":` + marked + `}]},
+		{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"result","prompt_cache_breakpoint":` + marked + `}]},
+		{"type":"function_call_output","call_id":"d","output":[{"prompt_cache_breakpoint":"customer data","id":9007199254740993}]},
+		{"type":"message","role":"user","content":"tail","prompt_cache_\u0062reakpoint":` + marked + `}]`
+	const old, current = "gpt-5.5", "gpt-5.6-sol"
+	for _, tc := range []struct {
+		name                                           string
+		channel                                        int
+		model, mapped, override, base, options, policy string
+		drop, pass                                     bool
+		reject                                         string
+	}{
+		{name: "old snapshot", model: "gpt-4o-2024-08-06", drop: true},
+		{name: "mapped down", model: current, mapped: old, drop: true, policy: "safe"},
+		{name: "mapped up", model: old, mapped: current},
+		{name: "override wins", model: old, override: current},
+		{name: "override drops", model: current, override: "gpt-5.4-mini", drop: true},
+		{name: "unknown variant", model: "gpt-5.5-vendor"},
+		{name: "future version", model: "gpt-5.10"},
+		{name: "custom endpoint", model: old, base: "https://api.openai.com.example"},
+		{name: "azure deployment", model: old, channel: constant.ChannelTypeAzure, base: "https://test.openai.azure.com"},
+		{name: "OpenRouter", model: old, channel: constant.ChannelTypeOpenRouter},
+		{name: "Codex", model: current, channel: constant.ChannelTypeCodex, drop: true},
+		{name: "Codex custom upstream", model: old, channel: constant.ChannelTypeCodex, base: "https://compatible.example"},
+		{name: "Codex passthrough", model: old, channel: constant.ChannelTypeCodex, pass: true},
+		{name: "strict", model: old, policy: "strict", reject: "prompt_cache"},
+		{name: "prewarm", model: current, channel: constant.ChannelTypeCodex, options: `{"prewarm":true}`, reject: "prewarm"},
+		{name: "unknown option stays upstream", model: old, options: `{"action":"future"}`},
+		{name: "native prewarm", model: current, options: `{"prewarm":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := tc.channel
+			if channel == 0 {
+				channel = constant.ChannelTypeOpenAI
+			}
+			base := tc.base
+			if base == "" {
+				base = constant.GetChannelBaseURL(channel)
+			}
+			options := tc.options
+			if options == "" {
+				options = marked
+			}
+			raw := `{"model":"` + tc.model + `","input":` + input + `,"prompt_cache_options":` + options + `,"prompt_cache_key":"group","prompt_cache_retention":"24h","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"prompt_cache_breakpoint":{"type":"string"}}}}]}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
+			common.SetContextKey(c, constant.ContextKeyChannelType, channel)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, base)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.pass})
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ToolLossPolicy: tc.policy})
+			if tc.mapped != "" {
+				c.Set("model_mapping", `{"`+tc.model+`":"`+tc.mapped+`"}`)
+			}
+			if tc.override != "" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"model": tc.override})
+			}
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+			if tc.reject != "" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.ErrorContains(t, apiErr, tc.reject)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.Nil(t, body)
+				return
+			}
+			require.Nil(t, apiErr)
+			defer closer.Close()
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			for _, path := range []string{"input.0.content.0.prompt_cache_breakpoint", "input.1.output.0.prompt_cache_breakpoint", "input.3.prompt_cache_breakpoint", "prompt_cache_options"} {
+				assert.Equal(t, !tc.drop, gjson.GetBytes(wire, path).Exists(), path)
+			}
+			assert.Equal(t, tc.drop, len(info.ConversionDiagnostics()) > 0)
+			assert.Equal(t, "group", gjson.GetBytes(wire, "prompt_cache_key").String())
+			assert.Equal(t, "24h", gjson.GetBytes(wire, "prompt_cache_retention").String())
+			assert.Equal(t, "string", gjson.GetBytes(wire, "tools.0.parameters.properties.prompt_cache_breakpoint.type").String())
+			assert.Equal(t, `[{"prompt_cache_breakpoint":"customer data","id":9007199254740993}]`, gjson.GetBytes(wire, "input.2.output").Raw)
+			assert.Equal(t, "result", gjson.GetBytes(wire, "input.1.output.0.text").String())
+		})
+	}
+}
+
+func TestChatPromptCachePreservesToolData(t *testing.T) {
+	const toolData = `[{"prompt_cache_breakpoint":"application value","count":9007199254740993}]`
+	const body = `{"model":"gpt-5.3-codex","messages":[
+		{"role":"tool","tool_call_id":"c","content":` + toolData + `},
+		{"role":"user","content":[{"type":"text","text":"question","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"},"cache_control":{"type":"ephemeral"}}]}
+	]}`
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAI, RequestURLPath: c.Request.URL.Path,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeOpenAI,
+			ChannelBaseUrl: constant.GetChannelBaseURL(constant.ChannelTypeOpenAI),
+		},
+	}
+	wire, apiErr := finalizeTextRequest(c, info, &openai.Adaptor{}, []byte(body))
+	require.Nil(t, apiErr)
+	assert.Equal(t, toolData, gjson.GetBytes(wire, "messages.0.content").Raw)
+	assert.JSONEq(t, `{"type":"text","text":"question","cache_control":{"type":"ephemeral"}}`, gjson.GetBytes(wire, "messages.1.content.0").Raw)
+
+	// An unknown marker can depend on the root options. Keep the pair intact.
+	extended := strings.Replace(body, `"ttl":"12h"`, `"vendor":true`, 1)
+	extended = strings.Replace(extended, `"messages":`, `"prompt_cache_options":{"mode":"explicit"},"messages":`, 1)
+	wire, apiErr = finalizeTextRequest(c, info, &openai.Adaptor{}, []byte(extended))
+	require.Nil(t, apiErr)
+	assert.Equal(t, extended, string(wire))
+}
+
+// Capture the final JSON without connecting to the official endpoint.
+type cacheProbeAdaptor struct {
+	openai.Adaptor
+	body []byte
+}
+
+func (a *cacheProbeAdaptor) DoRequest(_ *gin.Context, _ *relaycommon.RelayInfo, body io.Reader) (any, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	a.body = data
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.5","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`))}, nil
+}
+
+func TestChatViaResponsesExplicitCache(t *testing.T) {
+	const raw = `{"model":"gpt-5.5","messages":[{"role":"user","content":[{"type":"text","text":"hello","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`
+	for _, tc := range []struct {
+		endpoint string
+		keep     bool
+	}{
+		{constant.GetChannelBaseURL(constant.ChannelTypeOpenAI), false},
+		{"https://compatible.example", true},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(raw))
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, req.Model)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, tc.endpoint)
+			info := relaycommon.GenRelayInfoOpenAI(c, &req)
+			info.InitChannelMeta(c)
+			upstream := &cacheProbeAdaptor{}
+			upstream.Init(info)
+			_, apiErr := textRequestViaResponses(c, info, upstream, &req)
+			require.Nil(t, apiErr)
+			assert.Equal(t, "hello", gjson.GetBytes(upstream.body, "input.0.content.0.text").String())
+			assert.Equal(t, tc.keep, gjson.GetBytes(upstream.body, "input.0.content.0.prompt_cache_breakpoint").Exists())
+		})
+	}
+}
+
+func TestResponsesPromptCacheUsesResolvedChatRoute(t *testing.T) {
+	const raw = `{"model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_text","text":"question","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`
+	for _, tc := range []struct {
+		base, route string
+		keep        bool
+	}{
+		{"https://compatible.example", "https://api.openai.com/v1/chat/completions", false},
+		{"https://api.openai.com", "https://compatible.example/v1/chat/completions", true},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, req.Model)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAdvancedCustom)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, tc.base)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/responses", UpstreamPath: tc.route, Converter: relayconvert.ConverterOpenAIResponsesToOpenAIChat,
+			}}}})
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+			require.Nil(t, apiErr)
+			defer closer.Close()
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.Equal(t, "question", gjson.GetBytes(wire, "messages.0.content.0.text").String())
+			assert.Equal(t, tc.keep, gjson.GetBytes(wire, "messages.0.content.0.prompt_cache_breakpoint").Exists())
 		})
 	}
 }
