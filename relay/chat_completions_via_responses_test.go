@@ -358,6 +358,61 @@ func TestApplySystemPromptIfNeededSkipsToolLoadingMessages(t *testing.T) {
 	}
 }
 
+func TestMessagesChatCacheControlByEndpoint(t *testing.T) {
+	const raw = `{"model":"local-alias","max_tokens":16,"messages":[{"role":"user","content":[
+		{"type":"text","text":"prefix","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"question"}]}]}`
+	enabled, disabled := true, false
+	for _, tc := range []struct {
+		name, base, model string
+		override          *bool
+		keep              bool
+	}{
+		{"Claude bridge", "https://compatible.example", "claude-sonnet-4-5", nil, true},
+		{"DashScope", "https://dashscope.aliyuncs.com/compatible-mode", "qwen-plus", nil, true},
+		{"OpenRouter behind plain OpenAI", "https://openrouter.ai/api/", "anthropic/claude-sonnet-4.5", nil, true},
+		{"strict compatible", "https://api.fireworks.ai/inference", "accounts/fireworks/models/glm-5p2", nil, false},
+		{"strict Claude proxy", "https://compatible.example", "claude-sonnet-4-5", &disabled, false},
+		{"explicit support", "https://compatible.example", "alias", &enabled, true},
+		{"unknown proxy", "https://compatible.example", "gpt-5.6", nil, false},
+		{"lookalike", "https://openrouter.ai.example/api", "qwen-plus", nil, false},
+		{"official", "https://api.openai.com/", "claude-sonnet-4-5", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := &relaycommon.RelayInfo{OriginModelName: req.Model, ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: tc.base, UpstreamModelName: tc.model,
+				ChannelOtherSettings: dto.ChannelOtherSettings{ChatCacheControl: tc.override},
+			}}
+			out, err := relayconvert.ConvertRequest(t.Context(), info, relaytypes.RelayFormatOpenAI, &req)
+			require.NoError(t, err)
+			wire, err := common.Marshal(out.Value)
+			require.NoError(t, err)
+			assert.NotContains(t, string(wire), "prompt_cache_breakpoint")
+			assert.Equal(t, "question", gjson.GetBytes(wire, "messages.0.content.1.text").String())
+			if tc.keep {
+				assert.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, gjson.GetBytes(wire, "messages.0.content.0.cache_control").Raw)
+				assert.Equal(t, 1, strings.Count(string(wire), "cache_control"))
+			} else {
+				assert.NotContains(t, string(wire), "cache_control")
+			}
+		})
+	}
+}
+
+func TestCustomOpenRouterChatCacheLifetime(t *testing.T) {
+	req := &dto.OpenAIResponsesRequest{
+		Model: "openai/gpt-5.6", Input: []byte(`"hi"`), PromptCacheOptions: []byte(`{"ttl":"12h"}`),
+	}
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: constant.ChannelTypeAdvancedCustom, ChannelBaseUrl: "https://openrouter.ai/api", UpstreamModelName: req.Model,
+	}}
+	out, err := relayconvert.ConvertRequest(t.Context(), info, relaytypes.RelayFormatOpenAI, req)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(req.PromptCacheOptions), string(out.Value.(*dto.GeneralOpenAIRequest).PromptCacheOptions))
+	assert.Empty(t, out.Diagnostics)
+}
+
 func TestClaudeExplicitBreakpointsByUpstream(t *testing.T) {
 	const raw = `{
 	"model":"alias","system":[{"type":"text","text":"prefix","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"suffix"}],

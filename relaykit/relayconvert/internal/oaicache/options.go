@@ -55,7 +55,8 @@ func ConvertOptions(ctx context.Context, info convmeta.Meta, target types.RelayF
 				return nil, invalidOption(path, "expected 30m or 12h")
 			}
 			// Native Chat supports 12h on parts, not at request level.
-			chatTTL := target == types.RelayFormatOpenAI && (ttl == "30m" || convmeta.OptionsOf(info).OpenRouterDialect)
+			opts := convmeta.OptionsOf(info)
+			chatTTL := target == types.RelayFormatOpenAI && (ttl == "30m" || opts.OpenRouterDialect || opts.ChatCacheTTL12h)
 			if target == types.RelayFormatOpenAIResponses || chatTTL {
 				options.TTL = ttl
 			} else {
