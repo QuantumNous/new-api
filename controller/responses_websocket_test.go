@@ -520,6 +520,55 @@ func readResponsesWSTestEvent(t *testing.T, client *websocket.Conn) map[string]a
 	return event
 }
 
+func TestResponsesWebSocketFirstResponseTimeExcludesMetadataEvents(t *testing.T) {
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+		if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+			return
+		}
+		for _, event := range []string{
+			`{"type":"response.created","response":{"id":"resp_ttft","status":"in_progress"}}`,
+			`{"type":"response.in_progress","response":{"id":"resp_ttft","status":"in_progress"}}`,
+		} {
+			if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(event))) {
+				return
+			}
+		}
+		time.Sleep(120 * time.Millisecond)
+		for _, event := range []string{
+			`{"type":"response.output_text.delta","delta":"hello"}`,
+			`{"type":"response.completed","response":{"id":"resp_ttft","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`,
+		} {
+			if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(event))) {
+				return
+			}
+		}
+		_, _, _ = ws.ReadMessage()
+	})
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello","store":false}`)))
+	for _, want := range []string{"response.created", "response.in_progress", "response.output_text.delta", "response.completed"} {
+		assert.Equal(t, want, readResponsesWSTestEvent(t, fixture.client)["type"])
+	}
+
+	var frt float64
+	require.Eventually(t, func() bool {
+		var logs []model.Log
+		if err := model.LOG_DB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Order("id").Find(&logs).Error; err != nil || len(logs) != 1 {
+			return false
+		}
+		var other map[string]any
+		if err := common.UnmarshalJsonStr(logs[0].Other, &other); err != nil {
+			return false
+		}
+		value, ok := other["frt"].(float64)
+		if !ok {
+			return false
+		}
+		frt = value
+		return true
+	}, 3*time.Second, 10*time.Millisecond)
+	assert.GreaterOrEqual(t, frt, float64(100), "frt must wait for the first output event, not response.created/in_progress")
+}
+
 func assertResponsesWSAccounting(t *testing.T, fixture *responsesWSBillingTest, expectedQuotas []int) {
 	t.Helper()
 	var logs []model.Log
