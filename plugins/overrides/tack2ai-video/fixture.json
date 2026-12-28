@@ -1,0 +1,135 @@
+{
+  "cases": [
+    {
+      "name": "Canvas sends seconds, uppercase size and ordered reference images",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"magi-2","body":{"kind":"json","value":{"model":"magi-2","prompt":"blue sky","size":"1080P","seconds":"5","aspect_ratio":"16:9","reference_images":[{"url":"https://cdn.example.org/one.png","role":"reference_image"}],"generate_audio":false}}}],
+      "expected": {"kind":"submit","model":"magi-2","action":"image_to_video","requestBody":{"model":"MAGI-2","prompt":"blue sky","duration":5,"resolution":"1080p","ratio":"16:9","mode":"image_to_video","parameters":{"generate_audio":false},"input":{"media":[{"type":"reference_image","url":"https://cdn.example.org/one.png"}]}}}
+    },
+    {
+      "name": "Exact vendor ID and TD contract in the final video submission",
+      "hook": "buildSubmitRequest",
+      "args": [{"model":"magi-2","upstreamModel":"MAGI-2","baseUrl":"https://api.example.org","apiKey":"fixture","publicTaskId":"public_example","requestBody":{"model":"MAGI-2","prompt":"blue sky","duration":5,"resolution":"1080p","ratio":"16:9","mode":"image_to_video","parameters":{"generate_audio":false},"input":{"media":[{"type":"reference_image","url":"https://cdn.example.org/one.png"}]}}}],
+      "expected": {"url":"https://api.example.org/v1/videos","method":"POST","headers":{"Authorization":"Bearer fixture","Idempotency-Key":"a2aa99c8-96ac-4b5c-8099-a2d86f451071","Content-Type":"application/json","X-TD-Contract":"td.video.v1"},"body":{"model":"MAGI-2","prompt":"blue sky","duration":5,"resolution":"1080p","ratio":"16:9","mode":"image_to_video","parameters":{"generate_audio":false},"input":{"media":[{"type":"reference_image","url":"https://cdn.example.org/one.png"}]}}}
+    },
+    {
+      "name": "Reserve from the normalized outgoing fields",
+      "hook": "extractUsage",
+      "args": [{"model":"magi-2","requestBody":{"model":"MAGI-2","prompt":"blue sky","duration":5,"resolution":"1080p","ratio":"16:9","mode":"image_to_video","parameters":{"generate_audio":false},"input":{"media":[{"type":"reference_image","url":"https://cdn.example.org/one.png"}]}}}],
+      "expected": {"videos":1,"seconds":5,"resolution":"1080p"}
+    },
+    {
+      "name": "Canvas 1440P selects MiniMax 2K billing",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"minimax-h3-tack","body":{"kind":"json","value":{"prompt":"sky","size":"1440P","seconds":"5"}}}],
+      "expected": {"kind":"submit","model":"minimax-h3-tack","action":"text_to_video","requestBody":{"model":"minimax h3","prompt":"sky","resolution":"2K","duration":5,"mode":"text_to_video"}}
+    },
+    {
+      "name": "Seedance fixed-price route only accepts 480p",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"seedance-2.0-fast-or-t","body":{"kind":"json","value":{"prompt":"sky","size":"720p"}}}],
+      "expectedError": "resolution"
+    },
+    {
+      "name": "Conflicting duration sources must fail",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"magi-2","body":{"kind":"json","value":{"model":"magi-2","prompt":"blue sky","size":"1080P","seconds":"5","aspect_ratio":"16:9","reference_images":[{"url":"https://cdn.example.org/one.png","role":"reference_image"}],"generate_audio":false,"duration":8}}}],
+      "expectedError": "Conflicting video durations"
+    },
+    {
+      "name": "No alternate batch count via metadata",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"magi-2","body":{"kind":"json","value":{"model":"magi-2","prompt":"blue sky","size":"1080P","seconds":"5","aspect_ratio":"16:9","reference_images":[{"url":"https://cdn.example.org/one.png","role":"reference_image"}],"generate_audio":false,"metadata":{"n":2}}}}],
+      "expectedError": "Unsupported video parameter"
+    },
+    {
+      "name": "Out-of-contract automatic duration",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"magi-2","body":{"kind":"json","value":{"model":"magi-2","prompt":"blue sky","size":"1080P","seconds":"-1","aspect_ratio":"16:9","reference_images":[{"url":"https://cdn.example.org/one.png","role":"reference_image"}],"generate_audio":false}}}],
+      "expectedError": "integer"
+    },
+    {
+      "name": "Seedance stable maps a 2160p Canvas selection to its 4K per-request tier",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"seedance-2.5-stable","body":{"kind":"json","value":{"size":"2160P","prompt":"sky"}}}],
+      "expected": {"kind":"submit","model":"seedance-2.5-stable","action":"text_to_video","requestBody":{"model":"seedance-2.5 stable","prompt":"sky","duration":5,"resolution":"4k","mode":"text_to_video"}}
+    },
+    {
+      "name": "Fast OR-s refuses an unsupported 1080p instead of billing 720p",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"seedance-2.0-fast-or-s","body":{"kind":"json","value":{"resolution":"1080p","prompt":"sky"}}}],
+      "expectedError": "Unsupported or conflicting video resolution"
+    },
+    {
+      "name": "H3 counts only the references beyond the first five images",
+      "hook": "extractUsage",
+      "args": [{"model":"minimax-h3-tack","requestBody":{"duration":5,"resolution":"768P","input":{"media":[{"type":"reference_image"},{"type":"reference_image"},{"type":"reference_image"},{"type":"reference_image"},{"type":"reference_image"},{"type":"reference_image"},{"type":"reference_audio"}]}}}],
+      "expected": {"videos":1,"seconds":5,"resolution":"768p","reference_count":1}
+    },
+    {
+      "name": "Unknown 4K price still rejects the request",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"doubao-seedance-2-5-260628","body":{"kind":"json","value":{"size":"2160P","prompt":"sky"}}}],
+      "expectedError": "4K pricing"
+    },
+    {
+      "name": "Reject extra multipart outputs",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"magi-2","body":{"kind":"multipart","fields":{"prompt":["sky"],"n":["2"],"seconds":["5"]},"files":[]}}],
+      "expectedError": "exactly one video"
+    },
+    {
+      "name": "Never trust source length from a Topaz caller",
+      "hook": "protocols",
+      "path": ["openai_video","decodeRequest"],
+      "args": [{"model":"topaz-starlight2.6","body":{"kind":"json","value":{"duration":2,"input":{"media":[{"type":"reference_video","url":"https://media.example.org/source.mp4"}]}}}}],
+      "expectedError": "Unsupported video upscale field"
+    },
+    {
+      "name": "Use the source duration measured by TD",
+      "hook": "extractUsageOnComplete",
+      "args": [{"model":"topaz-starlight2.6"},{"status":"SUCCESS"},{"usage":{"source_video_duration":22}}],
+      "expected": {"source_seconds":22}
+    },
+    {
+      "name": "Pending video with progress",
+      "hook": "parseTaskResult",
+      "args": [{"taskId":"task_example"},{"id":"task_example","status":"in_progress","progress":69}],
+      "expected": {"status":"IN_PROGRESS","progress":"69%"}
+    },
+    {
+      "name": "Generating video stays in progress with its percentage",
+      "hook": "parseTaskResult",
+      "args": [{"taskId":"task_example"},{"id":"task_example","status":"generating","progress":50}],
+      "expected": {"status":"IN_PROGRESS","progress":"50%"}
+    },
+    {
+      "name": "Archiving video stays in progress",
+      "hook": "parseTaskResult",
+      "args": [{"taskId":"task_example"},{"id":"task_example","status":"archiving"}],
+      "expected": {"status":"IN_PROGRESS"}
+    },
+    {
+      "name": "Succeeded video completes",
+      "hook": "parseTaskResult",
+      "args": [{"taskId":"task_example"},{"id":"task_example","status":"succeeded"}],
+      "expected": {"status":"SUCCESS","progress":"100%"}
+    },
+    {
+      "name": "Do not accept a different task as completed",
+      "hook": "parseTaskResult",
+      "args": [{"taskId":"task_example"},{"id":"another","status":"completed"}],
+      "expected": {"status":"UNKNOWN","reason":"Video task ID mismatch"}
+    }
+  ]
+}

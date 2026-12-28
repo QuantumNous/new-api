@@ -1,0 +1,436 @@
+{
+  "cases": [
+    {
+      "name": "Canvas presets preserve Banana resolution and aspect ratio",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"nano-banana-2.1","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"3840x2160"}}}],
+      "expected": {"kind":"submit","model":"nano-banana-2.1","action":"text_to_image","requestBody":{"model":"banana-2.1","prompt":"lake","n":1,"size":"4K","aspect_ratio":"16:9"}}
+    },
+    {
+      "name": "Bill Banana by its outgoing size and quantity",
+      "hook": "extractUsage",
+      "args": [{"model":"nano-banana-pro","requestBody":{"model":"banana-pro","size":"2K","n":1}}],
+      "expected": {"image_count":1,"size":"2K"}
+    },
+    {
+      "name": "GPT Image 2.5 bills all ten outputs at the exact 2K size",
+      "hook": "extractUsage",
+      "args": [{"model":"gpt-image-2.5-flare","requestBody":{"size":"1024x3072","n":10}}],
+      "expected": {"image_count":10,"size":"2K"}
+    },
+    {
+      "name": "GPT Image 2.6 recognizes the large portrait tier",
+      "hook": "extractUsage",
+      "args": [{"model":"gpt-image-2.6-sunburst","requestBody":{"size":"1280x3840","n":1}}],
+      "expected": {"image_count":1,"size":"4K"}
+    },
+    {
+      "name": "GPT Image 2.5 has no listed auto price",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"gpt-image-2.5-flare","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"auto"}}}],
+      "expectedError": "explicit pixel size"
+    },
+    {
+      "name": "GPT Image settlement counts split payloads only once and skips captions",
+      "hook": "extractUsageOnComplete",
+      "args": [{"model":"gpt-image-2.5-flare"},{"status":"SUCCESS"},{"data":[{"url":"https://cdn.example.org/result.png"},{"b64_json":"YQ=="},{"revised_prompt":"sky"}]}],
+      "expected": {"image_count":1}
+    },
+    {
+      "name": "Impossible output count preserves the single image reservation",
+      "hook": "extractUsageOnComplete",
+      "args": [{"model":"gpt-image-2.6-flare"},{"status":"SUCCESS"},{"data":[{"url":"https://cdn.example.org/a.png"},{"url":"https://cdn.example.org/b.png"}]}],
+      "expected": {}
+    },
+    {
+      "name": "Seedream standard translates Canvas pixels to its 2K tier and ratio",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"seedream-5.5","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"2752x1536"}}}],
+      "expected": {"kind":"submit","model":"seedream-5.5","action":"text_to_image","requestBody":{"model":"seedream-5.5","prompt":"lake","n":1,"size":"2K","aspect_ratio":"16:9"}}
+    },
+    {
+      "name": "VOL uses a ratio as size and keeps the upstream name",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"seedream-5.5-vol","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"1024x1824"}}}],
+      "expected": {"kind":"submit","model":"seedream-5.5-vol","action":"text_to_image","requestBody":{"model":"seedream-5.5 vol","prompt":"lake","n":1,"size":"9:16"}}
+    },
+    {
+      "name": "Muse uses only aspect ratio when editing with a reference",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"muse-image","operation":"edit","body":{"kind":"json","value":{"prompt":"lake","size":"1536x1024","image":"https://cdn.example.org/a.png"}}}],
+      "expected": {"kind":"submit","model":"muse-image","action":"image_to_image","requestBody":{"model":"muse-image","prompt":"lake","n":1,"aspect_ratio":"3:2","image":["https://cdn.example.org/a.png"]}}
+    },
+    {
+      "name": "Doubao 5.5 accepts a Canvas 2K panoramic edit",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"doubao-seedream-5-5","operation":"edit","body":{"kind":"multipart","fields":{"prompt":["lake"],"size":["2560x1280"]},"files":[{"ref":"request_file:image","field":"image","filename":"lake.png","size":256}]}}],
+      "expected": {"kind":"submit","model":"doubao-seedream-5-5","action":"image_to_image","requestBody":{"model":"doubao-seedream-5-5","prompt":"lake","n":1,"size":"2K","aspect_ratio":"2:1"}}
+    },
+    {
+      "name": "Send the Canvas edit as OpenAI JSON with an inline reference and no TD header",
+      "hook": "buildSubmitRequest",
+      "args": [{
+        "apiKey":"fixture", "baseUrl":"https://api.example.org/", "publicTaskId":"public_example", "model":"doubao-seedream-5-5",
+        "requestHeaders":{"Content-Type":"multipart/form-data; boundary=client"},
+        "requestBody":{"model":"doubao-seedream-5-5","prompt":"lake","n":1,"size":"2K","aspect_ratio":"2:1"},
+        "files":[{"ref":"request_file:image","field":"image","filename":"lake.png","size":256}]
+      }],
+      "expected": {
+        "method":"POST", "url":"https://api.example.org/openai/v1/images/edits",
+        "headers":{"Authorization":"Bearer fixture","Idempotency-Key":"81e1545e-7c1b-4e9b-86ac-76c7c87394b9","Content-Type":"application/json"},
+        "body":{"model":"doubao-seedream-5-5","prompt":"lake","n":1,"size":"2K","aspect_ratio":"2:1","images":[
+          {"image_url":{"__fileRef":"request_file:image","encoding":"dataUrl","mimeType":"image/png"}}
+        ]}
+      }
+    },
+    {
+      "name": "Repeated uploads keep both image references, their MIME types and the mapped model",
+      "hook": "buildSubmitRequest",
+      "args": [{
+        "apiKey":"fixture", "baseUrl":"https://api.example.org", "publicTaskId":"public_example",
+        "model":"gpt-image-2.5-flare", "upstreamModel":"image2.5-flare vol",
+        "requestBody":{"model":"image2.5-flare vol","prompt":"lake","n":2,"size":"1536x1024","quality":"high"},
+        "files":[
+          {"ref":"request_file:image[]","field":"image[]","filename":"photo.JPG","mimeType":"application/octet-stream","size":128},
+          {"ref":"request_file:image[]#1","field":"image[]","filename":"blob","mimeType":"image/webp","size":256}
+        ]
+      }],
+      "expected": {
+        "method":"POST", "url":"https://api.example.org/openai/v1/images/edits",
+        "headers":{"Authorization":"Bearer fixture","Idempotency-Key":"a3897952-17e6-4277-81e9-6bec7d85ad61","Content-Type":"application/json"},
+        "body":{"model":"image2.5-flare vol","prompt":"lake","n":2,"size":"1536x1024","quality":"high","images":[
+          {"image_url":{"__fileRef":"request_file:image[]","encoding":"dataUrl","mimeType":"image/jpeg"}},
+          {"image_url":{"__fileRef":"request_file:image[]#1","encoding":"dataUrl","mimeType":"image/webp"}}
+        ]}
+      }
+    },
+    {
+      "name": "URL edits use the TD image array and contract header",
+      "hook": "buildSubmitRequest",
+      "args": [{"apiKey":"fixture","baseUrl":"https://api.example.org","publicTaskId":"public_example","model":"muse-image","requestBody":{"model":"muse-image","prompt":"lake","n":1,"aspect_ratio":"3:2","image":["https://cdn.example.org/a.png"]}}],
+      "expected": {
+        "method":"POST", "url":"https://api.example.org/v1/images/edits",
+        "headers":{"Authorization":"Bearer fixture","Idempotency-Key":"87563040-25de-4c63-8ffb-00a98f7c01d6","Content-Type":"application/json","X-TD-Contract":"td.image.v1"},
+        "body":{"model":"muse-image","prompt":"lake","n":1,"aspect_ratio":"3:2","image":["https://cdn.example.org/a.png"]}
+      }
+    },
+    {
+      "name": "Reject an unsupported image type before sending it upstream",
+      "hook": "buildSubmitRequest",
+      "args": [{"apiKey":"fixture","baseUrl":"https://api.example.org","publicTaskId":"public_example","model":"muse-image","requestBody":{"model":"muse-image","prompt":"lake","n":1},"files":[{"ref":"request_file:image","field":"image","filename":"lake.avif","mimeType":"image/avif","size":128}]}],
+      "expectedError": "PNG, JPEG, WebP or BMP"
+    },
+    {
+      "name": "Reject an empty file before encoding a reference image",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"muse-image","operation":"edit","body":{"kind":"multipart","fields":{"prompt":["lake"]},"files":[{"ref":"request_file:image","field":"image","filename":"lake.png","size":0}]}}],
+      "expectedError": "must not be empty"
+    },
+    {
+      "name": "Reject uploads above the combined limit before encoding",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"doubao-seedream-5-5","operation":"edit","body":{"kind":"multipart","fields":{"prompt":["lake"]},"files":[{"ref":"request_file:image[]","field":"image[]","filename":"a.png","size":31457280},{"ref":"request_file:image[]#1","field":"image[]","filename":"b.png","size":20971521}]}}],
+      "expectedError": "at most 50 MiB"
+    },
+    {
+      "name": "Nano Banana 3 tasks require HTTPS references even for Canvas edits",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"edit","body":{"kind":"multipart","fields":{"prompt":["lake"]},"files":[{"ref":"request_file:image","field":"image","filename":"lake.png","size":256}]}}],
+      "expectedError": "HTTPS image URLs"
+    },
+    {
+      "name": "Seedream refuses a 4K preset instead of using the default price",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"doubao-seedream-5-0-pro","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"3840x2160"}}}],
+      "expectedError": "Unsupported image size"
+    },
+    {
+      "name": "Doubao 5.5 charges each uploaded reference",
+      "hook": "extractUsage",
+      "args": [{"model":"doubao-seedream-5-5","requestBody":{"n":1,"size":"2K"},"files":[{"ref":"request_file:image"},{"ref":"request_file:image#1"}]}],
+      "expected": {"image_count":1,"size":"2K","reference_count":2}
+    },
+    {
+      "name": "Doubao 5.0 Pro waives only the first reference per submission",
+      "hook": "extractUsage",
+      "args": [{"model":"doubao-seedream-5-0-pro","requestBody":{"n":1,"size":"1K","image":["https://cdn.example.org/a.png","https://cdn.example.org/b.png"]}}],
+      "expected": {"image_count":1,"size":"1K","reference_count":1}
+    },
+    {
+      "name": "Doubao 5.0 Pro text to image has zero paid references",
+      "hook": "extractUsage",
+      "args": [{"model":"doubao-seedream-5-0-pro","requestBody":{"n":1,"size":"1K"}}],
+      "expected": {"image_count":1,"size":"1K","reference_count":0}
+    },
+    {
+      "name": "Canvas MJ V9 generation sends a ratio and one output without a resolution tier",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"midjourney-v9","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"1824x1024","output_format":"png","n":1}}}],
+      "expected": {"kind":"submit","model":"midjourney-v9","action":"text_to_image","requestBody":{"model":"midjourney-v9","prompt":"lake","n":1,"aspect_ratio":"16:9"}}
+    },
+    {
+      "name": "MJ V9 sends a single upload through TD even with the default aspect ratio",
+      "hook": "buildSubmitRequest",
+      "args": [{
+        "apiKey":"fixture", "baseUrl":"https://api.example.org/", "publicTaskId":"public_example", "model":"midjourney-v9",
+        "requestBody":{"model":"midjourney-v9","prompt":"lake","n":1},
+        "files":[{"ref":"request_file:image[]","field":"image[]","filename":"ref.webp","mimeType":"image/webp","size":256}]
+      }],
+      "expected": {
+        "method":"POST", "url":"https://api.example.org/v1/images/edits",
+        "headers":{"Authorization":"Bearer fixture","Idempotency-Key":"ed03e0cb-b477-4e28-8bef-a83a31a8fd60","Content-Type":"application/json","X-TD-Contract":"td.image.v1"},
+        "body":{"model":"midjourney-v9","prompt":"lake","n":1,"image":[
+          {"__fileRef":"request_file:image[]","encoding":"dataUrl","mimeType":"image/webp"}
+        ]}
+      }
+    },
+    {
+      "name": "MJ V9 keeps a remote reference and portrait ratio together in a TD edit",
+      "hook": "buildSubmitRequest",
+      "args": [{
+        "apiKey":"fixture", "baseUrl":"https://api.example.org", "publicTaskId":"public_example", "model":"midjourney-v9",
+        "requestBody":{"model":"midjourney-v9","prompt":"lake","n":1,"aspect_ratio":"9:16","image":["https://cdn.example.org/ref.jpg"]}
+      }],
+      "expected": {
+        "method":"POST", "url":"https://api.example.org/v1/images/edits",
+        "headers":{"Authorization":"Bearer fixture","Idempotency-Key":"ed03e0cb-b477-4e28-8bef-a83a31a8fd60","Content-Type":"application/json","X-TD-Contract":"td.image.v1"},
+        "body":{"model":"midjourney-v9","prompt":"lake","n":1,"aspect_ratio":"9:16","image":["https://cdn.example.org/ref.jpg"]}
+      }
+    },
+    {
+      "name": "Canvas MJ V8.2 accepts the ultrawide edit preset and one uploaded image",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"midjourney-v8.2","operation":"edit","body":{"kind":"multipart","fields":{"prompt":["lake"],"size":["2048x878"],"n":["1"],"output_format":["png"]},"files":[{"ref":"request_file:image","field":"image","filename":"lake.png","mimeType":"image/png","size":256}]}}],
+      "expected": {"kind":"submit","model":"midjourney-v8.2","action":"image_to_image","requestBody":{"model":"midjourney-v8.2","prompt":"lake","n":1,"aspect_ratio":"21:9"}}
+    },
+    {
+      "name": "Niji 8 rejects a Canvas ratio exclusive to MJ V8.2",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"midjourney-niji-8","operation":"generate","body":{"kind":"json","value":{"prompt":"lake","size":"2048x878"}}}],
+      "expectedError": "Unsupported image size"
+    },
+    {
+      "name": "Niji 8 keeps its reference and style when translating a portrait preset",
+      "hook": "protocols",
+      "path": ["openai_image", "decodeRequest"],
+      "args": [{"model":"midjourney-niji-8","operation":"edit","body":{"kind":"json","value":{"prompt":"lake","size":"1024x1824","style":"raw","images":["https://cdn.example.org/ref.png"]}}}],
+      "expected": {"kind":"submit","model":"midjourney-niji-8","action":"image_to_image","requestBody":{"model":"midjourney-niji-8","prompt":"lake","n":1,"aspect_ratio":"9:16","style":"raw","image":["https://cdn.example.org/ref.png"]}}
+    },
+    {
+      "name": "Canvas PNG request selects the default TD tier",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"generate","body":{"kind":"json","value":{"model":"nano-banana-3","prompt":"blue sky","n":1,"output_format":"png"}}}],
+      "expected": {"kind":"submit","model":"nano-banana-3","action":"text_to_image","requestBody":{"model":"nano-banana-3","prompt":"blue sky","n":1,"size":"1k","output_format":"png"}}
+    },
+    {
+      "name": "Translate the Canvas 16:9 preset to separate TD fields",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"generate","body":{"kind":"json","value":{"prompt":"blue sky","size":"2752x1536","background":"transparent","output_format":"webp"}}}],
+      "expected": {"kind":"submit","model":"nano-banana-3","action":"text_to_image","requestBody":{"model":"nano-banana-3","prompt":"blue sky","n":1,"size":"2k","aspect_ratio":"16:9","background":"transparent","output_format":"webp"}}
+    },
+    {
+      "name": "Preserve the Banana 3 native task options and HTTPS references",
+      "hook": "native",
+      "member": "imageTask",
+      "args": [{"model":"nano-banana-3","body":{"kind":"json","value":{"prompt":"expand","size":"8k","aspect_ratio":"1:8","images":["https://cdn.example.org/ref.png"],"media_resolution":"high","thinking_level":"minimal","google_search":false}}}],
+      "expected": {"kind":"submit","model":"nano-banana-3","action":"image_to_image","requestBody":{"model":"nano-banana-3","prompt":"expand","n":1,"size":"8k","aspect_ratio":"1:8","images":["https://cdn.example.org/ref.png"],"media_resolution":"high","thinking_level":"minimal","google_search":false}}
+    },
+    {
+      "name": "Reject a resolution that conflicts with the selected preset",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"generate","body":{"kind":"json","value":{"prompt":"sky","size":"7680x4320","resolution":"1k"}}}],
+      "expectedError": "Conflicting resolutions"
+    },
+    {
+      "name": "Reject an unlisted pixel size instead of guessing the billable tier",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"generate","body":{"kind":"json","value":{"prompt":"sky","size":"1234x1234"}}}],
+      "expectedError": "Unsupported image size"
+    },
+    {
+      "name": "Submit via the dedicated Banana 3 path with a stable request identifier",
+      "hook": "buildSubmitRequest",
+      "args": [{"apiKey":"fixture","baseUrl":"https://api.example.org","model":"nano-banana-3","publicTaskId":"public_example","requestBody":{"model":"nano-banana-3","prompt":"blue sky","n":1,"size":"1k","output_format":"png"}}],
+      "expected": {"method":"POST","url":"https://api.example.org/v1/images/tasks","headers":{"Authorization":"Bearer fixture","Idempotency-Key":"26bb8f09-9157-4776-8854-a7d5f9555214","Content-Type":"application/json"},"body":{"model":"nano-banana-3","prompt":"blue sky","n":1,"size":"1k","output_format":"png"}}
+    },
+    {
+      "name": "Queued reply has no image yet",
+      "hook": "parseSubmitResponse",
+      "args": [{"model":"nano-banana-3","publicTaskId":"public_example"},{"body":{"task_id":"task_example","status":"queued"}}],
+      "expected": {"taskId":"task_example","taskData":{"status":"queued"}}
+    },
+    {
+      "name": "Resume the vendor task by ID",
+      "hook": "buildQueryRequest",
+      "args": [{"apiKey":"fixture","baseUrl":"https://api.example.org","model":"nano-banana-3","taskId":"task_example"}],
+      "expected": {"method":"GET","url":"https://api.example.org/v1/images/tasks/task_example","headers":{"Authorization":"Bearer fixture","Accept":"application/json"}}
+    },
+    {
+      "name": "TD image task with ready media",
+      "hook": "parseTaskResult",
+      "args": [{"model":"nano-banana-3","taskId":"task_example"},{"object":"image.task","status":"succeeded","task_id":"task_example","id":"task_example","media_delivery":{"mode":"cos_private","state":"ready"},"data":[{"url":"https://cdn.example.org/result.png","mime_type":"image/png"}]}],
+      "expected": {"status":"SUCCESS","progress":"100%","url":"https://cdn.example.org/result.png"}
+    },
+    {
+      "name": "OpenAI image result for canvas",
+      "hook": "protocols",
+      "path": ["openai_image","render"],
+      "args": [{"model":"nano-banana-3"},{"status":"SUCCESS","data":{"object":"image.task","status":"succeeded","task_id":"task_example","id":"task_example","media_delivery":{"mode":"cos_private","state":"ready"},"data":[{"url":"https://cdn.example.org/result.png","mime_type":"image/png"}]}}],
+      "expected": {"data":[{"url":"https://cdn.example.org/result.png"}]}
+    },
+    {
+      "name": "Native query returns the public task identifier",
+      "hook": "native",
+      "member": "presentTask",
+      "args": [{},{"task_id":"public_example","status":"SUCCESS","data":{"object":"image.task","status":"succeeded","task_id":"task_example","id":"task_example","media_delivery":{"mode":"cos_private","state":"ready"},"data":[{"url":"https://cdn.example.org/result.png","mime_type":"image/png"}]}}],
+      "expected": {"id":"public_example","task_id":"public_example","status":"succeeded","data":[{"url":"https://cdn.example.org/result.png"}]}
+    },
+    {
+      "name": "Completed status without a deliverable image cannot be billed as success",
+      "hook": "parseTaskResult",
+      "args": [{"model":"nano-banana-3","taskId":"task_example"},{"id":"task_example","status":"succeeded","data":[{"revised_prompt":"sky"}]}],
+      "expected": {"status":"UNKNOWN","reason":"Image delivery is incomplete"}
+    },
+    {
+      "name": "Explicit failure ends polling",
+      "hook": "parseTaskResult",
+      "args": [{"model":"nano-banana-3","taskId":"task_example"},{"id":"task_example","status":"failed","fail_reason":"Rejected"}],
+      "expected": {"status":"FAILURE","reason":"Rejected"}
+    },
+    {
+      "name": "A generic TD task uses the artifacts endpoint after completion",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"status":"succeeded","task_id":"task_example"}],
+      "expected": {"status":"IN_PROGRESS","state":{"fetchArtifacts":true}}
+    },
+    {
+      "name": "Generating image task reports percentage progress",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"task_example","status":"generating","progress":"50%"}],
+      "expected": {"status":"IN_PROGRESS","progress":"50%"}
+    },
+    {
+      "name": "Archiving image task stays in progress",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"task_example","status":"archiving"}],
+      "expected": {"status":"IN_PROGRESS"}
+    },
+    {
+      "name": "Finalizing image task stays in progress",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"task_example","status":"finalizing"}],
+      "expected": {"status":"IN_PROGRESS"}
+    },
+    {
+      "name": "Succeeded delivery still archiving stays on the task endpoint",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"task_example","status":"succeeded","delivery_status":"archiving"}],
+      "expected": {"status":"IN_PROGRESS"}
+    },
+    {
+      "name": "Expired delivery ends polling",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"task_example","status":"succeeded","delivery_status":"expired","fail_reason":"Image archive expired"}],
+      "expected": {"status":"FAILURE","reason":"Image archive expired"}
+    },
+    {
+      "name": "Ready delivery without artifacts switches to the artifacts endpoint",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"task_example","status":"succeeded","delivery_status":"ready","progress":"100%"}],
+      "expected": {"status":"IN_PROGRESS","state":{"fetchArtifacts":true}}
+    },
+    {
+      "name": "Archiving media keeps polling artifacts",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example","state":{"fetchArtifacts":true}},{"id":"task_example","status":"succeeded","media_delivery":{"mode":"cos_private","state":"archiving"},"artifacts":[]}],
+      "expected": {"status":"IN_PROGRESS","state":{"fetchArtifacts":true}}
+    },
+    {
+      "name": "Ready media extracts the artifact URL",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example","state":{"fetchArtifacts":true}},{"id":"task_example","status":"succeeded","media_delivery":{"mode":"cos_private","state":"ready"},"artifacts":[{"key":"image-0","type":"image","mime_type":"image/jpeg","content_url":"https://cdn.example.org/result.jpg"}]}],
+      "expected": {"status":"SUCCESS","progress":"100%","url":"https://cdn.example.org/result.jpg"}
+    },
+    {
+      "name": "Ready media without images remains invalid",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example","state":{"fetchArtifacts":true}},{"id":"task_example","status":"succeeded","media_delivery":{"mode":"cos_private","state":"ready"},"artifacts":[]}],
+      "expected": {"status":"UNKNOWN","reason":"Image delivery is incomplete"}
+    },
+    {
+      "name": "Image task ID mismatch remains invalid",
+      "hook": "parseTaskResult",
+      "args": [{"model":"midjourney-v9","taskId":"task_example"},{"id":"another","status":"succeeded"}],
+      "expected": {"status":"UNKNOWN","reason":"Image task ID mismatch"}
+    },
+    {
+      "name": "Every independent candidate is delivered",
+      "hook": "protocols",
+      "path": ["openai_image","render"],
+      "args": [{},{"data":{"artifacts":[{"type":"image","content_url":"https://api.example.org/0.png"},{"type":"image","content_url":"https://api.example.org/1.png"},{"type":"image","content_url":"https://api.example.org/2.png"},{"type":"image","content_url":"https://api.example.org/3.png"}]}}],
+      "expected": {"data":[{"url":"https://api.example.org/0.png"},{"url":"https://api.example.org/1.png"},{"url":"https://api.example.org/2.png"},{"url":"https://api.example.org/3.png"}]}
+    },
+    {
+      "name": "One image split across URL and base64 uses one unit",
+      "hook": "extractUsageOnComplete",
+      "args": [{"model":"nano-banana-3"},{"status":"SUCCESS"},{"data":[{"url":"https://cdn.example.org/result.png"},{"b64_json":"aW1hZ2U="},{"revised_prompt":"sky"}]}],
+      "expected": {"image_count":1}
+    },
+    {
+      "name": "Object-shaped image payload",
+      "hook": "extractUsageOnComplete",
+      "args": [{"model":"nano-banana-3"},{"status":"SUCCESS"},{"data":{"url":"https://cdn.example.org/result.png"}}],
+      "expected": {"image_count":1}
+    },
+    {
+      "name": "Do not replace the reserved charge with empty payloads",
+      "hook": "extractUsageOnComplete",
+      "args": [{"model":"nano-banana-3"},{"status":"SUCCESS"},{"data":[{},{"revised_prompt":"sky"}]}],
+      "expected": {}
+    },
+    {
+      "name": "Reject batch counts outside the contract",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"generate","body":{"kind":"json","value":{"model":"nano-banana-3","prompt":"blue sky","n":2,"output_format":"png"}}}],
+      "expectedError": "Invalid image count"
+    },
+    {
+      "name": "Banana 3 editing requires HTTPS references",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-3","operation":"edit","body":{"kind":"json","value":{"model":"nano-banana-3","prompt":"blue sky","n":1,"output_format":"png","image":["http://cdn.example.org/ref.jpg"]}}}],
+      "expectedError": "HTTPS"
+    },
+    {
+      "name": "Synchronous TD replies are available immediately",
+      "hook": "parseSubmitResponse",
+      "args": [{"model":"seedream-5.5","publicTaskId":"public_example"},{"body":{"data":[{"url":"https://cdn.example.org/result.png"}]}}],
+      "expected": {"taskId":"public_example","taskData":{"data":[{"url":"https://cdn.example.org/result.png"}]},"immediate":{"status":"SUCCESS","progress":"100%"}}
+    },
+    {
+      "name": "Preserve the exact vendor model while accepting a public alias",
+      "hook": "protocols",
+      "path": ["openai_image","decodeRequest"],
+      "args": [{"model":"nano-banana-pro","operation":"generate","body":{"kind":"json","value":{"prompt":"sky","size":"2k","aspect_ratio":"16:9"}}}],
+      "expected": {"kind":"submit","model":"nano-banana-pro","action":"text_to_image","requestBody":{"model":"banana-pro","prompt":"sky","n":1,"size":"2K","aspect_ratio":"16:9"}}
+    }
+  ]
+}
