@@ -131,11 +131,17 @@ describe('Lobe icons', () => {
       'width',
       '24'
     )
+    rerender(getLobeIcon('GPUStack', 28))
+    expect(screen.getByRole('presentation', { hidden: true })).toHaveAttribute(
+      'width',
+      '28'
+    )
     expect(getLobeIconNames()).toEqual(
       expect.arrayContaining([
         'OpenAI',
         'Claude.Color',
         'SGLang',
+        'GPUStack',
         'Sub2API',
         'Wan',
       ])

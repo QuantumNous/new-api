@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -620,6 +621,39 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 	return nil
 }
 
+// Strip the optional API suffix only on new input. A saved reverse proxy
+// prefix can itself end in /v1, e.g. after entering /gateway/v1/v1.
+func normalizeGPUStackBaseURL(channel, stored *model.Channel) error {
+	channelType := channel.Type
+	if channelType == 0 && stored != nil {
+		channelType = stored.Type
+	}
+	if channelType != constant.ChannelTypeGPUStack {
+		return nil
+	}
+	isStoredGPUStack := stored != nil && stored.Type == constant.ChannelTypeGPUStack
+	if isStoredGPUStack && channel.BaseURL == nil {
+		return nil // A partial update leaves the stored URL untouched.
+	}
+	raw := strings.TrimRight(strings.TrimSpace(channel.GetBaseURL()), "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return common.NewMessage("Invalid GPUStack server URL")
+	}
+	// A host or scheme change must not strip a saved proxy prefix.
+	var storedPath string
+	if isStoredGPUStack {
+		if previous, err := url.Parse(stored.GetBaseURL()); err == nil {
+			storedPath = previous.EscapedPath()
+		}
+	}
+	if u.EscapedPath() != storedPath && strings.HasSuffix(u.EscapedPath(), "/v1") {
+		raw = strings.TrimRight(strings.TrimSuffix(raw, "/v1"), "/")
+	}
+	channel.BaseURL = &raw
+	return nil
+}
+
 // validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
@@ -724,6 +758,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 如果是添加操作，检查 channel 和 key 是否为空
 	if isAdd {
+		if err := normalizeGPUStackBaseURL(channel, nil); err != nil {
+			return err
+		}
 		// A channel of a plugin that logs in may start without a key.
 		if channel.Key == "" && !service.ChannelSupportsPluginLogin(channel) {
 			return fmt.Errorf("channel cannot be empty")
@@ -1288,14 +1325,18 @@ func UpdateChannel(c *gin.Context) {
 
 	baseURLFromPluginDefault := channel.Type == constant.ChannelTypeTaskPlugin &&
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
-	// 使用统一的校验函数
-	if err := validateChannel(&channel.Channel, false); err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := normalizeGPUStackBaseURL(&channel.Channel, originChannel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	// 使用统一的校验函数
+	if err := validateChannel(&channel.Channel, false); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1462,25 +1503,21 @@ func UpdateChannel(c *gin.Context) {
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
+	var editKey func(string) (string, error)
 	if keyChanged {
-		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
-			next, err := nextKey(stored.Key)
+		editKey = func(current string) (string, error) {
+			next, err := nextKey(current)
 			if err != nil {
-				return err
+				return "", err
 			}
-			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
-				return err
+			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, current); err != nil {
+				return "", err
 			}
-			keyBefore, stored.Key = stored.Key, next
-			return nil
-		})
-		if err != nil {
-			common.ApiError(c, err)
-			return
+			keyBefore, keyAfter = current, next
+			return next, nil
 		}
-		keyAfter = stored.Key
 	}
-	err = channel.Update()
+	err = channel.UpdateFrom(originChannel, editKey)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1773,6 +1810,10 @@ func FetchModels(c *gin.Context) {
 				return
 			}
 		}
+		if err := normalizeGPUStackBaseURL(channel, nil); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 
 	models, err := fetchChannelUpstreamModelIDs(channel)
@@ -1958,11 +1999,13 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
-	// Key status shares channel_info with the polling cursor and
-	// UpdateChannelStatus; read and write it under the same lock.
-	lock := model.GetChannelPollingLock(request.ChannelId)
-	lock.Lock()
-	defer lock.Unlock()
+	// Deletions use UpdateChannelLocked, which takes the polling lock and
+	// re-reads the stored row. Other actions need it here for the whole edit.
+	if request.Action != "delete_key" && request.Action != "delete_disabled_keys" {
+		lock := model.GetChannelPollingLock(request.ChannelId)
+		lock.Lock()
+		defer lock.Unlock()
+	}
 
 	channel, err := model.GetChannelById(request.ChannelId, true)
 	if err != nil {
@@ -2252,6 +2295,9 @@ func ManageMultiKeys(c *gin.Context) {
 		var keyBefore string
 		shouldCloseWebSocket := false
 		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+			if !stored.ChannelInfo.IsMultiKey {
+				return common.NewMessage("This channel is not in multi-key mode")
+			}
 			if keyIndex < 0 || keyIndex >= stored.ChannelInfo.MultiKeySize {
 				return common.NewMessage("Key index out of range")
 			}
@@ -2323,6 +2369,9 @@ func ManageMultiKeys(c *gin.Context) {
 		var deletedCount int
 		shouldCloseWebSocket := false
 		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+			if !stored.ChannelInfo.IsMultiKey {
+				return common.NewMessage("This channel is not in multi-key mode")
+			}
 			keyBefore = stored.Key
 			keys := stored.GetKeys()
 			var remainingKeys []string

@@ -151,6 +151,7 @@ import {
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_GPUSTACK,
   CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
   FIELD_PASSTHROUGH_TYPES,
@@ -647,6 +648,7 @@ export function ChannelMutateDrawer({
   const keyMode = formValues.key_mode
   const currentGroups = formValues.group
   const currentType = formValues.type
+  const isGPUStack = currentType === CHANNEL_TYPE_GPUSTACK
   const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
     currentType
   )
@@ -1248,7 +1250,7 @@ export function ChannelMutateDrawer({
 
   // Validate base_url - warn if it ends with /v1
   useEffect(() => {
-    if (!currentBaseUrl || !currentBaseUrl.endsWith('/v1')) return
+    if (isGPUStack || !currentBaseUrl || !currentBaseUrl.endsWith('/v1')) return
 
     // Show warning toast
     const timer = setTimeout(() => {
@@ -1262,7 +1264,7 @@ export function ChannelMutateDrawer({
 
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentBaseUrl])
+  }, [currentBaseUrl, isGPUStack])
 
   // Handle key deduplication
   const handleDeduplicateKeys = () => {
@@ -3648,16 +3650,18 @@ export function ChannelMutateDrawer({
                 </p>
               </div>
               <div className='flex flex-wrap gap-2'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  onClick={handleFillRelatedModels}
-                  disabled={!basicModels.length}
-                >
-                  <FileText className='mr-2 h-4 w-4' aria-hidden='true' />
-                  {t('Fill Related Models')}
-                </Button>
+                {!isGPUStack && (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    onClick={handleFillRelatedModels}
+                    disabled={!basicModels.length}
+                  >
+                    <FileText className='mr-2 h-4 w-4' aria-hidden='true' />
+                    {t('Fill Related Models')}
+                  </Button>
+                )}
                 {modelFetchable && (
                   <>
                     <Button
@@ -4433,7 +4437,8 @@ export function ChannelMutateDrawer({
                       required={
                         currentType === CHANNEL_TYPE_TASK_PLUGIN ||
                         currentType === CHANNEL_TYPE_VLLM ||
-                        currentType === CHANNEL_TYPE_SGLANG
+                        currentType === CHANNEL_TYPE_SGLANG ||
+                        isGPUStack
                       }
                     >
                       {t('Base URL')}
@@ -4454,7 +4459,12 @@ export function ChannelMutateDrawer({
                           disabled={sensitiveLocked}
                         />
                       ) : (
-                        <Input placeholder={baseUrlPlaceholder} {...field} />
+                        <Input
+                          placeholder={
+                            isGPUStack ? undefined : baseUrlPlaceholder
+                          }
+                          {...field}
+                        />
                       )}
                     </FormControl>
                     {isAlibabaChannel && (
@@ -4464,7 +4474,15 @@ export function ChannelMutateDrawer({
                         )}
                       </FormDescription>
                     )}
+                    {isGPUStack && (
+                      <FormDescription>
+                        {t(
+                          getChannelTypeConfig(currentType).hints?.baseUrl ?? ''
+                        )}
+                      </FormDescription>
+                    )}
                     {!isAlibabaChannel &&
+                      !isGPUStack &&
                       currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
                         <FormDescription>
                           {t(

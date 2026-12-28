@@ -61,8 +61,8 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 // or goroutine can: MySQL and PostgreSQL hold the channel row lock across
 // update, and SQLite holds a process lock. update must not wait on the
 // network, because every request of a multi-key channel waits on this lock.
-// Every write of a channel's key goes through here or through
-// UpdateTaskPluginChannelLocked, which takes the same locks; Channel.Update
+// Channel.UpdateFrom and UpdateTaskPluginChannelLocked take these same
+// locks for admin edits and task plugin logins. Channel.Update
 // never writes it. So the key update reads is the stored one, never a copy a
 // refresh has replaced since.
 // update receives the stored channel and may change its Key, Status,
@@ -70,8 +70,14 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 // stored channel afterwards is returned, a new key is published to this
 // node's channel cache, and a new status to the channel's abilities.
 func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*Channel, error) {
+	// Keep the commit and its cache publication ordered with scheduled
+	// updates, status changes and admin edits, including on row-locking DBs.
+	pollingLock := GetChannelPollingLock(channelID)
+	pollingLock.Lock()
+	defer pollingLock.Unlock()
+
 	var channel Channel
-	var keyChanged, statusChanged, written bool
+	var keyChanged, infoChanged, statusChanged, written bool
 	// changes runs update on channel and returns the columns it changed.
 	changes := func() (map[string]any, error) {
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
@@ -96,7 +102,7 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 		if next, err := common.Marshal(channel.ChannelInfo); err != nil {
 			return nil, err
 		} else if string(next) != string(info) {
-			updates["channel_info"] = channel.ChannelInfo
+			updates["channel_info"], infoChanged = channel.ChannelInfo, true
 		}
 		return updates, nil
 	}
@@ -141,7 +147,11 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 	if written {
 		defer BumpSyncTopic(SyncTopicChannels)
 	}
-	if keyChanged {
+	if infoChanged {
+		// Deletion reindexes the disabled keys. Publish the keys and their
+		// matching statuses together, before the controller's full reload.
+		cacheUpdateChannelKey(channelID, channel.Key, &channel)
+	} else if keyChanged {
 		CacheUpdateChannelKey(channelID, channel.Key)
 	}
 	if statusChanged {
@@ -216,19 +226,35 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 // channel is replaced by a copy, so a request holding the previous one keeps
 // reading a consistent key.
 func CacheUpdateChannelKey(id int, key string) {
+	cacheUpdateChannelKey(id, key, nil)
+}
+
+func cacheUpdateChannelKey(id int, key string, edited *Channel) {
 	if !common.MemoryCacheEnabled {
 		return
 	}
+	channelCacheReloadLock.RLock()
+	defer channelCacheReloadLock.RUnlock()
 	channelSyncLock.Lock()
 	defer channelSyncLock.Unlock()
 	cached, ok := channelsIDM[id]
 	if !ok {
 		return
 	}
+	if edited != nil && (cached.Type != edited.Type || cached.GetBaseURL() != edited.GetBaseURL()) {
+		// Wait for the full reload to install the new endpoint and its key
+		// together. A key-only patch would send the new key to the old URL.
+		return
+	}
 	updated := *cached
 	updated.Key = key
 	updated.Keys = nil
 	updated.Keys = updated.GetKeys()
+	if edited != nil {
+		// Publish the edited status maps and cursor with their matching keys.
+		updated.ChannelInfo = edited.ChannelInfo
+		updated.inheritPollingPosition(cached)
+	}
 	channelsIDM[id] = &updated
 }
 
@@ -313,10 +339,9 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		return &channel, nil
 	}
 	defer BumpSyncTopic(SyncTopicChannels)
-	if keyChanged {
-		CacheUpdateChannelKey(channelID, channel.Key)
-	}
 	if common.MemoryCacheEnabled && (statusChanged || infoChanged || otherChanged) {
+		channelCacheReloadLock.RLock()
+		defer channelCacheReloadLock.RUnlock()
 		channelSyncLock.Lock()
 		if cached, ok := channelsIDM[channelID]; ok {
 			updated := *cached
@@ -356,6 +381,8 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 			}
 			channelSyncLock.Unlock()
 		}
+	} else if keyChanged {
+		CacheUpdateChannelKey(channelID, channel.Key)
 	}
 	if statusChanged {
 		if err := UpdateAbilityStatus(channelID, channel.Status == common.ChannelStatusEnabled); err != nil {
