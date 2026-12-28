@@ -202,6 +202,35 @@ func (s *StreamStatus) EndedWithoutEvent() bool {
 	return s.noEvent && s.EndReason != StreamEndReasonClientGone && s.EndReason != StreamEndReasonPingFail
 }
 
+// FailedOrInterrupted distinguishes an upstream failure or missing terminal
+// event from a completed reply and a client disconnect. It says nothing
+// about whether the stream delivered any output before it ended.
+func (s *StreamStatus) FailedOrInterrupted() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Only upstream decoders that track output and require a terminal event
+	// can distinguish an interrupted generation from a valid empty result.
+	if !s.expectsTerminal || s.EndReason == StreamEndReasonClientGone || s.EndReason == StreamEndReasonPingFail {
+		return false
+	}
+	if s.noEvent {
+		return true
+	}
+	switch s.response {
+	case ResponseOutcomeFailed, ResponseOutcomeIncomplete:
+		return true
+	case ResponseOutcomeUnknown:
+		// A downstream write failure can stop the handler before the
+		// upstream finishes. Only an upstream interruption qualifies.
+		return s.EndReason == StreamEndReasonTimeout || s.EndReason == StreamEndReasonScannerErr ||
+			s.EndReason == StreamEndReasonEOF || s.EndReason == StreamEndReasonDone
+	}
+	return false
+}
+
 // NonEventText returns what the upstream sent outside SSE events in a stream
 // that carried none.
 func (s *StreamStatus) NonEventText() string {

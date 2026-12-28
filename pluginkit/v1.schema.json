@@ -21,14 +21,14 @@
       {"type": "object", "additionalProperties": false, "required": ["name"], "properties": {"name": {"enum": ["openai_video", "openai_image"]}, "models": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}}}
     ]}},
     "submitResponseTypes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["json", "sse"]}},
-    "requiredCapabilities": {"type": "array", "uniqueItems": true, "items": {"enum": ["json-clone@1", "submit-sse-delta@1", "json-order@1", "duration-auto@1"]}},
+    "requiredCapabilities": {"type": "array", "uniqueItems": true, "items": {"enum": ["json-clone@1", "submit-sse-delta@1", "json-order@1", "duration-auto@1", "media-read@1"]}},
     "routes": {"type": "array", "items": {"$ref": "#/$defs/route"}}, "usageSchema": {"type": "object", "additionalProperties": {"$ref": "#/$defs/usageField"}}, "usageExamples": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["label", "facts"], "properties": {"label": {"type": "string"}, "facts": {"type": "object"}}}}, "usageProfiles": {"type": "array", "items": {"$ref": "#/$defs/usageProfile"}}, "auth": {},
     "relay": {"type": "array", "items": {"$ref": "#/$defs/relayRoute"}, "description": "The provider part: routes a type-61 channel bound to the plugin relays. A plugin without an exported buildSubmitRequest needs it or an exported stage hook, and must not declare the task fields; the host checks this at load."},
     "configSchema": {"$ref": "#/$defs/configSchema"},
     "channelConfig": {"$ref": "#/$defs/configSchema", "description": "The settings of each type-61 channel bound to the plugin, in the configSchema format: stored in the channel settings as plugin_config and read by the hooks as ctx.config with the defaults applied. A format url field is an upstream address (absolute http(s), ASCII host, no credentials, query or fragment, trailing slash stripped) that a relay upstream_path can start with as {config.<name>}; an object field may hold a value per model in additionalProperties. Only a plugin with a task part or relay routes may declare it; the host checks this at load."},
     "keyHint": {"allOf": [{"$ref": "#/$defs/localizedText"}, {"if": {"type": "string"}, "then": {"maxLength": 256}, "else": {"additionalProperties": {"maxLength": 256}}}], "description": "The hint and example of the channel key field, such as AccessKey|SecretKey. Only a plugin with a task part or relay routes may declare it."},
     "optional": {"type": "boolean", "description": "A request skips a failed instance of the plugin instead of stopping with 500 request_plugin_failed. Only a plugin with a request processing part may declare it; the host checks this at load, as for configSchema."},
-    "scope": {"type": "object", "additionalProperties": false, "minProperties": 1, "properties": {"models": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128}}, "channelTypes": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}}}, "anyOf": [{"required": ["models"], "properties": {"models": {"minItems": 1}}}, {"required": ["channelTypes"], "properties": {"channelTypes": {"minItems": 1}}}], "description": "The requests the plugin is made for: its models (matched like an instance's models) and the new-api channel types its requests go through; an empty or missing list leaves that side open, but one of them must be listed. An administrator confirms it once; the instance then runs on every request it holds, new channels included. Only a plugin with a request processing part may declare it; the host checks this at load."},
+    "scope": {"type": "object", "additionalProperties": false, "minProperties": 1, "properties": {"models": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128}}, "channelTypes": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}}}, "anyOf": [{"required": ["models"], "properties": {"models": {"minItems": 1}}}, {"required": ["channelTypes"], "properties": {"channelTypes": {"minItems": 1}}}], "description": "A request processing plugin can list exact model names or re: regular expressions and new-api channel types. The host validates expressions at load time. Both the confirmed and declared scopes must match the request. Each checks the full client model and its base. A missing or empty list leaves that side open. At least one list must be non-empty. An administrator confirms the scope before the instance runs."},
     "samples": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/sample"}, "description": "Requests the request plugin settings offer to try the plugin with, text only. At most 3 with the same lang; those without lang count as one value. Only a plugin with a request processing part may declare it. The host also refuses media and links in body and reply at load: see Samples in v1.md."}
   },
   "anyOf": [
@@ -120,6 +120,7 @@
       "properties": {
         "type": {"enum": ["number", "boolean"]},
         "unit": {"enum": ["second", "count", "token", "credit"]},
+        "maxSeconds": {"type": "integer", "minimum": 1, "maximum": 5529600, "default": 3600, "description": "Inclusive limit on a second field, including the total across independently metered tracks."},
         "unitLabel": {"$ref": "#/$defs/usageLabel", "description": "Optional localized display unit for number fields with count unit. Does not change usage quantities or billing."},
         "enum": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
         "description": {"$ref": "#/$defs/usageLabel"},
@@ -129,7 +130,10 @@
           "description": "Optional display names keyed by declared enum values; the host validates membership. Missing entries display the original value."
         }
       },
-      "allOf": [{"if": {"required": ["unitLabel"]}, "then": {"required": ["type", "unit"], "properties": {"type": {"const": "number"}, "unit": {"const": "count"}}}}],
+      "allOf": [
+        {"if": {"required": ["unitLabel"]}, "then": {"required": ["type", "unit"], "properties": {"type": {"const": "number"}, "unit": {"const": "count"}}}},
+        {"if": {"required": ["maxSeconds"]}, "then": {"required": ["type", "unit"], "properties": {"type": {"const": "number"}, "unit": {"const": "second"}}}}
+      ],
       "oneOf": [
         {"required": ["enum"], "not": {"anyOf": [{"required": ["type"]}, {"required": ["unit"]}]}},
         {"required": ["type", "unit"], "properties": {"type": {"const": "number"}}, "not": {"anyOf": [{"required": ["enum"]}, {"required": ["enumLabels"]}]}},
@@ -304,11 +308,12 @@
         {"type": "object", "additionalProperties": false, "required": ["type", "ops"], "description": "On a form body (req.form true), only replace operations that set an existing text field to a string.", "properties": {"type": {"const": "json.patch"}, "ops": {"type": "array", "items": {"type": "object", "required": ["op", "path"], "properties": {"op": {"enum": ["add", "remove", "replace", "move", "copy", "test"]}, "path": {"type": "string"}, "from": {"type": "string"}, "value": true}}}}},
         {"type": "object", "additionalProperties": false, "required": ["type"], "properties": {"type": {"const": "header.patch"}, "set": {"type": "object", "additionalProperties": {"type": "string"}}, "remove": {"type": "array", "items": {"type": "string"}}}},
         {"type": "object", "additionalProperties": false, "required": ["type", "effort"], "properties": {"type": {"const": "reasoning.set"}, "effort": {"enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]}, "override": {"type": "boolean"}}},
-        {"type": "object", "additionalProperties": false, "required": ["type", "media", "format"], "properties": {"type": {"const": "media.reencode"}, "media": {"type": "integer", "minimum": 0}, "format": {"enum": ["auto", "jpeg", "png", "webp"]}, "quality": {"type": "integer", "minimum": 1, "maximum": 100}, "maxSide": {"type": "integer", "minimum": 16, "maximum": 16384}},
+        {"type": "object", "additionalProperties": false, "required": ["type", "media", "encoding"], "properties": {"type": {"const": "media.normalize"}, "media": {"type": "integer", "minimum": 0}, "encoding": {"const": "base64"}}},
+        {"type": "object", "additionalProperties": false, "required": ["type", "media", "format"], "properties": {"type": {"const": "media.reencode"}, "media": {"type": "integer", "minimum": 0}, "format": {"enum": ["auto", "jpeg", "png", "webp"]}, "quality": {"type": "integer", "minimum": 1, "maximum": 100}, "maxSide": {"type": "integer", "minimum": 16, "maximum": 16384}, "force": {"type": "boolean", "default": false, "description": "Allow the new image to be as large as or larger than the original within the host limits."}},
           "if": {"properties": {"format": {"const": "webp"}}}, "then": {"not": {"required": ["quality"]}}},
         {"type": "object", "additionalProperties": false, "required": ["type", "media", "text"], "description": "Replaces the text of a rewritable text file; on any other file of the call, or a text file read in part, it changes nothing.", "properties": {"type": {"const": "media.text"}, "media": {"type": "integer", "minimum": 0}, "text": {"type": "string"}}}
       ],
-      "description": "ingress: json.patch, keeping model and stream, and media.text. request: reasoning.set. outbound: json.patch (keeping the billing members), header.patch, media.reencode (webp is lossless WebP) and media.text. egress: none."
+      "description": "ingress: json.patch, keeping model and stream, media.normalize and media.text. request: reasoning.set. outbound: json.patch (keeping the billing members), header.patch, media.normalize, media.reencode (webp is lossless WebP) and media.text. egress: none."
     }
   }
 }

@@ -13,11 +13,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/MoeForge/moego/webp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/tidwall/gjson"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/riff"
 	"golang.org/x/image/vp8"
@@ -56,8 +56,10 @@ type inlineMedia struct {
 	// for a data URL and for input_audio.
 	mimePath string
 	mime     string
-	// data is the base64 payload.
-	data string
+	// Keep the original data URL header, including any MIME parameters,
+	// when normalizing the payload. A sibling data field stays bare.
+	urlPrefix string
+	data      string
 	// filename is the sibling filename member of a chat or Responses file.
 	filename string
 	// audio marks input_audio data, whose format names its mime type.
@@ -85,39 +87,51 @@ func (m inlineMedia) dimensions() (int, int) {
 // scanMedia finds the inline media of a JSON body and returns the body with
 // each media string replaced by "[media:N]", the view a stage hook reads.
 func scanMedia(body []byte) ([]byte, []inlineMedia) {
-	if !bytes.Contains(body, []byte("base64")) && !bytes.Contains(body, []byte("nlineData")) && !bytes.Contains(body, []byte("nline_data")) && !bytes.Contains(body, []byte("input_audio")) {
+	// Escaped ASCII markers such as inl\u0069neData need a walk too.
+	if !bytes.Contains(body, []byte("base64")) &&
+		!bytes.Contains(body, []byte("nlineData")) && !bytes.Contains(body, []byte("nline_data")) &&
+		!bytes.Contains(body, []byte("input_audio")) && !bytes.Contains(body, []byte(`\u00`)) {
 		return body, nil
 	}
+	if !common.Valid(body) {
+		return body, nil
+	}
+	// Preallocate only a small prefix since each payload shrinks to a placeholder.
 	var view bytes.Buffer
-	view.Grow(len(body))
+	view.Grow(min(len(body), 512))
 	var media []inlineMedia
-	walkMedia(gjson.ParseBytes(body), "", "", &view, &media)
+	// The request body stays immutable for the lifetime of this hook.
+	walkMedia(ojson.GetBytesNoCopy(body, "@this"), "", "", &view, &media)
 	if len(media) == 0 {
 		return body, nil
 	}
 	return view.Bytes(), media
 }
 
-func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, media *[]inlineMedia) {
+func walkMedia(value ojson.Result, pointer, key string, view *bytes.Buffer, media *[]inlineMedia) {
 	switch {
 	case value.IsObject():
 		mimeMember := ""
-		if value.Get("type").Str == "base64" && value.Get("media_type").Type == gjson.String {
+		if value.Get("type").Str == "base64" && value.Get("media_type").Type == ojson.String {
 			mimeMember = "media_type"
 		} else if key == "inlineData" || key == "inline_data" {
 			for _, name := range []string{"mimeType", "mime_type"} {
-				if value.Get(name).Type == gjson.String {
+				if value.Get(name).Type == ojson.String {
 					mimeMember = name
 				}
 			}
-		} else if key == "input_audio" && value.Get("format").Type == gjson.String {
+		} else if key == "input_audio" && value.Get("format").Type == ojson.String {
 			mimeMember = "format"
+		}
+		mime := ""
+		if mimeMember != "" {
+			mime = value.Get(mimeMember).Str
 		}
 		view.WriteByte('{')
 		first := true
 		own := len(*media)
 		filename := ""
-		value.ForEach(func(name, member gjson.Result) bool {
+		value.ForEach(func(name, member ojson.Result) bool {
 			if !first {
 				view.WriteByte(',')
 			}
@@ -125,15 +139,15 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 			view.WriteString(name.Raw)
 			view.WriteByte(':')
 			memberPointer := pointer + "/" + escapePointer(name.String())
-			if mimeMember != "" && name.String() == "data" && member.Type == gjson.String {
-				item := inlineMedia{path: memberPointer, mimePath: pointer + "/" + mimeMember, mime: value.Get(mimeMember).Str, data: member.Str}
+			if mimeMember != "" && name.String() == "data" && member.Type == ojson.String {
+				item := inlineMedia{path: memberPointer, mimePath: pointer + "/" + mimeMember, mime: mime, data: member.Str}
 				if mimeMember == "format" {
 					item.mimePath, item.mime, item.audio = "", "audio/"+strings.ToLower(item.mime), true
 				}
 				writePlaceholder(view, media, item)
 				return true
 			}
-			if name.String() == "filename" && member.Type == gjson.String {
+			if name.String() == "filename" && member.Type == ojson.String {
 				filename = member.Str
 			}
 			walkMedia(member, memberPointer, name.String(), view, media)
@@ -149,7 +163,7 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 	case value.IsArray():
 		view.WriteByte('[')
 		index := 0
-		value.ForEach(func(_, item gjson.Result) bool {
+		value.ForEach(func(_, item ojson.Result) bool {
 			if index > 0 {
 				view.WriteByte(',')
 			}
@@ -158,10 +172,10 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 			return true
 		})
 		view.WriteByte(']')
-	case value.Type == gjson.String:
+	case value.Type == ojson.String:
 		if header, data, found := strings.Cut(value.Str, ","); found && strings.HasPrefix(header, "data:") && strings.HasSuffix(header, ";base64") {
 			mime, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-			writePlaceholder(view, media, inlineMedia{path: pointer, mime: mime, data: data})
+			writePlaceholder(view, media, inlineMedia{path: pointer, mime: mime, urlPrefix: value.Str[:len(header)+1], data: data})
 			return
 		}
 		view.WriteString(value.Raw)
@@ -229,8 +243,7 @@ func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, e
 // reencodeMedia decodes an inline image and encodes it again as a
 // media.reencode effect asks. It returns the json.patch operations that
 // replace the media string and its mime type, and the change for the public
-// record; none when the new bytes are not smaller or the image is an
-// animated GIF or over the limits.
+// record. Force relaxes only the smaller-output rule.
 func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Effect) ([]requestpatch.Operation, *relaycommon.RequestPluginMediaChange, error) {
 	raw, err := base64.StdEncoding.DecodeString(item.data)
 	if err != nil {
@@ -302,8 +315,11 @@ func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Ef
 	if err != nil {
 		return nil, nil, fmt.Errorf("media %s cannot be encoded as %s", item.path, target)
 	}
-	if encoded.Len() >= len(raw) {
+	if !effect.Force && encoded.Len() >= len(raw) {
 		return nil, nil, nil
+	}
+	if encoded.Len() > maxReencodeBytes || int64(base64.StdEncoding.EncodedLen(encoded.Len())) > requestpatch.MaxBodyBytes() {
+		return nil, nil, fmt.Errorf("encoded media %s exceeds the size limit: %w", item.path, common.ErrRequestBodyTooLarge)
 	}
 
 	mime := "image/" + target

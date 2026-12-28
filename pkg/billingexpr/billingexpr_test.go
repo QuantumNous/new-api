@@ -4,12 +4,47 @@ import (
 	"math"
 	"os"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChinaHolidayRule(t *testing.T) {
+	const expression = `tier("call", fixed(0.01)) * (holiday("CN") ? 0.5 : 1)`
+	for _, tc := range []struct {
+		at   string
+		off  bool
+		cost float64
+	}{
+		{"2026-12-31T15:59:59Z", false, 10000},
+		{"2026-12-31T16:00:00Z", true, 5000},
+		{"2027-01-03T16:00:00Z", false, 10000},
+		{"2027-01-31T02:00:00Z", false, 10000}, // makeup workday
+		{"2027-01-09T02:00:00Z", false, 10000}, // regular weekend
+		{"2099-01-01T02:00:00Z", false, 10000}, // no published calendar
+	} {
+		t.Run(tc.at, func(t *testing.T) {
+			at, err := time.Parse(time.RFC3339, tc.at)
+			require.NoError(t, err)
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(at))
+				cost, trace, err := billingexpr.RunExpr(expression, billingexpr.TokenParams{})
+				require.NoError(t, err)
+				assert.Equal(t, tc.cost, cost)
+				require.Len(t, trace.RequestRules, 1)
+				assert.Equal(t, tc.off, trace.RequestRules[0].Matched)
+			})
+		})
+	}
+	for _, call := range []string{`holiday("US")`, `holiday(header("region"))`, `holiday()`} {
+		_, err := billingexpr.CompileFromCache(`true ? p : (` + call + ` ? 0 : p)`)
+		require.ErrorContains(t, err, "holiday")
+	}
+}
 
 func TestFixedPriceBranches(t *testing.T) {
 	const expression = `(len <= 32000 ? tier("short", fixed(0.01)) : tier("long", p * 2 + c * 8)) * (param("fast") == true ? 2 : 1)`

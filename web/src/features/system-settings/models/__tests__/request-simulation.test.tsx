@@ -165,6 +165,24 @@ describe('request simulation', () => {
     )
   })
 
+  test('explains the holiday calendar limit when simulating an uncovered year', async () => {
+    const user = userEvent.setup()
+    render(
+      <RequestSimulation
+        expression='holiday("CN") ? tier("discount", fixed(1)) : tier("standard", fixed(2))'
+        mode='token'
+      />
+    )
+    await user.click(screen.getByRole('button', { name: 'Request simulation' }))
+    await user.click(screen.getByRole('combobox', { name: 'Simulation time' }))
+    await user.click(screen.getByRole('option', { name: 'Specified time' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Specified time' }), {
+      target: { value: '2099-01-01T10:00:00+08:00' },
+    })
+    expect(screen.getByText(/Chinese holidays use Beijing time/)).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('Hit tier: standard')
+  })
+
   test('uses a specified instant and rejects a timestamp without a timezone', async () => {
     const user = userEvent.setup()
     render(

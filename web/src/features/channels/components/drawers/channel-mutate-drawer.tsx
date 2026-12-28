@@ -72,6 +72,7 @@ import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
@@ -172,6 +173,7 @@ import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   channelFormSchema,
+  routingFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
@@ -632,7 +634,9 @@ export function ChannelMutateDrawer({
 
   // Form setup
   const form = useForm<ChannelFormValues>({
-    resolver: zodResolver(channelFormSchema),
+    resolver: zodResolver(
+      sensitiveLocked ? routingFormSchema : channelFormSchema
+    ),
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
 
@@ -654,6 +658,22 @@ export function ChannelMutateDrawer({
   const currentStatus = formValues.status
   const currentBaseUrl = formValues.base_url
   const currentTaskPluginKey = formValues.task_plugin_key
+  const isAlibabaChannel =
+    currentType === 17 ||
+    (currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+      currentTaskPluginKey === 'alibaba')
+  const bailianBaseUrl =
+    defaultBaseURLs?.[17] || 'https://dashscope.aliyuncs.com'
+  const alibabaEndpoints = useMemo(() => {
+    const singapore = 'https://ap-southeast-1.maas.qwencloudapi.com'
+    return [
+      { value: bailianBaseUrl, label: `${t('Ali')} · ${bailianBaseUrl}` },
+      {
+        value: singapore,
+        label: `${t('QwenCloud (Singapore)')} · ${singapore}`,
+      },
+    ]
+  }, [bailianBaseUrl, t])
   const currentTaskExtendPluginKeys = formValues.task_extend_plugin_keys
   const currentKey = formValues.key
   const currentModels = formValues.models
@@ -4419,16 +4439,41 @@ export function ChannelMutateDrawer({
                       {t('Base URL')}
                     </FormLabel>
                     <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
+                      {isAlibabaChannel ? (
+                        <ComboboxInput
+                          options={alibabaEndpoints}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                          placeholder={
+                            currentType === 17
+                              ? bailianBaseUrl
+                              : t('Select or enter a Base URL')
+                          }
+                          emptyText='No matching items'
+                          allowCustomValue
+                          disabled={sensitiveLocked}
+                        />
+                      ) : (
+                        <Input placeholder={baseUrlPlaceholder} {...field} />
+                      )}
                     </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                    {isAlibabaChannel && (
                       <FormDescription>
                         {t(
-                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          'Select an endpoint or enter a custom Base URL. Use an API key for the selected region.'
                         )}
                       </FormDescription>
                     )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+                    {!isAlibabaChannel &&
+                      currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                        <FormDescription>
+                          {t(
+                            'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          )}
+                        </FormDescription>
+                      )}
+                    {!isAlibabaChannel &&
+                      currentType === CHANNEL_TYPE_TASK_PLUGIN &&
                       !boundTaskPlugin?.baseUrl && (
                         <FormDescription>
                           {t(

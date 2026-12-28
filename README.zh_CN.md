@@ -246,6 +246,8 @@ docker compose logs -f new-api
 
 从[发布页](https://github.com/QuantumNous/new-api/releases)选择明确的镜像版本，阅读升级说明并先备份再升级。`latest` 会随发布构建变化；已有实例应按实际版本评估迁移与兼容性。
 
+**已有 Compose 部署**请在本地 `docker-compose.yml` 的 `new-api` 服务下补上 `stop_grace_period: 3m`。仅拉取新镜像不会更新此配置。首次重建时运行 `docker compose up -d --timeout 180 new-api`，给旧容器也预留 3 分钟，以便服务完成正在处理的请求并将剩余的批量更新写入数据库。
+
 <a id="development"></a>
 
 ## 开发与扩展

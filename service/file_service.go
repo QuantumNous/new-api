@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -315,39 +316,104 @@ func smartDetectMimeType(resp *http.Response, url string, fileBytes []byte) stri
 	return "application/octet-stream"
 }
 
+// mediaInputError marks invalid client-supplied media payloads (such as
+// malformed base64 or undecodable image headers) so relay and token-counting
+// handlers can return HTTP 400 instead of HTTP 500.
+type mediaInputError struct {
+	err error
+}
+
+func (e *mediaInputError) Error() string { return e.err.Error() }
+func (e *mediaInputError) Unwrap() error { return e.err }
+
+func asMediaInputError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var mediaErr *mediaInputError
+	if errors.As(err, &mediaErr) {
+		return err
+	}
+	return &mediaInputError{err: err}
+}
+
+// IsMediaInputError reports whether err stems from invalid client media input.
+func IsMediaInputError(err error) bool {
+	var mediaErr *mediaInputError
+	return errors.As(err, &mediaErr)
+}
+
+// decodeBase64Payload decodes RFC 4648 base64 data. Standard padded base64
+// stays on the fast path without re-encoding; unpadded and URL-safe variants
+// are normalized to canonical standard padded base64 for downstream consumers.
+func decodeBase64Payload(raw string) ([]byte, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	decoded, stdErr := base64.StdEncoding.DecodeString(trimmed)
+	if stdErr == nil {
+		return decoded, trimmed, nil
+	}
+	return decodeBase64Variant(trimmed, stdErr)
+}
+
+// After standard decoding fails, pick the remaining RFC 4648 variant without
+// allocating a full media buffer for each decoding attempt.
+func decodeBase64Variant(data string, stdErr error) ([]byte, string, error) {
+	encoding := base64.RawStdEncoding
+	if strings.HasSuffix(data, "=") {
+		encoding = base64.URLEncoding
+	} else if strings.ContainsAny(data, "-_") {
+		encoding = base64.RawURLEncoding
+	}
+	decoded, err := encoding.DecodeString(data)
+	if err != nil {
+		return nil, "", stdErr
+	}
+	return decoded, base64.StdEncoding.EncodeToString(decoded), nil
+}
+
+func splitBase64Data(raw string) (payload, mimeType string) {
+	raw = strings.TrimSpace(raw)
+	dataURL, ok := strings.CutPrefix(raw, "data:")
+	if !ok {
+		return raw, ""
+	}
+	header, payload, ok := strings.Cut(dataURL, ",")
+	if !ok {
+		return raw, ""
+	}
+	if mime, _, ok := strings.Cut(header, ";"); ok {
+		mimeType = mime
+	}
+	return strings.TrimSpace(payload), mimeType
+}
+
+// NormalizeBase64Data returns bare standard padded Base64 for forwarding.
+// Already-standard media only needs validation, without loading a file or
+// allocating a decoded copy.
+func NormalizeBase64Data(raw string) (string, error) {
+	data, _ := splitBase64Data(raw)
+	n, stdErr := base64.StdEncoding.ValidateString(data)
+	if stdErr == nil {
+		// The decoder accepts embedded CR/LF, which are not part of the alphabet.
+		if len(data) != base64.StdEncoding.EncodedLen(n) {
+			data = strings.ReplaceAll(strings.ReplaceAll(data, "\r", ""), "\n", "")
+		}
+		return data, nil
+	}
+	_, normalized, err := decodeBase64Variant(data, stdErr)
+	return normalized, asMediaInputError(err)
+}
+
 // loadFromBase64 从 base64 字符串加载文件
 func loadFromBase64(base64String string, providedMimeType string) (*types.CachedFileData, error) {
-	var mimeType string
-	var cleanBase64 string
-
-	// 处理 data: 前缀
-	if strings.HasPrefix(base64String, "data:") {
-		before, after, ok := strings.Cut(base64String, ",")
-		if ok {
-			header := before
-			cleanBase64 = after
-
-			if strings.Contains(header, ":") && strings.Contains(header, ";") {
-				mimeStart := strings.Index(header, ":") + 1
-				mimeEnd := strings.Index(header, ";")
-				if mimeStart < mimeEnd {
-					mimeType = header[mimeStart:mimeEnd]
-				}
-			}
-		} else {
-			cleanBase64 = base64String
-		}
-	} else {
-		cleanBase64 = base64String
-	}
-
+	cleanBase64, mimeType := splitBase64Data(base64String)
 	if providedMimeType != "" {
 		mimeType = providedMimeType
 	}
 
-	decodedData, err := base64.StdEncoding.DecodeString(cleanBase64)
+	decodedData, cleanBase64, err := decodeBase64Payload(cleanBase64)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode base64 data: %w", err)
+		return nil, asMediaInputError(fmt.Errorf("failed to decode base64 data: %w", err))
 	}
 
 	base64Size := int64(len(cleanBase64))
@@ -398,9 +464,9 @@ func GetImageConfig(c *gin.Context, source types.FileSource) (image.Config, stri
 	if err != nil {
 		return image.Config{}, "", fmt.Errorf("failed to get base64 data: %w", err)
 	}
-	decodedData, err := base64.StdEncoding.DecodeString(base64Str)
+	decodedData, _, err := decodeBase64Payload(base64Str)
 	if err != nil {
-		return image.Config{}, "", fmt.Errorf("failed to decode base64 for image config: %w", err)
+		return image.Config{}, "", asMediaInputError(fmt.Errorf("failed to decode base64 for image config: %w", err))
 	}
 
 	config, format, err := decodeImageConfig(decodedData)
@@ -485,10 +551,10 @@ func decodeImageConfig(data []byte) (image.Config, string, error) {
 		if w, h, ok := parseHEIFDimensions(data); ok {
 			return image.Config{Width: w, Height: h}, formatName, nil
 		}
-		return image.Config{}, "", fmt.Errorf("failed to decode HEIF/HEIC image dimensions")
+		return image.Config{}, "", asMediaInputError(fmt.Errorf("failed to decode HEIF/HEIC image dimensions"))
 	}
 
-	return image.Config{}, "", fmt.Errorf("failed to decode image config: unsupported format")
+	return image.Config{}, "", asMediaInputError(fmt.Errorf("failed to decode image config: unsupported format"))
 }
 
 // detectHEIF checks ISOBMFF magic bytes to detect HEIC/HEIF files.

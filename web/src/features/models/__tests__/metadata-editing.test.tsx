@@ -101,9 +101,8 @@ describe('model pricing entry', () => {
       }
       return { data: { success: true, data: { items: [] } } }
     })
-    const post = vi.spyOn(api, 'post')
     const put = vi.spyOn(api, 'put')
-    const patch = vi.spyOn(api, 'patch').mockImplementation(async () => {
+    const save = vi.spyOn(api, 'post').mockImplementation(async () => {
       storedPrice = 0
       return { data: { success: true } }
     })
@@ -126,7 +125,7 @@ describe('model pricing entry', () => {
     await user.type(price, '0')
     await user.click(screen.getByRole('button', { name: 'Save model prices' }))
     await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      expect(save).toHaveBeenCalledWith('/api/option/model_pricing', {
         changes: [
           {
             model_name: 'channel-only',
@@ -145,7 +144,9 @@ describe('model pricing entry', () => {
       )
     ).toBeVisible()
     expect(get).not.toHaveBeenCalledWith('/api/models/0')
-    expect(post).not.toHaveBeenCalled()
+    expect(save.mock.calls.map(([url]) => url)).toEqual([
+      '/api/option/model_pricing',
+    ])
     client.clear()
   })
 
@@ -579,8 +580,8 @@ describe('metadata editing', () => {
     const put = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true, data: model } })
-    const patch = vi
-      .spyOn(api, 'patch')
+    const save = vi
+      .spyOn(api, 'post')
       .mockResolvedValueOnce({
         data: {
           success: false,
@@ -619,7 +620,7 @@ describe('metadata editing', () => {
     expect(screen.getByPlaceholderText('0.01')).toHaveValue('0')
     await user.click(screen.getByRole('button', { name: 'Save model prices' }))
     await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      expect(save).toHaveBeenCalledWith('/api/option/model_pricing', {
         changes: [
           {
             model_name: 'example-model',
@@ -642,7 +643,7 @@ describe('metadata editing', () => {
     await user.type(screen.getByPlaceholderText('0.01'), '0')
     await user.click(screen.getByRole('button', { name: 'Save model prices' }))
     await waitFor(() =>
-      expect(patch).toHaveBeenLastCalledWith('/api/option/model_pricing', {
+      expect(save).toHaveBeenLastCalledWith('/api/option/model_pricing', {
         changes: [
           {
             model_name: 'example-model',

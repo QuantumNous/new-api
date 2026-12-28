@@ -118,6 +118,8 @@ export type TaskPluginOption = {
   optional?: boolean
   /** The request processing stages the plugin runs at. */
   transform_hooks?: string[] | null
+  /** SHA-256 of the loaded source, only for plugins requesting media-read@1. */
+  media_read_hash?: string
   /** The models and channel types the plugin is made for, if it names them. */
   scope?: { models?: string[] | null; channelTypes?: number[] | null } | null
   configSchema?: RequestPluginConfigSchema
@@ -306,7 +308,11 @@ export async function batchUpdateChannelStatus(
 export async function deleteChannel(
   id: number
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(`/api/channel/${id}`, channelActionConfig())
+  const res = await api.post(
+    `/api/channel/${id}/actions/delete`,
+    undefined,
+    channelActionConfig()
+  )
   return res.data
 }
 
@@ -417,7 +423,11 @@ export async function deleteDisabledChannels(): Promise<{
   message?: string
   data?: number
 }> {
-  const res = await api.delete('/api/channel/disabled', channelActionConfig())
+  const res = await api.post(
+    '/api/channel/disabled/clear',
+    undefined,
+    channelActionConfig()
+  )
   return res.data
 }
 
@@ -750,9 +760,10 @@ export async function deleteOllamaModel(params: {
   channel_id: number
   model_name: string
 }): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(
+  const res = await api.post(
     '/api/channel/ollama/delete',
-    channelActionConfig({ data: params })
+    params,
+    channelActionConfig()
   )
   return res.data
 }

@@ -14,6 +14,7 @@ const VIDEO_MODELS = {
   "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-6-261215": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-6-flash-261215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
 };
@@ -437,13 +438,17 @@ function hasVideo(content) {
   return Array.isArray(content) && content.some((item) => item && (item.type === "video_url" || Object.prototype.hasOwnProperty.call(item, "video_url")));
 }
 
-// Capability profile of the executing Seedance model. Channel mapping may send
-// a declared model to an Ark endpoint ID; the declared name still describes it.
-function videoProfile(ctx) {
+// Use the same declared model for capabilities and legacy ratios. An Ark
+// endpoint ID does not identify a model, so keep the client's declared name.
+function declaredVideoModel(ctx) {
   for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model].map(trimmed)) {
-    if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return VIDEO_MODELS[model];
+    if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return model;
   }
-  return DEFAULT_VIDEO_PROFILE;
+  return "";
+}
+
+function videoProfile(ctx) {
+  return VIDEO_MODELS[declaredVideoModel(ctx)] || DEFAULT_VIDEO_PROFILE;
 }
 
 // Resolution tier the reservation is estimated at: the requested tier or the
@@ -502,6 +507,7 @@ function videoInputRatio(model, resolution, content) {
     if (res === "4k") return video ? 16 / 46 : 26 / 46;
     return video ? 28 / 46 : 1;
   }
+  if (model === "doubao-seedance-2-5-flash-261115") return video ? 28 / 46 : 1;
   if (model === "doubao-seedance-2-0-fast-260128") return video ? 22 / 37 : 1;
   if (model === "doubao-seedance-2-0-mini-260615") return video ? 14 / 23 : 1;
   return 1;
@@ -989,7 +995,7 @@ export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
   if (ctx.usagePurpose === "billing_ratios") {
-    const ratio = videoInputRatio(ctx.upstreamModel || ctx.model, metadata.resolution, metadata.content);
+    const ratio = videoInputRatio(declaredVideoModel(ctx), metadata.resolution, metadata.content);
     return ratio === 1 ? null : { video_input_ratio: ratio };
   }
   const profile = videoProfile(ctx);
@@ -997,6 +1003,7 @@ export function extractUsage(ctx) {
   // defaults to it) reserves the longest duration the model can produce.
   const stated = req.seconds || req.duration || metadata.duration;
   let seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : 0;
+  if (seconds === -1) seconds = profile.maxDuration;
   if (!Number.isFinite(seconds) || seconds <= 0) {
     const frames = Number(metadata.frames);
     seconds = Number.isFinite(frames) && frames > 0 ? Math.floor(frames / 24) : profile.maxDuration;

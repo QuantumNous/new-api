@@ -244,21 +244,33 @@ function ConditionFields(props: ConditionProps) {
   const node = props.node
   const range = conditionRange(node)
   const comparison = node.kind === 'comparison' ? node : range?.[0]
-  if (!comparison) return null
-  const ids = range ? range.map((bound) => bound.id) : [comparison.id]
+  if (!comparison && node.kind !== 'holiday') return null
+  const ids = range ? range.map((bound) => bound.id) : [node.id]
   const errors = props.issues.filter((issue) => ids.includes(issue.id))
   return (
     <>
       <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2'>
         <BillingTimeProbeFields
           includeTokens
-          probe={comparison.probe}
-          timezone={comparison.timezone}
+          probe={comparison?.probe ?? 'holiday'}
+          timezone={comparison?.timezone ?? 'Asia/Shanghai'}
+          onSelectHoliday={
+            range
+              ? undefined
+              : () => props.onChange({ id: node.id, kind: 'holiday' })
+          }
           invalidTimezone={errors.some(
             (issue) => issue.message === 'Choose a valid IANA timezone.'
           )}
           onChange={(probe, timezone) => {
-            if (node.kind === 'comparison') {
+            if (node.kind === 'holiday') {
+              props.onChange({
+                ...createEmptyVisualCondition(),
+                id: node.id,
+                probe,
+                timezone,
+              })
+            } else if (node.kind === 'comparison') {
               props.onChange({ ...node, probe, timezone })
             } else if (range && (node.kind === 'all' || node.kind === 'any')) {
               props.onChange({
@@ -286,7 +298,7 @@ function ConditionFields(props: ConditionProps) {
         )}
         {range && (node.kind === 'all' || node.kind === 'any') && (
           <BillingTimeRangeFields
-            probe={comparison.probe}
+            probe={range[0].probe}
             start={range[0].value}
             end={range[1].value}
             invalidStart={errors.some(
@@ -352,7 +364,10 @@ export function VisualConditionTree(props: ConditionProps) {
   const { t } = useTranslation()
   const node = props.node
   const range = conditionRange(node)
-  const group = node.kind !== 'comparison' && !props.implicitRange
+  const group =
+    node.kind !== 'comparison' &&
+    node.kind !== 'holiday' &&
+    !props.implicitRange
   if (!group) {
     return (
       <div

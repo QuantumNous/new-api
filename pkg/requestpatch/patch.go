@@ -23,11 +23,11 @@ import (
 const (
 	EffectJSONPatch   = "json.patch"
 	EffectHeaderPatch = "header.patch"
-	// EffectReasoningSet, EffectMediaReencode and EffectMediaText are
-	// request processing effects; the host applies them itself.
-	EffectReasoningSet  = "reasoning.set"
-	EffectMediaReencode = "media.reencode"
-	EffectMediaText     = "media.text"
+	// The host applies the remaining request processing effects itself.
+	EffectReasoningSet   = "reasoning.set"
+	EffectMediaNormalize = "media.normalize"
+	EffectMediaReencode  = "media.reencode"
+	EffectMediaText      = "media.text"
 )
 
 // Bounds on one effects list.
@@ -54,11 +54,10 @@ type Effect struct {
 	// effort the client or a model modifier already set.
 	Effort   string
 	Override bool
-	// Media, Format, Quality and MaxSide are a media.reencode effect: the
-	// media index, the target format and the optional quality and longest
-	// side, 0 when absent. A media.text effect has Media and Text, the new
-	// content of a text attachment.
+	// Media indexes req.media. media.normalize always targets standard
+	// Base64. Force allows media.reencode to replace an image that grew.
 	Media   int
+	Force   bool
 	Format  string
 	Quality int
 	MaxSide int
@@ -108,6 +107,11 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 		if !slices.Contains(allowed, effect.Type) {
 			return nil, fmt.Errorf("effects[%d].type %q is not supported", index, effect.Type)
 		}
+		if effect.Type == EffectMediaNormalize || effect.Type == EffectMediaReencode || effect.Type == EffectMediaText {
+			if raw := members["media"]; isNull(raw) || decodeInt(raw, &effect.Media) != nil || effect.Media < 0 {
+				return nil, fmt.Errorf("effects[%d].media must be a non-negative integer", index)
+			}
+		}
 		switch effect.Type {
 		case EffectJSONPatch:
 			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "ops"); err != nil {
@@ -150,12 +154,20 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 					return nil, fmt.Errorf("effects[%d].override must be a boolean", index)
 				}
 			}
-		case EffectMediaReencode:
-			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "media", "format", "quality", "maxSide"); err != nil {
+		case EffectMediaNormalize:
+			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "media", "encoding"); err != nil {
 				return nil, err
 			}
-			if err = decodeInt(members["media"], &effect.Media); err != nil || effect.Media < 0 {
-				return nil, fmt.Errorf("effects[%d].media must be a non-negative integer", index)
+			var encoding string
+			if decodeString(members["encoding"], &encoding) != nil || encoding != "base64" {
+				return nil, fmt.Errorf("effects[%d].encoding must be base64", index)
+			}
+		case EffectMediaReencode:
+			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "media", "format", "quality", "maxSide", "force"); err != nil {
+				return nil, err
+			}
+			if raw, ok := members["force"]; ok && (isNull(raw) || common.Unmarshal(raw, &effect.Force) != nil) {
+				return nil, fmt.Errorf("effects[%d].force must be a boolean", index)
 			}
 			if err = decodeString(members["format"], &effect.Format); err != nil || !slices.Contains([]string{"auto", "jpeg", "png", "webp"}, effect.Format) {
 				return nil, fmt.Errorf("effects[%d].format must be auto, jpeg, png or webp", index)
@@ -180,9 +192,6 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 		case EffectMediaText:
 			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "media", "text"); err != nil {
 				return nil, err
-			}
-			if err = decodeInt(members["media"], &effect.Media); err != nil || effect.Media < 0 {
-				return nil, fmt.Errorf("effects[%d].media must be a non-negative integer", index)
 			}
 			if err = decodeString(members["text"], &effect.Text); err != nil {
 				return nil, fmt.Errorf("effects[%d].text must be a string", index)

@@ -181,6 +181,7 @@ beforeEach(() => {
         data: {
           success: true,
           data: {
+            17: 'https://dashscope.aliyuncs.com',
             22: 'https://fastgpt.server.example/api/openapi',
             24: 'https://gemini.server.example',
             43: 'https://deepseek.server.example',
@@ -324,6 +325,76 @@ test.each([
     expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
   }
 )
+
+test.each([
+  {
+    type: 17,
+    setting: '',
+    endpoint: 'https://ap-southeast-1.maas.qwencloudapi.com',
+  },
+  {
+    type: 61,
+    setting: '{"task_plugin_key":"alibaba"}',
+    endpoint: 'https://dashscope.aliyuncs.com',
+  },
+])(
+  'Alibaba channel type $type preserves a custom address and saves the selected Base URL',
+  async ({ type, setting, endpoint }) => {
+    pluginOptions = [
+      {
+        key: 'alibaba',
+        name: 'Alibaba Bailian',
+        models: ['custom-model'],
+        channelTypes: [17],
+      },
+    ]
+    editingChannel = { ...editingChannel, type, setting }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const address = await screen.findByRole('combobox', { name: /^Base URL/ })
+    expect(address).toHaveValue('https://saved.example')
+    await user.click(address)
+    expect(address).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('option', { name: /dashscope\.aliyuncs\.com/ })
+    ).toBeVisible()
+    expect(screen.getByRole('option', { name: /QwenCloud/ })).toBeVisible()
+    if (type === 17) {
+      await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    } else {
+      await user.click(
+        screen.getByRole('option', { name: /dashscope\.aliyuncs\.com/ })
+      )
+    }
+    expect(address).toHaveAttribute('aria-expanded', 'false')
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0]?.[1]).toMatchObject({ type, base_url: endpoint })
+  }
+)
+
+test('a custom Alibaba endpoint stays editable after selecting a preset', async () => {
+  editingChannel.type = 17
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  const address = await screen.findByRole('combobox', { name: 'Base URL' })
+  await user.click(address)
+  await user.click(screen.getByRole('option', { name: /QwenCloud/ }))
+  await user.clear(address)
+  await user.type(address, 'https://custom.example/proxy/')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    base_url: 'https://custom.example/proxy',
+  })
+})
 
 test('an unavailable default URL endpoint keeps the fallback placeholder and allows saving a custom address', async () => {
   const onInternalServerError = vi.fn()

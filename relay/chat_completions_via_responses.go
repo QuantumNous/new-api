@@ -156,7 +156,8 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			}
 		}
 	}
-	if apiErr := requestplugin.Egress(c, info, jsonData); apiErr != nil {
+	jsonData, apiErr := finalizeTextRequest(c, info, adaptor, jsonData)
+	if apiErr != nil {
 		return nil, apiErr
 	}
 
