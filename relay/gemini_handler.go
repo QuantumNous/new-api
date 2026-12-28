@@ -126,7 +126,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
-		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
+		if jsonData, newAPIError = finalizeTextRequest(c, info, adaptor, jsonData); newAPIError != nil {
 			return newAPIError
 		}
 

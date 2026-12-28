@@ -263,7 +263,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 		if message.Role == "tool" {
 			content := message.Content
-			if !isChatToolContent(content) {
+			if !IsToolContent(content) {
 				content = sharedopenai.ToolOutputText(content)
 			}
 			result, err := cache.ToolResult(message.ToolCallId, content)

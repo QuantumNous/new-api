@@ -533,9 +533,9 @@ func responsesTextPart(part dto.MediaContent, kind string) map[string]any {
 	return out
 }
 
-// A tool may return arbitrary application JSON. Treat an array containing
+// IsToolContent distinguishes protocol parts from application JSON. Treat an array containing
 // records as one opaque value, even when a record uses a cache field name.
-func isChatToolContent(content any) bool {
+func IsToolContent(content any) bool {
 	switch parts := content.(type) {
 	case []dto.MediaContent:
 		return true
@@ -576,7 +576,7 @@ func chatMessageBreakpoint(msg *dto.Message) int {
 		return -1
 	}
 	role := strings.TrimSpace(msg.Role)
-	if (role == "tool" || role == "function") && !isChatToolContent(msg.Content) {
+	if (role == "tool" || role == "function") && !IsToolContent(msg.Content) {
 		return -1
 	}
 	return index

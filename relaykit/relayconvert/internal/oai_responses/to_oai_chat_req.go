@@ -242,14 +242,30 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	}
 }
 
-func validateResponsesItemBreakpoints(item map[string]any, field string, index int) error {
-	kind := strings.TrimSpace(kitutil.Interface2String(item["type"]))
-	key := "content"
-	switch kind {
+// CachePartField selects the array carrying protocol content for this Responses item.
+func CachePartField(kind string) string {
+	switch strings.TrimSpace(kind) {
 	case "", "message":
+		return "content"
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
-		key = "output"
-	default:
+		return "output"
+	}
+	return ""
+}
+
+// IsToolOutputPart distinguishes protocol parts from application JSON
+// in tool output arrays, where a same-named field is user data.
+func IsToolOutputPart(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal":
+		return true
+	}
+	return false
+}
+
+func validateResponsesItemBreakpoints(item map[string]any, field string, index int) error {
+	key := CachePartField(kitutil.Interface2String(item["type"]))
+	if key == "" {
 		return nil
 	}
 	parts, _ := item[key].([]any)
@@ -262,7 +278,7 @@ func validateResponsesItemBreakpoints(item map[string]any, field string, index i
 		partType, _ := part["type"].(string)
 		// Tool output may also be plain application JSON. Only interpret the
 		// field as a breakpoint on recognized protocol parts, including refusal.
-		if key == "output" && !slices.Contains([]string{"input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal"}, strings.TrimSpace(partType)) {
+		if key == "output" && !IsToolOutputPart(partType) {
 			continue
 		}
 		path := fmt.Sprintf("%s[%d].%s[%d]", field, index, key, i)
