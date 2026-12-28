@@ -36,8 +36,10 @@ import {
 } from '@/stores/system-config-store'
 
 import { CachedPriceCell } from '../components/cached-price-cell'
+import { DynamicPricingBreakdown } from '../components/dynamic-pricing-breakdown'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
+import { ModelPriceCell } from '../components/model-price-cell'
 import type { PricingModel } from '../types'
 
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
@@ -591,7 +593,32 @@ describe('model cards', () => {
       />
     )
     expect(screen.getByText('Special billing expression')).toBeVisible()
-    expect(screen.getByText(expression)).toBeVisible()
+    const expressionCode = screen.getByText(expression)
+    expect(expressionCode).toBeVisible()
+    expect(expressionCode).toHaveClass('line-clamp-2')
+    expect(expressionCode).not.toHaveClass('block')
+  })
+
+  it('clamps unrecognized expressions in table cells and bounds them in pricing breakdown', () => {
+    const expression =
+      'param("service_tier") == "flex" ? tier("flex", p * 0.1 + c * 0.2) : tier("standard", p * 0.2 + c * 0.4)'
+    const { rerender } = render(
+      <ModelPriceCell
+        model={pricingModel({
+          billing_mode: 'tiered_expr',
+          billing_expr: expression,
+        })}
+      />
+    )
+    const tableCode = screen.getByText(expression)
+    expect(tableCode).toHaveClass('line-clamp-2')
+    expect(tableCode).not.toHaveClass('block')
+
+    rerender(<DynamicPricingBreakdown billingExpr={expression} />)
+    const breakdownCode = screen.getByText(expression)
+    expect(breakdownCode).toHaveClass('max-h-28', 'overflow-auto')
+    expect(breakdownCode).toHaveAttribute('tabindex', '0')
+    expect(breakdownCode).toHaveAttribute('aria-label', 'Raw expression')
   })
 
   it('keeps browsing and missing metric values available after the metrics request fails', async () => {
