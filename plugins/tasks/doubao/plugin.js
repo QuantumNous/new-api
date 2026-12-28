@@ -14,9 +14,9 @@ const VIDEO_MODELS = {
   "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-6-261215": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-6-flash-261215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], minDuration: 4, maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-6-261215": { resolutions: ["720p", "1080p", "4k"], minDuration: 4, maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-6-flash-261215": { resolutions: ["480p", "720p", "1080p"], minDuration: 4, maxDuration: 30, videoInput: true },
 };
 // Every Ark resolution tier; an endpoint ID reached through channel mapping
 // without a declared profile keeps them all and the longest Seedance duration.
@@ -342,7 +342,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation and Seedream image generation",
     zh: "火山引擎豆包 Seedance 视频生成与 Seedream 图片生成",
   },
-  version: "1.5.1",
+  version: "1.6.0",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS)),
@@ -424,13 +424,14 @@ function rewriteDraftTaskContent(content, originTasks) {
 
 function normalizeResolution(value) {
   const raw = trimmed(value).toLowerCase();
-  if (["480p", "720p", "1080p", "4k"].includes(raw)) return raw;
-  const parts = raw.replace("*", "x").split("x");
-  if (parts.length !== 2) return "720p";
-  const max = Math.max(Number(parts[0]), Number(parts[1]));
-  if (max >= 3840) return "4k";
-  if (max >= 1920) return "1080p";
-  if (max >= 1280) return "720p";
+  if (SEEDANCE_RESOLUTIONS.includes(raw)) return raw;
+  const dims = sizePixels(raw);
+  if (!dims) return "";
+  // Ark keeps the pixel area of a tier across aspect ratios, including
+  // square outputs such as 960x960 (720p) and 2880x2880 (4K).
+  if (dims.pixels >= 3840 * 2160) return "4k";
+  if (dims.pixels >= 1920 * 1080) return "1080p";
+  if (dims.pixels >= 1280 * 720) return "720p";
   return "480p";
 }
 
@@ -451,25 +452,31 @@ function videoProfile(ctx) {
   return VIDEO_MODELS[declaredVideoModel(ctx)] || DEFAULT_VIDEO_PROFILE;
 }
 
-// Resolution tier the reservation is estimated at: the requested tier or the
-// tier of a WxH size, rejecting tiers the model does not offer. A request that
-// leaves the resolution to Ark reserves the model's highest tier up to 1080p;
-// completion overlays the delivered resolution.
+// Read the duration that reaches Ark. Older profiles leave range checks to
+// Ark and may specify frames instead. The new profiles default to auto.
+function videoDuration(req, profile) {
+  const stated = req.vendorBody ? req.vendorBody.duration : req.seconds ?? req.duration ?? req.metadata?.duration;
+  if (stated == null) return profile.minDuration ? -1 : 0;
+  const seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : NaN;
+  if (profile.minDuration && seconds !== -1 && (!Number.isInteger(seconds) || seconds < profile.minDuration || seconds > profile.maxDuration))
+    throw new Error("duration must be -1 or an integer between " + profile.minDuration + " and " + profile.maxDuration);
+  return seconds;
+}
+
+// Leave the upstream default unset. Only the token estimate uses a higher
+// resolution when the request omits it.
 function videoResolution(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
   const profile = videoProfile(ctx);
-  const raw = trimmed(metadata.resolution || req.size).toLowerCase();
-  const recognized = SEEDANCE_RESOLUTIONS.includes(raw) || raw.replace("*", "x").split("x").length === 2;
-  if (!recognized) return profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1];
-  const resolution = normalizeResolution(raw);
+  const resolution = normalizeResolution(metadata.resolution || req.size);
+  if (!resolution) return "";
   if (!profile.resolutions.includes(resolution))
     throw new Error(trimmed(ctx.upstreamModel || ctx.model) + " resolution must be one of " + profile.resolutions.join(", "));
   return resolution;
 }
 
-// Max-pixel 16:9 dimensions per resolution tier. Used when ratio is absent or
-// adaptive so the submit-time estimate overestimates rather than underestimates.
+// Representative 16:9 dimensions per resolution tier for the token estimate.
 // Official Ark formula: tokens = seconds × width × height × 24 / 1024.
 // Video input duration is omitted; extractUsageOnComplete overlays the real bill.
 function resolutionMaxPixels(resolution) {
@@ -533,7 +540,7 @@ function imageTask(ctx) {
   return imageModelCandidates(ctx).some((model) => Object.prototype.hasOwnProperty.call(IMAGE_MODELS, model)) || IMAGE_ACTIONS.includes(ctx && ctx.action);
 }
 
-function imageSizePixels(value) {
+function sizePixels(value) {
   const match = /^(\d+)\s*[xX×*]\s*(\d+)$/.exec(trimmed(value));
   if (!match) return null;
   const width = Number(match[1]);
@@ -562,7 +569,7 @@ function imageSize(size, profile, layered) {
     return { size: preset, pixels: IMAGE_PRESET_PIXELS[preset] };
   }
   if (layered) throw new Error("layer decomposition sizes must be one of " + LAYER_SIZE_PRESETS.join(", ") + ", auto");
-  const dims = imageSizePixels(size);
+  const dims = sizePixels(size);
   if (!dims) throw new Error("size must be a resolution preset or width x height pixels");
   const ratio = dims.width / dims.height;
   if (dims.pixels < profile.minPixels || dims.pixels > profile.maxPixels || ratio < 1 / 16 || ratio > 16)
@@ -720,7 +727,7 @@ function imageUsage(body, profile) {
       above2k = 0,
       sized = true;
     for (const item of payloads) {
-      const dims = imageSizePixels(item.size);
+      const dims = sizePixels(item.size);
       if (!dims) {
         sized = false;
         break;
@@ -883,8 +890,8 @@ export function buildSubmitRequest(ctx) {
     };
   }
   const req = ctx.requestBody;
-  // Reject output tiers the model does not offer before any quota is reserved.
-  videoResolution(ctx);
+  const resolution = videoResolution(ctx);
+  const seconds = videoDuration(req, videoProfile(ctx));
   if (req.vendorBody) {
     const sent = Object.assign({}, req.vendorBody, { model: ctx.upstreamModel || req.vendorBody.model });
     sent.content = rewriteDraftTaskContent(sent.content, ctx.originTasks);
@@ -915,8 +922,8 @@ export function buildSubmitRequest(ctx) {
   if (trimmed(req.prompt) || !hasReference) body.content.push({ type: "text", text: req.prompt || "" });
   if (Array.isArray(body.content)) body.content = rewriteDraftTaskContent(body.content, ctx.originTasks);
   // -1 lets the model pick the length; extractUsage reserves the longest one.
-  const seconds = Number.parseInt(req.seconds || "", 10);
-  if (seconds > 0 || seconds === -1) body.duration = seconds;
+  if ((req.seconds != null || req.duration != null) && (seconds > 0 || seconds === -1)) body.duration = Math.trunc(seconds);
+  if (!body.resolution && resolution) body.resolution = resolution;
   body.model = ctx.upstreamModel || body.model;
   return {
     url: apiRoot(ctx) + "/api/v3/contents/generations/tasks",
@@ -994,15 +1001,14 @@ export function extractUsage(ctx) {
   }
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
+  const requestedResolution = videoResolution(ctx);
   if (ctx.usagePurpose === "billing_ratios") {
-    const ratio = videoInputRatio(declaredVideoModel(ctx), metadata.resolution, metadata.content);
+    const ratio = videoInputRatio(declaredVideoModel(ctx), requestedResolution, metadata.content);
     return ratio === 1 ? null : { video_input_ratio: ratio };
   }
   const profile = videoProfile(ctx);
-  // A missing duration or -1 (the model picks the length; Seedance 2.5
-  // defaults to it) reserves the longest duration the model can produce.
-  const stated = req.seconds || req.duration || metadata.duration;
-  let seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : 0;
+  // Automatic duration reserves the longest video the model can produce.
+  let seconds = videoDuration(req, profile);
   if (seconds === -1) seconds = profile.maxDuration;
   if (!Number.isFinite(seconds) || seconds <= 0) {
     const frames = Number(metadata.frames);
@@ -1010,7 +1016,7 @@ export function extractUsage(ctx) {
   }
   if (seconds <= 0) seconds = 5;
   seconds = Math.min(seconds, 3600);
-  const resolution = videoResolution(ctx);
+  const resolution = requestedResolution || (profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1]);
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
   // Every model reports video_input, including those whose profile omits it:
   // expressions saved when all Seedance models declared the field then keep
@@ -1161,7 +1167,7 @@ export const protocols = {
       if (!prompt && images.length === 0) throw new Error("input is required");
       const metadata = Object.assign({}, req.metadata || {});
       if (Object.prototype.hasOwnProperty.call(req, "resolution")) metadata.resolution = req.resolution;
-      else if (req.size && !metadata.resolution) metadata.resolution = normalizeResolution(req.size);
+      else if (req.size && !metadata.resolution) metadata.resolution = normalizeResolution(req.size) || "720p";
       const requestBody = { model: model, prompt: prompt, metadata: metadata };
       if (images.length) requestBody.images = images;
       if (Object.prototype.hasOwnProperty.call(req, "seconds")) requestBody.seconds = req.seconds;
