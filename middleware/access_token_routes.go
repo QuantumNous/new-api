@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/service"
@@ -316,9 +317,42 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 }
 
 var (
-	permissionRouteRulesMu sync.RWMutex
-	permissionRouteRules   = map[string]accessTokenRouteRule{}
+	dashboardRoutesMu    sync.RWMutex
+	permissionRouteRules = map[string]accessTokenRouteRule{}
+	dashboardPostAliases = map[string]string{}
 )
+
+// DeclareDashboardPostAlias binds a POST route to the original operation for
+// authorization and audit actions. The actual request method and path remain
+// unchanged in the audit log.
+func DeclareDashboardPostAlias(method, path, postPath string) {
+	original, alias := method+" "+path, "POST "+postPath
+	if _, ok := accessTokenRouteRules[original]; !ok {
+		panic("missing access token rule for " + original)
+	}
+	if _, ok := accessTokenRouteRules[alias]; ok {
+		panic("duplicate dashboard route " + alias)
+	}
+	dashboardRoutesMu.Lock()
+	defer dashboardRoutesMu.Unlock()
+	if existing, ok := dashboardPostAliases[alias]; ok && existing != original {
+		panic("conflicting dashboard alias " + alias)
+	}
+	dashboardPostAliases[alias] = original
+}
+
+func dashboardOperation(key string) string {
+	if !strings.HasPrefix(key, "POST ") {
+		return key
+	}
+	dashboardRoutesMu.RLock()
+	original, ok := dashboardPostAliases[key]
+	dashboardRoutesMu.RUnlock()
+	if ok {
+		return original
+	}
+	return key
+}
 
 // DeclareAccessTokenPermissionRoute records that the Casbin permission guarding
 // a route is also the token scope it requires. It runs while routes are
@@ -329,8 +363,8 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 	if _, ok := accessTokenRouteRules[key]; ok {
 		panic(fmt.Sprintf("access token route %s is declared twice", key))
 	}
-	permissionRouteRulesMu.Lock()
-	defer permissionRouteRulesMu.Unlock()
+	dashboardRoutesMu.Lock()
+	defer dashboardRoutesMu.Unlock()
 	if existing, ok := permissionRouteRules[key]; ok && existing != rule {
 		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
 	}
@@ -339,20 +373,21 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".
 func AccessTokenRouteRule(key string) (accessTokenRouteRule, bool) {
-	if rule, ok := accessTokenRouteRules[key]; ok {
+	if rule, ok := accessTokenRouteRules[dashboardOperation(key)]; ok {
 		return rule, true
 	}
-	permissionRouteRulesMu.RLock()
-	defer permissionRouteRulesMu.RUnlock()
+	dashboardRoutesMu.RLock()
+	defer dashboardRoutesMu.RUnlock()
 	rule, ok := permissionRouteRules[key]
 	return rule, ok
 }
 
 // AccessTokenRouteRuleKeys lists every declared route key, sorted.
 func AccessTokenRouteRuleKeys() []string {
-	permissionRouteRulesMu.RLock()
+	dashboardRoutesMu.RLock()
 	keys := slices.Collect(maps.Keys(permissionRouteRules))
-	permissionRouteRulesMu.RUnlock()
+	keys = slices.AppendSeq(keys, maps.Keys(dashboardPostAliases))
+	dashboardRoutesMu.RUnlock()
 	keys = slices.AppendSeq(keys, maps.Keys(accessTokenRouteRules))
 	slices.Sort(keys)
 	return keys

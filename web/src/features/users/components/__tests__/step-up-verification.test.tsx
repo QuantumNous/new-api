@@ -109,10 +109,11 @@ afterEach(() => {
 
 it('deleting a user sends the request only with a single-use proof for that user', async () => {
   const proof = mockVerification('admin.user.delete', 'delete-proof')
-  const post = vi.spyOn(api, 'post').mockResolvedValue(proof)
-  const del = vi
-    .spyOn(api, 'delete')
-    .mockResolvedValue({ data: { success: true } })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/verify') return proof
+    if (url === '/api/user/2/delete') return { data: { success: true } }
+    throw new Error(`Unexpected POST ${url}`)
+  })
   renderInProvider(
     <>
       <OpenDeleteDialog />
@@ -122,11 +123,12 @@ it('deleting a user sends the request only with a single-use proof for that user
   await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   await screen.findByLabelText('Authenticator code or backup code')
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  expect(del).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
   await completeTwoFactorVerification()
   await waitFor(() =>
-    expect(del).toHaveBeenCalledWith(
-      '/api/user/2/',
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/2/delete',
+      undefined,
       expect.objectContaining({
         headers: { 'X-Security-Proof': 'delete-proof' },
         singleUseAuthorization: true,
@@ -145,7 +147,7 @@ it('deleting a user sends the request only with a single-use proof for that user
 
 it('cancelling verification leaves the user untouched and returns to the confirmation', async () => {
   mockVerification('admin.user.delete', 'delete-proof')
-  const del = vi.spyOn(api, 'delete')
+  const post = vi.spyOn(api, 'post')
   renderInProvider(
     <>
       <OpenDeleteDialog />
@@ -156,7 +158,7 @@ it('cancelling verification leaves the user untouched and returns to the confirm
   await screen.findByLabelText('Authenticator code or backup code')
   await userEvent.keyboard('{Escape}')
   await screen.findByRole('alertdialog')
-  expect(del).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('disabling a user from the row menu binds the proof to the user and action', async () => {

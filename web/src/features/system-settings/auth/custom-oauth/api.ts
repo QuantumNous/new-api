@@ -66,7 +66,7 @@ export async function updateCustomOAuthProvider(
 export async function deleteCustomOAuthProvider(
   id: number
 ): Promise<ApiResponse> {
-  const res = await api.delete(`/api/custom-oauth-provider/${id}`)
+  const res = await api.post(`/api/custom-oauth-provider/${id}/delete`)
   return res.data
 }
 
