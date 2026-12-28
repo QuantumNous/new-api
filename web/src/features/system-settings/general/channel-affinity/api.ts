@@ -35,18 +35,26 @@ export async function clearAllCache(): Promise<{
   success: boolean
   message?: string
 }> {
-  const res = await api.delete('/api/option/channel_affinity_cache', {
-    params: { all: true },
-  })
+  const res = await api.post(
+    '/api/option/channel_affinity_cache/clear',
+    undefined,
+    {
+      params: { all: true },
+    }
+  )
   return res.data
 }
 
 export async function clearRuleCache(
   ruleName: string
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete('/api/option/channel_affinity_cache', {
-    params: { rule_name: ruleName },
-  })
+  const res = await api.post(
+    '/api/option/channel_affinity_cache/clear',
+    undefined,
+    {
+      params: { rule_name: ruleName },
+    }
+  )
   return res.data
 }
 

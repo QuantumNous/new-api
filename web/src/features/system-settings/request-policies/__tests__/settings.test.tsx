@@ -142,7 +142,7 @@ beforeEach(() => {
       },
     ]),
   }
-  vi.spyOn(api, 'patch').mockResolvedValue({
+  vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
       data: { options: {} },
@@ -223,7 +223,7 @@ describe('request policy settings', () => {
         screen.getByRole('button', { name: 'Save Changes' })
       )
       await waitFor(() =>
-        expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+        expect(api.post).toHaveBeenCalledExactlyOnceWith(
           '/api/option/request_policy',
           { options: { [key]: String(value) } }
         )
@@ -247,7 +247,7 @@ describe('request policy settings', () => {
   })
 
   it('a rejected save keeps the edited retry value and allows another save', async () => {
-    vi.mocked(api.patch).mockResolvedValue({
+    vi.mocked(api.post).mockResolvedValue({
       data: { success: false, message: 'Save rejected' },
     })
     await renderPolicies('/system-settings/request-policies/retry')
@@ -261,7 +261,7 @@ describe('request policy settings', () => {
     )
     expect(retries).toHaveValue(4)
     await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2))
   })
 
   it('failed initial loading shows a retry action instead of editable fallback values', async () => {

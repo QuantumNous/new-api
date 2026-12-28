@@ -25,7 +25,7 @@ export async function getPolicyConfig() {
   return requireServerSuccess(response.data).data
 }
 export async function savePolicyConfig(options: Record<string, string>) {
-  const response = await api.patch<Response<PolicyConfig>>(
+  const response = await api.post<Response<PolicyConfig>>(
     '/api/option/request_policy',
     { options }
   )

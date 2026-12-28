@@ -162,7 +162,6 @@ it('previews legacy conversion in the selected currency and applies only after c
         : { effective, cache_write_mode: 'none' },
     },
   }))
-  const save = vi.spyOn(api, 'patch')
   const editor = renderEditor({ cacheRatio: '0' })
   await selectCurrency('Site currency (CNY)')
   await userEvent
@@ -207,7 +206,9 @@ it('previews legacy conversion in the selected currency and applies only after c
     .setup()
     .click(within(dialog).getByRole('button', { name: 'Cancel' }))
   expect(await commit(editor.ref)).toEqual(original)
-  expect(save).not.toHaveBeenCalled()
+  expect(preview.mock.calls.map(([url]) => url)).not.toContain(
+    '/api/option/model_pricing'
+  )
   await userEvent
     .setup()
     .click(screen.getByRole('button', { name: 'Convert to expression' }))
@@ -232,7 +233,9 @@ it('previews legacy conversion in the selected currency and applies only after c
       CacheRatio: 0,
     },
   })
-  expect(save).not.toHaveBeenCalled()
+  expect(preview.mock.calls.map(([url]) => url)).not.toContain(
+    '/api/option/model_pricing'
+  )
   expect(await commit(editor.ref)).toMatchObject({
     billingMode: 'tiered_expr',
     billingExpr: expression,
