@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -31,7 +32,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	if req.Model == "" {
 		return nil, fmt.Errorf("model is required")
 	}
-	if err := ValidateRequestChatUnsupportedFields(req); err != nil {
+	if _, err := statelessRequestOptions(c, info, types.RelayFormatClaude, req); err != nil {
 		return nil, err
 	}
 
@@ -278,7 +279,7 @@ func responsesToolOutputToClaude(c context.Context, id string, value any, cache 
 	for _, rawPart := range rawParts {
 		part, isMap := rawPart.(map[string]any)
 		if !isMap {
-			result.Content = responseToolOutputToChatContent(value)
+			result.Content = sharedopenai.ToolOutputText(value)
 			return result, nil
 		}
 		switch partType := strings.TrimSpace(kitutil.Interface2String(part["type"])); partType {
@@ -288,7 +289,7 @@ func responsesToolOutputToClaude(c context.Context, id string, value any, cache 
 				labels = append(labels, label)
 			}
 		default:
-			result.Content = responseToolOutputToChatContent(value)
+			result.Content = sharedopenai.ToolOutputText(value)
 			return result, nil
 		}
 	}
@@ -302,7 +303,7 @@ func responsesToolOutputToClaude(c context.Context, id string, value any, cache 
 	if err != nil {
 		// Serialized JSON cannot stand in for the media in a cached prefix.
 		cache.OmitContent(nil)
-		result.Content = responseToolOutputToChatContent(result.Content)
+		result.Content = sharedopenai.ToolOutputText(result.Content)
 	} else if len(blocks) == 0 {
 		// Every media part was omitted. Claude requires a nonempty result.
 		result.Content = strings.Join(labels, " ")

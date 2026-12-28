@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -261,7 +262,11 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			Role: message.Role,
 		}
 		if message.Role == "tool" {
-			result, err := cache.ToolResult(message.ToolCallId, message.Content)
+			content := message.Content
+			if !IsToolContent(content) {
+				content = sharedopenai.ToolOutputText(content)
+			}
+			result, err := cache.ToolResult(message.ToolCallId, content)
 			if err != nil {
 				return nil, err
 			}

@@ -34,18 +34,14 @@ const (
 	ResponsesInputTypeCustomToolOutput   = responsesInputTypeCustomToolOutput
 )
 
-func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
+func ResponsesRequestToChatCompletionsRequest(ctx context.Context, info convmeta.Meta, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
 	if req.Model == "" {
 		return nil, errors.New("model is required")
 	}
-	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
-		return nil, err
-	}
-
-	promptCacheOptions, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
+	promptCacheOptions, err := statelessRequestOptions(ctx, info, types.RelayFormatOpenAI, req)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +124,9 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 	return out, nil
 }
 
-func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
+// All conversions away from Responses require a stateless request and must
+// reject prewarming, even when the target has no cache options of its own.
+func statelessRequestOptions(ctx context.Context, info convmeta.Meta, target types.RelayFormat, req *dto.OpenAIResponsesRequest) (json.RawMessage, error) {
 	unsupported := make([]string, 0, 4)
 	if rawJSONPresent(req.Conversation) {
 		unsupported = append(unsupported, "conversation")
@@ -143,20 +141,9 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 		unsupported = append(unsupported, "context_management")
 	}
 	if len(unsupported) > 0 {
-		return fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
+		return nil, fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
 	}
-	return nil
-}
-
-// Claude and Gemini share the stateless request checks with Chat. Their
-// converters do not carry OpenAI request-level cache options, but still
-// need to reject Responses-only operations such as prewarming.
-func ValidateRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
-	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
-		return err
-	}
-	_, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
-	return err
+	return oaicache.ConvertOptions(ctx, info, target, req.PromptCacheOptions)
 }
 
 func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {
@@ -255,14 +242,30 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	}
 }
 
-func validateResponsesItemBreakpoints(item map[string]any, field string, index int) error {
-	kind := strings.TrimSpace(kitutil.Interface2String(item["type"]))
-	key := "content"
-	switch kind {
+// CachePartField selects the array carrying protocol content for this Responses item.
+func CachePartField(kind string) string {
+	switch strings.TrimSpace(kind) {
 	case "", "message":
+		return "content"
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
-		key = "output"
-	default:
+		return "output"
+	}
+	return ""
+}
+
+// IsToolOutputPart distinguishes protocol parts from application JSON
+// in tool output arrays, where a same-named field is user data.
+func IsToolOutputPart(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal":
+		return true
+	}
+	return false
+}
+
+func validateResponsesItemBreakpoints(item map[string]any, field string, index int) error {
+	key := CachePartField(kitutil.Interface2String(item["type"]))
+	if key == "" {
 		return nil
 	}
 	parts, _ := item[key].([]any)
@@ -275,7 +278,7 @@ func validateResponsesItemBreakpoints(item map[string]any, field string, index i
 		partType, _ := part["type"].(string)
 		// Tool output may also be plain application JSON. Only interpret the
 		// field as a breakpoint on recognized protocol parts, including refusal.
-		if key == "output" && !slices.Contains([]string{"input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal"}, strings.TrimSpace(partType)) {
+		if key == "output" && !IsToolOutputPart(partType) {
 			continue
 		}
 		path := fmt.Sprintf("%s[%d].%s[%d]", field, index, key, i)
@@ -793,21 +796,6 @@ func responsesArgumentsString(value any) string {
 	}
 }
 
-func responseToolOutputToChatContent(value any) any {
-	switch v := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	default:
-		raw, err := kitutil.Marshal(v)
-		if err != nil {
-			return fmt.Sprintf("%v", v)
-		}
-		return string(raw)
-	}
-}
-
 // convertToolOutput maps a function_call_output payload onto Chat Completions, where a
 // tool message may only carry text. A Responses content-part array keeps its text on the tool
 // message and returns the media parts in Chat shape for the caller to hoist into a user message;
@@ -816,7 +804,7 @@ func responseToolOutputToChatContent(value any) any {
 func (history *responsesChatHistory) convertToolOutput(ctx context.Context, index int, value any) (any, []any, error) {
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
-		return responseToolOutputToChatContent(value), nil, nil
+		return sharedopenai.ToolOutputText(value), nil, nil
 	}
 
 	marked := oaicache.BreakpointIndex(rawParts, "input_text", "text")
@@ -854,7 +842,7 @@ func (history *responsesChatHistory) convertToolOutput(ctx context.Context, inde
 			if marked >= 0 {
 				return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, marked), "Chat cannot stringify tool output with a cache breakpoint")
 			}
-			return responseToolOutputToChatContent(value), nil, nil
+			return sharedopenai.ToolOutputText(value), nil, nil
 		}
 	}
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -1030,6 +1031,37 @@ func (info *RelayInfo) IncrSendResponseCount() {
 	info.SendResponseCount++
 }
 
+// chatCacheCapabilities is scoped to Chat conversion. A custom base URL
+// must not turn on unrelated OpenRouter or native OpenAI extensions.
+func (info *RelayInfo) chatCacheCapabilities() (blockControl, longTTL bool) {
+	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeAdvancedCustom {
+		return false, false
+	}
+	endpoint, err := url.Parse(info.ChannelBaseUrl)
+	if err != nil || endpoint.Hostname() == "" {
+		return false, false
+	}
+	host := strings.ToLower(endpoint.Hostname())
+	if host == "api.openai.com" {
+		return false, false
+	}
+	longTTL = host == "openrouter.ai"
+	if override := info.ChannelOtherSettings.ChatCacheControl; override != nil {
+		return *override, longTTL
+	}
+	if longTTL {
+		return true, true
+	}
+	switch host {
+	case "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "cn-hongkong.dashscope.aliyuncs.com":
+		return strings.HasPrefix(strings.ToLower(info.UpstreamModelName), "qwen"), false
+	}
+	// Claude bridges such as CLIProxyAPI are self-hosted. Only infer the
+	// legacy Chat extension for recognized Claude targets on custom OpenAI
+	// channels, never from the client's alias.
+	return info.ChannelType == constant.ChannelTypeOpenAI && kitreasoning.IsKnownClaudeModel(info.UpstreamModelName), false
+}
+
 // ConvOptions snapshots host settings for the converters. Rebuilt on each
 // call site's first use; cached so one relay session sees one snapshot.
 func (info *RelayInfo) ConvOptions() *convmeta.Options {
@@ -1066,6 +1098,9 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	}
 	if info != nil {
 		if info.ChannelMeta != nil {
+			if !options.NativeOpenAI {
+				options.ChatCacheControl, options.ChatCacheTTL12h = info.chatCacheCapabilities()
+			}
 			options.Claude.ResponsesPromptCaching = channelType == constant.ChannelTypeAnthropic &&
 				strings.TrimRight(info.ChannelBaseUrl, "/") == constant.GetChannelBaseURL(constant.ChannelTypeAnthropic)
 			options.ToolLossPolicy = types.ConversionLossPolicy(info.ChannelOtherSettings.ToolLossPolicy)

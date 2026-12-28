@@ -144,7 +144,7 @@ it('requires confirmation and cleans all matching history pages using the select
     })
   )
   const remove = vi
-    .spyOn(api, 'delete')
+    .spyOn(api, 'post')
     .mockResolvedValue({ data: { success: true, data: { deleted_count: 20 } } })
   const client = renderPanel()
   await userEvent.selectOptions(
@@ -173,9 +173,13 @@ it('requires confirmation and cleans all matching history pages using the select
     })
   )
   await waitFor(() =>
-    expect(remove).toHaveBeenCalledWith('/api/system-task/history', {
-      params: { type: 'model_update', status: '' },
-    })
+    expect(remove).toHaveBeenCalledWith(
+      '/api/system-task/history/clear',
+      undefined,
+      {
+        params: { type: 'model_update', status: '' },
+      }
+    )
   )
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
@@ -195,7 +199,7 @@ it('retains the confirmation and shows the server error when cleanup fails', asy
       finishCleanup = resolve
     }
   )
-  vi.spyOn(api, 'delete').mockReturnValue(response)
+  vi.spyOn(api, 'post').mockReturnValue(response)
   const client = renderPanel()
   await waitFor(() =>
     expect(

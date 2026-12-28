@@ -20,7 +20,7 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 	maxOutputTokens := uint(128)
 	parallelToolCalls := true
 
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model:                "gpt-test",
 		Instructions:         mustRawMessage(t, "system rules"),
 		Input:                mustRawMessage(t, "hello"),
@@ -68,15 +68,15 @@ func TestResponsesRequestToChatCompletionsRequestCacheControls(t *testing.T) {
 	}{
 		{name: "absent"},
 		{name: "no-op Responses fields", options: `{"prewarm":false,"comparison_response_id":null}`},
-		{name: "prewarm cannot become generation", options: `{"prewarm":true}`, wantError: "does not support prompt_cache_options.prewarm"},
-		{name: "comparison needs Responses diagnostics", options: `{"comparison_response_id":"resp_123"}`, wantError: "does not support prompt_cache_options.comparison_response_id"},
-		{name: "TTL cannot be shortened", options: `{"ttl":"12h"}`, wantError: "does not support prompt_cache_options.ttl=12h"},
+		{name: "prewarm cannot become generation", options: `{"prewarm":true}`, wantError: "prompt_cache_options.prewarm"},
+		{name: "keep mode when TTL is unsupported", options: `{"mode":"explicit","ttl":"12h"}`, wantOptions: `{"mode":"explicit"}`},
+		{name: "malformed comparison", options: `{"comparison_response_id":false}`, wantError: "comparison_response_id"},
 		{name: "explicit without breakpoints", options: `{"mode":"explicit"}`, wantOptions: `{"mode":"explicit"}`},
-		{name: "malformed prewarm", options: `{"prewarm":"false"}`, wantError: "invalid prompt_cache_options.prewarm"},
-		{name: "non-object", options: `[]`, wantError: "invalid prompt_cache_options"},
+		{name: "malformed prewarm", options: `{"prewarm":"false"}`, wantError: "prompt_cache_options.prewarm"},
+		{name: "non-object", options: `[]`, wantError: "prompt_cache_options"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			converted, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			converted, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model:              "gpt-test",
 				Input:              json.RawMessage(`"hello"`),
 				PromptCacheOptions: json.RawMessage(tc.options),
@@ -141,7 +141,7 @@ func TestResponsesRequestToChatCompletionsRequestCacheBreakpoints(t *testing.T) 
 			var req dto.OpenAIResponsesRequest
 			require.NoError(t, kitutil.Unmarshal([]byte(tc.request), &req))
 			req.Model = "gpt-test"
-			converted, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &req)
+			converted, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &req)
 			if tc.wantPath != "" {
 				require.ErrorContains(t, err, tc.wantPath)
 				assert.Nil(t, converted)
@@ -171,7 +171,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesQwenThinkingBudget(t *
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model:          "qwen-plus",
 				Input:          mustRawMessage(t, "hello"),
 				EnableThinking: json.RawMessage(`true`),
@@ -192,7 +192,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesQwenThinkingBudget(t *
 }
 
 func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -226,7 +226,7 @@ func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
 }
 
 func TestResponsesRequestToChatCompletionsRequestAssistantTextAndFunctionCallCoexist(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -265,7 +265,7 @@ func TestResponsesRequestToChatCompletionsRequestAssistantTextAndFunctionCallCoe
 }
 
 func TestResponsesRequestToChatCompletionsRequestOnlyFunctionCallCreatesAssistant(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -287,7 +287,7 @@ func TestResponsesRequestToChatCompletionsRequestOnlyFunctionCallCreatesAssistan
 }
 
 func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, "hello"),
 		Tools: mustRawMessage(t, []map[string]any{
@@ -336,7 +336,7 @@ func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t 
 }
 
 func TestResponsesRequestToChatCompletionsRequestEncodesCustomToolHistoryAsFunction(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -366,7 +366,7 @@ func TestResponsesRequestToChatCompletionsRequestEncodesCustomToolHistoryAsFunct
 }
 
 func TestResponsesRequestToChatCompletionsRequestRejectsNamelessCustomToolCall(t *testing.T) {
-	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{"type": "custom_tool_call", "call_id": "call_custom", "input": "ls"},
@@ -405,7 +405,7 @@ func TestResponsesRequestToChatCompletionsRequestRejectsStatefulFields(t *testin
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), tt.req)
+			_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, tt.req)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 			assert.Contains(t, err.Error(), "stateful fields")
@@ -444,7 +444,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesPenalties(t *testing.T
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model:            "gpt-test",
 				Input:            mustRawMessage(t, "hello"),
 				FrequencyPenalty: tt.frequencyRaw,
@@ -459,7 +459,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesPenalties(t *testing.T
 }
 
 func TestResponsesRequestToChatCompletionsRequestRejectsMalformedPenalty(t *testing.T) {
-	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model:            "gpt-test",
 		Input:            mustRawMessage(t, "hello"),
 		FrequencyPenalty: json.RawMessage(`"not-a-number"`),
@@ -533,7 +533,7 @@ func TestResponsesRequestToChatCompletionsRequestToolOutputContentParts(t *testi
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model: "gpt-test",
 				Input: mustRawMessage(t, []map[string]any{
 					{"type": "function_call", "call_id": "call_1", "name": "view_image", "arguments": "{}"},
@@ -577,7 +577,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	imageOutput := []any{map[string]any{"type": "input_image", "image_url": dataURL}}
 
 	t.Run("parallel outputs stay contiguous", func(t *testing.T) {
-		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 			Model: "gpt-test",
 			Input: mustRawMessage(t, []map[string]any{
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
@@ -603,7 +603,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	})
 
 	t.Run("custom tool outputs stay in the same batch", func(t *testing.T) {
-		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 			Model: "gpt-test",
 			Input: mustRawMessage(t, []map[string]any{
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
@@ -622,7 +622,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	})
 
 	t.Run("trailing output flushes media at end of input", func(t *testing.T) {
-		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 			Model: "gpt-test",
 			Input: mustRawMessage(t, []map[string]any{
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
@@ -649,7 +649,7 @@ func mustRawMessage(t *testing.T, value any) []byte {
 }
 
 func TestResponsesRequestToChatCompletionsRequestSkipsNonMessageItems(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{"type": "reasoning", "summary": []any{}},
@@ -682,7 +682,7 @@ func TestResponsesRequestToChatCompletionsRequestSkipsNonMessageItems(t *testing
 }
 
 func TestResponsesToolReasoningStaysWithItsAssistantTurn(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "lookup plan"}}},
@@ -709,7 +709,7 @@ func TestResponsesToolReasoningStaysWithItsAssistantTurn(t *testing.T) {
 }
 
 func TestResponsesToolReasoningPrefersInlineText(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "brief"}}},

@@ -568,6 +568,47 @@ func TestClaudeStreamingToolIdentity(t *testing.T) {
 	assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
 }
 
+func TestClaudeStreamingReusedToolIndex(t *testing.T) {
+	const first = `{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{\"file\":1}"}}]}}`
+	for _, tc := range []struct{ name, second, tail string }{
+		{"complete", `{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"read","arguments":"{\"file\":2}"}}]}}`, `{"delta":{},"finish_reason":"tool_calls"}`},
+		{"later arguments", `{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"read","arguments":""}}]}}`, `{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file\":2}"}}]},"finish_reason":"tool_calls"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &convmeta.Values{}
+			events := claudeToolChunk(t, info, first)
+			events = append(events, claudeToolChunk(t, info, tc.second)...)
+			events = append(events, claudeToolChunk(t, info, tc.tail)...)
+			require.Len(t, events, 9)
+			assert.Equal(t, "message_start", events[0].Type)
+			for i, id := range []string{"a", "b"} {
+				start, delta, stop := events[1+2*i], events[2+2*i], events[5+i]
+				require.Equal(t, "content_block_start", start.Type)
+				assert.Equal(t, id, start.ContentBlock.Id)
+				assert.Equal(t, i, start.GetIndex())
+				require.Equal(t, "content_block_delta", delta.Type)
+				assert.Equal(t, i, delta.GetIndex())
+				assert.JSONEq(t, []string{`{"file":1}`, `{"file":2}`}[i], *delta.Delta.PartialJson)
+				assert.Equal(t, "content_block_stop", stop.Type)
+				assert.Equal(t, i, stop.GetIndex())
+			}
+			assert.Equal(t, "tool_use", *events[7].Delta.StopReason)
+			assert.Equal(t, "message_stop", events[8].Type)
+		})
+	}
+	for _, tc := range []struct{ previous, next string }{
+		{`{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{"}}]}}`, `{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"read","arguments":"{}"}}]}}`},
+		{first, `{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"arguments":"{}"}}]}}`},
+	} {
+		info := &convmeta.Values{}
+		claudeToolChunk(t, info, tc.previous)
+		got := claudeToolChunk(t, info, tc.next)
+		require.Len(t, got, 1)
+		assert.Equal(t, "error", got[0].Type)
+		assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+	}
+}
+
 func TestClaudeStreamingToolSnapshots(t *testing.T) {
 	info := &convmeta.Values{}
 	const first = `{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"path\":\"long-name\"}"}}]}}`

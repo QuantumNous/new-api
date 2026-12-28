@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -94,6 +95,11 @@ func Reply(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInfo
 		return func() {}
 	}
 	instances := plan.scope(StageReply, group, info.OriginModelName, channelType, setting.RequestPlugins)
+	// Skip buffering only for known pass-through replies. Capture above and
+	// any other matching reply checks still run.
+	instances = slices.DeleteFunc(instances, func(instance *request_plugin_setting.Instance) bool {
+		return instance.BuiltinReplyOff && plugins.IsEmbedded(plan.plugins[instance.Plugin])
+	})
 	if len(instances) == 0 {
 		return func() {}
 	}

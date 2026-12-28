@@ -547,6 +547,128 @@ func TestMediaReencode(t *testing.T) {
 	assert.Equal(t, input, forced.Body)
 }
 
+// A hook may inspect the placeholder or read the media. The upstream must
+// still receive the original payload, including its JSON escaping.
+func TestInlineMediaView(t *testing.T) {
+	const src = `export const meta = {apiVersion: 1, key: "rp-view", name: "View", version: "1.0.0", author: {name: "Test"}};
+export function ingress(ctx, req) {
+  const parts = req.body.contents[0].parts;
+  if (parts[0].text !== "prompt" || parts[1].inlineData.data !== "[media:0]") {
+    return {action: "reject", code: "bad_view", message: "unexpected input"};
+  }
+  return {action: "continue"};
+}`
+	plugin, err := jsplugin.DefaultRegistry.Register(src, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	setupPlugins(t, `[{"id":"view","name":"View","plugin":"rp-view","global":true,"enabled":true,"config":{}}]`)
+	body := `{"contents":[{"role":"user","parts":[{"text":"prompt"},{"inl\u0069neData":{"data":"\u0051UJD","mimeType":"image/png"}}]}]}`
+	c := newContext(body, "default")
+	c.Request.URL.Path = "/v1beta/models/gemini-3-pro-image:generateContent"
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-3-pro-image")
+	steps, _, apiErr := Ingress(c, types.RelayFormatGemini)
+	require.Nil(t, apiErr)
+	assert.Equal(t, "continue", stepOf(t, steps, "view", StageIngress).Action)
+	assert.Equal(t, body, string(storedBody(t, c)))
+}
+
+func TestInlineMediaOrderAndMetadata(t *testing.T) {
+	body := []byte(`{"inlineData":{"data":"QUJD","nested":{"url":"data:image/gif;base64,R0lG"},"mime_type":"image/jpeg","mimeType":"image/png","filename":"test.jpg"},"input_audio":{"format":"WAV","data":"AQID"},"a~b/c":"data:image\/png;b\u0061se64,QUJD"}`)
+	view, media := scanMedia(body)
+	assert.JSONEq(t, `{"inlineData":{"data":"[media:0]","nested":{"url":"[media:1]"},"mime_type":"image/jpeg","mimeType":"image/png","filename":"test.jpg"},"input_audio":{"format":"WAV","data":"[media:2]"},"a~b/c":"[media:3]"}`, string(view))
+	require.Len(t, media, 4)
+	assert.Equal(t, "/inlineData/mime_type", media[0].mimePath)
+	assert.Equal(t, "image/jpeg", media[0].mime)
+	assert.Equal(t, "test.jpg", media[0].filename)
+	assert.Empty(t, media[1].filename)
+	assert.Equal(t, "/inlineData/nested/url", media[1].path)
+	assert.Equal(t, "audio/wav", media[2].mime)
+	assert.True(t, media[2].audio)
+	assert.Equal(t, "/a~0b~1c", media[3].path)
+	assert.Equal(t, "QUJD", media[3].data)
+
+	// Claude's media_type takes precedence even in an inlineData object.
+	view, media = scanMedia([]byte(`{"inlineData":{"data":"AA==","data":"AQ==","mimeType":"image/png","type":"base64","media_type":"image/webp","media_type":"image/gif"}}`))
+	require.Len(t, media, 2)
+	assert.Contains(t, string(view), `"data":"[media:0]","data":"[media:1]"`)
+	assert.Equal(t, "AA==", media[0].data)
+	assert.Equal(t, "AQ==", media[1].data)
+	assert.Equal(t, "image/webp", media[0].mime)
+	assert.Equal(t, "/inlineData/media_type", media[1].mimePath)
+}
+
+func TestInlineMediaInvalidOrUnrelated(t *testing.T) {
+	const mediaURL = `"data:image/png;base64,QUJD"`
+	for _, body := range []string{
+		`{"text":"hello \u4e16\u754c"}`,
+		`{"inlineData":{"mimeType":null,"data":"QUJD"}}`,
+		`{"url":` + mediaURL,
+		`{"url":` + mediaURL + `} trailing`,
+		"{\"text\":\"bad\n\",\"url\":" + mediaURL + "}",
+		strings.Repeat("[", 10001) + mediaURL + strings.Repeat("]", 10001),
+	} {
+		view, media := scanMedia([]byte(body))
+		assert.Empty(t, media)
+		assert.Equal(t, body, string(view))
+	}
+	const depth = 512
+	view, media := scanMedia([]byte(strings.Repeat("[", depth) + mediaURL + strings.Repeat("]", depth)))
+	require.Len(t, media, 1)
+	assert.Contains(t, string(view), `"[media:0]"`)
+	assert.Equal(t, strings.Repeat("/0", depth), media[0].path)
+}
+
+func BenchmarkIngressLargeInlinePNG(b *testing.B) {
+	mode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(mode) })
+	const passSrc = `export const meta = {
+  apiVersion: 1, key: "rp-bench-media-pass", name: "BenchMediaPass", version: "1.0.0", author: {name: "Test"}
+};
+export function ingress() { return {action: "continue"}; }`
+	plugin, err := jsplugin.DefaultRegistry.Register(passSrc, jsplugin.Options{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	if err := config.GlobalConfig.LoadFromDB(map[string]string{
+		request_plugin_setting.InstancesOption: `[{"id":"mp","name":"MP","plugin":"rp-bench-media-pass","enabled":true,"global":true,"config":{}}]`,
+	}); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
+	})
+
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"Describe this image briefly."},{"inlineData":{"mimeType":"image/png","data":"` + strings.Repeat("QUJD", 2<<20) + `"}}]}]}`)
+	b.Run("scanMedia", func(b *testing.B) {
+		b.SetBytes(int64(len(body)))
+		b.ReportAllocs()
+		for b.Loop() {
+			view, media := scanMedia(body)
+			if len(media) != 1 || len(view) == 0 {
+				b.Fatalf("unexpected scanMedia result: view=%d media=%d", len(view), len(media))
+			}
+		}
+	})
+
+	b.Run("ingress_pass", func(b *testing.B) {
+		b.SetBytes(int64(len(body)))
+		b.ReportAllocs()
+		for b.Loop() {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:generateContent", bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("group", "default")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-3-pro-image")
+			_, _, apiErr := Ingress(c, types.RelayFormatGemini)
+			if apiErr != nil {
+				b.Fatal(apiErr)
+			}
+		}
+	})
+}
+
 func TestNormalizeInlineMedia(t *testing.T) {
 	const original = `{"inlineData":{"mimeType":"image/webp","data":"-_8"},"inline_data":{"mime_type":"audio/wav","data":"data:audio/wav;base64,YQ"},"url":"data:text/plain;charset=utf-8;base64,YWJj\r\nZA","text":"-_8"}`
 	const normalized = `{"inlineData":{"mimeType":"image/webp","data":"+/8="},"inline_data":{"mime_type":"audio/wav","data":"YQ=="},"url":"data:text/plain;charset=utf-8;base64,YWJjZA==","text":"-_8"}`
@@ -1443,7 +1565,11 @@ func TestReplyFailures(t *testing.T) {
 }
 
 func TestReplyUnchecked(t *testing.T) {
-	setupReplyPlugins(t, `[{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}]`)
+	// Only active checks should report that they could not read the reply.
+	setupReplyPlugins(t, `[
+		{"id":"off","name":"Off","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false}},
+		{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}
+	]`)
 	for _, test := range []struct {
 		name      string
 		header    map[string]string
@@ -1468,6 +1594,7 @@ func TestReplyUnchecked(t *testing.T) {
 			assert.Equal(t, test.body, recorder.Body.String())
 			require.Len(t, info.RequestPluginRecord, 1)
 			assert.Equal(t, relaycommon.RequestPluginRecord{Plugin: "rp-reply", Name: map[string]string{"en": "Reply"}, Stage: StageReply, Unchecked: true}, info.RequestPluginRecord[0])
+			require.Len(t, info.RequestPluginSteps, 1)
 			assert.Equal(t, "unchecked", stepOf(t, info.RequestPluginSteps, "mask", StageReply).Action)
 		})
 	}
@@ -2420,4 +2547,102 @@ func TestHasReplyCheck(t *testing.T) {
 	c.Writer = mounted
 	finish()
 	assert.False(t, HasReplyCheck(c))
+}
+
+// Keep the original writer when each matching built-in would just pass the
+// reply. In particular, a non-stream image must not wait for its final byte.
+func TestBuiltinReplySwitch(t *testing.T) {
+	const path = "/v1beta/models/gemini-3-pro-image:generateContent"
+	const body = `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}]}`
+	for _, key := range []string{"content-moderation", "request-filter", "request-redact"} {
+		t.Run(key, func(t *testing.T) {
+			for _, tc := range []struct {
+				config string
+				check  bool
+			}{{`{}`, false}, {`{"replies":true}`, true}, {`{"replies":false}`, false}} {
+				setInstances(t, `[{"id":"a","name":"A","plugin":"`+key+`","enabled":true,"global":true,"config":`+tc.config+`}]`)
+				c, rec := replyContext(t, path, types.RelayFormatGemini)
+				original := c.Writer
+				finish := Reply(c, types.RelayFormatGemini, replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini))
+				require.Equal(t, tc.check, c.Writer != original, tc.config)
+				c.Writer.Header().Set("Content-Type", "application/json")
+				c.Writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				_, err := c.Writer.WriteString(body[:len(body)-1])
+				require.NoError(t, err)
+				if tc.check {
+					assert.Empty(t, rec.Body.String())
+				} else {
+					assert.Equal(t, body[:len(body)-1], rec.Body.String())
+				}
+				_, err = c.Writer.WriteString(body[len(body)-1:])
+				require.NoError(t, err)
+				finish()
+				assert.Equal(t, body, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestReplySwitchKeepsOtherChecks(t *testing.T) {
+	const disabled = `{"id":"off","name":"Off","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false}}`
+	const mask = `{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"replies":false,"words":["hide"]}}`
+	setupReplyPlugins(t, "["+disabled+","+mask+"]")
+	check := func(t *testing.T) {
+		c, rec := replyContext(t, "/v1/chat/completions", types.RelayFormatOpenAI)
+		finish := Reply(c, types.RelayFormatOpenAI, replyInfo(types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions))
+		writeAnswer(c, chatAnswer("hide this"))
+		finish()
+		assert.Equal(t, chatAnswer("*** this"), rec.Body.String())
+	}
+	t.Run("another active plugin", check)
+	t.Run("input filtering stays active", func(t *testing.T) {
+		setInstances(t, `[{"id":"input","name":"Input","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false,"keywords":"blocked"}}]`)
+		outcome := NewPlan().Run(t.Context(), Call{
+			Stage: StageIngress, Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+			Body: []byte(`{"messages":[{"role":"user","content":"blocked"}]}`),
+		})
+		require.Nil(t, outcome.Failed)
+		require.NotNil(t, outcome.Rejected)
+		assert.Equal(t, "request_filtered", outcome.Rejected.Code)
+	})
+	t.Run("same key override after config load", func(t *testing.T) {
+		setInstances(t, "["+strings.Replace(mask, "rp-reply", "request-filter", 1)+"]")
+		override := strings.Replace(replyPlugin, "rp-reply", "request-filter", 1)
+		_, err := jsplugin.DefaultRegistry.Register(override, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister("request-filter")) })
+		check(t)
+	})
+}
+
+func BenchmarkGeminiNonStreamReplyOff(b *testing.B) {
+	mode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(mode) })
+	err := config.GlobalConfig.LoadFromDB(map[string]string{
+		request_plugin_setting.InstancesOption: `[{"id":"cm","name":"CM","plugin":"content-moderation","enabled":true,"global":true,"config":{"replies":false}}]`,
+	})
+	require.NoError(b, err)
+	b.Cleanup(func() {
+		require.NoError(b, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+	})
+	body := []byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + strings.Repeat("QUJD", 10<<20) + `"}}]}}]}`)
+	length := strconv.Itoa(len(body))
+	b.ReportAllocs()
+	for b.Loop() {
+		rec := httptest.NewRecorder()
+		rec.Body = nil // Discard bytes after the plugin layer.
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:generateContent", nil)
+		c.Set(planContextKey, NewPlan())
+		finish := Reply(c, types.RelayFormatGemini, replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini))
+		c.Writer.Header().Set("Content-Type", "application/json")
+		c.Writer.Header().Set("Content-Length", length)
+		for offset := 0; offset < len(body); offset += 32 << 10 {
+			if _, err := c.Writer.Write(body[offset:min(offset+(32<<10), len(body))]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		finish()
+	}
 }

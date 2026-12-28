@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -22,6 +24,72 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChannelTagPagination(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			channels := []model.Channel{
+				{Id: 1, Tag: new("b"), Name: "hit-b", Models: "target", Group: "vip", Type: 1},
+				{Id: 2, Tag: new("a"), Name: "hit-a", Models: "target", Group: "default,vip", Type: 1},
+				{Id: 3, Tag: new("a"), Name: "sibling", Models: "other", Group: "vip", Type: 1},
+				{Id: 4, Tag: new("a"), Name: "another type", Group: "vip", Type: 2},
+				{Id: 5, Tag: new("a"), Name: "another group", Group: "default", Type: 1},
+				{Id: 6, Tag: new("0-disabled"), Name: "hit-disabled", Models: "target", Group: "vip", Type: 1, Status: common.ChannelStatusAutoDisabled},
+				{Id: 7, Tag: new("0-other"), Name: "hit-other", Models: "target", Group: "vip", Type: 2},
+				{Id: 8, Tag: new("c"), Name: "hit-c", Models: "other", Group: "vip", Type: 1},
+				{Id: 9, Tag: new(""), Name: "hit-empty", Models: "target", Group: "vip", Type: 1},
+				{Id: 10, Name: "hit-untagged", Models: "target", Group: "vip", Type: 1},
+			}
+			require.NoError(t, db.Create(&channels).Error)
+
+			const filters = "group=vip&status=enabled&type=1&sort_by=id"
+			const search = "/api/channel/search?keyword=hit&model=target&" + filters
+			const tags = search + "&tag_mode=true&page_size=1"
+			tagCounts := map[int]int{1: 3, 2: 2}
+			for _, tc := range []struct {
+				name    string
+				handler gin.HandlerFunc
+				path    string
+				total   int
+				ids     []int
+				counts  map[int]int
+			}{
+				{"list", GetAllChannels, "/api/channel/?" + filters + "&tag_mode=true&page_size=1", 3, []int{3, 2}, map[int]int{1: 6, 2: 2}},
+				{"first tag", SearchChannels, tags + "&p=1", 2, []int{3, 2}, tagCounts},
+				{"second tag", SearchChannels, tags + "&p=2", 2, []int{1}, tagCounts},
+				{"past last tag", SearchChannels, tags + "&p=3", 2, []int{}, tagCounts},
+				{"overflowing offset", SearchChannels, fmt.Sprintf("%s&tag_mode=true&page_size=2&p=%d", search, math.MaxInt), 2, []int{}, tagCounts},
+				{"no matches", SearchChannels, "/api/channel/search?tag_mode=true&keyword=missing", 0, []int{}, map[int]int{}},
+				{"sort within tags", SearchChannels, search + "&tag_mode=true&page_size=2&sort_order=asc", 2, []int{2, 3, 1}, tagCounts},
+				{"individual channels", SearchChannels, search + "&page_size=1&p=2", 4, []int{9}, map[int]int{1: 4, 2: 1}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var result struct {
+						Success bool
+						Data    struct {
+							Total      int
+							Items      []model.Channel
+							TypeCounts map[int]int `json:"type_counts"`
+						}
+					}
+					recorder := modelManagementRequest(t, tc.handler, http.MethodGet, tc.path, nil, &result)
+					require.True(t, result.Success, recorder.Body.String())
+					assert.Equal(t, tc.total, result.Data.Total)
+					ids := make([]int, len(result.Data.Items))
+					for i, item := range result.Data.Items {
+						ids[i] = item.Id
+					}
+					assert.Equal(t, tc.ids, ids)
+					assert.Equal(t, tc.counts, result.Data.TypeCounts)
+				})
+			}
+		})
+	}
+}
 
 func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	originalBaseURLs := constant.ChannelBaseURLs
