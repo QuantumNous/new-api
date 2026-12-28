@@ -306,6 +306,66 @@ it('refreshes memoized provider prices when the group or display currency change
   }
 })
 
+it('limits each provider to its own group prices on cards and in details', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  const shared = {
+    ...model,
+    enable_groups: ['default', 'vip'],
+    group_ratio: { default: 1, vip: 3 },
+    billing_plugin_variants: ['default', 'vip'].map((group) => ({
+      plugin_key: group,
+      plugin_name: group === 'default' ? 'Alpha' : 'Beta',
+      enable_groups: [group],
+      billing_expr: model.billing_expr ?? '',
+      billing_usage_schema: model.billing_usage_schema ?? {},
+    })),
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <div data-testid='all-prices'>
+        <ModelCard model={shared} onClick={vi.fn()} />
+      </div>
+      <div data-testid='vip-price'>
+        <ModelPriceCell
+          model={{
+            ...shared,
+            ordinary_pricing: true,
+            ordinary_pricing_groups: ['default'],
+          }}
+          options={{ selectedGroup: 'vip' }}
+        />
+      </div>
+      <ModelDetailsContent
+        model={shared}
+        groupRatio={shared.group_ratio}
+        usableGroup={{
+          default: { desc: '', ratio: 1 },
+          vip: { desc: '', ratio: 3 },
+        }}
+        endpointMap={{}}
+        autoGroups={[]}
+        priceRate={1}
+        usdExchangeRate={1}
+        tokenUnit='M'
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.getByTestId('all-prices')).toHaveTextContent(/0\.22.*0\.66/)
+  expect(screen.getByTestId('vip-price')).toHaveTextContent('0.66/unit')
+  expect(screen.getByTestId('vip-price')).not.toHaveTextContent('2 providers')
+  const alpha = screen.getByRole('tabpanel', { name: 'Alpha' })
+  expect(alpha).toHaveTextContent('default')
+  expect(alpha).not.toHaveTextContent('vip')
+  await userEvent.setup().click(screen.getByRole('tab', { name: 'Beta' }))
+  const beta = screen.getByRole('tabpanel', { name: 'Beta' })
+  expect(beta).toHaveTextContent('vip')
+  expect(beta).not.toHaveTextContent('default')
+})
+
 it('shows one standard task price and a localized group price without duplicate tiers', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
   const client = new QueryClient({
@@ -642,6 +702,24 @@ function renderModelDetails(target: PricingModel) {
     </QueryClientProvider>
   )
 }
+
+it('shows a single unavailable notice when the server filters out every provider', () => {
+  renderModelDetails({
+    ...model,
+    price_unavailable: true,
+    model_price: 0,
+    billing_mode: undefined,
+    billing_expr: undefined,
+    billing_usage_schema: undefined,
+    billing_plugin_usage_schemas: {
+      archived: { seconds: { type: 'number', unit: 'second' } },
+    },
+  })
+  expect(screen.getByText('No available price')).toBeVisible()
+  expect(screen.queryByText('Pricing by Group')).not.toBeInTheDocument()
+  expect(screen.queryByText('Token-based')).not.toBeInTheDocument()
+  expect(screen.queryByText(/\$[0-9]/)).not.toBeInTheDocument()
+})
 
 it('shows the chat token price beside a plugin that cannot use it when ordinary requests still pay it', async () => {
   renderModelDetails({
