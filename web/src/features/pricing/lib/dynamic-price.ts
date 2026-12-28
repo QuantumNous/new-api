@@ -390,15 +390,19 @@ export function getDynamicPriceEntries(
   })
 }
 
+export function hasProviderGroups(model: PricingModel): boolean {
+  return !!model.billing_plugin_variants?.some(
+    (variant) => variant.enable_groups?.length
+  )
+}
+
 export function getDynamicPricingSummary(
   model: PricingModel,
   options: DynamicPriceOptions
 ): DynamicPricingSummary | null {
   const variants = model.billing_plugin_variants
   if (variants?.length) {
-    const byGroup =
-      options.useProviderGroups &&
-      variants.some((variant) => variant.enable_groups?.length)
+    const byGroup = options.useProviderGroups && hasProviderGroups(model)
     // For the all-groups view, apply the cheapest eligible group to each
     // provider before merging ranges. Other callers expect raw unit prices.
     const display = byGroup ? { ...options, groupRatioMultiplier: 1 } : options
@@ -634,12 +638,16 @@ export function getCardExamplePrice(
     )
     if (!variant) return null
     const provider = withPluginPricing(model, variant)
-    return getCardExamplePrice(
-      provider,
-      options.useProviderGroups && variant.enable_groups?.length
-        ? { ...options, groupRatioMultiplier: getDisplayGroupRatio(provider) }
-        : options
-    )
+    if (!options.useProviderGroups) {
+      return getCardExamplePrice(provider, options)
+    }
+    const ratio = getDisplayGroupRatio(provider)
+    const example = getCardExamplePrice(provider, {
+      ...options,
+      groupRatioMultiplier: ratio,
+    })
+    // Match the numeric total used for sorting to the provider price on the card.
+    return example && { ...example, total: example.total * ratio }
   }
   if (!isTaskUsagePricingModel(model)) return null
   const schema = model.billing_usage_schema

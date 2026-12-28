@@ -32,10 +32,11 @@ import { visitExpression } from './billing-expression/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
+  hasProviderGroups,
   hasTaskUsageSchema,
   isUnconfiguredTaskUsageModel,
 } from './dynamic-price'
-import { isTokenBasedModel } from './model-helpers'
+import { getDisplayGroupRatio, isTokenBasedModel } from './model-helpers'
 import { withBasePricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
 
@@ -162,7 +163,7 @@ const PRICE_SORTS: Partial<
 }
 
 /**
- * Base USD price shown on the model card: input/output per 1M tokens, request
+ * USD price shown on the model card: input/output per 1M tokens, request
  * per call (task models use their first usage example). Undefined when the
  * model has no price of that kind.
  */
@@ -173,29 +174,37 @@ function getSortPrice(
 ): number | undefined {
   const model = withBasePricing(listedModel, selectedGroup)
   if (model.price_unavailable) return undefined
+  const allGroups = !selectedGroup || selectedGroup === FILTER_ALL
+  const useProviderGroups = allGroups && hasProviderGroups(model)
+  // Provider summaries already include each provider's ratio. A selected
+  // group has the same multiplier for all models, so keep its base ordering.
+  const ratio =
+    allGroups && !useProviderGroups ? getDisplayGroupRatio(model) : 1
+  const options = { tokenUnit: 'M' as const, useProviderGroups }
   if (kind === 'request') {
-    const example = getCardExamplePrice(model, { tokenUnit: 'M' })
-    if (example) return example.total
+    const example = getCardExamplePrice(model, options)
+    if (example) return example.total * ratio
   }
-  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
-  if (kind === 'request') {
-    if (summary) {
-      return summary.entries.find(
-        (entry) => entry.field === 'fixedPrice' || entry.field === 'modelPrice'
-      )?.value
-    }
-    return isTokenBasedModel(model) ? undefined : model.model_price
-  }
+  const summary = getDynamicPricingSummary(model, options)
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'
-    return summary.entries.find(
-      (entry) => entry.field === field && entry.unit === 'token'
-    )?.value
+    const price = summary.entries.find((entry) =>
+      kind === 'request'
+        ? entry.field === 'fixedPrice' || entry.field === 'modelPrice'
+        : entry.field === field && entry.unit === 'token'
+    )
+    return price && price.value * ratio
+  }
+  if (kind === 'request') {
+    if (isTokenBasedModel(model) || model.model_price === undefined) {
+      return undefined
+    }
+    return model.model_price * ratio
   }
   if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
     return undefined
   }
-  return calculateTokenPrice(model, kind, 1)
+  return calculateTokenPrice(model, kind, ratio)
 }
 
 function compareModelNames(a: PricingModel, b: PricingModel): number {
