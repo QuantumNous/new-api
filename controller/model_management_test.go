@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -107,6 +108,48 @@ func modelManagementRequest(t *testing.T, handler gin.HandlerFunc, method, path 
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), output), recorder.Body.String())
 	}
 	return recorder
+}
+
+func TestSetupRefreshesCachedSelfUsePricing(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.Setup{}, &model.SystemTask{}))
+			previousSetup, previousSelfUse, previousDemo := constant.Setup, operation_setting.SelfUseModeEnabled, operation_setting.DemoSiteEnabled
+			constant.Setup, operation_setting.SelfUseModeEnabled = false, false
+			t.Cleanup(func() {
+				constant.Setup, operation_setting.SelfUseModeEnabled, operation_setting.DemoSiteEnabled = previousSetup, previousSelfUse, previousDemo
+				model.InvalidatePricingCache()
+			})
+
+			// Resetting setup retains the administrator and the existing channels.
+			require.NoError(t, db.Create(&model.User{Username: "setup-admin", Role: common.RoleRootUser}).Error)
+			const name = "setup-unpriced"
+			source := taskPluginControllerModelSource("setup-dual", "1.0.0", name)
+			source = strings.Replace(source, "fetchMode:", `relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}], fetchMode:`, 1)
+			_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("setup-dual") })
+			channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: name, Status: common.ChannelStatusEnabled, Models: name, Group: "default"}
+			channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "setup-dual"})
+			require.NoError(t, db.Create(&channel).Error)
+			require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Model: name, Group: "default", Enabled: true}).Error)
+			model.InvalidatePricingCache()
+			before := model.GetPricing()
+			require.Len(t, before, 1)
+			require.False(t, before[0].OrdinaryPricing)
+			var result struct{ Success bool }
+			response := modelManagementRequest(t, PostSetup, http.MethodPost, "/api/setup", SetupRequest{SelfUseModeEnabled: true}, &result)
+			require.True(t, result.Success, response.Body.String())
+			require.True(t, operation_setting.SelfUseModeEnabled)
+			after := model.GetPricing()
+			require.Len(t, after, 1)
+			assert.True(t, after[0].OrdinaryPricing, "setup must refresh the warm pricing cache on the next read")
+		})
+	}
 }
 
 func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
