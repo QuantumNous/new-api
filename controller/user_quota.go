@@ -18,15 +18,15 @@ func parseIdempotencyKeyHeader(values []string) (string, error) {
 		return "", nil
 	}
 	if len(values) > 1 {
-		return "", errors.New("multiple Idempotency-Key headers are not allowed")
+		return "", common.NewMessage("Multiple Idempotency-Key headers are not allowed")
 	}
 	raw := values[0]
 	if !utf8.ValidString(raw) {
-		return "", errors.New("Idempotency-Key must be valid UTF-8")
+		return "", common.NewMessage("Idempotency-Key must be valid UTF-8")
 	}
 	for _, r := range raw {
 		if unicode.IsControl(r) {
-			return "", errors.New("Idempotency-Key must not contain control characters")
+			return "", common.NewMessage("Idempotency-Key must not contain control characters")
 		}
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -34,7 +34,7 @@ func parseIdempotencyKeyHeader(values []string) (string, error) {
 		return "", nil
 	}
 	if len(trimmed) > model.MaxIdempotencyKeyLength {
-		return "", errors.New("Idempotency-Key must not exceed 128 bytes")
+		return "", common.NewMessage("Idempotency-Key must not exceed 128 bytes")
 	}
 	return trimmed, nil
 }
@@ -75,7 +75,7 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 	idempotencyKey, err := parseIdempotencyKeyHeader(c.Request.Header.Values("Idempotency-Key"))
 	if err != nil {
 		params["failure_reason"] = "invalid_idempotency_key"
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
 
@@ -84,7 +84,7 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 		switch {
 		case errors.Is(err, model.ErrIdempotencyKeyConflict):
 			params["failure_reason"] = "idempotency_key_conflict"
-			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Idempotency-Key has already been used with different parameters"})
+			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Idempotency-Key has already been used with different parameters"))
 		case errors.Is(err, model.ErrInvalidUserQuotaAdjustment):
 			params["failure_reason"] = "invalid_parameters"
 			if (req.Mode == "add" || req.Mode == "subtract") && req.Value <= 0 {

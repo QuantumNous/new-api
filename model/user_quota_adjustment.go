@@ -55,7 +55,7 @@ func AdjustUserQuotaWithIdempotency(userID, operatorRole int, mode string, value
 
 	var adjustment UserQuotaAdjustment
 	var err error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		adjustment = UserQuotaAdjustment{}
 		err = DB.Transaction(func(tx *gorm.DB) error {
 			var user User

@@ -71,9 +71,7 @@ func TestAdjustUserQuotaIdempotencyConcurrent50MultiConn(t *testing.T) {
 	var fresh, replayed, errs atomic.Int64
 	start := make(chan struct{})
 	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			adj, err := AdjustUserQuotaWithIdempotency(user.Id, common.RoleRootUser, "add", 100, "conc-key-50")
 			if err != nil {
@@ -85,7 +83,7 @@ func TestAdjustUserQuotaIdempotencyConcurrent50MultiConn(t *testing.T) {
 			} else {
 				fresh.Add(1)
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -110,11 +108,9 @@ func TestAdjustUserQuotaIdempotencyCrossUserConcurrentSameAbsentKey(t *testing.T
 	var okCount, conflictCount, otherErrCount atomic.Int64
 	start := make(chan struct{})
 	for _, targetID := range []int{u1.Id, u2.Id} {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
-			_, err := AdjustUserQuotaWithIdempotency(id, common.RoleRootUser, "add", 100, "shared-absent-key")
+			_, err := AdjustUserQuotaWithIdempotency(targetID, common.RoleRootUser, "add", 100, "shared-absent-key")
 			switch {
 			case err == nil:
 				okCount.Add(1)
@@ -123,7 +119,7 @@ func TestAdjustUserQuotaIdempotencyCrossUserConcurrentSameAbsentKey(t *testing.T
 			default:
 				otherErrCount.Add(1)
 			}
-		}(targetID)
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -236,9 +232,7 @@ func TestAdjustUserQuotaIdempotencyConcurrentExpiryReplace(t *testing.T) {
 	var fresh, replayed, errs atomic.Int64
 	start := make(chan struct{})
 	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			adj, err := AdjustUserQuotaWithIdempotency(user.Id, common.RoleRootUser, "add", 50, "exp-conc-key")
 			if err != nil {
@@ -250,7 +244,7 @@ func TestAdjustUserQuotaIdempotencyConcurrentExpiryReplace(t *testing.T) {
 			} else {
 				fresh.Add(1)
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

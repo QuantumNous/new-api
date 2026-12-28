@@ -724,3 +724,153 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 		})
 	}
 }
+
+func TestParseIdempotencyKeyHeaderStrict(t *testing.T) {
+	cases := []struct {
+		name    string
+		values  []string
+		want    string
+		wantKey string
+	}{
+		{"absent", nil, "", ""},
+		{"single empty", []string{""}, "", ""},
+		{"single whitespace", []string{"   "}, "", ""},
+		{"single valid trimmed", []string{"  key-123  "}, "key-123", ""},
+		{"duplicate non-empty", []string{"k1", "k2"}, "", "Multiple Idempotency-Key headers are not allowed"},
+		{"duplicate empty then value", []string{"", "k1"}, "", "Multiple Idempotency-Key headers are not allowed"},
+		{"duplicate value then whitespace", []string{"k1", "   "}, "", "Multiple Idempotency-Key headers are not allowed"},
+		{"duplicate whitespace", []string{" ", " "}, "", "Multiple Idempotency-Key headers are not allowed"},
+		{"too long 129 bytes", []string{strings.Repeat("a", 129)}, "", "Idempotency-Key must not exceed 128 bytes"},
+		{"leading tab control char", []string{"\tk1"}, "", "Idempotency-Key must not contain control characters"},
+		{"trailing newline control char", []string{"k1\n"}, "", "Idempotency-Key must not contain control characters"},
+		{"embedded nul control char", []string{"abc\x00def"}, "", "Idempotency-Key must not contain control characters"},
+		{"embedded del control char", []string{"abc\x7fdef"}, "", "Idempotency-Key must not contain control characters"},
+		{"unicode c1 control char", []string{"abc\u0081def"}, "", "Idempotency-Key must not contain control characters"},
+		{"leading nel control char", []string{"\u0085key"}, "", "Idempotency-Key must not contain control characters"},
+		{"trailing nel control char", []string{"key\u0085"}, "", "Idempotency-Key must not contain control characters"},
+		{"only nel control char", []string{"\u0085"}, "", "Idempotency-Key must not contain control characters"},
+		{"invalid utf8", []string{"abc\xffdef"}, "", "Idempotency-Key must be valid UTF-8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseIdempotencyKeyHeader(tc.values)
+			if tc.wantKey != "" {
+				require.Error(t, err)
+				var message *common.Message
+				require.ErrorAs(t, err, &message)
+				assert.Equal(t, tc.wantKey, message.Error())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestManageUserQuotaIdempotencyEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupManageUserTestDB(t)
+	user := model.User{Username: "endpoint-idem-user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 0, AffCode: "endpoint-idem-user"}
+	require.NoError(t, db.Create(&user).Error)
+
+	doRequest := func(body string, values []string, reqID string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/manage", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		for _, v := range values {
+			c.Request.Header.Add("Idempotency-Key", v)
+		}
+		c.Set("id", 9999)
+		c.Set("role", common.RoleRootUser)
+		c.Set("username", "root-operator")
+		c.Set(common.RequestIdKey, reqID)
+		ManageUser(c)
+		return recorder
+	}
+
+	body100 := fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"add","value":100}`, user.Id)
+	body200 := fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"add","value":200}`, user.Id)
+
+	// Absent and whitespace-only headers bypass idempotency_keys.
+	rBlank1 := doRequest(body100, nil, "idem-blank-1")
+	require.Equal(t, http.StatusOK, rBlank1.Code)
+	assert.Empty(t, rBlank1.Header().Get("Idempotent-Replayed"))
+	rBlank2 := doRequest(body100, []string{"   "}, "idem-blank-2")
+	require.Equal(t, http.StatusOK, rBlank2.Code)
+	assert.Empty(t, rBlank2.Header().Get("Idempotent-Replayed"))
+	var keyCount int64
+	require.NoError(t, db.Model(&model.IdempotencyKey{}).Count(&keyCount).Error)
+	assert.Zero(t, keyCount)
+
+	// First keyed request commits once; replay sets header and skips top-up log.
+	r1 := doRequest(body100, []string{"serial-001"}, "idem-serial-1")
+	require.Equal(t, http.StatusOK, r1.Code)
+	assert.Empty(t, r1.Header().Get("Idempotent-Replayed"))
+
+	r2 := doRequest(body100, []string{"serial-001"}, "idem-serial-2")
+	require.Equal(t, http.StatusOK, r2.Code)
+	assert.Equal(t, "true", r2.Header().Get("Idempotent-Replayed"))
+	var replayResp map[string]any
+	require.NoError(t, common.Unmarshal(r2.Body.Bytes(), &replayResp))
+	assert.Equal(t, true, replayResp["success"])
+	assert.Equal(t, "", replayResp["message"])
+
+	var got model.User
+	require.NoError(t, db.First(&got, user.Id).Error)
+	assert.Equal(t, 300, got.Quota)
+
+	var topupLogs int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id = ? AND type = ? AND request_id IN ?", user.Id, model.LogTypeTopup, []string{"idem-serial-1", "idem-serial-2"}).Count(&topupLogs).Error)
+	assert.Equal(t, int64(1), topupLogs)
+
+	var serialAudits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("request_id IN ?", []string{"idem-serial-1", "idem-serial-2"}).Order("id asc").Find(&serialAudits).Error)
+	require.Len(t, serialAudits, 2)
+	assert.Empty(t, serialAudits[0].Other.Op.Params["replayed"])
+	rawReplayed, err := common.Marshal(serialAudits[1].Other.Op.Params["replayed"])
+	require.NoError(t, err)
+	assert.Equal(t, "true", string(rawReplayed))
+
+	// Conflicting parameters return HTTP 409 with message_key fields.
+	rConflict := doRequest(body200, []string{"serial-001"}, "idem-conflict-1")
+	require.Equal(t, http.StatusConflict, rConflict.Code)
+	var conflictResp map[string]any
+	require.NoError(t, common.Unmarshal(rConflict.Body.Bytes(), &conflictResp))
+	assert.Equal(t, false, conflictResp["success"])
+	assert.Equal(t, "Idempotency-Key has already been used with different parameters", conflictResp["message_key"])
+	var conflictAudit model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", "idem-conflict-1").First(&conflictAudit).Error)
+	conflictParams, err := common.Marshal(conflictAudit.Other.Op.Params)
+	require.NoError(t, err)
+	assert.Contains(t, string(conflictParams), `"failure_reason":"idempotency_key_conflict"`)
+
+	// Invalid headers return HTTP 400 with message_key fields and audit reason.
+	invalidCases := []struct {
+		name    string
+		values  []string
+		wantKey string
+	}{
+		{"duplicate", []string{"k1", "k2"}, "Multiple Idempotency-Key headers are not allowed"},
+		{"too long 129 bytes", []string{strings.Repeat("a", 129)}, "Idempotency-Key must not exceed 128 bytes"},
+		{"control char", []string{"abc\x7fdef"}, "Idempotency-Key must not contain control characters"},
+		{"nel control char", []string{"\u0085key"}, "Idempotency-Key must not contain control characters"},
+		{"invalid utf8", []string{"abc\xffdef"}, "Idempotency-Key must be valid UTF-8"},
+	}
+	for i, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("idem-invalid-%d", i)
+			rec := doRequest(body100, tc.values, reqID)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			var resp map[string]any
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, false, resp["success"])
+			assert.Equal(t, tc.wantKey, resp["message_key"])
+			var audit model.AuditLog
+			require.NoError(t, model.LOG_DB.Where("request_id = ?", reqID).First(&audit).Error)
+			auditParams, err := common.Marshal(audit.Other.Op.Params)
+			require.NoError(t, err)
+			assert.Contains(t, string(auditParams), `"failure_reason":"invalid_idempotency_key"`)
+		})
+	}
+}
