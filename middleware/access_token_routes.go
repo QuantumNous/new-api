@@ -79,7 +79,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/passkey/register/finish":       accessTokenScopeRule("account_security:write"),
 	"POST /api/user/passkey/verify/begin":          accessTokenAnyRule,
 	"POST /api/user/passkey/verify/finish":         accessTokenAnyRule,
-	"DELETE /api/user/passkey":                     accessTokenScopeRule("account_security:write"),
+	"DELETE /api/user/passkey/:id":                 accessTokenScopeRule("account_security:write"),
 	"GET /api/user/aff":                            accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/info":                     accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/self":                     accessTokenScopeRule("wallet:read"),

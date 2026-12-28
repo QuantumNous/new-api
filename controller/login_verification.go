@@ -53,22 +53,22 @@ func LoginPasskeyBegin(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	credential, err := model.GetPasskeyByUserID(verification.State.UserID)
+	credentials, err := model.ListPasskeysByUserID(verification.State.UserID)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	credentialRPID := ""
-	if credential.RPID != nil {
-		credentialRPID = *credential.RPID
+	if len(credentials) == 0 {
+		writeSecurityOperationError(c, model.ErrPasskeyNotFound)
+		return
 	}
-	wa, rpIDs, err := passkeysvc.BuildLoginWebAuthn(c.Request, request.RPID, credentialRPID)
+	wa, rpIDs, err := passkeysvc.BuildLoginWebAuthn(c.Request, request.RPID, credentials)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
 	user := &model.User{Id: verification.State.UserID}
-	options, sessionData, err := wa.BeginLogin(passkeysvc.NewWebAuthnUser(user, credential), webauthnlib.WithUserVerification(protocol.VerificationRequired))
+	options, sessionData, err := wa.BeginLogin(passkeysvc.NewWebAuthnUser(user, passkeysvc.CredentialsForRPID(credentials, wa.Config.RPID)), webauthnlib.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -115,9 +115,14 @@ func LoginPasskeyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
 		return
 	}
-	credential, err := model.GetPasskeyByUserID(identity.UserID)
+	credentials, err := model.ListPasskeysByUserID(identity.UserID)
 	if err != nil {
 		writeSecurityOperationError(c, err)
+		return
+	}
+	credential := passkeysvc.FindCredentialByRawID(credentials, parsed.RawID)
+	if credential == nil {
+		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
 	wa, err := passkeysvc.BuildWebAuthnForRPID(c.Request, sessionData.RelyingPartyID)
@@ -129,7 +134,12 @@ func LoginPasskeyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
-	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, credential), *sessionData, parsed)
+	// The assertion is checked against every credential the account owns. The
+	// session's allow list was built from the begin-time domain filter, and a
+	// credential can be rebound to another domain by a sign-in on that domain
+	// while this flow is pending; filtering again here would drop it from the
+	// set the library compares against the allow list.
+	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, credentials), *sessionData, parsed)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return

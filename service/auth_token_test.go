@@ -138,7 +138,7 @@ func TestSecurityProofBindsIdentityAndOperation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2fa", claims.Method)
 
-	wrongScope, err := BindVerificationOperation(VerificationOperation{Scope: "passkey.delete"})
+	wrongScope, err := BindVerificationOperation(VerificationOperation{Scope: "passkey.register"})
 	require.NoError(t, err)
 	_, err = verifySecurityProof(proof, identity, wrongScope)
 	assert.ErrorIs(t, err, ErrProofScope)

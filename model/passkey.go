@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -15,13 +17,16 @@ import (
 )
 
 var (
-	ErrPasskeyNotFound         = errors.New("passkey credential not found")
-	ErrFriendlyPasskeyNotFound = errors.New("Passkey verification failed. Please try again or contact the administrator.")
+	ErrPasskeyNotFound          = errors.New("passkey credential not found")
+	ErrPasskeyAlreadyRegistered = errors.New("This Passkey is already registered.")
+	ErrPasskeyNameInvalid       = errors.New("Passkey name must be at most 64 characters and cannot contain control characters.")
+	ErrFriendlyPasskeyNotFound  = errors.New("Passkey verification failed. Please try again or contact the administrator.")
 )
 
 type PasskeyCredential struct {
 	ID              int            `json:"id" gorm:"primaryKey"`
-	UserID          int            `json:"user_id" gorm:"uniqueIndex;not null"`
+	UserID          int            `json:"user_id" gorm:"index:idx_passkey_user;not null"`
+	Name            string         `json:"name" gorm:"type:varchar(64)"`
 	RPID            *string        `json:"rp_id,omitempty" gorm:"column:rp_id;type:varchar(253)"`
 	CredentialID    string         `json:"credential_id" gorm:"type:varchar(512);uniqueIndex;not null"` // base64 encoded
 	PublicKey       string         `json:"public_key" gorm:"type:text;not null"`                        // base64 encoded
@@ -121,22 +126,34 @@ func NewPasskeyCredentialFromWebAuthn(userID int, credential *webauthn.Credentia
 	return passkey
 }
 
-func GetPasskeyByUserID(userID int) (*PasskeyCredential, error) {
+// ListPasskeysByUserID returns every credential bound to the account, oldest
+// first. An account without credentials yields an empty slice.
+func ListPasskeysByUserID(userID int) ([]PasskeyCredential, error) {
 	if userID == 0 {
-		common.SysLog(common.LogText("GetPasskeyByUserID: empty user ID"))
+		common.SysLog(common.LogText("ListPasskeysByUserID: empty user ID"))
 		return nil, ErrFriendlyPasskeyNotFound
 	}
-	var credential PasskeyCredential
-	if err := DB.Where("user_id = ?", userID).First(&credential).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// 未找到记录是正常情况（用户未绑定），返回 ErrPasskeyNotFound 而不记录日志
-			return nil, ErrPasskeyNotFound
+	var credentials []PasskeyCredential
+	if err := DB.Where("user_id = ?", userID).Order("created_at ASC, id ASC").Find(&credentials).Error; err != nil {
+		common.SysLog(common.LogText("ListPasskeysByUserID: database error for user %d: %v", userID, err))
+		return nil, ErrFriendlyPasskeyNotFound
+	}
+	return credentials, nil
+}
+
+// NormalizePasskeyName trims the display name and rejects values that cannot
+// be shown safely in a list. An empty name is allowed and shown with a fallback.
+func NormalizePasskeyName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) > 64 {
+		return "", ErrPasskeyNameInvalid
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", ErrPasskeyNameInvalid
 		}
-		// 只有真正的数据库错误才记录日志
-		common.SysLog(common.LogText("GetPasskeyByUserID: database error for user %d: %v", userID, err))
-		return nil, ErrFriendlyPasskeyNotFound
 	}
-	return &credential, nil
+	return name, nil
 }
 
 func GetPasskeyByCredentialID(credentialID []byte) (*PasskeyCredential, error) {
@@ -207,29 +224,40 @@ func UpdatePasskeyAssertionState(userID int, credential *webauthn.Credential, la
 	})
 }
 
-func upsertPasskeyCredentialWithTx(tx *gorm.DB, credential *PasskeyCredential) error {
-	if err := tx.Unscoped().Where("user_id = ?", credential.UserID).Delete(&PasskeyCredential{}).Error; err != nil {
-		common.SysLog(common.LogText("UpsertPasskeyCredential: failed to delete existing credential for user %d: %v", credential.UserID, err))
+// lockPasskeyOwner serializes credential changes for one account. Enrollment
+// and deletion both take this lock before they touch credential rows, so a
+// deletion cannot miss a credential that a concurrent enrollment commits.
+func lockPasskeyOwner(tx *gorm.DB, userID int) error {
+	return lockForUpdate(tx.Unscoped()).Select("id").Where("id = ?", userID).First(&User{}).Error
+}
+
+func createPasskeyCredentialWithTx(tx *gorm.DB, credential *PasskeyCredential) error {
+	var existing int64
+	if err := tx.Unscoped().Model(&PasskeyCredential{}).Where("credential_id = ?", credential.CredentialID).Count(&existing).Error; err != nil {
+		common.SysLog(common.LogText("CreatePasskeyCredential: failed to check credential for user %d: %v", credential.UserID, err))
 		return errors.New("failed to save the Passkey, please try again")
 	}
+	if existing > 0 {
+		return ErrPasskeyAlreadyRegistered
+	}
 	if err := tx.Create(credential).Error; err != nil {
-		common.SysLog(common.LogText("UpsertPasskeyCredential: failed to create credential for user %d: %v", credential.UserID, err))
+		common.SysLog(common.LogText("CreatePasskeyCredential: failed to create credential for user %d: %v", credential.UserID, err))
 		return errors.New("failed to save the Passkey, please try again")
 	}
 	return nil
 }
 
-// UpsertPasskeyCredentialWithAuthVersion is reserved for enrollment changes;
+// CreatePasskeyCredentialWithAuthVersion is reserved for enrollment changes;
 // assertion sign-count updates must use UpdatePasskeyAssertionState.
-func UpsertPasskeyCredentialWithAuthVersion(credential *PasskeyCredential) error {
-	return upsertPasskeyCredentialWithAuthVersion(credential, nil)
+func CreatePasskeyCredentialWithAuthVersion(credential *PasskeyCredential) error {
+	return createPasskeyCredentialWithAuthVersion(credential, nil)
 }
 
 func RegisterPasskeyForSession(identity AuthSessionIdentity, credential *PasskeyCredential) error {
-	return upsertPasskeyCredentialWithAuthVersion(credential, &identity)
+	return createPasskeyCredentialWithAuthVersion(credential, &identity)
 }
 
-func upsertPasskeyCredentialWithAuthVersion(credential *PasskeyCredential, identity *AuthSessionIdentity) error {
+func createPasskeyCredentialWithAuthVersion(credential *PasskeyCredential, identity *AuthSessionIdentity) error {
 	if credential == nil || credential.UserID <= 0 {
 		return errors.New("failed to save the Passkey, please try again")
 	}
@@ -252,25 +280,43 @@ func upsertPasskeyCredentialWithAuthVersion(credential *PasskeyCredential, ident
 				return err
 			}
 		}
+		if err := lockPasskeyOwner(tx, credential.UserID); err != nil {
+			return err
+		}
+		// Insert before the auth version is incremented: the increment publishes
+		// a pending Redis fence that a rejected duplicate enrollment would leave
+		// behind after the rollback, blocking every request of the user until the
+		// fence expires. A rolled back insert publishes nothing.
+		if err := createPasskeyCredentialWithTx(tx, credential); err != nil {
+			return err
+		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, credential.UserID); err != nil {
 			return err
 		}
-		return upsertPasskeyCredentialWithTx(tx, credential)
+		return nil
 	}); err != nil {
 		return err
 	}
 	return PublishUserAuthCache(credential.UserID)
 }
 
+// DeletePasskeyByUserIDWithAuthVersion removes every credential of the account.
 func DeletePasskeyByUserIDWithAuthVersion(userID int) error {
-	return deletePasskeyWithAuthVersion(userID, nil)
+	return deletePasskeysWithAuthVersion(userID, 0, nil)
 }
 
-func DeletePasskeyForSession(identity AuthSessionIdentity) error {
-	return deletePasskeyWithAuthVersion(identity.UserID, &identity)
+// DeletePasskeyForSession removes one credential owned by the session's user.
+func DeletePasskeyForSession(identity AuthSessionIdentity, passkeyID int) error {
+	if passkeyID <= 0 {
+		return ErrPasskeyNotFound
+	}
+	return deletePasskeysWithAuthVersion(identity.UserID, passkeyID, &identity)
 }
 
-func deletePasskeyWithAuthVersion(userID int, identity *AuthSessionIdentity) error {
+// deletePasskeysWithAuthVersion deletes the credential with passkeyID, or all
+// credentials of the user when passkeyID is 0. A credential owned by another
+// user is reported as not found.
+func deletePasskeysWithAuthVersion(userID int, passkeyID int, identity *AuthSessionIdentity) error {
 	if userID == 0 {
 		return errors.New("failed to delete the Passkey, please try again")
 	}
@@ -280,21 +326,35 @@ func deletePasskeyWithAuthVersion(userID int, identity *AuthSessionIdentity) err
 				return err
 			}
 		}
-		var credential PasskeyCredential
-		if err := lockForUpdate(tx).Where("user_id = ?", userID).First(&credential).Error; err != nil {
+		if err := lockPasskeyOwner(tx, userID); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrPasskeyNotFound
 			}
 			return err
 		}
+		query := lockForUpdate(tx).Where("user_id = ?", userID)
+		if passkeyID > 0 {
+			query = query.Where("id = ?", passkeyID)
+		}
+		var credentials []PasskeyCredential
+		if err := query.Find(&credentials).Error; err != nil {
+			return err
+		}
+		if len(credentials) == 0 || (passkeyID > 0 && len(credentials) != 1) {
+			return ErrPasskeyNotFound
+		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, userID); err != nil {
 			return err
 		}
-		result := tx.Unscoped().Delete(&credential)
+		ids := make([]int, len(credentials))
+		for i := range credentials {
+			ids[i] = credentials[i].ID
+		}
+		result := tx.Unscoped().Where("user_id = ? AND id IN ?", userID, ids).Delete(&PasskeyCredential{})
 		if result.Error != nil {
 			return result.Error
 		}
-		if result.RowsAffected != 1 {
+		if result.RowsAffected != int64(len(ids)) {
 			return ErrPasskeyNotFound
 		}
 		return nil

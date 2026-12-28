@@ -22,11 +22,20 @@ export interface ApiResponse<T = unknown> {
   data?: T
 }
 
+export interface PasskeyItem {
+  id: number
+  name: string
+  created_at: string
+  last_used_at?: string | null
+  backup_eligible: boolean
+  backup_state: boolean
+  clone_warning: boolean
+}
+
 export interface PasskeyStatus {
   enabled: boolean
   last_used_at?: string | null
-  backup_eligible?: boolean
-  backup_state?: boolean
+  passkeys?: PasskeyItem[]
   [key: string]: unknown
 }
 

@@ -835,7 +835,7 @@ func TestSecurityEnrollmentChannelProofRejectsMismatchesBeforeConsumption(t *tes
 		err       error
 	}{
 		{"channel", identity, service.VerificationOperation{Scope: operation.Scope, Context: []byte(`{"channel_id":456}`)}, service.ErrProofContext},
-		{"scope", identity, service.VerificationOperation{Scope: "passkey.delete"}, service.ErrProofScope},
+		{"scope", identity, service.VerificationOperation{Scope: "passkey.register"}, service.ErrProofScope},
 		{"user", service.AuthIdentity{UserID: user.Id + 1, SessionID: identity.SessionID, UserAuthVersion: identity.UserAuthVersion, SessionVersion: identity.SessionVersion}, operation, service.ErrAuthTokenInvalid},
 		{"session", service.AuthIdentity{UserID: user.Id, SessionID: "other-session", UserAuthVersion: identity.UserAuthVersion, SessionVersion: identity.SessionVersion}, operation, service.ErrAuthTokenInvalid},
 		{"session version", service.AuthIdentity{UserID: user.Id, SessionID: identity.SessionID, UserAuthVersion: identity.UserAuthVersion, SessionVersion: identity.SessionVersion + 1}, operation, service.ErrAuthTokenInvalid},
@@ -1034,7 +1034,7 @@ func TestSecurityEnrollmentPendingPasskeyRejectsChangedAuthorization(t *testing.
 			response = securityEnrollmentRequest("POST", "/api/user/passkey/register/finish", string(body), "", identity, PasskeyRegisterFinish)
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 			assert.False(t, result.Success)
-			_, err = model.GetPasskeyByUserID(user.Id)
+			_, err = storedPasskey(t, user.Id)
 			assert.ErrorIs(t, err, model.ErrPasskeyNotFound)
 		})
 	}
@@ -1142,22 +1142,28 @@ func TestSecurityEnrollmentPasskeyProofProtectsChannelKeyRead(t *testing.T) {
 	assert.NotContains(t, string(encodedLogs), "first-channel-secret")
 	assert.NotContains(t, string(encodedLogs), proof.ProofToken)
 
-	response = securityEnrollmentRequest("POST", "/api/user/passkey/verify/begin", `{"scope":"passkey.delete"}`, "", identity, PasskeyVerifyBegin)
+	registered, err := storedPasskey(t, user.Id)
+	require.NoError(t, err)
+	response = securityEnrollmentRequest("POST", "/api/user/passkey/verify/begin", fmt.Sprintf(`{"scope":"passkey.delete","context":{"passkey_id":%d}}`, registered.ID), "", identity, PasskeyVerifyBegin)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 	require.True(t, body.Success, body.Message)
 	require.NoError(t, common.Unmarshal(body.Data, &begin))
-	deleteAssertion, err := common.Marshal(passkeyFinishRequest{
-		FlowToken: begin.FlowToken, Credential: securityPasskeyResponse(t, key, begin.Options.PublicKey.Challenge, false, 2),
+	deleteAssertion, err := common.Marshal(map[string]any{
+		"flow_token": begin.FlowToken, "credential": securityPasskeyResponse(t, key, begin.Options.PublicKey.Challenge, false, 2),
+		"scope": "passkey.delete", "context": map[string]any{"passkey_id": registered.ID},
 	})
 	require.NoError(t, err)
 	response = securityEnrollmentRequest("POST", "/api/user/passkey/verify/finish", string(deleteAssertion), "", identity, PasskeyVerifyFinish)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 	require.True(t, body.Success, body.Message)
 	require.NoError(t, common.Unmarshal(body.Data, &proof))
-	response = securityEnrollmentRequest("DELETE", "/api/user/passkey", "", proof.ProofToken, identity, PasskeyDelete)
+	response = securityEnrollmentRequest("DELETE", "/api/user/passkey/:id", "", proof.ProofToken, identity, func(c *gin.Context) {
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(registered.ID)}}
+		PasskeyDelete(c)
+	})
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 	require.True(t, body.Success, body.Message)
-	_, err = model.GetPasskeyByUserID(user.Id)
+	_, err = storedPasskey(t, user.Id)
 	assert.ErrorIs(t, err, model.ErrPasskeyNotFound)
 }
 
