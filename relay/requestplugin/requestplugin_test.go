@@ -1443,7 +1443,11 @@ func TestReplyFailures(t *testing.T) {
 }
 
 func TestReplyUnchecked(t *testing.T) {
-	setupReplyPlugins(t, `[{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}]`)
+	// Only active checks should report that they could not read the reply.
+	setupReplyPlugins(t, `[
+		{"id":"off","name":"Off","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false}},
+		{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}
+	]`)
 	for _, test := range []struct {
 		name      string
 		header    map[string]string
@@ -1468,6 +1472,7 @@ func TestReplyUnchecked(t *testing.T) {
 			assert.Equal(t, test.body, recorder.Body.String())
 			require.Len(t, info.RequestPluginRecord, 1)
 			assert.Equal(t, relaycommon.RequestPluginRecord{Plugin: "rp-reply", Name: map[string]string{"en": "Reply"}, Stage: StageReply, Unchecked: true}, info.RequestPluginRecord[0])
+			require.Len(t, info.RequestPluginSteps, 1)
 			assert.Equal(t, "unchecked", stepOf(t, info.RequestPluginSteps, "mask", StageReply).Action)
 		})
 	}
@@ -2393,4 +2398,102 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	stored, err := storage.Bytes()
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
+}
+
+// Keep the original writer when each matching built-in would just pass the
+// reply. In particular, a non-stream image must not wait for its final byte.
+func TestBuiltinReplySwitch(t *testing.T) {
+	const path = "/v1beta/models/gemini-3-pro-image:generateContent"
+	const body = `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}]}`
+	for _, key := range []string{"content-moderation", "request-filter", "request-redact"} {
+		t.Run(key, func(t *testing.T) {
+			for _, tc := range []struct {
+				config string
+				check  bool
+			}{{`{}`, false}, {`{"replies":true}`, true}, {`{"replies":false}`, false}} {
+				setInstances(t, `[{"id":"a","name":"A","plugin":"`+key+`","enabled":true,"global":true,"config":`+tc.config+`}]`)
+				c, rec := replyContext(t, path, types.RelayFormatGemini)
+				original := c.Writer
+				finish := Reply(c, types.RelayFormatGemini, replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini))
+				require.Equal(t, tc.check, c.Writer != original, tc.config)
+				c.Writer.Header().Set("Content-Type", "application/json")
+				c.Writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				_, err := c.Writer.WriteString(body[:len(body)-1])
+				require.NoError(t, err)
+				if tc.check {
+					assert.Empty(t, rec.Body.String())
+				} else {
+					assert.Equal(t, body[:len(body)-1], rec.Body.String())
+				}
+				_, err = c.Writer.WriteString(body[len(body)-1:])
+				require.NoError(t, err)
+				finish()
+				assert.Equal(t, body, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestReplySwitchKeepsOtherChecks(t *testing.T) {
+	const disabled = `{"id":"off","name":"Off","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false}}`
+	const mask = `{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"replies":false,"words":["hide"]}}`
+	setupReplyPlugins(t, "["+disabled+","+mask+"]")
+	check := func(t *testing.T) {
+		c, rec := replyContext(t, "/v1/chat/completions", types.RelayFormatOpenAI)
+		finish := Reply(c, types.RelayFormatOpenAI, replyInfo(types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions))
+		writeAnswer(c, chatAnswer("hide this"))
+		finish()
+		assert.Equal(t, chatAnswer("*** this"), rec.Body.String())
+	}
+	t.Run("another active plugin", check)
+	t.Run("input filtering stays active", func(t *testing.T) {
+		setInstances(t, `[{"id":"input","name":"Input","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false,"keywords":"blocked"}}]`)
+		outcome := NewPlan().Run(t.Context(), Call{
+			Stage: StageIngress, Format: "openai", Path: "/v1/chat/completions", Model: "gpt",
+			Body: []byte(`{"messages":[{"role":"user","content":"blocked"}]}`),
+		})
+		require.Nil(t, outcome.Failed)
+		require.NotNil(t, outcome.Rejected)
+		assert.Equal(t, "request_filtered", outcome.Rejected.Code)
+	})
+	t.Run("same key override after config load", func(t *testing.T) {
+		setInstances(t, "["+strings.Replace(mask, "rp-reply", "request-filter", 1)+"]")
+		override := strings.Replace(replyPlugin, "rp-reply", "request-filter", 1)
+		_, err := jsplugin.DefaultRegistry.Register(override, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister("request-filter")) })
+		check(t)
+	})
+}
+
+func BenchmarkGeminiNonStreamReplyOff(b *testing.B) {
+	mode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(mode) })
+	err := config.GlobalConfig.LoadFromDB(map[string]string{
+		request_plugin_setting.InstancesOption: `[{"id":"cm","name":"CM","plugin":"content-moderation","enabled":true,"global":true,"config":{"replies":false}}]`,
+	})
+	require.NoError(b, err)
+	b.Cleanup(func() {
+		require.NoError(b, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+	})
+	body := []byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + strings.Repeat("QUJD", 10<<20) + `"}}]}}]}`)
+	length := strconv.Itoa(len(body))
+	b.ReportAllocs()
+	for b.Loop() {
+		rec := httptest.NewRecorder()
+		rec.Body = nil // Discard bytes after the plugin layer.
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:generateContent", nil)
+		c.Set(planContextKey, NewPlan())
+		finish := Reply(c, types.RelayFormatGemini, replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini))
+		c.Writer.Header().Set("Content-Type", "application/json")
+		c.Writer.Header().Set("Content-Length", length)
+		for offset := 0; offset < len(body); offset += 32 << 10 {
+			if _, err := c.Writer.Write(body[offset:min(offset+(32<<10), len(body))]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		finish()
+	}
 }
