@@ -33,7 +33,8 @@ const IMAGE_MODELS = {
   "doubao-seedream-5-5-261028": {
     presets: ["1K", "1.5K", "2K"],
     minPixels: 921600,
-    maxPixels: 4624220,
+    maxPixels: 8294400,
+    surchargeAbovePixels: 4630000,
     maxReferenceImages: 10,
     sequential: false,
     layers: true,
@@ -187,6 +188,14 @@ const IMAGE_USAGE_SCHEMA = {
     unitLabel: IMAGE_UNIT_LABEL,
     description: { en: "Image generation unit price (above 1.5K)", zh: "图片生成单价（1.5K 以上）" },
   },
+  // A subset of images_above_1_5k. Existing expressions still charge the
+  // base rate once. New expressions add only the difference for these images.
+  images_above_2k: {
+    type: "number",
+    unit: "count",
+    unitLabel: IMAGE_UNIT_LABEL,
+    description: { en: "Image generation surcharge unit price (above 2K)", zh: "图片生成补差单价（2K 以上）" },
+  },
   // Reference images: request count at submit, usage.input_images on completion.
   // Seedream 5.0 pro charges from the second image; the expression carries that
   // rule, for example max(u("input_images") - 1, 0) * price.
@@ -220,6 +229,7 @@ function seedreamUsageSchema(profile) {
   } else {
     schema.images_above_1_5k = { ...IMAGE_USAGE_SCHEMA.images_above_1_5k, description: { en: "Image generation unit price", zh: "图片生成单价" } };
   }
+  if (profile.surchargeAbovePixels) schema.images_above_2k = IMAGE_USAGE_SCHEMA.images_above_2k;
   schema.input_images = IMAGE_USAGE_SCHEMA.input_images;
   if (profile.layers) schema.layer_decomposition = IMAGE_USAGE_SCHEMA.layer_decomposition;
   return schema;
@@ -237,6 +247,10 @@ function seedreamUsageExamples(profile) {
   else examples.push({ label: "2K · 1 张 · 2 张参考图", facts: seedreamUsageFacts(0, 1, 2, false) });
   if (profile.sequential) examples.push({ label: "2K · 4 张组图", facts: seedreamUsageFacts(0, 4, 0, false) });
   if (profile.layers) examples.push({ label: "图层拆分 · 2K 底图 + 4 层 1.5K", facts: seedreamUsageFacts(4, 1, 1, true) });
+  if (profile.surchargeAbovePixels) {
+    for (const example of examples) example.facts.images_above_2k = 0;
+    examples.push({ label: "2880×2880 · 1 张", facts: { ...seedreamUsageFacts(0, 1, 0, false), images_above_2k: 1 } });
+  }
   // Examples are complete vectors over the profile schema alone.
   const keys = Object.keys(seedreamUsageSchema(profile));
   return examples.map((example) => ({ label: example.label, facts: Object.fromEntries(keys.map((key) => [key, example.facts[key]])) }));
@@ -633,16 +647,18 @@ function convertImage(ctx) {
   const size = imageSize(body.size, profile, layered);
   if (size.size !== undefined) body.size = size.size;
   // Submit-time estimate; extractUsageOnComplete overlays the per-image tiers
-  // from data[].size and usage.input_images. Unknown output sizes (`auto`)
-  // reserve the higher tier.
+  // from data[].size and usage.input_images. Auto-sized layers are capped
+  // at 2K, so reserve the higher base tier without a surcharge.
   let imageCount = 1;
   if (layered) imageCount = layerImages;
   else if (sequential === "auto") imageCount = Math.max(1, Math.min(maxImages, 15 - images.length)); // reference + generated images ≤ 15
   const higherTier = size.pixels === null || size.pixels > IMAGE_TIER_MAX_PIXELS;
+  const facts = seedreamUsageFacts(higherTier ? 0 : imageCount, higherTier ? imageCount : 0, images.length, layered);
+  if (profile.surchargeAbovePixels) facts.images_above_2k = size.pixels > profile.surchargeAbovePixels ? imageCount : 0;
   return {
     body: body,
     action: images.length ? "image_to_image" : "text_to_image",
-    facts: seedreamUsageFacts(higherTier ? 0 : imageCount, higherTier ? imageCount : 0, images.length, layered),
+    facts: facts,
   };
 }
 
@@ -688,6 +704,7 @@ function imageUsage(body, profile) {
   if (hasLowerImageTier(profile)) {
     let lower = 0,
       higher = 0,
+      above2k = 0,
       sized = true;
     for (const item of payloads) {
       const dims = imageSizePixels(item.size);
@@ -697,10 +714,12 @@ function imageUsage(body, profile) {
       }
       if (dims.pixels > IMAGE_TIER_MAX_PIXELS) higher += 1;
       else lower += 1;
+      if (profile.surchargeAbovePixels && dims.pixels > profile.surchargeAbovePixels) above2k += 1;
     }
     if (sized) {
       facts.images_up_to_1_5k = lower;
       facts.images_above_1_5k = higher;
+      if (profile.surchargeAbovePixels) facts.images_above_2k = above2k;
     }
   } else {
     facts.images_above_1_5k = payloads.length;

@@ -237,13 +237,19 @@ func TestDoubaoImageSubmission(t *testing.T) {
 			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(17), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.5 generates a transparent image from text", "doubao-seedream-5-5-261028",
 			map[string]any{"prompt": "a glass cat", "background": "transparent", "size": "1K"},
-			"text_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(1)})},
+			"text_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(1), "images_above_2k": float64(0)})},
+		{"5.5 charges no surcharge at 4.63 megapixels", "doubao-seedream-5-5-261028",
+			map[string]any{"prompt": "a poster", "size": "2315x2000"},
+			"text_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(1), "images_above_2k": float64(0)})},
+		{"5.5 reserves the high tier and surcharge at the pixel ceiling", "doubao-seedream-5-5-261028",
+			map[string]any{"prompt": "a poster", "size": "2880x2880"},
+			"text_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(1), "images_above_2k": float64(1)})},
 		{"5.5 layer decomposition reserves the default max_images", "doubao-seedream-5-5-261028",
 			map[string]any{"image": reference, "layer_decomposition": true},
-			"image_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(30), "input_images": float64(1), "layer_decomposition": true})},
+			"image_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(30), "images_above_2k": float64(0), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.5 layer decomposition reserves the requested max_images", "doubao-seedream-5-5-261028",
 			map[string]any{"image": reference, "layer_decomposition": true, "size": "1K", "layer_decomposition_options": map[string]any{"max_images": 100}},
-			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(100), "input_images": float64(1), "layer_decomposition": true})},
+			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(100), "images_above_2k": float64(0), "input_images": float64(1), "layer_decomposition": true})},
 		{"endpoint ids use the permissive profile", "ep-20260918-seedream",
 			map[string]any{"prompt": "a cat", "size": "4K", "sequential_image_generation": "auto"},
 			"text_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(15)})},
@@ -286,6 +292,7 @@ func TestDoubaoImageSubmission(t *testing.T) {
 			{"1K image with two reference images", "doubao-seedream-5-0-pro-260628", map[string]any{"prompt": "a cat", "image": []any{reference, "https://cdn.example/second.png"}, "size": "1K"}, 1},
 			{"group generation", "doubao-seedream-5-0-lite-260128", map[string]any{"prompt": "a brand kit", "image": reference, "size": "2K", "sequential_image_generation": "auto", "sequential_image_generation_options": map[string]any{"max_images": 4}}, 4},
 			{"layer decomposition", "doubao-seedream-5-0-pro-260628", map[string]any{"image": reference, "layer_decomposition": true, "size": "auto"}, 17},
+			{"5.5 above 2K still counts once", "doubao-seedream-5-5-261028", map[string]any{"prompt": "a skyline", "size": "3840x2160"}, 1},
 		} {
 			request := map[string]any{"model": tc.model}
 			maps.Copy(request, tc.body)
@@ -311,7 +318,7 @@ func TestDoubaoImageSubmission(t *testing.T) {
 		layered := []string{"images_up_to_1_5k", "images_above_1_5k", "input_images", "layer_decomposition"}
 		oneTier := []string{"images_above_1_5k", "input_images"}
 		for name, usageKeys := range map[string][]string{
-			"doubao-seedream-5-5-261028":       layered,
+			"doubao-seedream-5-5-261028":       append([]string{"images_above_2k"}, layered...),
 			"doubao-seedream-5-0-pro-260628":   layered,
 			"doubao-seedream-5-0-flash-260915": layered,
 			"doubao-seedream-5-0-lite-260128":  oneTier,
@@ -604,6 +611,8 @@ func TestDoubaoImageValidation(t *testing.T) {
 		{"size must be a string", v40, map[string]any{"prompt": "a cat", "size": 2048}, "size must be a string"},
 		{"presets follow the model", v45, map[string]any{"prompt": "a cat", "size": "1K"}, "size must be one of 2K, 4K"},
 		{"5.0 flash tops out at 2K", flash, map[string]any{"prompt": "a cat", "size": "4K"}, "size must be one of 1K, 1.5K, 2K"},
+		{"5.5 exceeds the pixel ceiling", "doubao-seedream-5-5-261028", map[string]any{"prompt": "a cat", "size": "2881x2880"}, "outside the model's pixel"},
+		{"5.0 pro keeps its pixel ceiling", pro, map[string]any{"prompt": "a cat", "size": "2315x2000"}, "outside the model's pixel"},
 		{"pixel sizes follow the model", v45, map[string]any{"prompt": "a cat", "size": "1500x1500"}, "outside the model's pixel"},
 		{"aspect ratios are bounded", v40, map[string]any{"prompt": "a cat", "size": "8192x480"}, "outside the model's pixel"},
 		{"layer decomposition needs one image", pro, map[string]any{"layer_decomposition": true}, "requires exactly one input image"},
@@ -774,6 +783,32 @@ func TestDoubaoImageResults(t *testing.T) {
 		immediate := parseResponse(t, pro, request, layerBody)
 		assert.Equal(t, "SUCCESS", immediate.Status)
 		assert.Equal(t, map[string]any{"images_up_to_1_5k": float64(1), "images_above_1_5k": float64(2), "input_images": float64(1)}, immediate.UsageFacts)
+	})
+
+	t.Run("5.5 settles the surcharge on actual sizes without losing the old output count", func(t *testing.T) {
+		const model = "doubao-seedream-5-5-261028"
+		const oldPrice = `tier("image", u("images_up_to_1_5k") * 2 + u("images_above_1_5k") * 3)`
+		const newPrice = `tier("image", u("images_up_to_1_5k") * 2 + u("images_above_1_5k") * 3 + u("images_above_2k") * 4)`
+		for _, tc := range []struct {
+			requested, delivered string
+			wantOld, wantNew     float64
+		}{
+			{"2K", "2316x2000", 3, 7},
+			{"2880x2880", "2315x2000", 3, 3},
+			{"2880x2880", "1024x1024", 2, 2},
+			{"2880x2880", "", 3, 7},
+		} {
+			request := map[string]any{"model": model, "prompt": "a poster", "size": tc.requested}
+			_, facts, _ := submitDoubaoImage(t, plugin, "text_to_image", request)
+			payload := map[string]any{"data": []any{map[string]any{"url": first, "size": tc.delivered}}, "usage": map[string]any{"generated_images": 1}}
+			immediate := parseResponse(t, model, request, payload)
+			maps.Copy(facts, immediate.UsageFacts)
+			for expr, want := range map[string]float64{oldPrice: tc.wantOld, newPrice: tc.wantNew} {
+				cost, _, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
+				require.NoError(t, err)
+				assert.Equal(t, want, cost, "%s -> %s: %s", tc.requested, tc.delivered, expr)
+			}
+		}
 	})
 
 	t.Run("reference images settle from usage.input_images", func(t *testing.T) {
