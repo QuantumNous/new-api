@@ -26,6 +26,7 @@ import type {
   SearchApiKeysParams,
   ApiKeyFormData,
   TokenAutoGroupsConfig,
+  SharedUser,
 } from './types'
 
 // ============================================================================
@@ -123,5 +124,36 @@ export async function fetchTokenKeysBatch(ids: number[]): Promise<{
   data?: { keys: Record<number, string> }
 }> {
   const res = await api.post('/api/token/batch/keys', { ids })
+  return res.data
+}
+
+// ============================================================================
+// Shared API Keys (read-only consumer view)
+// ============================================================================
+
+// Get API keys other users have shared with the current user
+export async function getSharedApiKeys(
+  params: GetApiKeysParams = {}
+): Promise<GetApiKeysResponse> {
+  const { p = 1, size = 10 } = params
+  const res = await api.get(`/api/token/shared?p=${p}&size=${size}`)
+  return res.data
+}
+
+// Fetch the real (unmasked) key of a token shared with the current user
+export async function fetchSharedTokenKey(
+  id: number
+): Promise<{ success: boolean; message?: string; data?: { key: string } }> {
+  const res = await api.post(`/api/token/shared/${id}/key`)
+  return res.data
+}
+
+// Search enabled users that can be designated as a read-only consumer
+export async function searchShareableUsers(
+  keyword: string
+): Promise<ApiResponse<SharedUser[]>> {
+  const res = await api.get(
+    `/api/token/share/users?keyword=${encodeURIComponent(keyword)}`
+  )
   return res.data
 }

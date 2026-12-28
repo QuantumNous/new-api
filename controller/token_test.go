@@ -107,7 +107,7 @@ func openTokenControllerTestDB(t *testing.T) *gorm.DB {
 func migrateTokenControllerTestDB(t *testing.T, db *gorm.DB) {
 	t.Helper()
 
-	if err := db.AutoMigrate(&model.Token{}); err != nil {
+	if err := db.AutoMigrate(&model.Token{}, &model.TokenShare{}); err != nil {
 		t.Fatalf("failed to migrate token table: %v", err)
 	}
 }
@@ -117,6 +117,8 @@ func setupTokenControllerTestDB(t *testing.T) *gorm.DB {
 
 	db := openTokenControllerTestDB(t)
 	migrateTokenControllerTestDB(t, db)
+	// Owner responses join users to resolve each token's shared user.
+	require.NoError(t, db.AutoMigrate(&model.User{}))
 	return db
 }
 
@@ -589,6 +591,150 @@ func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
 	}
 }
 
+func TestTokenSharingWritesRollBackOnShareFailure(t *testing.T) {
+	for _, updating := range []bool{false, true} {
+		name := "create"
+		if updating {
+			name = "update"
+		}
+		t.Run(name, func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			require.NoError(t, db.AutoMigrate(&model.User{}))
+			owner := &model.User{
+				Username: "owner", Status: common.UserStatusEnabled,
+				AffCode: "share-owner", Group: "default",
+			}
+			require.NoError(t, db.Create(owner).Error)
+			consumer := &model.User{
+				Username: "consumer", Status: common.UserStatusEnabled,
+				AffCode: "share-consumer", Group: "default",
+			}
+			require.NoError(t, db.Create(consumer).Error)
+			var token *model.Token
+			if updating {
+				token = seedToken(t, db, owner.Id, "original", "rollback-key")
+			}
+			require.NoError(t, db.Exec(`CREATE TRIGGER reject_share BEFORE INSERT ON token_shares
+				BEGIN SELECT RAISE(FAIL, 'share write failed'); END`).Error)
+
+			body := map[string]any{
+				"name": "changed", "expired_time": -1, "unlimited_quota": true,
+				"shared_user_id": consumer.Id,
+			}
+			method := http.MethodPost
+			if updating {
+				method = http.MethodPut
+				body["id"] = token.Id
+			}
+			ctx, recorder := newAuthenticatedContext(t, method, "/api/token/", body, owner.Id)
+			if updating {
+				UpdateToken(ctx)
+			} else {
+				AddToken(ctx)
+			}
+			response := decodeAPIResponse(t, recorder)
+			require.False(t, response.Success)
+			assert.Contains(t, response.Message, "share write failed")
+
+			var tokens []model.Token
+			require.NoError(t, db.Find(&tokens).Error)
+			if updating {
+				require.Len(t, tokens, 1)
+				assert.Equal(t, "original", tokens[0].Name)
+			} else {
+				assert.Empty(t, tokens)
+			}
+		})
+	}
+}
+
+func TestSharedTokenReadOnlyAccess(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	token := seedToken(t, db, 1, "shared", "shared-key-secret")
+	require.NoError(t, model.SetTokenShare(token.Id, 2))
+
+	for _, tc := range []struct {
+		name     string
+		userID   int
+		expected bool
+	}{
+		{name: "consumer", userID: 2, expected: true},
+		{name: "other user", userID: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/shared/1/key", nil, tc.userID)
+			ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(token.Id)}}
+			GetSharedTokenKey(ctx)
+			response := decodeAPIResponse(t, recorder)
+			require.Equal(t, tc.expected, response.Success)
+			if tc.expected {
+				var key tokenKeyResponse
+				require.NoError(t, common.Unmarshal(response.Data, &key))
+				assert.Equal(t, token.GetFullKey(), key.Key)
+			} else {
+				assert.NotContains(t, recorder.Body.String(), token.Key)
+			}
+		})
+	}
+
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", map[string]any{
+		"id": token.Id, "name": "hijacked", "expired_time": -1,
+		"unlimited_quota": true,
+	}, 2)
+	UpdateToken(ctx)
+	assert.False(t, decodeAPIResponse(t, recorder).Success)
+	var saved model.Token
+	require.NoError(t, db.First(&saved, token.Id).Error)
+	assert.Equal(t, "shared", saved.Name)
+}
+
+func TestTokenSharingCreateAndClear(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	owner := &model.User{
+		Username: "owner", Status: common.UserStatusEnabled,
+		AffCode: "share-owner", Group: "default",
+	}
+	require.NoError(t, db.Create(owner).Error)
+	consumer := &model.User{
+		Username: "consumer", Status: common.UserStatusEnabled,
+		AffCode: "share-consumer", Group: "default",
+	}
+	require.NoError(t, db.Create(consumer).Error)
+
+	body := map[string]any{
+		"name": "shared", "expired_time": -1, "unlimited_quota": true,
+		"shared_user_id": consumer.Id,
+	}
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, owner.Id)
+	AddToken(ctx)
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	var token model.Token
+	require.NoError(t, db.Where("name = ?", "shared").First(&token).Error)
+
+	ctx, recorder = newAuthenticatedContext(t, http.MethodGet, "/api/token/shared?p=1&size=10", nil, consumer.Id)
+	GetSharedTokens(ctx)
+	response := decodeAPIResponse(t, recorder)
+	require.True(t, response.Success)
+	var page tokenPageResponse
+	require.NoError(t, common.Unmarshal(response.Data, &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, token.GetMaskedKey(), page.Items[0].Key)
+
+	body["id"] = token.Id
+	body["shared_user_id"] = 0
+	ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, owner.Id)
+	UpdateToken(ctx)
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+
+	ctx, recorder = newAuthenticatedContext(t, http.MethodGet, "/api/token/shared?p=1&size=10", nil, consumer.Id)
+	GetSharedTokens(ctx)
+	response = decodeAPIResponse(t, recorder)
+	require.True(t, response.Success)
+	require.NoError(t, common.Unmarshal(response.Data, &page))
+	assert.Empty(t, page.Items)
+}
+
 func TestTokenAllowUserQuotaQueryOnCreateAndUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -736,7 +882,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				db, _ := newAuditTestDatabase(t, database.name, dsn)
 				model.DB = db
 				common.SetDatabaseTypes(database.typ, database.typ)
-				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}, &model.TokenShare{}))
 				// Initialize production column quoting as well as the existing audit table.
 				require.NoError(t, model.InitLogDB())
 				if separateLog {
@@ -1014,4 +1160,71 @@ func verifyAPITokenAudit(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.Token{}).Where("name = ?", "audit-down").Count(&count).Error)
 		assert.EqualValues(t, 1, count)
 	})
+}
+
+func TestDeleteSharedTokenIsAtomic(t *testing.T) {
+	for name, trigger := range map[string]string{
+		"share delete fails": `CREATE TRIGGER reject_delete BEFORE DELETE ON token_shares
+			BEGIN SELECT RAISE(FAIL, 'delete failed'); END`,
+		"token delete fails": `CREATE TRIGGER reject_delete BEFORE UPDATE OF deleted_at ON tokens
+			BEGIN SELECT RAISE(FAIL, 'delete failed'); END`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			token := seedToken(t, db, 1, "shared", "atomic-delete-key")
+			require.NoError(t, model.SetTokenShare(token.Id, 2))
+			require.NoError(t, db.Exec(trigger).Error)
+
+			require.Error(t, model.DeleteTokenById(token.Id, 1))
+
+			_, err := model.GetTokenByIds(token.Id, 1)
+			require.NoError(t, err)
+			share, err := model.GetTokenShare(token.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 2, share.UserId)
+		})
+	}
+}
+
+func TestOwnerTokenReadsFailWhenShareLookupFails(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	token := seedToken(t, db, 1, "shared", "lookup-failure-key")
+	require.NoError(t, db.Migrator().DropTable(&model.TokenShare{}))
+
+	for name, handler := range map[string]gin.HandlerFunc{
+		"detail": GetToken,
+		"list":   GetAllTokens,
+		"search": SearchTokens,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, recorder := newAuthenticatedContext(t, http.MethodGet, "/api/token/", nil, 1)
+			ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(token.Id)}}
+			handler(ctx)
+			assert.False(t, decodeAPIResponse(t, recorder).Success)
+		})
+	}
+}
+
+func TestUpdateTokenAuditSkipsShareChangeWhenPreviousShareIsUnknown(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.Create(&model.User{Id: 2, Username: "consumer", Status: common.UserStatusEnabled}).Error)
+	token := seedToken(t, db, 1, "shared", "audit-share-key")
+	require.NoError(t, model.SetTokenShare(token.Id, 2))
+	failed := false
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("fail-share-read-once", func(tx *gorm.DB) {
+		if !failed && tx.Statement.Schema != nil && tx.Statement.Schema.Table == "token_shares" {
+			failed = true
+			_ = tx.AddError(errors.New("share read failed"))
+		}
+	}))
+
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", map[string]any{
+		"id": token.Id, "name": "renamed", "expired_time": -1, "unlimited_quota": true,
+		"shared_user_id": 2,
+	}, 1)
+	UpdateToken(ctx)
+
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	require.True(t, failed)
+	assert.NotContains(t, tokenAuditParams(ctx)["changed_fields"], "shared_user")
 }
