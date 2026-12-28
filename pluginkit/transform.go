@@ -188,7 +188,6 @@ type TransformContext struct {
 	MediaReadHash string `json:"-"`
 	// keywordFields are the plugin's keywords format properties.
 	keywordFields []string
-	configSchema  *ConfigSchema
 }
 
 type TransformMedia struct {
@@ -334,7 +333,7 @@ func (p *LoadedPlugin) CallTransform(ctx context.Context, tctx TransformContext,
 		ctx = WithFetcher(ctx, nil)
 	}
 	// utils.paramOverride reads the stage from tctx.
-	p.prepareTransformContext(&tctx)
+	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(ctx, transformContextKey{}, &tctx)
 	result, effects, err := p.Engine.CallPathWithMemberJSON(callCtx, 0, "effects", tctx.Stage, nil, p.transformHookContext(&tctx), request)
 	if err != nil {
@@ -359,21 +358,13 @@ func (p *LoadedPlugin) CallReport(ctx context.Context, tctx TransformContext, re
 		return failure
 	}
 	tctx.Stage = ReportHook
-	p.prepareTransformContext(&tctx)
+	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(ctx, transformContextKey{}, &tctx)
 	if _, _, err := p.Engine.call(callCtx, callOptions{discardResult: true}, ReportHook, nil, p.transformHookContext(&tctx), RawJSON(record)); err != nil {
 		failure.classify(err)
 		return failure
 	}
 	return nil
-}
-
-func (p *LoadedPlugin) prepareTransformContext(tctx *TransformContext) {
-	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
-	tctx.configSchema = p.Meta.ConfigSchema
-	if len(tctx.keywordFields) == 0 {
-		tctx.Config = p.Meta.applyConfigDefaults(tctx.Config)
-	}
 }
 
 // transformHookContext is the ctx argument of a stage, reply or report hook.
@@ -581,7 +572,7 @@ func (p *LoadedPlugin) CallReply(ctx context.Context, tctx TransformContext, str
 		items = append(items, map[string]any{"index": output.Index, "text": output.Text, "offset": output.Offset, "final": output.Final})
 		lengths[output.Index] = UTF16Len(output.Text)
 	}
-	p.prepareTransformContext(&tctx)
+	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(ctx, transformContextKey{}, &tctx)
 	result, _, err := p.Engine.call(callCtx, callOptions{}, ReplyHook, nil, p.transformHookContext(&tctx), map[string]any{"stream": stream, "outputs": items})
 	if err != nil {

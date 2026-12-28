@@ -136,7 +136,7 @@ func ReportTask(task *model.Task) {
 			continue
 		}
 		plugin, _ := jsplugin.DefaultRegistry.GetIgnoringMasterSwitch(instances[index].Plugin)
-		if plugin == nil || !plugin.Meta.HasTransformPart() || !plugin.HookActive(jsplugin.ReportHook, instances[index].Config) {
+		if plugin == nil || !plugin.Meta.HasTransformPart() || !slices.Contains(plugin.TransformHooks(), jsplugin.ReportHook) {
 			continue
 		}
 		targets = append(targets, reportTarget{plugin: plugin, instance: &instances[index]})

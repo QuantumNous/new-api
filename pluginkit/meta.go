@@ -3,7 +3,6 @@ package pluginkit
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -114,9 +113,6 @@ type Meta struct {
 	RelayDefaultOff []bool `json:"relayDefaultOff,omitempty"`
 	// ConfigSchema is the schema of a request processing instance's config.
 	ConfigSchema *ConfigSchema `json:"configSchema,omitempty"`
-	// HookWhen maps an exported request processing hook to the top-level
-	// configSchema conditions under which the host invokes it.
-	HookWhen map[string]map[string][]json.RawMessage `json:"hookWhen,omitempty"`
 	// ChannelConfig is the schema of the plugin config of a type-61 channel
 	// bound to the plugin, stored in its settings as plugin_config.
 	ChannelConfig *ConfigSchema `json:"channelConfig,omitempty"`
@@ -137,8 +133,6 @@ type Meta struct {
 	// transformHooks are the stage hooks the plugin exports, in
 	// TransformStages order, then ReportHook. CompilePlugin sets them.
 	transformHooks []string
-	// hookWhen holds pre-parsed HookWhen conditions for fast evaluation.
-	hookWhen map[string][]hookCondition
 }
 
 // ProviderConverter is the relay converter whose request and response the
@@ -529,11 +523,11 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	value, members, err := engine.exportWithMemberJSON(context.Background(), "meta", "configSchema", "samples", "channelConfig", "hookWhen")
+	value, members, err := engine.exportWithMemberJSON(context.Background(), "meta", "configSchema", "samples", "channelConfig")
 	if err != nil {
 		return nil, err
 	}
-	configSchema, samples, channelConfig, hookWhen := members[0], members[1], members[2], members[3]
+	configSchema, samples, channelConfig := members[0], members[1], members[2]
 	meta, err := decodeMeta(value)
 	if err != nil {
 		return nil, err
@@ -576,17 +570,6 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	for _, field := range []string{"optional", "scope"} {
 		if _, present := value.(map[string]any)[field]; present && !meta.HasTransformPart() {
 			return nil, fmt.Errorf("plugin %s meta %s belongs to the request processing part; export ingress, request, outbound, egress, reply or report, or remove it", meta.Key, field)
-		}
-	}
-	if _, present := value.(map[string]any)["hookWhen"]; present {
-		if !meta.HasTransformPart() {
-			return nil, fmt.Errorf("plugin %s meta hookWhen belongs to the request processing part; export ingress, request, outbound, egress, reply or report, or remove it", meta.Key)
-		}
-		if hookWhen == nil {
-			hookWhen = []byte("null")
-		}
-		if meta.HookWhen, meta.hookWhen, err = decodeHookWhen(hookWhen, meta.transformHooks, meta.ConfigSchema); err != nil {
-			return nil, err
 		}
 	}
 	if engine.HasExport("validateConfig") {
@@ -937,33 +920,6 @@ func cloneMeta(meta Meta) Meta {
 	meta.Relay = cloneRelayRoutes(meta.Relay)
 	meta.RelayDefaultOff = slices.Clone(meta.RelayDefaultOff)
 	meta.transformHooks = slices.Clone(meta.transformHooks)
-	if meta.HookWhen != nil {
-		hookWhen := make(map[string]map[string][]json.RawMessage, len(meta.HookWhen))
-		for hook, conds := range meta.HookWhen {
-			copied := make(map[string][]json.RawMessage, len(conds))
-			for prop, vals := range conds {
-				values := make([]json.RawMessage, len(vals))
-				for i, value := range vals {
-					values[i] = slices.Clone(value)
-				}
-				copied[prop] = values
-			}
-			hookWhen[hook] = copied
-		}
-		meta.HookWhen = hookWhen
-	}
-	if meta.hookWhen != nil {
-		compiled := make(map[string][]hookCondition, len(meta.hookWhen))
-		for hook, conds := range meta.hookWhen {
-			copied := make([]hookCondition, len(conds))
-			for i, cond := range conds {
-				cond.values = slices.Clone(cond.values)
-				copied[i] = cond
-			}
-			compiled[hook] = copied
-		}
-		meta.hookWhen = compiled
-	}
 	meta.Samples = slices.Clone(meta.Samples)
 	for index := range meta.Samples {
 		meta.Samples[index].Name = maps.Clone(meta.Samples[index].Name)
@@ -1029,7 +985,7 @@ func (e *UnknownMetaFieldError) Error() string {
 var metaFields = []string{
 	"requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon",
 	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "upstreams", "earlyNativeError",
-	"routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "hookWhen", "optional",
+	"routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
 	"scope", "samples", "channelConfig", "keyHint",
 }
 

@@ -1,7 +1,6 @@
 package pluginkit
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/MoeForge/moejs"
 	goahocorasick "github.com/anknown/ahocorasick"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // maxKeywordMatches bounds the keywords one utils.keywords call returns.
@@ -147,7 +148,6 @@ func (m *keywordMatcher) find(text string, limit int) []string {
 type instanceKeywords struct {
 	config *byte
 	length int
-	schema *ConfigSchema
 	fields []string
 	lists  map[string]*keywordList
 	view   json.RawMessage
@@ -171,7 +171,7 @@ var keywordConfigCount atomic.Int64
 
 // instanceKeywordsOf returns the keywords of tctx's instance config for the
 // keywords fields of its plugin.
-func instanceKeywordsOf(pluginKey string, schema *ConfigSchema, tctx *TransformContext) *instanceKeywords {
+func instanceKeywordsOf(pluginKey string, tctx *TransformContext) *instanceKeywords {
 	fields := tctx.keywordFields
 	config := tctx.Config
 	key := keywordConfigKey{plugin: pluginKey, instance: tctx.Instance.ID}
@@ -179,44 +179,28 @@ func instanceKeywordsOf(pluginKey string, schema *ConfigSchema, tctx *TransformC
 	if tctx.Instance.ID != "" {
 		if cached, ok := keywordConfigs.Load(key); ok {
 			previous = cached.(*instanceKeywords)
-			if previous.config == unsafe.SliceData(config) && previous.length == len(config) && previous.schema == schema && slices.Equal(previous.fields, fields) {
+			if previous.config == unsafe.SliceData(config) && previous.length == len(config) && slices.Equal(previous.fields, fields) {
 				return previous
 			}
 		}
 	}
-	effective := schema.applyDefaults(config)
-	entry := &instanceKeywords{config: unsafe.SliceData(config), length: len(config), schema: schema, fields: fields, lists: make(map[string]*keywordList, len(fields)), view: effective}
-	var members map[string]json.RawMessage
-	if err := unmarshalJSON(effective, &members); err == nil && members != nil {
-		edited := false
-		for _, field := range fields {
-			rawVal, present := members[field]
-			if !present {
-				continue
-			}
-			trimmed := bytes.TrimSpace(rawVal)
-			if len(trimmed) == 0 || trimmed[0] != '"' {
-				continue
-			}
-			var text string
-			if err := unmarshalJSON(trimmed, &text); err != nil {
-				continue
-			}
-			hash := sha256.Sum256([]byte(text))
-			var list *keywordList
-			if previous != nil && previous.lists[field] != nil && previous.lists[field].hash == hash {
-				list = previous.lists[field]
-			} else {
-				list = newKeywordList(text, hash)
-			}
-			entry.lists[field] = list
-			members[field] = json.RawMessage(fmt.Sprintf(`{"count":%d,"longest":%d}`, len(list.words), list.longest))
-			edited = true
+	entry := &instanceKeywords{config: unsafe.SliceData(config), length: len(config), fields: fields, lists: make(map[string]*keywordList, len(fields)), view: config}
+	for _, field := range fields {
+		value := gjson.GetBytes(config, gjson.Escape(field))
+		if value.Type != gjson.String {
+			continue
 		}
-		if edited {
-			if view, err := marshalJSON(members); err == nil {
-				entry.view = view
-			}
+		hash := sha256.Sum256([]byte(value.Str))
+		list := (*keywordList)(nil)
+		if previous != nil && previous.lists[field] != nil && previous.lists[field].hash == hash {
+			list = previous.lists[field]
+		} else {
+			list = newKeywordList(value.Str, hash)
+		}
+		entry.lists[field] = list
+		summary := fmt.Sprintf(`{"count":%d,"longest":%d}`, len(list.words), list.longest)
+		if view, err := sjson.SetRawBytes(entry.view, gjson.Escape(field), []byte(summary)); err == nil {
+			entry.view = view
 		}
 	}
 	if tctx.Instance.ID != "" {
@@ -233,13 +217,10 @@ func instanceKeywordsOf(pluginKey string, schema *ConfigSchema, tctx *TransformC
 // read as {count, longest}, the number of keywords and the UTF-16 length of
 // the longest.
 func (p *LoadedPlugin) hookConfig(tctx *TransformContext) json.RawMessage {
-	if len(tctx.keywordFields) == 0 {
+	if len(tctx.keywordFields) == 0 || len(tctx.Config) == 0 {
 		return tctx.Config
 	}
-	if len(tctx.Config) == 0 && !p.Meta.ConfigSchema.hasDefaults() {
-		return tctx.Config
-	}
-	return instanceKeywordsOf(p.Engine.key, p.Meta.ConfigSchema, tctx).view
+	return instanceKeywordsOf(p.Engine.key, tctx).view
 }
 
 // keywords is utils.keywords(field, text, {caseSensitive?}): the distinct
@@ -274,7 +255,7 @@ func (c *runtimeCall) keywords(r *moejs.Realm, fieldArgument, textArgument, opti
 		caseSensitive = value.IsTrue()
 	}
 	var found []string
-	if list := instanceKeywordsOf(c.engine.key, c.transform.configSchema, c.transform).lists[field]; list != nil {
+	if list := instanceKeywordsOf(c.engine.key, c.transform).lists[field]; list != nil {
 		found = list.matcher(caseSensitive).find(text, maxKeywordMatches)
 	}
 	items := make([]moejs.Value, len(found))

@@ -35,6 +35,9 @@ type Instance struct {
 	Groups  []string        `json:"groups"`
 	Models  []string        `json:"models"`
 	Config  json.RawMessage `json:"config"`
+	// Derived on config load. Reading it on every request would scan the
+	// whole keyword list just to decide whether to buffer a reply.
+	BuiltinReplyOff bool `json:"-"`
 	// Only this exact plugin source may read inline Base64 in this instance.
 	MediaReadHash string `json:"media_read_hash,omitempty"`
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
@@ -63,8 +66,19 @@ func (list *Instances) UnmarshalJSON(data []byte) error {
 	if err := common.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	// Lists saved before models existed read as every model.
 	for index := range decoded {
+		// Only these built-ins pass every reply unless explicitly enabled.
+		// Leave unrecognized configurations to the plugin.
+		switch decoded[index].Plugin {
+		case "content-moderation", "request-filter", "request-redact":
+			raw := decoded[index].Config
+			var fields map[string]json.RawMessage
+			if len(raw) == 0 || (common.Unmarshal(raw, &fields) == nil && fields != nil) {
+				flag, present := fields["replies"]
+				decoded[index].BuiltinReplyOff = !present || string(flag) == "false"
+			}
+		}
+		// Lists saved before models existed read as every model.
 		if decoded[index].Models == nil {
 			decoded[index].Models = []string{}
 		}

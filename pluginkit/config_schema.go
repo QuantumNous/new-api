@@ -18,15 +18,6 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// hookCondition is a pre-parsed top-level scalar condition from meta.hookWhen.
-type hookCondition struct {
-	property     string
-	fieldType    string
-	hasDefault   bool
-	defaultValue any
-	values       []any
-}
-
 const (
 	// maxConfigSchemaDepth bounds the nesting of meta.configSchema: a
 	// top-level property is level 1, and items and nested properties add a
@@ -117,11 +108,7 @@ func (m Meta) ConfigSchemaJSON() json.RawMessage {
 // non-empty url format value of an instance config: the hosts utils.fetch may
 // address besides meta.allowedHosts. config is a validated config.
 func (p *LoadedPlugin) ConfigURLHosts(config json.RawMessage) []string {
-	if p.Meta.ConfigSchema == nil {
-		return nil
-	}
-	config = p.Meta.applyConfigDefaults(config)
-	if len(config) == 0 {
+	if p.Meta.ConfigSchema == nil || len(config) == 0 {
 		return nil
 	}
 	var value any
@@ -200,7 +187,7 @@ func (p *LoadedPlugin) ValidateConfig(config json.RawMessage) (json.RawMessage, 
 	// utils.paramOverride throw in it. It reads keywords fields as hooks do.
 	hookConfig := validated
 	if fields := p.Meta.ConfigSchema.KeywordFields(); len(fields) > 0 {
-		hookConfig = instanceKeywordsOf(p.Engine.key, p.Meta.ConfigSchema, &TransformContext{Config: validated, keywordFields: fields}).view
+		hookConfig = instanceKeywordsOf(p.Engine.key, &TransformContext{Config: validated, keywordFields: fields}).view
 	}
 	if _, err := p.Engine.Call(context.Background(), "validateConfig", RawJSON(hookConfig)); err != nil {
 		var hookErr *HookError
@@ -733,11 +720,6 @@ func (f *configField) checkValue(raw string, path string) error {
 	if err := unmarshalJSONString(raw, &value); err != nil {
 		return fmt.Errorf("%s must be JSON", path)
 	}
-	if f.Type == "integer" {
-		if _, ok := parseExactConfigInteger(json.RawMessage(raw)); !ok {
-			return fmt.Errorf("%s must be an integer", path)
-		}
-	}
 	_, err := f.validate(value, path)
 	return err
 }
@@ -751,35 +733,20 @@ func (p configProperties) has(name string) bool {
 // and maps to a value or a non-empty list of distinct values that property
 // accepts. Every value comes back as a list.
 func (p configProperties) decodeVisibleWhen(name string, condition gjson.Result, subject string) (map[string][]json.RawMessage, error) {
-	raw, _, err := decodeConditionObject(p, name, condition, subject, false, false)
-	return raw, err
-}
-
-func decodeConditionObject(p configProperties, excludeName string, condition gjson.Result, subject string, rejectKeywords, compile bool) (map[string][]json.RawMessage, []hookCondition, error) {
 	members := condition.Map()
 	if !condition.IsObject() || len(members) == 0 {
-		return nil, nil, fmt.Errorf("%s must be a non-empty object", subject)
+		return nil, fmt.Errorf("%s must be a non-empty object", subject)
 	}
-	normalized := make(map[string][]json.RawMessage, len(members))
-	var compiled []hookCondition
-	if compile {
-		compiled = make([]hookCondition, 0, len(members))
-	}
+	visibleWhen := make(map[string][]json.RawMessage, len(members))
 	for _, siblingName := range slices.Sorted(maps.Keys(members)) {
 		siblingSubject := subject + "." + siblingName
 		index := slices.IndexFunc(p, func(property configProperty) bool { return property.name == siblingName })
-		if (excludeName != "" && siblingName == excludeName) || index < 0 {
-			if excludeName != "" {
-				return nil, nil, fmt.Errorf("%s must name another property of the same object", siblingSubject)
-			}
-			return nil, nil, fmt.Errorf("%s must name a top-level property of configSchema", siblingSubject)
+		if siblingName == name || index < 0 {
+			return nil, fmt.Errorf("%s must name another property of the same object", siblingSubject)
 		}
 		sibling := p[index].field
 		if !slices.Contains([]string{"string", "number", "integer", "boolean"}, sibling.Type) {
-			return nil, nil, fmt.Errorf("%s must name a property of type string, number, integer or boolean", siblingSubject)
-		}
-		if rejectKeywords && sibling.Format == "keywords" {
-			return nil, nil, fmt.Errorf("%s must not reference a keywords property", siblingSubject)
+			return nil, fmt.Errorf("%s must name a property of type string, number, integer or boolean", siblingSubject)
 		}
 		member := members[siblingName]
 		values := []gjson.Result{member}
@@ -787,19 +754,7 @@ func decodeConditionObject(p configProperties, excludeName string, condition gjs
 			values = member.Array()
 		}
 		if len(values) == 0 {
-			return nil, nil, fmt.Errorf("%s must be a value or a non-empty array of values", siblingSubject)
-		}
-		var cond hookCondition
-		if compile {
-			cond = hookCondition{property: siblingName, fieldType: sibling.Type}
-			if sibling.Default != nil {
-				var defaultValue any
-				if err := unmarshalJSON(sibling.Default, &defaultValue); err != nil {
-					return nil, nil, fmt.Errorf("%s default must be valid JSON", siblingSubject)
-				}
-				cond.hasDefault = true
-				cond.defaultValue = defaultValue
-			}
+			return nil, fmt.Errorf("%s must be a value or a non-empty array of values", siblingSubject)
 		}
 		var seen []any
 		for position, value := range values {
@@ -809,294 +764,16 @@ func decodeConditionObject(p configProperties, excludeName string, condition gjs
 			}
 			// The check rejects arrays and objects, which seen could not compare.
 			if err := sibling.checkValue(value.Raw, valueSubject); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if slices.Contains(seen, value.Value()) {
-				return nil, nil, fmt.Errorf("%s values must be unique", siblingSubject)
+				return nil, fmt.Errorf("%s values must be unique", siblingSubject)
 			}
 			seen = append(seen, value.Value())
-			normalized[siblingName] = append(normalized[siblingName], json.RawMessage(value.Raw))
-		}
-		if compile {
-			cond.values = seen
-			compiled = append(compiled, cond)
+			visibleWhen[siblingName] = append(visibleWhen[siblingName], json.RawMessage(value.Raw))
 		}
 	}
-	return normalized, compiled, nil
-}
-
-func decodeHookWhen(raw json.RawMessage, hooks []string, schema *ConfigSchema) (map[string]map[string][]json.RawMessage, map[string][]hookCondition, error) {
-	parsed := gjson.ParseBytes(raw)
-	members := parsed.Map()
-	if !parsed.IsObject() || len(members) == 0 {
-		return nil, nil, fmt.Errorf("plugin meta hookWhen must be a non-empty object")
-	}
-	if schema == nil || schema.root == nil || schema.root.Properties == nil {
-		return nil, nil, fmt.Errorf("plugin meta hookWhen requires meta configSchema")
-	}
-	normalized := make(map[string]map[string][]json.RawMessage, len(members))
-	compiled := make(map[string][]hookCondition, len(members))
-	for _, hookName := range slices.Sorted(maps.Keys(members)) {
-		if !slices.Contains(hooks, hookName) {
-			return nil, nil, fmt.Errorf("plugin meta hookWhen.%s names unexported hook %q", hookName, hookName)
-		}
-		rawCond, conds, err := decodeConditionObject(*schema.root.Properties, "", members[hookName], "meta.hookWhen."+hookName, true, true)
-		if err != nil {
-			return nil, nil, err
-		}
-		normalized[hookName] = rawCond
-		compiled[hookName] = conds
-	}
-	return normalized, compiled, nil
-}
-
-// parseExactConfigInteger validates a raw JSON token as an exact integer
-// within [-maxConfigInteger, maxConfigInteger] before converting to float64,
-// avoiding precision loss on values such as 2^53 + 1.
-func parseExactConfigInteger(raw json.RawMessage) (float64, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
-		return 0, false
-	}
-	var num float64
-	if err := unmarshalJSON(trimmed, &num); err != nil {
-		return 0, false
-	}
-	s := string(trimmed)
-	neg := false
-	if after, found := strings.CutPrefix(s, "-"); found {
-		neg = true
-		s = after
-	}
-	mantissa := s
-	var expStr string
-	hasExp := false
-	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
-		mantissa, expStr, hasExp = s[:idx], s[idx+1:], true
-	}
-	intPart, fracPart, _ := strings.Cut(mantissa, ".")
-	intPart = strings.TrimLeft(intPart, "0")
-	fracPart = strings.TrimRight(fracPart, "0")
-	digits := strings.TrimLeft(intPart+fracPart, "0")
-	if digits == "" {
-		return 0, true
-	}
-	var exp int64
-	if hasExp {
-		parsedExp, err := strconv.ParseInt(expStr, 10, 64)
-		if err != nil || parsedExp > math.MaxInt64/2 || parsedExp < math.MinInt64/2 {
-			return 0, false
-		}
-		exp = parsedExp
-	}
-	shift := exp - int64(len(fracPart))
-	for strings.HasSuffix(digits, "0") {
-		digits = digits[:len(digits)-1]
-		shift++
-	}
-	if shift < 0 || int64(len(digits))+shift > 16 {
-		return 0, false
-	}
-	val, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	for range shift {
-		val *= 10
-	}
-	if val > maxConfigInteger {
-		return 0, false
-	}
-	if neg {
-		val = -val
-	}
-	return float64(val), true
-}
-
-func (s *ConfigSchema) hasDefaults() bool {
-	if s == nil || s.root == nil {
-		return false
-	}
-	return s.root.hasDefaults()
-}
-
-func (f *configField) hasDefaults() bool {
-	if f == nil {
-		return false
-	}
-	if len(f.Default) > 0 {
-		return true
-	}
-	if f.Properties != nil {
-		for _, property := range *f.Properties {
-			if property.field.hasDefaults() {
-				return true
-			}
-		}
-	}
-	return f.Items.hasDefaults()
-}
-
-func (f *configField) applyDefaults(raw json.RawMessage) (json.RawMessage, bool) {
-	if f == nil {
-		return raw, false
-	}
-	switch f.Type {
-	case "object":
-		if f.Properties == nil {
-			return raw, false
-		}
-		var members map[string]json.RawMessage
-		if err := unmarshalJSON(raw, &members); err != nil || members == nil {
-			return raw, false
-		}
-		edited := false
-		for _, property := range *f.Properties {
-			if existing, present := members[property.name]; present {
-				if nested, changed := property.field.applyDefaults(existing); changed {
-					members[property.name] = nested
-					edited = true
-				}
-				continue
-			}
-			if len(property.field.Default) == 0 {
-				continue
-			}
-			value := property.field.Default
-			if nested, changed := property.field.applyDefaults(value); changed {
-				value = nested
-			}
-			members[property.name] = value
-			edited = true
-		}
-		if !edited {
-			return raw, false
-		}
-		updated, err := marshalJSON(members)
-		if err != nil {
-			return raw, false
-		}
-		return updated, true
-	case "array":
-		if f.Items == nil {
-			return raw, false
-		}
-		var items []json.RawMessage
-		if err := unmarshalJSON(raw, &items); err != nil || items == nil {
-			return raw, false
-		}
-		edited := false
-		for i := range items {
-			if nested, changed := f.Items.applyDefaults(items[i]); changed {
-				items[i] = nested
-				edited = true
-			}
-		}
-		if !edited {
-			return raw, false
-		}
-		updated, err := marshalJSON(items)
-		if err != nil {
-			return raw, false
-		}
-		return updated, true
-	default:
-		return raw, false
-	}
-}
-
-// applyDefaults fills absent schema defaults recursively across objects and
-// arrays without mutating config. When no default applies, or when config is
-// malformed or not a JSON object, config is returned unchanged so runtime
-// hooks and ConfigURLHosts observe the same defaults as ValidateConfig.
-func (s *ConfigSchema) applyDefaults(config json.RawMessage) json.RawMessage {
-	if !s.hasDefaults() {
-		return config
-	}
-	raw := config
-	if len(bytes.TrimSpace(raw)) == 0 {
-		raw = json.RawMessage("{}")
-	}
-	updated, changed := s.root.applyDefaults(raw)
-	if !changed {
-		return config
-	}
-	return updated
-}
-
-func (m Meta) applyConfigDefaults(config json.RawMessage) json.RawMessage {
-	return m.ConfigSchema.applyDefaults(config)
-}
-
-// HookActive reports whether hook is exported and active for config under
-// meta.hookWhen. Malformed configs or values whose scalar type does not match
-// the schema fail safe and return true so policy hooks are not skipped.
-func (m Meta) HookActive(hook string, config json.RawMessage) bool {
-	if !slices.Contains(m.transformHooks, hook) {
-		return false
-	}
-	conds := m.hookWhen[hook]
-	if len(conds) == 0 {
-		return true
-	}
-	if len(bytes.TrimSpace(config)) == 0 {
-		config = json.RawMessage("{}")
-	}
-	var members map[string]json.RawMessage
-	if err := unmarshalJSON(config, &members); err != nil || members == nil {
-		return true
-	}
-	matched := true
-	for _, cond := range conds {
-		var value any
-		rawVal, present := members[cond.property]
-		if present {
-			if cond.fieldType == "integer" {
-				intVal, ok := parseExactConfigInteger(rawVal)
-				if !ok {
-					return true
-				}
-				value = intVal
-			} else {
-				var decoded any
-				if err := unmarshalJSON(rawVal, &decoded); err != nil {
-					return true
-				}
-				var valid bool
-				switch cond.fieldType {
-				case "string":
-					_, valid = decoded.(string)
-				case "boolean":
-					_, valid = decoded.(bool)
-				case "number":
-					_, valid = decoded.(float64)
-				}
-				if !valid {
-					return true
-				}
-				value = decoded
-			}
-		} else {
-			if !cond.hasDefault {
-				matched = false
-				continue
-			}
-			value = cond.defaultValue
-		}
-		if !slices.Contains(cond.values, value) {
-			matched = false
-		}
-	}
-	return matched
-}
-
-// HookActive reports whether hook is exported and active for config under
-// meta.hookWhen.
-func (p *LoadedPlugin) HookActive(hook string, config json.RawMessage) bool {
-	if p == nil {
-		return false
-	}
-	return p.Meta.HookActive(hook, config)
+	return visibleWhen, nil
 }
 
 // validate checks a decoded config value against the field and returns it

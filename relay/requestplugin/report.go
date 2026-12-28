@@ -239,7 +239,7 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 	}
 	var targets []reportTarget
 	for _, instance := range plan.scope(jsplugin.ReportHook, call.Group, call.Model, call.channelType(), call.Bound) {
-		if plugin := plan.plugins[instance.Plugin]; plugin != nil {
+		if plugin := plan.plugins[instance.Plugin]; plugin != nil && slices.Contains(plugin.TransformHooks(), jsplugin.ReportHook) {
 			targets = append(targets, reportTarget{plugin: plugin, instance: instance})
 		}
 	}

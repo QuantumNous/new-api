@@ -123,39 +123,6 @@ func TestKeywordsTenThousandOnALargePrompt(t *testing.T) {
 		len(prompt), first, perCall, search, searchAllocs)
 }
 
-func TestKeywordsLegacyConfigCacheReuseWithDefaults(t *testing.T) {
-	const src = `export const meta = {
-  apiVersion: 1, key: "rp-keywords-legacy", name: "KeywordsLegacy", version: "1.0.0", author: {name: "Test"},
-  configSchema: {type: "object", properties: {
-    words: {type: "string", format: "keywords", title: "Words"},
-    replies: {type: "boolean", title: "Replies", default: false}
-  }}
-};
-export function ingress(ctx, req) {
-  return {action: "continue", effects: [{replies: ctx.config.replies, count: ctx.config.words.count, found: utils.keywords("words", req.body.text)}]};
-}`
-	plugin, err := CompilePlugin(src, Options{})
-	require.NoError(t, err)
-	legacy := json.RawMessage(`{"words":"alpha\nbeta"}`)
-	tctx := TransformContext{Stage: "ingress", Instance: TransformInstance{ID: "rp_legacy_kw"}, Config: legacy}
-	res1, err := plugin.CallTransform(context.Background(), tctx, TransformRequest{Body: json.RawMessage(`{"text":"alpha"}`)})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"replies":false,"count":2,"found":["alpha"]}`, gjson.ParseBytes(res1.Effects).Get("0").Raw)
-	entry1, ok := keywordConfigs.Load(keywordConfigKey{plugin: "rp-keywords-legacy", instance: "rp_legacy_kw"})
-	require.True(t, ok)
-
-	res2, err := plugin.CallTransform(context.Background(), tctx, TransformRequest{Body: json.RawMessage(`{"text":"beta"}`)})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"replies":false,"count":2,"found":["beta"]}`, gjson.ParseBytes(res2.Effects).Get("0").Raw)
-	entry2, ok := keywordConfigs.Load(keywordConfigKey{plugin: "rp-keywords-legacy", instance: "rp_legacy_kw"})
-	require.True(t, ok)
-	assert.Same(t, entry1, entry2, "legacy config needing defaults should reuse cached entry by original slice identity")
-	assert.JSONEq(t, `{"words":{"count":2,"longest":5},"replies":false}`, string(entry1.(*instanceKeywords).view))
-
-	hookCtx := &TransformContext{Instance: TransformInstance{ID: "rp_legacy_kw"}, Config: legacy, keywordFields: plugin.Meta.ConfigSchema.KeywordFields()}
-	assert.Zero(t, testing.AllocsPerRun(100, func() { _ = plugin.hookConfig(hookCtx) }))
-}
-
 // A search stops once it has found the limit of keywords: the text after
 // them is not searched, however often the keywords repeat in it. A keyword
 // across the end of a search chunk is found.
