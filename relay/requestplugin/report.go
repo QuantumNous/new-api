@@ -348,7 +348,7 @@ func (job *reportJob) run() {
 	} else {
 		record.RequestPlugins = relaycommon.CapRequestPluginRecord(record.RequestPlugins)
 	}
-	if job.body != nil && gjson.ValidBytes(job.body) {
+	if job.body != nil && common.Valid(job.body) {
 		view, media := scanMedia(job.body)
 		record.Request.Body = view
 		for index, item := range media {
