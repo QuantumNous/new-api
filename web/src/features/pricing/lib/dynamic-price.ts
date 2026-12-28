@@ -318,7 +318,7 @@ export function getDynamicPriceEntries(
       if (!Number.isFinite(value) || value < 0 || !definition.unit) return []
       return [
         {
-          key: field,
+          key: `usage:${field}`,
           field,
           label: field,
           shortLabel: field,
@@ -443,6 +443,20 @@ export function getDynamicPricingSummary(
         })
       }
     }
+    // Zero charges have no display entry. Include those providers in an
+    // existing range, but do not turn an unpriced provider into a free one.
+    const surcharge = ranges.get('constant:request')
+    if (
+      surcharge &&
+      (perCallEntries.length > 0 ||
+        summaries.some((summary) =>
+          summary.tiers.some(
+            (tier) => isTaskPricingTier(tier) && tier.constant === 0
+          )
+        ))
+    ) {
+      surcharge.min = 0
+    }
     const entries = [...ranges.values()].map(({ entry, min, max }) => ({
       ...entry,
       value: min,
@@ -554,8 +568,30 @@ export function getDynamicPricingSummary(
         priceRanges.set(field, { min, max })
       }
     }
+    // The last tier may have no request charge even when other tiers do.
+    let minCharge = Infinity
+    let maxCharge = 0
+    for (const taskTier of tiers) {
+      if (!isTaskPricingTier(taskTier)) continue
+      minCharge = Math.min(minCharge, taskTier.constant)
+      maxCharge = Math.max(maxCharge, taskTier.constant)
+    }
+    if (
+      maxCharge > 0 &&
+      tier &&
+      isTaskPricingTier(tier) &&
+      tier.constant === 0
+    ) {
+      entries = getDynamicPriceEntries(
+        { ...tier, constant: maxCharge },
+        priceOptions
+      )
+    }
     entries = entries.map((entry) => {
-      const range = priceRanges.get(entry.field)
+      const range =
+        entry.unit === 'request' && entry.field === 'constant'
+          ? { min: minCharge, max: maxCharge }
+          : priceRanges.get(entry.field)
       if (!range) return entry
       return {
         ...entry,
