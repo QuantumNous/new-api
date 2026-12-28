@@ -1157,20 +1157,21 @@ func TestDoubaoOpenAIImageProtocol(t *testing.T) {
 		}
 	})
 
-	t.Run("render returns the delivered image URLs", func(t *testing.T) {
+	t.Run("render returns the delivered images with their Ark fields", func(t *testing.T) {
 		first, second := "https://ark-content.example/1.jpeg?sig=secret", "https://ark-content.example/2.jpeg?sig=secret"
+		layer := map[string]any{"url": second, "size": "1125x956", "z_index": float64(1), "name": "主体橘猫", "bounding_box": map[string]any{"absolute": []any{float64(955), float64(622), float64(2080), float64(1578)}}}
 		body := map[string]any{
 			"model": lite, "created": 1789733151,
 			"data": []any{
 				map[string]any{"url": first, "size": "2848x1600"},
 				map[string]any{"error": map[string]any{"code": "OutputImageSensitiveContentDetected", "message": "blocked"}},
-				map[string]any{"url": second, "size": "2848x1600"},
+				layer,
 			},
 			"usage": map[string]any{"generated_images": 2},
 		}
 		value, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_image", "render"}, map[string]any{"model": lite}, map[string]any{"task_id": "task_public", "status": "SUCCESS", "created_at": 1789733150, "data": body})
 		require.NoError(t, err)
-		assert.Equal(t, map[string]any{"created": float64(1789733150), "data": []any{map[string]any{"url": first}, map[string]any{"url": second}}}, alibabaObject(t, value))
+		assert.Equal(t, map[string]any{"created": float64(1789733150), "data": []any{map[string]any{"url": first, "size": "2848x1600"}, layer}}, alibabaObject(t, value))
 	})
 }
 

@@ -1276,7 +1276,7 @@ export const protocols = {
       return {
         created: task.created_at,
         data: imageURLEntries(artifactData(task)).map(function (item) {
-          return { url: trimmed(item.url) };
+          return Object.assign({}, item, { url: trimmed(item.url) });
         }),
       };
     },
