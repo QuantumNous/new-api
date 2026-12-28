@@ -569,6 +569,39 @@ func TestClaudeToolCacheMediaFallback(t *testing.T) {
 	require.ErrorAs(t, err, &loss)
 }
 
+func TestGeminiPreservesMidConversationDeveloperInContents(t *testing.T) {
+	const history = `{"role":"system","content":"base system"},` +
+		`{"role":"developer","content":"leading developer rules"},` +
+		`{"role":"user","content":"turn 1"},` +
+		`{"role":"assistant","content":"reply 1"},` +
+		`{"role":"developer","content":"mid-conversation developer update"},` +
+		`{"role":"user","content":"turn 2"}`
+
+	for _, src := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		t.Run(string(src), func(t *testing.T) {
+			req := cacheHistory(t, src, history)
+			got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+			require.NoError(t, err)
+			out, ok := got.Value.(*dto.GeminiChatRequest)
+			require.True(t, ok)
+
+			require.NotNil(t, out.SystemInstructions)
+			require.Len(t, out.SystemInstructions.Parts, 1)
+			assert.Equal(t, "base system\nleading developer rules", out.SystemInstructions.Parts[0].Text)
+
+			require.Len(t, out.Contents, 4)
+			assert.Equal(t, "user", out.Contents[0].Role)
+			assert.Equal(t, "turn 1", out.Contents[0].Parts[0].Text)
+			assert.Equal(t, "model", out.Contents[1].Role)
+			assert.Equal(t, "reply 1", out.Contents[1].Parts[0].Text)
+			assert.Equal(t, "user", out.Contents[2].Role)
+			assert.Equal(t, "mid-conversation developer update", out.Contents[2].Parts[0].Text)
+			assert.Equal(t, "user", out.Contents[3].Role)
+			assert.Equal(t, "turn 2", out.Contents[3].Parts[0].Text)
+		})
+	}
+}
+
 func TestMessagesCacheToolOutputBoundaries(t *testing.T) {
 	const text = `{"type":"text","text":"before","cache_control":{"type":"ephemeral"}}`
 	const result = `{"type":"tool_result","tool_use_id":"a","content":"done"}`

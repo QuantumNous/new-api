@@ -216,3 +216,31 @@ func TestConvertEmbeddingRequestRejectsContentParts(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `["a cat","a dog"]`, ojson.GetBytes(wire, "requests.#.content.parts.0.text").Raw)
 }
+
+func TestConvertOpenAIResponsesRequestToGeminiKeepsMidConversationDeveloperInContents(t *testing.T) {
+	got := mustConvertResponsesToGemini(t, dto.OpenAIResponsesRequest{
+		Model:        "gemini-test",
+		Instructions: mustGeminiRawMessage(t, "base system"),
+		Input: mustGeminiRawMessage(t, []map[string]any{
+			{"role": "developer", "content": "leading developer rules"},
+			{"role": "user", "content": "turn 1"},
+			{"role": "assistant", "content": "reply 1"},
+			{"role": "developer", "content": "mid-conversation developer update"},
+			{"role": "user", "content": "turn 2"},
+		}),
+	})
+
+	require.NotNil(t, got.SystemInstructions)
+	require.Len(t, got.SystemInstructions.Parts, 1)
+	assert.Equal(t, "base system\nleading developer rules", got.SystemInstructions.Parts[0].Text)
+
+	require.Len(t, got.Contents, 4)
+	assert.Equal(t, "user", got.Contents[0].Role)
+	assert.Equal(t, "turn 1", got.Contents[0].Parts[0].Text)
+	assert.Equal(t, "model", got.Contents[1].Role)
+	assert.Equal(t, "reply 1", got.Contents[1].Parts[0].Text)
+	assert.Equal(t, "user", got.Contents[2].Role)
+	assert.Equal(t, "mid-conversation developer update", got.Contents[2].Parts[0].Text)
+	assert.Equal(t, "user", got.Contents[3].Role)
+	assert.Equal(t, "turn 2", got.Contents[3].Parts[0].Text)
+}

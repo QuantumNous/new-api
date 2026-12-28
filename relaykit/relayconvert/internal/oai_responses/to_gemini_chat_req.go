@@ -154,12 +154,15 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 				return nil, err
 			}
 			if role == "system" {
-				for _, part := range parts {
-					if part.Text != "" {
-						systemTexts = append(systemTexts, part.Text)
+				if len(geminiRequest.Contents) == 0 {
+					for _, part := range parts {
+						if part.Text != "" {
+							systemTexts = append(systemTexts, part.Text)
+						}
 					}
+					continue
 				}
-				continue
+				role = "user"
 			}
 			if len(parts) > 0 {
 				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{

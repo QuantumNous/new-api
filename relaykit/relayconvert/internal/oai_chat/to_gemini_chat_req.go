@@ -193,8 +193,11 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	var systemContent []string
 	for _, message := range textRequest.Messages {
 		if message.Role == "system" || message.Role == "developer" {
-			systemContent = append(systemContent, message.StringContent())
-			continue
+			if len(geminiRequest.Contents) == 0 {
+				systemContent = append(systemContent, message.StringContent())
+				continue
+			}
+			message.Role = "user"
 		}
 		if message.Role == "tool" || message.Role == "function" {
 			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
