@@ -95,7 +95,7 @@ func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (
 	if apiErr := settle(c, outcome); apiErr != nil {
 		return false, steps, outcome.Record, apiErr
 	}
-	if read.body == nil || sameBytes(outcome.Body, read.body) {
+	if read.body == nil || bytes.Equal(outcome.Body, read.body) {
 		return false, steps, outcome.Record, nil
 	}
 	if err := read.replace(c, outcome.Body); err != nil {
@@ -153,7 +153,7 @@ func TaskAttempt(c *gin.Context, info *relaycommon.RelayInfo) (bool, *types.NewA
 	if apiErr := settle(c, outcome); apiErr != nil {
 		return changed, apiErr
 	}
-	if read.body == nil || sameBytes(outcome.Body, read.body) {
+	if read.body == nil || bytes.Equal(outcome.Body, read.body) {
 		return changed, nil
 	}
 	base := read.raw

@@ -4,7 +4,6 @@
 package requestplugin
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -344,23 +343,10 @@ type Outcome struct {
 	Failed   *Failure
 }
 
-// sameSlice assumes body inputs are immutable and body-modifying operations
-// allocate a replacement buffer rather than mutating the input in place.
-func sameSlice(a, b []byte) bool {
-	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
-}
-
-func sameBytes(a, b []byte) bool {
-	return sameSlice(a, b) || bytes.Equal(a, b)
-}
-
 // Run runs call.Stage on the instances in scope. It stops at the first
 // rejection or failure of an instance whose plugin is not optional.
 func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 	outcome := Outcome{Body: call.Body, Headers: call.Headers}
-	var scannedBody, scannedView []byte
-	var scannedMedia []inlineMedia
-	hasScan := false
 	for _, instance := range p.scope(call.Stage, call.Group, call.Model, call.channelType(), call.Bound) {
 		if call.Stage == StageIngress {
 			if call.Late && p.ingressRan[instance.ID] {
@@ -393,17 +379,8 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			outcome.Record = append(outcome.Record, entry)
 			continue
 		}
-		view, media := outcome.Body, []inlineMedia(nil)
-		if call.form == nil {
-			if !hasScan || !sameSlice(outcome.Body, scannedBody) {
-				scannedBody = outcome.Body
-				scannedView, scannedMedia = scanMedia(outcome.Body)
-				hasScan = true
-			}
-			view, media = scannedView, scannedMedia
-		}
 		started := time.Now()
-		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, view, media, outcome.Headers)
+		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers)
 		step.DurationMS = time.Since(started).Milliseconds()
 		for _, finding := range next.findings {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
@@ -462,7 +439,11 @@ type change struct {
 
 // runInstance calls one instance on body and checks its effects. The error
 // class names the failure for the audit.
-func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body, view []byte, media []inlineMedia, headers []requestpatch.Effect) (change, string, error) {
+func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect) (change, string, error) {
+	view, media := body, []inlineMedia(nil)
+	if call.form == nil {
+		view, media = scanMedia(body)
+	}
 	request := jsplugin.TransformRequest{Body: view, Summary: call.Summary, Form: call.form != nil}
 	if call.Stage == StageOutbound || call.Stage == StageEgress {
 		request.Headers = queuedHeaders(headers)
@@ -534,7 +515,6 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	// refer to the same input index. Only this call's media slice changes.
 	var mediaOps []requestpatch.Operation
 	var rewritten []int
-	mediaCloned := false
 	for index, effect := range effects {
 		if effect.Type != requestpatch.EffectMediaNormalize {
 			continue
@@ -542,21 +522,15 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		if effect.Media >= len(media) {
 			return change{}, errorInvalidEffect, fmt.Errorf("effects[%d].media %d does not exist", index, effect.Media)
 		}
-		orig := media[effect.Media].payloadString()
-		data, err := service.NormalizeBase64Data(orig)
+		item := &media[effect.Media]
+		data, err := service.NormalizeBase64Data(item.data)
 		if err != nil {
-			return change{}, errorMedia, fmt.Errorf("effects[%d]: media %s is not valid base64", index, media[effect.Media].path)
+			return change{}, errorMedia, fmt.Errorf("effects[%d]: media %s is not valid base64", index, item.path)
 		}
-		if data == orig {
+		if data == item.data {
 			continue
 		}
-		if !mediaCloned {
-			media = slices.Clone(media)
-			mediaCloned = true
-		}
-		item := &media[effect.Media]
 		item.data = data
-		item.raw = nil
 		value, err := common.Marshal(item.urlPrefix + data)
 		if err != nil {
 			return change{}, errorMedia, err

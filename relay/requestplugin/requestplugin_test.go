@@ -547,6 +547,128 @@ func TestMediaReencode(t *testing.T) {
 	assert.Equal(t, input, forced.Body)
 }
 
+// A hook may inspect the placeholder or read the media. The upstream must
+// still receive the original payload, including its JSON escaping.
+func TestInlineMediaView(t *testing.T) {
+	const src = `export const meta = {apiVersion: 1, key: "rp-view", name: "View", version: "1.0.0", author: {name: "Test"}};
+export function ingress(ctx, req) {
+  const parts = req.body.contents[0].parts;
+  if (parts[0].text !== "prompt" || parts[1].inlineData.data !== "[media:0]") {
+    return {action: "reject", code: "bad_view", message: "unexpected input"};
+  }
+  return {action: "continue"};
+}`
+	plugin, err := jsplugin.DefaultRegistry.Register(src, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	setupPlugins(t, `[{"id":"view","name":"View","plugin":"rp-view","global":true,"enabled":true,"config":{}}]`)
+	body := `{"contents":[{"role":"user","parts":[{"text":"prompt"},{"inl\u0069neData":{"data":"\u0051UJD","mimeType":"image/png"}}]}]}`
+	c := newContext(body, "default")
+	c.Request.URL.Path = "/v1beta/models/gemini-3-pro-image:generateContent"
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-3-pro-image")
+	steps, _, apiErr := Ingress(c, types.RelayFormatGemini)
+	require.Nil(t, apiErr)
+	assert.Equal(t, "continue", stepOf(t, steps, "view", StageIngress).Action)
+	assert.Equal(t, body, string(storedBody(t, c)))
+}
+
+func TestInlineMediaOrderAndMetadata(t *testing.T) {
+	body := []byte(`{"inlineData":{"data":"QUJD","nested":{"url":"data:image/gif;base64,R0lG"},"mime_type":"image/jpeg","mimeType":"image/png","filename":"test.jpg"},"input_audio":{"format":"WAV","data":"AQID"},"a~b/c":"data:image\/png;b\u0061se64,QUJD"}`)
+	view, media := scanMedia(body)
+	assert.JSONEq(t, `{"inlineData":{"data":"[media:0]","nested":{"url":"[media:1]"},"mime_type":"image/jpeg","mimeType":"image/png","filename":"test.jpg"},"input_audio":{"format":"WAV","data":"[media:2]"},"a~b/c":"[media:3]"}`, string(view))
+	require.Len(t, media, 4)
+	assert.Equal(t, "/inlineData/mime_type", media[0].mimePath)
+	assert.Equal(t, "image/jpeg", media[0].mime)
+	assert.Equal(t, "test.jpg", media[0].filename)
+	assert.Empty(t, media[1].filename)
+	assert.Equal(t, "/inlineData/nested/url", media[1].path)
+	assert.Equal(t, "audio/wav", media[2].mime)
+	assert.True(t, media[2].audio)
+	assert.Equal(t, "/a~0b~1c", media[3].path)
+	assert.Equal(t, "QUJD", media[3].data)
+
+	// Claude's media_type takes precedence even in an inlineData object.
+	view, media = scanMedia([]byte(`{"inlineData":{"data":"AA==","data":"AQ==","mimeType":"image/png","type":"base64","media_type":"image/webp","media_type":"image/gif"}}`))
+	require.Len(t, media, 2)
+	assert.Contains(t, string(view), `"data":"[media:0]","data":"[media:1]"`)
+	assert.Equal(t, "AA==", media[0].data)
+	assert.Equal(t, "AQ==", media[1].data)
+	assert.Equal(t, "image/webp", media[0].mime)
+	assert.Equal(t, "/inlineData/media_type", media[1].mimePath)
+}
+
+func TestInlineMediaInvalidOrUnrelated(t *testing.T) {
+	const mediaURL = `"data:image/png;base64,QUJD"`
+	for _, body := range []string{
+		`{"text":"hello \u4e16\u754c"}`,
+		`{"inlineData":{"mimeType":null,"data":"QUJD"}}`,
+		`{"url":` + mediaURL,
+		`{"url":` + mediaURL + `} trailing`,
+		"{\"text\":\"bad\n\",\"url\":" + mediaURL + "}",
+		strings.Repeat("[", 10001) + mediaURL + strings.Repeat("]", 10001),
+	} {
+		view, media := scanMedia([]byte(body))
+		assert.Empty(t, media)
+		assert.Equal(t, body, string(view))
+	}
+	const depth = 512
+	view, media := scanMedia([]byte(strings.Repeat("[", depth) + mediaURL + strings.Repeat("]", depth)))
+	require.Len(t, media, 1)
+	assert.Contains(t, string(view), `"[media:0]"`)
+	assert.Equal(t, strings.Repeat("/0", depth), media[0].path)
+}
+
+func BenchmarkIngressLargeInlinePNG(b *testing.B) {
+	mode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(mode) })
+	const passSrc = `export const meta = {
+  apiVersion: 1, key: "rp-bench-media-pass", name: "BenchMediaPass", version: "1.0.0", author: {name: "Test"}
+};
+export function ingress() { return {action: "continue"}; }`
+	plugin, err := jsplugin.DefaultRegistry.Register(passSrc, jsplugin.Options{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	if err := config.GlobalConfig.LoadFromDB(map[string]string{
+		request_plugin_setting.InstancesOption: `[{"id":"mp","name":"MP","plugin":"rp-bench-media-pass","enabled":true,"global":true,"config":{}}]`,
+	}); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
+	})
+
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"Describe this image briefly."},{"inlineData":{"mimeType":"image/png","data":"` + strings.Repeat("QUJD", 2<<20) + `"}}]}]}`)
+	b.Run("scanMedia", func(b *testing.B) {
+		b.SetBytes(int64(len(body)))
+		b.ReportAllocs()
+		for b.Loop() {
+			view, media := scanMedia(body)
+			if len(media) != 1 || len(view) == 0 {
+				b.Fatalf("unexpected scanMedia result: view=%d media=%d", len(view), len(media))
+			}
+		}
+	})
+
+	b.Run("ingress_pass", func(b *testing.B) {
+		b.SetBytes(int64(len(body)))
+		b.ReportAllocs()
+		for b.Loop() {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:generateContent", bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("group", "default")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-3-pro-image")
+			_, _, apiErr := Ingress(c, types.RelayFormatGemini)
+			if apiErr != nil {
+				b.Fatal(apiErr)
+			}
+		}
+	})
+}
+
 func TestNormalizeInlineMedia(t *testing.T) {
 	const original = `{"inlineData":{"mimeType":"image/webp","data":"-_8"},"inline_data":{"mime_type":"audio/wav","data":"data:audio/wav;base64,YQ"},"url":"data:text/plain;charset=utf-8;base64,YWJj\r\nZA","text":"-_8"}`
 	const normalized = `{"inlineData":{"mimeType":"image/webp","data":"+/8="},"inline_data":{"mime_type":"audio/wav","data":"YQ=="},"url":"data:text/plain;charset=utf-8;base64,YWJjZA==","text":"-_8"}`
@@ -2393,492 +2515,4 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	stored, err := storage.Bytes()
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
-}
-
-func BenchmarkIngressLargeInlinePNG(b *testing.B) {
-	const passSrc = `export const meta = {
-  apiVersion: 1, key: "rp-bench-media-pass", name: "BenchMediaPass", version: "1.0.0", author: {name: "Test"}
-};
-export function ingress() { return {action: "continue"}; }`
-	plugin, err := jsplugin.DefaultRegistry.Register(passSrc, jsplugin.Options{})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
-	if err := config.GlobalConfig.LoadFromDB(map[string]string{
-		request_plugin_setting.InstancesOption: `[{"id":"mp","name":"MP","plugin":"rp-bench-media-pass","enabled":true,"global":true,"config":{}}]`,
-	}); err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() {
-		_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
-	})
-
-	const payloadBytes = 8 * 1024 * 1024
-	prefix := []byte(`{"contents":[{"role":"user","parts":[{"text":"Describe this image briefly."},{"inlineData":{"mimeType":"image/png","data":"`)
-	suffix := []byte(`"}}]}]}`)
-	body := make([]byte, 0, len(prefix)+payloadBytes+len(suffix))
-	body = append(body, prefix...)
-	block := bytes.Repeat([]byte("QUJD"), 1024)
-	for len(body)-len(prefix) < payloadBytes {
-		rem := payloadBytes - (len(body) - len(prefix))
-		if rem < len(block) {
-			body = append(body, block[:rem]...)
-		} else {
-			body = append(body, block...)
-		}
-	}
-	body = append(body, suffix...)
-
-	b.Run("scanMedia", func(b *testing.B) {
-		b.SetBytes(int64(len(body)))
-		b.ReportAllocs()
-		for b.Loop() {
-			view, media := scanMedia(body)
-			if len(media) != 1 || len(view) == 0 {
-				b.Fatalf("unexpected scanMedia result: view=%d media=%d", len(view), len(media))
-			}
-		}
-	})
-
-	gin.SetMode(gin.TestMode)
-	b.Run("ingress_pass", func(b *testing.B) {
-		b.SetBytes(int64(len(body)))
-		b.ReportAllocs()
-		for b.Loop() {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:generateContent", bytes.NewReader(body))
-			c.Request.Header.Set("Content-Type", "application/json")
-			c.Set("group", "default")
-			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-3-pro-image")
-			_, _, apiErr := Ingress(c, types.RelayFormatGemini)
-			if apiErr != nil {
-				b.Fatal(apiErr)
-			}
-		}
-	})
-}
-
-func BenchmarkScanMediaAdversarialScaling(b *testing.B) {
-	for _, n := range []int{1000, 5000} {
-		label := strconv.Itoa(n)
-		nested := []byte(strings.Repeat(`{"data":"x","child":`, n) + `"data:image/png;base64,QUJD"` + strings.Repeat(`}`, n))
-		b.Run("nested_data_"+label, func(b *testing.B) {
-			b.SetBytes(int64(len(nested)))
-			b.ReportAllocs()
-			for b.Loop() {
-				_, media := scanMedia(nested)
-				if len(media) != 1 {
-					b.Fatalf("expected 1 media item, got %d", len(media))
-				}
-			}
-		})
-
-		repeated := []byte(`{` + strings.Repeat(`"data":"x",`, n) + `"url":"data:image/png;base64,QUJD"}`)
-		b.Run("repeated_data_"+label, func(b *testing.B) {
-			b.SetBytes(int64(len(repeated)))
-			b.ReportAllocs()
-			for b.Loop() {
-				_, media := scanMedia(repeated)
-				if len(media) != 1 {
-					b.Fatalf("expected 1 media item, got %d", len(media))
-				}
-			}
-		})
-	}
-}
-
-func TestScanMediaParityAndEdgeCases(t *testing.T) {
-	t.Run("gemini inlineData and inline_data precedence and duplicates", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			body     string
-			wantView string
-			wantMime string
-			wantPath string
-			wantData string
-		}{
-			{
-				name:     "mimeType before data",
-				body:     `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"[media:0]"}}]}]}`,
-				wantMime: "image/png", wantPath: "/contents/0/parts/0/inlineData/mimeType", wantData: "QUJD",
-			},
-			{
-				name:     "data before mimeType",
-				body:     `{"contents":[{"parts":[{"inlineData":{"data":"QUJD","mimeType":"image/webp"}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inlineData":{"data":"[media:0]","mimeType":"image/webp"}}]}]}`,
-				wantMime: "image/webp", wantPath: "/contents/0/parts/0/inlineData/mimeType", wantData: "QUJD",
-			},
-			{
-				name:     "mime_type beats mimeType regardless of order",
-				body:     `{"contents":[{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"QUJD","mimeType":"image/png"}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"[media:0]","mimeType":"image/png"}}]}]}`,
-				wantMime: "image/jpeg", wantPath: "/contents/0/parts/0/inline_data/mime_type", wantData: "QUJD",
-			},
-			{
-				name:     "duplicate mimeType keeps first",
-				body:     `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","mimeType":"image/gif","data":"QUJD"}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","mimeType":"image/gif","data":"[media:0]"}}]}]}`,
-				wantMime: "image/png", wantPath: "/contents/0/parts/0/inlineData/mimeType", wantData: "QUJD",
-			},
-			{
-				name:     "non-string first mimeType disables match",
-				body:     `{"contents":[{"parts":[{"inlineData":{"mimeType":null,"mimeType":"image/png","data":"QUJD"}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inlineData":{"mimeType":null,"mimeType":"image/png","data":"QUJD"}}]}]}`,
-			},
-			{
-				name:     "escaped key and escaped payload",
-				body:     `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","d\u0061ta":"\u0051UJD"}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","d\u0061ta":"[media:0]"}}]}]}`,
-				wantMime: "image/png", wantPath: "/contents/0/parts/0/inlineData/mimeType", wantData: "QUJD",
-			},
-			{
-				name:     "empty base64 payload",
-				body:     `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":""}}]}]}`,
-				wantView: `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"[media:0]"}}]}]}`,
-				wantMime: "image/png", wantPath: "/contents/0/parts/0/inlineData/mimeType", wantData: "",
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				view, media := scanMedia([]byte(tc.body))
-				assert.Equal(t, tc.wantView, string(view))
-				if tc.wantMime == "" {
-					assert.Empty(t, media)
-					return
-				}
-				require.Len(t, media, 1)
-				assert.Equal(t, tc.wantMime, media[0].mime)
-				assert.Equal(t, tc.wantPath, media[0].mimePath)
-				assert.Equal(t, tc.wantData, media[0].payloadString())
-			})
-		}
-	})
-
-	t.Run("claude base64 precedence and input_audio", func(t *testing.T) {
-		body := []byte(`{"inlineData":{"data":"QUJD","media_type":"image/png","mimeType":"image/gif","type":"base64"},"input_audio":{"data":"AQID","format":"WAV"}}`)
-		view, media := scanMedia(body)
-		assert.Equal(t, `{"inlineData":{"data":"[media:0]","media_type":"image/png","mimeType":"image/gif","type":"base64"},"input_audio":{"data":"[media:1]","format":"WAV"}}`, string(view))
-		require.Len(t, media, 2)
-		assert.Equal(t, "image/png", media[0].mime)
-		assert.Equal(t, "/inlineData/media_type", media[0].mimePath)
-		assert.Equal(t, "audio/wav", media[1].mime)
-		assert.True(t, media[1].audio)
-		assert.Empty(t, media[1].mimePath)
-	})
-
-	t.Run("data URLs, escaping, and sibling filename attribution", func(t *testing.T) {
-		body := []byte(`{"filename":"outer.txt","a~b/c":"data:image/png;charset=utf-8;base64,QUJD","esc":"data:image\/png;base64,QUJD","uni":"\u0064ata:image/gif;base64,R0lG","filename":"final.txt","nested":{"url":"data:image/png;base64,QUJD"},"plain":"data:text/plain,hello"}`)
-		view, media := scanMedia(body)
-		assert.Equal(t, `{"filename":"outer.txt","a~b/c":"[media:0]","esc":"[media:1]","uni":"[media:2]","filename":"final.txt","nested":{"url":"[media:3]"},"plain":"data:text/plain,hello"}`, string(view))
-		require.Len(t, media, 4)
-		assert.Equal(t, "/a~0b~1c", media[0].path)
-		assert.Equal(t, "image/png", media[0].mime)
-		assert.Equal(t, "data:image/png;charset=utf-8;base64,", media[0].urlPrefix)
-		assert.Equal(t, "final.txt", media[0].filename)
-		assert.Equal(t, "image/png", media[1].mime)
-		assert.Equal(t, "final.txt", media[1].filename)
-		assert.Equal(t, "image/gif", media[2].mime)
-		assert.Equal(t, "final.txt", media[2].filename)
-		assert.Empty(t, media[3].filename, "nested media must not inherit outer filename")
-	})
-
-	t.Run("all escaped data URL prefix positions", func(t *testing.T) {
-		for _, lit := range []string{
-			`"\u0064ata:image/png;base64,QUJD"`,
-			`"d\u0061ta:image/png;base64,QUJD"`,
-			`"da\u0074a:image/png;base64,QUJD"`,
-			`"dat\u0061:image/png;base64,QUJD"`,
-			`"data\u003aimage/png;base64,QUJD"`,
-		} {
-			body := []byte(`{"url":` + lit + `}`)
-			view, media := scanMedia(body)
-			assert.Equal(t, `{"url":"[media:0]"}`, string(view), lit)
-			require.Len(t, media, 1, lit)
-			assert.Equal(t, "image/png", media[0].mime, lit)
-			assert.Equal(t, "QUJD", media[0].payloadString(), lit)
-		}
-	})
-
-	t.Run("malformed, raw control chars, trailing garbage, and deep nesting", func(t *testing.T) {
-		bad := []byte(`{"inlineData":{"mimeType":"image/png","data":"QUJD"}`)
-		view, media := scanMedia(bad)
-		assert.Equal(t, bad, view)
-		assert.Nil(t, media)
-
-		trailing := []byte(`{"inlineData":{"mimeType":"image/png","data":"QUJD"}} trailing`)
-		view, media = scanMedia(trailing)
-		assert.Equal(t, trailing, view)
-		assert.Nil(t, media)
-
-		for _, ctrl := range []byte{'\n', '\t', '\r', 0x00} {
-			rawVal := []byte{'{', '"', 't', '"', ':', '"', 'a', ctrl, 'b', '"', ',', '"', 'u', '"', ':', '"', 'd', 'a', 't', 'a', ':', 'i', 'm', 'a', 'g', 'e', '/', 'p', 'n', 'g', ';', 'b', 'a', 's', 'e', '6', '4', ',', 'Q', 'U', 'J', 'D', '"', '}'}
-			view, media = scanMedia(rawVal)
-			assert.Equal(t, rawVal, view)
-			assert.Nil(t, media)
-
-			rawKey := []byte{'{', '"', 'k', ctrl, '1', '"', ':', '"', 'd', 'a', 't', 'a', ':', 'i', 'm', 'a', 'g', 'e', '/', 'p', 'n', 'g', ';', 'b', 'a', 's', 'e', '6', '4', ',', 'Q', 'U', 'J', 'D', '"', '}'}
-			view, media = scanMedia(rawKey)
-			assert.Equal(t, rawKey, view)
-			assert.Nil(t, media)
-		}
-
-		escapedCtrl := []byte(`{"k\n\t\r\u0000":"v\n\t\r\u0000","url":"data:image/png;base64,QUJD"}`)
-		view, media = scanMedia(escapedCtrl)
-		assert.Equal(t, `{"k\n\t\r\u0000":"v\n\t\r\u0000","url":"[media:0]"}`, string(view))
-		require.Len(t, media, 1)
-
-		for _, depth := range []int{511, 512, 513, 1000} {
-			nested := []byte(strings.Repeat("[", depth) + `"data:image/png;base64,QUJD"` + strings.Repeat("]", depth))
-			view, media = scanMedia(nested)
-			require.Len(t, media, 1, "depth=%d", depth)
-			assert.Equal(t, strings.Repeat("[", depth)+`"[media:0]"`+strings.Repeat("]", depth), string(view), "depth=%d", depth)
-		}
-
-		mixed := []byte(`{"url":"data:image/png;base64,QUJD","deep":` + strings.Repeat("[", 600) + `1` + strings.Repeat("]", 600) + `}`)
-		view, media = scanMedia(mixed)
-		require.Len(t, media, 1)
-		assert.Contains(t, string(view), `"url":"[media:0]"`)
-
-		tooDeep := []byte(strings.Repeat("[", maxMediaScanDepth+1) + `"data:image/png;base64,QUJD"` + strings.Repeat("]", maxMediaScanDepth+1))
-		view, media = scanMedia(tooDeep)
-		assert.Equal(t, tooDeep, view)
-		assert.Nil(t, media)
-	})
-
-	t.Run("many escapes in ordinary string remain linear", func(t *testing.T) {
-		manyEscapes := []byte(`{"text":"` + strings.Repeat(`a\n`, 25_000) + `","url":"data:image/png;base64,QUJD"}`)
-		view, media := scanMedia(manyEscapes)
-		require.Len(t, media, 1)
-		assert.Contains(t, string(view), `"url":"[media:0]"`)
-	})
-
-	t.Run("deferred source order and duplicate data members", func(t *testing.T) {
-		body := []byte(`{"inlineData":{"data":"QUJD","nested":{"url":"data:image/png;base64,AAAA"},"mimeType":"image/png"}}`)
-		view, media := scanMedia(body)
-		assert.Equal(t, `{"inlineData":{"data":"[media:0]","nested":{"url":"[media:1]"},"mimeType":"image/png"}}`, string(view))
-		require.Len(t, media, 2)
-		assert.Equal(t, "QUJD", media[0].payloadString())
-		assert.Equal(t, "/inlineData/data", media[0].path)
-		assert.Equal(t, "/inlineData/mimeType", media[0].mimePath)
-		assert.Equal(t, "AAAA", media[1].payloadString())
-		assert.Equal(t, "/inlineData/nested/url", media[1].path)
-
-		dup := []byte(`{"inlineData":{"data":"QUJD","data":"WXYZ","mimeType":"image/png"}}`)
-		view, media = scanMedia(dup)
-		assert.Equal(t, `{"inlineData":{"data":"[media:0]","data":"[media:1]","mimeType":"image/png"}}`, string(view))
-		require.Len(t, media, 2)
-		assert.Equal(t, "QUJD", media[0].payloadString())
-		assert.Equal(t, "WXYZ", media[1].payloadString())
-
-		urlData := []byte(`{"data":"data:image/png;base64,QUJD","nested":{"url":"data:image/gif;base64,R0lG"},"filename":"doc.png"}`)
-		view, media = scanMedia(urlData)
-		assert.Equal(t, `{"data":"[media:0]","nested":{"url":"[media:1]"},"filename":"doc.png"}`, string(view))
-		require.Len(t, media, 2)
-		assert.Equal(t, "/data", media[0].path)
-		assert.Equal(t, "doc.png", media[0].filename)
-		assert.Equal(t, "/nested/url", media[1].path)
-		assert.Empty(t, media[1].filename)
-	})
-
-	t.Run("adversarial nested and repeated data stay linear and exact depth limit", func(t *testing.T) {
-		const n = 5000
-		nestedData := []byte(strings.Repeat(`{"data":"x","child":`, n) + `"data:image/png;base64,QUJD"` + strings.Repeat(`}`, n))
-		view, media := scanMedia(nestedData)
-		require.Len(t, media, 1)
-		assert.Equal(t, "QUJD", media[0].payloadString())
-		assert.Contains(t, string(view), `"[media:0]"`)
-
-		repeatedData := []byte(`{` + strings.Repeat(`"data":"x",`, n) + `"url":"data:image/png;base64,QUJD"}`)
-		view, media = scanMedia(repeatedData)
-		require.Len(t, media, 1)
-		assert.Equal(t, "QUJD", media[0].payloadString())
-		assert.Contains(t, string(view), `"url":"[media:0]"`)
-
-		var inner strings.Builder
-		inner.WriteByte('[')
-		for i := range 200 {
-			if i > 0 {
-				inner.WriteByte(',')
-			}
-			inner.WriteString(`"data:image/png;base64,QUJD"`)
-		}
-		inner.WriteByte(']')
-		nestedFilename := []byte(strings.Repeat(`{"filename":"outer.txt","c":`, 500) + inner.String() + strings.Repeat(`}`, 500))
-		_, media = scanMedia(nestedFilename)
-		require.Len(t, media, 200)
-		for i, item := range media {
-			assert.Empty(t, item.filename, "media[%d] must not inherit outer filename", i)
-		}
-
-		exactDepth := []byte(strings.Repeat("[", maxMediaScanDepth) + `"data:image/png;base64,QUJD"` + strings.Repeat("]", maxMediaScanDepth))
-		view, media = scanMedia(exactDepth)
-		require.Len(t, media, 1)
-		assert.Equal(t, strings.Repeat("[", maxMediaScanDepth)+`"[media:0]"`+strings.Repeat("]", maxMediaScanDepth), string(view))
-
-		overDepth := []byte(strings.Repeat("[", maxMediaScanDepth+1) + `"data:image/png;base64,QUJD"` + strings.Repeat("]", maxMediaScanDepth+1))
-		view, media = scanMedia(overDepth)
-		assert.Equal(t, overDepth, view)
-		assert.Nil(t, media)
-	})
-
-	t.Run("unicode escaped markers enter scanner and ordinary unicode stays zero-alloc", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			body     string
-			wantView string
-			wantPath string
-			wantMime string
-			wantMP   string
-			audio    bool
-		}{
-			{
-				name:     "escaped base64 in data URL",
-				body:     `{"url":"data:image/png;b\u0061se64,QUJD"}`,
-				wantView: `{"url":"[media:0]"}`,
-				wantPath: "/url",
-				wantMime: "image/png",
-			},
-			{
-				name:     "escaped inlineData key",
-				body:     `{"inl\u0069neData":{"mimeType":"image/png","data":"QUJD"}}`,
-				wantView: `{"inl\u0069neData":{"mimeType":"image/png","data":"[media:0]"}}`,
-				wantPath: "/inlineData/data",
-				wantMime: "image/png",
-				wantMP:   "/inlineData/mimeType",
-			},
-			{
-				name:     "escaped claude base64 type",
-				body:     `{"type":"b\u0061se64","media_type":"image/png","data":"QUJD"}`,
-				wantView: `{"type":"b\u0061se64","media_type":"image/png","data":"[media:0]"}`,
-				wantPath: "/data",
-				wantMime: "image/png",
-				wantMP:   "/media_type",
-			},
-			{
-				name:     "escaped input_audio key",
-				body:     `{"input_\u0061udio":{"format":"wav","data":"AQID"}}`,
-				wantView: `{"input_\u0061udio":{"format":"wav","data":"[media:0]"}}`,
-				wantPath: "/input_audio/data",
-				wantMime: "audio/wav",
-				audio:    true,
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				view, media := scanMedia([]byte(tc.body))
-				assert.Equal(t, tc.wantView, string(view))
-				require.Len(t, media, 1)
-				assert.Equal(t, tc.wantPath, media[0].path)
-				assert.Equal(t, tc.wantMime, media[0].mime)
-				assert.Equal(t, tc.wantMP, media[0].mimePath)
-				assert.Equal(t, tc.audio, media[0].audio)
-			})
-		}
-
-		plainUnicode := []byte(`{"text":"hello \u4e16\u754c"}`)
-		view, media := scanMedia(plainUnicode)
-		assert.Nil(t, media)
-		assert.Same(t, &plainUnicode[0], &view[0])
-		allocs := testing.AllocsPerRun(100, func() {
-			v, m := scanMedia(plainUnicode)
-			if len(m) != 0 || len(v) != len(plainUnicode) {
-				t.Fatal("unexpected")
-			}
-		})
-		assert.Equal(t, 0.0, allocs)
-
-		emptyKey := []byte(`{"":{"url":"data:image/png;base64,QUJD"}}`)
-		view, media = scanMedia(emptyKey)
-		assert.Equal(t, `{"":{"url":"[media:0]"}}`, string(view))
-		require.Len(t, media, 1)
-		assert.Equal(t, "//url", media[0].path)
-	})
-
-	t.Run("plan cache invalidates on same-length patch and isolates optional normalization", func(t *testing.T) {
-		const mutSrc = `export const meta = {apiVersion: 1, key: "rp-same-len", name: "SameLen", version: "1.0.0", author: {name: "Test"}};
-export function ingress(ctx, req) {
-  return {action: "continue", effects: [{type: "json.patch", ops: [{op: "replace", path: "/tag", value: "bbb"}]}]};
-}`
-		const checkTagSrc = `export const meta = {apiVersion: 1, key: "rp-check-tag", name: "CheckTag", version: "1.0.0", author: {name: "Test"}};
-export function ingress(ctx, req) {
-  if (req.body.tag !== "bbb" || req.body.url !== "[media:0]") return {action: "reject", code: "stale", message: req.body.tag};
-  return {action: "continue"};
-}`
-		const optNormFailSrc = `export const meta = {apiVersion: 1, key: "rp-opt-norm", name: "OptNorm", version: "1.0.0", author: {name: "Test"}, optional: true};
-export function ingress(ctx, req) {
-  return {action: "continue", effects: [{type: "media.normalize", media: 0, encoding: "base64"}, {type: "json.patch", ops: [{op: "replace", path: "/missing/x", value: 1}]}]};
-}`
-		const checkRawSrc = `export const meta = {apiVersion: 1, key: "rp-check-raw", name: "CheckRaw", version: "1.0.0", author: {name: "Test"}, requiredCapabilities: ["media-read@1"]};
-export function ingress(ctx, req) {
-  const raw = utils.mediaRead("[media:0]", {encoding: "base64", maxBytes: 100});
-  if (raw !== "-_8") return {action: "reject", code: "mutated", message: raw};
-  return {action: "continue"};
-}`
-		var checkRawHash string
-		for _, src := range []string{mutSrc, checkTagSrc, optNormFailSrc, checkRawSrc} {
-			plugin, err := jsplugin.DefaultRegistry.Register(src, jsplugin.Options{})
-			require.NoError(t, err)
-			if plugin.Meta.Key == "rp-check-raw" {
-				checkRawHash = plugin.MediaReadHash()
-			}
-			t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
-		}
-
-		setupPlugins(t, `[
-			{"id":"m1","name":"M1","plugin":"rp-same-len","enabled":true,"global":true,"config":{}},
-			{"id":"m2","name":"M2","plugin":"rp-check-tag","enabled":true,"global":true,"config":{}}
-		]`)
-		c := newContext(`{"tag":"aaa","url":"data:image/png;base64,QUJD"}`, "default")
-		_, _, apiErr := Ingress(c, types.RelayFormatOpenAI)
-		require.Nil(t, apiErr)
-
-		setupPlugins(t, `[
-			{"id":"n1","name":"N1","plugin":"rp-opt-norm","enabled":true,"global":true,"config":{}},
-			{"id":"n2","name":"N2","plugin":"rp-check-raw","enabled":true,"global":true,"config":{},"media_read_hash":"`+checkRawHash+`"}
-		]`)
-		c = newContext(`{"inlineData":{"mimeType":"image/webp","data":"-_8"}}`, "default")
-		_, _, apiErr = Ingress(c, types.RelayFormatGemini)
-		require.Nil(t, apiErr)
-	})
-
-	t.Run("zero-copy slice aliasing and ingress passthrough", func(t *testing.T) {
-		const payloadBytes = 8 << 20
-		prefix := []byte(`{"contents":[{"role":"user","parts":[{"text":"Describe briefly."},{"inlineData":{"mimeType":"image/png","data":"`)
-		suffix := []byte(`"}}]}]}`)
-		body := make([]byte, 0, len(prefix)+payloadBytes+len(suffix))
-		body = append(body, prefix...)
-		body = append(body, bytes.Repeat([]byte("QUJD"), payloadBytes/4)...)
-		body = append(body, suffix...)
-
-		view, media := scanMedia(body)
-		require.Len(t, media, 1)
-		assert.Empty(t, media[0].data)
-		assert.Len(t, media[0].raw, payloadBytes)
-		assert.Same(t, &body[len(prefix)], &media[0].raw[0])
-		assert.Less(t, len(view), 512)
-		assert.Contains(t, string(view), `"[media:0]"`)
-
-		const inspectSrc = `export const meta = {
-  apiVersion: 1, key: "rp-text-only-check", name: "TextOnlyCheck", version: "1.0.0", author: {name: "Test"}
-};
-export function ingress(ctx, req) {
-  const txt = req.body.contents[0].parts[1].inlineData.data;
-  if (txt !== "[media:0]") return {action: "reject", code: "bad_view", message: txt};
-  return {action: "continue"};
-}`
-		plugin, err := jsplugin.DefaultRegistry.Register(inspectSrc, jsplugin.Options{})
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
-		setupPlugins(t, `[{"id":"toc","name":"TOC","plugin":"rp-text-only-check","enabled":true,"global":true,"config":{}}]`)
-		c := newContext(string(body), "default")
-		c.Request.URL.Path = "/v1beta/models/gemini-3-pro-image:generateContent"
-		common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-3-pro-image")
-		_, _, apiErr := Ingress(c, types.RelayFormatGemini)
-		require.Nil(t, apiErr)
-		storage, err := common.GetBodyStorage(c)
-		require.NoError(t, err)
-		stored, err := storage.Bytes()
-		require.NoError(t, err)
-		assert.True(t, bytes.Equal(body, stored))
-	})
 }

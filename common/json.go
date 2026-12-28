@@ -95,6 +95,7 @@ func Marshal(v any) ([]byte, error) {
 	return kitutil.Marshal(v)
 }
 
+// Valid reports whether data encodes a single JSON value using the host codec.
 func Valid(data []byte) bool {
 	return kitutil.Valid(data)
 }
