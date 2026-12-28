@@ -231,6 +231,8 @@ docker compose logs -f new-api
 
 [リリース一覧](https://github.com/QuantumNous/new-api/releases)からイメージのバージョンを固定し、更新内容を読んでバックアップしてからアップグレードしてください。`latest` は公開ビルドに応じて変わります。既存環境の移行と互換性は、利用中のバージョンに応じて確認してください。
 
+**既存の Compose 環境**では、手元の `docker-compose.yml` の `new-api` サービスに `stop_grace_period: 3m` を追加してください。新しいイメージを取得しても、このファイルは更新されません。初回のアップグレード時は `docker compose up -d --timeout 180 new-api` を実行してください。旧コンテナにも最大 3 分間の猶予ができ、処理中のリクエストを完了し、保留中の一括更新をデータベースに書き込めます。
+
 <a id="development"></a>
 
 ## 開発と拡張
@@ -263,7 +265,7 @@ bun run dev -- --port 5173
 | `relay/` | 上流アダプターとリクエストのルーティング |
 | `service/`、`model/` | ビジネスロジックと永続化 |
 | [relaykit/](./relaykit/README.md) | プロトコル DTO と変換を提供する、独立してビルド可能な Go モジュール |
-| [plugins/tasks/](./plugins/tasks/) | JavaScript タスクプラグイン。作成方法とホストの境界は [Task Plugin API v1](./docs/plugin-api/v1.md) を参照 |
+| [plugins/tasks/](./plugins/tasks/) | JavaScript タスクプラグイン。作成方法とホストの境界は [Task Plugin API v1](./pluginkit/v1.md) を参照 |
 | `web/` | Web 管理画面。[フロントエンドの規約](./web/AGENTS.md)を参照 |
 | [electron/](./electron/README.md) | デスクトップアプリのラッパーとパッケージング |
 

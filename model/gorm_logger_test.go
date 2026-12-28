@@ -88,9 +88,14 @@ func TestGormLoggerEndToEndSanitizedOutput(t *testing.T) {
 
 	execQuery := func() string {
 		var buf bytes.Buffer
-		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: newGormLogger(&buf)})
+		db, err := openDatabase(sqliteDialector{sqlite.Dialector{DSN: ":memory:"}}, true)
 		require.NoError(t, err)
-		db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value")
+		pool, err := db.DB()
+		require.NoError(t, err)
+		defer pool.Close()
+		db = db.Session(&gorm.Session{Logger: newGormLogger(&buf)})
+		err = db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value").Error
+		require.EqualError(t, err, "Database error, please contact the administrator")
 		return buf.String()
 	}
 

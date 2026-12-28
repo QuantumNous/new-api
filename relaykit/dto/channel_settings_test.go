@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,29 +32,44 @@ func TestAdvancedCustomValidateResponsesToChatConverterPath(t *testing.T) {
 	}
 	require.NoError(t, validGemini.Validate())
 
+	validClaude := &AdvancedCustomConfig{
+		Routes: []AdvancedCustomRoute{
+			{
+				IncomingPath: "/v1/responses",
+				UpstreamPath: "/v1/messages",
+				Converter:    advancedCustomConverterOpenAIResponsesToClaudeMessages,
+			},
+		},
+	}
+	require.NoError(t, validClaude.Validate())
+	assert.Equal(t, []types.EndpointType{types.EndpointTypeOpenAIResponse}, validClaude.SupportedEndpointTypesForModel("claude-test"))
+
 	tests := []struct {
 		name         string
 		incomingPath string
 	}{
 		{name: "chat completions", incomingPath: "/v1/chat/completions"},
 		{name: "responses compact", incomingPath: "/v1/responses/compact"},
+		{name: "messages", incomingPath: "/v1/messages"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := &AdvancedCustomConfig{
-				Routes: []AdvancedCustomRoute{
-					{
-						IncomingPath: tt.incomingPath,
-						UpstreamPath: "/v1/chat/completions",
-						Converter:    advancedCustomConverterOpenAIResponsesToOpenAIChat,
+	for _, converter := range []string{advancedCustomConverterOpenAIResponsesToOpenAIChat, advancedCustomConverterOpenAIResponsesToClaudeMessages} {
+		for _, tt := range tests {
+			t.Run(converter+"/"+tt.name, func(t *testing.T) {
+				config := &AdvancedCustomConfig{
+					Routes: []AdvancedCustomRoute{
+						{
+							IncomingPath: tt.incomingPath,
+							UpstreamPath: "/v1/chat/completions",
+							Converter:    converter,
+						},
 					},
-				},
-			}
-			err := config.Validate()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "converter does not match incoming_path")
-		})
+				}
+				err := config.Validate()
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "converter does not match incoming_path")
+			})
+		}
 	}
 }
 
@@ -372,25 +386,13 @@ func TestAdvancedCustomMatchPathForModelRegexRules(t *testing.T) {
 	assert.Equal(t, advancedCustomConverterNone, fallbackRoute.Converter)
 }
 
-func TestAdvancedCustomRouteModelRegexRulesAreCachedCompiled(t *testing.T) {
-	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-model"))
-
-	cached, ok := advancedCustomModelRegexCache.Load("^cache-probe-")
-	require.True(t, ok)
-	require.NotNil(t, cached)
-	_, isRegexp := cached.(*regexp.Regexp)
-	require.True(t, isRegexp)
-
-	// Invalid patterns never match and are cached as nil so they are not recompiled.
-	require.False(t, matchAdvancedCustomRouteModelRule("re:(", "anything"))
-	cached, ok = advancedCustomModelRegexCache.Load("(")
-	require.True(t, ok)
-	re, _ := cached.(*regexp.Regexp)
-	require.Nil(t, re)
-
-	// Cached entries keep matching correctly on subsequent calls.
-	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-other"))
-	require.False(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "other-model"))
+func TestAdvancedCustomRouteAcceptsUnnormalizedModelRules(t *testing.T) {
+	route := AdvancedCustomRoute{Models: []string{" ", "re:(", " re:^gpt- ", " exact "}}
+	assert.True(t, route.AcceptsModel(" gpt-4o "))
+	assert.True(t, route.AcceptsModel("exact"))
+	assert.False(t, route.AcceptsModel("other-model"))
+	assert.False(t, route.AcceptsModel("re:("))
+	assert.True(t, (AdvancedCustomRoute{Models: []string{" "}}).AcceptsModel("other-model"))
 }
 
 func TestAdvancedCustomMatchPathForModelExactRuleDoesNotMatchPrefix(t *testing.T) {
@@ -564,6 +566,7 @@ func TestAdvancedCustomValidateAlphaSearchConverterPath(t *testing.T) {
 		advancedCustomConverterOpenAIChatToOpenAIResponses,
 		advancedCustomConverterOpenAIResponsesToOpenAIChat,
 		advancedCustomConverterOpenAIResponsesToGemini,
+		advancedCustomConverterOpenAIResponsesToClaudeMessages,
 		advancedCustomConverterGeminiContentToOpenAIChat,
 		advancedCustomConverterOpenAIChatToGeminiContent,
 	}

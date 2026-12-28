@@ -14,8 +14,14 @@ on:
       - '!*-alpha*'
 
 jobs:
+  plugin-sync:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/plugin-sync.yml
+
   linux:
     name: Linux Release
+    needs: plugin-sync
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -46,13 +52,21 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build Backend (amd64)
+        # A runner's cgo compiler can target CPUs newer than GOAMD64=v1.
+        env:
+          CGO_ENABLED: '0'
+          GOAMD64: v1
         run: |
           go mod download
-          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -extldflags '-static'" -o new-api-$VERSION
-      - name: Build Backend (arm64)
+          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION'" -o new-api-$VERSION
+      - name: Install Linux build and test tools
         run: |
           sudo apt-get update
-          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y gcc-aarch64-linux-gnu
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y gcc-aarch64-linux-gnu qemu-user
+      - name: Check Linux amd64 startup without AVX
+        run: timeout 30s qemu-x86_64 -cpu Westmere "./new-api-$VERSION" --version
+      - name: Build Backend (arm64)
+        run: |
           CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -extldflags '-static'" -o new-api-arm64-$VERSION
       - name: Generate checksums
         run: sha256sum new-api-* > checksums-linux.txt
@@ -70,6 +84,7 @@ jobs:
 
   macos:
     name: macOS Release
+    needs: plugin-sync
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -119,6 +134,7 @@ jobs:
 
   windows:
     name: Windows Release
+    needs: plugin-sync
     runs-on: windows-latest
     defaults:
       run:

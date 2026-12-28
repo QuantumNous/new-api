@@ -20,6 +20,8 @@ import assert from 'node:assert/strict'
 
 import { describe, expect, test } from 'vitest'
 
+import { getTieredBillingSummary } from '@/features/usage-logs/lib/format'
+
 import { parseTiersFromExpr } from '../lib/billing-expr'
 import { getBillingModeLabelKey } from '../lib/billing-mode'
 import {
@@ -53,6 +55,65 @@ const summaryOptions = {
   usdExchangeRate: 6,
   groupRatioMultiplier: 2,
 }
+
+test.each([
+  [
+    'gpt-model',
+    ' + cc * 5 + cc12h * 10',
+    ['Cache Write (30m)', 'Cache Write (12h)'],
+  ],
+  [
+    'claude-model',
+    ' + cc * 5 + cc1h * 8',
+    ['Cache Write (5m)', 'Cache Write (1h)'],
+  ],
+  ['gpt-model', ' + cc * 5', ['Cache Write (30m)']],
+  ['claude-model', ' + cc * 0', ['Cache Write (5m)']],
+  ['gemini-model', '', []],
+  ['alias-model', ' + cc * 5', ['Cache Write']],
+  [
+    'gpt-model',
+    ' + cc * 5 + cc1h * 8 + cc12h * 10',
+    ['Cache Write', 'Cache Write (Claude 1h)', 'Cache Write (GPT 12h)'],
+  ],
+])(
+  'uses the same cache labels on price pages and logs for %s%s',
+  (modelName, cachePrices, expected) => {
+    const expression = `tier("base", p * 4 + c * 20 + cr * 0.4${cachePrices})`
+    const summary = getDynamicPricingSummary(
+      pricingModel({
+        model_name: modelName,
+        billing_mode: 'tiered_expr',
+        billing_expr: expression,
+      }),
+      { tokenUnit: 'M' }
+    )
+    const log = getTieredBillingSummary(
+      {
+        billing_mode: 'tiered_expr',
+        expr_b64: btoa(expression),
+        matched_tier: 'base',
+        cache_tokens: 100,
+      },
+      modelName
+    )
+    const cacheFields = new Set([
+      'cacheCreatePrice',
+      'cacheCreate1hPrice',
+      'cacheCreate12hPrice',
+    ])
+    expect(
+      summary?.entries
+        .filter((entry) => cacheFields.has(entry.field))
+        .map((entry) => entry.shortLabel)
+    ).toEqual(expected)
+    expect(
+      log?.priceEntries
+        .filter((entry) => cacheFields.has(entry.field))
+        .map((entry) => entry.shortLabel)
+    ).toEqual(expected)
+  }
+)
 
 describe('expression price summaries', () => {
   test('keeps request prices unchanged by token units and separates mixed billing units', () => {
@@ -93,12 +154,15 @@ describe('expression price summaries', () => {
     expect(free?.primaryEntries[0].value).toBe(0)
   })
   const timeExpression =
-    'weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) ? tier("peak", p * 3 + cr * 0.1 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)'
+    'weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) && !holiday("CN") ? tier("peak", p * 3 + cr * 0.1 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)'
 
   test.each([
     ['2026-09-07T09:00:00+08:00', 'peak', [3, 9]],
     ['2026-09-07T12:00:00+08:00', 'off_peak', [1.5, 4.5]],
     ['2026-09-12T09:00:00+08:00', 'off_peak', [1.5, 4.5]],
+    ['2027-01-01T10:00:00+08:00', 'off_peak', [1.5, 4.5]],
+    ['2027-01-04T10:00:00+08:00', 'peak', [3, 9]],
+    ['2027-01-31T10:00:00+08:00', 'off_peak', [1.5, 4.5]],
   ])(
     'adds current-period selection at %s without removing detail rows',
     (now, tier, prices) => {

@@ -246,6 +246,9 @@ func validateOptionValue(key string, value string) error {
 	if err := operation_setting.ValidateEpaySignOption(key, value); err != nil {
 		return err
 	}
+	if err := operation_setting.ValidateModelSquareOption(key, value); err != nil {
+		return err
+	}
 	if key == "EmailProvider" || key == "ResendApiKey" || key == "ResendFrom" {
 		if key == "EmailProvider" && value != "smtp" && value != "resend" {
 			return common.NewMessage("Email sending method must be SMTP or Resend")
@@ -482,7 +485,10 @@ func updateOptionMap(key string, value string) (err error) {
 		case "DemoSiteEnabled":
 			operation_setting.DemoSiteEnabled = boolValue
 		case "SelfUseModeEnabled":
-			operation_setting.SelfUseModeEnabled = boolValue
+			if operation_setting.SelfUseModeEnabled != boolValue {
+				operation_setting.SelfUseModeEnabled = boolValue
+				InvalidatePricingCache()
+			}
 		case "ModelRequestRateLimitEnabled":
 			setting.ModelRequestRateLimitEnabled = boolValue
 		case "SMTPSSLEnabled":

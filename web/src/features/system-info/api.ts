@@ -43,15 +43,15 @@ export async function listSystemInstances() {
 }
 
 export async function deleteStaleSystemInstances() {
-  const res = await api.delete<SystemInstanceDeleteResponse>(
-    '/api/system-info/stale-instances'
+  const res = await api.post<SystemInstanceDeleteResponse>(
+    '/api/system-info/stale-instances/clear'
   )
   return res.data
 }
 
 export async function deleteStaleSystemInstance(nodeName: string) {
-  const res = await api.delete<SystemInstanceDeleteResponse>(
-    `/api/system-info/instances/${encodeURIComponent(nodeName)}`
+  const res = await api.post<SystemInstanceDeleteResponse>(
+    `/api/system-info/instances/${encodeURIComponent(nodeName)}/delete`
   )
   return res.data
 }
@@ -59,8 +59,9 @@ export async function deleteStaleSystemInstance(nodeName: string) {
 export async function deleteSystemTaskHistory(
   filters: Pick<SystemTaskFilters, 'type' | 'status'>
 ) {
-  const res = await api.delete<SystemTaskHistoryDeleteResponse>(
-    '/api/system-task/history',
+  const res = await api.post<SystemTaskHistoryDeleteResponse>(
+    '/api/system-task/history/clear',
+    undefined,
     { params: filters }
   )
   return res.data

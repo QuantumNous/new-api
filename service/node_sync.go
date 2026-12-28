@@ -208,6 +208,7 @@ func syncNodeTopics(ctx context.Context) bool {
 }
 
 func capSyncMessage(message string) string {
+	message = common.PublicErrorText(message)
 	if utf8.RuneCountInString(message) <= nodeSyncMessageLimit {
 		return message
 	}
@@ -249,6 +250,13 @@ func systemInstanceSyncStates(instance *model.SystemInstance) map[string]NodeSyn
 		Sync map[string]NodeSyncTopicState `json:"sync"`
 	}
 	_ = common.UnmarshalJsonStr(instance.Info, &info)
+	for topic, state := range info.Sync {
+		state.Error = common.PublicErrorText(state.Error)
+		for key, message := range state.Errors {
+			state.Errors[key] = common.PublicErrorText(message)
+		}
+		info.Sync[topic] = state
+	}
 	return info.Sync
 }
 

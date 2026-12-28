@@ -242,3 +242,21 @@ func TestOllamaStreamHandlerDoneToolCalls(t *testing.T) {
 	assert.Equal(t, constant.FinishReasonToolCalls, *chunks[stopChunkIndex].Choices[0].FinishReason)
 	assert.Contains(t, w.Body.String(), "data: [DONE]")
 }
+
+func TestOllamaToolCallFinishReason(t *testing.T) {
+	const body = `{"message":{"tool_calls":[{"function":{"name":"lookup","arguments":{"q":"x"}}}]},"done":false}
+{"done":true,"done_reason":"length"}`
+	for _, stream := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		info := &relaycommon.RelayInfo{
+			IsStream:    stream,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "llama3.1"},
+		}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+		_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+		require.Nil(t, apiErr)
+		assert.Contains(t, w.Body.String(), `"name":"lookup"`, "stream=%t", stream)
+		assert.Contains(t, w.Body.String(), `"finish_reason":"length"`, "stream=%t", stream)
+	}
+}

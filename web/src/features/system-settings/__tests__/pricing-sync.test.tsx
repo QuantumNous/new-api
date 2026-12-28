@@ -26,6 +26,7 @@ import {
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -41,15 +42,17 @@ import {
 } from '@/stores/system-config-store'
 
 import { adjustSyncPrice } from '../models/upstream-price-adjustment'
+import { SyncPriceCell } from '../models/upstream-price-cells'
 import { UpstreamRatioSync } from '../models/upstream-ratio-sync'
 import {
+  getSyncExpressionPricing,
   getSyncPriceLines,
   type PricingSourceSelections,
 } from '../models/upstream-ratio-sync-helpers'
 import { UpstreamRatioSyncTable } from '../models/upstream-ratio-sync-table'
 import type { PricingSyncModels } from '../types'
 
-const expression = 'tier("base", p * 2 + c * 8 + cr * 0)'
+const expression = 'tier("base", p * 2 + cr * 0 + c * 8)'
 const differences = {
   m: {
     model_ratio: {
@@ -179,7 +182,7 @@ describe('pricing synchronization', () => {
 
   it('shows every parsed tier and falls back to the full expression when pricing cannot be parsed safely', () => {
     const tiered =
-      'len <= 128000 ? tier("base", p * 2 + c * 8 + cr * 0.2) : tier("long", p * 4 + c * 12 + cr * 0.4)'
+      'len <= 272000 ? tier("0_272k", p * 2 + cr * 0.2 + cc * 2.5 + cc12h * 5 + c * 12) : tier("272k_plus", p * 4 + cr * 0.4 + cc * 5 + cc12h * 10 + c * 18)'
     const custom = 'tier("custom", p * 2 + c * 8) * max(1, param("factor"))'
     render(
       <TableFixture
@@ -200,11 +203,79 @@ describe('pricing synchronization', () => {
       />
     )
     expect(screen.queryByText(tiered)).not.toBeInTheDocument()
-    expect(screen.getByText(/128,000/)).toBeVisible()
-    expect(screen.getByText('$0.2')).toBeVisible()
-    expect(screen.getByText('$0.4')).toBeVisible()
+    expect(screen.getByText('Full input length <= 272,000')).toBeVisible()
+    expect(screen.getByText('272k_plus')).toBeVisible()
+    expect(screen.getAllByText('Cache Write (12h)')).toHaveLength(2)
+    expect(
+      screen.getAllByRole('definition').map((cell) => cell.textContent)
+    ).toEqual([
+      '$2',
+      '$12',
+      '$0.2',
+      '$2.5',
+      '$5',
+      '$4',
+      '$18',
+      '$0.4',
+      '$5',
+      '$10',
+    ])
     expect(screen.getByText(custom)).toBeVisible()
   })
+
+  it('shows an explicit zero price only in the tier that defines it', () => {
+    const parsed = getSyncExpressionPricing(
+      'len <= 100 ? tier("short", p * 2 + c * 8 + cr * 0) : tier("long", p * 4 + c * 12)',
+      (key) => key
+    )
+    expect(
+      parsed?.tiers.map((tier) =>
+        tier.lines.filter((line) => line.label === 'Cache Read')
+      )
+    ).toEqual([[{ label: 'Cache Read', value: '$0' }], []])
+  })
+
+  it('updates the tier threshold when the interface language changes', async () => {
+    const billingExpr =
+      'len <= 272000 ? tier("short", p * 1) : tier("long", p * 2)'
+    render(
+      <SyncPriceCell
+        values={{ billing_mode: 'tiered_expr', billing_expr: billingExpr }}
+      />
+    )
+    const thresholds = {
+      en: '272,000',
+      zhCN: '272,000',
+      zhTW: '272,000',
+      fr: '272\u202f000',
+      ja: '272,000',
+      ru: '272\u00a0000',
+      vi: '272.000',
+      'invalid locale': (272000).toLocaleString(),
+    }
+    try {
+      for (const [language, threshold] of Object.entries(thresholds)) {
+        await act(() => i18next.changeLanguage(language))
+        expect(screen.getByText(/^Full input length/).textContent).toBe(
+          `Full input length <= ${threshold}`
+        )
+      }
+    } finally {
+      await act(() => i18next.changeLanguage('en'))
+    }
+  })
+
+  it.each([
+    'tier("invalid", p * 1e309 + c * 8)',
+    'tier("base", p * 2) * (header("speed") == "fast" ? 1e309 : 1)',
+    'len <= 100 ? tier("token", p * 2) : tier("request", fixed(0.1))',
+    'tier("base", p * 2 + c * 8) * image_count',
+  ])(
+    'keeps the source when it cannot be quoted per million tokens: %s',
+    (source) => {
+      expect(getSyncExpressionPricing(source, (key) => key)).toBeNull()
+    }
+  )
 
   it('shows a mobile comparison list and preserves source-wide selection', async () => {
     const original = window.matchMedia
@@ -362,7 +433,7 @@ describe('pricing synchronization', () => {
         },
       }
     })
-    const post = vi.spyOn(api, 'post').mockResolvedValue({
+    const fetchPrices = vi.fn().mockResolvedValue({
       data: {
         success: true,
         data: {
@@ -394,8 +465,8 @@ describe('pricing synchronization', () => {
         },
       },
     })
-    const patch = vi
-      .spyOn(api, 'patch')
+    const save = vi
+      .fn()
       .mockResolvedValueOnce({
         data: {
           success: false,
@@ -403,6 +474,11 @@ describe('pricing synchronization', () => {
         },
       })
       .mockResolvedValue({ data: { success: true } })
+    vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+      if (url === '/api/ratio_sync/fetch') return fetchPrices(body)
+      if (url === '/api/option/model_pricing') return save(url, body)
+      throw new Error(`Unexpected POST ${url}`)
+    })
     const client = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -446,7 +522,7 @@ describe('pricing synchronization', () => {
       'Output: $8'
     )
     expect(within(preview).queryByText(expression)).not.toBeInTheDocument()
-    expect(patch).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
     await user.click(
       within(preview).getByRole('button', { name: 'Confirm Changes' })
     )
@@ -472,7 +548,7 @@ describe('pricing synchronization', () => {
     expect(
       await screen.findByText('No upstream price differences found')
     ).toBeVisible()
-    expect(patch).toHaveBeenLastCalledWith('/api/option/model_pricing', {
+    expect(save).toHaveBeenLastCalledWith('/api/option/model_pricing', {
       changes: [
         {
           model_name: 'm',
@@ -484,7 +560,7 @@ describe('pricing synchronization', () => {
         },
       ],
     })
-    expect(post).toHaveBeenCalledTimes(2)
+    expect(fetchPrices).toHaveBeenCalledTimes(2)
     expect(
       get.mock.calls.filter(([url]) => url === '/api/option/model_pricing')
         .length
@@ -692,19 +768,23 @@ async function renderAdjustmentSync(
             },
     },
   }))
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
+  const save = vi.fn().mockResolvedValue({ data: { success: true } })
+  vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    if (url === '/api/option/model_pricing') return save(url, body)
+    if (url !== '/api/ratio_sync/fetch') {
+      throw new Error(`Unexpected POST ${url}`)
+    }
+    return {
       data: {
-        prices: candidates,
-        differences: {},
-        test_results: [{ name: 'Upstream(7)', status: 'success' }],
+        success: true,
+        data: {
+          prices: candidates,
+          differences: {},
+          test_results: [{ name: 'Upstream(7)', status: 'success' }],
+        },
       },
-    },
+    }
   })
-  const patch = vi
-    .spyOn(api, 'patch')
-    .mockResolvedValue({ data: { success: true } })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -724,11 +804,11 @@ async function renderAdjustmentSync(
       screen.queryByText('Fetching upstream prices...')
     ).not.toBeInTheDocument()
   )
-  return { user, patch }
+  return { user, save }
 }
 
 it('applies bulk changes only to existing selections, allows row overrides and saves the frozen preview', async () => {
-  const { user, patch } = await renderAdjustmentSync()
+  const { user, save } = await renderAdjustmentSync()
   await user.click(
     await screen.findByRole('checkbox', {
       name: 'Select price for a from Upstream(7)',
@@ -813,7 +893,7 @@ it('applies bulk changes only to existing selections, allows row overrides and s
     within(dialog).getByRole('button', { name: 'Confirm Changes' })
   )
   await waitFor(() =>
-    expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+    expect(save).toHaveBeenCalledWith('/api/option/model_pricing', {
       changes: expect.arrayContaining([
         {
           model_name: 'a',
@@ -838,7 +918,7 @@ it('applies bulk changes only to existing selections, allows row overrides and s
       ]),
     })
   )
-  expect(patch.mock.calls[0][1]).toHaveProperty('changes.length', 3)
+  expect(save.mock.calls[0][1]).toHaveProperty('changes.length', 3)
 })
 
 it('does not compound repeated bulk conversion and resets adjustments when switching sources or clearing selection', async () => {
@@ -903,7 +983,7 @@ it('allows matching prices to be selected and adjusted in the mobile list', asyn
     ...original(query),
     matches: query === '(max-width: 640px)',
   }))
-  const { user, patch } = await renderAdjustmentSync({
+  const { user, save } = await renderAdjustmentSync({
     same: {
       current: { model_price: 7 },
       upstreams: { 'Upstream(7)': { model_price: 7 } },
@@ -933,7 +1013,7 @@ it('allows matching prices to be selected and adjusted in the mobile list', asyn
   await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
   expect(screen.getByRole('alertdialog')).toHaveTextContent('Per-request: $1')
   await user.click(screen.getByRole('button', { name: 'Confirm Changes' }))
-  await waitFor(() => expect(patch).toHaveBeenCalled())
+  await waitFor(() => expect(save).toHaveBeenCalled())
 })
 
 it('blocks unsupported expressions until restored and disables conversion for invalid site rates', async () => {
@@ -1180,15 +1260,13 @@ it('disables both batch shortcuts when the configured exchange rate becomes inva
     })
   )
   await act(async () =>
-    useSystemConfigStore
-      .getState()
-      .setConfig({
-        currency: {
-          ...DEFAULT_CURRENCY_CONFIG,
-          quotaDisplayType: 'CNY',
-          usdExchangeRate: 0,
-        },
-      })
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 0,
+      },
+    })
   )
   expect(
     screen.getByRole('button', { name: /Multiply by exchange rate/ })

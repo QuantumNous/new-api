@@ -37,8 +37,8 @@ type claudeCapabilities struct {
 	// while thinking is off (disabled or between_tools).
 	offEffortAtMostHigh bool
 	// defaultEffort is the effort the model runs at when a request sets none:
-	// medium on Claude Opus 5.5 and Haiku 5.5 and high on every other model
-	// (https://platform.claude.com/docs/en/build-with-claude/effort).
+	// medium on Claude Opus 5.6, Sonnet 5.6, Opus 5.5 and Haiku 5.5 and high on
+	// every other model (https://platform.claude.com/docs/en/build-with-claude/effort).
 	defaultEffort Effort
 }
 
@@ -65,16 +65,20 @@ func claudeCapabilitiesFor(model string) claudeCapabilities {
 		capabilities.supportsMax = true
 		capabilities.strictSampling = true
 	case strings.HasPrefix(model, "claude-opus-5-5"),
-		strings.HasPrefix(model, "claude-sonnet-5-5"):
-		// Opus 5.5 cannot turn thinking off at all; Sonnet 5.5 turns it off
-		// with between_tools, which takes effort high or below only.
+		strings.HasPrefix(model, "claude-sonnet-5-5"),
+		strings.HasPrefix(model, "claude-opus-5-6"),
+		strings.HasPrefix(model, "claude-sonnet-5-6"):
+		// Only Sonnet 5.5 can turn thinking off here, with between_tools, which
+		// takes effort high or below only.
 		capabilities.adaptive = true
 		capabilities.supportsManual = false
 		capabilities.defaultThinking = true
 		capabilities.supportsDisable = false
 		capabilities.disableAsBetweenTools = strings.HasPrefix(model, "claude-sonnet-5-5")
 		capabilities.offEffortAtMostHigh = capabilities.disableAsBetweenTools
-		if strings.HasPrefix(model, "claude-opus-5-5") {
+		if strings.HasPrefix(model, "claude-opus-5-5") ||
+			strings.HasPrefix(model, "claude-opus-5-6") ||
+			strings.HasPrefix(model, "claude-sonnet-5-6") {
 			capabilities.defaultEffort = EffortMedium
 		}
 		capabilities.supportsEffort = true

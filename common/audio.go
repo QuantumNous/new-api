@@ -61,7 +61,8 @@ func getMP3Duration(r io.Reader) (float64, error) {
 
 	for {
 		if err := d.Decode(&f, &skipped); err != nil {
-			if err == io.EOF {
+			// 切片或录音中断的文件最后一帧经常不完整,按已解出的完整帧计时;没有完整帧时仍报错
+			if err == io.EOF || (err == io.ErrUnexpectedEOF && duration > 0) {
 				break
 			}
 			return 0, errors.Wrap(err, "failed to decode mp3 frame")

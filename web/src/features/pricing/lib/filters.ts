@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   SORT_OPTIONS,
+  MODEL_ORDER_SORTS,
   FILTER_ALL,
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
@@ -25,16 +26,17 @@ import {
   type QuotaTypeOption,
   type SortOption,
 } from '../constants'
-import type { PricingModel } from '../types'
+import type { ModelOrder, PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
+  hasProviderGroups,
   hasTaskUsageSchema,
   isUnconfiguredTaskUsageModel,
 } from './dynamic-price'
-import { isTokenBasedModel } from './model-helpers'
+import { getDisplayGroupRatio, isTokenBasedModel } from './model-helpers'
 import { withBasePricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
 
@@ -85,11 +87,14 @@ export function filterByGroup(
 
 /** Pricing category of the active configuration, shared by filters and counts. */
 export function getModelQuotaType(
-  listedModel: PricingModel
+  listedModel: PricingModel,
+  selectedGroup?: string
 ): Exclude<QuotaTypeOption, 'all'> | undefined {
-  const model = withBasePricing(listedModel)
+  const model = withBasePricing(listedModel, selectedGroup)
   // Task-usage models retain their own category.
-  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+  if (model.price_unavailable || hasTaskUsageSchema(model)) {
+    return QUOTA_TYPES.TASK
+  }
 
   if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
     const compiled = compileBillingExpression(model.billing_expr)
@@ -122,10 +127,13 @@ export function getModelQuotaType(
  */
 export function filterByQuotaType(
   models: PricingModel[],
-  quotaType: string
+  quotaType: string,
+  selectedGroup?: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
-  return models.filter((model) => getModelQuotaType(model) === quotaType)
+  return models.filter(
+    (model) => getModelQuotaType(model, selectedGroup) === quotaType
+  )
 }
 
 /**
@@ -155,38 +163,67 @@ const PRICE_SORTS: Partial<
 }
 
 /**
- * Base USD price shown on the model card: input/output per 1M tokens, request
+ * USD price shown on the model card: input/output per 1M tokens, request
  * per call (task models use their first usage example). Undefined when the
  * model has no price of that kind.
  */
 function getSortPrice(
   listedModel: PricingModel,
-  kind: SortPriceKind
+  kind: SortPriceKind,
+  selectedGroup?: string
 ): number | undefined {
-  const model = withBasePricing(listedModel)
+  const model = withBasePricing(listedModel, selectedGroup)
+  if (model.price_unavailable) return undefined
+  const allGroups = !selectedGroup || selectedGroup === FILTER_ALL
+  const useProviderGroups = allGroups && hasProviderGroups(model)
+  // Provider summaries already include each provider's ratio. A selected
+  // group has the same multiplier for all models, so keep its base ordering.
+  const ratio =
+    allGroups && !useProviderGroups ? getDisplayGroupRatio(model) : 1
+  const options = { tokenUnit: 'M' as const, useProviderGroups }
   if (kind === 'request') {
-    const example = getCardExamplePrice(model, { tokenUnit: 'M' })
-    if (example) return example.total
+    const example = getCardExamplePrice(model, options)
+    if (example) return example.total * ratio
   }
-  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
-  if (kind === 'request') {
-    if (summary) {
-      return summary.entries.find(
-        (entry) => entry.field === 'fixedPrice' || entry.field === 'modelPrice'
-      )?.value
-    }
-    return isTokenBasedModel(model) ? undefined : model.model_price
-  }
+  const summary = getDynamicPricingSummary(model, options)
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'
-    return summary.entries.find(
-      (entry) => entry.field === field && entry.unit === 'token'
-    )?.value
+    const price = summary.entries.find((entry) =>
+      kind === 'request'
+        ? entry.field === 'fixedPrice' || entry.field === 'modelPrice'
+        : entry.field === field && entry.unit === 'token'
+    )
+    return price && price.value * ratio
+  }
+  if (kind === 'request') {
+    if (isTokenBasedModel(model) || model.model_price === undefined) {
+      return undefined
+    }
+    return model.model_price * ratio
   }
   if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
     return undefined
   }
-  return calculateTokenPrice(model, kind, 1)
+  return calculateTokenPrice(model, kind, ratio)
+}
+
+function compareModelNames(a: PricingModel, b: PricingModel): number {
+  return (a.model_name || '').localeCompare(b.model_name || '')
+}
+
+/**
+ * Orders models for the usage sorts of the model square: most used first,
+ * equal usage in plain string order like the server's list, and models
+ * without usage by name like the rest of the square.
+ */
+export function compareModelUsage(
+  a: { name: string; usage: number },
+  b: { name: string; usage: number }
+): number {
+  if (a.usage !== b.usage) return b.usage - a.usage
+  if (a.usage === 0) return a.name.localeCompare(b.name)
+  if (a.name === b.name) return 0
+  return a.name < b.name ? -1 : 1
 }
 
 /**
@@ -194,7 +231,9 @@ function getSortPrice(
  */
 export function sortModels(
   models: PricingModel[],
-  sortBy: string
+  sortBy: string,
+  modelOrder?: ModelOrder,
+  selectedGroup?: string
 ): PricingModel[] {
   const sorted = [...models]
 
@@ -202,7 +241,7 @@ export function sortModels(
   if (priceSort) {
     // Extracting the price parses the billing expression, so compute once
     const price = new Map(
-      sorted.map((m) => [m, getSortPrice(m, priceSort.kind)])
+      sorted.map((m) => [m, getSortPrice(m, priceSort.kind, selectedGroup)])
     )
     // Models without this kind of price stay last in both directions
     sorted.sort((a, b) => {
@@ -216,11 +255,21 @@ export function sortModels(
     return sorted
   }
 
+  if (MODEL_ORDER_SORTS.has(sortBy)) {
+    // Models missing from the order follow it by name
+    const order = modelOrder?.[sortBy as keyof ModelOrder] ?? []
+    const rank = new Map(order.map((name, index) => [name, index]))
+    sorted.sort(
+      (a, b) =>
+        (rank.get(a.model_name) ?? order.length) -
+          (rank.get(b.model_name) ?? order.length) || compareModelNames(a, b)
+    )
+    return sorted
+  }
+
   switch (sortBy) {
     case SORT_OPTIONS.NAME:
-      sorted.sort((a, b) =>
-        (a.model_name || '').localeCompare(b.model_name || '')
-      )
+      sorted.sort(compareModelNames)
       break
   }
 
@@ -240,15 +289,16 @@ export function filterAndSortModels(
     endpointType: string
     tag: string
     sortBy: string
+    modelOrder?: ModelOrder
   }
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
   result = filterByVendor(result, filters.vendor)
   result = filterByGroup(result, filters.group)
-  result = filterByQuotaType(result, filters.quotaType)
+  result = filterByQuotaType(result, filters.quotaType, filters.group)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy)
+  result = sortModels(result, filters.sortBy, filters.modelOrder, filters.group)
 
   return result
 }

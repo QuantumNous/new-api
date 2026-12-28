@@ -1,10 +1,12 @@
 package relay
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -38,6 +40,9 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 
 	tokens, err := service.EstimateRequestToken(c, meta, info)
 	if err != nil {
+		if service.IsMediaInputError(err) {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
+		}
 		return types.NewError(err, types.ErrorCodeCountTokenFailed)
 	}
 	info.SetEstimatePromptTokens(tokens)
@@ -65,4 +70,28 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 	}
 	service.ChargeViolationFeeIfNeeded(c, info, apiErr)
 	return apiErr
+}
+
+// WaiveEmptyStreamFailure 只保留上游一条 SSE 事件都未发送时原有的报错和重试逻辑。
+// 收到过事件但无输出的请求仍须正常响应，由 service.settleUsageQuota 判断是否免扣费。
+func WaiveEmptyStreamFailure(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if !info.ChannelSetting.NoChargeEmptyFailure || !info.StreamStatus.EndedWithoutEvent() {
+		return nil
+	}
+	message := i18n.T(c, i18n.MsgRelayUpstreamNoOutput)
+	if text := info.StreamStatus.NonEventText(); text != "" {
+		detail := text
+		var errResponse dto.GeneralErrorResponse
+		if common.UnmarshalJsonStr(text, &errResponse) == nil {
+			if msg := errResponse.ToMessage(); msg != "" {
+				detail = msg
+			}
+		}
+		message += ": " + detail
+	}
+	var options []types.NewAPIErrorOptions
+	if info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()) {
+		options = append(options, types.ErrOptionWithSkipRetry())
+	}
+	return types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeEmptyResponse, http.StatusBadGateway, options...)
 }

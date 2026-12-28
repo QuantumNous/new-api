@@ -230,7 +230,15 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-func ListModels(c *gin.Context, modelType int) {
+// modelListPolicy applies the same token and pricing visibility rules to
+// the host model lists and to plugin-native model discovery.
+type modelListPolicy struct {
+	acceptUnsetPrice bool
+	limited          bool
+	models           map[string]bool
+}
+
+func requestModelListPolicy(c *gin.Context) modelListPolicy {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -242,6 +250,23 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 	}
 
+	limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+	return modelListPolicy{
+		acceptUnsetPrice: acceptUnsetRatioModel,
+		limited:          common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled),
+		models:           limits,
+	}
+}
+
+func (p modelListPolicy) allows(name string) bool {
+	if p.limited && !p.models[name] && !p.models[ratio_setting.RoutingMatchModelName(name)] {
+		return false
+	}
+	return p.acceptUnsetPrice || helper.HasModelBillingConfig(name)
+}
+
+func ListModels(c *gin.Context, modelType int) {
+	policy := requestModelListPolicy(c)
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
@@ -252,26 +277,9 @@ func ListModels(c *gin.Context, modelType int) {
 		return
 	}
 	ownerGroups := groups.ownerGroups
-	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
-	var tokenModelLimit map[string]bool
-	if modelLimitEnable {
-		s, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
-		if ok {
-			tokenModelLimit, _ = s.(map[string]bool)
-		}
-		if tokenModelLimit == nil {
-			tokenModelLimit = map[string]bool{}
-		}
-	}
 	models := service.GetGroupsEnabledModels(ownerGroups)
 	for _, modelName := range models {
-		if modelLimitEnable {
-			matchingName := ratio_setting.RoutingMatchModelName(modelName)
-			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
-				continue
-			}
-		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfig(modelName) {
+		if !policy.allows(modelName) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)

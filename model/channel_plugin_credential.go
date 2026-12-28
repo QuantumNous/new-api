@@ -29,6 +29,23 @@ const (
 // update waited, which only a write outside UpdateChannelLocked can do.
 var ErrChannelKeyChanged = errors.New("channel key changed during the credential update")
 
+// PluginReadSnapshot loads the selected channel's keys and their statuses
+// together. The cache shares a mutable multi-key status map and can lag a
+// credential refresh on another node. Only the authorized binding may be used.
+func (candidate *Channel) PluginReadSnapshot(ctx context.Context) (*Channel, error) {
+	var channel Channel
+	if err := DB.WithContext(ctx).First(&channel, "id = ?", candidate.Id).Error; err != nil {
+		return nil, err
+	}
+	if channel.Type != constant.ChannelTypeTaskPlugin || channel.Status != common.ChannelStatusEnabled ||
+		channel.Setting == nil || candidate.Setting == nil || *channel.Setting != *candidate.Setting ||
+		channel.OtherSettings != candidate.OtherSettings || channel.GetBaseURL() != candidate.GetBaseURL() ||
+		channel.Group != candidate.Group || channel.Models != candidate.Models {
+		return nil, errors.New("plugin channel changed during read")
+	}
+	return &channel, nil
+}
+
 // SQLite serves one node, so process locks stand in for its row locks.
 var (
 	sqliteChannelKeyLocks sync.Map // channel id -> *sync.Mutex
@@ -216,9 +233,9 @@ func CacheUpdateChannelKey(id int, key string) {
 }
 
 // channelRelayConfig returns the relay routes of a task plugin channel's
-// plugin, nil for any other channel. It reads the setting without GetSetting,
-// which clears the stored setting when it is invalid, so a pricing read never
-// writes the channel.
+// plugin that are on for the channel, nil for any other channel. It reads the
+// settings without GetSetting or GetOtherSettings, which clear a stored
+// setting when it is invalid, so a pricing read never writes the channel.
 func channelRelayConfig(ch *Channel) *dto.AdvancedCustomConfig {
 	var setting dto.ChannelSettings
 	if ch.Type != constant.ChannelTypeTaskPlugin || ch.Setting == nil || common.UnmarshalJsonStr(*ch.Setting, &setting) != nil {
@@ -228,7 +245,11 @@ func channelRelayConfig(ch *Channel) *dto.AdvancedCustomConfig {
 	if !ok {
 		return nil
 	}
-	return plugin.Meta.RelayConfig()
+	var otherSettings dto.ChannelOtherSettings
+	if ch.OtherSettings != "" {
+		_ = common.UnmarshalJsonStr(ch.OtherSettings, &otherSettings)
+	}
+	return plugin.Meta.ChannelRelayConfig(nil, otherSettings.PluginRoutes)
 }
 
 // UpdateScheduledChannelLocked persists a completed scheduled result. update

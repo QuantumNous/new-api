@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
@@ -263,7 +264,7 @@ func GetToolPriceForModel(toolName, modelName string) float64 {
 
 	if entries, ok := idx.prefixes[toolName]; ok && modelName != "" {
 		for _, e := range entries {
-			if strings.HasPrefix(modelName, e.prefix) {
+			if match.Prefix.Match(modelName, e.prefix) {
 				return e.price
 			}
 		}

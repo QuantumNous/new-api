@@ -203,7 +203,7 @@ export function UserSubscriptionsDialog(props: Props) {
       } else {
         const res = await deleteUserSubscription(confirmAction.subId)
         if (res.success) {
-          toast.success(t('Deleted'))
+          toast.success(t('Deleted successfully'))
           await loadData()
           props.onSuccess?.()
         } else {
@@ -277,6 +277,7 @@ export function UserSubscriptionsDialog(props: Props) {
             </div>
 
             <StaticDataTable
+              className='shrink-0'
               data={loading ? [] : subs}
               getRowKey={(record) => record.subscription.id}
               emptyClassName={loading ? 'py-8' : 'text-muted-foreground py-8'}

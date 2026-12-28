@@ -25,6 +25,10 @@ import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billi
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { RechargeFormCard } from '../components/recharge-form-card'
 
@@ -71,6 +75,47 @@ it('translates billing history statuses and updates them when the language chang
   for (const label of ['Success', 'Pending', 'Expired']) {
     expect(screen.getByText(label)).toBeVisible()
   }
+})
+
+it('shows the credited token quantity after the conversion rate changes', async ({
+  onTestFinished,
+}) => {
+  const previous = useSystemConfigStore.getState().config
+  onTestFinished(() => useSystemConfigStore.getState().setConfig(previous))
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'TOKENS',
+      quotaPerUnit: 1000000,
+    },
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 1,
+            status: 'success',
+            amount: 1.5,
+            credit_quota: 750000,
+            money: 1.5,
+            trade_no: 'fractional-order',
+            payment_method: 'alipay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('fractional-order')
+  expect(screen.getByText('750000')).toBeVisible()
 })
 
 it.each([

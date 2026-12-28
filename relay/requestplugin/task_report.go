@@ -18,7 +18,7 @@ import (
 )
 
 // Limits of a task report, part of the published plugin contract
-// (docs/plugin-api/v1.md).
+// (pluginkit/v1.md).
 const (
 	// maxTaskRequestBytes is the largest request a task keeps for its report.
 	maxTaskRequestBytes = 64 << 10
@@ -97,7 +97,7 @@ func TaskReport(c *gin.Context, info *relaycommon.RelayInfo) *model.TaskRequestP
 		return stored
 	}
 	body, err := storage.Bytes()
-	if err != nil || !gjson.ValidBytes(body) {
+	if err != nil || !common.Valid(body) {
 		return stored
 	}
 	view, media := scanMedia(body)

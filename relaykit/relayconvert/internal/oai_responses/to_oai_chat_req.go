@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oaicache"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -31,14 +34,15 @@ const (
 	ResponsesInputTypeCustomToolOutput   = responsesInputTypeCustomToolOutput
 )
 
-func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
+func ResponsesRequestToChatCompletionsRequest(ctx context.Context, info convmeta.Meta, req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
 	if req.Model == "" {
 		return nil, errors.New("model is required")
 	}
-	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
+	promptCacheOptions, err := statelessRequestOptions(ctx, info, types.RelayFormatOpenAI, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -78,6 +82,7 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 		Store:                req.Store,
 		Metadata:             req.Metadata,
 		SafetyIdentifier:     req.SafetyIdentifier,
+		PromptCacheOptions:   promptCacheOptions,
 		PromptCacheRetention: req.PromptCacheRetention,
 		EnableThinking:       req.EnableThinking,
 		ThinkingBudget:       req.ThinkingBudget,
@@ -119,7 +124,9 @@ func ResponsesRequestToChatCompletionsRequest(ctx context.Context, req *dto.Open
 	return out, nil
 }
 
-func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
+// All conversions away from Responses require a stateless request and must
+// reject prewarming, even when the target has no cache options of its own.
+func statelessRequestOptions(ctx context.Context, info convmeta.Meta, target types.RelayFormat, req *dto.OpenAIResponsesRequest) (json.RawMessage, error) {
 	unsupported := make([]string, 0, 4)
 	if rawJSONPresent(req.Conversation) {
 		unsupported = append(unsupported, "conversation")
@@ -134,18 +141,27 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 		unsupported = append(unsupported, "context_management")
 	}
 	if len(unsupported) > 0 {
-		return fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
+		return nil, fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
 	}
-	return nil
-}
-
-func ValidateRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
-	return validateResponsesRequestChatUnsupportedFields(req)
+	return oaicache.ConvertOptions(ctx, info, target, req.PromptCacheOptions)
 }
 
 func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {
 	messages := make([]dto.Message, 0)
 	if rawJSONPresent(req.Instructions) {
+		// Check structured instructions before they become a Chat system string.
+		if kitutil.GetJsonType(req.Instructions) == "array" {
+			var items []any
+			if err := kitutil.Unmarshal(req.Instructions, &items); err != nil {
+				return nil, fmt.Errorf("invalid instructions array: %w", err)
+			}
+			for index, value := range items {
+				item, _ := value.(map[string]any)
+				if err := validateResponsesItemBreakpoints(item, "instructions", index); err != nil {
+					return nil, err
+				}
+			}
+		}
 		instructions, err := responsesJSONString(req.Instructions)
 		if err != nil {
 			return nil, fmt.Errorf("invalid instructions: %w", err)
@@ -175,22 +191,50 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		// Chat Completions requires the tool messages answering one assistant tool_calls
 		// batch to stay contiguous, so media hoisted out of tool output items is
 		// held back and emitted as a single user message once the batch ends.
-		var pendingMedia []any
-		for _, item := range items {
-			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
-			if len(pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
-				messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
-				pendingMedia = nil
+		var history responsesChatHistory
+		var pendingReasoning, assistantReasoning strings.Builder
+		for index, item := range items {
+			if err := validateResponsesItemBreakpoints(item, "input", index); err != nil {
+				return nil, err
 			}
-			nextMessages, media, err := responsesInputItemToChatMessages(ctx, item, messages)
+			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+			if itemType == responsesOutputTypeReasoning {
+				appendSeparatedText(&pendingReasoning, responsesReasoningItemText(item))
+				continue
+			}
+			if len(history.pendingMedia) > 0 && itemType != responsesInputTypeFunctionCallOutput && itemType != responsesInputTypeCustomToolOutput {
+				messages = append(messages, dto.Message{Role: "user", Content: history.pendingMedia})
+				history.pendingMedia = nil
+				history.pendingMarkedMedia = false
+			}
+			nextMessages, media, err := history.appendItem(ctx, index, item, messages)
 			if err != nil {
 				return nil, err
 			}
 			messages = nextMessages
-			pendingMedia = append(pendingMedia, media...)
+			history.pendingMedia = append(history.pendingMedia, media...)
+			// A tool call can follow assistant text from the same turn. Never
+			// carry pending reasoning past a user message or tool output.
+			if itemType == responsesInputTypeFunctionCall || itemType == responsesInputTypeCustomToolCall {
+				assistant := &messages[len(messages)-1]
+				inline, _ := item["reasoning_content"].(string)
+				alias, _ := item["reasoning"].(string)
+				// Parallel calls share one assistant message. Keep new segments
+				// from the same turn without repeating an inline snapshot.
+				if assistant.ReasoningContent == nil {
+					assistantReasoning.Reset()
+				}
+				if text := cmp.Or(inline, alias, pendingReasoning.String()); text != "" && text != assistantReasoning.String() {
+					appendSeparatedText(&assistantReasoning, text)
+					assistant.ReasoningContent = kitutil.GetPointer(assistantReasoning.String())
+				}
+				pendingReasoning.Reset()
+			} else if item["role"] != "assistant" {
+				pendingReasoning.Reset()
+			}
 		}
-		if len(pendingMedia) > 0 {
-			messages = append(messages, dto.Message{Role: "user", Content: pendingMedia})
+		if len(history.pendingMedia) > 0 {
+			messages = append(messages, dto.Message{Role: "user", Content: history.pendingMedia})
 		}
 		return messages, nil
 	default:
@@ -198,10 +242,88 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 	}
 }
 
-// responsesInputItemToChatMessages appends the Chat messages for one Responses input item.
+// CachePartField selects the array carrying protocol content for this Responses item.
+func CachePartField(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "", "message":
+		return "content"
+	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
+		return "output"
+	}
+	return ""
+}
+
+// IsToolOutputPart distinguishes protocol parts from application JSON
+// in tool output arrays, where a same-named field is user data.
+func IsToolOutputPart(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal":
+		return true
+	}
+	return false
+}
+
+func validateResponsesItemBreakpoints(item map[string]any, field string, index int) error {
+	key := CachePartField(kitutil.Interface2String(item["type"]))
+	if key == "" {
+		return nil
+	}
+	parts, _ := item[key].([]any)
+	for i, raw := range parts {
+		part, _ := raw.(map[string]any)
+		mark := part["prompt_cache_breakpoint"]
+		if mark == nil {
+			continue
+		}
+		partType, _ := part["type"].(string)
+		// Tool output may also be plain application JSON. Only interpret the
+		// field as a breakpoint on recognized protocol parts, including refusal.
+		if key == "output" && !IsToolOutputPart(partType) {
+			continue
+		}
+		path := fmt.Sprintf("%s[%d].%s[%d]", field, index, key, i)
+		text := partType == "input_text" || partType == "text"
+		media := key == "content" && (partType == "input_image" || partType == "input_file")
+		if field == "instructions" || (!text && !media) {
+			return oaicache.InvalidBreakpoint(path+".prompt_cache_breakpoint", "Chat cannot preserve a breakpoint on this part")
+		}
+		if err := oaicache.ValidateBreakpoint(mark, path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Match reasoningOutputText: prefer visible content to its summary, and
+// never treat encrypted_content as replayable text.
+func responsesReasoningItemText(item map[string]any) string {
+	var text strings.Builder
+	for _, field := range []string{"content", "summary"} {
+		parts, _ := item[field].([]any)
+		for _, raw := range parts {
+			part, _ := raw.(map[string]any)
+			value, _ := part["text"].(string)
+			appendSeparatedText(&text, value)
+		}
+		if text.Len() > 0 {
+			break
+		}
+	}
+	return text.String()
+}
+
+// A breakpoint must still describe the same prefix after earlier items
+// have been converted. Chat can defer tool media or omit unsupported files.
+type responsesChatHistory struct {
+	pendingMedia       []any
+	pendingMarkedMedia bool
+	prefixChanged      bool
+}
+
+// appendItem appends the Chat messages for one Responses input item.
 // The second result carries media content parts hoisted out of a tool output item,
 // already in Chat shape; the caller decides where that user message lands.
-func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
+func (history *responsesChatHistory) appendItem(ctx context.Context, index int, item map[string]any, messages []dto.Message) ([]dto.Message, []any, error) {
 	itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 	switch itemType {
 	case responsesInputTypeFunctionCall:
@@ -218,22 +340,34 @@ func responsesInputItemToChatMessages(ctx context.Context, item map[string]any, 
 		return appendToolCallToLastAssistant(messages, toolCall), nil, nil
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
-		content, media := responsesToolOutputToChat(ctx, item["output"])
+		// Another tool splits a marked result from its trailing media.
+		// An unmarked batch still finishes before the next user turn.
+		if history.pendingMarkedMedia {
+			history.prefixChanged = true
+		}
+		content, media, err := history.convertToolOutput(ctx, index, item["output"])
+		if err != nil {
+			return nil, nil, err
+		}
 		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), media, nil
 	}
 
 	role := strings.TrimSpace(kitutil.Interface2String(item["role"]))
+	// Bookkeeping items such as item_reference are not empty user turns.
+	if role == "" && item["content"] == nil {
+		return messages, nil, nil
+	}
 	if role == "" {
 		role = "user"
 	}
-	content, err := responsesInputContentToChatContent(ctx, item["content"])
+	content, err := history.convertContent(ctx, index, item["content"])
 	if err != nil {
 		return nil, nil, err
 	}
 	return append(messages, dto.Message{Role: role, Content: content}), nil, nil
 }
 
-func responsesInputContentToChatContent(ctx context.Context, content any) (any, error) {
+func (history *responsesChatHistory) convertContent(ctx context.Context, index int, content any) (any, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -242,25 +376,36 @@ func responsesInputContentToChatContent(ctx context.Context, content any) (any, 
 	case string:
 		return value, nil
 	case []any:
-		return responsesContentPartsToChatContent(ctx, value)
+		return history.convertParts(ctx, index, value, nil)
 	case []map[string]any:
 		parts := make([]any, 0, len(value))
 		for _, part := range value {
 			parts = append(parts, part)
 		}
-		return responsesContentPartsToChatContent(ctx, parts)
+		return history.convertParts(ctx, index, parts, nil)
 	default:
 		return content, nil
 	}
 }
 
-func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, error) {
+func unsupportedMarkedToolMedia(index, position int, message string) error {
+	return &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
+		Code:     "unsupported_media_type",
+		Path:     fmt.Sprintf("input[%d].output[%d]", index, position),
+		Message:  message,
+		Severity: types.ConversionDiagnosticError,
+	}}}
+}
+
+// For media split from a marked tool result, keep the original output
+// positions so a failed conversion can identify the offending part.
+func (history *responsesChatHistory) convertParts(ctx context.Context, index int, parts []any, markedToolPositions []int) (any, error) {
 	chatParts := make([]any, 0, len(parts))
 	var textOnly strings.Builder
 	onlyText := true
 	droppedFile := false
 
-	for _, rawPart := range parts {
+	for i, rawPart := range parts {
 		part, ok := rawPart.(map[string]any)
 		if !ok {
 			onlyText = false
@@ -278,15 +423,30 @@ func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, 
 				"text": text,
 			})
 		case "input_image":
+			imageURL := responsesImagePartToChatImageURL(part)
+			if markedToolPositions != nil {
+				// Responses also accepts a file_id alone. Chat image parts need a URL.
+				image, _ := imageURL.(map[string]any)
+				url, _ := image["url"].(string)
+				if strings.TrimSpace(url) == "" {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat requires a URL or data URL for this image")
+				}
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type":      dto.ContentTypeImageURL,
-				"image_url": responsesImagePartToChatImageURL(part),
+				"image_url": imageURL,
 			})
 		case "input_file":
 			onlyText = false
 			chatPart, reason := responsesFilePartToChat(ctx, part)
 			if reason != "" {
+				if markedToolPositions != nil {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat cannot represent this file in a marked tool result")
+				}
+				if part["prompt_cache_breakpoint"] != nil {
+					return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].content[%d].prompt_cache_breakpoint", index, i), "Chat cannot preserve a breakpoint on an omitted file")
+				}
 				convdiag.Add(ctx, types.ConversionDiagnostic{
 					Code:     "unsupported_media_type",
 					Path:     "input.content",
@@ -294,14 +454,24 @@ func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, 
 					Severity: types.ConversionDiagnosticError,
 				})
 				droppedFile = true
+				history.prefixChanged = true
 				continue
 			}
 			chatParts = append(chatParts, chatPart)
 		case "input_audio":
+			inputAudio := responsesPartPayload(part, "input_audio")
+			if markedToolPositions != nil {
+				audio, _ := inputAudio.(map[string]any)
+				data, _ := audio["data"].(string)
+				format, _ := audio["format"].(string)
+				if strings.TrimSpace(data) == "" || (format != "wav" && format != "mp3") {
+					return nil, unsupportedMarkedToolMedia(index, markedToolPositions[i], "Chat requires inline WAV or MP3 data for this audio")
+				}
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type":        dto.ContentTypeInputAudio,
-				"input_audio": responsesPartPayload(part, "input_audio"),
+				"input_audio": inputAudio,
 			})
 		case "input_video":
 			onlyText = false
@@ -312,6 +482,14 @@ func responsesContentPartsToChatContent(ctx context.Context, parts []any) (any, 
 		default:
 			onlyText = false
 			chatParts = append(chatParts, part)
+			continue
+		}
+		if mark := part["prompt_cache_breakpoint"]; mark != nil {
+			if history.prefixChanged {
+				return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].content[%d].prompt_cache_breakpoint", index, i), "Earlier media was omitted or reordered")
+			}
+			onlyText = false
+			chatParts[len(chatParts)-1].(map[string]any)["prompt_cache_breakpoint"] = mark
 		}
 	}
 
@@ -453,24 +631,26 @@ func responsesRequestTextToChatResponseFormat(raw json.RawMessage) (*dto.Respons
 		return nil, nil
 	}
 
-	var textConfig map[string]any
+	var textConfig map[string]json.RawMessage
 	if err := kitutil.Unmarshal(raw, &textConfig); err != nil {
 		return nil, fmt.Errorf("invalid text config: %w", err)
 	}
-	format, ok := textConfig["format"].(map[string]any)
-	if !ok {
+	var format map[string]json.RawMessage
+	if kitutil.Unmarshal(textConfig["format"], &format) != nil || format == nil {
+		return nil, nil
+	}
+	var formatType string
+	if kitutil.Unmarshal(format["type"], &formatType) != nil || strings.TrimSpace(formatType) == "" {
 		return nil, nil
 	}
 
-	formatType := strings.TrimSpace(kitutil.Interface2String(format["type"]))
-	if formatType == "" {
-		return nil, nil
-	}
-
-	out := &dto.ResponseFormat{Type: formatType}
-	if formatType == "json_schema" {
-		// The client's bytes keep the schema's property order.
-		out.JsonSchema = kitutil.ObjectMember(raw, "format")
+	out := &dto.ResponseFormat{Type: strings.TrimSpace(formatType)}
+	if out.Type == "json_schema" {
+		schema, err := kitutil.Marshal(sharedopenai.JSONSchemaFields(format))
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON schema format: %w", err)
+		}
+		out.JsonSchema = schema
 	}
 	return out, nil
 }
@@ -616,70 +796,81 @@ func responsesArgumentsString(value any) string {
 	}
 }
 
-func responseToolOutputToChatContent(value any) any {
-	switch v := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	default:
-		raw, err := kitutil.Marshal(v)
-		if err != nil {
-			return fmt.Sprintf("%v", v)
-		}
-		return string(raw)
-	}
-}
-
-// responsesToolOutputToChat maps a function_call_output payload onto Chat Completions, where a
+// convertToolOutput maps a function_call_output payload onto Chat Completions, where a
 // tool message may only carry text. A Responses content-part array keeps its text on the tool
 // message and returns the media parts in Chat shape for the caller to hoist into a user message;
 // stringifying them instead would hand base64 image data to the upstream text tokenizer. Any
 // other payload shape (string, object, plain JSON array) keeps the historical stringified form.
-func responsesToolOutputToChat(ctx context.Context, value any) (any, []any) {
+func (history *responsesChatHistory) convertToolOutput(ctx context.Context, index int, value any) (any, []any, error) {
 	rawParts, ok := value.([]any)
 	if !ok || len(rawParts) == 0 {
-		return responseToolOutputToChatContent(value), nil
+		return sharedopenai.ToolOutputText(value), nil, nil
 	}
 
-	texts := make([]string, 0, len(rawParts))
-	mediaParts := make([]any, 0, len(rawParts))
-	labels := make([]string, 0, len(rawParts))
-	for _, rawPart := range rawParts {
-		part, ok := rawPart.(map[string]any)
-		if !ok {
-			return responseToolOutputToChatContent(value), nil
-		}
+	marked := oaicache.BreakpointIndex(rawParts, "input_text", "text")
+	var texts, labels []string
+	var markedText, mediaParts []any
+	var mediaPositions []int
+	var reordered bool
+	for i, rawPart := range rawParts {
+		part, _ := rawPart.(map[string]any)
 		partType := strings.TrimSpace(kitutil.Interface2String(part["type"]))
 		switch partType {
 		case "input_text", "output_text", "text":
-			if text := kitutil.Interface2String(part["text"]); text != "" {
+			// Hoisting media after a marker leaves its prefix intact. A marker
+			// after that media would move ahead of it, changing the prefix.
+			if marked >= 0 {
+				reordered = len(mediaParts) > 0
+				if part["prompt_cache_breakpoint"] != nil && (history.prefixChanged || len(history.pendingMedia) > 0 || reordered) {
+					return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, i), "Earlier media was omitted or reordered")
+				}
+				markedText = append(markedText, part)
+			} else if text := kitutil.Interface2String(part["text"]); text != "" {
 				texts = append(texts, text)
 			}
 		case "input_image", "input_file", "input_audio", "input_video":
 			mediaParts = append(mediaParts, part)
+			if marked >= 0 {
+				mediaPositions = append(mediaPositions, i)
+				continue
+			}
 			label := "[" + strings.TrimPrefix(partType, "input_") + "]"
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		default:
-			return responseToolOutputToChatContent(value), nil
+			if marked >= 0 {
+				return nil, nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].output[%d].prompt_cache_breakpoint", index, marked), "Chat cannot stringify tool output with a cache breakpoint")
+			}
+			return sharedopenai.ToolOutputText(value), nil, nil
 		}
 	}
+
+	var content any
+	if marked >= 0 {
+		var err error
+		content, err = history.convertParts(ctx, index, markedText, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		history.prefixChanged = history.prefixChanged || reordered
+		history.pendingMarkedMedia = len(mediaParts) > 0
+	} else if len(texts) == 0 {
+		// Upstreams reject empty tool content. Media rides on the user message.
+		content = strings.Join(labels, " ")
+	} else {
+		content = strings.Join(texts, "\n")
+	}
 	if len(mediaParts) == 0 {
-		return strings.Join(texts, "\n"), nil
+		return content, nil, nil
 	}
 
-	converted, err := responsesContentPartsToChatContent(ctx, mediaParts)
+	converted, err := history.convertParts(ctx, index, mediaParts, mediaPositions)
 	if err != nil {
-		return responseToolOutputToChatContent(value), nil
+		return nil, nil, err
 	}
 	media, _ := converted.([]any)
-	if len(texts) == 0 {
-		// Upstreams reject empty tool content; the media itself rides on the hoisted user message.
-		return strings.Join(labels, " "), media
-	}
-	return strings.Join(texts, "\n"), media
+	return content, media, nil
 }
 
 func responsesRawFloat(raw json.RawMessage) (*float64, error) {

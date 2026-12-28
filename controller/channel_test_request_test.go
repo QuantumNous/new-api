@@ -18,7 +18,10 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -91,6 +94,8 @@ func TestChannelTestOpenAIChatCompatibility(t *testing.T) {
 		{name: "GPT6 luna", model: "gpt-6-luna", upstream: "gpt-6-luna", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "GPT6.1 sol", model: "gpt-6.1-sol", upstream: "gpt-6.1-sol", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "GPT6.1 terra", model: "gpt-6.1-terra", upstream: "gpt-6.1-terra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
+		{name: "GPT6.2 astra", model: "gpt-6.2-astra", upstream: "gpt-6.2-astra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
+		{name: "GPT6.3 astra", model: "gpt-6.3-astra", upstream: "gpt-6.3-astra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "alias maps to GPT6", model: "customer-model", upstream: "gpt-6-astra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "GPT5 alias maps to Qwen", model: "gpt-5.6-luna", upstream: "qwen-turbo", channelType: constant.ChannelTypeAli, wantLimit: "max_tokens"},
 		{name: "GPT5 stream", model: "gpt-5.6-luna", upstream: "gpt-5.6-luna", channelType: constant.ChannelTypeOpenAI, stream: true, wantLimit: "max_completion_tokens"},
@@ -150,6 +155,8 @@ func TestOpenAIChatSamplingCompatibility(t *testing.T) {
 		{name: "GPT6.1 sol drops sampling", model: "gpt-6.1-sol", wantRole: "developer", wantParams: `{}`},
 		{name: "GPT6.1 terra default drops sampling", model: "gpt-6.1-terra", wantRole: "developer", wantParams: `{}`},
 		{name: "GPT6.1 terra none keeps sampling", model: "gpt-6.1-terra", effort: "none", wantEffort: "none", wantRole: "developer", wantParams: sampling},
+		{name: "GPT6.2 sol drops sampling", model: "gpt-6.2-sol", wantRole: "developer", wantParams: `{}`},
+		{name: "GPT6.3 astra drops sampling", model: "gpt-6.3-astra", wantRole: "developer", wantParams: `{}`},
 		{name: "none effort suffix", model: "gpt-5.2-none", wantModel: "gpt-5.2", wantEffort: "none", wantRole: "developer", wantParams: sampling},
 		{name: "modifier overrides explicit effort", model: "gpt-5.2@thinking:off", effort: "high", wantModel: "gpt-5.2", wantEffort: "none", wantRole: "developer", wantParams: sampling},
 		{name: "mapped modifier wins", model: "customer-model@thinking:off", mapping: map[string]string{"customer-model": "gpt-5.2@effort:high"}, wantModel: "gpt-5.2", wantEffort: "high", wantRole: "developer", wantParams: `{}`},
@@ -307,6 +314,77 @@ func TestCloudflareEmbeddingResponseCompatibility(t *testing.T) {
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 			assert.JSONEq(t, tt.body, w.Body.String())
+		})
+	}
+}
+
+func TestChannelAutoEndpointResponsesPolicy(t *testing.T) {
+	userID := setupChannelCreateTest(t)
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4o-mini":1,"gpt-4o":1}`))
+	settings := model_setting.GetGlobalSettings()
+	old := *settings
+	fetch := system_setting.GetFetchSetting()
+	priorFetch := *fetch
+	t.Cleanup(func() {
+		*settings = old
+		*fetch = priorFetch
+	})
+	fetch.AllowPrivateIp = true
+	fetch.AllowedPorts = []string{"1-65535"}
+	service.InitHttpClient()
+	settings.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{
+		Enabled: true, ChannelIDs: []int{7}, ModelPatterns: []string{"^gpt-4o-mini$"},
+	}
+	for _, tc := range []struct {
+		name                    string
+		id                      int
+		model, endpoint         string
+		globalPass, channelPass bool
+		path                    string
+	}{
+		{"matching policy", 7, "gpt-4o-mini", "", false, false, "/v1/responses"},
+		{"manual Responses", 8, "gpt-4o-mini", string(constant.EndpointTypeOpenAIResponse), false, false, "/v1/responses"},
+		{"manual chat", 7, "gpt-4o-mini", string(constant.EndpointTypeOpenAI), false, false, "/v1/chat/completions"},
+		{"other channel", 8, "gpt-4o-mini", "", false, false, "/v1/chat/completions"},
+		{"other model", 7, "gpt-4o", "", false, false, "/v1/chat/completions"},
+		{"global pass-through", 7, "gpt-4o-mini", "", true, false, "/v1/chat/completions"},
+		{"channel pass-through", 7, "gpt-4o-mini", "", false, true, "/v1/chat/completions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings.PassThroughRequestEnabled = tc.globalPass
+			var paths []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				paths = append(paths, r.URL.Path)
+				var body map[string]any
+				assert.NoError(t, common.DecodeJson(r.Body, &body))
+				assert.Equal(t, tc.model, body["model"])
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/v1/responses" {
+					assert.Contains(t, body, "input")
+					assert.NotContains(t, body, "messages")
+					_, _ = io.WriteString(w, `{"id":"resp_test","object":"response","status":"completed","model":"gpt-4o-mini","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+					return
+				}
+				assert.Contains(t, body, "messages")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"code":"unsupported_endpoint","message":"use Responses"}}`)
+			}))
+			ch := &model.Channel{Id: tc.id, Type: constant.ChannelTypeOpenAI, BaseURL: &upstream.URL, Key: "test", Models: tc.model}
+			if tc.channelPass {
+				ch.Setting = lo.ToPtr(`{"pass_through_body_enabled":true}`)
+			}
+			result := testChannel(t.Context(), ch, userID, "", tc.endpoint, false)
+			upstream.Close()
+			require.Equal(t, []string{tc.path}, paths, "%v", result.localErr)
+			if tc.path == "/v1/responses" {
+				require.NoError(t, result.localErr)
+				require.Nil(t, result.newAPIError)
+			} else {
+				require.Error(t, result.localErr)
+			}
 		})
 	}
 }
