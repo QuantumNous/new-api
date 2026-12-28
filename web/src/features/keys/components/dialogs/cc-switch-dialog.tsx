@@ -24,9 +24,11 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Switch } from '@/components/ui/switch'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -55,6 +57,13 @@ const APP_CONFIGS = {
 
 type AppType = keyof typeof APP_CONFIGS
 
+// A custom config replaces CC Switch's Codex template. Keep its reasoning
+// default and let CC Switch fill in the name, endpoint, model and key.
+const CODEX_IMAGE_CONFIG = `model_reasoning_effort = "high"
+[model_providers.custom]
+requires_openai_auth = false
+http_headers = { "x-openai-actor-authorization" = "local-image-extension" }`
+
 function getServerAddress(): string {
   try {
     const raw = localStorage.getItem('status')
@@ -69,10 +78,11 @@ function getServerAddress(): string {
 }
 
 function buildCCSwitchURL(
-  app: string,
+  app: AppType,
   name: string,
   models: Record<string, string>,
-  apiKey: string
+  apiKey: string,
+  enableImageGeneration: boolean
 ): string {
   const serverAddress = getServerAddress()
   const endpoint = app === 'codex' ? `${serverAddress}/v1` : serverAddress
@@ -87,6 +97,9 @@ function buildCCSwitchURL(
   }
   params.set('homepage', serverAddress)
   params.set('enabled', 'true')
+  if (app === 'codex' && enableImageGeneration) {
+    params.set('config', btoa(JSON.stringify({ config: CODEX_IMAGE_CONFIG })))
+  }
   return `ccswitch://v1/import?${params.toString()}`
 }
 
@@ -101,6 +114,7 @@ export function CCSwitchDialog(props: Props) {
   const [app, setApp] = useState<AppType>('claude')
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
+  const [enableImageGeneration, setEnableImageGeneration] = useState(false)
 
   const { data: modelsData } = useQuery({
     queryKey: ['user-models-ccswitch'],
@@ -118,6 +132,7 @@ export function CCSwitchDialog(props: Props) {
     if (props.open) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setModels({})
+      setEnableImageGeneration(false)
 
       setApp('claude')
 
@@ -132,6 +147,7 @@ export function CCSwitchDialog(props: Props) {
     setApp(appVal)
     setName(APP_CONFIGS[appVal].defaultName)
     setModels({})
+    setEnableImageGeneration(false)
   }
 
   const handleSubmit = () => {
@@ -142,7 +158,7 @@ export function CCSwitchDialog(props: Props) {
     const key = props.tokenKey.startsWith('sk-')
       ? props.tokenKey
       : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(app, name, models, key)
+    const url = buildCCSwitchURL(app, name, models, key, enableImageGeneration)
     window.open(url, '_blank')
     props.onOpenChange(false)
   }
@@ -216,6 +232,19 @@ export function CCSwitchDialog(props: Props) {
             />
           </div>
         ))}
+
+        {app === 'codex' && (
+          <Field orientation='horizontal' className='gap-4'>
+            <FieldLabel htmlFor='cc-switch-image-generation'>
+              {t('Enable native image generation')}
+            </FieldLabel>
+            <Switch
+              id='cc-switch-image-generation'
+              checked={enableImageGeneration}
+              onCheckedChange={setEnableImageGeneration}
+            />
+          </Field>
+        )}
       </div>
     </Dialog>
   )

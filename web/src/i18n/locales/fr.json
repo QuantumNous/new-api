@@ -2348,6 +2348,7 @@
     "Enable io.net model deployment service in console": "Activer le service de déploiement de modèles io.net dans la console",
     "Enable LinuxDO OAuth": "Activer LinuxDO OAuth",
     "Enable model performance metrics": "Activer les indicateurs de performance des modèles",
+    "Enable native image generation": "Activer la génération native d’images",
     "Enable OIDC": "Activer OIDC",
     "Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.": "Activez uniquement si le fournisseur prend en charge Responses WebSocket. Les requêtes HTTP restent disponibles lorsque cette option est désactivée.",
     "Enable or disable this channel": "Activer ou désactiver ce canal",

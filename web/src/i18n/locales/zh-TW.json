@@ -2348,6 +2348,7 @@
     "Enable io.net model deployment service in console": "在控制台啟用 io.net 模型部署服務",
     "Enable LinuxDO OAuth": "啟用 LinuxDO OAuth",
     "Enable model performance metrics": "啟用模型效能指標",
+    "Enable native image generation": "啟用原生圖片生成",
     "Enable OIDC": "啟用 OIDC",
     "Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.": "僅在上游支援 Responses WebSocket 時開啟。關閉後仍可使用一般 HTTP 請求。",
     "Enable or disable this channel": "啟用或停用此渠道",
