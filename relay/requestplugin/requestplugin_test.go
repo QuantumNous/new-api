@@ -1443,7 +1443,11 @@ func TestReplyFailures(t *testing.T) {
 }
 
 func TestReplyUnchecked(t *testing.T) {
-	setupReplyPlugins(t, `[{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}]`)
+	// Only active checks should report that they could not read the reply.
+	setupReplyPlugins(t, `[
+		{"id":"off","name":"Off","plugin":"request-filter","enabled":true,"global":true,"config":{"replies":false}},
+		{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}
+	]`)
 	for _, test := range []struct {
 		name      string
 		header    map[string]string
@@ -1468,6 +1472,7 @@ func TestReplyUnchecked(t *testing.T) {
 			assert.Equal(t, test.body, recorder.Body.String())
 			require.Len(t, info.RequestPluginRecord, 1)
 			assert.Equal(t, relaycommon.RequestPluginRecord{Plugin: "rp-reply", Name: map[string]string{"en": "Reply"}, Stage: StageReply, Unchecked: true}, info.RequestPluginRecord[0])
+			require.Len(t, info.RequestPluginSteps, 1)
 			assert.Equal(t, "unchecked", stepOf(t, info.RequestPluginSteps, "mask", StageReply).Action)
 		})
 	}
