@@ -386,6 +386,57 @@ export function getDynamicPriceEntries(
   })
 }
 
+const DESCRIPTION_QUALIFIER = /\s*[（(][^（）()]*[）)]\s*$/
+
+// Descriptions differing only by a trailing parenthesised qualifier are tiers of one price.
+export function mergeTaskPriceTiers(
+  entries: DynamicPriceEntry[],
+  options: DynamicPriceOptions
+): DynamicPriceEntry[] {
+  const groups = new Map<string, DynamicPriceEntry[]>()
+  for (const entry of entries) {
+    const title =
+      typeof entry.description === 'object'
+        ? entry.description.en
+        : entry.description
+    const key = title
+      ? JSON.stringify([
+          entry.unit,
+          entry.unitLabel ?? '',
+          title.replace(DESCRIPTION_QUALIFIER, ''),
+        ])
+      : entry.key
+    groups.set(key, [...(groups.get(key) ?? []), entry])
+  }
+  return [...groups.values()].map((group) => {
+    const first = group[0]
+    if (group.length === 1) return first
+    const min = Math.min(...group.map((entry) => entry.minValue ?? entry.value))
+    const max = Math.max(...group.map((entry) => entry.maxValue ?? entry.value))
+    const formatted = formatTaskUsageUnitPrice(min, options)
+    return {
+      ...first,
+      description:
+        typeof first.description === 'object'
+          ? Object.fromEntries(
+              Object.entries(first.description).map(([locale, text]) => [
+                locale,
+                text.replace(DESCRIPTION_QUALIFIER, ''),
+              ])
+            )
+          : first.description?.replace(DESCRIPTION_QUALIFIER, ''),
+      value: min,
+      minValue: min,
+      maxValue: max,
+      formatted,
+      formattedRange:
+        min === max
+          ? undefined
+          : `${formatted} – ${formatTaskUsageUnitPrice(max, options)}`,
+    }
+  })
+}
+
 export function getDynamicPricingSummary(
   model: PricingModel,
   options: DynamicPriceOptions
