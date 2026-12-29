@@ -31,6 +31,7 @@ import {
 } from '@/stores/system-config-store'
 
 import { RechargeFormCard } from '../components/recharge-form-card'
+import { formatTimestamp } from '../lib/billing'
 
 const i18n = createInstance()
 
@@ -80,6 +81,7 @@ it('shows only settled balances using the saved quota unit, preserving zero and 
   const values = screen.getAllByRole('definition')
   expect(values[0]).toHaveTextContent(/^[$]0$/)
   expect(values[1]).toHaveTextContent(/^[$]1$/)
+  expect(values[2]).toHaveTextContent(formatTimestamp(order.complete_time))
   expect(values[3]).toHaveTextContent(/^[$]0\.999996$/)
   expect(values[4]).toHaveTextContent(/^[$]1\.999996$/)
   await act(() => i18n.changeLanguage('en'))
@@ -183,7 +185,7 @@ it('shows the credited token quantity after the conversion rate changes', async 
     data: {
       success: true,
       data: {
-        total: 1,
+        total: 2,
         items: [
           {
             id: 1,
@@ -198,6 +200,19 @@ it('shows the credited token quantity after the conversion rate changes', async 
             payment_method: 'alipay',
             create_time: 1,
           },
+          {
+            id: 2,
+            status: 'success',
+            amount: 1,
+            credit_quota: 500000,
+            quota_before: Number.MAX_SAFE_INTEGER - 500000,
+            quota_after: Number.MAX_SAFE_INTEGER,
+            quota_per_unit: 500000,
+            money: 1,
+            trade_no: 'wallet-limit',
+            payment_method: 'alipay',
+            create_time: 2,
+          },
         ],
       },
     },
@@ -210,6 +225,8 @@ it('shows the credited token quantity after the conversion rate changes', async 
   await screen.findByText('fractional-order')
   expect(screen.getByText('750000')).toBeVisible()
   expect(screen.getByText('750010')).toBeVisible()
+  expect(screen.getByText('9007199254240991')).toBeVisible()
+  expect(screen.getByText('9007199254740991')).toBeVisible()
 })
 
 it.each([
