@@ -3,13 +3,16 @@ package minimax
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
+	channelconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
@@ -17,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -135,8 +139,12 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		adaptor := claude.Adaptor{}
 		return adaptor.DoResponse(c, resp, info)
 	default:
-		if apiErr := checkMiniMaxBaseResp(resp, info); apiErr != nil {
+		preflightUsage, apiErr := checkMiniMaxBaseResp(c, resp, info)
+		if apiErr != nil {
 			return nil, apiErr
+		}
+		if preflightUsage != nil {
+			return preflightUsage, nil
 		}
 		adaptor := openai.Adaptor{}
 		return adaptor.DoResponse(c, resp, info)
@@ -161,20 +169,43 @@ func (b *miniMaxStreamBody) Close() error {
 	return b.closer.Close()
 }
 
+const (
+	// miniMaxStreamPreflightLineLimit bounds one SSE line while the preflight
+	// looks for the first data event. ReadSlice caps a line at the reader
+	// buffer, so the preflight cannot allocate more than this for a line.
+	miniMaxStreamPreflightLineLimit = 64 << 10
+	// miniMaxStreamPreflightTotalLimit bounds everything read before the first
+	// data event, such as comment or keep-alive lines.
+	miniMaxStreamPreflightTotalLimit = 256 << 10
+	// miniMaxStreamPreflightFallbackSeconds applies when STREAMING_TIMEOUT is
+	// unset or not positive.
+	miniMaxStreamPreflightFallbackSeconds = 300
+)
+
+// miniMaxFirstEvent is what the preflight read before the shared stream
+// handler takes over.
+type miniMaxFirstEvent struct {
+	consumed []byte // every byte read, restored for the downstream handler
+	payload  []byte // first data event payload, nil when none arrived
+	oversize bool   // a line or the total limit stopped the read
+}
+
 // checkMiniMaxBaseResp detects MiniMax business errors returned with HTTP 200.
 // MiniMax reports them through base_resp.status_code: as a regular JSON body
 // for non-streaming requests, and as the first SSE data event for streaming
 // requests. When no error is found the body is restored so downstream
-// adaptors receive the original response unchanged.
-func checkMiniMaxBaseResp(resp *http.Response, info *relaycommon.RelayInfo) *types.NewAPIError {
+// adaptors receive the original response unchanged. A usage is returned only
+// when the request ends here without delegating, which a client that left
+// before the first event does.
+func checkMiniMaxBaseResp(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, nil
 	}
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(contentType, "text/event-stream") || (info.IsStream && !strings.Contains(contentType, "application/json")) {
-		return checkMiniMaxStreamBaseResp(resp)
+		return checkMiniMaxStreamBaseResp(c, resp, info, miniMaxStreamPreflightTimeout())
 	}
-	return checkMiniMaxJSONBaseResp(resp)
+	return nil, checkMiniMaxJSONBaseResp(resp)
 }
 
 func checkMiniMaxJSONBaseResp(resp *http.Response) *types.NewAPIError {
@@ -187,35 +218,123 @@ func checkMiniMaxJSONBaseResp(resp *http.Response) *types.NewAPIError {
 	return miniMaxErrorFromBaseResp(body)
 }
 
-func checkMiniMaxStreamBaseResp(resp *http.Response) *types.NewAPIError {
-	reader := bufio.NewReader(resp.Body)
-	var consumed bytes.Buffer
+// miniMaxStreamPreflightTimeout reuses the idle budget the shared stream
+// handler applies to the first event, so the preflight never waits longer than
+// the handler would have waited.
+func miniMaxStreamPreflightTimeout() time.Duration {
+	seconds := channelconstant.StreamingTimeout
+	if seconds <= 0 {
+		seconds = miniMaxStreamPreflightFallbackSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// readMiniMaxFirstEvent reads until the first SSE data event, the end of the
+// body, or a limit. ReadSlice caps a line at the reader buffer, so consumed
+// stays within the total limit plus one line.
+func readMiniMaxFirstEvent(reader *bufio.Reader) miniMaxFirstEvent {
+	var consumed []byte
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line, readErr := reader.ReadSlice('\n')
 		if len(line) > 0 {
-			consumed.Write(line)
+			consumed = append(consumed, line...)
+			if len(consumed) > miniMaxStreamPreflightTotalLimit {
+				return miniMaxFirstEvent{consumed: consumed, oversize: true}
+			}
 			trimmed := bytes.TrimSpace(line)
 			if payload, ok := bytes.CutPrefix(trimmed, []byte("data:")); ok {
 				payload = bytes.TrimSpace(payload)
 				if len(payload) > 0 && !bytes.Equal(payload, []byte("[DONE]")) {
-					if apiErr := miniMaxErrorFromBaseResp(payload); apiErr != nil {
-						_ = resp.Body.Close()
-						return apiErr
-					}
-					break
+					return miniMaxFirstEvent{consumed: consumed, payload: payload}
 				}
 			}
 		}
 		if readErr != nil {
-			break
+			if errors.Is(readErr, bufio.ErrBufferFull) {
+				return miniMaxFirstEvent{consumed: consumed, oversize: true}
+			}
+			return miniMaxFirstEvent{consumed: consumed}
 		}
 	}
+}
+
+// checkMiniMaxStreamBaseResp inspects the first SSE data event for a
+// base_resp error. The shared stream handler supervises its own reads with the
+// streaming timeout and the client context; this preflight runs before that
+// handler starts, so it repeats the same supervision instead of blocking on
+// the upstream body.
+func checkMiniMaxStreamBaseResp(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, timeout time.Duration) (*dto.Usage, *types.NewAPIError) {
 	originalBody := resp.Body
+	reader := bufio.NewReaderSize(originalBody, miniMaxStreamPreflightLineLimit)
+	firstEvent := make(chan miniMaxFirstEvent, 1)
+	go func() {
+		firstEvent <- readMiniMaxFirstEvent(reader)
+	}()
+
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	var timeoutCh <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
+
+	var first miniMaxFirstEvent
+	select {
+	case first = <-firstEvent:
+	case <-ctx.Done():
+		_ = originalBody.Close()
+		return miniMaxClientGone(c, info, ctx.Err()), nil
+	case <-timeoutCh:
+		_ = originalBody.Close()
+		// providerplugin's prime reports the same wait as a request failure
+		// through runChain, which surfaces as ErrorCodeDoRequestFailed and 500.
+		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream sent no data within %s", timeout), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+
+	if first.payload != nil {
+		if apiErr := miniMaxErrorFromBaseResp(first.payload); apiErr != nil {
+			_ = originalBody.Close()
+			return nil, apiErr
+		}
+	} else if !first.oversize {
+		// A stream request can be answered with a plain JSON error body and no
+		// data event at all, so check what was read before giving up.
+		if apiErr := miniMaxErrorFromBaseResp(bytes.TrimSpace(first.consumed)); apiErr != nil {
+			_ = originalBody.Close()
+			return nil, apiErr
+		}
+	}
+
+	// An oversize line or prefix is not an error: the shared stream scanner
+	// accepts larger lines, so the response flows through unchanged instead of
+	// failing a request that used to succeed. A read error is restored as well
+	// and reaches the handler that owns it.
 	resp.Body = &miniMaxStreamBody{
-		Reader: io.MultiReader(bytes.NewReader(consumed.Bytes()), reader),
+		Reader: io.MultiReader(bytes.NewReader(first.consumed), reader),
 		closer: originalBody,
 	}
-	return nil
+	return nil, nil
+}
+
+// miniMaxClientGone ends the request the way helper.StreamScannerHandler ends a
+// stream whose client left before the first event: the stream status records
+// client_gone and no error is returned, so nothing is retried and no channel is
+// disabled for a client that cannot receive the answer.
+func miniMaxClientGone(c *gin.Context, info *relaycommon.RelayInfo, err error) *dto.Usage {
+	if info.StreamStatus == nil {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+	}
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
+	written := 0
+	if c != nil && c.Writer != nil {
+		written = c.Writer.Size()
+	}
+	info.StreamStatus.MarkNoEvent("", written)
+	return service.ResponseText2Usage(c, "", info.UpstreamModelName, info.GetEstimatePromptTokens())
 }
 
 func miniMaxErrorFromBaseResp(payload []byte) *types.NewAPIError {
