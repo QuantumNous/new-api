@@ -206,6 +206,9 @@ func checkMiniMaxBaseResp(c *gin.Context, resp *http.Response, info *relaycommon
 	if strings.Contains(contentType, "text/event-stream") || (info.IsStream && !strings.Contains(contentType, "application/json")) {
 		return checkMiniMaxStreamBaseResp(c, resp, info, miniMaxStreamPreflightTimeout())
 	}
+	if info.IsStream && strings.Contains(contentType, "application/json") {
+		return checkMiniMaxStreamJSONBaseResp(c, resp, info, miniMaxStreamPreflightTimeout())
+	}
 	return nil, checkMiniMaxJSONBaseResp(resp)
 }
 
@@ -217,6 +220,62 @@ func checkMiniMaxJSONBaseResp(resp *http.Response) *types.NewAPIError {
 		return types.NewOpenAIError(readErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 	return miniMaxErrorFromBaseResp(body)
+}
+
+// readMiniMaxJSONBody reads the whole body and signals activity on each read.
+func readMiniMaxJSONBody(reader io.Reader, activity chan<- struct{}) ([]byte, error) {
+	var body []byte
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := reader.Read(buf)
+		if n > 0 {
+			if activity != nil {
+				select {
+				case activity <- struct{}{}:
+				default:
+				}
+			}
+			body = append(body, buf[:n]...)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return body, nil
+			}
+			return body, readErr
+		}
+	}
+}
+
+// checkMiniMaxStreamJSONBaseResp supervises a JSON response to a stream
+// request with the client context and the streaming idle timeout, as the
+// shared stream handler does for the response it would otherwise have read.
+// The non-streaming path keeps its blocking read in checkMiniMaxJSONBaseResp.
+func checkMiniMaxStreamJSONBaseResp(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, timeout time.Duration) (*dto.Usage, *types.NewAPIError) {
+	originalBody := resp.Body
+	activity := make(chan struct{}, 1)
+	type readResult struct {
+		body []byte
+		err  error
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		body, err := readMiniMaxJSONBody(originalBody, activity)
+		done <- readResult{body: body, err: err}
+	}()
+
+	result, usage, apiErr, finished := miniMaxPreflightWait(c, info, originalBody, timeout, activity, done)
+	if finished {
+		return usage, apiErr
+	}
+	_ = originalBody.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(result.body))
+	if result.err != nil {
+		return nil, types.NewOpenAIError(result.err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	if apiErr := miniMaxErrorFromBaseResp(result.body); apiErr != nil {
+		return nil, apiErr
+	}
+	return nil, nil
 }
 
 // miniMaxStreamPreflightTimeout reuses the idle budget the shared stream
@@ -284,43 +343,9 @@ func checkMiniMaxStreamBaseResp(c *gin.Context, resp *http.Response, info *relay
 		firstEvent <- readMiniMaxFirstEvent(reader, activity)
 	}()
 
-	ctx := context.Background()
-	if c != nil && c.Request != nil {
-		ctx = c.Request.Context()
-	}
-	var timer *time.Timer
-	var timeoutCh <-chan time.Time
-	if timeout > 0 {
-		timer = time.NewTimer(timeout)
-		defer timer.Stop()
-		timeoutCh = timer.C
-	}
-
-	var first miniMaxFirstEvent
-waitForFirstEvent:
-	for {
-		select {
-		case first = <-firstEvent:
-			break waitForFirstEvent
-		case <-activity:
-			if timer != nil {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(timeout)
-			}
-		case <-ctx.Done():
-			_ = originalBody.Close()
-			return miniMaxClientGone(c, info, ctx.Err()), nil
-		case <-timeoutCh:
-			_ = originalBody.Close()
-			// providerplugin's prime reports the same wait as a request failure
-			// through runChain, which surfaces as ErrorCodeDoRequestFailed and 500.
-			return nil, types.NewOpenAIError(fmt.Errorf("upstream stream sent no data within %s", timeout), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-		}
+	first, usage, apiErr, finished := miniMaxPreflightWait(c, info, originalBody, timeout, activity, firstEvent)
+	if finished {
+		return usage, apiErr
 	}
 
 	if first.payload != nil {
@@ -346,6 +371,53 @@ waitForFirstEvent:
 		closer: originalBody,
 	}
 	return nil, nil
+}
+
+// miniMaxPreflightWait supervises a preflight read with the client context and
+// a streaming idle timeout reset by activity. It returns finished when the
+// wait ended the request without a result, either because the client left or
+// because the idle timeout fired.
+func miniMaxPreflightWait[T any](c *gin.Context, info *relaycommon.RelayInfo, body io.Closer, timeout time.Duration, activity <-chan struct{}, result <-chan T) (T, *dto.Usage, *types.NewAPIError, bool) {
+	var zero T
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	var timer *time.Timer
+	var timeoutCh <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
+
+	var value T
+waitForResult:
+	for {
+		select {
+		case value = <-result:
+			break waitForResult
+		case <-activity:
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(timeout)
+			}
+		case <-ctx.Done():
+			_ = body.Close()
+			return zero, miniMaxClientGone(c, info, ctx.Err()), nil, true
+		case <-timeoutCh:
+			_ = body.Close()
+			// providerplugin's prime reports the same wait as a request failure
+			// through runChain, which surfaces as ErrorCodeDoRequestFailed and 500.
+			return zero, nil, types.NewOpenAIError(fmt.Errorf("upstream stream sent no data within %s", timeout), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError), true
+		}
+	}
+	return value, nil, nil, false
 }
 
 // miniMaxClientGone ends the request the way helper.StreamScannerHandler ends a

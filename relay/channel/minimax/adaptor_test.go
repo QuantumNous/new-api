@@ -293,6 +293,10 @@ func TestCheckMiniMaxBaseRespStream(t *testing.T) {
 
 	t.Run("done stops the preflight before the stream ends", func(t *testing.T) {
 		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pr.Close()
+			_ = pw.Close()
+		})
 		resp := &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -305,7 +309,6 @@ func TestCheckMiniMaxBaseRespStream(t *testing.T) {
 		}()
 		go func() {
 			_, _ = pw.Write([]byte("data: [DONE]\n\n"))
-			_ = pw.Close()
 		}()
 		select {
 		case apiErr := <-result:
@@ -313,6 +316,7 @@ func TestCheckMiniMaxBaseRespStream(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			require.FailNow(t, "the preflight waited for more input after data: [DONE]")
 		}
+		require.NoError(t, pw.Close())
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		assert.Equal(t, "data: [DONE]\n\n", string(body))
@@ -400,6 +404,75 @@ func TestCheckMiniMaxStreamBaseRespClientCanceled(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		require.FailNow(t, "the preflight read did not stop after the upstream body was closed")
 	}
+}
+
+func TestCheckMiniMaxBaseRespStreamJSON(t *testing.T) {
+	t.Parallel()
+
+	t.Run("base_resp error is reported", func(t *testing.T) {
+		resp := jsonResponse(`{"choices":null,"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`)
+		_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	})
+
+	t.Run("success body is restored", func(t *testing.T) {
+		const payload = `{"id":"1","choices":[{"message":{"content":"正常"}}],"base_resp":{"status_code":0}}`
+		resp := jsonResponse(payload)
+		_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true})
+		require.Nil(t, apiErr)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, payload, string(body))
+	})
+}
+
+func TestCheckMiniMaxStreamJSONBaseRespSupervision(t *testing.T) {
+	t.Parallel()
+
+	t.Run("timeout closes the upstream", func(t *testing.T) {
+		body := newBlockingBody()
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       body,
+		}
+		_, apiErr := checkMiniMaxStreamJSONBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true}, 20*time.Millisecond)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, types.ErrorCodeDoRequestFailed, apiErr.GetErrorCode())
+		select {
+		case <-body.readDone:
+		case <-time.After(2 * time.Second):
+			require.FailNow(t, "the preflight read did not stop after the upstream body was closed")
+		}
+	})
+
+	t.Run("client cancellation ends without an error", func(t *testing.T) {
+		body := newBlockingBody()
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       body,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+		info := &relaycommon.RelayInfo{
+			IsStream:    true,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "MiniMax-M4"},
+		}
+		usage, apiErr := checkMiniMaxStreamJSONBaseResp(c, resp, info, time.Minute)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.NotNil(t, info.StreamStatus)
+		assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+		select {
+		case <-body.readDone:
+		case <-time.After(2 * time.Second):
+			require.FailNow(t, "the preflight read did not stop after the upstream body was closed")
+		}
+	})
 }
 
 func jsonResponse(body string) *http.Response {
