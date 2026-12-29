@@ -94,6 +94,13 @@ function getBillingPreferenceLabel(
   }
 }
 
+function isUsedUp({ subscription }: UserSubscriptionRecord) {
+  return (
+    subscription.amount_total > 0 &&
+    subscription.amount_used >= subscription.amount_total
+  )
+}
+
 export function SubscriptionPlansCard({
   topupInfo,
   onAvailabilityChange,
@@ -190,6 +197,16 @@ export function SubscriptionPlansCard({
     }
   }
 
+  const now = Date.now() / 1000
+  const isCurrent = ({ subscription }: UserSubscriptionRecord) =>
+    subscription?.status === 'active' && (subscription.end_time || 0) >= now
+  const currentSubscriptions = allSubscriptions.filter(isCurrent)
+  const hasCurrent = currentSubscriptions.length > 0
+  const usedUpCount = currentSubscriptions.filter(isUsedUp).length
+  const availableCount = currentSubscriptions.length - usedUpCount
+  const expiredCount = allSubscriptions.length - currentSubscriptions.length
+  const activeDot =
+    availableCount > 0 ? dotColorMap.success : dotColorMap.warning
   const hasActive = activeSubscriptions.length > 0
   const hasAny = allSubscriptions.length > 0
   const isAvailable = loading || plans.length > 0 || hasAny
@@ -225,7 +242,6 @@ export function SubscriptionPlansCard({
   const getRemainingDays = (sub: UserSubscriptionRecord) => {
     const endTime = sub?.subscription?.end_time || 0
     if (!endTime) return 0
-    const now = Date.now() / 1000
     return Math.max(0, Math.ceil((endTime - now) / 86400))
   }
 
@@ -279,25 +295,30 @@ export function SubscriptionPlansCard({
                 <span
                   className={cn(
                     'size-1.5 shrink-0 rounded-full',
-                    hasActive ? dotColorMap.success : dotColorMap.neutral
+                    hasCurrent ? activeDot : dotColorMap.neutral
                   )}
                   aria-hidden='true'
                 />
-                {hasActive ? (
+                {availableCount > 0 && (
                   <span className={cn(textColorMap.success)}>
-                    {activeSubscriptions.length} {t('active')}
+                    {availableCount} {t('active')}
                   </span>
-                ) : (
+                )}
+                {usedUpCount > 0 && (
+                  <span className={cn(textColorMap.warning)}>
+                    {usedUpCount} {t('Used up')}
+                  </span>
+                )}
+                {!hasCurrent && (
                   <span className='text-muted-foreground'>
                     {t('No Active')}
                   </span>
                 )}
-                {allSubscriptions.length > activeSubscriptions.length && (
+                {expiredCount > 0 && (
                   <>
                     <span className='text-muted-foreground/30'>·</span>
                     <span className='text-muted-foreground'>
-                      {allSubscriptions.length - activeSubscriptions.length}{' '}
-                      {t('expired')}
+                      {expiredCount} {t('expired')}
                     </span>
                   </>
                 )}
@@ -408,11 +429,8 @@ export function SubscriptionPlansCard({
                     planTitleMap.get(subscription?.plan_id) || ''
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
-                  const now = Date.now() / 1000
-                  const isExpired = (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
-                  const isActive =
-                    subscription?.status === 'active' && !isExpired
+                  const isActive = isCurrent(sub)
                   const nextResetTime = subscription?.next_reset_time ?? 0
                   let statusBadge = (
                     <StatusBadge
@@ -421,7 +439,15 @@ export function SubscriptionPlansCard({
                       copyable={false}
                     />
                   )
-                  if (isActive) {
+                  if (isActive && isUsedUp(sub)) {
+                    statusBadge = (
+                      <StatusBadge
+                        label={t('Used up')}
+                        variant='warning'
+                        copyable={false}
+                      />
+                    )
+                  } else if (isActive) {
                     statusBadge = (
                       <StatusBadge
                         label={t('Active')}
@@ -505,7 +531,7 @@ export function SubscriptionPlansCard({
                           </span>
                         )}
                       </div>
-                      {totalAmount > 0 && isActive && (
+                      {remainAmount > 0 && isActive && (
                         <Progress value={usagePercent} className='mt-2 h-1.5' />
                       )}
                     </div>
