@@ -320,6 +320,8 @@ func TestDoubaoImageSubmission(t *testing.T) {
 		for name, usageKeys := range map[string][]string{
 			"doubao-seedream-5-5-261028":       append([]string{"images_above_2k"}, layered...),
 			"doubao-seedream-5-0-pro-260628":   layered,
+			"dola-seedream-5-5-261028":         append([]string{"images_above_2k"}, layered...),
+			"dola-seedream-5-0-pro-260628":     layered,
 			"doubao-seedream-5-0-flash-260915": layered,
 			"doubao-seedream-5-0-lite-260128":  oneTier,
 			"doubao-seedream-5-0-260128":       oneTier,
@@ -375,10 +377,10 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 	}{
 		{[]string{pro10, "doubao-seedance-1-0-lite-t2v", "doubao-seedance-1-0-lite-i2v"}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens"}},
 		{[]string{pro15}, []string{"480p", "720p", "1080p"}, []string{"generate_audio", "resolution", "tokens"}},
-		{[]string{v20}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
-		{[]string{fast20, mini20, flash25}, []string{"480p", "720p"}, []string{"resolution", "tokens", "video_input"}},
-		{[]string{v25, flash26}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens", "video_input"}},
-		{[]string{v26}, []string{"720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{v20, "dreamina-seedance-2-0-260128"}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{fast20, mini20, flash25, "dreamina-seedance-2-0-fast-260128", "dreamina-seedance-2-0-mini-260615", "dreamina-seedance-2-5-flash-261115"}, []string{"480p", "720p"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{v25, flash26, "dreamina-seedance-2-5-260628", "dreamina-seedance-2-6-flash-261215"}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{v26, "dreamina-seedance-2-6-261215"}, []string{"720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
 	}
 	profiled := make([]string, 0, len(plugin.Meta.Models))
 	for _, family := range families {
@@ -498,6 +500,8 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 			{flash26, "ep-ark", "960x960", "720p", true, 17.0 / 28},
 			{flash26, flash26, "1920x1080", "1080p", true, 15.0 / 28},
 			{flash26, "ep-ark", "1080p", "1080p", false, 25.0 / 28},
+			{"dreamina-seedance-2-6-261215", "ep-ark", "3840x2160", "4k", true, 19.0 / 70},
+			{"dreamina-seedance-2-5-flash-261115", "dreamina-seedance-2-5-flash-261115", "720p", "720p", true, 28.0 / 46},
 		} {
 			info := &relaycommon.RelayInfo{
 				ChannelMeta:     &relaycommon.ChannelMeta{ChannelBaseUrl: doubaoBaseURL, UpstreamModelName: tc.upstream},

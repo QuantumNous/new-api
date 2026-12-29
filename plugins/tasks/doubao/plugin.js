@@ -120,6 +120,22 @@ const IMAGE_MODELS = {
     fastPromptMode: true,
   },
 };
+// BytePlus serves the same models under its own names.
+const BYTEPLUS_MODELS = {
+  "dreamina-seedance-2-0-260128": "doubao-seedance-2-0-260128",
+  "dreamina-seedance-2-0-fast-260128": "doubao-seedance-2-0-fast-260128",
+  "dreamina-seedance-2-0-mini-260615": "doubao-seedance-2-0-mini-260615",
+  "dreamina-seedance-2-5-260628": "doubao-seedance-2-5-260628",
+  "dreamina-seedance-2-5-flash-261115": "doubao-seedance-2-5-flash-261115",
+  "dreamina-seedance-2-6-261215": "doubao-seedance-2-6-261215",
+  "dreamina-seedance-2-6-flash-261215": "doubao-seedance-2-6-flash-261215",
+  "dola-seedream-5-0-pro-260628": "doubao-seedream-5-0-pro-260628",
+  "dola-seedream-5-5-261028": "doubao-seedream-5-5-261028",
+};
+for (const name of Object.keys(BYTEPLUS_MODELS)) {
+  const models = VIDEO_MODELS[BYTEPLUS_MODELS[name]] ? VIDEO_MODELS : IMAGE_MODELS;
+  models[name] = models[BYTEPLUS_MODELS[name]];
+}
 const IMAGE_RESOLUTIONS = ["1K", "1.5K", "2K", "3K", "4K"];
 // Square pixel area of each preset, used only for the submit-time tier estimate.
 const IMAGE_PRESET_PIXELS = { "1K": 1048576, "1.5K": 2359296, "2K": 4194304, "3K": 9437184, "4K": 16777216 };
@@ -492,6 +508,7 @@ function estimateTokens(seconds, resolution) {
 }
 
 function videoInputRatio(model, resolution, content) {
+  model = BYTEPLUS_MODELS[model] || model;
   const video = hasVideo(content);
   const res = trimmed(resolution).toLowerCase();
   if (model === "doubao-seedance-2-6-261215") {
