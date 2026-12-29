@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -151,6 +152,45 @@ export function parseTaskResult(){return {status:"SUCCESS"};}`
 			assert.Len(t, h.upstream.captured(), hits)
 		})
 	}
+	t.Run("task egress checks run after reservation", func(t *testing.T) {
+		start, err := model.GetTokenById(h.tokenID)
+		require.NoError(t, err)
+		check := newFakeUpstream(t)
+		check.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+			current, err := model.GetTokenById(h.tokenID)
+			if assert.NoError(t, err) {
+				assert.Equal(t, 10000, start.RemainQuota-current.RemainQuota)
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+		registerRelayPlugin(t, `export const meta = {apiVersion:1, key:"rp-check", name:"Check", version:"1.0.0", author:{name:"Test"},
+  configSchema:{type:"object", properties:{url:{type:"string", title:"URL", format:"url"}}}};
+export function egress(ctx, req) {
+  utils.fetch({url:ctx.config.url, method:"POST", body:JSON.stringify(req.body)});
+  return {action:"reject", code:"check.denied", message:"Rejected"};
+}`)
+		instances := `[{"id":"check","name":"Check","plugin":"rp-check","enabled":true,"global":true,"config":{"url":"` + check.URL + `"}}]`
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instances}))
+
+		const body = `{"value":"kite"}`
+		before, hits := estimateState(t), len(h.upstream.captured())
+		q := send(requestEstimatePath, "application/json", []byte(`{"method":"POST","path":"/json/jobs","body":`+body+`}`))
+		require.Equal(t, http.StatusOK, q.Code, q.Body.String())
+		assert.JSONEq(t, `{"quota":10000,"amount":"0.02","currency":"USD","model":"probe-model","group":"default"}`, q.Body.String())
+		require.Empty(t, check.captured())
+		require.Len(t, h.upstream.captured(), hits)
+		require.Equal(t, before, estimateState(t))
+
+		live := send("/json/jobs", "application/json", []byte(body))
+		h.waitIdle(t)
+		require.Equal(t, http.StatusBadRequest, live.Code, live.Body.String())
+		assert.Contains(t, live.Body.String(), "check.denied")
+		assert.Len(t, check.captured(), 1)
+		assert.Len(t, h.upstream.captured(), hits)
+		end, err := model.GetTokenById(h.tokenID)
+		require.NoError(t, err)
+		assert.Equal(t, start.RemainQuota, end.RemainQuota)
+	})
 }
 
 func TestRequestEstimateTargetHeaders(t *testing.T) {
@@ -678,6 +718,8 @@ func TestRequestEstimatePrechargeParity(t *testing.T) {
 			{"chunked", `header("content-length") != ""`, http.Header{"Transfer-Encoding": {"chunked"}, "Content-Length": {"47"}}},
 			{"implicit agent", `header("user-agent") != ""`, nil},
 			{"implicit encoding", `header("accept-encoding") != ""`, nil},
+			{"no agent values", `header("user-agent") != ""`, http.Header{"User-Agent": {}}},
+			{"null encoding", `header("accept-encoding") != ""`, http.Header{"Accept-Encoding": nil}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				setPrice(t, `tier("price",fixed(0.02)) * image_count * (`+tc.condition+` ? 3 : 1)`)
@@ -686,6 +728,21 @@ func TestRequestEstimatePrechargeParity(t *testing.T) {
 				resp := h.post(t, requestEstimatePath, string(data))
 				assert.Equal(t, http.StatusUnprocessableEntity, resp.status, resp.body)
 				assert.NotContains(t, resp.body, `"quota"`)
+			})
+		}
+		assert.Equal(t, before, estimateState(t))
+		assert.Len(t, h.upstream.captured(), hits)
+	})
+	t.Run("explicitly empty billing headers", func(t *testing.T) {
+		before, hits := estimateState(t), len(h.upstream.captured())
+		for _, name := range []string{"User-Agent", "Accept-Encoding"} {
+			t.Run(name, func(t *testing.T) {
+				setPrice(t, `tier("price",fixed(0.02)) * image_count * (header("`+name+`") == "" ? 3 : 1)`)
+				data, err := common.Marshal(gin.H{"method": "POST", "path": target, "headers": http.Header{name: {""}}, "body": common.RawMessage(body)})
+				require.NoError(t, err)
+				q := h.post(t, requestEstimatePath, string(data))
+				require.Equal(t, http.StatusOK, q.status, q.body)
+				assert.JSONEq(t, `{"quota":30000,"amount":"0.06","currency":"USD","model":"quote-image","group":"default"}`, q.body)
 			})
 		}
 		assert.Equal(t, before, estimateState(t))

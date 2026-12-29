@@ -328,7 +328,7 @@
     "/v1/requests/estimate": {
       "post": {
         "summary": "试算图片、视频和任务请求的预扣额度",
-        "description": "使用外层 Bearer 令牌和当前渠道配置，按正式请求首次尝试的计费规则试算。返回该次尝试在余额优化前的预计最高预扣额度。试算不扣费、不提交任务，也不锁定渠道或价格。模型计价为零且仍需从订阅预扣时，预计暂扣 1 个额度，零费用结算时退还。试算不保证账户余额充足。重试、配置变动和实际用量都可能改变费用。\n\n支持 POST /v1/images/generations、/v1/images/edits、/v1/videos、/v1/video/generations、/v1/tasks/{key} 和已注册的插件提交路由。需要上传文件到供应商、发起插件网络请求或刷新凭据时无法离线试算。使用 OAuth 的任务插件只能复用当前实例中与凭据和代理匹配的有效令牌，试算不会获取新令牌。暂不支持聊天、查询和视频 remix。\n\n独立按用户限流，默认每分钟 60 次，可通过 REQUEST_ESTIMATE_RATE_LIMIT 设置。",
+        "description": "使用外层 Bearer 令牌和当前渠道配置，按正式请求首次尝试的计费规则试算。返回该次尝试在余额优化前的预计最高预扣额度。试算不扣费、不提交任务，也不锁定渠道或价格。模型计价为零且仍需从订阅预扣时，预计暂扣 1 个额度，零费用结算时退还。试算不保证账户余额充足。重试、配置变动和实际用量都可能改变费用。\n\n支持 POST /v1/images/generations、/v1/images/edits、/v1/videos、/v1/video/generations、/v1/tasks/{key} 和已注册的插件提交路由。若计算预扣额度需要向供应商上传文件、发起插件网络请求或刷新凭据，试算不返回报价。试算不执行任务预扣后的出口检查，报价成功不保证正式提交会通过检查。使用 OAuth 的任务插件只能复用当前实例中与凭据和代理匹配的有效令牌，试算不会获取新令牌。暂不支持聊天、查询和视频 remix。\n\n独立按用户限流，默认每分钟 60 次，可通过 REQUEST_ESTIMATE_RATE_LIMIT 设置。",
         "operationId": "estimateRequestCost",
         "tags": [
           "图片生成",
@@ -371,7 +371,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "目标请求头，值为字符串数组。请提供与正式请求一致的业务请求头。Content-Type 默认为 application/json。认证信息、Cookie 和来源地址不会转发。任务请求解码时，未指定的 User-Agent 和 Accept-Encoding 沿用外层请求的值。若计价、渠道亲和或参数覆盖规则依赖这两个头，请显式提供。Content-Length 按目标正文的字节数重新计算。规则依赖该头时，请仅为未压缩、非分块的定长请求显式提供。"
+                    "description": "目标请求头，值为字符串数组。请提供与正式请求一致的业务请求头。Content-Type 默认为 application/json。认证信息、Cookie 和来源地址不会转发。任务请求解码时，未指定的 User-Agent 和 Accept-Encoding 沿用外层请求的值。若计价、渠道亲和或参数覆盖规则依赖这两个头，请显式提供相应的值。用 [\"\"] 表示明确的空字符串，空数组或 null 视为未提供值。Content-Length 按目标正文的字节数重新计算。规则依赖该头时，请仅为未压缩、非分块的定长请求显式提供。"
                   },
                   "body": {
                     "description": "原请求的 JSON 值，与 body_base64 二选一。格式由目标接口校验，原生插件可接受数组和 +json 媒体类型。需要精确保留原始字节时请使用 body_base64。"

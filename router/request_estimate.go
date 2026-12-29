@@ -175,8 +175,8 @@ func (e *estimateEnvelope) request(outer *http.Request) (*http.Request, int) {
 	// explicit confirmation of fixed-length transport. Never trust the supplied count.
 	e.targetHeaders = estimateHeaders{
 		fixedLength:      explicitLength && !encoded,
-		explicitAgent:    strings.TrimSpace(header.Get("User-Agent")) != "",
-		explicitEncoding: strings.TrimSpace(header.Get("Accept-Encoding")) != "",
+		explicitAgent:    len(header.Values("User-Agent")) > 0,
+		explicitEncoding: len(header.Values("Accept-Encoding")) > 0,
 		incomplete:       incomplete,
 	}
 	// A client commonly sets these automatically on both HTTP requests.
