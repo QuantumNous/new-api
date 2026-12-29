@@ -121,6 +121,94 @@ func TestRelayErrorHandlerKeepsOpenAIErrorMessage(t *testing.T) {
 	require.Equal(t, message, newAPIError.Error())
 }
 
+func TestRelayErrorHandlerPreservesOpenAIErrorDetailsWithEmptyMessage(t *testing.T) {
+	testCases := []struct {
+		name             string
+		body             string
+		wantErrorCode    string
+		wantResponseCode string
+		wantType         string
+		wantMessage      string
+	}{
+		{
+			name:             "keeps code and type",
+			body:             `{"error":{"message":"","type":"invalid_request_error","param":null,"code":"demo_rejected"}}`,
+			wantErrorCode:    "demo_rejected",
+			wantResponseCode: "demo_rejected",
+			wantType:         "invalid_request_error",
+			wantMessage:      "openai_error",
+		},
+		{
+			name:             "keeps type without code",
+			body:             `{"error":{"message":"","type":"invalid_request_error"}}`,
+			wantErrorCode:    "unknown_error",
+			wantResponseCode: "<nil>",
+			wantType:         "invalid_request_error",
+			wantMessage:      "openai_error",
+		},
+		{
+			name:             "keeps code without type",
+			body:             `{"error":{"message":"","code":"demo_rejected"}}`,
+			wantErrorCode:    "demo_rejected",
+			wantResponseCode: "demo_rejected",
+			wantType:         "upstream_error",
+			wantMessage:      "openai_error",
+		},
+		{
+			name:             "falls back to generic error without details",
+			body:             `{"error":{"message":"","type":""},"type":"error"}`,
+			wantErrorCode:    "bad_response_status_code",
+			wantResponseCode: "bad_response_status_code",
+			wantType:         "bad_response_status_code",
+			wantMessage:      "openai_error",
+		},
+		{
+			name:             "keeps non-empty message",
+			body:             `{"error":{"message":"fixture message","type":"invalid_request_error","code":"demo_rejected"}}`,
+			wantErrorCode:    "demo_rejected",
+			wantResponseCode: "demo_rejected",
+			wantType:         "invalid_request_error",
+			wantMessage:      "fixture message",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuffer bytes.Buffer
+			common.LogWriterMu.Lock()
+			oldWriter := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &logBuffer
+			common.LogWriterMu.Unlock()
+			t.Cleanup(func() {
+				common.LogWriterMu.Lock()
+				gin.DefaultErrorWriter = oldWriter
+				common.LogWriterMu.Unlock()
+			})
+
+			resp := &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+
+			newAPIError := RelayErrorHandler(context.Background(), resp, false)
+
+			require.NotNil(t, newAPIError)
+			require.Equal(t, http.StatusBadRequest, newAPIError.StatusCode)
+			require.Equal(t, tc.wantErrorCode, string(newAPIError.GetErrorCode()))
+			responseError := newAPIError.ToOpenAIError()
+			require.Equal(t, tc.wantType, responseError.Type)
+			require.Equal(t, tc.wantResponseCode, fmt.Sprint(responseError.Code))
+			require.Equal(t, tc.wantMessage, responseError.Message)
+
+			if tc.wantMessage == "openai_error" {
+				require.Contains(t, logBuffer.String(), tc.body)
+			} else {
+				require.NotContains(t, logBuffer.String(), "with empty error message")
+			}
+		})
+	}
+}
+
 func TestRelayErrorHandlerKeepsInvalidJSONBodyInDebugLog(t *testing.T) {
 	withDebugEnabled(t, true)
 
