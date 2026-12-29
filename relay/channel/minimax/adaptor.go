@@ -188,6 +188,7 @@ type miniMaxFirstEvent struct {
 	consumed []byte // every byte read, restored for the downstream handler
 	payload  []byte // first data event payload, nil when none arrived
 	oversize bool   // a line or the total limit stopped the read
+	done     bool   // data: [DONE] stopped the read
 }
 
 // checkMiniMaxBaseResp detects MiniMax business errors returned with HTTP 200.
@@ -229,14 +230,22 @@ func miniMaxStreamPreflightTimeout() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-// readMiniMaxFirstEvent reads until the first SSE data event, the end of the
-// body, or a limit. ReadSlice caps a line at the reader buffer, so consumed
-// stays within the total limit plus one line.
-func readMiniMaxFirstEvent(reader *bufio.Reader) miniMaxFirstEvent {
+// readMiniMaxFirstEvent reads until the first SSE data event, [DONE], the end
+// of the body, or a limit. ReadSlice caps a line at the reader buffer, so
+// consumed stays within the total limit plus one line. Every line signals
+// activity so the caller can reset its idle timeout, as the shared stream
+// handler does.
+func readMiniMaxFirstEvent(reader *bufio.Reader, activity chan<- struct{}) miniMaxFirstEvent {
 	var consumed []byte
 	for {
 		line, readErr := reader.ReadSlice('\n')
 		if len(line) > 0 {
+			if activity != nil {
+				select {
+				case activity <- struct{}{}:
+				default:
+				}
+			}
 			consumed = append(consumed, line...)
 			if len(consumed) > miniMaxStreamPreflightTotalLimit {
 				return miniMaxFirstEvent{consumed: consumed, oversize: true}
@@ -244,7 +253,10 @@ func readMiniMaxFirstEvent(reader *bufio.Reader) miniMaxFirstEvent {
 			trimmed := bytes.TrimSpace(line)
 			if payload, ok := bytes.CutPrefix(trimmed, []byte("data:")); ok {
 				payload = bytes.TrimSpace(payload)
-				if len(payload) > 0 && !bytes.Equal(payload, []byte("[DONE]")) {
+				if bytes.Equal(payload, []byte("[DONE]")) {
+					return miniMaxFirstEvent{consumed: consumed, done: true}
+				}
+				if len(payload) > 0 {
 					return miniMaxFirstEvent{consumed: consumed, payload: payload}
 				}
 			}
@@ -266,33 +278,49 @@ func readMiniMaxFirstEvent(reader *bufio.Reader) miniMaxFirstEvent {
 func checkMiniMaxStreamBaseResp(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, timeout time.Duration) (*dto.Usage, *types.NewAPIError) {
 	originalBody := resp.Body
 	reader := bufio.NewReaderSize(originalBody, miniMaxStreamPreflightLineLimit)
+	activity := make(chan struct{}, 1)
 	firstEvent := make(chan miniMaxFirstEvent, 1)
 	go func() {
-		firstEvent <- readMiniMaxFirstEvent(reader)
+		firstEvent <- readMiniMaxFirstEvent(reader, activity)
 	}()
 
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
+	var timer *time.Timer
 	var timeoutCh <-chan time.Time
 	if timeout > 0 {
-		timer := time.NewTimer(timeout)
+		timer = time.NewTimer(timeout)
 		defer timer.Stop()
 		timeoutCh = timer.C
 	}
 
 	var first miniMaxFirstEvent
-	select {
-	case first = <-firstEvent:
-	case <-ctx.Done():
-		_ = originalBody.Close()
-		return miniMaxClientGone(c, info, ctx.Err()), nil
-	case <-timeoutCh:
-		_ = originalBody.Close()
-		// providerplugin's prime reports the same wait as a request failure
-		// through runChain, which surfaces as ErrorCodeDoRequestFailed and 500.
-		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream sent no data within %s", timeout), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+waitForFirstEvent:
+	for {
+		select {
+		case first = <-firstEvent:
+			break waitForFirstEvent
+		case <-activity:
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(timeout)
+			}
+		case <-ctx.Done():
+			_ = originalBody.Close()
+			return miniMaxClientGone(c, info, ctx.Err()), nil
+		case <-timeoutCh:
+			_ = originalBody.Close()
+			// providerplugin's prime reports the same wait as a request failure
+			// through runChain, which surfaces as ErrorCodeDoRequestFailed and 500.
+			return nil, types.NewOpenAIError(fmt.Errorf("upstream stream sent no data within %s", timeout), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+		}
 	}
 
 	if first.payload != nil {
@@ -300,7 +328,7 @@ func checkMiniMaxStreamBaseResp(c *gin.Context, resp *http.Response, info *relay
 			_ = originalBody.Close()
 			return nil, apiErr
 		}
-	} else if !first.oversize {
+	} else if !first.oversize && !first.done {
 		// A stream request can be answered with a plain JSON error body and no
 		// data event at all, so check what was read before giving up.
 		if apiErr := miniMaxErrorFromBaseResp(bytes.TrimSpace(first.consumed)); apiErr != nil {

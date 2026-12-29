@@ -22,6 +22,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -168,15 +170,9 @@ func TestCheckMiniMaxBaseRespStatusMapping(t *testing.T) {
 	for _, tt := range tests {
 		payload := fmt.Sprintf(`{"base_resp":{"status_code":%d,"status_msg":"quota exceeded"}}`, tt.code)
 		apiErr := miniMaxErrorFromBaseResp([]byte(payload))
-		if apiErr == nil {
-			t.Fatalf("code %d: expected error, got nil", tt.code)
-		}
-		if apiErr.StatusCode != tt.want {
-			t.Fatalf("code %d: status = %d, want %d", tt.code, apiErr.StatusCode, tt.want)
-		}
-		if got := string(apiErr.GetErrorCode()); got != fmt.Sprint(tt.code) {
-			t.Fatalf("code %d: error code = %q, want %d", tt.code, got, tt.code)
-		}
+		require.NotNil(t, apiErr, "code %d: expected error", tt.code)
+		assert.Equal(t, tt.want, apiErr.StatusCode, "code %d", tt.code)
+		assert.Equal(t, fmt.Sprint(tt.code), string(apiErr.GetErrorCode()), "code %d", tt.code)
 	}
 }
 
@@ -186,22 +182,17 @@ func TestCheckMiniMaxBaseRespNonStream(t *testing.T) {
 	const errorPayload = `{"choices":null,"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`
 	resp := jsonResponse(errorPayload)
 	_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{})
-	if apiErr == nil {
-		t.Fatalf("expected error for base_resp.status_code != 0")
-	}
-	if apiErr.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
-	}
-	if !strings.Contains(apiErr.Error(), "已达到 Token Plan 用量上限") {
-		t.Fatalf("error = %q, want status_msg included", apiErr.Error())
-	}
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	assert.Contains(t, apiErr.Error(), "已达到 Token Plan 用量上限")
 
 	const successPayload = `{"id":"1","choices":[{"message":{"content":"正常"}}],"base_resp":{"status_code":0,"status_msg":"success"}}`
 	resp = jsonResponse(successPayload)
-	if _, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{}); apiErr != nil {
-		t.Fatalf("success response returned error: %v", apiErr)
-	}
-	assertRestoredBody(t, resp, successPayload)
+	_, apiErr = checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{})
+	require.Nil(t, apiErr)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, successPayload, string(body))
 
 	resp = &http.Response{
 		StatusCode: http.StatusOK,
@@ -209,9 +200,8 @@ func TestCheckMiniMaxBaseRespNonStream(t *testing.T) {
 		Body:       io.NopCloser(iotest.ErrReader(errors.New("connection reset"))),
 	}
 	_, apiErr = checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{})
-	if apiErr == nil || apiErr.GetErrorCode() != types.ErrorCodeReadResponseBodyFailed {
-		t.Fatalf("read failure returned %v, want %s", apiErr, types.ErrorCodeReadResponseBodyFailed)
-	}
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeReadResponseBodyFailed, apiErr.GetErrorCode())
 }
 
 func TestCheckMiniMaxBaseRespSkipsUnusableResponses(t *testing.T) {
@@ -219,28 +209,21 @@ func TestCheckMiniMaxBaseRespSkipsUnusableResponses(t *testing.T) {
 
 	const payload = `{"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`
 
-	if _, apiErr := checkMiniMaxBaseResp(nil, nil, &relaycommon.RelayInfo{}); apiErr != nil {
-		t.Fatalf("nil response returned error: %v", apiErr)
-	}
-	if _, apiErr := checkMiniMaxBaseResp(nil, &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}, &relaycommon.RelayInfo{}); apiErr != nil {
-		t.Fatalf("nil body returned error: %v", apiErr)
-	}
+	_, apiErr := checkMiniMaxBaseResp(nil, nil, &relaycommon.RelayInfo{})
+	require.Nil(t, apiErr)
+	_, apiErr = checkMiniMaxBaseResp(nil, &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}, &relaycommon.RelayInfo{})
+	require.Nil(t, apiErr)
 
 	resp := &http.Response{
 		StatusCode: http.StatusTooManyRequests,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       ioNopCloser(payload),
 	}
-	if _, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{}); apiErr != nil {
-		t.Fatalf("non-200 response returned error: %v", apiErr)
-	}
+	_, apiErr = checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{})
+	require.Nil(t, apiErr)
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("reading non-200 body: %v", err)
-	}
-	if string(body) != payload {
-		t.Fatalf("non-200 body = %q, want it untouched", body)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(body))
 }
 
 func TestCheckMiniMaxBaseRespStream(t *testing.T) {
@@ -252,25 +235,22 @@ func TestCheckMiniMaxBaseRespStream(t *testing.T) {
 	t.Run("first data event carries an error", func(t *testing.T) {
 		resp := streamResponse(errorEvent + "\n\ndata: [DONE]\n\n")
 		_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true})
-		if apiErr == nil || apiErr.StatusCode != http.StatusTooManyRequests {
-			t.Fatalf("error event returned %v, want status %d", apiErr, http.StatusTooManyRequests)
-		}
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 	})
 
 	t.Run("sse content type is checked without IsStream", func(t *testing.T) {
 		resp := streamResponse(errorEvent + "\n\ndata: [DONE]\n\n")
 		_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{})
-		if apiErr == nil || apiErr.StatusCode != http.StatusTooManyRequests {
-			t.Fatalf("error event returned %v, want status %d", apiErr, http.StatusTooManyRequests)
-		}
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 	})
 
 	t.Run("json body without a data event", func(t *testing.T) {
 		resp := streamResponse(`{"choices":null,"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`)
 		_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true})
-		if apiErr == nil || apiErr.StatusCode != http.StatusTooManyRequests {
-			t.Fatalf("json error body returned %v, want status %d", apiErr, http.StatusTooManyRequests)
-		}
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 	})
 
 	restored := []struct {
@@ -286,10 +266,11 @@ func TestCheckMiniMaxBaseRespStream(t *testing.T) {
 	for _, tt := range restored {
 		t.Run(tt.name, func(t *testing.T) {
 			resp := streamResponse(tt.body)
-			if _, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true}); apiErr != nil {
-				t.Fatalf("preflight returned error: %v", apiErr)
-			}
-			assertRestoredBody(t, resp, tt.body)
+			_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true})
+			require.Nil(t, apiErr)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, tt.body, string(body))
 		})
 	}
 
@@ -300,16 +281,72 @@ func TestCheckMiniMaxBaseRespStream(t *testing.T) {
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body:       io.NopCloser(io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(errors.New("connection reset")))),
 		}
-		if _, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true}); apiErr != nil {
-			t.Fatalf("preflight returned error: %v", apiErr)
-		}
+		_, apiErr := checkMiniMaxBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true})
+		require.Nil(t, apiErr)
 		got := make([]byte, len(prefix))
-		if _, err := resp.Body.Read(got); err != nil || string(got) != prefix {
-			t.Fatalf("first read = %q, %v, want the consumed prefix", got, err)
+		_, err := io.ReadFull(resp.Body, got)
+		require.NoError(t, err)
+		assert.Equal(t, prefix, string(got))
+		_, err = resp.Body.Read(make([]byte, 1))
+		require.Error(t, err)
+	})
+
+	t.Run("done stops the preflight before the stream ends", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
 		}
-		if _, err := resp.Body.Read(make([]byte, 1)); err == nil {
-			t.Fatalf("second read succeeded, want the upstream read error")
+		result := make(chan *types.NewAPIError, 1)
+		go func() {
+			_, apiErr := checkMiniMaxStreamBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true}, 5*time.Second)
+			result <- apiErr
+		}()
+		go func() {
+			_, _ = pw.Write([]byte("data: [DONE]\n\n"))
+			_ = pw.Close()
+		}()
+		select {
+		case apiErr := <-result:
+			require.Nil(t, apiErr)
+		case <-time.After(2 * time.Second):
+			require.FailNow(t, "the preflight waited for more input after data: [DONE]")
 		}
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, "data: [DONE]\n\n", string(body))
+	})
+
+	t.Run("line activity resets the idle timeout", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+		const timeout = 2 * time.Second
+		result := make(chan *types.NewAPIError, 1)
+		go func() {
+			_, apiErr := checkMiniMaxStreamBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true}, timeout)
+			result <- apiErr
+		}()
+		go func() {
+			time.Sleep(timeout * 3 / 5)
+			_, _ = pw.Write([]byte(": keep-alive\n"))
+			time.Sleep(timeout * 3 / 5)
+			_, _ = pw.Write([]byte(successEvent + "\n"))
+			_ = pw.Close()
+		}()
+		select {
+		case apiErr := <-result:
+			require.Nil(t, apiErr)
+		case <-time.After(6 * time.Second):
+			require.FailNow(t, "the preflight did not finish after the idle timeout was reset")
+		}
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, ": keep-alive\n"+successEvent+"\n", string(body))
 	})
 }
 
@@ -323,16 +360,15 @@ func TestCheckMiniMaxStreamBaseRespTimeout(t *testing.T) {
 		Body:       body,
 	}
 	_, apiErr := checkMiniMaxStreamBaseResp(nil, resp, &relaycommon.RelayInfo{IsStream: true}, 20*time.Millisecond)
-	if apiErr == nil {
-		t.Fatalf("expected a timeout error")
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+	assert.Equal(t, types.ErrorCodeDoRequestFailed, apiErr.GetErrorCode())
+	assert.False(t, types.IsSkipRetryError(apiErr), "a stalled upstream must stay retryable")
+	select {
+	case <-body.readDone:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "the preflight read did not stop after the upstream body was closed")
 	}
-	if apiErr.StatusCode != http.StatusInternalServerError || apiErr.GetErrorCode() != types.ErrorCodeDoRequestFailed {
-		t.Fatalf("timeout returned status %d code %s, want status %d code %s", apiErr.StatusCode, apiErr.GetErrorCode(), http.StatusInternalServerError, types.ErrorCodeDoRequestFailed)
-	}
-	if types.IsSkipRetryError(apiErr) {
-		t.Fatalf("a stalled upstream must stay retryable")
-	}
-	body.assertReadReleased(t)
 }
 
 func TestCheckMiniMaxStreamBaseRespClientCanceled(t *testing.T) {
@@ -354,19 +390,16 @@ func TestCheckMiniMaxStreamBaseRespClientCanceled(t *testing.T) {
 	}
 
 	usage, apiErr := checkMiniMaxStreamBaseResp(c, resp, info, time.Minute)
-	if apiErr != nil {
-		t.Fatalf("a client that left must not fail the request: %v", apiErr)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	assert.False(t, info.StreamStatus.EndedWithoutEvent())
+	select {
+	case <-body.readDone:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "the preflight read did not stop after the upstream body was closed")
 	}
-	if usage == nil {
-		t.Fatalf("a client that left must still return a usage")
-	}
-	if info.StreamStatus == nil || info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
-		t.Fatalf("stream status = %v, want end reason %s", info.StreamStatus, relaycommon.StreamEndReasonClientGone)
-	}
-	if info.StreamStatus.EndedWithoutEvent() {
-		t.Fatalf("a client that left must not count as an upstream without events")
-	}
-	body.assertReadReleased(t)
 }
 
 func jsonResponse(body string) *http.Response {
@@ -382,17 +415,6 @@ func streamResponse(body string) *http.Response {
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       ioNopCloser(body),
-	}
-}
-
-func assertRestoredBody(t *testing.T, resp *http.Response, want string) {
-	t.Helper()
-	got, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("reading restored body: %v", err)
-	}
-	if string(got) != want {
-		t.Fatalf("restored body = %q, want %q", got, want)
 	}
 }
 
@@ -420,15 +442,6 @@ func (b *blockingBody) Close() error {
 	return nil
 }
 
-func (b *blockingBody) assertReadReleased(t *testing.T) {
-	t.Helper()
-	select {
-	case <-b.readDone:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("the preflight read did not stop after the upstream body was closed")
-	}
-}
-
 func TestDoResponseChecksMiniMaxBaseResp(t *testing.T) {
 	t.Parallel()
 
@@ -447,12 +460,8 @@ func TestDoResponseChecksMiniMaxBaseResp(t *testing.T) {
 		Body:       ioNopCloser(`{"choices":null,"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`),
 	}
 	_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
-	if apiErr == nil {
-		t.Fatalf("expected error for non-stream fake 200")
-	}
-	if apiErr.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
-	}
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 
 	streamInfo := &relaycommon.RelayInfo{
 		RelayMode:   relayconstant.RelayModeChatCompletions,
@@ -468,10 +477,6 @@ func TestDoResponseChecksMiniMaxBaseResp(t *testing.T) {
 		Body:       ioNopCloser("data: {\"choices\":null,\"base_resp\":{\"status_code\":2056,\"status_msg\":\"已达到 Token Plan 用量上限\"}}\n\ndata: [DONE]\n\n"),
 	}
 	_, apiErr = (&Adaptor{}).DoResponse(c, resp, streamInfo)
-	if apiErr == nil {
-		t.Fatalf("expected error for stream fake 200")
-	}
-	if apiErr.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("stream status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
-	}
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 }
