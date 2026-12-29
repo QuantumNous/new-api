@@ -2,7 +2,6 @@ package dto
 
 import (
 	"encoding/json"
-	"fmt"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -49,8 +48,15 @@ func (e GeneralErrorResponse) TryToOpenAIError() *types.OpenAIError {
 	}
 	// Some upstreams send a usable type or code with an empty message. Keep
 	// the error so the handler can preserve those fields and fill the message.
-	if openAIError.Message == "" && openAIError.Type == "" &&
-		(openAIError.Code == nil || fmt.Sprint(openAIError.Code) == "") {
+	usableCode := false
+	switch code := openAIError.Code.(type) {
+	case nil, map[string]any, []any:
+	case string:
+		usableCode = code != ""
+	default:
+		usableCode = true
+	}
+	if openAIError.Message == "" && openAIError.Type == "" && !usableCode {
 		return nil
 	}
 	return &openAIError

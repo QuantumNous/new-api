@@ -126,7 +126,7 @@ func TestRelayErrorHandlerPreservesOpenAIErrorDetailsWithEmptyMessage(t *testing
 		name             string
 		body             string
 		wantErrorCode    string
-		wantResponseCode string
+		wantResponseCode any
 		wantType         string
 		wantMessage      string
 	}{
@@ -142,7 +142,7 @@ func TestRelayErrorHandlerPreservesOpenAIErrorDetailsWithEmptyMessage(t *testing
 			name:             "keeps type without code",
 			body:             `{"error":{"message":"","type":"invalid_request_error"}}`,
 			wantErrorCode:    "unknown_error",
-			wantResponseCode: "<nil>",
+			wantResponseCode: nil,
 			wantType:         "invalid_request_error",
 			wantMessage:      "openai_error",
 		},
@@ -155,10 +155,34 @@ func TestRelayErrorHandlerPreservesOpenAIErrorDetailsWithEmptyMessage(t *testing
 			wantMessage:      "openai_error",
 		},
 		{
+			name:             "keeps numeric code",
+			body:             `{"error":{"message":"","type":"invalid_request_error","code":429}}`,
+			wantErrorCode:    "429",
+			wantResponseCode: float64(429),
+			wantType:         "invalid_request_error",
+			wantMessage:      "openai_error",
+		},
+		{
+			name:             "falls back for empty string code",
+			body:             `{"error":{"message":"","type":"","code":""}}`,
+			wantErrorCode:    "bad_response_status_code",
+			wantResponseCode: types.ErrorCode("bad_response_status_code"),
+			wantType:         "bad_response_status_code",
+			wantMessage:      "openai_error",
+		},
+		{
+			name:             "falls back for composite code",
+			body:             `{"error":{"message":"","type":"","code":{}}}`,
+			wantErrorCode:    "bad_response_status_code",
+			wantResponseCode: types.ErrorCode("bad_response_status_code"),
+			wantType:         "bad_response_status_code",
+			wantMessage:      "openai_error",
+		},
+		{
 			name:             "falls back to generic error without details",
 			body:             `{"error":{"message":"","type":""},"type":"error"}`,
 			wantErrorCode:    "bad_response_status_code",
-			wantResponseCode: "bad_response_status_code",
+			wantResponseCode: types.ErrorCode("bad_response_status_code"),
 			wantType:         "bad_response_status_code",
 			wantMessage:      "openai_error",
 		},
@@ -197,7 +221,7 @@ func TestRelayErrorHandlerPreservesOpenAIErrorDetailsWithEmptyMessage(t *testing
 			require.Equal(t, tc.wantErrorCode, string(newAPIError.GetErrorCode()))
 			responseError := newAPIError.ToOpenAIError()
 			require.Equal(t, tc.wantType, responseError.Type)
-			require.Equal(t, tc.wantResponseCode, fmt.Sprint(responseError.Code))
+			require.Equal(t, tc.wantResponseCode, responseError.Code)
 			require.Equal(t, tc.wantMessage, responseError.Message)
 
 			if tc.wantMessage == "openai_error" {
