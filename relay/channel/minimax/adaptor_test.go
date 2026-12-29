@@ -2,15 +2,19 @@ package minimax
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -134,4 +138,163 @@ func ioNopCloser(body string) nopReadCloser {
 
 func uintPtr(v uint) *uint {
 	return &v
+}
+
+func TestCheckMiniMaxBaseRespStatusMapping(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		code int64
+		want int
+	}{
+		{code: 2056, want: http.StatusTooManyRequests},
+		{code: 1004, want: http.StatusUnauthorized},
+		{code: 2049, want: http.StatusUnauthorized},
+		{code: 1002, want: http.StatusTooManyRequests},
+		{code: 2013, want: http.StatusBadRequest},
+		{code: 9999, want: http.StatusBadGateway},
+	}
+	for _, tt := range tests {
+		payload := fmt.Sprintf(`{"base_resp":{"status_code":%d,"status_msg":"quota exceeded"}}`, tt.code)
+		apiErr := miniMaxErrorFromBaseResp([]byte(payload))
+		if apiErr == nil {
+			t.Fatalf("code %d: expected error, got nil", tt.code)
+		}
+		if apiErr.StatusCode != tt.want {
+			t.Fatalf("code %d: status = %d, want %d", tt.code, apiErr.StatusCode, tt.want)
+		}
+		if got := string(apiErr.GetErrorCode()); got != fmt.Sprint(tt.code) {
+			t.Fatalf("code %d: error code = %q, want %d", tt.code, got, tt.code)
+		}
+	}
+}
+
+func TestCheckMiniMaxBaseRespNonStream(t *testing.T) {
+	t.Parallel()
+
+	errorPayload := `{"choices":null,"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       ioNopCloser(errorPayload),
+	}
+	apiErr := checkMiniMaxBaseResp(resp, &relaycommon.RelayInfo{})
+	if apiErr == nil {
+		t.Fatalf("expected error for base_resp.status_code != 0")
+	}
+	if apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
+	}
+	if !strings.Contains(apiErr.Error(), "已达到 Token Plan 用量上限") {
+		t.Fatalf("error = %q, want status_msg included", apiErr.Error())
+	}
+
+	successPayload := `{"id":"1","choices":[{"message":{"content":"正常"}}],"base_resp":{"status_code":0,"status_msg":"success"}}`
+	resp = &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       ioNopCloser(successPayload),
+	}
+	if apiErr := checkMiniMaxBaseResp(resp, &relaycommon.RelayInfo{}); apiErr != nil {
+		t.Fatalf("success response returned error: %v", apiErr)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading restored body: %v", err)
+	}
+	if string(body) != successPayload {
+		t.Fatalf("restored body = %q, want %q", body, successPayload)
+	}
+}
+
+func TestCheckMiniMaxBaseRespStream(t *testing.T) {
+	t.Parallel()
+
+	errorBody := "data: {\"id\":\"1\",\"choices\":null,\"base_resp\":{\"status_code\":2056,\"status_msg\":\"已达到 Token Plan 用量上限\"}}\n\ndata: [DONE]\n\n"
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       ioNopCloser(errorBody),
+	}
+	apiErr := checkMiniMaxBaseResp(resp, &relaycommon.RelayInfo{IsStream: true})
+	if apiErr == nil {
+		t.Fatalf("expected error for base_resp.status_code != 0 in SSE event")
+	}
+	if apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
+	}
+
+	resp = &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       ioNopCloser(errorBody),
+	}
+	if apiErr := checkMiniMaxBaseResp(resp, &relaycommon.RelayInfo{}); apiErr == nil || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("SSE content type should be checked even when IsStream is false, got %v", apiErr)
+	}
+
+	successBody := "data: {\"id\":\"1\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"base_resp\":{\"status_code\":0,\"status_msg\":\"success\"}}\n\ndata: [DONE]\n\n"
+	resp = &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       ioNopCloser(successBody),
+	}
+	if apiErr := checkMiniMaxBaseResp(resp, &relaycommon.RelayInfo{IsStream: true}); apiErr != nil {
+		t.Fatalf("success stream returned error: %v", apiErr)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading restored stream body: %v", err)
+	}
+	if string(body) != successBody {
+		t.Fatalf("restored stream body = %q, want %q", body, successBody)
+	}
+}
+
+func TestDoResponseChecksMiniMaxBaseResp(t *testing.T) {
+	t.Parallel()
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	info := &relaycommon.RelayInfo{
+		RelayMode:   relayconstant.RelayModeChatCompletions,
+		RelayFormat: types.RelayFormatOpenAI,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: constant.ChannelTypeMiniMax,
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       ioNopCloser(`{"choices":null,"base_resp":{"status_code":2056,"status_msg":"已达到 Token Plan 用量上限"}}`),
+	}
+	_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+	if apiErr == nil {
+		t.Fatalf("expected error for non-stream fake 200")
+	}
+	if apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
+	}
+
+	streamInfo := &relaycommon.RelayInfo{
+		RelayMode:   relayconstant.RelayModeChatCompletions,
+		RelayFormat: types.RelayFormatOpenAI,
+		IsStream:    true,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: constant.ChannelTypeMiniMax,
+		},
+	}
+	resp = &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       ioNopCloser("data: {\"choices\":null,\"base_resp\":{\"status_code\":2056,\"status_msg\":\"已达到 Token Plan 用量上限\"}}\n\ndata: [DONE]\n\n"),
+	}
+	_, apiErr = (&Adaptor{}).DoResponse(c, resp, streamInfo)
+	if apiErr == nil {
+		t.Fatalf("expected error for stream fake 200")
+	}
+	if apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("stream status = %d, want %d", apiErr.StatusCode, http.StatusTooManyRequests)
+	}
 }
