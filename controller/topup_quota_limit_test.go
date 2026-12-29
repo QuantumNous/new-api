@@ -393,14 +393,20 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
 		require.NoError(t, err)
 		var items []struct {
-			Amount      float64 `json:"amount"`
-			CreditQuota int     `json:"credit_quota"`
-			TradeNo     string  `json:"trade_no"`
+			Amount       float64  `json:"amount"`
+			CreditQuota  int      `json:"credit_quota"`
+			QuotaBefore  *int     `json:"quota_before"`
+			QuotaAfter   *int     `json:"quota_after"`
+			QuotaPerUnit *float64 `json:"quota_per_unit"`
+			TradeNo      string   `json:"trade_no"`
 		}
 		require.NoError(t, common.Unmarshal(history, &items))
 		require.Len(t, items, 1)
 		assert.Equal(t, 1.5, items[0].Amount)
 		assert.Equal(t, 750000, items[0].CreditQuota)
+		assert.Equal(t, &before, items[0].QuotaBefore)
+		assert.Equal(t, &user.Quota, items[0].QuotaAfter)
+		assert.Equal(t, new(common.QuotaPerUnit), items[0].QuotaPerUnit)
 		assert.Equal(t, order.TradeNo, items[0].TradeNo)
 	}
 	common.QuotaPerUnit = 500000

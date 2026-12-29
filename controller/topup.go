@@ -585,9 +585,12 @@ func RequestAmount(c *gin.Context) {
 // The history API exposes price units, including fractional token purchases.
 type topUpHistoryItem struct {
 	*model.TopUp
-	Amount      float64 `json:"amount"`
-	CreditQuota *int    `json:"credit_quota,omitempty"`
-	Money       float64 `json:"money"`
+	Amount       float64  `json:"amount"`
+	CreditQuota  *int     `json:"credit_quota,omitempty"`
+	Money        float64  `json:"money"`
+	QuotaBefore  *int     `json:"quota_before,omitempty"`
+	QuotaAfter   *int     `json:"quota_after,omitempty"`
+	QuotaPerUnit *float64 `json:"quota_per_unit,omitempty"`
 }
 
 func topUpHistory(orders []*model.TopUp) []topUpHistoryItem {
@@ -600,10 +603,13 @@ func topUpHistory(orders []*model.TopUp) []topUpHistoryItem {
 			amount = *order.FractionalUnits
 		}
 		items[i] = topUpHistoryItem{
-			TopUp:       order,
-			Amount:      amount,
-			CreditQuota: order.CreditQuota,
-			Money:       order.PaymentAmount(),
+			TopUp:        order,
+			Amount:       amount,
+			CreditQuota:  order.CreditQuota,
+			Money:        order.PaymentAmount(),
+			QuotaBefore:  order.QuotaBefore,
+			QuotaAfter:   order.QuotaAfter,
+			QuotaPerUnit: order.QuotaPerUnit,
 		}
 	}
 	return items

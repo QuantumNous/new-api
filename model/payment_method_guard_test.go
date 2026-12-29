@@ -2,12 +2,20 @@ package model
 
 import (
 	"math"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func insertUserForPaymentGuardTest(t *testing.T, id int, quota int) *User {
@@ -210,6 +218,9 @@ func TestRechargeEpayCreditsQuotaExactlyOnce(t *testing.T) {
 	require.NotNil(t, reloaded)
 	assert.Equal(t, common.TopUpStatusSuccess, reloaded.Status)
 	assert.NotZero(t, reloaded.CompleteTime)
+	assert.Equal(t, new(0), reloaded.QuotaBefore)
+	assert.Equal(t, new(1000000), reloaded.QuotaAfter)
+	assert.Equal(t, new(500000.0), reloaded.QuotaPerUnit)
 
 	alreadyDone, err = RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
 	require.NoError(t, err)
@@ -351,7 +362,104 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantQuota, getUserQuotaForPaymentGuardTest(t, user.Id))
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+			if tc.wantErr {
+				failed := GetTopUpByTradeNo(order.TradeNo)
+				require.NotNil(t, failed)
+				assert.Nil(t, failed.QuotaBefore)
+				assert.Nil(t, failed.QuotaAfter)
+			}
 		})
+	}
+}
+
+func TestWalletOrderSnapshotMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		for _, scenario := range []string{"fresh", "upgrade"} {
+			t.Run(dialect+"/"+scenario, func(t *testing.T) {
+				var driver gorm.Dialector
+				switch dialect {
+				case "sqlite":
+					driver = sqliteDialector{sqlite.Dialector{DSN: filepath.Join(t.TempDir(), common.SQLitePath)}}
+				case "mysql":
+					dsn := os.Getenv("TEST_MYSQL_DSN")
+					if dsn == "" {
+						t.Skip("TEST_MYSQL_DSN is not configured")
+					}
+					driver = mysqlMigrationDialector{mysql.Dialector{Config: &mysql.Config{DSN: dsn}}}
+				case "postgres":
+					dsn := os.Getenv("TEST_POSTGRES_DSN")
+					if dsn == "" {
+						t.Skip("TEST_POSTGRES_DSN is not configured")
+					}
+					driver = postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{DSN: dsn, PreferSimpleProtocol: true}}}
+				}
+				db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "wallet_history_test_"}})
+				require.NoError(t, err)
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				previous, previousLog := DB, LOG_DB
+				mainType, logType, unit := common.MainDatabaseType(), common.LogDatabaseType(), common.QuotaPerUnit
+				DB, LOG_DB = db, db
+				common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+				common.QuotaPerUnit = 500000
+				initCol()
+				t.Cleanup(func() {
+					DB, LOG_DB = previous, previousLog
+					common.SetDatabaseTypes(mainType, logType)
+					common.QuotaPerUnit = unit
+					initCol()
+					assert.NoError(t, sqlDB.Close())
+				})
+				versionQuery := "SELECT version()"
+				if dialect == "sqlite" {
+					versionQuery = "SELECT sqlite_version()"
+				}
+				var version string
+				require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+				t.Logf("database version: %s", version)
+				require.False(t, db.Migrator().HasTable(&TopUp{}))
+				require.False(t, db.Migrator().HasTable(&User{}))
+				require.False(t, db.Migrator().HasTable(&Log{}))
+				t.Cleanup(func() {
+					assert.NoError(t, db.Migrator().DropTable(&TopUp{}, &Log{}, &User{}))
+				})
+				require.NoError(t, db.AutoMigrate(&User{}, &Log{}))
+				if scenario == "upgrade" {
+					// Order schema from v1.0.0-rc.53.
+					type originalOrder struct {
+						Id              int
+						UserId          int `gorm:"index"`
+						Amount          int64
+						Money           float64
+						TradeNo         string `gorm:"unique;type:varchar(255);index"`
+						PaymentMethod   string `gorm:"type:varchar(50)"`
+						PaymentProvider string `gorm:"type:varchar(50);default:''"`
+						CreateTime      int64
+						CompleteTime    int64
+						Status          string
+					}
+					table := db.NamingStrategy.TableName("TopUp")
+					require.NoError(t, db.Table(table).AutoMigrate(&originalOrder{}))
+					require.NoError(t, db.Table(table).Create(&originalOrder{TradeNo: "previous", UserId: 502, Amount: 3, Status: common.TopUpStatusSuccess}).Error)
+				}
+				require.NoError(t, db.AutoMigrate(&TopUp{}))
+				recorder := &migrationSQLRecorder{}
+				require.NoError(t, db.Session(&gorm.Session{Logger: recorder}).AutoMigrate(&TopUp{}))
+				assert.Empty(t, recorder.schemaMutations())
+				require.True(t, db.Migrator().HasIndex(&TopUp{}, "UserId"))
+				require.True(t, db.Migrator().HasIndex(&TopUp{}, "TradeNo"))
+				if scenario == "upgrade" {
+					old := GetTopUpByTradeNo("previous")
+					require.NotNil(t, old)
+					assert.Nil(t, old.QuotaBefore)
+					assert.Nil(t, old.QuotaAfter)
+					assert.Nil(t, old.QuotaPerUnit)
+					assert.Equal(t, int64(3), old.Amount)
+					assert.Error(t, db.Create(&TopUp{TradeNo: "previous"}).Error)
+				}
+				testConcurrentWalletCredits(t, db)
+			})
+		}
 	}
 }
 
@@ -466,4 +574,55 @@ func TestRechargeCreemAndManualCompletionCreditSameQuota(t *testing.T) {
 
 	require.NoError(t, ManualCompleteTopUp("CREEMMANUAL", "127.0.0.1"))
 	assert.Equal(t, 1000000, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
+func testConcurrentWalletCredits(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	user := insertUserForPaymentGuardTest(t, 501, 17)
+	a := createEpayTestOrder(t, user.Id, "wallet-a", PaymentProviderEpay, common.TopUpStatusPending)
+	b := createEpayTestOrder(t, user.Id, "wallet-b", PaymentProviderEpay, common.TopUpStatusPending)
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for _, trade := range []string{a.TradeNo, b.TradeNo, a.TradeNo} {
+		wg.Go(func() {
+			_, err := RechargeEpay(trade, "alipay", "127.0.0.1")
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 2000017, getUserQuotaForPaymentGuardTest(t, user.Id))
+	require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("quota", 12).Error)
+	page := &common.PageInfo{Page: 1, PageSize: 10}
+	records, total, err := GetUserTopUps(user.Id, page)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	require.Len(t, records, 2)
+	first, second := records[0], records[1]
+	require.NotNil(t, first.QuotaBefore)
+	require.NotNil(t, second.QuotaBefore)
+	if *first.QuotaBefore > *second.QuotaBefore {
+		first, second = second, first
+	}
+	assert.Equal(t, new(17), first.QuotaBefore)
+	assert.Equal(t, new(1000017), first.QuotaAfter)
+	assert.Equal(t, first.QuotaAfter, second.QuotaBefore)
+	assert.Equal(t, new(2000017), second.QuotaAfter)
+	records, total, err = SearchUserTopUps(502, "wallet-a", page)
+	require.NoError(t, err)
+	assert.Empty(t, records)
+	assert.Zero(t, total)
+	records, _, err = SearchAllTopUps("wallet-%", page)
+	require.NoError(t, err)
+	require.Len(t, records, 2)
+	assert.Equal(t, new(500000.0), records[0].QuotaPerUnit)
+	c := createEpayTestOrder(t, user.Id, "wallet-manual", PaymentProviderEpay, common.TopUpStatusPending)
+	require.NoError(t, ManualCompleteTopUp(c.TradeNo, "127.0.0.1"))
+	paid := GetTopUpByTradeNo(c.TradeNo)
+	require.NotNil(t, paid)
+	assert.Equal(t, new(12), paid.QuotaBefore)
+	assert.Equal(t, new(1000012), paid.QuotaAfter)
 }

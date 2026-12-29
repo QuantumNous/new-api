@@ -44,6 +44,96 @@ beforeEach(async () => {
   })
 })
 
+it('shows only settled balances using the saved quota unit, preserving zero and fractional credits', async () => {
+  const order = {
+    status: 'success',
+    amount: 1,
+    money: 1,
+    payment_method: 'alipay',
+    create_time: 1,
+    complete_time: 5,
+    quota_per_unit: 1000000,
+    quota_before: 0,
+    quota_after: 1000000,
+  }
+  const items = [
+    order,
+    { ...order, quota_before: 999996, quota_after: 1999996 },
+    { ...order, quota_before: null, quota_after: null },
+    { ...order, status: 'pending' },
+    { ...order, status: 'expired' },
+    { ...order, amount: 0 },
+  ].map((entry, id) => ({ ...entry, id, trade_no: `topup-${id}` }))
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { total: items.length, items } },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  await screen.findByText('topup-0')
+  for (const label of ['充值前余额', '充值后余额', '到账时间']) {
+    expect(screen.getAllByText(label)).toHaveLength(3)
+  }
+  expect(screen.getAllByText('未记录')).toHaveLength(2)
+  const values = screen.getAllByRole('definition')
+  expect(values[0]).toHaveTextContent(/^[$]0$/)
+  expect(values[1]).toHaveTextContent(/^[$]1$/)
+  expect(values[3]).toHaveTextContent(/^[$]0\.999996$/)
+  expect(values[4]).toHaveTextContent(/^[$]1\.999996$/)
+  await act(() => i18n.changeLanguage('en'))
+  expect(screen.getAllByText('Balance before top-up')).toHaveLength(3)
+  expect(screen.getAllByText('Balance after top-up')).toHaveLength(3)
+})
+
+it('loads the posted balance when a pending order settles between visits', async () => {
+  const order = {
+    id: 1,
+    amount: 5,
+    money: 5,
+    trade_no: 'wallet-pending',
+    payment_method: 'alipay',
+    create_time: 1,
+  }
+  const get = vi.spyOn(api, 'get')
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: { total: 1, items: [{ ...order, status: 'pending' }] },
+    },
+  })
+  const dialog = (open: boolean) => (
+    <I18nextProvider i18n={i18n}>
+      <BillingHistoryDialog open={open} onOpenChange={vi.fn()} />
+    </I18nextProvider>
+  )
+  const { rerender } = render(dialog(true))
+  await screen.findByText('待确认')
+  expect(screen.queryByText('充值后余额')).not.toBeInTheDocument()
+  rerender(dialog(false))
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            ...order,
+            status: 'success',
+            quota_before: 500000,
+            quota_after: 3000000,
+            quota_per_unit: 500000,
+          },
+        ],
+      },
+    },
+  })
+  rerender(dialog(true))
+  expect(await screen.findByText('$6')).toBeVisible()
+  expect(screen.getByText('充值后余额')).toBeVisible()
+})
+
 it('translates billing history statuses and updates them when the language changes', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
@@ -100,6 +190,9 @@ it('shows the credited token quantity after the conversion rate changes', async 
             status: 'success',
             amount: 1.5,
             credit_quota: 750000,
+            quota_before: 10,
+            quota_after: 750010,
+            quota_per_unit: 500000,
             money: 1.5,
             trade_no: 'fractional-order',
             payment_method: 'alipay',
@@ -116,6 +209,7 @@ it('shows the credited token quantity after the conversion rate changes', async 
   )
   await screen.findByText('fractional-order')
   expect(screen.getByText('750000')).toBeVisible()
+  expect(screen.getByText('750010')).toBeVisible()
 })
 
 it.each([
