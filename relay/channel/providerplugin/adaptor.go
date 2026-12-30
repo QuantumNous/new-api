@@ -229,6 +229,10 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	formOrFile := false
 	if pluginRoute {
 		if first, err = a.plugin.CallConvertRequest(ctx, a.hookContext(c, info), input); err != nil {
+			var upstreamErr *jsplugin.UpstreamError
+			if errors.As(err, &upstreamErr) {
+				return nil, convertRequestError(upstreamErr, info.RelayFormat)
+			}
 			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		if first.WebSocket != nil {
@@ -782,6 +786,31 @@ func firstValues(header http.Header) map[string]string {
 		values[name] = header.Get(name)
 	}
 	return values
+}
+
+func convertRequestError(upstreamErr *jsplugin.UpstreamError, format types.RelayFormat) *types.NewAPIError {
+	status := cmp.Or(upstreamErr.Status, http.StatusBadRequest)
+	errType := cmp.Or(upstreamErr.Type, "invalid_request_error")
+	detail := types.OpenAIError{
+		Message: upstreamErr.Message,
+		Type:    errType,
+	}
+	if format == types.RelayFormatClaude {
+		// ToClaudeError serializes OpenAIError.Code as the Claude error type;
+		// preserve the requested error type (or default invalid_request_error).
+		detail.Code = errType
+	} else if upstreamErr.Code != "" {
+		detail.Code = upstreamErr.Code
+	}
+	// Keep the plugin's text solely in clientDetail so host billing/policy
+	// classifiers (such as violation-fee markers) never act on local rejections.
+	return types.NewErrorWithStatusCode(
+		errors.New("request rejected by provider plugin"),
+		types.ErrorCodeInvalidRequest,
+		status,
+		types.ErrOptionWithSkipRetry(),
+		types.ErrOptionWithClientDetail(detail),
+	)
 }
 
 // upstreamErrorResponse is the error a converter hook returned, as an

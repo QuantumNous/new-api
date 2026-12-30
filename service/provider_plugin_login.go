@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -371,25 +372,28 @@ func loadPluginLoginFlow(identity PluginLoginIdentity, token, pluginKey string) 
 }
 
 // pastedCallbackParams reads the query of the address an administrator
-// pasted after the vendor redirected the browser.
+// pasted after the vendor redirected the browser. It requires an absolute
+// http(s) URL without userinfo or fragment and rejects malformed or repeated
+// query parameters.
 func pastedCallbackParams(callbackURL string) (map[string]string, error) {
 	invalid := common.NewMessage("The pasted address is not a valid callback address")
 	if len(callbackURL) > maxPluginLoginInputBytes {
 		return nil, invalid
 	}
 	parsed, err := url.Parse(strings.TrimSpace(callbackURL))
-	if err != nil || parsed.RawQuery == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery == "" {
 		return nil, invalid
 	}
-	query := parsed.Query()
-	if len(query) > maxPluginLoginCallbackParams {
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil || len(query) == 0 || len(query) > maxPluginLoginCallbackParams {
 		return nil, invalid
 	}
 	params := make(map[string]string, len(query))
 	for name, values := range query {
-		if len(values) > 0 {
-			params[name] = values[0]
+		if len(values) != 1 {
+			return nil, invalid
 		}
+		params[name] = values[0]
 	}
 	return params, nil
 }
@@ -398,7 +402,7 @@ func pastedCallbackParams(callbackURL string) (map[string]string, error) {
 // plugin input for them.
 func (f *pluginLoginFlow) callbackInput(params map[string]string) (any, error) {
 	// A vendor that returns no state relies on PKCE.
-	if state, ok := params["state"]; ok && state != f.token {
+	if state, ok := params["state"]; ok && subtle.ConstantTimeCompare([]byte(state), []byte(f.token)) != 1 {
 		f.logFailure("state_mismatch")
 		return nil, common.NewMessage("The callback does not belong to this login")
 	}
@@ -669,13 +673,14 @@ func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, 
 			}
 		}
 		credential := jsplugin.Credential{
-			Plugin:    pluginKey,
-			Data:      result.Credential,
-			Headers:   result.Headers,
-			Query:     result.Query,
-			ExpiresAt: result.ExpiresAt,
-			AccountID: result.AccountID,
-			Label:     result.Label,
+			Plugin:           pluginKey,
+			Data:             result.Credential,
+			Headers:          result.Headers,
+			Query:            result.Query,
+			ExpiresAt:        result.ExpiresAt,
+			RefreshNotBefore: result.RefreshNotBefore,
+			AccountID:        result.AccountID,
+			Label:            result.Label,
 		}
 		line, err := credential.Line()
 		if err != nil {

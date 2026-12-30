@@ -341,7 +341,11 @@ func newTransportFactory(proxyURL *url.URL, tlsConfig *tls.Config) (func() *http
 }
 
 func newHTTPClientFromPolicy(policy HTTPTransportPolicy, proxyURL *url.URL, tlsConfig *tls.Config) (*http.Client, error) {
-	if policy.TLSInsecureSkipVerify {
+	if policy.ForceVerifyTLS {
+		// Always verify TLS certificates, overriding both channel settings and
+		// the process-wide TLS_INSECURE_SKIP_VERIFY flag.
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else if policy.TLSInsecureSkipVerify {
 		tlsConfig = common.InsecureTLSConfig
 	}
 	factory, err := newTransportFactory(proxyURL, tlsConfig)
@@ -398,7 +402,36 @@ func GetHttpClientWithProxy(rawProxyURL string) (*http.Client, error) {
 // channel transport settings. Default auto + 1 shard shares the same client pool as
 // GetHttpClientWithProxy / GetHttpClient for the empty-proxy case.
 func GetHttpClientWithProxySettings(rawProxyURL string, settings dto.ChannelSettings) (*http.Client, error) {
-	policy := NormalizeHTTPTransportPolicy(settings)
+	return getHTTPClientWithProxyPolicy(rawProxyURL, NormalizeHTTPTransportPolicy(settings))
+}
+
+// GetVerifiedTLSHTTPClientWithProxy returns a cached HTTP client for rawProxyURL
+// that always verifies TLS certificates, ignoring both channel-level and
+// process-wide TLS_INSECURE_SKIP_VERIFY settings.
+func GetVerifiedTLSHTTPClientWithProxy(rawProxyURL string) (*http.Client, error) {
+	if !common.TLSInsecureSkipVerify {
+		client, err := GetHttpClientWithProxySettings(rawProxyURL, dto.ChannelSettings{})
+		if err != nil {
+			return nil, err
+		}
+		if !clientSkipsTLSVerification(client) {
+			return client, nil
+		}
+	}
+	policy := defaultHTTPTransportPolicy()
+	policy.ForceVerifyTLS = true
+	return getHTTPClientWithProxyPolicy(rawProxyURL, policy)
+}
+
+func clientSkipsTLSVerification(client *http.Client) bool {
+	if client == nil {
+		return false
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	return ok && transport != nil && transport.TLSClientConfig != nil && transport.TLSClientConfig.InsecureSkipVerify
+}
+
+func getHTTPClientWithProxyPolicy(rawProxyURL string, policy HTTPTransportPolicy) (*http.Client, error) {
 	trimmedProxyURL := strings.TrimSpace(rawProxyURL)
 
 	if trimmedProxyURL == "" {

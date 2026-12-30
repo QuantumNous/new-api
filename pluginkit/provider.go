@@ -56,15 +56,16 @@ const (
 // channel key. Data is opaque to the host and reaches only the plugin's own
 // credential hooks; Headers and Query go upstream with every request.
 type Credential struct {
-	Type       string            `json:"type"`
-	Plugin     string            `json:"plugin"`
-	Data       json.RawMessage   `json:"data"`
-	Headers    map[string]string `json:"headers"`
-	Query      map[string]string `json:"query"`
-	ExpiresAt  int64             `json:"expires_at"`
-	AccountID  string            `json:"account_id"`
-	Label      string            `json:"label"`
-	NeedsLogin bool              `json:"needs_login"`
+	Type             string            `json:"type"`
+	Plugin           string            `json:"plugin"`
+	Data             json.RawMessage   `json:"data"`
+	Headers          map[string]string `json:"headers"`
+	Query            map[string]string `json:"query"`
+	ExpiresAt        int64             `json:"expires_at"`
+	RefreshNotBefore int64             `json:"refresh_not_before,omitempty"`
+	AccountID        string            `json:"account_id"`
+	Label            string            `json:"label"`
+	NeedsLogin       bool              `json:"needs_login"`
 }
 
 // ParseCredential reads one channel key line as a plugin credential. Any
@@ -110,6 +111,12 @@ func (c Credential) Line() (string, error) {
 // within margin of now.
 func (c Credential) ExpiresWithin(now time.Time, margin time.Duration) bool {
 	return c.ExpiresAt > 0 && time.Unix(c.ExpiresAt, 0).Before(now.Add(margin))
+}
+
+// ProactiveRefreshAllowed reports whether now has reached RefreshNotBefore
+// (or RefreshNotBefore is unset).
+func (c Credential) ProactiveRefreshAllowed(now time.Time) bool {
+	return c.RefreshNotBefore <= 0 || now.Unix() >= c.RefreshNotBefore
 }
 
 // CredentialSummary is the part of a credential an administrator may see.
@@ -164,12 +171,13 @@ func (p *LoadedPlugin) HasProviderHook(name string) bool {
 
 // CredentialResult is what a finished login and refresh return.
 type CredentialResult struct {
-	Credential json.RawMessage
-	Headers    map[string]string
-	Query      map[string]string
-	ExpiresAt  int64
-	AccountID  string
-	Label      string
+	Credential       json.RawMessage
+	Headers          map[string]string
+	Query            map[string]string
+	ExpiresAt        int64
+	RefreshNotBefore int64
+	AccountID        string
+	Label            string
 	// Relogin is refresh's answer that only a new login can restore access.
 	Relogin bool
 }
@@ -333,10 +341,27 @@ func (p *LoadedPlugin) CallRefresh(ctx context.Context, hookCtx CredentialContex
 		return CredentialResult{}, fmt.Errorf("plugin %s %w", p.Meta.Key, err)
 	}
 	if relogin, exists := object["relogin"]; exists {
-		if relogin != true || len(object) != 1 {
-			return CredentialResult{}, fmt.Errorf("plugin %s refresh result with relogin must be exactly {relogin: true}", p.Meta.Key)
+		if err := allowMembers(object, "refresh", "relogin", "credential"); err != nil {
+			return CredentialResult{}, fmt.Errorf("plugin %s %w", p.Meta.Key, err)
 		}
-		return CredentialResult{Relogin: true}, nil
+		if relogin != true {
+			return CredentialResult{}, fmt.Errorf("plugin %s refresh result with relogin must set relogin to true", p.Meta.Key)
+		}
+		reloginResult := CredentialResult{Relogin: true}
+		if raw, hasCredential := object["credential"]; hasCredential {
+			if raw == nil {
+				return CredentialResult{}, fmt.Errorf("plugin %s refresh result credential must not be null", p.Meta.Key)
+			}
+			encoded, encodeErr := marshalJSON(raw)
+			if encodeErr != nil {
+				return CredentialResult{}, fmt.Errorf("plugin %s refresh result credential must be JSON: %v", p.Meta.Key, encodeErr)
+			}
+			if len(encoded) > MaxCredentialBytes {
+				return CredentialResult{}, fmt.Errorf("plugin %s refresh result credential exceeds %d bytes", p.Meta.Key, MaxCredentialBytes)
+			}
+			reloginResult.Credential = encoded
+		}
+		return reloginResult, nil
 	}
 	credential, err := decodeCredentialResult(object, "refresh result")
 	if err != nil {
@@ -661,6 +686,8 @@ type ConvertedFormFile struct {
 
 // CallConvertRequest runs convertRequest(ctx, {body, model, stream}), or
 // convertRequest(ctx, {form, model, stream}) for a multipart client request.
+// If the plugin returned {error}, it is returned as a *UpstreamError in err
+// (extractable via errors.As).
 func (p *LoadedPlugin) CallConvertRequest(ctx context.Context, hookCtx HookContext, input ConvertInput) (ConvertedRequest, error) {
 	request := map[string]any{"model": input.Model, "stream": input.Stream}
 	if input.Form != nil {
@@ -676,6 +703,19 @@ func (p *LoadedPlugin) CallConvertRequest(ctx context.Context, hookCtx HookConte
 		return ConvertedRequest{}, err
 	}
 	object, err := resultObject(result, "convertRequest result")
+	if err == nil {
+		var upstreamErr *UpstreamError
+		upstreamErr, err = resultUpstreamError(object, "convertRequest")
+		if err == nil && upstreamErr != nil {
+			if upstreamErr.Status == 0 {
+				upstreamErr.Status = 400
+			}
+			if upstreamErr.Status < 400 || upstreamErr.Status > 499 {
+				return ConvertedRequest{}, fmt.Errorf("plugin %s convertRequest result error status must be an integer from 400 to 499", p.Meta.Key)
+			}
+			return ConvertedRequest{}, upstreamErr
+		}
+	}
 	var converted ConvertedRequest
 	if err == nil {
 		converted, err = decodeConvertedRequest(object, text, "convertRequest result", requestFirst)
@@ -1601,7 +1641,7 @@ func decodeLoginStep(result any) (LoginStep, error) {
 			return LoginStep{}, err
 		}
 	case LoginStepDone:
-		if err = allowMembers(object, "", "type", "credential", "headers", "query", "expiresAt", "accountId", "label"); err != nil {
+		if err = allowMembers(object, "", "type", "credential", "headers", "query", "expiresAt", "refreshNotBefore", "accountId", "label"); err != nil {
 			return LoginStep{}, err
 		}
 		result, decodeErr := decodeCredentialResult(object, "")
@@ -1676,7 +1716,7 @@ func decodeLoginFields(value any) ([]LoginField, error) {
 }
 
 func decodeCredentialResult(object map[string]any, subject string) (CredentialResult, error) {
-	if err := allowMembers(object, subject, "type", "credential", "headers", "query", "expiresAt", "accountId", "label"); err != nil {
+	if err := allowMembers(object, subject, "type", "credential", "headers", "query", "expiresAt", "refreshNotBefore", "accountId", "label"); err != nil {
 		return CredentialResult{}, err
 	}
 	value, exists := object["credential"]
@@ -1700,6 +1740,13 @@ func decodeCredentialResult(object map[string]any, subject string) (CredentialRe
 			return CredentialResult{}, fmt.Errorf("%s expiresAt must be unix seconds", strings.TrimSpace(subject))
 		}
 		result.ExpiresAt = seconds
+	}
+	if raw, exists := object["refreshNotBefore"]; exists && raw != nil {
+		seconds, ok := integerValue(raw)
+		if !ok || seconds < 0 {
+			return CredentialResult{}, fmt.Errorf("%s refreshNotBefore must be unix seconds", strings.TrimSpace(subject))
+		}
+		result.RefreshNotBefore = seconds
 	}
 	for _, member := range []struct {
 		name   string

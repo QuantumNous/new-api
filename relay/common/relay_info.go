@@ -58,23 +58,24 @@ type ResponsesUsageInfo struct {
 }
 
 type ChannelMeta struct {
-	ChannelType          int
-	ChannelId            int
-	ChannelIsMultiKey    bool
-	ChannelMultiKeyIndex int
-	ChannelBaseUrl       string
-	ApiType              int
-	ApiVersion           string
-	ApiKey               string
-	Organization         string
-	ChannelCreateTime    int64
-	ParamOverride        map[string]any
-	HeadersOverride      map[string]any
-	ChannelSetting       dto.ChannelSettings
-	ChannelOtherSettings dto.ChannelOtherSettings
-	UpstreamModelName    string
-	IsModelMapped        bool
-	SupportStreamOptions bool // 是否支持流式选项
+	ChannelType              int
+	ChannelId                int
+	ChannelIsMultiKey        bool
+	ChannelMultiKeyIndex     int
+	ChannelBaseUrl           string
+	ApiType                  int
+	ApiVersion               string
+	ApiKey                   string
+	Organization             string
+	ChannelCreateTime        int64
+	ParamOverride            map[string]any
+	HeadersOverride          map[string]any
+	ChannelSetting           dto.ChannelSettings
+	ChannelOtherSettings     dto.ChannelOtherSettings
+	UpstreamModelName        string
+	IsModelMapped            bool
+	SupportStreamOptions     bool // 是否支持流式选项
+	RouteDisablesPassThrough bool
 }
 
 type TokenCountMeta struct {
@@ -382,7 +383,16 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
 	}
 
+	if providerPlugin && c.Request != nil && c.Request.URL != nil {
+		if checker, ok := pinnedProvider.(interface {
+			RouteDisablesPassThrough(map[string]bool, string, string) bool
+		}); ok && checker.RouteDisablesPassThrough(channelMeta.ChannelOtherSettings.PluginRoutes, common.NormalizeRelayPath(c.Request.URL.Path), info.OriginModelName) {
+			channelMeta.RouteDisablesPassThrough = true
+		}
+	}
+
 	if (channelType == constant.ChannelTypeAdvancedCustom || providerPlugin) &&
+		!channelMeta.RouteDisablesPassThrough &&
 		!channelMeta.ChannelSetting.PassThroughBodyEnabled &&
 		c.Request != nil && c.Request.URL != nil {
 		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(common.NormalizeRelayPath(c.Request.URL.Path), info.OriginModelName)
@@ -408,7 +418,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		delete(info.ResponsesUsageInfo.BuiltInTools, info.requestInferredToolKey)
 	}
 	info.requestInferredToolKey = ""
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelMeta.ChannelSetting.PassThroughBodyEnabled {
+	if info.UsePassThroughBody() {
 		info.ReasoningEffort = ""
 		info.ReasoningConversion = nil
 	} else {
@@ -1302,6 +1312,23 @@ func SetJSONMember(doc *ojson.Doc, parent, key string, value any) error {
 	return doc.Set(path, value)
 }
 
+// UsePassThroughBody reports whether the current attempt should forward the
+// raw client request body without protocol conversion. Converting provider
+// plugin routes disable pass-through so their converters always receive the
+// normalized protocol body.
+func (info *RelayInfo) UsePassThroughBody() bool {
+	if info == nil {
+		return model_setting.GetGlobalSettings().PassThroughRequestEnabled
+	}
+	if info.ChannelMeta != nil && info.RouteDisablesPassThrough {
+		return false
+	}
+	if model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+		return true
+	}
+	return info.ChannelMeta != nil && info.ChannelSetting.PassThroughBodyEnabled
+}
+
 // RemoveDisabledFields 从请求 JSON 数据中移除渠道设置中禁用的字段
 // service_tier: 服务层级字段，可能导致额外计费（OpenAI、Claude、Responses API 支持）
 // inference_geo: Claude 数据驻留推理区域字段（仅 Claude 支持，默认过滤）
@@ -1310,7 +1337,20 @@ func SetJSONMember(doc *ojson.Doc, parent, key string, value any) error {
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled {
+	return removeDisabledFields(jsonData, channelOtherSettings, model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled)
+}
+
+// RemoveDisabledFieldsForAttempt removes disabled fields using the attempt's
+// effective pass-through policy.
+func RemoveDisabledFieldsForAttempt(jsonData []byte, info *RelayInfo) ([]byte, error) {
+	if info == nil {
+		return RemoveDisabledFields(jsonData, dto.ChannelOtherSettings{}, false)
+	}
+	return removeDisabledFields(jsonData, info.ChannelOtherSettings, info.UsePassThroughBody())
+}
+
+func removeDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, skipPassThrough bool) ([]byte, error) {
+	if skipPassThrough {
 		return jsonData, nil
 	}
 	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {

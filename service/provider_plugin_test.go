@@ -3,11 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +31,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -703,6 +707,32 @@ export function refresh(ctx) { utils.fetch({url: ctx.baseUrl + "/token", method:
 	_, err = RefreshPluginCredential(context.Background(), channel.Id, 0, line)
 	require.Error(t, err)
 	assert.Zero(t, calls.Load(), "the handshake must fail before a token is sent")
+
+	// Global TLS_INSECURE_SKIP_VERIFY must not weaken credential or request-plugin fetches either.
+	prevGlobalTLS := common.TLSInsecureSkipVerify
+	common.TLSInsecureSkipVerify = true
+	ResetProxyClientCache()
+	t.Cleanup(func() {
+		common.TLSInsecureSkipVerify = prevGlobalTLS
+		ResetProxyClientCache()
+	})
+
+	_, err = StartPluginLogin(context.Background(), PluginLoginIdentity{UserID: 1, SessionID: "session"}, channel.Id, nil, false)
+	require.ErrorContains(t, err, "Plugin login failed")
+	_, err = RefreshPluginCredential(context.Background(), channel.Id, 0, line)
+	require.Error(t, err)
+
+	reqPlugin, err := jsplugin.CompilePlugin(
+		`export const meta = {apiVersion: 1, key: "rp-tls", name: "TLS", version: "1.0.0", author: {name: "Test"}, allowedHosts: [`+fmt.Sprintf("%q", strings.TrimPrefix(server.URL, "https://"))+`]};
+export function ingress() { return {action: "continue"}; }`,
+		jsplugin.Options{},
+	)
+	require.NoError(t, err)
+	_, err = RequestPluginFetcher(reqPlugin, nil)(context.Background(), jsplugin.FetchRequest{
+		Hook: "ingress", URL: server.URL + "/check", Method: http.MethodGet,
+	})
+	require.Error(t, err)
+	assert.Zero(t, calls.Load(), "global TLS_INSECURE_SKIP_VERIFY must not bypass credential or request-plugin TLS verification")
 }
 
 func TestPluginModelListKey(t *testing.T) {
@@ -1554,6 +1584,509 @@ func TestScheduledDisableDuringTimerRunsOnNextScan(t *testing.T) {
 	s.scan([]*model.Channel{storedChannel(t, channel.Id)}, now.Add(time.Minute))
 	s.workers.Wait()
 	assert.EqualValues(t, 1, disabled.Load())
+}
+
+func TestRefreshNotBeforeAndReloginCredentialReplacement(t *testing.T) {
+	useProviderPluginDatabase(t)
+	var refreshCalls atomic.Int32
+	var forceRelogin atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		if forceRelogin.Load() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"access_token": "next-access", "refresh_token": "next-refresh"})
+	}))
+	defer server.Close()
+
+	source := `
+export const meta = {apiVersion: 1, key: "refresh-nbf", name: "NBF", version: "1.0.0", author: {name: "Test"}, relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/c"}]};
+export function refresh(ctx) {
+  const res = utils.fetch({url: ctx.baseUrl + "/token", method: "POST", body: JSON.stringify(ctx.credential)});
+  if (res.status === 400 && res.body.error === "invalid_grant") {
+    return {relogin: true, credential: {host_id: ctx.credential.host_id, client_id: ctx.credential.client_id}};
+  }
+  return {
+    credential: {host_id: ctx.credential.host_id, client_id: ctx.credential.client_id, refresh_token: res.body.refresh_token},
+    headers: {Authorization: "Bearer " + res.body.access_token},
+    expiresAt: utils.unixNow() + 3600,
+    refreshNotBefore: utils.unixNow() + 3000,
+  };
+}`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister("refresh-nbf")) })
+
+	now := time.Now()
+	// Expires within 15s (< 30s request margin and < 10m scan window), but
+	// refreshNotBefore is 120s in the future and token has not expired yet.
+	line := credentialLine(t, jsplugin.Credential{
+		Plugin:           "refresh-nbf",
+		Data:             json.RawMessage(`{"host_id":"urn:uuid:h1","client_id":"cid-1","refresh_token":"old-rt"}`),
+		Headers:          map[string]string{"Authorization": "Bearer current-access"},
+		Query:            map[string]string{"k": "v"},
+		ExpiresAt:        now.Add(15 * time.Second).Unix(),
+		RefreshNotBefore: now.Add(120 * time.Second).Unix(),
+		AccountID:        "acct-1",
+		Label:            "owner",
+	})
+	channel := createProviderChannel(t, "refresh-nbf", server.URL, line, false)
+
+	// Proactive request-time check and background scan must respect refreshNotBefore.
+	kept, err := FreshPluginCredentialLine(context.Background(), plugin, channel.Id, 0, line)
+	require.NoError(t, err)
+	assert.Equal(t, line, kept)
+	RefreshExpiringPluginCredentials(now)
+	assert.Zero(t, refreshCalls.Load(), "proactive refresh must wait for refreshNotBefore")
+
+	// Reactive 401 refresh still refreshes immediately even before refreshNotBefore.
+	rotated, err := RefreshPluginCredential(context.Background(), channel.Id, 0, line)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, refreshCalls.Load())
+	parsed, ok := jsplugin.ParseCredential(rotated)
+	require.True(t, ok)
+	assert.Equal(t, "Bearer next-access", parsed.Headers["Authorization"])
+	assert.Greater(t, parsed.RefreshNotBefore, now.Unix())
+
+	// Terminal relogin with replacement credential clears dead tokens/headers/query/expiry
+	// while retaining registration data, accountId and label.
+	forceRelogin.Store(true)
+	_, err = RefreshPluginCredential(context.Background(), channel.Id, 0, rotated)
+	require.ErrorIs(t, err, ErrPluginCredentialNeedsLogin)
+	stored := storedCredential(t, channel.Id, 0)
+	assert.True(t, stored.NeedsLogin)
+	assert.JSONEq(t, `{"host_id":"urn:uuid:h1","client_id":"cid-1"}`, string(stored.Data))
+	assert.Empty(t, stored.Headers)
+	assert.Empty(t, stored.Query)
+	assert.Zero(t, stored.ExpiresAt)
+	assert.Zero(t, stored.RefreshNotBefore)
+	assert.Equal(t, "acct-1", stored.AccountID)
+	assert.Equal(t, "owner", stored.Label)
+}
+
+func TestPluginOIDCVerifier(t *testing.T) {
+	key1, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	key2, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	jwkEntry := func(kid string, pub *rsa.PublicKey) map[string]string {
+		return map[string]string{
+			"kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig",
+			"n": base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
+		}
+	}
+
+	var publishKey2 atomic.Bool
+	var jwksOverride atomic.Value
+	var redirectDiscovery atomic.Bool
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			if redirectDiscovery.Load() {
+				http.Redirect(w, r, server.URL+"/other", http.StatusFound)
+				return
+			}
+			jwksURL := server.URL + "/jwks"
+			if override, ok := jwksOverride.Load().(string); ok && override != "" {
+				jwksURL = override
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"issuer":                 server.URL,
+				"jwks_uri":               jwksURL,
+				"authorization_endpoint": server.URL + "/authorize",
+				"token_endpoint":         server.URL + "/token",
+			})
+		case "/jwks":
+			keys := []map[string]string{jwkEntry("k1", &key1.PublicKey)}
+			if publishKey2.Load() {
+				keys = append(keys, jwkEntry("k2", &key2.PublicKey))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	signToken := func(priv *rsa.PrivateKey, kid string, claims jwt.MapClaims) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		tok.Header["kid"] = kid
+		raw, signErr := tok.SignedString(priv)
+		require.NoError(t, signErr)
+		return raw
+	}
+	atHash := func(accessToken string) string {
+		sum := sha256.Sum256([]byte(accessToken))
+		return base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2])
+	}
+
+	issuerHost := strings.TrimPrefix(server.URL, "https://")
+	compileOIDCPlugin := func(allowedHosts string) *jsplugin.LoadedPlugin {
+		source := fmt.Sprintf(`
+export const meta = {
+  apiVersion: 1, key: "oidc-test", name: "OIDC", version: "1.0.0", author: {name: "Test"},
+  allowedHosts: %s,
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/c"}],
+};`, allowedHosts)
+		plugin, compileErr := jsplugin.CompilePlugin(source, jsplugin.Options{})
+		require.NoError(t, compileErr)
+		return plugin
+	}
+
+	clearCache := func() {
+		oidcProviders.mutex.Lock()
+		clear(oidcProviders.entries)
+		oidcProviders.mutex.Unlock()
+	}
+	clearCache()
+	t.Cleanup(clearCache)
+
+	// 1. Default production client must reject untrusted TLS even when global TLS_INSECURE_SKIP_VERIFY=true.
+	prevGlobalTLS := common.TLSInsecureSkipVerify
+	common.TLSInsecureSkipVerify = true
+	ResetProxyClientCache()
+	t.Cleanup(func() {
+		common.TLSInsecureSkipVerify = prevGlobalTLS
+		ResetProxyClientCache()
+	})
+	allowedPlugin := compileOIDCPlugin(fmt.Sprintf(`[%q]`, issuerHost))
+	now := time.Now()
+	validClaims := func() jwt.MapClaims {
+		return jwt.MapClaims{
+			"iss":     server.URL,
+			"aud":     "client-1",
+			"sub":     "acct-sub-1",
+			"nonce":   "nonce-1",
+			"at_hash": atHash("access-1"),
+			"exp":     now.Add(time.Hour).Unix(),
+			"iat":     now.Unix(),
+		}
+	}
+	_, err = PluginOIDCVerifier(allowedPlugin, "https://api.example", "")(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1", AccessToken: "access-1",
+	})
+	require.Error(t, err, "untrusted TLS server must be rejected even under global TLS_INSECURE_SKIP_VERIFY")
+	common.TLSInsecureSkipVerify = prevGlobalTLS
+	ResetProxyClientCache()
+
+	// Wire test server's trusted CA client for the rest of the OIDC protocol checks.
+	prevClientFactory := oidcHTTPClientForProxy
+	oidcHTTPClientForProxy = func(string) (*http.Client, error) { return server.Client(), nil }
+	t.Cleanup(func() { oidcHTTPClientForProxy = prevClientFactory })
+
+	verify := PluginOIDCVerifier(allowedPlugin, "https://api.example", "")
+
+	// 2. Valid RS256 token with nonce and at_hash succeeds.
+	rawClaims, err := verify(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1", AccessToken: "access-1",
+	})
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, common.Unmarshal(rawClaims, &decoded))
+	assert.Equal(t, "acct-sub-1", decoded["sub"])
+	assert.Equal(t, server.URL, decoded["iss"])
+
+	// 3. Key rotation: unknown kid triggers JWKS refresh and succeeds with key2.
+	publishKey2.Store(true)
+	rawClaims, err = verify(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key2, "k2", validClaims()), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1", AccessToken: "access-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(rawClaims, &decoded))
+	assert.Equal(t, "acct-sub-1", decoded["sub"])
+
+	// 4. Multi-audience token requires matching azp.
+	multiAudWithAZP := validClaims()
+	multiAudWithAZP["aud"] = []string{"client-1", "other-aud"}
+	multiAudWithAZP["azp"] = "client-1"
+	_, err = verify(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", multiAudWithAZP), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1", AccessToken: "access-1",
+	})
+	require.NoError(t, err)
+
+	// 5. Security failure cases: signature, alg confusion, claims, nonce, at_hash, azp, sub.
+	hsToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, validClaims()).SignedString([]byte("secret"))
+	require.NoError(t, err)
+
+	expiredClaims := validClaims()
+	expiredClaims["exp"] = now.Add(-time.Hour).Unix()
+
+	futureNBF := validClaims()
+	futureNBF["nbf"] = now.Add(time.Hour).Unix()
+
+	missingSub := validClaims()
+	delete(missingSub, "sub")
+
+	multiAudNoAZP := validClaims()
+	multiAudNoAZP["aud"] = []string{"client-1", "other-aud"}
+
+	wrongAZP := validClaims()
+	wrongAZP["azp"] = "other-client"
+
+	for name, tc := range map[string]struct {
+		req  jsplugin.OIDCVerifyRequest
+		want string
+	}{
+		"wrong signature": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(wrongKey, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "invalid OIDC ID token",
+		},
+		"symmetric HS256 rejected": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: hsToken, Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "invalid OIDC ID token",
+		},
+		"wrong clientId": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "other-client", Nonce: "nonce-1"},
+			want: "invalid OIDC ID token",
+		},
+		"expired": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", expiredClaims), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "invalid OIDC ID token",
+		},
+		"future nbf": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", futureNBF), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "invalid OIDC ID token",
+		},
+		"missing sub": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", missingSub), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "missing subject",
+		},
+		"wrong nonce": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1", Nonce: "wrong-nonce"},
+			want: "nonce mismatch",
+		},
+		"wrong at_hash": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1", AccessToken: "wrong-access"},
+			want: "access token hash mismatch",
+		},
+		"multi-aud missing azp": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", multiAudNoAZP), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "missing azp",
+		},
+		"mismatched azp": {
+			req:  jsplugin.OIDCVerifyRequest{IDToken: signToken(key1, "k1", wrongAZP), Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"},
+			want: "authorized party",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, verifyErr := verify(context.Background(), tc.req)
+			require.ErrorContains(t, verifyErr, tc.want)
+		})
+	}
+
+	// 6. Disallowed issuer host, disallowed jwks_uri host, http jwks_uri, and discovery redirect.
+	unallowedPlugin := compileOIDCPlugin(`[]`)
+	_, err = PluginOIDCVerifier(unallowedPlugin, "https://api.example", "")(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1",
+	})
+	require.ErrorContains(t, err, "issuer host is not allowed")
+
+	clearCache()
+	jwksOverride.Store("https://evil.example/jwks")
+	_, err = verify(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1",
+	})
+	require.ErrorContains(t, err, "JWKS host is not allowed")
+
+	clearCache()
+	jwksOverride.Store("http://" + issuerHost + "/jwks")
+	_, err = verify(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1",
+	})
+	require.ErrorContains(t, err, "JWKS host is not allowed")
+
+	clearCache()
+	jwksOverride.Store("")
+	redirectDiscovery.Store(true)
+	_, err = verify(context.Background(), jsplugin.OIDCVerifyRequest{
+		IDToken: signToken(key1, "k1", validClaims()), Issuer: server.URL, ClientID: "client-1",
+	})
+	require.ErrorContains(t, err, "discover OIDC provider")
+
+	// 7. Concurrent discovery with a second JWKS host must not share caller-specific rejection.
+	redirectDiscovery.Store(false)
+	jwksServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"keys": []map[string]string{jwkEntry("k1", &key1.PublicKey)}})
+	}))
+	defer jwksServer.Close()
+	jwksHost := strings.TrimPrefix(jwksServer.URL, "https://")
+	jwksOverride.Store(jwksServer.URL + "/jwks")
+	bothTransport := server.Client().Transport.(*http.Transport).Clone()
+	jwksTransport := jwksServer.Client().Transport.(*http.Transport).Clone()
+	oidcHTTPClientForProxy = func(string) (*http.Client, error) {
+		return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == jwksHost {
+				return jwksTransport.RoundTrip(req)
+			}
+			return bothTransport.RoundTrip(req)
+		})}, nil
+	}
+
+	restrictedPlugin := compileOIDCPlugin(fmt.Sprintf(`[%q]`, issuerHost))
+	permissivePlugin := compileOIDCPlugin(fmt.Sprintf(`[%q, %q]`, issuerHost, jwksHost))
+	for _, restrictedFirst := range []bool{true, false} {
+		clearCache()
+		var wg sync.WaitGroup
+		var restrictedErr, permissiveErr error
+		token := signToken(key1, "k1", validClaims())
+		req := jsplugin.OIDCVerifyRequest{IDToken: token, Issuer: server.URL, ClientID: "client-1", Nonce: "nonce-1"}
+		runRestricted := func() {
+			_, restrictedErr = PluginOIDCVerifier(restrictedPlugin, "https://api.example", "")(context.Background(), req)
+		}
+		runPermissive := func() {
+			_, permissiveErr = PluginOIDCVerifier(permissivePlugin, "https://api.example", "")(context.Background(), req)
+		}
+		if restrictedFirst {
+			wg.Go(runRestricted)
+			wg.Go(runPermissive)
+		} else {
+			wg.Go(runPermissive)
+			wg.Go(runRestricted)
+		}
+		wg.Wait()
+		require.ErrorContains(t, restrictedErr, "JWKS host is not allowed")
+		require.NoError(t, permissiveErr)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestReloginRefreshRacingWithSuccessfulLoginPreservesEnabledChannel(t *testing.T) {
+	useProviderPluginDatabase(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+	}))
+	defer server.Close()
+
+	source := `
+export const meta = {apiVersion: 1, key: "refresh-race-login", name: "Race", version: "1.0.0", author: {name: "Test"}, relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/c"}]};
+export function refresh(ctx) {
+  utils.fetch({url: ctx.baseUrl + "/token", method: "POST", body: "{}"});
+  return {relogin: true, credential: {client_id: "c1"}};
+}`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister("refresh-race-login")) })
+
+	oldLine := credentialLine(t, jsplugin.Credential{
+		Plugin:    "refresh-race-login",
+		Data:      json.RawMessage(`{"client_id":"c1","refresh_token":"dead"}`),
+		Headers:   map[string]string{"Authorization": "Bearer dead"},
+		AccountID: "acct-race",
+		ExpiresAt: 1,
+	})
+	channel := createProviderChannel(t, "refresh-race-login", server.URL, oldLine, false)
+
+	refreshDone := make(chan error, 1)
+	go func() {
+		_, refreshErr := RefreshPluginCredential(context.Background(), channel.Id, 0, oldLine)
+		refreshDone <- refreshErr
+	}()
+	<-entered
+
+	// Concurrent login replaces the credential with a healthy one while refresh is in flight.
+	keyIndex := 0
+	_, err = StorePluginLoginCredential(channel.Id, "refresh-race-login", &keyIndex, false, jsplugin.CredentialResult{
+		Credential: json.RawMessage(`{"client_id":"c1","refresh_token":"fresh"}`),
+		Headers:    map[string]string{"Authorization": "Bearer fresh"},
+		AccountID:  "acct-race",
+		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+	})
+	require.NoError(t, err)
+
+	close(release)
+	require.NoError(t, <-refreshDone)
+
+	after := storedChannel(t, channel.Id)
+	assert.Equal(t, common.ChannelStatusEnabled, after.Status, "stale relogin refresh must not disable the channel after a newer login succeeded")
+	stored := storedCredential(t, channel.Id, 0)
+	assert.False(t, stored.NeedsLogin)
+	assert.Equal(t, "Bearer fresh", stored.Headers["Authorization"])
+}
+
+func TestMultiKeyReloginUpdatesCacheStatusAndTargetsExactIndex(t *testing.T) {
+	useProviderPluginDatabase(t)
+	prevCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = prevCache
+		model.InitChannelCache()
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+	}))
+	defer server.Close()
+
+	// Key 0 is already marked needs_login (with identical sanitized payload to
+	// what index 1 will become after relogin), key 2 stays healthy, and key 1
+	// undergoes terminal relogin: status update must target index 1 specifically
+	// without touching index 0 or index 2, and the cache must disable index 1.
+	source := `
+export const meta = {apiVersion: 1, key: "mk-relogin-cache", name: "MK", version: "1.0.0", author: {name: "Test"}, relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/c"}]};
+export function refresh(ctx) {
+  utils.fetch({url: ctx.baseUrl + "/token", method: "POST", body: "{}"});
+  return {relogin: true, credential: {client_id: "shared"}};
+}`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister("mk-relogin-cache")) })
+
+	reloginLine := credentialLine(t, jsplugin.Credential{
+		Plugin:     "mk-relogin-cache",
+		Data:       json.RawMessage(`{"client_id":"shared"}`),
+		Headers:    map[string]string{},
+		Query:      map[string]string{},
+		ExpiresAt:  0,
+		NeedsLogin: true,
+	})
+	dyingLine := credentialLine(t, jsplugin.Credential{
+		Plugin:    "mk-relogin-cache",
+		Data:      json.RawMessage(`{"client_id":"shared","refresh":"dead"}`),
+		Headers:   map[string]string{"Authorization": "Bearer dead"},
+		ExpiresAt: 1,
+	})
+	healthyLine := credentialLine(t, jsplugin.Credential{
+		Plugin:    "mk-relogin-cache",
+		Data:      json.RawMessage(`{"client_id":"healthy"}`),
+		Headers:   map[string]string{"Authorization": "Bearer good"},
+		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+	channel := createProviderChannel(t, "mk-relogin-cache", server.URL, reloginLine+"\n"+dyingLine+"\n"+healthyLine, true)
+	// Leave index 0 enabled in MultiKeyStatusList (e.g. re-enabled manually or not yet disabled)
+	// so any by-value search matching reloginLine would wrongly disable index 0 instead of index 1.
+	model.InitChannelCache()
+
+	_, err = RefreshPluginCredential(context.Background(), channel.Id, 1, dyingLine)
+	require.ErrorIs(t, err, ErrPluginCredentialNeedsLogin)
+
+	stored := storedChannel(t, channel.Id)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status, "channel stays enabled while key 2 is still healthy")
+	assert.Equal(t, reloginLine, stored.GetKeys()[1], "index 1 now matches index 0 byte-for-byte")
+	assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 0, "index 0 must not be hit by value collision")
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.ChannelInfo.MultiKeyStatusList[1], "index 1 must be auto-disabled")
+	assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 2, "index 2 must stay enabled")
+
+	// Cached channel must reflect the disabled key immediately so polling never picks index 1 again.
+	cached, err := model.CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, cached.ChannelInfo.MultiKeyStatusList[1])
+	for range 6 {
+		_, idx, apiErr := cached.GetNextEnabledKey()
+		require.Nil(t, apiErr)
+		assert.NotEqual(t, 1, idx, "cached polling must never select disabled index 1")
+	}
 }
 
 func TestScheduledOwnDisableDoesNotBecomeScanTrigger(t *testing.T) {
