@@ -400,6 +400,21 @@ func SearchUsers(c *gin.Context) {
 	return
 }
 
+// SearchUserOptions lists users that a root administrator can target when
+// managing tokens. Only root may call this route.
+func SearchUserOptions(c *gin.Context) {
+	includeTokenCounts := c.Query("include_token_counts") == "true"
+	options, total, err := model.SearchUserOptions(includeTokenCounts)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{
+		"options": options,
+		"total":   total,
+	})
+}
+
 func canManageTargetRole(myRole int, targetRole int) bool {
 	return myRole == common.RoleRootUser || myRole > targetRole
 }

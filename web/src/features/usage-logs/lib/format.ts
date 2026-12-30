@@ -463,6 +463,20 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'token.delete_batch': 'API token batch deletion',
   'token.key_view': 'API token key access',
   'token.key_view_batch': 'API token batch key access',
+  'token.admin_create':
+    'Created API token {{name}} (ID: {{id}}) for user {{target_username}}',
+  'token.admin_update':
+    'Updated API token {{name}} (ID: {{id}}) for user {{target_username}}',
+  'token.admin_transfer':
+    'Transferred API token {{name}} (ID: {{id}}) from user {{previous_username}} to user {{new_username}}',
+  'token.admin_delete':
+    'Deleted API token {{name}} (ID: {{id}}) for user {{target_username}}',
+  'token.admin_batch_delete':
+    'Batch deleted {{count}} API tokens belonging to {{user_count}} users',
+  'token.admin_key_view':
+    'Viewed key of API token {{name}} (ID: {{id}}) for user {{target_username}}',
+  'token.admin_key_view_batch':
+    'Viewed keys of {{count}} API tokens belonging to other users',
   'access_token.generate': 'Created an access token',
   'access_token.revoke': 'Revoked an access token',
   'access_token.rename': 'Renamed an access token',

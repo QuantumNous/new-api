@@ -158,6 +158,12 @@ func SetApiRouter(router *gin.Engine) {
 				registerDashboardWrite(selfRoute, http.MethodDelete, "/oauth/bindings/:provider_id", "/oauth/bindings/:provider_id/unbind", controller.UnbindCustomOAuth)
 			}
 
+			rootUserRoute := userRoute.Group("/")
+			rootUserRoute.Use(middleware.RootAuth())
+			{
+				rootUserRoute.GET("/options", controller.SearchUserOptions)
+			}
+
 			adminRoute := userRoute.Group("/")
 			adminRoute.Use(middleware.AdminAuth())
 			{

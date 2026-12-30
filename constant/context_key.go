@@ -91,4 +91,10 @@ const (
 	ContextKeyTokenAuditParams ContextKey = "token_audit_params"
 	// ContextKeyTokenAuditSucceeded disambiguates token responses that exceed the audit buffer.
 	ContextKeyTokenAuditSucceeded ContextKey = "token_audit_succeeded"
+	// ContextKeyTokenAuditAdminAction replaces the middleware's default token
+	// action when a root administrator operates on another user's token.
+	ContextKeyTokenAuditAdminAction ContextKey = "token_audit_admin_action"
+	// ContextKeyTokenAuditAdminContent carries the rendered English fallback
+	// content matching ContextKeyTokenAuditAdminAction.
+	ContextKeyTokenAuditAdminContent ContextKey = "token_audit_admin_content"
 )
