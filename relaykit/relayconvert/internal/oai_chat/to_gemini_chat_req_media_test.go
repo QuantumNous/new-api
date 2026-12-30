@@ -283,13 +283,15 @@ func TestChatGeminiFileDataURLStaysInline(t *testing.T) {
 	var req dto.GeneralOpenAIRequest
 	require.NoError(t, kitutil.UnmarshalJsonStr(`{"messages":[{"role":"user","content":[
 		{"type":"file","file":{"filename":"clip.mp4","file_data":"https://example.org/clip.mp4"}},
+		{"type":"file","file":{"filename":"clip.mp4","file_id":"","file_data":"https://example.org/clip.mp4"}},
 		{"type":"file","file":{"file_data":"https://example.org/ignored.mp4"}},
 		{"type":"file","file":{"file_id":"gs://bucket/clip.mp4","filename":"clip.mp4","file_data":"https://example.org/ignored.mp4"}}
 	]}]}`, &req))
 	meta, err := req.GetGeminiTokenCountMeta()
 	require.NoError(t, err)
-	require.Len(t, meta.Files, 2)
-	assert.Nil(t, meta.Files[1].Source)
+	require.Len(t, meta.Files, 3)
+	assert.Nil(t, meta.Files[2].Source)
+	assert.Equal(t, meta.Files[0].Source, meta.Files[1].Source)
 	require.NotNil(t, meta.Files[0].Source)
 	assert.Equal(t, "https://example.org/clip.mp4", meta.Files[0].Source.GetIdentifier())
 	relaymedia.SetMediaResolver(relaymedia.MediaResolver{GetBase64Data: func(_ context.Context, source types.FileSource, _ ...string) (string, string, error) {
@@ -300,9 +302,10 @@ func TestChatGeminiFileDataURLStaysInline(t *testing.T) {
 	out, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
 	require.NoError(t, err)
 	require.Len(t, out.Contents, 1)
-	require.Len(t, out.Contents[0].Parts, 2)
-	assert.Equal(t, &dto.GeminiFileData{FileUri: "gs://bucket/clip.mp4", MimeType: "video/mp4"}, out.Contents[0].Parts[1].FileData)
+	require.Len(t, out.Contents[0].Parts, 3)
+	assert.Equal(t, &dto.GeminiFileData{FileUri: "gs://bucket/clip.mp4", MimeType: "video/mp4"}, out.Contents[0].Parts[2].FileData)
 	part := out.Contents[0].Parts[0]
+	assert.Equal(t, part, out.Contents[0].Parts[1])
 	assert.Nil(t, part.FileData)
 	assert.Equal(t, &dto.GeminiInlineData{Data: "YWJj", MimeType: "video/webm"}, part.InlineData)
 }

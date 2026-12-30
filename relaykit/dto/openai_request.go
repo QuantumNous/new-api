@@ -824,7 +824,7 @@ func (m Message) WithGeminiMedia() (Message, error) {
 			if parsed != nil && IsRemoteMediaURI(parsed.FileData) {
 				// Keep the shared Chat parser's filename requirement and file_id
 				// precedence for legacy URL-valued file_data.
-				if _, hasID := file["file_id"].(string); hasID {
+				if id, _ := file["file_id"].(string); strings.TrimSpace(id) != "" {
 					parsed.FileData = ""
 				} else if _, named := file["filename"].(string); !named {
 					continue
