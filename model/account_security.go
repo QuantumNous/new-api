@@ -131,23 +131,26 @@ func UpdateUserBindColumnForSessionWithTx(tx *gorm.DB, identity AuthSessionIdent
 	return tx.Model(&User{}).Where("id = ?", identity.UserID).Update(column, value).Error
 }
 
-func UpdateUserOAuthBindingForSessionWithTx(tx *gorm.DB, identity AuthSessionIdentity, providerID int, subject string) error {
+func UpdateUserOAuthBindingForSessionWithTx(tx *gorm.DB, identity AuthSessionIdentity, providerID int, subject, email string) error {
 	if providerID <= 0 || subject == "" || len(subject) > 256 {
 		return ErrAccountBindingChanged
 	}
 	if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 		return err
 	}
+	email = OAuthDisplayEmail(email)
 	var binding UserOAuthBinding
 	err := tx.Where("user_id = ? AND provider_id = ?", identity.UserID, providerID).First(&binding).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return CreateUserOAuthBindingWithTx(tx, &UserOAuthBinding{UserId: identity.UserID, ProviderId: providerID, ProviderUserId: subject})
+		return CreateUserOAuthBindingWithTx(tx, &UserOAuthBinding{
+			UserId: identity.UserID, ProviderId: providerID, ProviderUserId: subject, ProviderEmail: email,
+		})
 	}
 	if err != nil {
 		return err
 	}
 	// The existing unique provider/subject index rejects concurrent ownership.
-	return tx.Model(&binding).Update("provider_user_id", subject).Error
+	return tx.Model(&binding).Updates(map[string]any{"provider_user_id": subject, "provider_email": email}).Error
 }
 
 // MigrateLegacyGitHubBindingWithTx rewrites a login-name GitHub binding to the

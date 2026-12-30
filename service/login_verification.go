@@ -25,13 +25,22 @@ type LegacyGitHubMigration struct {
 	LegacyID string
 }
 
+// LoginBindingUpdate is server-owned metadata from the primary OAuth step.
+// Only a completed login may refresh the display email of an existing binding.
+// Keep the GitHub keys compatible with challenges issued before an upgrade.
+type LoginBindingUpdate struct {
+	PendingGitHubID       string `json:"pending_github_id,omitempty"`
+	PendingGitHubLegacyID string `json:"pending_github_legacy_id,omitempty"`
+	ProviderID            int    `json:"provider_id,omitempty"`
+	Subject               string `json:"subject,omitempty"`
+	ProviderEmail         string `json:"provider_email,omitempty"`
+}
+
 // loginFlowPayload stays comparable; completion compares it with the bound copy.
 type loginFlowPayload struct {
 	AuthVersion int64  `json:"auth_version"`
 	LoginMethod string `json:"login_method"`
-	// The GitHub binding rewrite waiting for this verification, if any.
-	PendingGitHubID       string `json:"pending_github_id,omitempty"`
-	PendingGitHubLegacyID string `json:"pending_github_legacy_id,omitempty"`
+	LoginBindingUpdate
 }
 
 // LoginVerification is server-owned state read from a primary-authenticated flow.
@@ -42,7 +51,7 @@ type LoginVerification struct {
 	payload loginFlowPayload
 }
 
-func StartLoginVerification(user *model.User, loginMethod string, migration *LegacyGitHubMigration) (*LoginChallenge, error) {
+func StartLoginVerification(user *model.User, loginMethod string, update *LoginBindingUpdate) (*LoginChallenge, error) {
 	if user == nil || user.Id <= 0 || user.AuthVersion <= 0 || loginMethod == "" {
 		return nil, model.ErrAuthFlowInvalid
 	}
@@ -55,7 +64,7 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 	}
 	methods, err := securityVerificationPolicy(VerificationScopeLogin, *state)
 	if err != nil || len(methods) == 0 {
-		if err == nil && migration != nil {
+		if err == nil && update != nil && update.PendingGitHubID != "" {
 			// The rewrite is written only after a verification, so a login that
 			// no longer requires one cannot carry it.
 			return nil, ErrVerificationUnavailable
@@ -70,8 +79,8 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 		return nil, ErrVerificationUnavailable
 	}
 	payload := loginFlowPayload{AuthVersion: state.AuthVersion, LoginMethod: loginMethod}
-	if migration != nil {
-		payload.PendingGitHubID, payload.PendingGitHubLegacyID = migration.GitHubID, migration.LegacyID
+	if update != nil {
+		payload.LoginBindingUpdate = *update
 	}
 	encoded, err := common.Marshal(payload)
 	if err != nil {
@@ -184,6 +193,9 @@ func CompleteLoginVerification(token string, verification *LoginVerification, me
 	if err != nil {
 		_, _ = model.RevokeUserSession(session.UserID, session.SID, "token_issue_failed")
 		return nil, nil, err
+	}
+	if update := verification.payload.LoginBindingUpdate; update.ProviderID > 0 {
+		model.RefreshOAuthBindingEmail(session.UserID, update.ProviderID, update.Subject, update.ProviderEmail)
 	}
 	return bundle, migration, nil
 }

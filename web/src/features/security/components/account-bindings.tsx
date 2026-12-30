@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Mail, Shield, Send, Link2, Unlink } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -56,6 +57,7 @@ import {
   authRequestOptions,
   authResult,
 } from '@/lib/secure-verification'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { useAccountSecurity } from '../hooks/use-account-security'
 import { EmailBindDialog } from './dialogs/email-bind-dialog'
@@ -78,15 +80,27 @@ type PreparedOAuthBinding = AccountSecurityResult & {
   url: string
 }
 
-export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
+export function AccountBindings(props: AccountBindingsProps) {
+  const security = useAccountSecurity()
+  // Discard the previous account's provider emails and pending dialogs together.
+  return (
+    <SessionBindings key={security.sessionKey} {...props} security={security} />
+  )
+}
+
+function SessionBindings({
+  profile,
+  onUpdate,
+  security,
+}: AccountBindingsProps & {
+  security: ReturnType<typeof useAccountSecurity>
+}) {
   const { t } = useTranslation()
   const dialogs = useDialogs<DialogKey>()
   const { status, loading } = useStatus()
-  const [customBindings, setCustomBindings] = useState<CustomOAuthBinding[]>([])
   const [unbindTarget, setUnbindTarget] = useState<CustomOAuthBinding | null>(
     null
   )
-  const security = useAccountSecurity()
   const unbinding = security.pending
   const [preparedBinding, setPreparedBinding] =
     useState<PreparedOAuthBinding | null>(null)
@@ -96,26 +110,16 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
   const customProviders = status?.custom_oauth_providers as
     | CustomOAuthProviderInfo[]
     | undefined
-  const customBindingsByProviderId = useMemo(
-    () => indexCustomOAuthBindings(customBindings),
-    [customBindings]
-  )
-
-  const fetchCustomBindings = useCallback(async () => {
-    if (!customProviders || customProviders.length === 0) return
-    try {
-      const res = await getSelfOAuthBindings()
-      if (res.success && res.data) {
-        setCustomBindings(res.data)
-      }
-    } catch {
-      // ignore
-    }
-  }, [customProviders])
-
-  useEffect(() => {
-    fetchCustomBindings()
-  }, [fetchCustomBindings])
+  const { data: customBindingsByProviderId, refetch } = useQuery({
+    queryKey: ['profile', 'oauth-bindings', security.sessionKey],
+    enabled: Boolean(customProviders?.length),
+    gcTime: 0,
+    queryFn: async () => {
+      const response = requireServerSuccess(await getSelfOAuthBindings())
+      return response.data ?? []
+    },
+    select: indexCustomOAuthBindings,
+  })
 
   const handleUnbindCustom = async () => {
     if (!unbindTarget) return
@@ -135,7 +139,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       toast.success(
         t('Unbound {{provider}}', { provider: target.provider_name })
       )
-      await fetchCustomBindings()
+      if (customProviders?.length) await refetch()
       onUpdate()
     }
   }
@@ -213,19 +217,12 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     if (result) {
       toast.success(t('Binding successful!'))
       onUpdate()
-      await fetchCustomBindings()
+      if (customProviders?.length) await refetch()
     }
   }
 
   const handleBindCustomOAuth = (provider: CustomOAuthProviderInfo) =>
     startOAuthBinding(provider.slug)
-
-  const closeDialogs = dialogs.closeAll
-  useEffect(() => {
-    setPreparedBinding(null)
-    setUnbindTarget(null)
-    closeDialogs()
-  }, [security.sessionKey, closeDialogs])
 
   if (!profile || !status || loading) return null
 
@@ -374,8 +371,10 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
           )
         })}
         {customProviders?.map((provider) => {
-          const binding = customBindingsByProviderId.get(provider.id)
+          const binding = customBindingsByProviderId?.get(provider.id)
           const isBound = !!binding
+          const accountLabel =
+            binding?.provider_email || binding?.provider_user_id
           return (
             <li
               key={provider.id}
@@ -401,10 +400,11 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                       />
                     )}
                   </div>
-                  <p className='text-muted-foreground truncate text-xs'>
-                    {isBound
-                      ? binding?.provider_user_id || t('Bound')
-                      : t('Not bound')}
+                  <p
+                    className='text-muted-foreground truncate text-xs'
+                    title={accountLabel}
+                  >
+                    {isBound ? accountLabel || t('Bound') : t('Not bound')}
                   </p>
                 </div>
               </div>

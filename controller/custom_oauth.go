@@ -46,6 +46,7 @@ type UserOAuthBindingResponse struct {
 	ProviderSlug   string `json:"provider_slug"`
 	ProviderIcon   string `json:"provider_icon"`
 	ProviderUserId string `json:"provider_user_id"`
+	ProviderEmail  string `json:"provider_email,omitempty"`
 }
 
 func toCustomOAuthProviderResponse(p *model.CustomOAuthProvider) *CustomOAuthProviderResponse {
@@ -427,7 +428,7 @@ func DeleteCustomOAuthProvider(c *gin.Context) {
 	common.ApiSuccessT(c, "Provider deleted successfully", nil)
 }
 
-func buildUserOAuthBindingsResponse(userId int) ([]UserOAuthBindingResponse, error) {
+func buildUserOAuthBindingsResponse(userId int, includeEmail bool) ([]UserOAuthBindingResponse, error) {
 	bindings, err := model.GetUserOAuthBindingsByUserId(userId)
 	if err != nil {
 		return nil, err
@@ -439,13 +440,17 @@ func buildUserOAuthBindingsResponse(userId int) ([]UserOAuthBindingResponse, err
 		if err != nil {
 			continue
 		}
-		response = append(response, UserOAuthBindingResponse{
+		item := UserOAuthBindingResponse{
 			ProviderId:     binding.ProviderId,
 			ProviderName:   provider.Name,
 			ProviderSlug:   provider.Slug,
 			ProviderIcon:   provider.Icon,
 			ProviderUserId: binding.ProviderUserId,
-		})
+		}
+		if includeEmail {
+			item.ProviderEmail = binding.ProviderEmail
+		}
+		response = append(response, item)
 	}
 
 	return response, nil
@@ -459,12 +464,14 @@ func GetUserOAuthBindings(c *gin.Context) {
 		return
 	}
 
-	response, err := buildUserOAuthBindingsResponse(userId)
+	identity, browser := middleware.GetSessionAuthIdentity(c)
+	response, err := buildUserOAuthBindingsResponse(userId, browser && identity.UserID == userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
+	setAuthNoStore(c)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -492,7 +499,7 @@ func GetUserOAuthBindingsByAdmin(c *gin.Context) {
 		return
 	}
 
-	response, err := buildUserOAuthBindingsResponse(userId)
+	response, err := buildUserOAuthBindingsResponse(userId, false)
 	if err != nil {
 		common.ApiError(c, err)
 		return

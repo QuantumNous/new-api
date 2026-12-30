@@ -25,6 +25,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -85,6 +86,17 @@ beforeEach(() => {
     }
     if (url === '/api/user/self') {
       return { data: { success: true, data: profile } }
+    }
+    if (url === '/api/user/oauth/bindings') {
+      const binding =
+        useAuthStore.getState().auth.user?.id === profile.id
+          ? {
+              provider_id: 1,
+              provider_user_id: 'subject-1',
+              provider_email: 'linked@example.net',
+            }
+          : { provider_id: 1, provider_user_id: 'subject-42' }
+      return { data: { success: true, data: [binding] } }
     }
     if (url === '/api/user/passkey') {
       return { data: { success: true, data: { enabled: false } } }
@@ -220,6 +232,26 @@ describe('security page migration', () => {
       'gap-2'
     )
     expect(screen.queryByText('Custom OAuth')).not.toBeInTheDocument()
+  })
+
+  it('shows the provider email instead of the subject without changing the unbind action', async () => {
+    await renderPage()
+    const bindings = within(
+      await screen.findByRole('list', { name: 'Account Bindings' })
+    )
+    const email = await bindings.findByText('linked@example.net')
+    expect(email).toBeVisible()
+    expect(email).toHaveAttribute('title', 'linked@example.net')
+    expect(bindings.queryByText('subject-1')).not.toBeInTheDocument()
+    expect(bindings.getByRole('button', { name: 'Unbind' })).toBeEnabled()
+  })
+
+  it('discards the previous email and shows the ID when the next account lacks a provider email', async () => {
+    await renderPage()
+    expect(await screen.findByText('linked@example.net')).toBeVisible()
+    act(() => useAuthStore.getState().auth.setUser({ ...profile, id: 2 }))
+    expect(screen.queryByText('linked@example.net')).not.toBeInTheDocument()
+    expect(await screen.findByText('subject-42')).toBeVisible()
   })
 
   it('the password action opens the existing dialog by keyboard and Escape closes it', async () => {

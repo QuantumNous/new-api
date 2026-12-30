@@ -153,11 +153,10 @@ func recordLoginAudit(user *model.User, c *gin.Context) {
 }
 
 // setupLogin evaluates the shared login policy after primary authentication.
-// Only a completed Passkey ceremony may go directly to session issuance. A
-// pending legacy GitHub binding rewrite travels inside the challenge and is
-// written only when the verification completes.
-func setupLogin(user *model.User, migration *service.LegacyGitHubMigration, c *gin.Context) {
-	challenge, err := service.StartLoginVerification(user, loginMethodFromContext(c), migration)
+// Only a completed Passkey ceremony may go directly to session issuance.
+// Pending OAuth binding updates wait for the same verification as the session.
+func setupLogin(user *model.User, update *service.LoginBindingUpdate, c *gin.Context) {
+	challenge, err := service.StartLoginVerification(user, loginMethodFromContext(c), update)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -167,18 +166,21 @@ func setupLogin(user *model.User, migration *service.LegacyGitHubMigration, c *g
 		common.ApiSuccess(c, challenge)
 		return
 	}
-	setupLoginAtAuthVersion(user, user.AuthVersion, c)
+	loggedIn := setupLoginAtAuthVersion(user, user.AuthVersion, c)
+	if loggedIn && update != nil && update.ProviderID > 0 {
+		model.RefreshOAuthBindingEmail(user.Id, update.ProviderID, update.Subject, update.ProviderEmail)
+	}
 }
 
-func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin.Context) {
+func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin.Context) bool {
 	if user == nil || user.Id <= 0 || user.Status != common.UserStatusEnabled {
 		common.ApiErrorT(c, "User has been banned")
-		return
+		return false
 	}
 	currentUser, err := model.GetSelfUserById(user.Id)
 	if err != nil {
 		common.ApiError(c, err)
-		return
+		return false
 	}
 	var bundle *service.AuthBundle
 	if expectedAuthVersion > 0 {
@@ -199,9 +201,10 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 	}
 	if err != nil {
 		writeAuthSessionError(c, err)
-		return
+		return false
 	}
 	writeLoginResponse(c, currentUser, bundle)
+	return true
 }
 
 func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBundle) {

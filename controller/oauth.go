@@ -312,7 +312,7 @@ func handleOAuthLogin(c *gin.Context, provider oauth.Provider, oauthUser *oauth.
 		writeSecurityOperationError(c, err)
 		return
 	}
-	user, migration, err := findOrCreateOAuthUser(c, provider, oauthUser, token, payload.AffiliateCode)
+	user, bindingUpdate, err := findOrCreateOAuthUser(c, provider, oauthUser, token, payload.AffiliateCode)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
@@ -340,7 +340,7 @@ func handleOAuthLogin(c *gin.Context, provider oauth.Provider, oauthUser *oauth.
 	}
 
 	// 9. Setup login
-	setupLogin(user, migration, c)
+	setupLogin(user, bindingUpdate, c)
 }
 
 // handleOAuthBind handles binding OAuth account to existing user
@@ -375,7 +375,7 @@ func handleOAuthBind(c *gin.Context, providerName string, provider oauth.Provide
 			return model.BindTelegramForSessionWithTx(tx, identity, oauthUser.ProviderUserID)
 		}
 		if custom, ok := provider.(*oauth.GenericOAuthProvider); ok {
-			return model.UpdateUserOAuthBindingForSessionWithTx(tx, identity, custom.GetProviderId(), oauthUser.ProviderUserID)
+			return model.UpdateUserOAuthBindingForSessionWithTx(tx, identity, custom.GetProviderId(), oauthUser.ProviderUserID, oauthUser.Email)
 		}
 		return model.UpdateUserBindColumnForSessionWithTx(tx, identity, provider.ProviderUserIDColumn(), oauthUser.ProviderUserID)
 	})
@@ -393,10 +393,8 @@ func handleOAuthBind(c *gin.Context, providerName string, provider oauth.Provide
 	return true, notificationFailed
 }
 
-// findOrCreateOAuthUser finds the existing user or creates a new one. For a
-// legacy GitHub binding that still waits for the login verification, it also
-// returns the rewrite to carry into the challenge.
-func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, token *oauth.OAuthToken, affiliateCode string) (*model.User, *service.LegacyGitHubMigration, error) {
+// findOrCreateOAuthUser returns any binding update that must wait for login verification.
+func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, token *oauth.OAuthToken, affiliateCode string) (*model.User, *service.LoginBindingUpdate, error) {
 	user := &model.User{}
 	if provider.ProviderUserIDColumn() == "telegram_id" {
 		err := provider.FillUserByProviderID(user, oauthUser.ProviderUserID)
@@ -415,6 +413,12 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		// Check if user has been deleted
 		if user.Id == 0 {
 			return nil, nil, &OAuthUserDeletedError{}
+		}
+		if custom, ok := provider.(*oauth.GenericOAuthProvider); ok {
+			return user, &service.LoginBindingUpdate{
+				ProviderID: custom.GetProviderId(), Subject: oauthUser.ProviderUserID,
+				ProviderEmail: model.OAuthDisplayEmail(oauthUser.Email),
+			}, nil
 		}
 		return user, nil, nil
 	}
@@ -435,7 +439,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 			if state.HasTwoFA || state.HasPasskey {
 				// The rewrite is written in the transaction that issues the session
 				// once the login verification completes.
-				return user, &service.LegacyGitHubMigration{GitHubID: oauthUser.ProviderUserID, LegacyID: legacyID}, nil
+				return user, &service.LoginBindingUpdate{PendingGitHubID: oauthUser.ProviderUserID, PendingGitHubLegacyID: legacyID}, nil
 			}
 			// Without a second factor, one of the addresses the provider has
 			// confirmed must match the account email. The list is fetched only here
@@ -532,6 +536,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 				UserId:         user.Id,
 				ProviderId:     genericProvider.GetProviderId(),
 				ProviderUserId: oauthUser.ProviderUserID,
+				ProviderEmail:  model.OAuthDisplayEmail(oauthUser.Email),
 			}
 			if err := model.CreateUserOAuthBindingWithTx(tx, binding); err != nil {
 				return err

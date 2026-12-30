@@ -1124,6 +1124,112 @@ func TestOAuthBindIgnoresLegacyGitHubUsernames(t *testing.T) {
 	}
 }
 
+func TestCustomOAuthBindingEmailIsOnlyShownToTheBrowserOwner(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.CustomOAuthProvider{}))
+	provider := &model.CustomOAuthProvider{Name: "Example", Slug: "example"}
+	require.NoError(t, model.DB.Create(provider).Error)
+	require.NoError(t, model.DB.Model(user).Update("email", "local@example.org").Error)
+
+	const path = "/api/user/oauth/bindings"
+	for _, tc := range []struct{ subject, email, want string }{
+		{"subject-1", " linked@example.net ", "linked@example.net"},
+		{"subject-2", "", ""},
+		{"subject-3", "not an address", ""},
+	} {
+		require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
+			return model.UpdateUserOAuthBindingForSessionWithTx(tx, identity, provider.Id, tc.subject, tc.email)
+		}))
+		self := securityEnrollmentRequest(http.MethodGet, path, "", "", identity, GetUserOAuthBindings)
+		var result struct {
+			Data []map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(self.Body.Bytes(), &result))
+		require.Len(t, result.Data, 1)
+		assert.Equal(t, tc.subject, result.Data[0]["provider_user_id"])
+		if tc.want == "" {
+			assert.NotContains(t, result.Data[0], "provider_email")
+			continue
+		}
+		assert.Equal(t, tc.want, result.Data[0]["provider_email"])
+		assert.Equal(t, "no-store", self.Header().Get("Cache-Control"))
+		token := securityEnrollmentRequest(http.MethodGet, path, "", "", service.AuthIdentity{UserID: user.Id}, GetUserOAuthBindings)
+		admin := securityEnrollmentRequest(http.MethodGet, path, "", "", service.AuthIdentity{}, func(c *gin.Context) {
+			c.Set("role", common.RoleRootUser)
+			withAccessTokenID(GetUserOAuthBindingsByAdmin, user.Id)(c)
+		})
+		for _, res := range []*httptest.ResponseRecorder{token, admin} {
+			assert.Contains(t, res.Body.String(), tc.subject)
+			assert.NotContains(t, res.Body.String(), "provider_email")
+		}
+	}
+	stored, err := model.GetUserByOAuthBinding(provider.Id, "subject-3")
+	require.NoError(t, err)
+	assert.Equal(t, "local@example.org", stored.Email)
+}
+
+func TestCustomOAuthBindingEmailFollowsTheSubjectAfterLogin(t *testing.T) {
+	setupSecurityEnrollmentTest(t)
+	previousRegister, previousQuota := common.RegisterEnabled, common.QuotaForNewUser
+	common.RegisterEnabled, common.QuotaForNewUser = true, 0
+	t.Cleanup(func() { common.RegisterEnabled, common.QuotaForNewUser = previousRegister, previousQuota })
+	provider := oauth.NewGenericOAuthProvider(&model.CustomOAuthProvider{Id: 42, Slug: "custom", Name: "Custom"})
+	info := &oauth.OAuthUser{ProviderUserID: "subject", Email: "first@example.net"}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	user, _, err := findOrCreateOAuthUser(ctx, provider, info, &oauth.OAuthToken{}, "")
+	require.NoError(t, err)
+	binding, err := model.GetUserOAuthBinding(user.Id, 42)
+	require.NoError(t, err)
+	assert.Equal(t, info.Email, binding.ProviderEmail)
+
+	// A pre-upgrade binding has no email. Logging in with the same subject
+	// can supply a new address without changing the local account email.
+	require.NoError(t, model.DB.Model(binding).Update("provider_email", nil).Error)
+	login := func(email string) *httptest.ResponseRecorder {
+		info.Email = email
+		return securityEnrollmentRequest(http.MethodGet, "/api/oauth/custom", "", "", service.AuthIdentity{}, func(c *gin.Context) {
+			c.Set("login_method", "oauth:custom")
+			handleOAuthLogin(c, provider, info, &oauth.OAuthToken{}, &model.AuthFlow{Payload: `{}`})
+		})
+	}
+	res := login("updated@example.net")
+	require.NotEmpty(t, res.Header().Values("Set-Cookie"))
+	binding, err = model.GetUserOAuthBinding(user.Id, 42)
+	require.NoError(t, err)
+	assert.Equal(t, "updated@example.net", binding.ProviderEmail)
+	stored, err := model.GetUserByOAuthBinding(42, "subject")
+	require.NoError(t, err)
+	assert.Equal(t, "first@example.net", stored.Email)
+
+	factor := &model.TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
+	require.NoError(t, model.DB.Create(factor).Error)
+	res = login("verified-login@example.net")
+	var challenge struct {
+		Data service.LoginChallenge `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(res.Body.Bytes(), &challenge))
+	require.True(t, challenge.Data.RequireVerification)
+	assert.NotContains(t, res.Body.String(), info.Email)
+	binding, err = model.GetUserOAuthBinding(user.Id, 42)
+	require.NoError(t, err)
+	assert.Equal(t, "updated@example.net", binding.ProviderEmail)
+	code, err := totp.GenerateCode(factor.Secret, time.Now())
+	require.NoError(t, err)
+	_, _, err = service.VerifyLoginCode(challenge.Data.FlowToken, code, "127.0.0.1", "test")
+	require.NoError(t, err)
+	binding, err = model.GetUserOAuthBinding(user.Id, 42)
+	require.NoError(t, err)
+	assert.Equal(t, info.Email, binding.ProviderEmail)
+
+	// A delayed login response must not attach the old address to a new subject.
+	require.NoError(t, model.UpdateUserOAuthBinding(user.Id, 42, "replacement"))
+	model.RefreshOAuthBindingEmail(user.Id, 42, info.ProviderUserID, info.Email)
+	binding, err = model.GetUserOAuthBinding(user.Id, 42)
+	require.NoError(t, err)
+	assert.Equal(t, "replacement", binding.ProviderUserId)
+	assert.Empty(t, binding.ProviderEmail)
+}
+
 func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Log{})
 	oldDB, oldLogDB := model.DB, model.LOG_DB
