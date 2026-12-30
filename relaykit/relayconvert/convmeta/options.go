@@ -92,9 +92,8 @@ type GeminiOptions struct {
 	// FunctionCallThoughtSignatureEnabled attaches thoughtSignature bypass
 	// values to function-call parts.
 	FunctionCallThoughtSignatureEnabled bool
-	// AllowRemoteFileURI controls whether Chat type:file http(s)/gs:// addresses
-	// are forwarded as Gemini fileData.fileUri without downloading. Vertex AI
-	// typically sets this true; Google AI Studio defaults to false (inline).
+	// AllowRemoteFileURI forwards HTTPS Chat file references with known MIME types directly.
+	// Other hosts can leave it disabled to inline downloaded HTTPS media.
 	AllowRemoteFileURI bool
 	// SupportsImagine reports whether the model supports image generation
 	// (switches response modalities). Nil means "never".

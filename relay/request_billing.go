@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -17,18 +18,56 @@ import (
 	"github.com/samber/lo"
 )
 
+func requestTokenMeta(c *gin.Context, info *relaycommon.RelayInfo) (*types.TokenCountMeta, error) {
+	if request, ok := info.Request.(*dto.OpenAIResponsesRequest); ok {
+		return request.GetTokenCountMetaNoCopy(), nil
+	}
+	req, ok := info.Request.(*dto.GeneralOpenAIRequest)
+	if !ok {
+		return info.Request.GetTokenCountMeta(), nil
+	}
+	channelType := info.GetChannelType()
+	if channelType == 0 && c != nil {
+		channelType = common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+	}
+	switch channelType {
+	case constant.ChannelTypeGemini:
+		return req.GetGeminiTokenCountMeta()
+	case constant.ChannelTypeVertexAi:
+		// Billing runs before channel initialization. Resolve the Vertex protocol
+		// on a separate relay context without changing the request used for retries.
+		model := info.GetUpstreamModelName()
+		if model == "" {
+			model = info.OriginModelName
+		}
+		if model == "" {
+			model = req.Model
+		}
+		target := &relaycommon.RelayInfo{OriginModelName: model, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: model}}
+		if c != nil && c.GetString("model_mapping") != "" {
+			if err := helper.ModelMappedHelper(c, target, nil); err != nil {
+				return nil, err
+			}
+		}
+		var adaptor vertex.Adaptor
+		adaptor.Init(target)
+		if adaptor.RequestMode == vertex.RequestModeGemini {
+			return req.GetGeminiTokenCountMeta()
+		}
+	}
+	return info.Request.GetTokenCountMeta(), nil
+}
+
 // PrepareRequestBilling estimates and reserves one request's charge. Transports
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
 	if info.Request != nil && constant.CountToken {
-		if request, ok := info.Request.(*dto.OpenAIResponsesRequest); ok {
-			// Channel attempts edit clones. The original input stays read-only
-			// through token estimation and request-scoped media cache cleanup.
-			meta = request.GetTokenCountMetaNoCopy()
-		} else {
-			meta = info.Request.GetTokenCountMeta()
+		var err error
+		meta, err = requestTokenMeta(c, info)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.

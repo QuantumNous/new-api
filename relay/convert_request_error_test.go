@@ -508,7 +508,9 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	req.SetModelName(model)
 	info := relaycommon.GenRelayInfoGemini(c, req)
 	if format == types.RelayFormatOpenAI {
-		tokens, err := service.CountRequestToken(c, req.GetTokenCountMeta(), info)
+		meta, err := requestTokenMeta(c, info)
+		require.NoError(t, err)
+		tokens, err := service.CountRequestToken(c, meta, info)
 		require.NoError(t, err)
 		assert.GreaterOrEqual(t, tokens, 8192)
 	}
@@ -798,8 +800,48 @@ func TestGeminiChatVideoForwarding(t *testing.T) {
 	body, _ := captureGeminiRequest(t, "/v1/chat/completions", input, false)
 	require.NotEmpty(t, body)
 	assert.JSONEq(t, `{"fileData":{"fileUri":"gs://bucket/clip.mp4","mimeType":"video/mp4"},"videoMetadata":{"startOffset":"30s","endOffset":"35s","fps":4},"mediaResolution":{"level":"MEDIA_RESOLUTION_LOW"}}`, ojson.GetBytes(body, "contents.0.parts.0").Raw)
+	for _, uri := range []string{"https://cdn.example.invalid/clip.mp4", "https://generativelanguage.googleapis.com/v1beta/files/abc"} {
+		remote := strings.Replace(input, "gs://bucket/clip.mp4", uri, 1)
+		remote = strings.Replace(remote, `"detail":"low"`, `"format":"video/mp4","detail":"low"`, 1)
+		remote = strings.Replace(remote, "gemini-3-flash-preview", "gemini-2.5-flash", 1)
+		got, _ := captureGeminiRequest(t, "/v1/chat/completions", remote, false)
+		part := ojson.GetBytes(got, "contents.0.parts.0")
+		assert.Equal(t, uri, part.Get("fileData.fileUri").Str)
+		assert.Equal(t, "MEDIA_RESOLUTION_LOW", part.Get("mediaResolution.level").Str)
+	}
 	body, apiErr := captureGeminiRequest(t, "/v1/chat/completions", strings.Replace(input, `"fps":4`, `"fps":0`, 1), false)
 	assert.Empty(t, body)
 	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 	assert.Contains(t, apiErr.Error(), "video_metadata.fps")
+}
+
+func TestChatRemoteVideoEstimateUsesSelectedProtocol(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"alias","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"https://example.invalid/movie.mp4","format":"video/mp4"}}]}]}`, &req))
+	info := &relaycommon.RelayInfo{OriginModelName: req.Model, Request: &req, RelayFormat: types.RelayFormatOpenAI, IsStream: true}
+	for _, tc := range []struct {
+		channel int
+		mapping string
+		video   bool
+	}{
+		{constant.ChannelTypeVertexAi, `{"alias":"gemini-2.5-flash"}`, true},
+		{constant.ChannelTypeVertexAi, `{"alias":"claude-sonnet-4"}`, false},
+		{constant.ChannelTypeGemini, "", true},
+		{constant.ChannelTypeAnthropic, "", false},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(c, constant.ContextKeyChannelType, tc.channel)
+		c.Set("model_mapping", tc.mapping)
+		meta, err := requestTokenMeta(c, info)
+		require.NoError(t, err)
+		if !tc.video {
+			assert.Empty(t, meta.Files)
+			continue
+		}
+		require.Len(t, meta.Files, 1)
+		assert.Equal(t, types.FileTypeVideo, meta.Files[0].FileType)
+		assert.Nil(t, meta.Files[0].Source)
+	}
+	assert.Equal(t, "alias", req.Model)
+	assert.Nil(t, info.ChannelMeta)
 }

@@ -308,7 +308,7 @@ func TestChatGeminiVideoParts(t *testing.T) {
 	require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gemini-3-flash-preview","messages":[{"role":"user","content":[
  {"type":"file","file":{"file_id":"gs://cloud-samples-data/video/animals.mp4","format":"video/mp4","detail":"low","video_metadata":{"start_offset":"30s","end_offset":"35s","fps":4}}},
  {"type":"text","text":"Which animals?"},
- {"type":"file","file":{"file_id":"https://example.org/clip.webm?version=2","video_metadata":{"startOffset":"0s","end_offset":"2.5s","fps":0.5}}},
+ {"type":"file","file":{"file_id":"https://example.org/clip.webm?version=2","video_metadata":{"start_offset":"0s","end_offset":"2.5s","fps":0.5}}},
  {"type":"file","file":{"file_data":"YWJj","format":"video/mp4","video_metadata":{"fps":24}}},
  {"type":"video_url","video_url":"https://example.org/movie.mp4"},
  {"type":"video_url","video_url":"https://example.org/movie.mp4","video_metadata":{"fps":2}}
@@ -336,7 +336,10 @@ func TestChatGeminiVideoParts(t *testing.T) {
  {"inlineData":{"data":"ZGVm","mimeType":"video/mp4"}},
  {"inlineData":{"data":"ZGVm","mimeType":"video/mp4"},"videoMetadata":{"fps":2}}
  ]`, string(b))
-	files := req.GetTokenCountMeta().Files
+	meta, err := req.GetGeminiTokenCountMeta()
+	require.NoError(t, err)
+	files := meta.Files
+	assert.Nil(t, req.Messages[0].ParseContent()[0].ToFileSource(), "other channels must not download file_id")
 	require.Len(t, files, 5)
 	for _, f := range files {
 		assert.Equal(t, types.FileTypeVideo, f.FileType)
@@ -345,6 +348,10 @@ func TestChatGeminiVideoParts(t *testing.T) {
 
 func TestChatGeminiInvalidVideo(t *testing.T) {
 	for _, item := range []string{
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","videoMetadata":{"fps":4}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4"},"video_metadata":{"fps":4}}`,
+		`{"type":"video_url","video_url":"https://example.org/a.mp4","videoMetadata":{"fps":4}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"endOffset":"1s"}}}`,
 		`{"type":"file","file":{"file_id":"file-opaque"}}`,
 		`{"type":"file","file":{"file_id":"gs://bucket/"}}`,
 		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","detail":"tiny"}}`,

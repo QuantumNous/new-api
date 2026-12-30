@@ -182,6 +182,16 @@ func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
+	meta, _ := r.tokenCountMeta(false)
+	return meta
+}
+
+// GetGeminiTokenCountMeta counts Chat file references without fetching remote media.
+func (r *GeneralOpenAIRequest) GetGeminiTokenCountMeta() (*types.TokenCountMeta, error) {
+	return r.tokenCountMeta(true)
+}
+
+func (r *GeneralOpenAIRequest) tokenCountMeta(gemini bool) (*types.TokenCountMeta, error) {
 	var tokenCountMeta types.TokenCountMeta
 	var texts = make([]string, 0)
 	var fileMeta = make([]*types.FileMeta, 0)
@@ -231,9 +241,36 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				tokenCountMeta.NameCount++
 				texts = append(texts, *message.Name)
 			}
+			if gemini {
+				var err error
+				message, err = message.WithGeminiMedia()
+				if err != nil {
+					return nil, err
+				}
+			}
 			arrayContent := message.ContentWithRefusal()
 			for _, m := range arrayContent {
 				source := m.ToFileSource()
+				if gemini && m.Type == ContentTypeFile {
+					file := m.GetFile()
+					if file == nil || (source == nil && !IsRemoteMediaURI(file.FileId)) {
+						continue
+					}
+					meta := &types.FileMeta{Source: source, FileType: types.FileTypeFile}
+					mime := strings.ToLower(file.Format)
+					switch {
+					case strings.HasPrefix(mime, "video/"):
+						meta.FileType = types.FileTypeVideo
+					case strings.HasPrefix(mime, "audio/"):
+						meta.FileType = types.FileTypeAudio
+					case strings.HasPrefix(mime, "image/") && source != nil:
+						meta.FileType = types.FileTypeImage
+					case looksLikeVideoMediaPath(file.FileId):
+						meta.FileType = types.FileTypeVideo
+					}
+					fileMeta = append(fileMeta, meta)
+					continue
+				}
 				if source != nil {
 					meta := &types.FileMeta{Source: source}
 					switch m.Type {
@@ -246,23 +283,6 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						meta.FileType = types.FileTypeAudio
 					case ContentTypeFile:
 						meta.FileType = types.FileTypeFile
-						if file := m.GetFile(); file != nil {
-							mime := strings.ToLower(file.Format)
-							switch {
-							case strings.HasPrefix(mime, "video/"):
-								meta.FileType = types.FileTypeVideo
-							case strings.HasPrefix(mime, "audio/"):
-								meta.FileType = types.FileTypeAudio
-							case strings.HasPrefix(mime, "image/"):
-								meta.FileType = types.FileTypeImage
-							case looksLikeVideoMediaPath(file.FileId):
-								meta.FileType = types.FileTypeVideo
-							}
-							// Gemini reads GCS videos directly. Keep the video estimate without an HTTP fetch.
-							if meta.FileType == types.FileTypeVideo && file.FileData == "" && strings.HasPrefix(strings.TrimSpace(file.FileId), "gs://") {
-								meta.Source = nil
-							}
-						}
 					case ContentTypeVideoUrl:
 						meta.FileType = types.FileTypeVideo
 					}
@@ -316,7 +336,7 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	//tkm += toolTokens
 	tokenCountMeta.CombineText = strings.Join(texts, "\n")
 	tokenCountMeta.Files = fileMeta
-	return &tokenCountMeta
+	return &tokenCountMeta, nil
 }
 
 func (r *GeneralOpenAIRequest) IsStream(c *http.Request) bool {
@@ -677,7 +697,12 @@ func (m *MediaContent) GetFile() *MessageFile {
 			return m.File.(*MessageFile)
 		}
 		if itemMap, ok := m.File.(map[string]any); ok {
-			return ParseMessageFileMap(itemMap)
+			out := &MessageFile{
+				FileName: kitutil.Interface2String(itemMap["file_name"]),
+				FileData: kitutil.Interface2String(itemMap["file_data"]),
+				FileId:   kitutil.Interface2String(itemMap["file_id"]),
+			}
+			return out
 		}
 	}
 	return nil
@@ -690,9 +715,7 @@ func (m *MediaContent) GetVideoUrl() *MessageVideoUrl {
 		}
 		if itemMap, ok := m.VideoUrl.(map[string]any); ok {
 			out := &MessageVideoUrl{
-				Detail:        kitutil.Interface2String(itemMap["detail"]),
-				VideoMetadata: videoMetadataJSON(itemMap["video_metadata"]),
-				Url:           kitutil.Interface2String(itemMap["url"]),
+				Url: kitutil.Interface2String(itemMap["url"]),
 			}
 			return out
 		}
@@ -726,19 +749,10 @@ func (m *MediaContent) ToFileSource() types.FileSource {
 		return types.NewFileSourceFromData(audio.Data, InputAudioMimeType(audio.Format))
 	case ContentTypeFile:
 		file := m.GetFile()
-		if file == nil {
+		if file == nil || file.FileData == "" {
 			return nil
 		}
-		if file.FileData != "" {
-			return types.NewFileSourceFromData(file.FileData, file.Format)
-		}
-		// URI-shaped file_id (http(s)/gs://) is treated as a media address for
-		// Gemini/Vertex conversion and token meta. OpenAI Files IDs (file-xxx)
-		// are not resolvable here.
-		if IsRemoteMediaURI(file.FileId) {
-			return types.NewURLFileSource(file.FileId)
-		}
-		return nil
+		return types.NewFileSourceFromData(file.FileData, "")
 	case ContentTypeVideoUrl:
 		video := m.GetVideoUrl()
 		if video == nil || video.Url == "" {
@@ -773,6 +787,54 @@ type MessageFile struct {
 	Format        string          `json:"format,omitempty"`
 	Detail        string          `json:"detail,omitempty"`
 	VideoMetadata json.RawMessage `json:"video_metadata,omitempty"`
+}
+
+// WithGeminiMedia keeps Gemini file extensions out of the shared Chat parser.
+// Work on a copy so a retry through another channel sees the original message.
+func (m Message) WithGeminiMedia() (Message, error) {
+	items, ok := m.Content.([]any)
+	if !ok {
+		return m, nil
+	}
+	var view []any
+	for i, item := range items {
+		part, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		kind, _ := part["type"].(string)
+		if kind != ContentTypeFile && kind != ContentTypeVideoUrl {
+			continue
+		}
+		if _, wrong := part["videoMetadata"]; wrong {
+			return m, fmt.Errorf("%w: use video_metadata instead of videoMetadata", types.ErrInvalidMediaInput)
+		}
+		if view == nil {
+			view = slices.Clone(items)
+		}
+		if kind == ContentTypeFile {
+			file, _ := part["file"].(map[string]any)
+			if _, wrong := part["video_metadata"]; wrong {
+				return m, fmt.Errorf("%w: put video_metadata inside file", types.ErrInvalidMediaInput)
+			}
+			if _, wrong := file["videoMetadata"]; wrong {
+				return m, fmt.Errorf("%w: use file.video_metadata instead of file.videoMetadata", types.ErrInvalidMediaInput)
+			}
+			view[i] = MediaContent{Type: kind, File: ParseMessageFileMap(file)}
+		} else {
+			address, _ := part["video_url"].(string)
+			view[i] = MediaContent{Type: kind, VideoUrl: &MessageVideoUrl{
+				Url:           address,
+				Detail:        kitutil.Interface2String(part["detail"]),
+				VideoMetadata: videoMetadataJSON(part["video_metadata"]),
+			}}
+		}
+	}
+	if view != nil {
+		m.Content = view
+		m.parsedContent = nil
+	}
+	return m, nil
 }
 
 // ParseMessageFileMap builds a MessageFile from a Chat content "file" object.
@@ -1073,15 +1135,38 @@ func (m *Message) parseContent(includeRefusal bool) []MediaContent {
 				}
 			}
 		case ContentTypeFile:
-			fileData, _ := contentItem["file"].(map[string]any)
-			contentList = append(contentList, MediaContent{Type: ContentTypeFile, File: ParseMessageFileMap(fileData)})
+			if fileData, ok := contentItem["file"].(map[string]any); ok {
+				fileId, ok3 := fileData["file_id"].(string)
+				if ok3 {
+					contentList = append(contentList, MediaContent{
+						Type: ContentTypeFile,
+						File: &MessageFile{
+							FileId: fileId,
+						},
+					})
+				} else {
+					fileName, ok1 := fileData["filename"].(string)
+					fileDataStr, ok2 := fileData["file_data"].(string)
+					if ok1 && ok2 {
+						contentList = append(contentList, MediaContent{
+							Type: ContentTypeFile,
+							File: &MessageFile{
+								FileName: fileName,
+								FileData: fileDataStr,
+							},
+						})
+					}
+				}
+			}
 		case ContentTypeVideoUrl:
-			videoURL, _ := contentItem["video_url"].(string)
-			contentList = append(contentList, MediaContent{Type: ContentTypeVideoUrl, VideoUrl: &MessageVideoUrl{
-				Url:           videoURL,
-				Detail:        kitutil.Interface2String(contentItem["detail"]),
-				VideoMetadata: videoMetadataJSON(contentItem["video_metadata"]),
-			}})
+			if videoUrl, ok := contentItem["video_url"].(string); ok {
+				contentList = append(contentList, MediaContent{
+					Type: ContentTypeVideoUrl,
+					VideoUrl: &MessageVideoUrl{
+						Url: videoUrl,
+					},
+				})
+			}
 		}
 		if len(contentList) == start {
 			continue

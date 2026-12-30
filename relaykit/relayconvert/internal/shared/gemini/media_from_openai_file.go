@@ -15,11 +15,9 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
-var videoMetadataKeyAliases = map[string]string{
+var videoMetadataKeys = map[string]string{
 	"start_offset": "startOffset",
 	"end_offset":   "endOffset",
-	"startOffset":  "startOffset",
-	"endOffset":    "endOffset",
 	"fps":          "fps",
 }
 
@@ -27,9 +25,9 @@ var videoMetadataKeyAliases = map[string]string{
 // a Gemini part. Prefer file_data when present so an OpenAI Files API id
 // (file-xxx) paired with inline bytes does not send the id to the media
 // resolver. URI-shaped file_id values may be forwarded as fileData.fileUri when
-// allowRemoteFileURI is true (Vertex); otherwise http(s) sources are downloaded
+// allowRemoteFileURI is true; otherwise http(s) sources are downloaded
 // into inlineData. Bare OpenAI Files API ids without file_data are rejected.
-func BuildGeminiPartFromOpenAIFile(ctx context.Context, file *dto.MessageFile, allowRemoteFileURI bool, model string) (dto.GeminiPart, error) {
+func BuildGeminiPartFromOpenAIFile(ctx context.Context, file *dto.MessageFile, allowRemoteFileURI bool) (dto.GeminiPart, error) {
 	if file == nil {
 		return dto.GeminiPart{}, fmt.Errorf("%w: file requires file_id or file_data", types.ErrInvalidMediaInput)
 	}
@@ -54,9 +52,6 @@ func BuildGeminiPartFromOpenAIFile(ctx context.Context, file *dto.MessageFile, a
 	resolution, err := mediaResolutionFromDetail(file.Detail)
 	if err != nil {
 		return dto.GeminiPart{}, fmt.Errorf("%w: %v", types.ErrInvalidMediaInput, err)
-	}
-	if len(resolution) > 0 && (strings.HasPrefix(model, "gemini-2") || strings.HasPrefix(model, "gemini-1")) {
-		return dto.GeminiPart{}, fmt.Errorf("%w: this Gemini model does not support per-part media resolution", types.ErrInvalidMediaInput)
 	}
 	metadata, err := normalizeVideoMetadata(file.VideoMetadata)
 	if err != nil {
@@ -201,12 +196,9 @@ func normalizeVideoMetadata(raw []byte) ([]byte, error) {
 	out := make(map[string]any, len(incoming))
 	var start, end time.Duration
 	for key, value := range incoming {
-		canonical, ok := videoMetadataKeyAliases[key]
+		canonical, ok := videoMetadataKeys[key]
 		if !ok {
 			return nil, fmt.Errorf("unsupported video_metadata field")
-		}
-		if _, exists := out[canonical]; exists {
-			return nil, fmt.Errorf("duplicate video_metadata.%s", canonical)
 		}
 		if canonical == "fps" {
 			fps, ok := value.(float64)
