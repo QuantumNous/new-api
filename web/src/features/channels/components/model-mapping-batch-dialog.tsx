@@ -45,6 +45,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import {
   deriveModelMappingPairs,
+  mergeModelMappingPairsDetailed,
   type ModelMappingDirection,
   type ModelMappingPair,
   type ModelMappingRule,
@@ -65,6 +66,8 @@ type ModelMappingBatchDialogProps = {
   onOpenChange: (open: boolean) => void
   upstreamModels?: string[]
   channelModels: string[]
+  /** Current model_mapping JSON; used to detect candidate-array conflicts. */
+  currentMapping?: string
   initialSource?: ModelMappingBatchSource
   onApply: (result: ModelMappingBatchResult) => void
 }
@@ -104,6 +107,22 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
     () => deriveModelMappingPairs(selected, direction, rule),
     [selected, direction, rule]
   )
+  const existingArrayConflicts = useMemo(
+    () =>
+      mergeModelMappingPairsDetailed(
+        props.currentMapping ?? '',
+        derivation.pairs
+      ).conflicts,
+    [props.currentMapping, derivation.pairs]
+  )
+  const conflictingKeys = useMemo(
+    () => new Set(existingArrayConflicts.map((pair) => pair.from)),
+    [existingArrayConflicts]
+  )
+  const applicablePairs = useMemo(
+    () => derivation.pairs.filter((pair) => !conflictingKeys.has(pair.from)),
+    [derivation.pairs, conflictingKeys]
+  )
   const hasRule =
     ruleType === 'replace' ? find.length > 0 : affix.trim().length > 0
   const isPrefix = ruleType === 'add-prefix' || ruleType === 'strip-prefix'
@@ -138,16 +157,16 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
           </Button>
           <Button
             type='button'
-            disabled={!hasRule || derivation.pairs.length === 0}
+            disabled={!hasRule || applicablePairs.length === 0}
             onClick={() => {
               props.onApply({
-                pairs: derivation.pairs,
+                pairs: applicablePairs,
                 syncModels: direction === 'upstream' && syncModels,
               })
               props.onOpenChange(false)
             }}
           >
-            {t('Add {{count}} mapping(s)', { count: derivation.pairs.length })}
+            {t('Add {{count}} mapping(s)', { count: applicablePairs.length })}
           </Button>
         </>
       }
@@ -404,6 +423,21 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
                   { count: derivation.conflicts.length }
                 )}
               </p>
+            )}
+            {existingArrayConflicts.length > 0 && (
+              <div className='text-warning space-y-1 text-xs'>
+                <p>
+                  {t(
+                    '{{count}} mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.',
+                    { count: existingArrayConflicts.length }
+                  )}
+                </p>
+                <ul aria-label={t('Skipped mappings')} className='font-mono'>
+                  {existingArrayConflicts.map((pair) => (
+                    <li key={pair.from}>{pair.from}</li>
+                  ))}
+                </ul>
+              </div>
             )}
           </section>
           {direction === 'upstream' && (

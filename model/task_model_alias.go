@@ -1,6 +1,8 @@
 package model
 
 import (
+	"bytes"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -129,8 +131,8 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		if mappingJSON == "" || mappingJSON == "{}" {
 			continue
 		}
-		modelMap := make(map[string]string)
-		if err := common.UnmarshalJsonStr(mappingJSON, &modelMap); err != nil {
+		modelMap, arrayEdges, err := decodeTaskAliasModelMapping(mappingJSON)
+		if err != nil {
 			common.SysError(common.LogText("task alias view: channel %d model_mapping: %s", channel.Id, err.Error()))
 			continue
 		}
@@ -148,9 +150,12 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 			if _, declared := generation.CanonicalModel(alias); declared {
 				continue
 			}
-			tail, cyclic := followChannelModelMapping(modelMap, alias)
+			tail, cyclic, arrayEdge := followChannelModelMapping(modelMap, arrayEdges, alias)
 			if cyclic {
 				common.SysError(common.LogText("task alias mapping cycle dropped: channel=%d key=%q", channel.Id, alias))
+				continue
+			}
+			if arrayEdge {
 				continue
 			}
 			declared, ok := generation.CanonicalModel(tail)
@@ -210,22 +215,80 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 	return view
 }
 
+// decodeTaskAliasModelMapping reads one channel's model_mapping for task
+// aliases. Only string values carry a task alias; candidate arrays and other
+// values belong to the relay request path and are ignored here so they do not
+// drop the string aliases on the same channel. It also reports keys whose
+// value is an array with at least one effective candidate, so a string chain
+// that reaches one is dropped instead of stopping at the array key.
+func decodeTaskAliasModelMapping(mappingJSON string) (map[string]string, map[string]bool, error) {
+	rawMap := make(map[string]common.RawMessage)
+	if err := common.UnmarshalJsonStr(mappingJSON, &rawMap); err != nil {
+		return nil, nil, err
+	}
+	modelMap := make(map[string]string, len(rawMap))
+	arrayEdges := make(map[string]bool)
+	for alias, raw := range rawMap {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return nil, nil, errors.New("empty model_mapping value")
+		}
+		switch trimmed[0] {
+		case '"':
+			var mapped string
+			if err := common.Unmarshal(raw, &mapped); err != nil {
+				return nil, nil, err
+			}
+			modelMap[alias] = mapped
+		case '[':
+			var items []common.RawMessage
+			if err := common.Unmarshal(raw, &items); err != nil {
+				return nil, nil, err
+			}
+			hasEffectiveCandidate := false
+			for _, item := range items {
+				trimmedItem := bytes.TrimSpace(item)
+				if len(trimmedItem) == 0 || trimmedItem[0] != '"' {
+					return nil, nil, errors.New("model_mapping array items must be strings")
+				}
+				var candidate string
+				if err := common.Unmarshal(item, &candidate); err != nil {
+					return nil, nil, err
+				}
+				if candidate != "" {
+					hasEffectiveCandidate = true
+				}
+			}
+			if hasEffectiveCandidate {
+				arrayEdges[alias] = true
+			}
+		default:
+			return nil, nil, errors.New("model_mapping values must be strings or string arrays")
+		}
+	}
+	return modelMap, arrayEdges, nil
+}
+
 // followChannelModelMapping walks one channel's mapping the same way
-// ModelMappedHelper does: visited-set cycle detection, self-map stops at
-// the current hop, a non-self cycle is reported to the caller.
-func followChannelModelMapping(modelMap map[string]string, start string) (string, bool) {
+// ModelMappedHelper does: visited-set cycle detection, self-map stops at the
+// current hop, a non-self cycle is reported to the caller. A chain that
+// reaches a key with an effective candidate array reports reachesArrayEdge.
+func followChannelModelMapping(modelMap map[string]string, arrayEdges map[string]bool, start string) (tail string, cyclic bool, reachesArrayEdge bool) {
 	current := start
 	visited := map[string]bool{current: true}
 	for {
+		if arrayEdges[current] {
+			return "", false, true
+		}
 		mapped, exists := modelMap[current]
 		if !exists || mapped == "" {
-			return current, false
+			return current, false, false
 		}
 		if visited[mapped] {
 			if mapped == current {
-				return current, false
+				return current, false, false
 			}
-			return "", true
+			return "", true, false
 		}
 		visited[mapped] = true
 		current = mapped

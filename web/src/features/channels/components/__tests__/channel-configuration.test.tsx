@@ -3857,3 +3857,100 @@ test.each([true, false])(
     }
   }
 )
+
+test('candidate array mappings count once, expose every target, and summarize picker hints', async () => {
+  editingChannel = {
+    ...editingChannel,
+    models: 'alias,up-1,up-2',
+    model_mapping: '{"alias":["up-1","up-2"]}',
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+
+  expect(screen.getByText('1 model(s) redirected')).toBeVisible()
+  const tab = screen.getByRole('tab', { name: /Routing & Mapping/ })
+  expect(tab).toHaveAccessibleName(/\s?1 model mapping\(s\)$/)
+  const exposed = screen.getByText(/are also listed here/)
+  expect(exposed).toHaveTextContent('up-1')
+  expect(exposed).toHaveTextContent('up-2')
+
+  await user.click(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' })
+  )
+  expect(
+    screen.getByRole('option', { name: 'alias' })
+  ).toHaveAccessibleDescription('Redirects to up-1 +1')
+})
+
+test('batch redirects keep candidate array mappings and sync every candidate out of the model list', async () => {
+  editingChannel = {
+    ...editingChannel,
+    models: 'custom-model,up-1,up-2',
+    model_mapping: '{"alias":["up-1","up-2"]}',
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await user.click(await screen.findByRole('tab', { name: 'New Models (1)' }))
+  await screen.findByRole('checkbox', { name: 'upstream-model' })
+  await user.click(screen.getByRole('button', { name: 'Batch redirect' }))
+  const dialog = within(
+    screen.getByRole('dialog', { name: 'Batch add mappings' })
+  )
+  await user.click(dialog.getByRole('checkbox', { name: 'upstream-model' }))
+  await user.type(dialog.getByRole('textbox', { name: 'Suffix' }), '-model')
+  await user.click(dialog.getByRole('button', { name: 'Add 1 mapping(s)' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Batch add mappings' })
+    ).not.toBeInTheDocument()
+  )
+
+  expect(screen.queryByRole('button', { name: 'up-1' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'up-2' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'alias' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'upstream' })).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  const targetCell = screen.getByText('up-1 +1').parentElement
+  const mappingRow = targetCell?.parentElement
+  expect(within(mappingRow as HTMLElement).getByText('alias')).toBeVisible()
+})
+
+test('batch redirects report request names blocked by candidate arrays instead of overwriting them', async () => {
+  editingChannel = {
+    ...editingChannel,
+    models: 'custom-model',
+    model_mapping: '{"upstream":["up-1","up-2"]}',
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await user.click(await screen.findByRole('tab', { name: 'New Models (1)' }))
+  await screen.findByRole('checkbox', { name: 'upstream-model' })
+  await user.click(screen.getByRole('button', { name: 'Batch redirect' }))
+  const dialog = within(
+    screen.getByRole('dialog', { name: 'Batch add mappings' })
+  )
+  await user.click(dialog.getByRole('checkbox', { name: 'upstream-model' }))
+  await user.type(dialog.getByRole('textbox', { name: 'Suffix' }), '-model')
+  expect(
+    dialog.getByText(
+      '1 mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.'
+    )
+  ).toBeVisible()
+  expect(
+    within(dialog.getByRole('list', { name: 'Skipped mappings' })).getByText(
+      'upstream'
+    )
+  ).toBeVisible()
+  expect(
+    dialog.getByRole('button', { name: 'Add 0 mapping(s)' })
+  ).toBeDisabled()
+  await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(screen.getByText('up-1 +1')).toBeVisible()
+})

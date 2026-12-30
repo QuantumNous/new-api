@@ -244,6 +244,71 @@ test('cancelling after configuring a rule does not apply mappings', async () => 
   expect(onApply).not.toHaveBeenCalled()
 })
 
+test('batch mappings skip request names that already use candidate arrays and report them', async () => {
+  const user = userEvent.setup()
+  const onApply = vi.fn()
+  render(
+    <ModelMappingBatchDialog
+      open
+      onOpenChange={vi.fn()}
+      currentMapping={JSON.stringify({
+        'gpt-4o': ['up-a', 'up-b'],
+        claude: 'claude-up',
+      })}
+      channelModels={['gpt-4o-all', 'claude-all', 'o3-all']}
+      onApply={onApply}
+    />
+  )
+  await user.click(
+    screen.getByRole('radio', { name: 'Create aliases for users' })
+  )
+  await user.click(screen.getByRole('checkbox', { name: 'gpt-4o-all' }))
+  await user.click(screen.getByRole('checkbox', { name: 'claude-all' }))
+  await user.click(screen.getByRole('checkbox', { name: 'o3-all' }))
+  await user.type(screen.getByRole('textbox', { name: 'Suffix' }), '-all')
+
+  expect(
+    screen.getByText(
+      '1 mapping(s) skipped because the request name already uses a candidate array. Edit them in JSON mode.'
+    )
+  ).toBeVisible()
+  expect(
+    within(screen.getByRole('list', { name: 'Skipped mappings' })).getByText(
+      'gpt-4o'
+    )
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Add 2 mapping(s)' }))
+  expect(onApply).toHaveBeenCalledWith({
+    pairs: [
+      { from: 'claude', to: 'claude-all' },
+      { from: 'o3', to: 'o3-all' },
+    ],
+    syncModels: true,
+  })
+})
+
+test('batch mappings do not warn when candidate array sources are not selected', async () => {
+  const user = userEvent.setup()
+  render(
+    <ModelMappingBatchDialog
+      open
+      onOpenChange={vi.fn()}
+      currentMapping={JSON.stringify({ 'gpt-4o': ['up-a', 'up-b'] })}
+      channelModels={['claude-all']}
+      onApply={vi.fn()}
+    />
+  )
+  await user.click(
+    screen.getByRole('radio', { name: 'Create aliases for users' })
+  )
+  await user.click(screen.getByRole('checkbox', { name: 'claude-all' }))
+  await user.type(screen.getByRole('textbox', { name: 'Suffix' }), '-all')
+  expect(
+    screen.queryByText(/skipped because the request name/)
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Add 1 mapping(s)' })).toBeEnabled()
+})
+
 test('long translated source labels wrap inside their row without covering the model search', async () => {
   const i18n = createInstance()
   await i18n.init({ lng: 'fr', resources: { fr }, keySeparator: false })

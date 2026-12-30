@@ -34,6 +34,13 @@ import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
+import {
+  extractModelMappingCandidates,
+  isModelMappingValue,
+  parseModelMapping,
+  summarizeModelMappingCandidates,
+} from '../lib'
+
 type MappingField = 'from' | 'to'
 
 /**
@@ -75,18 +82,29 @@ type MappingRow = {
   id: string
   from: string
   to: string
+  /** Raw candidate array; order, duplicates and empty strings are kept as-is. */
+  targets?: string[]
+  /** Parsed scalar source/target kept until the matching field is edited. */
+  rawFrom?: string
+  rawTo?: string
 }
 
 const DUPLICATE_MAPPING_SENTINEL = '{ "duplicate_source_models": '
 /** Show the row filter once the table is long enough to need scanning. */
 const MAPPING_FILTER_THRESHOLD = 6
 
+function getSerializedSource(row: MappingRow): string {
+  if (row.targets) return row.from
+  if (!row.from.trim()) return ''
+  return row.rawFrom ?? row.from.trim()
+}
+
 function getDuplicateSources(rows: MappingRow[]): string[] {
   const seen = new Set<string>()
   const duplicates = new Set<string>()
 
   for (const row of rows) {
-    const source = row.from.trim()
+    const source = getSerializedSource(row)
     if (!source) continue
     if (seen.has(source)) {
       duplicates.add(source)
@@ -151,40 +169,39 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         return false
       }
       const entries = Object.entries(parsed)
-      const invalidValue = entries.find(([, to]) => typeof to !== 'string')
+      const invalidValue = entries.find(
+        ([, value]) => !isModelMappingValue(value)
+      )
       if (invalidValue) {
-        setJsonError(t('Model mapping values must be strings'))
+        setJsonError(
+          t('Model mapping values must be strings or arrays of strings')
+        )
         return false
       }
       setRows((previousRows) => {
         const remainingRows = [...previousRows]
-        const mapped = entries.map(([from, to], index) => {
-          const toString = String(to)
+        const mapped = entries.map(([from, value], index) => {
+          const toString = typeof value === 'string' ? value : ''
+          const targets = Array.isArray(value) ? [...value] : undefined
           const existingIndex = remainingRows.findIndex(
             (row) =>
               row.from === from ||
               (row.from === from && row.to === toString) ||
               previousRows[index]?.id === row.id
           )
-          if (existingIndex >= 0) {
-            const [existing] = remainingRows.splice(existingIndex, 1)
-            return {
-              id: existing.id,
-              from,
-              to: toString,
-            }
-          }
-          return {
-            id: createRowId(),
-            from,
-            to: toString,
-          }
+          const id =
+            existingIndex >= 0
+              ? remainingRows.splice(existingIndex, 1)[0].id
+              : createRowId()
+          return targets !== undefined
+            ? { id, from, to: toString, targets }
+            : { id, from, to: toString, rawFrom: from, rawTo: toString }
         })
         // Rows without a request name are not serialized yet; keep them so a
         // draft survives edits to other rows.
         const mappedIds = new Set(mapped.map((row) => row.id))
         const drafts = previousRows.filter(
-          (row) => !row.from.trim() && !mappedIds.has(row.id)
+          (row) => !row.targets && !row.from.trim() && !mappedIds.has(row.id)
         )
         return [...mapped, ...drafts]
       })
@@ -208,6 +225,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
 
   // Only replace the draft when the external value changes, not on language changes.
   useEffect(() => {
+    // Sync the controlled form value into the editor draft.
+    // oxlint-disable-next-line react/set-state-in-effect
     syncExternalValue()
   }, [props.value])
 
@@ -228,6 +247,25 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     focusPendingRow()
   }, [rows])
 
+  const convertRowsToJson = (updatedRows: MappingRow[]): string => {
+    if (updatedRows.length === 0) {
+      return ''
+    }
+    const entries: [string, string | string[]][] = []
+    updatedRows.forEach((row) => {
+      if (row.targets) {
+        // Preserve the parsed source key and raw array as-is: exact keys and
+        // candidate order, duplicates, padding and empty strings matter to
+        // the relay's exact lookup and deterministic selection.
+        entries.push([row.from, [...row.targets]])
+        return
+      }
+      if (!row.from.trim()) return
+      entries.push([row.rawFrom ?? row.from.trim(), row.rawTo ?? row.to.trim()])
+    })
+    return JSON.stringify(Object.fromEntries(entries), null, 2)
+  }
+
   const applyDraftRequest = useEffectEvent(() => {
     const request = props.draftRequest
     if (!request) return
@@ -235,12 +273,28 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       ? rows.find((row) => row.from === request.from)
       : undefined
     if (existing) {
-      const input = document.querySelector(
-        `[id="${rowInputId(existing.id, request.focus ?? 'to')}"]`
-      )
-      if (input instanceof HTMLInputElement) {
-        input.focus()
-        input.scrollIntoView({ block: 'center' })
+      if (existing.targets) {
+        // Candidate-array rows have no editable inputs in Visual mode. Switch
+        // to the JSON editor while keeping the current configuration intact,
+        // so a draft request never silently does nothing or duplicates the row.
+        if (
+          getDuplicateSources(rows).length === 0 &&
+          parseModelMapping(jsonValue) !== null
+        ) {
+          const json = convertRowsToJson(rows)
+          setJsonValue(json)
+          lastEmittedRef.current = json
+          props.onChange(json)
+        }
+        setMode('json')
+      } else {
+        const input = document.querySelector(
+          `[id="${rowInputId(existing.id, request.focus ?? 'to')}"]`
+        )
+        if (input instanceof HTMLInputElement) {
+          input.focus()
+          input.scrollIntoView({ block: 'center' })
+        }
       }
     } else {
       const rowId = createRowId()
@@ -263,19 +317,6 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     const frame = window.requestAnimationFrame(() => applyDraftRequest())
     return () => window.cancelAnimationFrame(frame)
   }, [props.draftRequest])
-
-  const convertRowsToJson = (updatedRows: MappingRow[]): string => {
-    if (updatedRows.length === 0) {
-      return ''
-    }
-    const obj: Record<string, string> = {}
-    updatedRows.forEach((row) => {
-      if (row.from.trim()) {
-        obj[row.from.trim()] = row.to.trim()
-      }
-    })
-    return JSON.stringify(obj, null, 2)
-  }
 
   const syncRows = (updatedRows: MappingRow[]) => {
     setRows(updatedRows)
@@ -315,9 +356,16 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     field: MappingField,
     newValue: string
   ) => {
-    const updatedRows = rows.map((row) =>
-      row.id === id ? { ...row, [field]: newValue } : row
-    )
+    const updatedRows = rows.map((row) => {
+      if (row.id !== id) return row
+      const updated = { ...row, [field]: newValue }
+      if (field === 'from') {
+        delete updated.rawFrom
+      } else {
+        delete updated.rawTo
+      }
+      return updated
+    })
     syncRows(updatedRows)
   }
 
@@ -362,11 +410,15 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const showFilter = rows.length >= MAPPING_FILTER_THRESHOLD
   let visibleRows = rows
   if (showFilter && filterKeyword) {
-    visibleRows = rows.filter(
-      (row) =>
+    visibleRows = rows.filter((row) => {
+      const searchable = row.targets ?? [row.to]
+      return (
         row.from.toLowerCase().includes(filterKeyword) ||
-        row.to.toLowerCase().includes(filterKeyword)
-    )
+        searchable.some((target) =>
+          target.toLowerCase().includes(filterKeyword)
+        )
+      )
+    })
   }
 
   return (
@@ -464,50 +516,96 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                 <div>{t('Upstream Model Name')}</div>
                 <div className='w-10' />
               </div>
-              {visibleRows.map((row) => (
-                <div
-                  key={row.id}
-                  className='grid grid-cols-[1fr_1fr_auto] gap-2'
-                >
-                  <ComboboxInput
-                    id={rowInputId(row.id, 'from')}
-                    options={sourceOptions}
-                    value={row.from}
-                    onValueChange={(value) =>
-                      handleRowChange(row.id, 'from', value)
-                    }
-                    placeholder='gpt-3.5-turbo'
-                    emptyText='No matching items'
-                    allowCustomValue
-                    disabled={props.disabled}
-                    aria-label={t('Request Model Name')}
-                  />
-                  <ComboboxInput
-                    id={rowInputId(row.id, 'to')}
-                    options={targetOptions}
-                    value={row.to}
-                    onValueChange={(value) =>
-                      handleRowChange(row.id, 'to', value)
-                    }
-                    placeholder='gpt-3.5-turbo-0125'
-                    emptyText='No matching items'
-                    allowCustomValue
-                    disabled={props.disabled}
-                    aria-label={t('Upstream Model Name')}
-                  />
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    onClick={() => handleDeleteRow(row.id)}
-                    disabled={props.disabled}
-                    className='h-10 w-10'
-                    aria-label={t('Delete mapping')}
+              {visibleRows.map((row) => {
+                if (row.targets) {
+                  const candidates = extractModelMappingCandidates(row.targets)
+                  return (
+                    <div key={row.id} className='space-y-1'>
+                      <div className='grid grid-cols-[1fr_1fr_auto] gap-2'>
+                        <div className='flex min-h-10 min-w-0 items-center rounded-md border px-3 text-sm'>
+                          <span className='wrap-anywhere'>{row.from}</span>
+                        </div>
+                        <div
+                          className='flex min-h-10 min-w-0 items-center rounded-md border px-3 text-sm'
+                          title={candidates.join(', ')}
+                        >
+                          {candidates.length > 0 ? (
+                            <span className='wrap-anywhere'>
+                              {summarizeModelMappingCandidates(candidates)}
+                            </span>
+                          ) : (
+                            <span className='text-muted-foreground'>
+                              {t(
+                                'No valid candidates; this mapping has no effect'
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon'
+                          onClick={() => handleDeleteRow(row.id)}
+                          disabled={props.disabled}
+                          className='h-10 w-10'
+                          aria-label={t('Delete mapping')}
+                        >
+                          <Trash2 className='h-4 w-4' aria-hidden='true' />
+                        </Button>
+                      </div>
+                      <p className='text-muted-foreground text-xs'>
+                        {t(
+                          'Candidate arrays are read-only here; edit them in JSON mode.'
+                        )}
+                      </p>
+                    </div>
+                  )
+                }
+                return (
+                  <div
+                    key={row.id}
+                    className='grid grid-cols-[1fr_1fr_auto] gap-2'
                   >
-                    <Trash2 className='h-4 w-4' aria-hidden='true' />
-                  </Button>
-                </div>
-              ))}
+                    <ComboboxInput
+                      id={rowInputId(row.id, 'from')}
+                      options={sourceOptions}
+                      value={row.from}
+                      onValueChange={(value) =>
+                        handleRowChange(row.id, 'from', value)
+                      }
+                      placeholder='gpt-3.5-turbo'
+                      emptyText='No matching items'
+                      allowCustomValue
+                      disabled={props.disabled}
+                      aria-label={t('Request Model Name')}
+                    />
+                    <ComboboxInput
+                      id={rowInputId(row.id, 'to')}
+                      options={targetOptions}
+                      value={row.to}
+                      onValueChange={(value) =>
+                        handleRowChange(row.id, 'to', value)
+                      }
+                      placeholder='gpt-3.5-turbo-0125'
+                      emptyText='No matching items'
+                      allowCustomValue
+                      disabled={props.disabled}
+                      aria-label={t('Upstream Model Name')}
+                    />
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='icon'
+                      onClick={() => handleDeleteRow(row.id)}
+                      disabled={props.disabled}
+                      className='h-10 w-10'
+                      aria-label={t('Delete mapping')}
+                    >
+                      <Trash2 className='h-4 w-4' aria-hidden='true' />
+                    </Button>
+                  </div>
+                )
+              })}
               {visibleRows.length === 0 && (
                 <p className='text-muted-foreground py-3 text-center text-sm'>
                   {t('No matching items')}
@@ -536,7 +634,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         <TabsContent value='json' className='space-y-2'>
           <p className='text-muted-foreground text-sm'>
             {t(
-              'JSON keys are request model names; values are upstream model names.'
+              'JSON keys are request model names; values are an upstream model name or an array of candidate model names.'
             )}
           </p>
           <JsonCodeEditor
