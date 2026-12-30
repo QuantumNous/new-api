@@ -394,8 +394,11 @@ func migrateDB() error {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {
 			return err
 		}
+		if err := ensureUserGroupRatioOverrideTableSQLite(); err != nil {
+			return err
+		}
 	} else {
-		if err := DB.AutoMigrate(&SubscriptionPlan{}); err != nil {
+		if err := DB.AutoMigrate(&SubscriptionPlan{}, &UserGroupRatioOverride{}); err != nil {
 			return err
 		}
 	}

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"maps"
 	"strconv"
 	"strings"
@@ -303,19 +304,76 @@ func UpdateOption(key string, value string) error {
 		return err
 	}
 	// Save to database first
-	option := Option{
-		Key: key,
+	var touched []string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		previous, err := saveOption(tx, key, value)
+		if err != nil {
+			return err
+		}
+		if key != "GroupRatio" {
+			return nil
+		}
+		touched, err = syncGroupRatioOverrides(tx, previous, value)
+		return err
+	})
+	if err != nil {
+		return err
 	}
-	// https://gorm.io/docs/update.html#Save-All-Fields
-	DB.FirstOrCreate(&option, Option{Key: key})
-	option.Value = value
-	// Save is a combination function.
-	// If save value does not contain primary key, it will execute Create,
-	// otherwise it will execute Update (with all fields).
-	DB.Save(&option)
+	invalidateUserGroupRatioOverrideGroups(touched)
 	BumpSyncTopic(SyncTopicOptions)
 	// Update OptionMap
 	return updateOptionMap(key, value)
+}
+
+func saveOption(tx *gorm.DB, key, value string) (string, error) {
+	option := Option{Key: key}
+	if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+		return "", err
+	}
+	previous := option.Value
+	option.Value = value
+	return previous, tx.Save(&option).Error
+}
+
+func syncGroupRatioOverrides(tx *gorm.DB, previousValue, nextValue string) ([]string, error) {
+	previous, previousOK := parseGroupRatioMap(previousValue)
+	next, nextOK := parseGroupRatioMap(nextValue)
+	if !previousOK || !nextOK {
+		return nil, nil
+	}
+	removed := make([]string, 0)
+	for group := range previous {
+		if _, ok := next[group]; !ok {
+			removed = append(removed, group)
+		}
+	}
+	added := make([]string, 0)
+	for group := range next {
+		if _, ok := previous[group]; !ok {
+			added = append(added, group)
+		}
+	}
+	if len(removed) == 1 && len(added) == 1 {
+		if err := migrateUserGroupRatioOverrides(tx, removed[0], added[0]); err != nil {
+			return nil, err
+		}
+		return []string{removed[0], added[0]}, nil
+	}
+	if err := DeleteUserGroupRatioOverridesForGroups(tx, removed); err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
+func parseGroupRatioMap(value string) (map[string]float64, bool) {
+	if strings.TrimSpace(value) == "" {
+		return map[string]float64{}, true
+	}
+	parsed := make(map[string]float64)
+	if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+		return nil, false
+	}
+	return parsed, true
 }
 
 // UpdateOptionsBulk persists multiple key/value pairs in a single database
