@@ -85,7 +85,8 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
   const shared =
     scoped &&
     props.hasModelPrice &&
-    (!props.ordinaryPricing || (!usesExpression && inherited.length > 0))
+    inherited.length > 0 &&
+    (!props.ordinaryPricing || !usesExpression)
   const ordinaryActive = Boolean(props.ordinaryChannelIds?.length)
   const initial =
     scoped && !shared && active.length && !props.configuringOrdinary
@@ -98,13 +99,32 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
     ordinaryActive ||
     shared ||
     !active.length ||
-    otherOpen ||
+    (otherOpen && props.hasModelPrice) ||
     props.configuringOrdinary
   const visible = shared ? active.filter((v) => !inherited.includes(v)) : active
+  const soleInherited =
+    shared && (usesExpression || !ordinaryActive) && active.length === 1
+      ? inherited[0]
+      : undefined
+  // The model tab already represents the sole inherited provider. An
+  // unbound provider should only take space when it has a price to manage.
+  const alternatives = props.variants.filter(
+    (v) =>
+      v !== soleInherited &&
+      (v.channel_ids?.length ||
+        v.configured ||
+        (!ordinaryActive && !active.length))
+  )
   const showOthers =
-    scoped && (visible.length !== props.variants.length || !ordinaryActive)
-  const choices = scoped && !otherOpen ? visible : props.variants
-  const current = props.variants.find((v) => v.plugin_key === selected)
+    scoped &&
+    (alternatives.length > visible.length ||
+      (!ordinaryActive && !shared && props.hasModelPrice && active.length > 0))
+  let choices = props.variants
+  if (scoped) choices = otherOpen ? alternatives : visible
+  const current =
+    selected === '__model__'
+      ? soleInherited
+      : props.variants.find((v) => v.plugin_key === selected)
   const sharedIds = new Set(inherited.flatMap((v) => v.channel_ids ?? []))
   if (!usesExpression) {
     for (const id of props.ordinaryChannelIds ?? []) sharedIds.add(id)
@@ -118,7 +138,9 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
     .filter((v) => v.channel_ids?.length && v.issue)
     .map((v) => v.plugin_name)
   if (ordinaryActive && !props.ordinaryPriced) missing.push(t('Ordinary price'))
-  const modelLabel = shared ? t('Shared price') : t('Ordinary price')
+  const modelLabel =
+    soleInherited?.plugin_name ??
+    (shared ? t('Shared price') : t('Ordinary price'))
   const showTabs =
     !scoped ||
     choices.length + Number(showModel) > 1 ||
@@ -142,7 +164,12 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
     return props.modelExpression === variant.effective && !variant.compatible
   })
 
-  if (props.variants.length === 0) return props.children
+  if (
+    !props.variants.length ||
+    (scoped && !active.length && !alternatives.length)
+  ) {
+    return props.children
+  }
 
   return (
     <Tabs
@@ -164,10 +191,7 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
                 />
               )}
               <span className='break-all'>
-                {current?.plugin_name ??
-                  (shared && selected === '__model__'
-                    ? t('Shared price')
-                    : t('Ordinary price'))}
+                {current?.plugin_name ?? modelLabel}
               </span>
               <span className='text-muted-foreground text-xs font-normal'>
                 {ids.length
@@ -224,7 +248,7 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
           )}
           {!props.ordinaryPricing &&
             props.onConfigureOrdinaryPricing &&
-            (!scoped || ordinaryActive || otherOpen) && (
+            (!scoped || ordinaryActive) && (
               <TabsTrigger value='__ordinary__' className='flex-none'>
                 {t('Ordinary price')}
               </TabsTrigger>

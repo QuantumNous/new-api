@@ -308,11 +308,14 @@ export const ModelPricingEditorPanel = forwardRef<
     pluginVariants?.find(
       (variant) => !variant.stale && variant.channel_ids?.length
     )
+  // A catalog schema may belong to an unbound provider. Once the server
+  // supplies channel bindings, only a serving task can select the editor.
   const taskUsageSchema =
-    primary?.usage_schema ??
-    usageSchema ??
-    pluginVariants?.find((variant) => !variant.stale)?.usage_schema ??
-    pricingModel?.billing_usage_schema
+    pricingEntry?.ordinary_channel_ids !== undefined
+      ? primary?.usage_schema
+      : (usageSchema ??
+        pluginVariants?.find((variant) => !variant.stale)?.usage_schema ??
+        pricingModel?.billing_usage_schema)
   const taskUsageExamples =
     primary?.usage_examples ??
     pricingModel?.billing_usage_examples ??

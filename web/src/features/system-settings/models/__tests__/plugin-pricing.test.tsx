@@ -694,8 +694,9 @@ const imageProvider: ModelPricingPluginVariant = {
 
 it('opens the only active provider directly and saves no model price until one is entered', async () => {
   const user = userEvent.setup()
+  const idle = 'tier("base", u("images_large") * 0.5)'
   const { ref } = renderEditor(
-    { name: 'image-v1' },
+    { name: 'image-v1', pluginBillingExpr: { idle } },
     [
       imageProvider,
       {
@@ -703,6 +704,7 @@ it('opens the only active provider directly and saves no model price until one i
         plugin_key: 'idle',
         plugin_name: 'Dormant',
         channel_ids: [],
+        configured: idle,
       },
     ],
     vi.fn(),
@@ -718,7 +720,9 @@ it('opens the only active provider directly and saves no model price until one i
   expect(amount).toHaveValue('')
   const original = await ref.current?.commitDraft()
   if (!original) throw new Error('Missing price draft')
-  expect(pricingFromDraft(original)).toEqual({})
+  expect(pricingFromDraft(original)).toEqual({
+    'billing_setting.plugin_billing_expr': { idle },
+  })
   await user.type(amount, '1')
   await user.clear(amount)
   expect(await ref.current?.commitDraft()).toBeNull()
@@ -726,12 +730,14 @@ it('opens the only active provider directly and saves no model price until one i
   await user.type(screen.getByRole('textbox', { name: 'images_small' }), '0.3')
   await user.click(screen.getByRole('button', { name: 'Other prices' }))
   expect(screen.getByRole('tab', { name: 'Dormant' })).toBeVisible()
-  await user.click(screen.getByRole('tab', { name: 'Ordinary price' }))
+  expect(screen.queryByRole('tab', { name: 'Ordinary price' })).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'Dormant' }))
   await user.click(screen.getByRole('tab', { name: 'Example Images' }))
   const changed = await ref.current?.commitDraft()
   if (!changed) throw new Error('Missing price draft')
   expect(pricingFromDraft(changed)).toEqual({
     'billing_setting.plugin_billing_expr': {
+      idle,
       images: 'tier("base", u("images_large") * 0.6 + u("images_small") * 0.3)',
     },
   })
@@ -739,6 +745,7 @@ it('opens the only active provider directly and saves no model price until one i
   expect(JSON.parse(options['billing_setting.billing_mode'])).toEqual({})
   expect(JSON.parse(options['billing_setting.billing_expr'])).toEqual({})
   expect(JSON.parse(options['billing_setting.plugin_billing_expr'])).toEqual({
+    'idle::image-v1': idle,
     'images::image-v1': changed?.pluginBillingExpr?.images,
   })
 })
@@ -804,6 +811,11 @@ it('keeps an inherited task price until an ordinary rate is entered explicitly',
   )
   expect(screen.getByRole('textbox', { name: 'images_large' })).toHaveValue(
     '0.5'
+  )
+  expect(screen.queryByRole('button', { name: 'Other prices' })).toBeNull()
+  expect(screen.getByRole('tab', { name: 'Example Images' })).toHaveAttribute(
+    'aria-selected',
+    'true'
   )
   await user.click(screen.getByRole('tab', { name: 'Ordinary price' }))
   await user.click(
@@ -913,4 +925,73 @@ it('opens the shared per-request price when it already covers every active task 
   expect(pricingFromDraft(draft, { ModelPrice: 0.25 })).toEqual({
     ModelPrice: 0.25,
   })
+})
+
+it('shows only the active image rate for an image-only model with no alternative prices', async () => {
+  const { ref } = renderEditor(
+    { name: 'picture' },
+    [imageProvider],
+    vi.fn(),
+    []
+  )
+  expect(screen.getByRole('textbox', { name: 'images_large' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Other prices' })).toBeNull()
+  expect(screen.queryByRole('tab', { name: 'Ordinary price' })).toBeNull()
+  const draft = await ref.current?.commitDraft()
+  expect(draft && pricingFromDraft(draft)).toEqual({})
+})
+
+it('shows the provider for a sole inherited image rate and keeps it at model level', async () => {
+  const expression =
+    'tier("base", u("images_large") * 0.6 + u("images_small") * 0.3)'
+  const { ref } = renderEditor(
+    { name: 'picture', billingMode: 'tiered_expr', billingExpr: expression },
+    [
+      {
+        ...imageProvider,
+        issue: undefined,
+        effective: expression,
+        compatible: true,
+        price_model: 'picture',
+        price_source: 'model',
+      },
+      {
+        ...imageProvider,
+        plugin_key: 'idle',
+        plugin_name: 'Unused',
+        channel_ids: [],
+      },
+    ],
+    vi.fn(),
+    []
+  )
+  expect(screen.getByRole('textbox', { name: 'images_large' })).toHaveValue(
+    '0.6'
+  )
+  expect(screen.getByText('Example Images')).toBeVisible()
+  expect(screen.queryByText('Shared price')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Other prices' })).toBeNull()
+  expect(screen.queryByRole('tab', { name: 'Ordinary price' })).toBeNull()
+  const original = {
+    'billing_setting.billing_mode': 'tiered_expr',
+    'billing_setting.billing_expr': expression,
+  }
+  const draft = await ref.current?.commitDraft()
+  expect(draft && pricingFromDraft(draft, original)).toEqual(original)
+})
+
+it('keeps the ordinary token editor when an inactive provider has no usage fields', async () => {
+  renderEditor(
+    { name: 'text' },
+    [{ ...imageProvider, channel_ids: [], usage_schema: {} }],
+    vi.fn(),
+    [17]
+  )
+  expect(screen.getByRole('textbox', { name: 'Input price' })).toBeVisible()
+  expect(screen.queryByText('Missing prices for Example Images')).toBeNull()
+  expect(
+    screen.queryByText(
+      'All combinations are priced at zero. Matching requests will be billed as free.'
+    )
+  ).toBeNull()
 })

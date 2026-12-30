@@ -135,6 +135,8 @@ export type TaskPluginOption = {
   balance?: boolean
   /** The client paths of the plugin's relay routes. */
   relayPaths?: string[] | null
+  /** Models bound to the image-generation task protocol. */
+  imageGenerationModels?: string[] | null
   /** The relay routes a channel of the plugin can switch on or off. */
   relayRoutes?: PluginRelayRoute[] | null
   /** A channel of the plugin can serve the Responses WebSocket. */
