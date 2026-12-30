@@ -172,6 +172,57 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	return quota, nil
 }
 
+// ReserveRealtimeAudioInput covers the cumulative input audio tokens of an
+// input-only stream before forwarding the next frame. ReserveBeforeSubmit
+// checks even trusted wallets and reserves only the increase over prior frames.
+func ReserveRealtimeAudioInput(info *relaycommon.RelayInfo, tokens int) error {
+	if info == nil || tokens < 0 || tokens > common.MaxQuota {
+		return errors.New("invalid realtime audio input")
+	}
+	if info.RealtimeCommitUnknown {
+		return model.ErrSettlementCommitUnknown
+	}
+	if tokens == 0 || info.PriceData.FreeModel {
+		return nil
+	}
+
+	// Match PostWssConsumeQuota: Realtime expressions receive total input
+	// as P and Len, whereas ratio pricing uses the audio token breakdown.
+	tiered, quota, result := TryTieredSettle(info, billingexpr.TokenParams{
+		P:   float64(tokens),
+		Len: float64(tokens),
+	})
+	if !tiered {
+		var clamp *common.QuotaClamp
+		quota, clamp = calculateAudioQuota(QuotaInfo{
+			InputDetails: TokenDetails{AudioTokens: tokens},
+			ModelName:    info.GetBillingModelName(),
+			UsePrice:     info.PriceData.UsePrice,
+			ModelPrice:   info.PriceData.ModelPrice,
+			ModelRatio:   info.PriceData.ModelRatio,
+			GroupRatio:   info.PriceData.GroupRatioInfo.GroupRatio,
+		})
+		noteQuotaClamp(info, clamp)
+	} else if result == nil {
+		// Settlement can retain the existing reservation on an expression
+		// error, but it cannot authorize additional audio at that price.
+		return errors.New("cannot price realtime audio input")
+	}
+	if info.QuotaClamp != nil {
+		return info.QuotaClamp
+	}
+	if quota < 0 || quota > common.MaxQuota {
+		return errors.New("realtime charges exceed the request quota limit")
+	}
+	if quota == 0 {
+		return nil
+	}
+	if info.Billing == nil {
+		return errors.New("realtime audio input requires a billing session")
+	}
+	return info.Billing.ReserveBeforeSubmit(quota)
+}
+
 // PostWssConsumeQuota 结算 Realtime 会话。会话可以只产生输入用量，
 // 与通过 WebSocket 传输的单次 Responses 生成请求分开处理。
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,

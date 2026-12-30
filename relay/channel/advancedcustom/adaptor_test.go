@@ -17,6 +17,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -1267,6 +1268,10 @@ func TestFunASRRealtime(t *testing.T) {
 		require.Error(t, cfg.Validate())
 	}
 	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}})
+	budget := &funASRTestBudget{limit: 2}
+	info.Billing = budget
+	info.PriceData.ModelRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
 	info.RelayMode = relayconstant.RelayModeRealtime
 	info.RequestURLPath = route.IncomingPath
 	c := advancedCustomGinContext(route.IncomingPath)
@@ -1344,6 +1349,7 @@ func TestFunASRRealtime(t *testing.T) {
 	send(upstream, `{"is_final":true,"is_end":true}`)
 	assert.JSONEq(t, `{"type":"funasr.transcription.done","segments":2}`, string(read(client, websocket.TextMessage)))
 	u := (<-done).(*dto.RealtimeUsage)
+	assert.Equal(t, []int{1, 2}, budget.attempts)
 	assert.Equal(t, 2, u.TotalTokens)
 	assert.Equal(t, 2, u.InputTokenDetails.AudioTokens)
 }
@@ -1367,4 +1373,67 @@ func TestFunASRRejectsInvalidInput(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, done)
 	}
+}
+
+type funASRTestBudget struct {
+	relaycommon.BillingSettler
+	limit    int
+	attempts []int
+}
+
+func (b *funASRTestBudget) GetPreConsumedQuota() int { return 0 }
+func (b *funASRTestBudget) ReserveBeforeSubmit(target int) error {
+	b.attempts = append(b.attempts, target)
+	if target > b.limit {
+		return fmt.Errorf("quota exhausted")
+	}
+	return nil
+}
+
+func TestFunASRStopsBeforeForwardingUnfundedAudio(t *testing.T) {
+	// The first 60 ms were already forwarded. The next whole frame or a
+	// 12 ms tail crosses the remaining budget, even with a fractional rate.
+	for _, commit := range []bool{false, true} {
+		budget := &funASRTestBudget{limit: 1}
+		info := advancedCustomRelayInfo(nil)
+		info.Billing = budget
+		info.PriceData.ModelRatio = 0.75
+		info.PriceData.GroupRatioInfo.GroupRatio = 1
+		stream := funASRStream{sent: 2880}
+		audio := base64.StdEncoding.EncodeToString(make([]byte, 2880))
+		raw := []byte(`{"type":"input_audio_buffer.append","audio":"` + audio + `"}`)
+		if commit {
+			stream.pending = make([]byte, 576)
+			raw = []byte(`{"type":"input_audio_buffer.commit"}`)
+		}
+		require.ErrorIs(t, stream.audio(info, raw), errFunASRQuota)
+		assert.Equal(t, 1, stream.usage().InputTokens)
+		assert.False(t, stream.committed)
+		assert.Equal(t, []int{2}, budget.attempts)
+	}
+}
+
+func TestFunASRReservesExpensivePrefixBeforeVolumeDiscount(t *testing.T) {
+	// One append covers two 60 ms frames. The first frame costs 5 quota
+	// units (1 token), but both cost only 3 (3 tokens at a lower rate).
+	const expr = `len < 2 ? tier("short", p * 5) : tier("long", p)`
+	budget := &funASRTestBudget{limit: 3}
+	info := advancedCustomRelayInfo(nil)
+	info.Billing = budget
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+		BillingMode:  "tiered_expr",
+		ExprString:   expr,
+		ExprHash:     billingexpr.ExprHashString(expr),
+		QuotaPerUnit: 1_000_000,
+		GroupRatio:   1,
+	}
+	raw := mustAdvancedCustomRawMessage(t, map[string]any{
+		"type":  dto.RealtimeEventInputAudioBufferAppend,
+		"audio": base64.StdEncoding.EncodeToString(make([]byte, 2*funASRFrame)),
+	})
+	var stream funASRStream
+	require.ErrorIs(t, stream.audio(info, raw), errFunASRQuota)
+	assert.Equal(t, []int{5}, budget.attempts)
+	assert.Zero(t, stream.sent)
+	assert.Zero(t, stream.usage().InputTokens)
 }

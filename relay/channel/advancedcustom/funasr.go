@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
@@ -50,9 +51,12 @@ func sendFunASR(ws *websocket.Conn, event map[string]any) error {
 	return writeFunASR(ws, websocket.TextMessage, data)
 }
 
-var errFunASRWrite = errors.New("could not send audio to FunASR")
+var (
+	errFunASRWrite = errors.New("could not send audio to FunASR")
+	errFunASRQuota = errors.New("cannot reserve quota for more audio")
+)
 
-func (s *funASRStream) audio(target *websocket.Conn, raw []byte) error {
+func (s *funASRStream) audio(info *relaycommon.RelayInfo, raw []byte) error {
 	var event struct {
 		Type  string `json:"type"`
 		Audio string `json:"audio"`
@@ -69,8 +73,22 @@ func (s *funASRStream) audio(target *websocket.Conn, raw []byte) error {
 		s.signal = s.signal || len(bytes.Trim(pcm, "\x00")) != 0
 		// Client events need not line up with the 60 ms frames used for VAD.
 		data := append(s.pending, pcm...)
+		// Reserve the cumulative amount before forwarding. A tiered rate
+		// can drop at a threshold, so cover each possible prefix if a write
+		// fails. Other rates need only one reservation per append.
+		tiered := info.TieredBillingSnapshot != nil
+		if n := len(data) / funASRFrame * funASRFrame; n > 0 && !tiered {
+			if err := service.ReserveRealtimeAudioInput(info, funASRTokens(s.sent+n)); err != nil {
+				return errFunASRQuota
+			}
+		}
 		for len(data) >= funASRFrame {
-			if err := writeFunASR(target, websocket.BinaryMessage, data[:funASRFrame]); err != nil {
+			if tiered {
+				if err := service.ReserveRealtimeAudioInput(info, funASRTokens(s.sent+funASRFrame)); err != nil {
+					return errFunASRQuota
+				}
+			}
+			if err := writeFunASR(info.TargetWs, websocket.BinaryMessage, data[:funASRFrame]); err != nil {
 				return errFunASRWrite
 			}
 			s.sent += funASRFrame
@@ -83,14 +101,17 @@ func (s *funASRStream) audio(target *websocket.Conn, raw []byte) error {
 			return errors.New("empty audio buffer")
 		}
 		if len(s.pending) > 0 {
-			if err := writeFunASR(target, websocket.BinaryMessage, s.pending); err != nil {
+			if err := service.ReserveRealtimeAudioInput(info, funASRTokens(s.sent+len(s.pending))); err != nil {
+				return errFunASRQuota
+			}
+			if err := writeFunASR(info.TargetWs, websocket.BinaryMessage, s.pending); err != nil {
 				return errFunASRWrite
 			}
 			s.sent += len(s.pending)
 			s.pending = nil
 		}
 		s.committed = true
-		if err := sendFunASR(target, map[string]any{"is_speaking": false, "is_end": true}); err != nil {
+		if err := sendFunASR(info.TargetWs, map[string]any{"is_speaking": false, "is_end": true}); err != nil {
 			return errFunASRWrite
 		}
 		return nil
@@ -160,12 +181,18 @@ func (s *funASRStream) result(client *websocket.Conn, raw []byte) (bool, error) 
 
 // Apply the gateway's input audio rate (100 tokens per 0.06 minutes)
 // once across the stream. Rounding each append makes usage depend on framing.
-func (s *funASRStream) usage() *dto.RealtimeUsage {
+func funASRTokens(sent int) int {
 	const bytesPerToken = funASRRate * 2 * 36 / 1000
-	tokens := s.sent / bytesPerToken
-	if s.sent > 0 {
-		tokens = max(1, tokens)
+	if sent == 0 {
+		return 0
 	}
+	return max(1, sent/bytesPerToken)
+}
+
+// Return only the frames that made it upstream. Final settlement reconciles
+// these totals with the reservation, including after a failed write.
+func (s *funASRStream) usage() *dto.RealtimeUsage {
+	tokens := funASRTokens(s.sent)
 	u := &dto.RealtimeUsage{InputTokens: tokens, TotalTokens: tokens}
 	u.InputTokenDetails.AudioTokens = tokens
 	return u
@@ -243,8 +270,10 @@ func relayFunASR(c *gin.Context, info *relaycommon.RelayInfo) (*dto.RealtimeUsag
 			}
 			idle.Reset(time.Minute)
 			if m.from == client {
-				if err := s.audio(target, m.data); err != nil {
-					if errors.Is(err, errFunASRWrite) {
+				if err := s.audio(info, m.data); err != nil {
+					if errors.Is(err, errFunASRQuota) {
+						fail("insufficient_quota", err.Error())
+					} else if errors.Is(err, errFunASRWrite) {
 						fail("upstream_error", errFunASRWrite.Error())
 					} else {
 						fail("invalid_audio", err.Error())
