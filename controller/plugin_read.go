@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/providerplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -188,7 +189,16 @@ func pluginReadScope(pinned jsplugin.PinnedRoute, params map[string]string, grou
 				continue
 			}
 			eligible[ability.Group] = true
-			if route.Source != "models" || !policy.allows(ability.Model) {
+			if route.Source != "models" {
+				continue
+			}
+			priced := policy.acceptUnsetPrice || helper.HasModelBillingConfig(ability.Model)
+			if plugin.Meta.HasTaskPart() && !policy.acceptUnsetPrice {
+				if served, declared, ok := model.ResolveTaskPluginModel(pinned.Generation, ability.Model, plugin.Meta.Models); ok {
+					priced = model.ProviderTaskPriced(plugin, served, declared) || plugin.Meta.RelaysModel(served) && helper.HasModelBillingConfig(served)
+				}
+			}
+			if !policy.allows(ability.Model, priced) {
 				continue
 			}
 			_, chat := relay.MatchPathForModel("/v1/chat/completions", ability.Model)

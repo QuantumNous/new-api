@@ -258,11 +258,11 @@ func requestModelListPolicy(c *gin.Context) modelListPolicy {
 	}
 }
 
-func (p modelListPolicy) allows(name string) bool {
+func (p modelListPolicy) allows(name string, priced bool) bool {
 	if p.limited && !p.models[name] && !p.models[ratio_setting.RoutingMatchModelName(name)] {
 		return false
 	}
-	return p.acceptUnsetPrice || helper.HasModelBillingConfig(name)
+	return p.acceptUnsetPrice || priced
 }
 
 func ListModels(c *gin.Context, modelType int) {
@@ -278,8 +278,21 @@ func ListModels(c *gin.Context, modelType int) {
 	}
 	ownerGroups := groups.ownerGroups
 	models := service.GetGroupsEnabledModels(ownerGroups)
+	var prices map[string]bool
+	if !policy.acceptUnsetPrice {
+		pin, _, _ := service.GetChannelConstraints(c).ResolvedPin()
+		prices, err = model.PricedTaskModels(models, ownerGroups, pin.ChannelId)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "get model pricing failed"})
+			return
+		}
+	}
 	for _, modelName := range models {
-		if !policy.allows(modelName) {
+		priced, scoped := prices[modelName]
+		if !scoped && !policy.acceptUnsetPrice {
+			priced = helper.HasModelBillingConfig(modelName)
+		}
+		if !policy.allows(modelName, priced) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)

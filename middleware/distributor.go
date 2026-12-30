@@ -249,13 +249,7 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 		if selected >= 0 {
 			continue
 		}
-		if channel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeNewAPI {
-			if setting.BindsTaskPlugin(candidate.Meta.Key) {
-				selected = index
-			}
-			continue
-		}
-		if slices.Contains(candidate.Meta.ChannelTypes, channel.Type) {
+		if model.ChannelServesTaskPlugin(channel.Type, setting, candidate) {
 			selected = index
 		}
 	}

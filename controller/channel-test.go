@@ -120,12 +120,6 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	// Advanced Custom channel.
 	plugin, bound := service.PluginOfChannel(channel)
 	providerChannel := bound && plugin.Meta.HasProviderPart()
-	if lo.Contains(unsupportedTestChannelTypes, channel.Type) && !providerChannel {
-		channelTypeName := constant.GetChannelTypeName(channel.Type)
-		return testResult{
-			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
-		}
-	}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
@@ -172,6 +166,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		// VolcEngine 图像生成模型
 		if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
 			requestPath = "/v1/images/generations"
+			endpointType = string(constant.EndpointTypeImageGeneration)
 		}
 
 		// responses-only models
@@ -202,6 +197,35 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
 	if isStream && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
+	}
+	// Resolve the same endpoint and binding as distribution, but keep the
+	// administrator's selected channel. Only an image probe can use the task
+	// adapter. Do not turn automatic health checks into new task submissions.
+	endpoint, matched := middleware.LookupTaskPluginEndpoint(jsplugin.DefaultRegistry.Generation(), http.MethodPost, requestPath, testModel)
+	taskImage := false
+	if matched {
+		setting := channel.GetSetting()
+		for _, candidate := range endpoint.Candidates {
+			if !model.ChannelServesTaskPlugin(channel.Type, setting, candidate.Plugin) {
+				continue
+			}
+			if candidate.Protocol != jsplugin.ProtocolOpenAIImage {
+				return testResult{context: c, localErr: errors.New("Channel tests only support synchronous image generation for task endpoints")}
+			}
+			endpoint.Plugin, endpoint.Protocol, endpoint.Operation = candidate.Plugin, candidate.Protocol, candidate.Operation
+			endpoint.Candidates = []jsplugin.ProtocolBinding{candidate}
+			taskImage = true
+			break
+		}
+		if !taskImage {
+			c.Set(jsplugin.ContextKeyRelayEndpoint, endpoint)
+		}
+	}
+	if lo.Contains(unsupportedTestChannelTypes, channel.Type) && !providerChannel && !taskImage {
+		channelTypeName := constant.GetChannelTypeName(channel.Type)
+		return testResult{
+			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
+		}
 	}
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
 
@@ -283,6 +307,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	request := buildTestRequest(testModel, endpointType, channel, isStream)
 
+	if taskImage {
+		image, ok := request.(*dto.ImageRequest)
+		if !ok {
+			return testResult{context: c, localErr: errors.New("The task plugin rejected the channel test request")}
+		}
+		return testTaskImageChannel(c, channel, testUserID, image, endpoint, tik)
+	}
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
 	if err != nil {
@@ -578,6 +609,57 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 }
 
+// testTaskImageChannel submits one image through the real plugin. Only an
+// immediate result can be quoted here: a probe has no persisted task to poll.
+func testTaskImageChannel(c *gin.Context, channel *model.Channel, userID int, image *dto.ImageRequest, endpoint jsplugin.PinnedEndpoint, started time.Time) testResult {
+	image.Model = endpoint.Model
+	// Let the provider choose its supported default resolution.
+	image.Size = ""
+	body, err := common.Marshal(image)
+	if err != nil {
+		return testResult{context: c, localErr: err}
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	c.Request.ContentLength = int64(len(body))
+	defer common.CleanupBodyStorage(c)
+	c.Set(jsplugin.ContextKeyPinnedEndpoint, endpoint)
+	middleware.PrepareTaskPluginEndpoint()(c)
+	if c.IsAborted() {
+		return testResult{context: c, localErr: errors.New("The task plugin rejected the channel test request")}
+	}
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
+	if err != nil {
+		return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeGenRelayInfoFailed)}
+	}
+	info.IsChannelTest = true
+	info.Action = c.GetString("task_action")
+	result, taskErr := relay.RelayTaskSubmit(c, info)
+	if taskErr != nil {
+		err = errors.New(taskErr.Message)
+		if taskErr.Message == "" {
+			err = errors.New(taskErr.Code)
+		}
+		return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCode(taskErr.Code), types.ErrOptionWithStatusCode(taskErr.StatusCode))}
+	}
+	if result.Immediate == nil {
+		return testResult{context: c, localErr: errors.New("Channel tests only support synchronous image generation for task endpoints")}
+	}
+	if result.Immediate.Status != model.TaskStatusSuccess {
+		return testResult{context: c, localErr: errors.New("Image generation failed during the channel test")}
+	}
+	model.RecordConsumeLog(c, userID, model.RecordConsumeLogParams{
+		ChannelId:      channel.Id,
+		ModelName:      info.OriginModelName,
+		TokenName:      "Model test",
+		Quota:          result.Quota,
+		Content:        []*common.Message{common.NewMessage("Model test")},
+		UseTimeSeconds: int(time.Since(started).Seconds()),
+		Group:          info.UsingGroup,
+		Other:          service.TaskConsumptionOther(c, info, nil),
+	})
+	return testResult{context: c}
+}
+
 func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Request) error {
 	if info == nil {
 		return nil
@@ -617,6 +699,7 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData,
 func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage, tieredResult *billingexpr.TieredResult) *model.LogOther {
 	other := service.GenerateTextOtherInfo(c, info, priceData.ModelRatio, priceData.GroupRatioInfo.GroupRatio, priceData.CompletionRatio,
 		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
+	other.SetPublic("is_channel_test", true)
 	if tieredResult != nil {
 		service.InjectTieredBillingInfo(other, info, tieredResult)
 	}
