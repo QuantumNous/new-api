@@ -49,7 +49,7 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 	if fromID && !dto.IsRemoteMediaURI(passed) {
 		return dto.GeminiPart{}, fmt.Errorf("%w: resolve file_id (OpenAI Files API id) to file_data or a media URI before Gemini conversion", types.ErrInvalidMediaInput)
 	}
-	if dto.IsRemoteMediaURI(passed) {
+	if (fromID || part.Type == dto.ContentTypeVideoUrl) && dto.IsRemoteMediaURI(passed) {
 		uri, err := url.Parse(passed)
 		if err != nil || uri.Hostname() == "" || uri.User != nil || (uri.Scheme == "gs" && len(uri.Path) < 2) {
 			return dto.GeminiPart{}, fmt.Errorf("%w: invalid media URI", types.ErrInvalidMediaInput)
@@ -65,15 +65,14 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 	}
 
 	mimeType := strings.TrimSpace(file.Format)
-	if mimeType == "" {
+	if mimeType == "" && (fromID || part.Type == dto.ContentTypeVideoUrl || strings.HasPrefix(passed, "data:")) {
 		mimeType = mimeTypeFromMediaRef(passed)
 	}
 	mimeType = strings.ToLower(mimeType)
 
-	// Keep ordinary video_url inputs inline. HTTPS file_data with a known
-	// MIME type already used fileData on Gemini and Vertex.
-	remote := fromID || strings.HasPrefix(passed, "gs://") || isGeminiFilesAPIURL(passed) ||
-		(part.Type == dto.ContentTypeFile && strings.HasPrefix(passed, "https://") && mimeType != "")
+	// URL-valued file_data follows the same inline path as other file_data.
+	remote := fromID || (part.Type == dto.ContentTypeVideoUrl &&
+		(strings.HasPrefix(passed, "gs://") || isGeminiFilesAPIURL(passed)))
 	var data string
 	if !remote {
 		source := types.NewFileSourceFromData(passed, mimeType)

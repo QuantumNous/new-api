@@ -279,6 +279,34 @@ func TestParseMessageFileMapKeepsVideoMetadata(t *testing.T) {
 	assert.JSONEq(t, `{"start_offset":"1s","fps":2}`, string(mf.VideoMetadata))
 }
 
+func TestChatGeminiFileDataURLStaysInline(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"messages":[{"role":"user","content":[
+		{"type":"file","file":{"filename":"clip.mp4","file_data":"https://example.org/clip.mp4"}},
+		{"type":"file","file":{"file_data":"https://example.org/ignored.mp4"}},
+		{"type":"file","file":{"file_id":"gs://bucket/clip.mp4","filename":"clip.mp4","file_data":"https://example.org/ignored.mp4"}}
+	]}]}`, &req))
+	meta, err := req.GetGeminiTokenCountMeta()
+	require.NoError(t, err)
+	require.Len(t, meta.Files, 2)
+	assert.Nil(t, meta.Files[1].Source)
+	require.NotNil(t, meta.Files[0].Source)
+	assert.Equal(t, "https://example.org/clip.mp4", meta.Files[0].Source.GetIdentifier())
+	relaymedia.SetMediaResolver(relaymedia.MediaResolver{GetBase64Data: func(_ context.Context, source types.FileSource, _ ...string) (string, string, error) {
+		assert.Equal(t, "https://example.org/clip.mp4", source.GetIdentifier())
+		return "YWJj", "video/webm", nil
+	}})
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+	out, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
+	require.NoError(t, err)
+	require.Len(t, out.Contents, 1)
+	require.Len(t, out.Contents[0].Parts, 2)
+	assert.Equal(t, &dto.GeminiFileData{FileUri: "gs://bucket/clip.mp4", MimeType: "video/mp4"}, out.Contents[0].Parts[1].FileData)
+	part := out.Contents[0].Parts[0]
+	assert.Nil(t, part.FileData)
+	assert.Equal(t, &dto.GeminiInlineData{Data: "YWJj", MimeType: "video/webm"}, part.InlineData)
+}
+
 func TestChatGeminiVideoParts(t *testing.T) {
 	var req dto.GeneralOpenAIRequest
 	require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gemini-3-flash-preview","messages":[{"role":"user","content":[
@@ -317,6 +345,8 @@ func TestChatGeminiVideoParts(t *testing.T) {
 	files := meta.Files
 	assert.Nil(t, req.Messages[0].ParseContent()[0].ToFileSource(), "other channels must not download file_id")
 	require.Len(t, files, 5)
+	assert.IsType(t, &types.URLSource{}, files[3].Source)
+	assert.IsType(t, &types.URLSource{}, files[4].Source)
 	for _, f := range files {
 		assert.Equal(t, types.FileTypeVideo, f.FileType)
 	}

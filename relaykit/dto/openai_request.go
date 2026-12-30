@@ -820,7 +820,17 @@ func (m Message) WithGeminiMedia() (Message, error) {
 			if _, wrong := file["videoMetadata"]; wrong {
 				return m, fmt.Errorf("%w: use file.video_metadata instead of file.videoMetadata", types.ErrInvalidMediaInput)
 			}
-			view[i] = MediaContent{Type: kind, File: ParseMessageFileMap(file)}
+			parsed := ParseMessageFileMap(file)
+			if parsed != nil && IsRemoteMediaURI(parsed.FileData) {
+				// Keep the shared Chat parser's filename requirement and file_id
+				// precedence for legacy URL-valued file_data.
+				if _, hasID := file["file_id"].(string); hasID {
+					parsed.FileData = ""
+				} else if _, named := file["filename"].(string); !named {
+					continue
+				}
+			}
+			view[i] = MediaContent{Type: kind, File: parsed}
 		} else {
 			address, _ := part["video_url"].(string)
 			view[i] = MediaContent{Type: kind, VideoUrl: &MessageVideoUrl{
