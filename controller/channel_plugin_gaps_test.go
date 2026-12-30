@@ -451,17 +451,15 @@ func TestGapsProviderTestEndpoint(t *testing.T) {
 		requestPath  string
 		model        string
 		wantEndpoint constant.EndpointType
-		wantOK       bool
 	}{
-		{"the default endpoint is served", routes(route("/v1/chat/completions"), route("/v1/messages")), "/v1/chat/completions", "m", "", false},
-		{"only Anthropic Messages is served", routes(route("/v1/messages")), "/v1/chat/completions", "claude-x", constant.EndpointTypeAnthropic, true},
-		{"a Gemini route with the model in its path", routes(route("/v1beta/models/{model}:generateContent")), "/v1/chat/completions", "gemini-x", constant.EndpointTypeGemini, true},
-		{"the default endpoint serves other models only", routes(route("/v1/chat/completions", "other"), route("/v1/messages")), "/v1/chat/completions", "claude-x", constant.EndpointTypeAnthropic, true},
-		{"no test endpoint is served", routes(route("/v1/videos")), "/v1/chat/completions", "m", "", false},
+		{"the default endpoint is served", routes(route("/v1/chat/completions"), route("/v1/messages")), "/v1/chat/completions", "m", constant.EndpointTypeOpenAI},
+		{"only Anthropic Messages is served", routes(route("/v1/messages")), "/v1/chat/completions", "claude-x", constant.EndpointTypeAnthropic},
+		{"a Gemini route with the model in its path", routes(route("/v1beta/models/{model}:generateContent")), "/v1/chat/completions", "gemini-x", constant.EndpointTypeGemini},
+		{"the default endpoint serves other models only", routes(route("/v1/chat/completions", "other"), route("/v1/messages")), "/v1/chat/completions", "claude-x", constant.EndpointTypeAnthropic},
+		{"no test endpoint is served", routes(route("/v1/videos")), "/v1/chat/completions", "m", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			endpoint, ok := providerTestEndpoint(tc.meta, nil, tc.requestPath, tc.model)
-			assert.Equal(t, tc.wantOK, ok)
+			endpoint := providerTestEndpoint(dto.AdvancedCustomConfig{Routes: tc.meta.Relay}, tc.requestPath, tc.model)
 			assert.Equal(t, tc.wantEndpoint, endpoint)
 		})
 	}

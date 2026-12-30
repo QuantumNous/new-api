@@ -183,7 +183,6 @@ func pluginReadScope(pinned jsplugin.PinnedRoute, params map[string]string, grou
 			channelModels[name] = true
 		}
 		eligible := make(map[string]bool)
-		relay := dto.AdvancedCustomConfig{Routes: plugin.Meta.ChannelRelayRoutes(other.PluginRoutes)}
 		for _, ability := range abilities[channel.Id] {
 			if !slices.Contains(channelGroups, ability.Group) || !channelModels[ability.Model] {
 				continue
@@ -193,10 +192,10 @@ func pluginReadScope(pinned jsplugin.PinnedRoute, params map[string]string, grou
 				continue
 			}
 			priced := policy.acceptUnsetPrice || helper.HasModelBillingConfig(ability.Model)
-			if plugin.Meta.HasTaskPart() && !policy.acceptUnsetPrice {
-				if served, declared, ok := model.ResolveTaskPluginModel(pinned.Generation, ability.Model, plugin.Meta.Models); ok {
-					priced = model.ProviderTaskPriced(plugin, served, declared) || plugin.Meta.RelaysModel(served) && helper.HasModelBillingConfig(served)
-				}
+			served, declared, known := model.ResolveTaskPluginModel(pinned.Generation, ability.Model, plugin.Meta.Models)
+			relay := dto.AdvancedCustomConfig{Routes: jsplugin.ModelRelayRoutes(plugin.Meta, other.PluginRoutes, ability.Model, declared)}
+			if task, _ := jsplugin.TaskModelBinding(plugin.Meta, declared); known && task && !policy.acceptUnsetPrice {
+				priced = (priced && len(relay.Routes) > 0) || model.ProviderTaskPriced(plugin, served, declared)
 			}
 			if !policy.allows(ability.Model, priced) {
 				continue

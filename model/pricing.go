@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -145,6 +146,48 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 }
 
+// A plugin's task protocols can be absent from its relay routes. Show only
+// model-specific relays alongside an explicitly declared task protocol.
+func (scope *priceScope) pluginEndpointTypes(a AbilityWithChannel, config *dto.AdvancedCustomConfig, fallback []constant.EndpointType) []constant.EndpointType {
+	var endpoints []constant.EndpointType
+	claimed := false
+	for _, p := range scope.plugins {
+		if !slices.Contains(scope.providers[p.Meta.Key].ids, a.ChannelId) {
+			continue
+		}
+		_, explicit := jsplugin.TaskModelBinding(p.Meta, scope.declared)
+		if !explicit {
+			continue
+		}
+		claimed = true
+		for _, claim := range p.Meta.Protocols {
+			if len(claim.Models) > 0 && !slices.Contains(claim.Models, scope.declared) {
+				continue
+			}
+			switch claim.Name {
+			case jsplugin.ProtocolOpenAIImage:
+				endpoints = append(endpoints, constant.EndpointTypeImageGeneration)
+			case "openai_video":
+				endpoints = append(endpoints, constant.EndpointTypeOpenAIVideo)
+			case "openai_responses":
+				endpoints = append(endpoints, constant.EndpointTypeOpenAIResponse)
+			}
+		}
+	}
+	if !claimed {
+		return fallback
+	}
+	if config != nil && slices.Contains(scope.ordinary.ids, a.ChannelId) {
+		for _, route := range config.Routes {
+			if len(route.Models) > 0 {
+				routes := dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}
+				endpoints = append(endpoints, routes.SupportedEndpointTypesForModel(a.Model)...)
+			}
+		}
+	}
+	return endpoints
+}
+
 // pricingUsesRelayRoutes reports a channel type whose endpoints come from its
 // relay routes: Advanced Custom settings, or a task plugin's meta.relay.
 func pricingUsesRelayRoutes(channelType int) bool {
@@ -277,6 +320,9 @@ func updatePricing() {
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
 		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+		if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+			channelTypes = scopes[ability.Model].pluginEndpointTypes(ability, advancedCustomConfigs[ability.ChannelId], channelTypes)
+		}
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))

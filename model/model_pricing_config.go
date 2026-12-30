@@ -574,6 +574,9 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 			usageModel := name
 			if exists {
 				_, usageModel, declared = ResolveTaskPluginModel(generation, name, plugin.Meta.Models)
+				if declared {
+					declared, _ = jsplugin.TaskModelBinding(plugin.Meta, usageModel)
+				}
 			}
 			// An unchanged override stays saveable after its plugin disappears or
 			// stops declaring the model. A sole provider also keeps it after

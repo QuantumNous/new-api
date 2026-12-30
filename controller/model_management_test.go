@@ -2025,3 +2025,142 @@ func TestImagePluginPricingDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+// A mixed provider advertises its whole model catalog. Only selected models
+// have a task submission route. A generic chat route also accepts custom IDs.
+func TestMixedPluginPricingAndChannelTests(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	withSelfUseModeDisabled(t)
+	const source = `
+export const meta = {
+ apiVersion: 1, key: "mixed-probe", name: "Mixed", version: "1.0.0", author: {name:"Test"},
+ models: ["text", "picture", "both", "speech"], fetchMode: "per_task",
+ protocols: [{name: "openai_image", models: ["picture", "both"]}],
+ routes: [{method:"POST", path:"/speech", type:"submit", models:["speech"], decode:"speech",render:"spoken"}],
+ relay: [
+   {incoming_path:"/v1/chat/completions",upstream_path:"/chat",models:["both"]},
+   {incoming_path:"/v1/chat/completions",upstream_path:"/chat"}
+ ],
+ usageProfiles: [{models:["picture","both"],schema:{images:{type:"number",unit:"count",description:{en:"Image generation unit price",zh:"图片生成单价"}}}}]
+};
+export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+"/generate",body:ctx.requestBody}}
+export function parseSubmitResponse(ctx){return {taskId:ctx.publicTaskId,taskData:{},immediate:{status:"SUCCESS"}}}
+export function buildQueryRequest(){return {}}
+export function parseTaskResult(){return {}}
+export function extractUsage(){return {images:1}}
+export const native = {speech(){}, spoken(){}}
+export const protocols = {openai_image:{decodeRequest(ctx){return {kind:"submit",model:ctx.model,action:"text_to_image",requestBody:ctx.body.value}},render(){return {body:{}}}}}
+`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister("mixed-probe")) })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			previousLog, previousExport := common.LogConsumeEnabled, common.DataExportEnabled
+			common.LogConsumeEnabled, common.DataExportEnabled = true, false
+			t.Cleanup(func() {
+				common.LogConsumeEnabled, common.DataExportEnabled = previousLog, previousExport
+				model.InvalidatePricingCache()
+			})
+			require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Token{}, &model.Task{}))
+			require.NoError(t, db.Create(&model.User{Id: 1001, Username: "mixed-test", Group: "default", Status: common.UserStatusEnabled, Quota: 5000000}).Error)
+			service.InitHttpClient()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/chat" {
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+					return
+				}
+				assert.Equal(t, "/generate", r.URL.Path)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			t.Cleanup(server.Close)
+			names := []string{"text", "picture", "both", "speech"}
+			channel := model.Channel{Id: 17, Type: constant.ChannelTypeTaskPlugin, Name: "mixed", Status: common.ChannelStatusEnabled, Models: strings.Join(names, ","), Group: "default", Key: "test", BaseURL: &server.URL}
+			channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "mixed-probe"})
+			require.NoError(t, db.Create(&channel).Error)
+			for _, name := range names {
+				require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: channel.Id, Enabled: true}).Error)
+			}
+			const tokenPrice = `tier("base", p * 2 + c * 4)`
+			const imagePrice = `tier("base", u("images") * 0.6)`
+			snap, err := model.GetModelPricingSnapshot(names)
+			require.NoError(t, err)
+			require.Len(t, snap.Entries, len(names))
+			var changes []model.ModelPricingChange
+			for _, entry := range snap.Entries {
+				rates := model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": tokenPrice}
+				switch entry.ModelName {
+				case "text":
+					assert.Equal(t, []int{17}, entry.OrdinaryChannelIDs)
+					assert.Empty(t, entry.PluginVariants)
+					assert.Empty(t, entry.UsageSchema)
+				case "picture":
+					assert.Empty(t, entry.OrdinaryChannelIDs)
+					require.Len(t, entry.PluginVariants, 1)
+					assert.Equal(t, []int{17}, entry.PluginVariants[0].ChannelIDs)
+					rates["billing_setting.billing_expr"] = imagePrice
+				case "both":
+					assert.Equal(t, []int{17}, entry.OrdinaryChannelIDs)
+					require.Len(t, entry.PluginVariants, 1)
+					assert.Equal(t, []int{17}, entry.PluginVariants[0].ChannelIDs)
+					rates[billing_setting.PluginBillingExprOption] = map[string]any{"mixed-probe": imagePrice}
+				case "speech":
+					assert.Empty(t, entry.OrdinaryChannelIDs)
+					require.Len(t, entry.PluginVariants, 1)
+					continue
+				}
+				changes = append(changes, model.ModelPricingChange{ModelName: entry.ModelName, ExpectedVersion: entry.Version, Pricing: rates})
+			}
+			require.NoError(t, model.UpdateModelPricing(changes))
+			issues, err := model.GetModelPricingIssues("mixed-probe")
+			require.NoError(t, err)
+			require.Len(t, issues, 1)
+			assert.Equal(t, "speech", issues[0].ModelName)
+			model.InvalidatePricingCache()
+			model.GetPricing()
+			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration}, model.GetModelSupportEndpointTypes("picture"))
+			assert.ElementsMatch(t, []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeImageGeneration}, model.GetModelSupportEndpointTypes("both"))
+
+			for _, tc := range []struct {
+				model, endpoint, path string
+				quota                 int
+			}{
+				{"text", "", "/v1/chat/completions", 20},
+				{"picture", "", "/v1/images/generations", 300000},
+				{"both", "", "/v1/chat/completions", 20},
+				{"both", "image-generation", "/v1/images/generations", 300000},
+			} {
+				r := testChannel(t.Context(), &channel, 1001, tc.model, tc.endpoint, false)
+				require.NoError(t, r.localErr, tc.model)
+				assert.Equal(t, tc.path, r.context.Request.URL.Path)
+				log, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](r.context, constant.ContextKeyConsumeLog)
+				require.True(t, ok)
+				assert.Equal(t, tc.quota, log.Quota)
+			}
+
+			before := calls.Load()
+			for _, tc := range []struct{ model, endpoint string }{{"speech", ""}, {"picture", "openai"}, {"text", "image-generation"}} {
+				r := testChannel(t.Context(), &channel, 1001, tc.model, tc.endpoint, false)
+				require.Error(t, r.localErr)
+				assert.True(t, r.unsupported)
+			}
+			channel.OtherSettings = `{"plugin_routes":{"/v1/chat/completions|both":false}}`
+			require.NoError(t, db.Save(&channel).Error)
+			snap, err = model.GetModelPricingSnapshot([]string{"both"})
+			require.NoError(t, err)
+			require.Len(t, snap.Entries, 1)
+			assert.Empty(t, snap.Entries[0].OrdinaryChannelIDs, "disabled explicit route must not fall through to catch-all chat")
+			testModel := "both"
+			channel.TestModel = &testModel
+			assert.Zero(t, testChannelForHealthCheck(t.Context(), &channel, 1001, false, 0).Tested)
+			assert.Equal(t, before, calls.Load(), "unsupported tests must stop before submission")
+		})
+	}
+}

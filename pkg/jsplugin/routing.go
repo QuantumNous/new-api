@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pluginkit"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 )
 
@@ -158,12 +159,55 @@ func (g *RoutingGeneration) GetByModel(model string) (*LoadedPlugin, bool) {
 	return plugin, ok
 }
 
-// PluginsByModel returns all plugins declaring model, in ascending key order.
+// PluginsByModel returns all task providers for model, in ascending key order.
 func (g *RoutingGeneration) PluginsByModel(model string) []*LoadedPlugin {
 	if g == nil {
 		return nil
 	}
 	return slices.Clone(g.modelPlugins[model])
+}
+
+// TaskModelBinding classifies a name from meta.Models. A mixed plugin may also
+// publish ordinary models in that list. Only a submit endpoint can claim a
+// model for tasks. Drivers without any endpoint declarations keep the legacy
+// catalog-wide binding.
+func TaskModelBinding(meta Meta, declared string) (serves, explicit bool) {
+	if !meta.HasTaskPart() {
+		return false, false
+	}
+	hasSubmit := false
+	for _, claim := range meta.Protocols {
+		hasSubmit = true
+		if slices.Contains(claim.Models, declared) {
+			return true, true
+		}
+		serves = serves || len(claim.Models) == 0
+	}
+	for _, route := range meta.Routes {
+		if route.Type != RouteTypeSubmit && route.Type != RouteTypeDynamic {
+			continue
+		}
+		hasSubmit = true
+		if slices.Contains(route.Models, declared) {
+			return true, true
+		}
+		serves = serves || len(route.Models) == 0
+	}
+	return serves || !hasSubmit, false
+}
+
+// ModelRelayRoutes describes the ordinary endpoints to advertise and probe.
+// A catch-all route accepts arbitrary upstream IDs but does not establish
+// a second use for a model explicitly assigned to a task. Keep the runtime
+// relay and its price guards intact for clients that supply a path directly.
+func ModelRelayRoutes(meta Meta, toggles map[string]bool, model, declared string) []dto.AdvancedCustomRoute {
+	_, explicit := TaskModelBinding(meta, declared)
+	routes := meta.ChannelRelayRoutes(toggles)
+	return slices.DeleteFunc(routes, func(route dto.AdvancedCustomRoute) bool {
+		path := strings.TrimSpace(route.IncomingPath)
+		return path == dto.AdvancedCustomModelListPath || path == dto.AdvancedCustomBalancePath ||
+			(explicit && len(route.Models) == 0) || !route.AcceptsModel(model)
+	})
 }
 
 // SharedModel reports whether multiple plugins declare a model without copying
@@ -522,13 +566,10 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 		plugin := effective[key]
 		generation.byKey[key] = plugin
 		generation.plugins = append(generation.plugins, plugin)
-		// The models of a plugin without a task part are its relay fallback
-		// list: ordinary models, not task models.
-		taskModels := plugin.Meta.Models
-		if !plugin.Meta.HasTaskPart() {
-			taskModels = nil
-		}
-		for _, model := range taskModels {
+		for _, model := range plugin.Meta.Models {
+			if task, _ := TaskModelBinding(plugin.Meta, model); !task {
+				continue
+			}
 			generation.modelPlugins[model] = append(generation.modelPlugins[model], plugin)
 			if _, exists := generation.byModel[model]; !exists {
 				generation.byModel[model] = plugin

@@ -57,6 +57,7 @@ func ChannelServesTaskPlugin(channelType int, setting dto.ChannelSettings, plugi
 func pricingScopes(g *jsplugin.RoutingGeneration, abilities []AbilityWithChannel) map[string]*priceScope {
 	scopes := make(map[string]*priceScope)
 	settings := make(map[int]dto.ChannelSettings)
+	routeToggles := make(map[int]map[string]bool)
 	for _, a := range abilities {
 		scope := scopes[a.Model]
 		if scope == nil {
@@ -73,6 +74,14 @@ func pricingScopes(g *jsplugin.RoutingGeneration, abilities []AbilityWithChannel
 				common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", a.ChannelId, err))
 				continue
 			}
+			if a.PluginSettings != nil && *a.PluginSettings != "" {
+				var other dto.ChannelOtherSettings
+				if err := common.UnmarshalJsonStr(*a.PluginSettings, &other); err != nil {
+					common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", a.ChannelId, err))
+					continue
+				}
+				routeToggles[a.ChannelId] = other.PluginRoutes
+			}
 			settings[a.ChannelId] = setting
 		}
 		claimed, relays := false, false
@@ -81,12 +90,12 @@ func pricingScopes(g *jsplugin.RoutingGeneration, abilities []AbilityWithChannel
 				continue
 			}
 			claimed = true
-			relays = relays || p.Meta.RelaysModel(a.Model)
+			relays = relays || len(jsplugin.ModelRelayRoutes(p.Meta, routeToggles[a.ChannelId], a.Model, scope.declared)) > 0
 			scope.providers[p.Meta.Key].add(a)
 		}
 		if !claimed && a.ChannelType == constant.ChannelTypeTaskPlugin {
 			if p, ok := g.Get(setting.TaskPluginKey); ok {
-				relays = p.Meta.RelaysModel(a.Model)
+				relays = len(jsplugin.ModelRelayRoutes(p.Meta, routeToggles[a.ChannelId], a.Model, scope.declared)) > 0
 			}
 		}
 		if relays || (!claimed && a.ChannelType != constant.ChannelTypeTaskPlugin) {
