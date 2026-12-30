@@ -21,26 +21,32 @@ var videoMetadataKeys = map[string]string{
 	"fps":          "fps",
 }
 
-// BuildGeminiPartFromOpenAIFile converts a Chat Completions type:file object into
-// a Gemini part. Prefer file_data when present so an OpenAI Files API id
-// (file-xxx) paired with inline bytes does not send the id to the media
-// resolver. URI-shaped file_id values may be forwarded as fileData.fileUri when
-// allowRemoteFileURI is true; otherwise http(s) sources are downloaded
-// into inlineData. Bare OpenAI Files API ids without file_data are rejected.
-func BuildGeminiPartFromOpenAIFile(ctx context.Context, file *dto.MessageFile, allowRemoteFileURI bool) (dto.GeminiPart, error) {
+// BuildGeminiMediaPart prefers inline file_data over file_id.
+// Only the upstream reads a remote file_id, even when its MIME type is unknown.
+func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.GeminiPart, error) {
+	file := part.GetFile()
+	if part.Type == dto.ContentTypeVideoUrl {
+		video := part.GetVideoUrl()
+		if video == nil || strings.TrimSpace(video.Url) == "" {
+			return dto.GeminiPart{}, fmt.Errorf("%w: video_url requires a non-empty URL string", types.ErrInvalidMediaInput)
+		}
+		file = &dto.MessageFile{FileData: video.Url, Detail: video.Detail, VideoMetadata: video.VideoMetadata}
+	}
+
 	if file == nil {
 		return dto.GeminiPart{}, fmt.Errorf("%w: file requires file_id or file_data", types.ErrInvalidMediaInput)
 	}
 
 	passed := strings.TrimSpace(file.FileData)
-	if passed == "" {
+	fromID := passed == ""
+	if fromID {
 		passed = strings.TrimSpace(file.FileId)
 	}
 	if passed == "" {
 		return dto.GeminiPart{}, fmt.Errorf("%w: file requires file_id or file_data", types.ErrInvalidMediaInput)
 	}
 
-	if strings.TrimSpace(file.FileData) == "" && !dto.IsRemoteMediaURI(passed) {
+	if fromID && !dto.IsRemoteMediaURI(passed) {
 		return dto.GeminiPart{}, fmt.Errorf("%w: resolve file_id (OpenAI Files API id) to file_data or a media URI before Gemini conversion", types.ErrInvalidMediaInput)
 	}
 	if dto.IsRemoteMediaURI(passed) {
@@ -64,8 +70,10 @@ func BuildGeminiPartFromOpenAIFile(ctx context.Context, file *dto.MessageFile, a
 	}
 	mimeType = strings.ToLower(mimeType)
 
-	remote := strings.HasPrefix(passed, "gs://") || isGeminiFilesAPIURL(passed) ||
-		(allowRemoteFileURI && strings.HasPrefix(passed, "https://") && mimeType != "")
+	// Keep ordinary video_url inputs inline. HTTPS file_data with a known
+	// MIME type already used fileData on Gemini and Vertex.
+	remote := fromID || strings.HasPrefix(passed, "gs://") || isGeminiFilesAPIURL(passed) ||
+		(part.Type == dto.ContentTypeFile && strings.HasPrefix(passed, "https://") && mimeType != "")
 	var data string
 	if !remote {
 		source := types.NewFileSourceFromData(passed, mimeType)
@@ -78,24 +86,22 @@ func BuildGeminiPartFromOpenAIFile(ctx context.Context, file *dto.MessageFile, a
 			mimeType = strings.ToLower(resolvedMIME)
 		}
 	}
-	if mimeType == "" {
+	if mimeType == "" && !fromID {
 		return dto.GeminiPart{}, fmt.Errorf("%w: cannot infer file MIME type; set format", types.ErrInvalidMediaInput)
 	}
-	if !IsSupportedMimeType(mimeType) {
+	if mimeType != "" && !IsSupportedMimeType(mimeType) {
 		return dto.GeminiPart{}, fmt.Errorf("%w: MIME type %q is not supported by Gemini", types.ErrInvalidMediaInput, mimeType)
 	}
-	if len(metadata) > 0 && !strings.HasPrefix(mimeType, "video/") {
+	if len(metadata) > 0 && mimeType != "" && !strings.HasPrefix(mimeType, "video/") {
 		return dto.GeminiPart{}, fmt.Errorf("%w: video_metadata requires a video", types.ErrInvalidMediaInput)
 	}
-	part := dto.GeminiPart{}
+	result := dto.GeminiPart{MediaResolution: resolution, VideoMetadata: metadata}
 	if remote {
-		part.FileData = &dto.GeminiFileData{MimeType: mimeType, FileUri: passed}
+		result.FileData = &dto.GeminiFileData{MimeType: mimeType, FileUri: passed}
 	} else {
-		part.InlineData = &dto.GeminiInlineData{MimeType: mimeType, Data: data}
+		result.InlineData = &dto.GeminiInlineData{MimeType: mimeType, Data: data}
 	}
-	part.MediaResolution = resolution
-	part.VideoMetadata = metadata
-	return part, nil
+	return result, nil
 }
 
 func isGeminiFilesAPIURL(s string) bool {
@@ -119,7 +125,7 @@ func mimeTypeFromMediaRef(ref string) string {
 		return ""
 	}
 	pathName := ref
-	if u, err := url.Parse(ref); err == nil && u.Path != "" {
+	if u, err := url.Parse(ref); err == nil {
 		pathName = u.Path
 	}
 	ext := strings.ToLower(path.Ext(pathName))

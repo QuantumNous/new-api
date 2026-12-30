@@ -92,9 +92,6 @@ type GeminiOptions struct {
 	// FunctionCallThoughtSignatureEnabled attaches thoughtSignature bypass
 	// values to function-call parts.
 	FunctionCallThoughtSignatureEnabled bool
-	// AllowRemoteFileURI forwards HTTPS Chat file references with known MIME types directly.
-	// Other hosts can leave it disabled to inline downloaded HTTPS media.
-	AllowRemoteFileURI bool
 	// SupportsImagine reports whether the model supports image generation
 	// (switches response modalities). Nil means "never".
 	SupportsImagine func(modelName string) bool

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -32,11 +31,6 @@ func TestOpenAIChatRequestToGeminiFileMedia(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	info := &convmeta.Values{
-		Options: &convmeta.Options{
-			Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: true},
-		},
-	}
 	req := dto.GeneralOpenAIRequest{
 		Model: "gemini-3-flash-preview",
 		Messages: []dto.Message{
@@ -58,7 +52,7 @@ func TestOpenAIChatRequestToGeminiFileMedia(t *testing.T) {
 		},
 	}
 
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.Len(t, got.Contents, 1)
 	require.Len(t, got.Contents[0].Parts, 2)
@@ -90,11 +84,6 @@ func TestOpenAIChatRequestToGeminiFileMediaInfersMimeFromExtension(t *testing.T)
 			return "", "", nil
 		},
 	})
-	info := &convmeta.Values{
-		Options: &convmeta.Options{
-			Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: true},
-		},
-	}
 	req := dto.GeneralOpenAIRequest{
 		Messages: []dto.Message{{
 			Role: "user",
@@ -108,7 +97,7 @@ func TestOpenAIChatRequestToGeminiFileMediaInfersMimeFromExtension(t *testing.T)
 			},
 		}},
 	}
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, got.Contents[0].Parts[0].FileData)
 	assert.Equal(t, "video/mp4", got.Contents[0].Parts[0].FileData.MimeType)
@@ -121,11 +110,6 @@ func TestOpenAIChatRequestToGeminiFileMediaGSURI(t *testing.T) {
 			return "", "", nil
 		},
 	})
-	info := &convmeta.Values{
-		Options: &convmeta.Options{
-			Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: false},
-		},
-	}
 	req := dto.GeneralOpenAIRequest{
 		Messages: []dto.Message{{
 			Role: "user",
@@ -140,54 +124,53 @@ func TestOpenAIChatRequestToGeminiFileMediaGSURI(t *testing.T) {
 			},
 		}},
 	}
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, got.Contents[0].Parts[0].FileData)
 	assert.Equal(t, "gs://bucket/video.mp4", got.Contents[0].Parts[0].FileData.FileUri)
 }
 
-func TestOpenAIChatRequestToGeminiFileMediaInlineWhenRemoteURIDisabled(t *testing.T) {
-	var downloaded string
+func TestChatGeminiRemoteFileIDNeverDownloads(t *testing.T) {
 	relaymedia.SetMediaResolver(relaymedia.MediaResolver{
-		GetBase64Data: func(c context.Context, source types.FileSource, reason ...string) (string, string, error) {
-			downloaded = source.GetIdentifier()
-			return "YmFzZTY0", "video/mp4", nil
+		GetBase64Data: func(context.Context, types.FileSource, ...string) (string, string, error) {
+			t.Fatal("file_id must not go through the media resolver")
+			return "", "", nil
 		},
 	})
-	info := &convmeta.Values{
-		Options: &convmeta.Options{
-			Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: false},
-		},
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+	for _, tc := range []struct{ uri, format, mime string }{
+		{"http://cdn.example.com/movie.mp4", "", "video/mp4"},
+		{"http://cdn.example.com/clip", "", ""},
+		{"https://cdn.example.com/clip?signature=sample", "", ""},
+		{"https://cdn.example.com?name=movie.mp4", "", ""},
+		{"https://cdn.example.com/clip.mp4", "video/webm", "video/webm"},
+		{"gs://bucket/clip", "", ""},
+		{"https://generativelanguage.googleapis.com/v1beta/files/abc", "", ""},
+	} {
+		req := dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: []any{
+			map[string]any{"type": "file", "file": map[string]any{"file_id": tc.uri, "format": tc.format, "video_metadata": map[string]any{"fps": 4}}},
+		}}}}
+		meta, err := req.GetGeminiTokenCountMeta()
+		require.NoError(t, err)
+		require.Len(t, meta.Files, 1)
+		assert.Nil(t, meta.Files[0].Source)
+		got, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
+		require.NoError(t, err, tc.uri)
+		require.Len(t, got.Contents, 1)
+		require.Len(t, got.Contents[0].Parts, 1)
+		part := got.Contents[0].Parts[0]
+		assert.Nil(t, part.InlineData)
+		assert.Equal(t, &dto.GeminiFileData{FileUri: tc.uri, MimeType: tc.mime}, part.FileData)
+		assert.JSONEq(t, `{"fps":4}`, string(part.VideoMetadata))
+		if tc.mime == "" {
+			data, err := kitutil.Marshal(part.FileData)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "mimeType")
+		}
 	}
-	req := dto.GeneralOpenAIRequest{
-		Messages: []dto.Message{{
-			Role: "user",
-			Content: []any{
-				map[string]any{
-					"type": "file",
-					"file": map[string]any{
-						"file_id": "https://cdn.example.com/clip.mp4",
-						"format":  "video/mp4",
-					},
-				},
-			},
-		}},
-	}
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
-	require.NoError(t, err)
-	assert.Equal(t, "https://cdn.example.com/clip.mp4", downloaded)
-	require.NotNil(t, got.Contents[0].Parts[0].InlineData)
-	assert.Equal(t, "video/mp4", got.Contents[0].Parts[0].InlineData.MimeType)
-	assert.Equal(t, "YmFzZTY0", got.Contents[0].Parts[0].InlineData.Data)
-	assert.Nil(t, got.Contents[0].Parts[0].FileData)
 }
 
 func TestOpenAIChatRequestToGeminiFileMediaRejectsOpenAIFilesID(t *testing.T) {
-	info := &convmeta.Values{
-		Options: &convmeta.Options{
-			Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: true},
-		},
-	}
 	req := dto.GeneralOpenAIRequest{
 		Messages: []dto.Message{{
 			Role: "user",
@@ -199,7 +182,7 @@ func TestOpenAIChatRequestToGeminiFileMediaRejectsOpenAIFilesID(t *testing.T) {
 			},
 		}},
 	}
-	_, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+	_, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "file_id")
 	assert.Contains(t, err.Error(), "OpenAI Files API")
@@ -213,11 +196,6 @@ func TestOpenAIChatRequestToGeminiPrefersFileDataOverOpenAIFilesID(t *testing.T)
 			return "cGRm", "application/pdf", nil
 		},
 	})
-	info := &convmeta.Values{
-		Options: &convmeta.Options{
-			Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: true},
-		},
-	}
 	req := dto.GeneralOpenAIRequest{
 		Messages: []dto.Message{{
 			Role: "user",
@@ -233,7 +211,7 @@ func TestOpenAIChatRequestToGeminiPrefersFileDataOverOpenAIFilesID(t *testing.T)
 			},
 		}},
 	}
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, nil)
 	require.NoError(t, err)
 	assert.NotContains(t, downloaded, "file-6F2ksmvXxt4VdoqmHRw6kL")
 	assert.Contains(t, downloaded, "data:application/pdf;base64,cGRm")
@@ -243,7 +221,6 @@ func TestOpenAIChatRequestToGeminiPrefersFileDataOverOpenAIFilesID(t *testing.T)
 }
 
 func TestOpenAIChatRequestToGeminiFileMediaRejectsEmptyFile(t *testing.T) {
-	info := &convmeta.Values{Options: &convmeta.Options{}}
 	req := dto.GeneralOpenAIRequest{
 		Messages: []dto.Message{{
 			Role: "user",
@@ -255,7 +232,7 @@ func TestOpenAIChatRequestToGeminiFileMediaRejectsEmptyFile(t *testing.T) {
 			},
 		}},
 	}
-	_, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, info)
+	_, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
 	require.ErrorIs(t, err, types.ErrInvalidMediaInput)
 }
 
@@ -265,7 +242,6 @@ func TestOpenAIChatRequestToGeminiFileDataStillInlines(t *testing.T) {
 			return "cGRm", "application/pdf", nil
 		},
 	})
-	info := &convmeta.Values{Options: &convmeta.Options{}}
 	req := dto.GeneralOpenAIRequest{
 		Messages: []dto.Message{{
 			Role: "user",
@@ -281,7 +257,7 @@ func TestOpenAIChatRequestToGeminiFileDataStillInlines(t *testing.T) {
 			},
 		}},
 	}
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, got.Contents[0].Parts[0].InlineData)
 	assert.Equal(t, "application/pdf", got.Contents[0].Parts[0].InlineData.MimeType)
@@ -321,7 +297,7 @@ func TestChatGeminiVideoParts(t *testing.T) {
 		return "ZGVm", "video/mp4", nil
 	}})
 	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
-	out, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, &convmeta.Values{Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: true}}})
+	out, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
 	require.NoError(t, err)
 	require.Len(t, out.Contents, 1)
 	parts := out.Contents[0].Parts
