@@ -3,6 +3,7 @@ package advancedcustom
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
@@ -1249,4 +1251,120 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 	raw, err := common.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+// Exercise the actual Advanced Custom upgrade and both sides of the converter.
+func TestFunASRRealtime(t *testing.T) {
+	route := dto.AdvancedCustomRoute{
+		IncomingPath: "/v1/realtime", UpstreamPath: "/asr/{model}",
+		Converter: dto.AdvancedCustomConverterFunASR, Auth: &dto.AdvancedCustomRouteAuth{Type: dto.AdvancedCustomAuthTypeNone},
+	}
+	for _, invalid := range []dto.AdvancedCustomRoute{
+		{IncomingPath: "/v1/chat/completions", UpstreamPath: "/", Converter: route.Converter},
+		{IncomingPath: route.IncomingPath, UpstreamPath: "/", Converter: route.Converter, PassThroughBodyEnabled: true},
+	} {
+		cfg := dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{invalid}}
+		require.Error(t, cfg.Validate())
+	}
+	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}})
+	info.RelayMode = relayconstant.RelayModeRealtime
+	info.RequestURLPath = route.IncomingPath
+	c := advancedCustomGinContext(route.IncomingPath)
+	c.Set("model_mapping", `{"gpt-test":"meeting"}`)
+	accepted := make(chan *websocket.Conn, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{Subprotocols: []string{"binary"}}
+		if r.URL.Path != "/client" {
+			assert.Equal(t, "/asr/meeting", r.URL.Path)
+			assert.Empty(t, r.Header.Get("Authorization"))
+			assert.Equal(t, []string{"binary"}, websocket.Subprotocols(r))
+		}
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if assert.NoError(t, err) {
+			accepted <- ws
+		}
+	}))
+	defer server.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/client", nil)
+	require.NoError(t, err)
+	defer client.Close()
+	info.ClientWs = <-accepted
+	defer info.ClientWs.Close()
+	info.ChannelBaseUrl = server.URL
+	adaptor := &Adaptor{}
+	conn, err := adaptor.DoRequest(c, info, nil)
+	require.NoError(t, err)
+	info.TargetWs = conn.(*websocket.Conn)
+	defer info.TargetWs.Close()
+	upstream := <-accepted
+	defer upstream.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	require.NoError(t, client.SetReadDeadline(deadline))
+	require.NoError(t, upstream.SetReadDeadline(deadline))
+	done := make(chan any, 1)
+	go func() {
+		u, apiErr := adaptor.DoResponse(c, nil, info)
+		assert.Nil(t, apiErr)
+		done <- u
+	}()
+	read := func(ws *websocket.Conn, kind int) []byte {
+		t.Helper()
+		got, b, err := ws.ReadMessage()
+		require.NoError(t, err)
+		require.Equal(t, kind, got)
+		return b
+	}
+	var config struct {
+		Mode string `json:"mode"`
+		Rate int    `json:"audio_fs"`
+	}
+	require.NoError(t, common.Unmarshal(read(upstream, websocket.TextMessage), &config))
+	assert.Equal(t, "2pass", config.Mode)
+	assert.Equal(t, 24000, config.Rate)
+	assert.JSONEq(t, `{"type":"session.created","session":{"input_audio_format":"pcm16","turn_detection":null,"model":"gpt-test"}}`, string(read(client, websocket.TextMessage)))
+	send := func(ws *websocket.Conn, s string) {
+		t.Helper()
+		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(s)))
+	}
+	// Two small appends span a single 60 ms chunk, with a 12 ms tail.
+	pcm := bytes.Repeat([]byte{1, 2}, 1728)
+	for _, chunk := range [][]byte{pcm[:1440], pcm[1440:]} {
+		send(client, `{"type":"input_audio_buffer.append","audio":"`+base64.StdEncoding.EncodeToString(chunk)+`"}`)
+	}
+	assert.Equal(t, pcm[:2880], read(upstream, websocket.BinaryMessage))
+	send(upstream, `{"mode":"2pass-online","text":"开"}`)
+	assert.JSONEq(t, `{"type":"conversation.item.input_audio_transcription.delta","item_id":"segment_1","content_index":0,"delta":"开"}`, string(read(client, websocket.TextMessage)))
+	send(upstream, `{"mode":"2pass-offline","text":"开会","is_final":true,"spk_name":"A","spk_score":0,"timestamp":[[0,35]],"private":"ignored"}`)
+	assert.JSONEq(t, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"segment_1","content_index":0,"transcript":"开会","funasr":{"timestamp":[[0,35]],"spk_name":"A","spk_score":0}}`, string(read(client, websocket.TextMessage)))
+	send(client, `{"type":"input_audio_buffer.commit"}`)
+	assert.Equal(t, pcm[2880:], read(upstream, websocket.BinaryMessage))
+	assert.JSONEq(t, `{"is_speaking":false,"is_end":true}`, string(read(upstream, websocket.TextMessage)))
+	send(upstream, `{"mode":"2pass-offline","text":"了","is_final":true}`)
+	assert.JSONEq(t, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"segment_2","content_index":0,"transcript":"了","funasr":{}}`, string(read(client, websocket.TextMessage)))
+	send(upstream, `{"is_final":true,"is_end":true}`)
+	assert.JSONEq(t, `{"type":"funasr.transcription.done","segments":2}`, string(read(client, websocket.TextMessage)))
+	u := (<-done).(*dto.RealtimeUsage)
+	assert.Equal(t, 2, u.TotalTokens)
+	assert.Equal(t, 2, u.InputTokenDetails.AudioTokens)
+}
+
+func TestFunASRRejectsInvalidInput(t *testing.T) {
+	for _, event := range []string{
+		`{"type":"input_audio_buffer.commit"}`,
+		`{"type":"input_audio_buffer.append","audio":"?"}`,
+		`{"type":"input_audio_buffer.append","audio":"AA=="}`,
+		`{"type":"response.create"}`,
+	} {
+		var s funASRStream
+		require.Error(t, s.audio(nil, []byte(event)))
+		assert.Zero(t, s.usage().TotalTokens)
+	}
+	s := funASRStream{sent: funASRMaxAudio}
+	require.Error(t, s.audio(nil, []byte(`{"type":"input_audio_buffer.append","audio":"AAA="}`)))
+	assert.Equal(t, 16666, s.usage().TotalTokens)
+	for _, state := range []funASRStream{{}, {committed: true, draft: true}} {
+		done, err := state.result(nil, []byte(`{"is_final":true,"is_end":true}`))
+		require.Error(t, err)
+		assert.False(t, done)
+	}
 }

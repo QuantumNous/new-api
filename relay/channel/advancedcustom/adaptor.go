@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -288,6 +289,9 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 		}
 	}
 
+	if a.converter == dto.AdvancedCustomConverterFunASR {
+		header.Set("Sec-WebSocket-Protocol", "binary")
+	}
 	if shouldApplyClaudeHeaders(a.converter, info) {
 		applyClaudeHeaders(c, header, info)
 	}
@@ -305,6 +309,16 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 func (a *Adaptor) DoRequestWith(transport channel.Adaptor, c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
 	if err := a.resolve(c, info); err != nil {
 		return nil, err
+	}
+	// The upgrade has no request body. Convert the frames after both sockets open.
+	if a.converter == dto.AdvancedCustomConverterFunASR {
+		if info.ChannelType != constant.ChannelTypeAdvancedCustom || info.RelayMode != relayconstant.RelayModeRealtime {
+			return nil, errors.New("FunASR requires an advanced custom realtime route")
+		}
+		if err := helper.ModelMappedHelper(c, info, nil); err != nil {
+			return nil, err
+		}
+		return channel.DoWssRequest(transport, c, info, nil)
 	}
 	if !a.converted && !a.route.SupportsPassThroughBody() {
 		return nil, errors.New("advanced custom converter routes cannot be used with pass-through request body")
@@ -332,6 +346,8 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 
 	switch a.converter {
+	case dto.AdvancedCustomConverterFunASR:
+		return relayFunASR(c, info)
 	case dto.AdvancedCustomConverterSGLangRerank:
 		return a.doSGLangRerankResponse(c, resp, info)
 	case relayconvert.ConverterNone:

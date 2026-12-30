@@ -27,6 +27,9 @@ import {
   getAdvancedCustomIncomingPathLabel,
   getAdvancedCustomIncomingPathOptions,
   isAdvancedCustomIncomingPathAllowed,
+  parseAdvancedCustomConfig,
+  stringifyAdvancedCustomConfig,
+  validateAdvancedCustomConfig,
 } from '../advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
@@ -156,5 +159,76 @@ describe('advanced custom Responses to Anthropic Messages converter', () => {
       upstream_path: '/v1/messages',
       auth: { type: 'header', name: 'x-api-key', value: '{api_key}' },
     })
+  })
+})
+
+describe('advanced custom FunASR 2pass converter', () => {
+  const converter = 'openai_realtime_to_funasr_2pass'
+  const incomingPath = '/v1/realtime'
+
+  test('is offered only on Realtime and keeps native forwarding first', () => {
+    expect(
+      getAdvancedCustomConverterOptions(incomingPath).map(
+        (option) => option.value
+      )
+    ).toEqual(['none', converter])
+    expect(
+      getAdvancedCustomIncomingPathOptions(converter).map(
+        (option) => option.value
+      )
+    ).toEqual([incomingPath])
+    expect(
+      getAdvancedCustomConverterDefaults('none', incomingPath)
+    ).toMatchObject({
+      upstream_path: incomingPath,
+      auth: { type: 'header', name: 'Authorization' },
+    })
+  })
+
+  test('saves a model-specific route to the unauthenticated WebSocket root', () => {
+    const saved = stringifyAdvancedCustomConfig({
+      advanced_routes: [
+        {
+          incoming_path: incomingPath,
+          converter,
+          models: ['meeting'],
+          ...getAdvancedCustomConverterDefaults(converter, incomingPath),
+        },
+        {
+          incoming_path: incomingPath,
+          upstream_path: incomingPath,
+          converter: 'none',
+        },
+      ],
+    })
+    const parsed = parseAdvancedCustomConfig(saved)
+    expect(validateAdvancedCustomConfig(parsed)).toBeNull()
+    expect(parsed?.advanced_routes?.[0]).toMatchObject({
+      converter,
+      upstream_path: '/',
+      auth: { type: 'none' },
+      models: ['meeting'],
+    })
+    expect(parsed?.advanced_routes?.[1]?.converter).toBe('none')
+  })
+
+  test('rejects raw pass-through and non-Realtime routes', () => {
+    const route = {
+      converter,
+      upstream_path: '/',
+      incoming_path: incomingPath,
+    } as const
+    expect(
+      validateAdvancedCustomConfig({
+        advanced_routes: [{ ...route, pass_through_body_enabled: true }],
+      })
+    ).toMatchObject({ message: 'Pass-through requires native forwarding' })
+    expect(
+      validateAdvancedCustomConfig({
+        advanced_routes: [
+          { ...route, incoming_path: '/v1/audio/transcriptions' },
+        ],
+      })
+    ).toMatchObject({ message: 'Converter does not match incoming path' })
   })
 })
