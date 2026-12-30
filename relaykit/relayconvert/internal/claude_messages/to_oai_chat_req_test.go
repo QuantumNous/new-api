@@ -7,7 +7,9 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -307,4 +309,68 @@ func TestClaudeMessagesRequestToOpenAIChatSkipsEmptyDocumentAndSystemText(t *tes
 	require.NoError(t, err)
 	require.Len(t, got.Messages, 1)
 	assert.Equal(t, "user", got.Messages[0].Role)
+}
+
+func TestClaudeMessagesRequestToOpenAIChatRecordsEmptyBlockCacheMarkerLoss(t *testing.T) {
+	cacheControl := json.RawMessage(`{"type":"ephemeral"}`)
+	for _, tc := range []struct {
+		name     string
+		meta     *convmeta.Values
+		block    dto.ClaudeMediaMessage
+		keepMark bool
+	}{
+		{
+			name: "OpenRouter empty text",
+			meta: &convmeta.Values{
+				UpstreamModelName:   "anthropic/claude-sonnet-5",
+				ChannelMetaAttached: true,
+				Options:             &convmeta.Options{OpenRouterDialect: true},
+			},
+			block: dto.ClaudeMediaMessage{Type: "text", Text: lo.ToPtr(""), CacheControl: cacheControl},
+		},
+		{
+			name: "native empty text document",
+			meta: &convmeta.Values{
+				UpstreamModelName:   "gpt-5.6",
+				ChannelMetaAttached: true,
+				Options:             &convmeta.Options{NativeOpenAI: true},
+			},
+			block:    dto.ClaudeMediaMessage{Type: "document", Source: &dto.ClaudeMessageSource{Type: "text", Data: ""}, CacheControl: cacheControl},
+			keepMark: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := dto.ClaudeRequest{
+				Model:     "claude-test",
+				MaxTokens: lo.ToPtr(uint(64)),
+				Messages: []dto.ClaudeMessage{
+					{Role: "user", Content: []dto.ClaudeMediaMessage{
+						tc.block,
+						{Type: "text", Text: lo.ToPtr("after"), CacheControl: cacheControl},
+					}},
+				},
+			}
+			ctx, collector := convdiag.WithCollector(context.Background())
+			got, err := ClaudeMessagesRequestToOpenAIChat(ctx, req, tc.meta)
+			require.NoError(t, err)
+
+			require.Len(t, got.Messages, 1)
+			parts := got.Messages[0].ParseContent()
+			require.Len(t, parts, 1)
+			assert.Equal(t, "after", parts[0].Text)
+			if tc.keepMark {
+				assert.NotEmpty(t, parts[0].PromptCacheBreakpoint)
+			} else {
+				assert.JSONEq(t, string(cacheControl), string(parts[0].CacheControl))
+			}
+			diagnostics := collector.Diagnostics()
+			require.Len(t, diagnostics, 1)
+			assert.Equal(t, "cache_prefix_changed", diagnostics[0].Code)
+
+			tc.meta.Options.ToolLossPolicy = types.ConversionLossPolicyStrict
+			_, err = ClaudeMessagesRequestToOpenAIChat(context.Background(), req, tc.meta)
+			var loss *types.ConversionLossError
+			require.ErrorAs(t, err, &loss)
+		})
+	}
 }

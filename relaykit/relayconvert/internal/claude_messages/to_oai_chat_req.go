@@ -225,6 +225,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				case "text", "input_text":
 					message, ok := newTextMediaContent(mediaMsg.GetText(), nil)
 					if !ok {
+						if (keepCacheControl && len(mediaMsg.CacheControl) > 0) || len(breakpoints.marker(mediaMsg)) > 0 {
+							prefix.Lose("cache_prefix_changed", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "An empty text block carried a cache marker, so the marker was omitted")
+						}
 						continue
 					}
 					if keepCacheControl {
@@ -259,6 +262,8 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						if message, ok := newTextMediaContent(kitutil.Interface2String(mediaMsg.Source.Data), nil); ok {
 							message.PromptCacheBreakpoint = prefix.Keep(breakpoints.marker(mediaMsg))
 							mediaMessages = append(mediaMessages, message)
+						} else if len(breakpoints.marker(mediaMsg)) > 0 {
+							prefix.Lose("cache_prefix_changed", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "An empty text document carried a cache marker, so the marker was omitted")
 						}
 						continue
 					}
