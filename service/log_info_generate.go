@@ -201,6 +201,9 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		}
 		streamInfo["errors"] = messages
 	}
+	if ss.ToolArgumentWarning != "" {
+		other.SetAdmin("tool_argument_warning", ss.ToolArgumentWarning)
+	}
 	other.SetPublic("stream_status", streamInfo)
 }
 
