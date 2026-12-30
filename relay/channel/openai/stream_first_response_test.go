@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -200,6 +201,33 @@ func TestOaiStreamHandler_ZeroOutputDoesNotSetFirstResponseTime(t *testing.T) {
 	require.NotNil(t, usage)
 	assert.Equal(t, 0, usage.CompletionTokens)
 	assert.False(t, info.HasSendResponse())
+}
+
+func TestHandleStreamFormatPreservesToolCallDeltas(t *testing.T) {
+	const calls = `[
+		{"index":0,"function":{"arguments":"1}"}},
+		{"index":1,"id":"call_2","type":"function","function":{"name":"lookup","arguments":""}}
+	]`
+	const data = `{"choices":[{"index":0,"delta":{"tool_calls":` + calls + `}}]}`
+
+	for _, tc := range []struct {
+		name                        string
+		forceFormat, thinkToContent bool
+	}{
+		{"force_format", true, false},
+		{"thinking_to_content", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI}
+			require.NoError(t, HandleStreamFormat(c, info, data, tc.forceFormat, tc.thinkToContent))
+
+			frame := strings.TrimPrefix(recorder.Body.String(), "data: ")
+			assert.JSONEq(t, calls, ojson.Get(frame, "choices.0.delta.tool_calls").Raw)
+		})
+	}
 }
 
 func TestOaiStreamHandlerClaudeMessageFraming(t *testing.T) {
