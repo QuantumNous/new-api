@@ -490,21 +490,34 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	t.Cleanup(upstream.Close)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	t.Cleanup(func() { common.CleanupBodyStorage(c) })
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/"+endpoint, strings.NewReader(input))
-	c.Request.Header.Set("Content-Type", "application/json")
+	var format types.RelayFormat = types.RelayFormatGemini
+	path, mode := "/v1beta/models/"+endpoint, relayconstant.RelayModeGemini
 	model, _, _ := strings.Cut(endpoint, ":")
+	if endpoint == "/v1/chat/completions" {
+		path, format, mode = endpoint, types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions
+		model = ojson.Get(input, "model").Str
+	}
+	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(input))
+	c.Request.Header.Set("Content-Type", "application/json")
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: channelPass})
-	req, err := helper.GetAndValidateRequest(c, types.RelayFormatGemini)
+	req, err := helper.GetAndValidateRequest(c, format)
 	require.NoError(t, err)
 	req.SetModelName(model)
 	info := relaycommon.GenRelayInfoGemini(c, req)
+	if format == types.RelayFormatOpenAI {
+		tokens, err := service.CountRequestToken(c, req.GetTokenCountMeta(), info)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, tokens, 8192)
+	}
 	before, err := common.Marshal(req)
 	require.NoError(t, err)
 	var apiErr *types.NewAPIError
-	if _, ok := req.(*dto.GeminiChatRequest); ok {
+	if format == types.RelayFormatOpenAI {
+		apiErr = TextHelper(c, info)
+	} else if _, ok := req.(*dto.GeminiChatRequest); ok {
 		apiErr = GeminiHelper(c, info)
 	} else {
 		apiErr = GeminiEmbeddingHandler(c, info)
@@ -770,4 +783,23 @@ func TestBase64MediaVariantsAndClientErrorClassification(t *testing.T) {
 		assert.Equal(t, types.ErrorCodeConvertRequestFailed, convErr.GetErrorCode())
 		assert.True(t, types.IsSkipRetryError(convErr))
 	})
+}
+
+func TestGeminiChatVideoForwarding(t *testing.T) {
+	oldMedia, oldNonStream := constant.GetMediaToken, constant.GetMediaTokenNotStream
+	constant.GetMediaToken, constant.GetMediaTokenNotStream = true, true
+	t.Cleanup(func() { constant.GetMediaToken, constant.GetMediaTokenNotStream = oldMedia, oldNonStream })
+	service.InitHttpClient()
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.PassThroughRequestEnabled
+	settings.PassThroughRequestEnabled = false
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
+	const input = `{"model":"gemini-3-flash-preview","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"gs://bucket/clip.mp4","detail":"low","video_metadata":{"start_offset":"30s","end_offset":"35s","fps":4}}},{"type":"text","text":"Describe"}]}]}`
+	body, _ := captureGeminiRequest(t, "/v1/chat/completions", input, false)
+	require.NotEmpty(t, body)
+	assert.JSONEq(t, `{"fileData":{"fileUri":"gs://bucket/clip.mp4","mimeType":"video/mp4"},"videoMetadata":{"startOffset":"30s","endOffset":"35s","fps":4},"mediaResolution":{"level":"MEDIA_RESOLUTION_LOW"}}`, ojson.GetBytes(body, "contents.0.parts.0").Raw)
+	body, apiErr := captureGeminiRequest(t, "/v1/chat/completions", strings.Replace(input, `"fps":4`, `"fps":0`, 1), false)
+	assert.Empty(t, body)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Contains(t, apiErr.Error(), "video_metadata.fps")
 }

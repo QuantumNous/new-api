@@ -14,6 +14,7 @@ import (
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto.GeneralOpenAIRequest, info convmeta.Meta) (*dto.GeminiChatRequest, error) {
@@ -324,8 +325,19 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 						Text: part.Text,
 					})
 				}
-			} else if part.Type == dto.ContentTypeFile {
-				filePart, err := sharedgemini.BuildGeminiPartFromOpenAIFile(c, part.GetFile(), opts.Gemini.AllowRemoteFileURI)
+			} else if part.Type == dto.ContentTypeFile || part.Type == dto.ContentTypeVideoUrl {
+				file := part.GetFile()
+				allowRemote := opts.Gemini.AllowRemoteFileURI
+				if part.Type == dto.ContentTypeVideoUrl {
+					video := part.GetVideoUrl()
+					if video == nil || strings.TrimSpace(video.Url) == "" {
+						return nil, fmt.Errorf("%w: video_url requires a non-empty URL string", types.ErrInvalidMediaInput)
+					}
+					file = &dto.MessageFile{FileData: video.Url, Detail: video.Detail, VideoMetadata: video.VideoMetadata}
+					// Preserve the existing download-and-inline behavior for video_url.
+					allowRemote = false
+				}
+				filePart, err := sharedgemini.BuildGeminiPartFromOpenAIFile(c, file, allowRemote, upstreamModelName)
 				if err != nil {
 					return nil, err
 				}

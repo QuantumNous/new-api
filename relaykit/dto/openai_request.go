@@ -258,6 +258,10 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 							case looksLikeVideoMediaPath(file.FileId):
 								meta.FileType = types.FileTypeVideo
 							}
+							// Gemini reads GCS videos directly. Keep the video estimate without an HTTP fetch.
+							if meta.FileType == types.FileTypeVideo && file.FileData == "" && strings.HasPrefix(strings.TrimSpace(file.FileId), "gs://") {
+								meta.Source = nil
+							}
 						}
 					case ContentTypeVideoUrl:
 						meta.FileType = types.FileTypeVideo
@@ -686,7 +690,9 @@ func (m *MediaContent) GetVideoUrl() *MessageVideoUrl {
 		}
 		if itemMap, ok := m.VideoUrl.(map[string]any); ok {
 			out := &MessageVideoUrl{
-				Url: kitutil.Interface2String(itemMap["url"]),
+				Detail:        kitutil.Interface2String(itemMap["detail"]),
+				VideoMetadata: videoMetadataJSON(itemMap["video_metadata"]),
+				Url:           kitutil.Interface2String(itemMap["url"]),
 			}
 			return out
 		}
@@ -789,18 +795,7 @@ func ParseMessageFileMap(fileData map[string]any) *MessageFile {
 		),
 		Detail: kitutil.Interface2String(fileData["detail"]),
 	}
-	if raw, ok := fileData["video_metadata"]; ok && raw != nil {
-		switch v := raw.(type) {
-		case json.RawMessage:
-			out.VideoMetadata = v
-		case []byte:
-			out.VideoMetadata = v
-		default:
-			if encoded, err := kitutil.Marshal(v); err == nil {
-				out.VideoMetadata = encoded
-			}
-		}
-	}
+	out.VideoMetadata = videoMetadataJSON(fileData["video_metadata"])
 	if out.FileId == "" && out.FileData == "" {
 		return nil
 	}
@@ -835,8 +830,24 @@ func looksLikeVideoMediaPath(s string) bool {
 	return false
 }
 
+func videoMetadataJSON(raw any) json.RawMessage {
+	switch v := raw.(type) {
+	case nil:
+		return nil
+	case json.RawMessage:
+		return v
+	case []byte:
+		return v
+	default:
+		encoded, _ := kitutil.Marshal(v)
+		return encoded
+	}
+}
+
 type MessageVideoUrl struct {
-	Url string `json:"url"`
+	Url           string          `json:"url"`
+	Detail        string          `json:"detail,omitempty"`
+	VideoMetadata json.RawMessage `json:"video_metadata,omitempty"`
 }
 
 const (
@@ -1062,23 +1073,15 @@ func (m *Message) parseContent(includeRefusal bool) []MediaContent {
 				}
 			}
 		case ContentTypeFile:
-			if fileData, ok := contentItem["file"].(map[string]any); ok {
-				if mf := ParseMessageFileMap(fileData); mf != nil {
-					contentList = append(contentList, MediaContent{
-						Type: ContentTypeFile,
-						File: mf,
-					})
-				}
-			}
+			fileData, _ := contentItem["file"].(map[string]any)
+			contentList = append(contentList, MediaContent{Type: ContentTypeFile, File: ParseMessageFileMap(fileData)})
 		case ContentTypeVideoUrl:
-			if videoUrl, ok := contentItem["video_url"].(string); ok {
-				contentList = append(contentList, MediaContent{
-					Type: ContentTypeVideoUrl,
-					VideoUrl: &MessageVideoUrl{
-						Url: videoUrl,
-					},
-				})
-			}
+			videoURL, _ := contentItem["video_url"].(string)
+			contentList = append(contentList, MediaContent{Type: ContentTypeVideoUrl, VideoUrl: &MessageVideoUrl{
+				Url:           videoURL,
+				Detail:        kitutil.Interface2String(contentItem["detail"]),
+				VideoMetadata: videoMetadataJSON(contentItem["video_metadata"]),
+			}})
 		}
 		if len(contentList) == start {
 			continue

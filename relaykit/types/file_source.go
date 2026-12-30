@@ -1,12 +1,16 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"os"
 	"strings"
 	"sync"
 )
+
+// ErrInvalidMediaInput marks invalid client-supplied media parameters.
+var ErrInvalidMediaInput = errors.New("invalid media input")
 
 // FileSource 统一的文件来源抽象接口
 // 支持 URL 和 base64 两种来源，提供懒加载和缓存机制

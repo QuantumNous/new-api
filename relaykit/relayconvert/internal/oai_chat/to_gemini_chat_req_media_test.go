@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,7 @@ func TestOpenAIChatRequestToGeminiFileMedia(t *testing.T) {
 		},
 	})
 
-	videoMeta, err := json.Marshal(map[string]any{
+	videoMeta, err := kitutil.Marshal(map[string]any{
 		"start_offset": "66.5s",
 		"end_offset":   "76.5s",
 		"fps":          1,
@@ -70,11 +71,11 @@ func TestOpenAIChatRequestToGeminiFileMedia(t *testing.T) {
 	assert.Nil(t, filePart.InlineData)
 
 	var mediaResolution map[string]string
-	require.NoError(t, json.Unmarshal(filePart.MediaResolution, &mediaResolution))
+	require.NoError(t, kitutil.Unmarshal(filePart.MediaResolution, &mediaResolution))
 	assert.Equal(t, "MEDIA_RESOLUTION_HIGH", mediaResolution["level"])
 
 	var metadata map[string]any
-	require.NoError(t, json.Unmarshal(filePart.VideoMetadata, &metadata))
+	require.NoError(t, kitutil.Unmarshal(filePart.VideoMetadata, &metadata))
 	assert.Equal(t, "66.5s", metadata["startOffset"])
 	assert.Equal(t, "76.5s", metadata["endOffset"])
 	assert.EqualValues(t, 1, metadata["fps"])
@@ -254,10 +255,8 @@ func TestOpenAIChatRequestToGeminiFileMediaRejectsEmptyFile(t *testing.T) {
 			},
 		}},
 	}
-	got, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
-	require.NoError(t, err)
-	// Empty file object is dropped at ParseContent; message with no parts is omitted.
-	assert.Empty(t, got.Contents)
+	_, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, info)
+	require.ErrorIs(t, err, types.ErrInvalidMediaInput)
 }
 
 func TestOpenAIChatRequestToGeminiFileDataStillInlines(t *testing.T) {
@@ -302,4 +301,68 @@ func TestParseMessageFileMapKeepsVideoMetadata(t *testing.T) {
 	assert.Equal(t, "video/mp4", mf.Format)
 	assert.Equal(t, "high", mf.Detail)
 	assert.JSONEq(t, `{"start_offset":"1s","fps":2}`, string(mf.VideoMetadata))
+}
+
+func TestChatGeminiVideoParts(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gemini-3-flash-preview","messages":[{"role":"user","content":[
+ {"type":"file","file":{"file_id":"gs://cloud-samples-data/video/animals.mp4","format":"video/mp4","detail":"low","video_metadata":{"start_offset":"30s","end_offset":"35s","fps":4}}},
+ {"type":"text","text":"Which animals?"},
+ {"type":"file","file":{"file_id":"https://example.org/clip.webm?version=2","video_metadata":{"startOffset":"0s","end_offset":"2.5s","fps":0.5}}},
+ {"type":"file","file":{"file_data":"YWJj","format":"video/mp4","video_metadata":{"fps":24}}},
+ {"type":"video_url","video_url":"https://example.org/movie.mp4"},
+ {"type":"video_url","video_url":"https://example.org/movie.mp4","video_metadata":{"fps":2}}
+ ]}]}`, &req))
+	relaymedia.SetMediaResolver(relaymedia.MediaResolver{GetBase64Data: func(_ context.Context, source types.FileSource, _ ...string) (string, string, error) {
+		if src, ok := source.(*types.Base64Source); ok {
+			return src.Base64Data, src.MimeType, nil
+		}
+		assert.Equal(t, "https://example.org/movie.mp4", source.(*types.URLSource).URL)
+		return "ZGVm", "video/mp4", nil
+	}})
+	t.Cleanup(func() { relaymedia.SetMediaResolver(relaymedia.MediaResolver{}) })
+	out, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, &convmeta.Values{Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{AllowRemoteFileURI: true}}})
+	require.NoError(t, err)
+	require.Len(t, out.Contents, 1)
+	parts := out.Contents[0].Parts
+	require.Len(t, parts, 6)
+	b, err := kitutil.Marshal(parts)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+ {"fileData":{"fileUri":"gs://cloud-samples-data/video/animals.mp4","mimeType":"video/mp4"},"mediaResolution":{"level":"MEDIA_RESOLUTION_LOW"},"videoMetadata":{"startOffset":"30s","endOffset":"35s","fps":4}},
+ {"text":"Which animals?"},
+ {"fileData":{"fileUri":"https://example.org/clip.webm?version=2","mimeType":"video/webm"},"videoMetadata":{"startOffset":"0s","endOffset":"2.5s","fps":0.5}},
+ {"inlineData":{"data":"YWJj","mimeType":"video/mp4"},"videoMetadata":{"fps":24}},
+ {"inlineData":{"data":"ZGVm","mimeType":"video/mp4"}},
+ {"inlineData":{"data":"ZGVm","mimeType":"video/mp4"},"videoMetadata":{"fps":2}}
+ ]`, string(b))
+	files := req.GetTokenCountMeta().Files
+	require.Len(t, files, 5)
+	for _, f := range files {
+		assert.Equal(t, types.FileTypeVideo, f.FileType)
+	}
+}
+
+func TestChatGeminiInvalidVideo(t *testing.T) {
+	for _, item := range []string{
+		`{"type":"file","file":{"file_id":"file-opaque"}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/"}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","detail":"tiny"}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"fps":0}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"fps":24.1}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"fps":"1"}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"start_offset":"5s","end_offset":"5s"}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"start_offset":"-1s"}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"end_offset":"1m"}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"rate":2}}}`,
+		`{"type":"video_url","video_url":""}`,
+		`{"type":"video_url","video_url":"https://example.org/a.mp4","video_metadata":{"fps":-1}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.mp4","video_metadata":{"startOffset":"1s","start_offset":"2s"}}}`,
+		`{"type":"file","file":{"file_id":"gs://bucket/a.pdf","video_metadata":{"fps":1}}}`,
+	} {
+		var req dto.GeneralOpenAIRequest
+		require.NoError(t, kitutil.UnmarshalJsonStr(`{"messages":[{"role":"user","content":[{"type":"text","text":"describe"},`+item+`]}]}`, &req))
+		_, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
+		assert.ErrorIs(t, err, types.ErrInvalidMediaInput, item)
+	}
 }
