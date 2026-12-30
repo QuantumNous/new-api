@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -60,6 +61,9 @@ func ReadBodyJSONFields(storage BodyStorage, paths ...string) ([]ojson.Result, e
 	}
 	return ojson.GetManyBytes(data, paths...), nil
 }
+
+// errDiskCacheFileCreate marks a disk storage failure that happened before any input was read.
+var errDiskCacheFileCreate = errors.New("failed to create disk cache file")
 
 // ErrStorageClosed 存储已关闭错误
 var ErrStorageClosed = fmt.Errorf("body storage is closed")
@@ -186,7 +190,7 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 	// 使用统一的缓存目录管理
 	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errDiskCacheFileCreate, err)
 	}
 
 	// 从 reader 读取并写入文件
@@ -350,6 +354,36 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 		}
 		IncrementDiskCacheHits()
 		return storage, nil
+	}
+
+	// The final size is unknown or understated here, so the quota check uses maxBytes.
+	if IsDiskCacheEnabled() && contentLength < threshold && IsDiskCacheAvailable(maxBytes) {
+		prefix, err := io.ReadAll(io.LimitReader(reader, min(threshold, maxBytes+1)))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(prefix)) < threshold {
+			// The prefix is the whole body, or already exceeds maxBytes.
+			if int64(len(prefix)) > maxBytes {
+				return nil, ErrRequestBodyTooLarge
+			}
+			IncrementMemoryCacheHits()
+			return newMemoryStorage(prefix), nil
+		}
+		reader = io.MultiReader(bytes.NewReader(prefix), reader)
+		storage, err := newDiskStorageFromReader(reader, maxBytes, GetDiskCachePath())
+		if err == nil {
+			IncrementDiskCacheHits()
+			return storage, nil
+		}
+		if IsRequestBodyTooLargeError(err) {
+			return nil, err
+		}
+		if !errors.Is(err, errDiskCacheFileCreate) {
+			return nil, fmt.Errorf("disk storage creation failed: %w", err)
+		}
+		// Nothing was read from the combined reader yet, so memory still gets the full body.
+		SysError(LogText("failed to create disk storage, falling back to memory: %v", err))
 	}
 
 	// 使用内存读取

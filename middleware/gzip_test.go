@@ -2,20 +2,115 @@ package middleware
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDecompressRequestUpdatesContentLength(t *testing.T) {
+	previousConfig := common.GetDiskCacheConfig()
+	previousMaxBodyMB := constant.MaxRequestBodyMB
+	t.Cleanup(func() {
+		common.SetDiskCacheConfig(previousConfig)
+		constant.MaxRequestBodyMB = previousMaxBodyMB
+	})
+	constant.MaxRequestBodyMB = 16
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+	gin.SetMode(gin.TestMode)
+
+	payload := bytes.Repeat([]byte(`{"role":"user","content":"hello"}`), 1<<10)
+
+	var gzipBody bytes.Buffer
+	gzipWriter := gzip.NewWriter(&gzipBody)
+	_, err := gzipWriter.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, gzipWriter.Close())
+
+	var brBody bytes.Buffer
+	brWriter := brotli.NewWriter(&brBody)
+	_, err = brWriter.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, brWriter.Close())
+
+	zstdEncoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	zstdBody := zstdEncoder.EncodeAll(payload, nil)
+	require.NoError(t, zstdEncoder.Close())
+
+	cases := []struct {
+		name       string
+		encoding   string
+		body       []byte
+		compressed bool
+	}{
+		{name: "gzip", encoding: "gzip", body: gzipBody.Bytes(), compressed: true},
+		{name: "br", encoding: "br", body: brBody.Bytes(), compressed: true},
+		{name: "zstd", encoding: "zstd", body: zstdBody, compressed: true},
+		{name: "uncompressed", body: payload},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			var (
+				gotContentLength int64
+				gotLengthHeader  string
+				gotEncoding      string
+				gotPayload       []byte
+				storageErr       error
+			)
+			router.POST("/upload", DecompressRequestMiddleware(), func(c *gin.Context) {
+				gotContentLength = c.Request.ContentLength
+				gotLengthHeader = c.Request.Header.Get("Content-Length")
+				gotEncoding = c.Request.Header.Get("Content-Encoding")
+				storage, err := common.GetBodyStorage(c)
+				if err != nil {
+					storageErr = err
+					return
+				}
+				defer storage.Close()
+				gotPayload, err = storage.Bytes()
+				if err != nil {
+					storageErr = err
+				}
+			})
+			request := httptest.NewRequest(http.MethodPost, "/upload", bytes.NewReader(tc.body))
+			request.ContentLength = int64(len(tc.body))
+			request.Header.Set("Content-Length", strconv.Itoa(len(tc.body)))
+			if tc.encoding != "" {
+				request.Header.Set("Content-Encoding", tc.encoding)
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			require.Equal(t, http.StatusOK, response.Code)
+			require.NoError(t, storageErr)
+			assert.Equal(t, payload, gotPayload)
+			if tc.compressed {
+				assert.Equal(t, int64(-1), gotContentLength)
+				assert.Empty(t, gotLengthHeader)
+				assert.Empty(t, gotEncoding)
+			} else {
+				assert.Equal(t, int64(len(payload)), gotContentLength)
+				assert.Equal(t, strconv.Itoa(len(payload)), gotLengthHeader)
+				assert.Empty(t, gotEncoding)
+			}
+		})
+	}
+}
 
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 

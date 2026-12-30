@@ -7,8 +7,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -16,6 +19,110 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type streamingProbeReader struct {
+	r               io.Reader
+	consumed        int64
+	trigger         int64
+	cacheDir        string
+	checked         bool
+	sawNonEmptyFile bool
+}
+
+func (r *streamingProbeReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.consumed += int64(n)
+	if !r.checked && r.consumed > r.trigger {
+		r.checked = true
+		entries, readErr := os.ReadDir(r.cacheDir)
+		if readErr == nil {
+			for _, entry := range entries {
+				info, infoErr := entry.Info()
+				if infoErr == nil && info.Size() > 0 {
+					r.sawNonEmptyFile = true
+				}
+			}
+		}
+	}
+	return n, err
+}
+
+func TestCreateBodyStorageFromReaderStreamsUnknownLengthBodies(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+
+	const threshold = int64(1 << 20)
+	const copyBuffer = int64(32 << 10)
+	cases := []struct {
+		name            string
+		payloadSize     int64
+		contentLength   int64
+		maxBytes        int64
+		maxSizeMB       int
+		unusablePath    bool
+		wantDisk        bool
+		wantErr         bool
+		wantStreamProbe bool
+	}{
+		{name: "below threshold unknown length", payloadSize: 4 << 10, contentLength: -1, maxBytes: 16 << 20, maxSizeMB: 16},
+		{name: "below threshold declared length", payloadSize: 4 << 10, contentLength: 4 << 10, maxBytes: 16 << 20, maxSizeMB: 16},
+		{name: "exactly threshold", payloadSize: threshold, contentLength: -1, maxBytes: 16 << 20, maxSizeMB: 16, wantDisk: true},
+		{name: "above threshold unknown length", payloadSize: threshold + 256<<10, contentLength: -1, maxBytes: 16 << 20, maxSizeMB: 16, wantDisk: true, wantStreamProbe: true},
+		{name: "above threshold declared length below threshold", payloadSize: threshold + 256<<10, contentLength: 4 << 10, maxBytes: 16 << 20, maxSizeMB: 16, wantDisk: true, wantStreamProbe: true},
+		{name: "over max bytes", payloadSize: 2 << 20, contentLength: -1, maxBytes: threshold + 64<<10, maxSizeMB: 16, wantErr: true},
+		{name: "quota too small for maxBytes", payloadSize: threshold + 512<<10, contentLength: -1, maxBytes: 3 << 20, maxSizeMB: 2, wantDisk: true},
+		{name: "unusable cache path", payloadSize: threshold + 256<<10, contentLength: -1, maxBytes: 16 << 20, maxSizeMB: 16, unusablePath: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cachePath := t.TempDir()
+			if tc.unusablePath {
+				blocker := filepath.Join(t.TempDir(), "not-a-directory")
+				require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+				cachePath = blocker
+			}
+			SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: tc.maxSizeMB, Path: cachePath})
+			cacheDir := filepath.Join(cachePath, "new-api-body-cache")
+			payload := bytes.Repeat([]byte("0123456789abcdef"), int(tc.payloadSize)/16)
+			probe := &streamingProbeReader{
+				r:        bytes.NewReader(payload),
+				trigger:  threshold + copyBuffer,
+				cacheDir: cacheDir,
+			}
+			storage, err := CreateBodyStorageFromReader(probe, tc.contentLength, tc.maxBytes)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrRequestBodyTooLarge)
+				entries, readErr := os.ReadDir(cacheDir)
+				require.NoError(t, readErr)
+				assert.Empty(t, entries)
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, storage.Close()) })
+			assert.Equal(t, tc.wantDisk, storage.IsDisk())
+			data, err := storage.Bytes()
+			require.NoError(t, err)
+			assert.Equal(t, payload, data)
+			if tc.wantStreamProbe {
+				require.True(t, probe.checked)
+				assert.True(t, probe.sawNonEmptyFile, "disk cache file must exist while the body is still streaming")
+			}
+		})
+	}
+}
+
+func TestCreateBodyStorageFromReaderRejectsTruncatedBody(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 16, Path: t.TempDir()})
+
+	// net/http and the decompressors report a cut-off body as io.ErrUnexpectedEOF.
+	for _, size := range []int{4 << 10, 2 << 20} {
+		body := io.MultiReader(bytes.NewReader(make([]byte, size)), iotest.ErrReader(io.ErrUnexpectedEOF))
+		_, err := CreateBodyStorageFromReader(body, -1, 8<<20)
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF, "body of %d bytes", size)
+	}
+}
 
 func TestReplayableBodiesOverOneStorageKeepOwnCursors(t *testing.T) {
 	previous := GetDiskCacheConfig()
