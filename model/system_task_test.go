@@ -340,10 +340,11 @@ func TestExpireStaleSystemTaskLocksFailsLocklessRunDatabaseMatrix(t *testing.T) 
 				require.NoError(t, db.Migrator().DropTable(&SystemTaskLock{}))
 			})
 			now := common.GetTimestamp()
+			stale := now - systemTaskLocklessGraceSeconds - 1
 			orphanType := SystemTaskTypeAsyncTaskPoll
 			require.NoError(t, db.Create(&[]SystemTask{
-				{TaskID: "orphan", Type: orphanType, Status: SystemTaskStatusRunning, ActiveKey: &orphanType, UpdatedAt: now - 61},
-				{TaskID: "locked", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, UpdatedAt: now - 61},
+				{TaskID: "orphan", Type: orphanType, Status: SystemTaskStatusRunning, ActiveKey: &orphanType, UpdatedAt: stale},
+				{TaskID: "locked", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, UpdatedAt: stale},
 				{TaskID: "claimed", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusRunning, UpdatedAt: now},
 			}).Error)
 			require.NoError(t, db.Create(&SystemTaskLock{Type: SystemTaskTypeChannelTest, TaskID: "locked", LockedUntil: now + 60}).Error)

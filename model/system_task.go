@@ -28,6 +28,9 @@ const (
 	SystemTaskTypeCleanup        = "system_task_cleanup"
 
 	systemTaskCleanupBatchSize = 500
+	// Longer than a claim on another node takes to write its lock and then
+	// its row, with room for clock skew between nodes.
+	systemTaskLocklessGraceSeconds = 60
 )
 
 var ErrSystemTaskLockLost = errors.New("system task lock lost")
@@ -531,10 +534,9 @@ func ExpireStaleSystemTaskLocks(now int64) error {
 	// A running row whose lock row is missing, as after restoring a dump that
 	// did not snapshot both tables together, would block its type forever.
 	// Under READ COMMITTED this statement can see a row another node has just
-	// claimed without seeing its lock, so rows claimed within a lock TTL are
-	// left alone.
+	// claimed without seeing its lock, so recently claimed rows are left alone.
 	return DB.Model(&SystemTask{}).
-		Where("status = ? AND updated_at < ?", SystemTaskStatusRunning, now-60).
+		Where("status = ? AND updated_at < ?", SystemTaskStatusRunning, now-systemTaskLocklessGraceSeconds).
 		Where("task_id NOT IN (?)", DB.Model(&SystemTaskLock{}).Select("task_id")).
 		Updates(map[string]any{
 			"status":     SystemTaskStatusFailed,
