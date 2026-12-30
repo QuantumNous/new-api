@@ -159,6 +159,22 @@ func responsesStreamAPIError(event *dto.ResponsesStreamResponse) *types.NewAPIEr
 		return cancelledResponsesError()
 	}
 	detail := types.OpenAIError{Code: event.Code, Message: event.Message, Param: event.Param}
+	if topErr := event.GetOpenAIError(); topErr != nil {
+		if topErr.Type != "" {
+			detail.Type = topErr.Type
+		}
+		if topErr.Code != nil && topErr.Code != "" {
+			detail.Code = topErr.Code
+		} else if (detail.Code == nil || detail.Code == "") && topErr.Type != "" {
+			detail.Code = topErr.Type
+		}
+		if topErr.Message != "" {
+			detail.Message = topErr.Message
+		}
+		if topErr.Param != "" {
+			detail.Param = topErr.Param
+		}
+	}
 	if event.Response != nil {
 		if nested := event.Response.GetOpenAIError(); nested != nil && (nested.Type != "" || nested.Message != "") {
 			// Keep the existing policy for recognized legacy failure payloads.
@@ -166,6 +182,9 @@ func responsesStreamAPIError(event *dto.ResponsesStreamResponse) *types.NewAPIEr
 				return types.WithOpenAIError(*nested, http.StatusInternalServerError)
 			}
 			detail = *nested
+			if (detail.Code == nil || detail.Code == "") && detail.Type != "" {
+				detail.Code = detail.Type
+			}
 		}
 	}
 	// New provider diagnostics are for the client. Never use their arbitrary
@@ -291,7 +310,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		streamResp, err := billing.Decode(data)
 		if err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal responses stream event: %s", err.Error()))
-			sr.Error(err)
+			upstreamFailed = true
+			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			stopStream(sr, streamErr)
 			return
 		}
 
@@ -325,6 +346,18 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	})
 	info.StreamStatus.RequireTerminal()
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	if streamErr == nil && info.StreamStatus != nil && info.StreamStatus.ResponseOutcome() == "" {
+		switch reason := info.StreamStatus.EndReason; reason {
+		case relaycommon.StreamEndReasonScannerErr, relaycommon.StreamEndReasonTimeout, relaycommon.StreamEndReasonPanic:
+			upstreamFailed = true
+			err := info.StreamStatus.EndError
+			if err == nil {
+				err = fmt.Errorf("responses stream interrupted: %s", reason)
+			}
+			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+	}
 
 	if streamErr != nil {
 		// UsageText may be populated by an intermediate Chat step while the
@@ -364,6 +397,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
+		if info.StreamStatus != nil && !info.StreamStatus.ResponseFailed() {
+			info.StreamStatus.MarkFailed(string(streamErr.GetErrorCode()), string(streamErr.GetErrorType()), streamErr.StatusCode)
+		}
 		streamErr = streamErr.ForClient()
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
 		helper.StreamErrorEvent(c, info.RelayFormat, streamErr)

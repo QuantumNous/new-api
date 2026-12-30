@@ -90,11 +90,7 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 	s.applyResponseMetadata(event.Response)
 	if event.IsFailure() {
 		s.done = true
-		message := strings.TrimSpace(event.Message)
-		if message == "" {
-			message = event.Type
-		}
-		return nil, s.Usage, fmt.Errorf("responses stream error: %s", message)
+		return nil, s.Usage, fmt.Errorf("responses stream error: %s", event.ErrorMessage())
 	}
 	switch event.Type {
 	case responsesEventCreated:
