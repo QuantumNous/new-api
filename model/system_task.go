@@ -528,7 +528,20 @@ func ExpireStaleSystemTaskLocks(now int64) error {
 			return result.Error
 		}
 	}
-	return nil
+	// A running row whose lock row is missing, as after restoring a dump that
+	// did not snapshot both tables together, would block its type forever.
+	// Under READ COMMITTED this statement can see a row another node has just
+	// claimed without seeing its lock, so rows claimed within a lock TTL are
+	// left alone.
+	return DB.Model(&SystemTask{}).
+		Where("status = ? AND updated_at < ?", SystemTaskStatusRunning, now-60).
+		Where("task_id NOT IN (?)", DB.Model(&SystemTaskLock{}).Select("task_id")).
+		Updates(map[string]any{
+			"status":     SystemTaskStatusFailed,
+			"active_key": nil,
+			"error":      "task lease expired",
+			"updated_at": now,
+		}).Error
 }
 
 func ReleaseSystemTaskLock(taskID string, lockedBy string) error {
