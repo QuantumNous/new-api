@@ -247,7 +247,7 @@ test('a plugin channel shows each key its own balance', async () => {
   const first = await screen.findByRole('row', { name: /^#1\s/ })
   expect(within(first).getByText('CN¥42')).toBeInTheDocument()
   const second = screen.getByRole('row', { name: /^#2\s/ })
-  expect(within(second).getByText('75% used')).toBeInTheDocument()
+  expect(within(second).getByText('25% left')).toBeInTheDocument()
   expect(within(second).getByText('Daily: 30 / 40')).toBeInTheDocument()
   expect(
     within(second).getByText('Last error: Key rejected by upstream')

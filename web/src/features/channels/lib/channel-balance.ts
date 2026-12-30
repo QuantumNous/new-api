@@ -72,7 +72,8 @@ export function getChannelBalanceUsedPercent(
 
 /**
  * The short form of a balance: unlimited, the amount in its own currency, or
- * how full its fullest window is. Without a result it is the USD balance.
+ * how much of its fullest window is left. Without a result it is the USD
+ * balance.
  */
 export function formatChannelBalanceSummary(
   result: ChannelBalanceResult | null | undefined,
@@ -85,7 +86,9 @@ export function formatChannelBalanceSummary(
   }
   const percent = getChannelBalanceUsedPercent(result?.windows)
   if (result && percent !== null) {
-    return i18next.t('{{percent}}% used', { percent })
+    return i18next.t('{{percent}}% left', {
+      percent: Math.max(0, 100 - percent),
+    })
   }
   return formatCurrencyFromUSD(usdBalance, options)
 }
