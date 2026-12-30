@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -95,7 +95,7 @@ function PaymentFixture(props: { values: PaymentValues }) {
   )
 }
 
-async function openEpayTab(values: Partial<PaymentValues> = {}) {
+function renderPaymentSettings(values: Partial<PaymentValues> = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -104,12 +104,45 @@ async function openEpayTab(values: Partial<PaymentValues> = {}) {
       <PaymentFixture values={{ ...defaults, ...values }} />
     </QueryClientProvider>
   )
-  const user = userEvent.setup()
+  return userEvent.setup()
+}
+
+async function openEpayTab(values: Partial<PaymentValues> = {}) {
+  const user = renderPaymentSettings(values)
   await user.click(screen.getByRole('tab', { name: 'Epay' }))
   return user
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it('validates recharge presets in JSON mode and saves canonical integers', async () => {
+  const request = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = renderPaymentSettings({ AmountOptions: '[10, 50]' })
+  const heading = screen.getByText('Top-up amount options')
+  const row = heading.parentElement ?? heading
+  await user.click(within(row).getByRole('button', { name: 'JSON Editor' }))
+
+  const input = screen.getByPlaceholderText('[10, 20, 50, 100]')
+  const save = screen.getByRole('button', { name: 'Save all settings' })
+  await user.clear(input)
+  await user.paste('[10, 12.5]')
+  await user.click(save)
+
+  expect(await screen.findByText('JSON structure is invalid')).toBeVisible()
+  expect(request).not.toHaveBeenCalled()
+
+  await user.clear(input)
+  await user.paste('[10, 2.5e1, 50]')
+  await user.click(save)
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/option/', {
+      key: 'payment_setting.amount_options',
+      value: '[10,25,50]',
+    })
+  )
+})
 
 describe('Epay signature type', () => {
   it('shows only the MD5 secret by default and only the RSA keys after choosing RSA', async () => {

@@ -27,6 +27,7 @@ import { Label } from '@/components/ui/label'
 
 import { safeJsonParseWithValidation } from '../utils/json-parser'
 import { isArray } from '../utils/json-validators'
+import { isPositiveRechargeAmount } from './recharge-amount'
 
 type AmountOptionsVisualEditorProps = {
   value: string
@@ -39,6 +40,8 @@ export function AmountOptionsVisualEditor({
 }: AmountOptionsVisualEditorProps) {
   const { t } = useTranslation()
   const [newAmount, setNewAmount] = useState('')
+  const amountToAdd = Number(newAmount)
+  const canAddAmount = isPositiveRechargeAmount(amountToAdd)
 
   const amounts = useMemo(() => {
     const parsed = safeJsonParseWithValidation<unknown[]>(value, {
@@ -48,22 +51,18 @@ export function AmountOptionsVisualEditor({
       context: 'amount options',
     })
 
-    return parsed
-      .filter((item) => typeof item === 'number' || !isNaN(Number(item)))
-      .map(Number)
-      .sort((a, b) => a - b)
+    return [...new Set(parsed.filter(isPositiveRechargeAmount))].sort(
+      (a, b) => a - b
+    )
   }, [value, t])
 
   const handleAdd = () => {
-    const amount = parseFloat(newAmount)
-    if (isNaN(amount) || amount <= 0) {
-      return
-    }
+    if (!canAddAmount) return
 
     try {
-      const updatedAmounts = [...amounts, amount]
-        .filter((v, i, a) => a.indexOf(v) === i) // Remove duplicates
-        .sort((a, b) => a - b)
+      const updatedAmounts = [...new Set([...amounts, amountToAdd])].sort(
+        (a, b) => a - b
+      )
 
       onChange(JSON.stringify(updatedAmounts, null, 2))
       setNewAmount('')
@@ -141,8 +140,9 @@ export function AmountOptionsVisualEditor({
           <Input
             id='new-amount'
             type='number'
-            step='0.01'
-            min='0'
+            step='1'
+            min='1'
+            aria-invalid={newAmount !== '' && !canAddAmount}
             placeholder={t('e.g., 100')}
             value={newAmount}
             onChange={(e) => setNewAmount(e.target.value)}
@@ -156,7 +156,7 @@ export function AmountOptionsVisualEditor({
             e.stopPropagation()
             handleAdd()
           }}
-          disabled={!newAmount || parseFloat(newAmount) <= 0}
+          disabled={!canAddAmount}
           className='w-full sm:w-auto'
         >
           <Plus className='h-4 w-4 sm:mr-2' />
