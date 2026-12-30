@@ -131,6 +131,15 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
   return screen.getByRole('button', { name: /./ })
 }
 
+test('channel test details distinguish a quote from a balance deduction', async () => {
+  fireEvent.click(renderPreview({ model_price: 0.6, is_channel_test: true }))
+  expect(
+    await screen.findByText(
+      'Channel test estimate. No account balance was deducted.'
+    )
+  ).toBeVisible()
+})
+
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -435,7 +444,7 @@ test('task log prices use localized unit labels from pricing metadata', async ()
   ).toHaveTextContent('images · images $0.25/张')
 })
 
-test('task log prices select the executing provider’s schema', () => {
+test('task log prices select the executing provider’s schema', async () => {
   client.setQueryData(['pricing'], {
     data: [
       {
@@ -465,10 +474,14 @@ test('task log prices select the executing provider’s schema', () => {
     expr_b64: btoa('tier("images", u("images") * 0.25)'),
     matched_tier: 'images',
     admin_info: {
+      task_price_source: 'plugin',
+      task_price_model: 'image-alias',
       task_plugin: { key: 'beta', name: 'Beta', version: '1.0.0' },
     },
   })
   expect(preview).toHaveTextContent('images · images $0.25/image')
+  fireEvent.click(preview)
+  expect(await screen.findByText('Beta · image-alias')).toBeVisible()
 })
 
 test('keeps the original unit in preview and details after a provider loses its channel', async () => {

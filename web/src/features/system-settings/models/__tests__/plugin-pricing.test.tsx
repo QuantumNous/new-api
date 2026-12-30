@@ -28,7 +28,11 @@ import type {
 } from '@/features/model-pricing/api'
 import { USD_PRICING_CURRENCY } from '@/features/model-pricing/currency'
 import { ModelPricingPanel } from '@/features/model-pricing/model-pricing-panel'
-import { pricingOptions } from '@/features/model-pricing/pricing'
+import {
+  applyPricingDraft,
+  pricingFromDraft,
+  pricingOptions,
+} from '@/features/model-pricing/pricing'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
@@ -308,7 +312,8 @@ it('shows pending server validation for an expression the browser cannot check',
 function renderEditor(
   editData: ModelRatioData,
   variants: ModelPricingPluginVariant[],
-  dirty = vi.fn()
+  dirty = vi.fn(),
+  ordinaryIds?: number[]
 ) {
   usePricingPreferencesStore.setState({ currency: 'USD' })
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -326,6 +331,18 @@ function renderEditor(
         embedded
         editData={editData}
         pluginVariants={variants}
+        pricingEntry={
+          ordinaryIds
+            ? {
+                model_name: editData.name,
+                configured: {},
+                version: 'test',
+                effective: {},
+                ordinary_channel_ids: ordinaryIds,
+                plugin_variants: variants,
+              }
+            : undefined
+        }
         onDirtyChange={dirty}
       />
     </QueryClientProvider>
@@ -660,3 +677,240 @@ it.each([
     ).toBe(!testCase.configured)
   }
 )
+
+const imageProvider: ModelPricingPluginVariant = {
+  plugin_key: 'images',
+  plugin_name: 'Example Images',
+  channel_ids: [17],
+  usage_schema: {
+    images_large: { type: 'number', unit: 'count' },
+    images_small: { type: 'number', unit: 'count' },
+  },
+  configured: '',
+  effective: '',
+  compatible: false,
+  issue: 'unconfigured',
+}
+
+it('opens the only active provider directly and saves no model price until one is entered', async () => {
+  const user = userEvent.setup()
+  const { ref } = renderEditor(
+    { name: 'image-v1' },
+    [
+      imageProvider,
+      {
+        ...imageProvider,
+        plugin_key: 'idle',
+        plugin_name: 'Dormant',
+        channel_ids: [],
+      },
+    ],
+    vi.fn(),
+    []
+  )
+  expect(screen.getByText('#17')).toBeVisible()
+  expect(screen.queryByRole('tab', { name: 'Default price' })).toBeNull()
+  expect(
+    screen.queryByRole('switch', { name: 'Set separately for this provider' })
+  ).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Input price' })).toBeNull()
+  const amount = screen.getByRole('textbox', { name: 'images_large' })
+  expect(amount).toHaveValue('')
+  const original = await ref.current?.commitDraft()
+  if (!original) throw new Error('Missing price draft')
+  expect(pricingFromDraft(original)).toEqual({})
+  await user.type(amount, '1')
+  await user.clear(amount)
+  expect(await ref.current?.commitDraft()).toBeNull()
+  await user.type(amount, '0.6')
+  await user.type(screen.getByRole('textbox', { name: 'images_small' }), '0.3')
+  await user.click(screen.getByRole('button', { name: 'Other prices' }))
+  expect(screen.getByRole('tab', { name: 'Dormant' })).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'Ordinary price' }))
+  await user.click(screen.getByRole('tab', { name: 'Example Images' }))
+  const changed = await ref.current?.commitDraft()
+  if (!changed) throw new Error('Missing price draft')
+  expect(pricingFromDraft(changed)).toEqual({
+    'billing_setting.plugin_billing_expr': {
+      images: 'tier("base", u("images_large") * 0.6 + u("images_small") * 0.3)',
+    },
+  })
+  const options = applyPricingDraft(pricingOptions({}), changed)
+  expect(JSON.parse(options['billing_setting.billing_mode'])).toEqual({})
+  expect(JSON.parse(options['billing_setting.billing_expr'])).toEqual({})
+  expect(JSON.parse(options['billing_setting.plugin_billing_expr'])).toEqual({
+    'images::image-v1': changed?.pluginBillingExpr?.images,
+  })
+})
+
+it('retains the exact ordinary configuration when entering a free task rate on a mixed model', async () => {
+  const user = userEvent.setup()
+  const token = 'tier("base", p * 1 + c * 2)'
+  const { ref } = renderEditor(
+    { name: 'mixed', billingMode: 'tiered_expr', billingExpr: token },
+    [
+      {
+        ...imageProvider,
+        effective: token,
+        price_source: 'model',
+        price_model: 'mixed',
+      },
+    ],
+    vi.fn(),
+    [22]
+  )
+  await user.type(screen.getByRole('textbox', { name: 'images_large' }), '0')
+  expect(
+    screen.getByText(
+      'All combinations are priced at zero. Matching requests will be billed as free.'
+    )
+  ).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'Ordinary price' }))
+  expect(screen.getByText('#22')).toBeVisible()
+  const data = await ref.current?.commitDraft()
+  if (!data) throw new Error('Missing price draft')
+  const saved = {
+    ModelPrice: 0,
+    ModelRatio: 2,
+    'billing_setting.billing_mode': 'tiered_expr',
+    'billing_setting.billing_expr': token,
+  }
+  expect(pricingFromDraft(data, saved)).toEqual({
+    ...saved,
+    'billing_setting.plugin_billing_expr': {
+      images: 'tier("base", u("images_large") * 0 + u("images_small") * 0)',
+    },
+  })
+})
+
+it('keeps an inherited task price until an ordinary rate is entered explicitly', async () => {
+  const user = userEvent.setup()
+  const expression =
+    'tier("base", u("images_large") * 0.5 + u("images_small") * 0.2)'
+  const { ref } = renderEditor(
+    { name: 'dual-image', billingMode: 'tiered_expr', billingExpr: expression },
+    [
+      {
+        ...imageProvider,
+        issue: undefined,
+        compatible: true,
+        effective: expression,
+        price_source: 'model',
+        price_model: 'dual-image',
+      },
+    ],
+    vi.fn(),
+    [20]
+  )
+  expect(screen.getByRole('textbox', { name: 'images_large' })).toHaveValue(
+    '0.5'
+  )
+  await user.click(screen.getByRole('tab', { name: 'Ordinary price' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Configure ordinary pricing' })
+  )
+  expect(await ref.current?.commitDraft()).toBeNull()
+  await user.type(screen.getByRole('textbox', { name: 'Input price' }), '2')
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    pluginBillingExpr: { images: expression },
+    billingExpr: expect.stringContaining('2'),
+  })
+})
+
+it('removing a provider price from advanced settings clears the visible amounts and saved override', async () => {
+  const user = userEvent.setup()
+  const expression =
+    'tier("base", u("images_large") * 0.5 + u("images_small") * 0.2)'
+  const { ref } = renderEditor(
+    { name: 'only-images', pluginBillingExpr: { images: expression } },
+    [
+      {
+        ...imageProvider,
+        issue: undefined,
+        compatible: true,
+        effective: expression,
+        configured: expression,
+        price_source: 'plugin',
+        price_model: 'only-images',
+      },
+    ],
+    vi.fn(),
+    []
+  )
+  expect(screen.getByRole('textbox', { name: 'images_large' })).toHaveValue(
+    '0.5'
+  )
+  await user.click(screen.getByRole('button', { name: 'Advanced' }))
+  await user.click(screen.getByRole('button', { name: 'Remove saved price' }))
+  expect(screen.getByRole('textbox', { name: 'images_large' })).toHaveValue('')
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    providerPricesOnly: true,
+    pluginBillingExpr: {},
+  })
+})
+
+it('recalculates the provider quote when a different image example is selected', async () => {
+  const user = userEvent.setup()
+  const expression =
+    'tier("base", u("images_large") * 0.6 + u("images_small") * 0.3)'
+  renderEditor(
+    { name: 'example', pluginBillingExpr: { images: expression } },
+    [
+      {
+        ...imageProvider,
+        price_source: 'plugin',
+        price_model: 'example',
+        issue: undefined,
+        configured: expression,
+        effective: expression,
+        compatible: true,
+        usage_examples: [
+          {
+            label: 'One large image',
+            facts: { images_large: 1, images_small: 0 },
+          },
+          {
+            label: 'One small image',
+            facts: { images_large: 0, images_small: 1 },
+          },
+        ],
+      },
+    ],
+    vi.fn(),
+    []
+  )
+  expect(screen.getByText('$0.6')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Example spec' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'One small image' })
+  )
+  expect(screen.getByText('$0.3')).toBeVisible()
+})
+
+it('opens the shared per-request price when it already covers every active task channel', async () => {
+  const { ref } = renderEditor(
+    { name: 'legacy-images', billingMode: 'per-request', price: '0.25' },
+    [
+      {
+        ...imageProvider,
+        price_source: 'per_call',
+        price_model: 'legacy-images',
+        issue: undefined,
+      },
+    ],
+    vi.fn(),
+    []
+  )
+  expect(screen.getByRole('textbox', { name: 'Fixed price' })).toHaveValue(
+    '0.25'
+  )
+  expect(screen.getByText('#17')).toBeVisible()
+  expect(
+    screen.queryByRole('switch', { name: 'Set separately for this provider' })
+  ).toBeNull()
+  const draft = await ref.current?.commitDraft()
+  if (!draft) throw new Error('Missing price draft')
+  expect(pricingFromDraft(draft, { ModelPrice: 0.25 })).toEqual({
+    ModelPrice: 0.25,
+  })
+})

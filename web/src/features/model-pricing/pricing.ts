@@ -235,7 +235,19 @@ export function pricingRow(
   }
 }
 
-export function pricingFromDraft(data: ModelRatioData): PricingValues {
+export function pricingFromDraft(
+  data: ModelRatioData,
+  original: PricingValues = {}
+): PricingValues {
+  if (data.providerPricesOnly) {
+    const values = { ...original }
+    if (Object.keys(data.pluginBillingExpr ?? {}).length) {
+      values['billing_setting.plugin_billing_expr'] = data.pluginBillingExpr
+    } else {
+      delete values['billing_setting.plugin_billing_expr']
+    }
+    return values
+  }
   const values: PricingValues = {
     ...(data.pluginBillingExpr === undefined
       ? {}
@@ -273,7 +285,17 @@ export function applyPricingDraft(
   data: ModelRatioData,
   names: string[] = [data.name]
 ): PricingOptions {
-  const values = pricingFromDraft(data)
+  const values = pricingFromDraft(
+    data,
+    data.providerPricesOnly
+      ? pricingValuesByModel(options).get(data.name)
+      : undefined
+  )
+  if (data.providerPricesOnly) {
+    // An empty map removes the last override. An omitted key retains
+    // provider prices during a model-only import or batch copy.
+    values['billing_setting.plugin_billing_expr'] ??= {}
+  }
   if (names.length === 1 && names[0] === data.name) {
     return applyPricingValues(options, values, names)
   }
