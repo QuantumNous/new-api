@@ -223,7 +223,12 @@ func ReserveRealtimeAudioInput(info *relaycommon.RelayInfo, tokens int) error {
 	if info.Billing == nil {
 		return errors.New("realtime audio input requires a billing session")
 	}
-	return info.Billing.ReserveBeforeSubmit(quota)
+	err := info.Billing.ReserveBeforeSubmit(quota)
+	if errors.Is(err, model.ErrSettlementCommitUnknown) {
+		// A reservation may already have committed. Leave it for reconciliation.
+		info.RealtimeCommitUnknown = true
+	}
+	return err
 }
 
 // PostWssConsumeQuota 结算 Realtime 会话。会话可以只产生输入用量，

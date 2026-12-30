@@ -354,6 +354,47 @@ func TestRealtimeSettlement(t *testing.T) {
 	assert.Contains(t, log.Other, `"commit_unknown":true`)
 }
 
+func TestRealtimeAudioReservationLostAcknowledgement(t *testing.T) {
+	setupTokenSettlementDB(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.UserSubscription{}))
+	const id, sent, requested = 979, 5, 20
+	seedUser(t, id, 100)
+	seedChannel(t, id)
+	seedToken(t, id, id, "realtime-reservation", 100)
+	ctx := newBillingTestContext(t)
+	info := &relaycommon.RelayInfo{
+		UserId: id, TokenId: id, TokenKey: "realtime-reservation", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		OriginModelName: "funasr-2pass", UsingGroup: "default", UserGroup: "default", StartTime: time.Now(),
+		PriceData: hosttypes.PriceData{ModelRatio: 1, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+	}
+	sub := model.UserSubscription{UserId: id, AmountTotal: 100}
+	require.NoError(t, db.Create(&sub).Error)
+	t.Cleanup(func() { require.NoError(t, db.Delete(&sub).Error) })
+	session := &BillingSession{relayInfo: info, funding: &SubscriptionFunding{subscriptionId: sub.Id}}
+	info.Billing = session
+	session.syncRelayInfo()
+	require.NoError(t, ReserveRealtimeAudioInput(info, sent))
+	require.Equal(t, sent, session.GetPreConsumedQuota())
+
+	// The additional reservation commits, but the relay never sends the next frame.
+	t.Run("lost acknowledgement", func(t *testing.T) {
+		hookSettlementCommit(t, nil, loseSettlementAcknowledgement)
+		require.ErrorIs(t, ReserveRealtimeAudioInput(info, requested), model.ErrSettlementCommitUnknown)
+	})
+	assert.True(t, info.RealtimeCommitUnknown)
+	assert.ErrorIs(t, ReserveRealtimeAudioInput(info, requested), model.ErrSettlementCommitUnknown)
+	usage := &dto.RealtimeUsage{TotalTokens: sent, InputTokens: sent, InputTokenDetails: dto.InputTokenDetails{AudioTokens: sent}}
+	PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, nil)
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	assert.EqualValues(t, requested, sub.AmountUsed)
+	assert.Equal(t, sent, getTokenUsedQuota(t, id))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Contains(t, log.Other, `"settlement_failure"`)
+	assert.Contains(t, log.Other, `"commit_unknown":true`)
+}
+
 func TestAudioPerRequestSettlement(t *testing.T) {
 	truncate(t)
 	oldUnit := common.QuotaPerUnit
