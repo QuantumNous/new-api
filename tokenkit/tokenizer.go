@@ -96,7 +96,15 @@ func runClassOf(r rune) runClass {
 // not GPT-4o, GPT-4.1, or GPT-4.5) and GPT-3.5. Every later model, including
 // GPT-5, GPT-6, and the o-series, uses o200k_base.
 func usesCl100k(model string) bool {
-	model = strings.TrimPrefix(model, "ft:")
-	return model == "gpt-4" || strings.HasPrefix(model, "gpt-4-") ||
-		strings.HasPrefix(model, "gpt-3.5") || strings.HasPrefix(model, "gpt-35")
+	// In the last path segment, allow dotted namespaces and prefixes like ft:.
+	model = model[strings.LastIndexByte(model, '/')+1:]
+	prefix, version, ok := strings.Cut(model, "gpt-")
+	if !ok || (prefix != "" && !strings.HasSuffix(prefix, ".") && !strings.HasSuffix(prefix, ":")) {
+		return false
+	}
+	// Keep dots in the version, but ignore variants, tags and fine-tune metadata.
+	if i := strings.IndexAny(version, "-:"); i >= 0 {
+		version = version[:i]
+	}
+	return version == "4" || version == "3.5" || version == "35"
 }

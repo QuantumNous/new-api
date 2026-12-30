@@ -51,16 +51,59 @@ func TestEstimateUsesFamilyWeights(t *testing.T) {
 
 func TestCountUsesTiktokenForOpenAIModels(t *testing.T) {
 	const text = "大语言模型按 token 计费；Large language models bill by token. 🙂"
-	o200k, _ := codec.NewO200kBase().Count(text)
-	cl100k, _ := codec.NewCl100kBase().Count(text)
+	o200k, err := codec.NewO200kBase().Count(text)
+	require.NoError(t, err)
+	cl100k, err := codec.NewCl100kBase().Count(text)
+	require.NoError(t, err)
 	require.NotEqual(t, o200k, cl100k)
 
-	assert.Equal(t, o200k, Count("gpt-5.6-sol", text))
-	assert.Equal(t, o200k, Count("gpt-6-astra", text))
-	assert.Equal(t, o200k, Count("gpt-4o-mini", text))
-	assert.Equal(t, cl100k, Count("gpt-4", text))
-	assert.Equal(t, cl100k, Count("gpt-3.5-turbo", text))
-	assert.Equal(t, Estimate("claude-sonnet-5", text), Count("claude-sonnet-5", text))
+	for _, tc := range []struct {
+		model string
+		want  int
+	}{
+		{"gpt-4", cl100k},
+		{"openai/gpt-4", cl100k},
+		{"openrouter/openai/gpt-4-turbo", cl100k},
+		{"OpenAI/GPT-4-0613", cl100k},
+		{"openai.gpt-4", cl100k},
+		{"us.openai.gpt-4-0613", cl100k},
+		{"openai:gpt-4", cl100k},
+		{"openai/gpt-4:free", cl100k},
+		{"openai/gpt-4-turbo:nitro", cl100k},
+		{"ft:gpt-4-0613:org:suffix:id", cl100k},
+		{"openai/ft:gpt-4-0613:org::id", cl100k},
+		{"gpt-3.5-turbo", cl100k},
+		{"openai/gpt-3.5-turbo", cl100k},
+		{"azure/gpt-35-turbo", cl100k},
+		{"openai/ft:gpt-3.5-turbo-0125:org::id", cl100k},
+
+		{"gpt-4o", o200k},
+		{"gpt-4o-mini", o200k},
+		{"openai/gpt-4o", o200k},
+		{"openai/gpt-4o-mini", o200k},
+		{"ft:gpt-4o-mini:org::id", o200k},
+		{"openai/ft:gpt-4o-mini:org::id", o200k},
+		{"ft:gpt-4o-mini:org:gpt-4:id", o200k},
+		{"chatgpt-4o-latest", o200k},
+		{"gpt-4o-2024-08-06", o200k},
+		{"gpt-4.1", o200k},
+		{"openai/gpt-4.1", o200k},
+		{"gpt-4.5-preview", o200k},
+		{"openai/gpt-4.5-preview", o200k},
+		{"gpt-5.6-sol", o200k},
+		{"gpt-6-astra", o200k},
+		{"o3-mini", o200k},
+		{"mygpt-4", o200k},
+		{"gpt-40", o200k},
+		{"gpt-350", o200k},
+		{"gpt-3.50", o200k},
+		{"gpt-4-turbo/gpt-4o", o200k},
+	} {
+		assert.Equal(t, tc.want, Count(tc.model, text), tc.model)
+	}
+	for _, model := range []string{"claude-sonnet-5", "deepseek-v4"} {
+		assert.Equal(t, Estimate(model, text), Count(model, text), model)
+	}
 }
 
 // Long runs without separators are cut before encoding so BPE stays linear;
