@@ -845,3 +845,33 @@ func TestChatRemoteVideoEstimateUsesSelectedProtocol(t *testing.T) {
 	assert.Equal(t, "alias", req.Model)
 	assert.Nil(t, info.ChannelMeta)
 }
+
+func TestGeminiChatFileImageResolutionEstimate(t *testing.T) {
+	const model = "gemini-3-flash-preview"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+	for _, tc := range []struct {
+		detail string
+		tokens int
+	}{
+		{"low", 280}, {"medium", 560}, {"high", 1120}, {"auto", 1120}, {"", 1120},
+	} {
+		file := map[string]any{"format": "image/png", "file_data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}
+		if tc.detail != "" {
+			file["detail"] = tc.detail
+		}
+		req := &dto.GeneralOpenAIRequest{Model: model, Messages: []dto.Message{{Role: "user", Content: []any{
+			map[string]any{"type": "file", "file": file},
+		}}}}
+		info := &relaycommon.RelayInfo{Request: req, OriginModelName: model, RelayFormat: types.RelayFormatOpenAI}
+		meta, err := requestTokenMeta(c, info)
+		require.NoError(t, err)
+		total, err := service.CountRequestToken(c, meta, info)
+		require.NoError(t, err)
+		meta.Files = nil
+		framing, err := service.CountRequestToken(c, meta, info)
+		require.NoError(t, err)
+		assert.Equal(t, tc.tokens, total-framing, "detail=%q", tc.detail)
+	}
+}

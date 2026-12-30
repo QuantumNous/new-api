@@ -256,7 +256,10 @@ func (r *GeneralOpenAIRequest) tokenCountMeta(gemini bool) (*types.TokenCountMet
 					if file == nil || (source == nil && !IsRemoteMediaURI(file.FileId)) {
 						continue
 					}
-					meta := &types.FileMeta{Source: source, FileType: types.FileTypeFile}
+					// Conversion validates detail. Keep the level if MIME detection
+					// later identifies the file as an image.
+					level, _ := file.GeminiMediaResolution()
+					meta := &types.FileMeta{Source: source, FileType: types.FileTypeFile, Detail: level}
 					mime := strings.ToLower(file.Format)
 					switch {
 					case strings.HasPrefix(mime, "video/"):
@@ -787,6 +790,19 @@ type MessageFile struct {
 	Format        string          `json:"format,omitempty"`
 	Detail        string          `json:"detail,omitempty"`
 	VideoMetadata json.RawMessage `json:"video_metadata,omitempty"`
+}
+
+// GeminiMediaResolution maps Chat detail to a Gemini level. Empty and auto
+// leave the level unset. The boolean reports whether the detail is supported.
+func (f MessageFile) GeminiMediaResolution() (string, bool) {
+	switch detail := strings.ToLower(strings.TrimSpace(f.Detail)); detail {
+	case "", "auto":
+		return "", true
+	case "low", "medium", "high":
+		return "MEDIA_RESOLUTION_" + strings.ToUpper(detail), true
+	default:
+		return "", false
+	}
 }
 
 // WithGeminiMedia keeps Gemini file extensions out of the shared Chat parser.

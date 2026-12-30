@@ -55,9 +55,9 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 			return dto.GeminiPart{}, fmt.Errorf("%w: invalid media URI", types.ErrInvalidMediaInput)
 		}
 	}
-	resolution, err := mediaResolutionFromDetail(file.Detail)
-	if err != nil {
-		return dto.GeminiPart{}, fmt.Errorf("%w: %v", types.ErrInvalidMediaInput, err)
+	level, valid := file.GeminiMediaResolution()
+	if !valid {
+		return dto.GeminiPart{}, fmt.Errorf("%w: messages[].content[].file.detail %q is not supported; use high, low, medium, or auto", types.ErrInvalidMediaInput, file.Detail)
 	}
 	metadata, err := normalizeVideoMetadata(file.VideoMetadata)
 	if err != nil {
@@ -94,7 +94,13 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 	if len(metadata) > 0 && mimeType != "" && !strings.HasPrefix(mimeType, "video/") {
 		return dto.GeminiPart{}, fmt.Errorf("%w: video_metadata requires a video", types.ErrInvalidMediaInput)
 	}
-	result := dto.GeminiPart{MediaResolution: resolution, VideoMetadata: metadata}
+	result := dto.GeminiPart{VideoMetadata: metadata}
+	if level != "" {
+		result.MediaResolution, err = kitutil.Marshal(map[string]string{"level": level})
+		if err != nil {
+			return dto.GeminiPart{}, err
+		}
+	}
 	if remote {
 		result.FileData = &dto.GeminiFileData{MimeType: mimeType, FileUri: passed}
 	} else {
@@ -165,23 +171,6 @@ func mimeTypeFromMediaRef(ref string) string {
 		return "text/plain"
 	default:
 		return ""
-	}
-}
-
-func mediaResolutionFromDetail(detail string) ([]byte, error) {
-	switch strings.ToLower(strings.TrimSpace(detail)) {
-	case "":
-		return nil, nil
-	case "high":
-		return kitutil.Marshal(map[string]string{"level": "MEDIA_RESOLUTION_HIGH"})
-	case "low":
-		return kitutil.Marshal(map[string]string{"level": "MEDIA_RESOLUTION_LOW"})
-	case "medium":
-		return kitutil.Marshal(map[string]string{"level": "MEDIA_RESOLUTION_MEDIUM"})
-	case "auto":
-		return nil, nil
-	default:
-		return nil, fmt.Errorf("messages[].content[].file.detail %q is not supported; use high, low, medium, or auto", detail)
 	}
 }
 
