@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -801,11 +802,13 @@ func executeTaskSubmissionWith(
 	// its final state.
 	task.PrivateData.RequestPlugins = requestplugin.TaskReport(c, relayInfo)
 	task.Action = relayInfo.Action
+	immediateTerminal := result.Immediate != nil && (result.Immediate.Status == model.TaskStatusSuccess || result.Immediate.Status == model.TaskStatusFailure)
+	var immediateDuration time.Duration
 	if immediate := result.Immediate; immediate != nil {
 		task.Status = model.TaskStatus(immediate.Status)
 		task.Progress = immediate.Progress
-		if immediate.Status == model.TaskStatusSuccess || immediate.Status == model.TaskStatusFailure {
-			task.FinishTime = time.Now().Unix()
+		if immediateTerminal {
+			immediateDuration = recordImmediateTaskTiming(task, relayInfo.StartTime, time.Now())
 		}
 		if immediate.Status == model.TaskStatusFailure {
 			task.FailReason = immediate.Reason
@@ -819,7 +822,6 @@ func executeTaskSubmissionWith(
 	// The presenter reads the in-memory snapshot. Asynchronous tasks also
 	// need it in storage for polling and retrieval.
 	var insertOmits []string
-	immediateTerminal := result.Immediate != nil && (result.Immediate.Status == model.TaskStatusSuccess || result.Immediate.Status == model.TaskStatusFailure)
 	if pluginruntime.DiscardsImmediateResult(c) {
 		if immediateTerminal {
 			task.PrivateData.ResultDiscarded = true
@@ -840,7 +842,7 @@ func executeTaskSubmissionWith(
 				common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 				return nil, taskErr
 			}
-			service.LogTaskConsumption(c, relayInfo, task)
+			service.LogTaskConsumption(c, relayInfo, task, immediateDuration)
 		}
 		return nil, taskErr
 	}
@@ -866,10 +868,23 @@ func executeTaskSubmissionWith(
 	} else {
 		policy.AddEvent(service.PolicyEvent{Decision: service.PolicyDecision{Action: "stop", Reason: "task_failed", Source: "upstream"}})
 	}
-	service.LogTaskConsumption(c, relayInfo, task)
+	service.LogTaskConsumption(c, relayInfo, task, immediateDuration)
 	diagnostics.complete(task, result.Quota)
 
 	return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil
+}
+
+// Use the same completion instant for the task and its log. Persistence and
+// settlement run after the upstream has already returned its result.
+func recordImmediateTaskTiming(task *model.Task, start, finish time.Time) time.Duration {
+	task.FinishTime = finish.Unix()
+	elapsed := finish.Sub(start)
+	if start.Unix() <= 0 || elapsed <= 0 || elapsed > math.MaxInt32*time.Second {
+		return 0
+	}
+	task.SubmitTime = start.Unix()
+	task.StartTime = task.SubmitTime
+	return elapsed
 }
 
 func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {

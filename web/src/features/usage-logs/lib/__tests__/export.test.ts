@@ -93,6 +93,17 @@ describe('usage log CSV export', () => {
     expect(row[header.indexOf('渠道')]).toBe('#162 azure')
   })
 
+  test.each([
+    [{ task_sync: true, ut: 375 }, '0.375s'],
+    [{ task_sync: false, ut: 375 }, '3s'],
+    [{ task_sync: true, ut: -1 }, '3s'],
+    [{ task_sync: true, ut: '375' }, '3s'],
+  ])('exports task duration for %j', async (fields, expected) => {
+    const t = await chineseTranslator()
+    const log = { ...consumeLog, other: JSON.stringify(fields) }
+    expect(getLogCsvRow(log, false, t)).toContain(expected)
+  })
+
   test('consume log row matches the log table values', async () => {
     const t = await chineseTranslator()
 

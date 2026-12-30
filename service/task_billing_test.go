@@ -365,7 +365,7 @@ func callLogTaskConsumption(t *testing.T, info *relaycommon.RelayInfo, task *mod
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 	ctx.Set("token_name", "test_token")
-	LogTaskConsumption(ctx, info, task)
+	LogTaskConsumption(ctx, info, task, 0)
 	log := getLastLog(t)
 	require.NotNil(t, log)
 	return log
@@ -470,11 +470,15 @@ func TestLogTaskConsumptionMarksInlineResultsAndDiscardedArtifacts(t *testing.T)
 		discarded          bool
 		pinnedProtocol     string
 		wantSync, wantKept bool
+		duration           time.Duration
+		wantMS             float64
+		wantSeconds        int
 	}{
-		{"asynchronous job", model.TaskStatusNotStart, false, "", false, true},
-		{"immediate result on a discarding route", model.TaskStatusSuccess, true, "", true, false},
-		{"openai image request waits for an asynchronous upstream task", model.TaskStatusNotStart, false, jsplugin.ProtocolOpenAIImage, true, true},
-		{"immediate failure", model.TaskStatusFailure, false, "", true, true},
+		{"asynchronous job", model.TaskStatusNotStart, false, "", false, true, 0, 0, 0},
+		{"immediate result on a discarding route", model.TaskStatusSuccess, true, "", true, false, 375 * time.Millisecond, 375, 0},
+		{"openai image request waits for an asynchronous upstream task", model.TaskStatusNotStart, false, jsplugin.ProtocolOpenAIImage, true, true, time.Second, 0, 0},
+		{"immediate failure", model.TaskStatusFailure, false, "", true, true, 1500 * time.Millisecond, 1500, 2},
+		{"sub-millisecond result", model.TaskStatusSuccess, false, "", true, true, time.Microsecond, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -497,7 +501,7 @@ func TestLogTaskConsumptionMarksInlineResultsAndDiscardedArtifacts(t *testing.T)
 			if tc.pinnedProtocol != "" {
 				ctx.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Protocol: tc.pinnedProtocol})
 			}
-			LogTaskConsumption(ctx, info, task)
+			LogTaskConsumption(ctx, info, task, tc.duration)
 			log := getLastLog(t)
 			require.NotNil(t, log)
 			var other map[string]any
@@ -507,6 +511,12 @@ func TestLogTaskConsumptionMarksInlineResultsAndDiscardedArtifacts(t *testing.T)
 				assert.Equal(t, true, other["task_sync"])
 			} else {
 				assert.NotContains(t, other, "task_sync")
+			}
+			assert.Equal(t, tc.wantSeconds, log.UseTime)
+			if tc.wantMS == 0 {
+				assert.NotContains(t, other, "ut")
+			} else {
+				assert.Equal(t, tc.wantMS, other["ut"])
 			}
 			if tc.wantKept {
 				assert.NotContains(t, other, "result_discarded")

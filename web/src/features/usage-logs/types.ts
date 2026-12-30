@@ -355,6 +355,8 @@ export interface LogOtherData {
   // The submitting request returned the task result itself (an immediate
   // result, or an OpenAI Images request the gateway waited on).
   task_sync?: boolean
+  // Milliseconds to an immediate terminal result, before persistence and settlement.
+  ut?: number
   // The inline result was not persisted, so no artifact can be retrieved.
   result_discarded?: boolean
   task_id?: string
