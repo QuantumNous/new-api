@@ -38,6 +38,9 @@ type QuotaInfo struct {
 	GroupRatio    float64
 }
 
+// ErrInsufficientTokenQuota distinguishes a declined debit from a failed lookup.
+var ErrInsufficientTokenQuota = errors.New("token quota is not enough")
+
 func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 	defaultRatio, exists := ratio_setting.GetDefaultModelRatioMap()[modelName]
 	if !exists {
@@ -154,7 +157,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	}
 
 	if !token.UnlimitedQuota && token.RemainQuota < quota {
-		return 0, fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
+		return 0, fmt.Errorf("%w, token remain quota: %s, need quota: %s", ErrInsufficientTokenQuota, logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
 	}
 
 	err = PostConsumeQuota(relayInfo, quota, 0, false)
@@ -489,7 +492,7 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 		if token, tokenErr := model.GetTokenByKey(relayInfo.TokenKey, false); tokenErr == nil && token != nil {
 			remainQuota = token.RemainQuota
 		}
-		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(remainQuota), logger.FormatQuota(quota))
+		return fmt.Errorf("%w, token remain quota: %s, need quota: %s", ErrInsufficientTokenQuota, logger.FormatQuota(remainQuota), logger.FormatQuota(quota))
 	}
 	return nil
 }

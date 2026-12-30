@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -52,9 +53,24 @@ func sendFunASR(ws *websocket.Conn, event map[string]any) error {
 }
 
 var (
-	errFunASRWrite = errors.New("could not send audio to FunASR")
-	errFunASRQuota = errors.New("cannot reserve quota for more audio")
+	errFunASRWrite   = errors.New("could not send audio to FunASR")
+	errFunASRBilling = errors.New("could not reserve audio usage")
+	errFunASRQuota   = errors.New("cannot reserve quota for more audio")
 )
+
+func funASRReservationError(err error) error {
+	var apiErr *types.NewAPIError
+	if errors.Is(err, service.ErrInsufficientTokenQuota) || (errors.As(err, &apiErr) && apiErr.GetErrorCode() == types.ErrorCodeInsufficientUserQuota) {
+		return fmt.Errorf("%w: %w", errFunASRQuota, err)
+	}
+	return fmt.Errorf("%w: %w", errFunASRBilling, err)
+}
+
+// Keep operational details in the gateway log and out of client events.
+func logFunASRFailure(c *gin.Context, stage string, err error) {
+	message := common.MaskSensitiveInfo(err.Error(), common.UpstreamAddresses(c)...)
+	logger.LogWarn(c, common.LogText("FunASR %s: %q", stage, common.LocalLogPreview(message)))
+}
 
 func (s *funASRStream) audio(info *relaycommon.RelayInfo, raw []byte) error {
 	var event struct {
@@ -79,17 +95,17 @@ func (s *funASRStream) audio(info *relaycommon.RelayInfo, raw []byte) error {
 		tiered := info.TieredBillingSnapshot != nil
 		if n := len(data) / funASRFrame * funASRFrame; n > 0 && !tiered {
 			if err := service.ReserveRealtimeAudioInput(info, funASRTokens(s.sent+n)); err != nil {
-				return errFunASRQuota
+				return funASRReservationError(err)
 			}
 		}
 		for len(data) >= funASRFrame {
 			if tiered {
 				if err := service.ReserveRealtimeAudioInput(info, funASRTokens(s.sent+funASRFrame)); err != nil {
-					return errFunASRQuota
+					return funASRReservationError(err)
 				}
 			}
 			if err := writeFunASR(info.TargetWs, websocket.BinaryMessage, data[:funASRFrame]); err != nil {
-				return errFunASRWrite
+				return fmt.Errorf("%w: %w", errFunASRWrite, err)
 			}
 			s.sent += funASRFrame
 			data = data[funASRFrame:]
@@ -102,17 +118,17 @@ func (s *funASRStream) audio(info *relaycommon.RelayInfo, raw []byte) error {
 		}
 		if len(s.pending) > 0 {
 			if err := service.ReserveRealtimeAudioInput(info, funASRTokens(s.sent+len(s.pending))); err != nil {
-				return errFunASRQuota
+				return funASRReservationError(err)
 			}
 			if err := writeFunASR(info.TargetWs, websocket.BinaryMessage, s.pending); err != nil {
-				return errFunASRWrite
+				return fmt.Errorf("%w: %w", errFunASRWrite, err)
 			}
 			s.sent += len(s.pending)
 			s.pending = nil
 		}
 		s.committed = true
 		if err := sendFunASR(info.TargetWs, map[string]any{"is_speaking": false, "is_end": true}); err != nil {
-			return errFunASRWrite
+			return fmt.Errorf("%w: %w", errFunASRWrite, err)
 		}
 		return nil
 	default:
@@ -132,8 +148,11 @@ func (s *funASRStream) result(client *websocket.Conn, raw []byte) (bool, error) 
 		Speaker   *string         `json:"spk_name"`
 		Score     *float64        `json:"spk_score"`
 	}
-	if common.Unmarshal(raw, &event) != nil || event.Error != "" {
-		return false, errors.New("recognition failed")
+	if common.Unmarshal(raw, &event) != nil {
+		return false, errors.New("malformed FunASR event")
+	}
+	if event.Error != "" {
+		return false, fmt.Errorf("recognition failed: %s", event.Error)
 	}
 	if event.End {
 		if !s.committed || !event.Final || s.draft {
@@ -211,6 +230,7 @@ func relayFunASR(c *gin.Context, info *relaycommon.RelayInfo) (*dto.RealtimeUsag
 		"chunk_size": []int{5, 10, 5}, "chunk_interval": 10, "encoder_chunk_look_back": 4, "decoder_chunk_look_back": 0,
 	})
 	if err != nil {
+		logFunASRFailure(c, "handshake", err)
 		return nil, types.NewError(errors.New("FunASR handshake failed"), types.ErrorCodeBadResponse)
 	}
 	var s funASRStream
@@ -259,11 +279,13 @@ func relayFunASR(c *gin.Context, info *relaycommon.RelayInfo) (*dto.RealtimeUsag
 		case <-c.Request.Context().Done():
 			return s.usage(), nil
 		case <-idle.C:
+			logger.LogWarn(c, "FunASR transcription timed out")
 			fail("timeout", "FunASR transcription timed out")
 			return s.usage(), nil
 		case m := <-events:
 			if m.err != nil {
 				if m.from == target {
+					logFunASRFailure(c, "upstream read", m.err)
 					fail("upstream_error", "FunASR disconnected before the final result")
 				}
 				return s.usage(), nil
@@ -272,8 +294,12 @@ func relayFunASR(c *gin.Context, info *relaycommon.RelayInfo) (*dto.RealtimeUsag
 			if m.from == client {
 				if err := s.audio(info, m.data); err != nil {
 					if errors.Is(err, errFunASRQuota) {
-						fail("insufficient_quota", err.Error())
+						fail("insufficient_quota", errFunASRQuota.Error())
+					} else if errors.Is(err, errFunASRBilling) {
+						logFunASRFailure(c, "reservation", err)
+						fail("server_error", errFunASRBilling.Error())
 					} else if errors.Is(err, errFunASRWrite) {
+						logFunASRFailure(c, "upstream write", err)
 						fail("upstream_error", errFunASRWrite.Error())
 					} else {
 						fail("invalid_audio", err.Error())
@@ -285,6 +311,7 @@ func relayFunASR(c *gin.Context, info *relaycommon.RelayInfo) (*dto.RealtimeUsag
 			info.SetFirstResponseTime()
 			done, err := s.result(client, m.data)
 			if err != nil {
+				logFunASRFailure(c, "result", err)
 				fail("upstream_error", "FunASR returned an incomplete transcript")
 				return s.usage(), nil
 			}

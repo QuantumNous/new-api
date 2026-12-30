@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -1256,6 +1257,12 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 
 // Exercise the actual Advanced Custom upgrade and both sides of the converter.
 func TestFunASRRealtime(t *testing.T) {
+	for _, mode := range []string{"transcript", "quota", "storage", "recognition"} {
+		t.Run(mode, func(t *testing.T) { runFunASRRealtime(t, mode) })
+	}
+}
+
+func runFunASRRealtime(t *testing.T, mode string) {
 	route := dto.AdvancedCustomRoute{
 		IncomingPath: "/v1/realtime", UpstreamPath: "/asr/{model}",
 		Converter: dto.AdvancedCustomConverterFunASR, Auth: &dto.AdvancedCustomRouteAuth{Type: dto.AdvancedCustomAuthTypeNone},
@@ -1269,6 +1276,12 @@ func TestFunASRRealtime(t *testing.T) {
 	}
 	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}})
 	budget := &funASRTestBudget{limit: 2}
+	if mode == "quota" || mode == "storage" {
+		budget.limit = 1
+		if mode == "storage" {
+			budget.failure = types.NewError(fmt.Errorf("database offline"), types.ErrorCodePreConsumeTokenQuotaFailed)
+		}
+	}
 	info.Billing = budget
 	info.PriceData.ModelRatio = 1
 	info.PriceData.GroupRatioInfo.GroupRatio = 1
@@ -1337,6 +1350,28 @@ func TestFunASRRealtime(t *testing.T) {
 		send(client, `{"type":"input_audio_buffer.append","audio":"`+base64.StdEncoding.EncodeToString(chunk)+`"}`)
 	}
 	assert.Equal(t, pcm[:2880], read(upstream, websocket.BinaryMessage))
+	if mode != "transcript" {
+		want := "upstream_error"
+		if mode == "recognition" {
+			send(upstream, `{"error":"private recognizer detail"}`)
+		} else {
+			send(client, `{"type":"input_audio_buffer.commit"}`)
+			want = "insufficient_quota"
+			if mode == "storage" {
+				want = "server_error"
+			}
+		}
+		raw := read(client, websocket.TextMessage)
+		var event struct {
+			Error types.OpenAIError `json:"error"`
+		}
+		require.NoError(t, common.Unmarshal(raw, &event))
+		assert.Equal(t, want, event.Error.Code)
+		assert.NotContains(t, string(raw), "database offline")
+		assert.NotContains(t, string(raw), "private recognizer detail")
+		assert.Equal(t, 1, (<-done).(*dto.RealtimeUsage).TotalTokens)
+		return
+	}
 	send(upstream, `{"mode":"2pass-online","text":"开"}`)
 	assert.JSONEq(t, `{"type":"conversation.item.input_audio_transcription.delta","item_id":"segment_1","content_index":0,"delta":"开"}`, string(read(client, websocket.TextMessage)))
 	send(upstream, `{"mode":"2pass-offline","text":"开会","is_final":true,"spk_name":"A","spk_score":0,"timestamp":[[0,35]],"private":"ignored"}`)
@@ -1379,13 +1414,17 @@ type funASRTestBudget struct {
 	relaycommon.BillingSettler
 	limit    int
 	attempts []int
+	failure  error
 }
 
 func (b *funASRTestBudget) GetPreConsumedQuota() int { return 0 }
 func (b *funASRTestBudget) ReserveBeforeSubmit(target int) error {
 	b.attempts = append(b.attempts, target)
 	if target > b.limit {
-		return fmt.Errorf("quota exhausted")
+		if b.failure != nil {
+			return b.failure
+		}
+		return types.NewErrorWithStatusCode(service.ErrInsufficientWalletQuota, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden)
 	}
 	return nil
 }
