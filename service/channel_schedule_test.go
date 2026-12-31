@@ -561,5 +561,8 @@ func TestApplyChannelSchedulesSuppressionAndMultiKeyRecovery(t *testing.T) {
 		require.NoError(t, getErr)
 		assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
 		assert.Equal(t, model.ChannelStatusReasonOutsideSchedule, stored.GetOtherInfo()["status_reason"])
+		var ability model.Ability
+		require.NoError(t, model.DB.Where("channel_id = ?", ch.Id).First(&ability).Error)
+		assert.False(t, ability.Enabled)
 	})
 }

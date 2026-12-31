@@ -1042,6 +1042,9 @@ func DisableChannelForSchedule(channelId int, allow func(*Channel) bool) (change
 		channelSyncLock.Unlock()
 		CacheUpdateChannelStatus(channelId, updatedChannel.Status)
 	}
+	if err := UpdateAbilityStatus(channelId, false); err != nil {
+		common.SysLog(common.LogText("failed to update ability status: channel_id=%d, error=%v", channelId, err))
+	}
 	return true
 }
 

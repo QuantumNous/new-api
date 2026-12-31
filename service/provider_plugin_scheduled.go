@@ -352,6 +352,17 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 			current.Key = strings.Join(lines, "\n")
 			current.Keys = nil
 		}
+		if result.KeyStatus == "enabled" {
+			if settings := current.GetOtherSettings(); settings.Schedule != nil {
+				active, err := ChannelScheduleActive(time.Now(), *settings.Schedule)
+				if err != nil || !active {
+					// The daily window is closed; a plugin hook must not undo
+					// the schedule disable.
+					delay = result.Next
+					return nil
+				}
+			}
+		}
 		switch result.KeyStatus {
 		case "enabled":
 			statusChanged = model.SetScheduledChannelKeyStatus(current, keyIndex, common.ChannelStatusEnabled, "")
