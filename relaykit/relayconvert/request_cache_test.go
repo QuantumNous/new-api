@@ -835,3 +835,55 @@ func TestChatResponsesCacheTypedLoss(t *testing.T) {
 	_, err = ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
 	require.ErrorContains(t, err, "prompt_cache_breakpoint")
 }
+
+func TestGeminiLateInstructionKeepsTextOnlyAndPreservesToolAdjacency(t *testing.T) {
+	t.Run("chat keeps markdown image literal in late developer text", func(t *testing.T) {
+		const msg = `before ![x](data:image/png;base64,aQ==) KEEP_THIS_TAIL`
+		req := cacheHistory(t, types.RelayFormatOpenAI,
+			`{"role":"system","content":"base"},`+
+				`{"role":"user","content":"turn 1"},`+
+				`{"role":"developer","content":"`+msg+`"}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 2)
+		require.Len(t, out.Contents[1].Parts, 1)
+		assert.Nil(t, out.Contents[1].Parts[0].InlineData)
+		assert.Equal(t, msg, out.Contents[1].Parts[0].Text)
+	})
+
+	t.Run("responses ignores media inside late developer instruction", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAIResponses,
+			`{"role":"system","content":"base"},`+
+				`{"role":"user","content":"turn 1"},`+
+				`{"role":"developer","content":[{"type":"input_text","text":"keep text"},{"type":"input_image","image_url":"`+unavailableImageURL+`"}]}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 2)
+		require.Len(t, out.Contents[1].Parts, 1)
+		assert.Nil(t, out.Contents[1].Parts[0].InlineData)
+		assert.Equal(t, "keep text", out.Contents[1].Parts[0].Text)
+	})
+
+	t.Run("chat defers developer between tool calls and outputs and degrades orphan tool", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAI,
+			`{"role":"user","content":"run"},`+
+				`{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"b","arguments":"{}"}}]},`+
+				`{"role":"tool","tool_call_id":"c1","content":"r1"},`+
+				`{"role":"developer","content":"late dev"},`+
+				`{"role":"tool","tool_call_id":"c2","content":"r2"},`+
+				`{"role":"tool","tool_call_id":"orphan","name":"create_thread","content":"orphaned"}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 5)
+		assert.Equal(t, "model", out.Contents[1].Role)
+		require.Len(t, out.Contents[2].Parts, 2)
+		assert.Equal(t, "a", out.Contents[2].Parts[0].FunctionResponse.Name)
+		assert.Equal(t, "b", out.Contents[2].Parts[1].FunctionResponse.Name)
+		assert.Equal(t, "late dev", out.Contents[3].Parts[0].Text)
+		assert.Nil(t, out.Contents[4].Parts[0].FunctionResponse)
+		assert.Contains(t, out.Contents[4].Parts[0].Text, "create_thread")
+	})
+}

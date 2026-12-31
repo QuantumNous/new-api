@@ -190,30 +190,73 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	}
 
 	toolCallIDs := make(map[string]string)
+	pendingToolCalls := make(map[string]struct{})
+	pendingAnonToolCalls := 0
+	var deferredUserContents []dto.GeminiChatContent
+	hasPendingToolCalls := func() bool {
+		return len(pendingToolCalls) > 0 || pendingAnonToolCalls > 0
+	}
+	flushDeferredUserContents := func() {
+		if len(deferredUserContents) > 0 {
+			geminiRequest.Contents = append(geminiRequest.Contents, deferredUserContents...)
+			deferredUserContents = nil
+		}
+	}
 	var systemContent []string
 	for _, message := range textRequest.Messages {
 		if message.Role == "system" || message.Role == "developer" {
+			text := message.StringContent()
 			if len(geminiRequest.Contents) == 0 {
-				systemContent = append(systemContent, message.StringContent())
+				systemContent = append(systemContent, text)
 				continue
 			}
-			message.Role = "user"
+			if text != "" {
+				turn := dto.GeminiChatContent{
+					Role:  "user",
+					Parts: []dto.GeminiPart{{Text: text}},
+				}
+				if hasPendingToolCalls() {
+					deferredUserContents = append(deferredUserContents, turn)
+				} else {
+					geminiRequest.Contents = append(geminiRequest.Contents, turn)
+				}
+			}
+			continue
 		}
 		if message.Role == "tool" || message.Role == "function" {
-			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
-				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
-					Role: "user",
-				})
+			if message.ToolCallId != "" {
+				delete(pendingToolCalls, message.ToolCallId)
+			} else if pendingAnonToolCalls > 0 {
+				pendingAnonToolCalls--
 			}
-			parts := &geminiRequest.Contents[len(geminiRequest.Contents)-1].Parts
 			name := ""
 			if message.Name != nil {
 				name = *message.Name
 			} else if val, exists := toolCallIDs[message.ToolCallId]; exists {
 				name = val
 			}
-			var contentMap map[string]any
 			contentStr := message.StringContent()
+			if !chatCanAcceptGeminiFunctionResponse(geminiRequest.Contents) {
+				prefix := "[Tool output]"
+				if name != "" {
+					prefix = fmt.Sprintf("[Tool output: %s]", name)
+				}
+				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
+					Role:  "user",
+					Parts: []dto.GeminiPart{{Text: prefix + "\n" + contentStr}},
+				})
+				if !hasPendingToolCalls() {
+					flushDeferredUserContents()
+				}
+				continue
+			}
+			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
+				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
+					Role: "user",
+				})
+			}
+			parts := &geminiRequest.Contents[len(geminiRequest.Contents)-1].Parts
+			var contentMap map[string]any
 
 			if err := kitutil.Unmarshal([]byte(contentStr), &contentMap); err != nil {
 				var contentSlice []any
@@ -239,6 +282,9 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			*parts = append(*parts, dto.GeminiPart{
 				FunctionResponse: functionResp,
 			})
+			if !hasPendingToolCalls() {
+				flushDeferredUserContents()
+			}
 			continue
 		}
 
@@ -268,6 +314,11 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				}
 				parts = append(parts, toolCall)
 				toolCallIDs[call.ID] = call.Function.Name
+				if call.ID != "" {
+					pendingToolCalls[call.ID] = struct{}{}
+				} else {
+					pendingAnonToolCalls++
+				}
 			}
 		}
 
@@ -359,9 +410,19 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			content.Role = "model"
 		}
 		if len(content.Parts) > 0 {
+			if content.Role == "user" && hasPendingToolCalls() {
+				deferredUserContents = append(deferredUserContents, content)
+				continue
+			}
+			if content.Role == "model" && message.ToolCalls == nil && hasPendingToolCalls() {
+				clear(pendingToolCalls)
+				pendingAnonToolCalls = 0
+				flushDeferredUserContents()
+			}
 			geminiRequest.Contents = append(geminiRequest.Contents, content)
 		}
 	}
+	flushDeferredUserContents()
 
 	if len(systemContent) > 0 {
 		geminiRequest.SystemInstructions = &dto.GeminiChatContent{
@@ -374,4 +435,39 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	}
 
 	return &geminiRequest, nil
+}
+
+func chatGeminiContentHasFunctionCall(content dto.GeminiChatContent) bool {
+	if content.Role != "model" {
+		return false
+	}
+	for _, part := range content.Parts {
+		if part.FunctionCall != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func chatGeminiContentHasFunctionResponse(content dto.GeminiChatContent) bool {
+	if content.Role != "user" {
+		return false
+	}
+	for _, part := range content.Parts {
+		if part.FunctionResponse != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func chatCanAcceptGeminiFunctionResponse(contents []dto.GeminiChatContent) bool {
+	n := len(contents)
+	if n == 0 {
+		return false
+	}
+	if chatGeminiContentHasFunctionCall(contents[n-1]) {
+		return true
+	}
+	return n >= 2 && chatGeminiContentHasFunctionResponse(contents[n-1]) && chatGeminiContentHasFunctionCall(contents[n-2])
 }

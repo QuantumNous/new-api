@@ -244,3 +244,56 @@ func TestConvertOpenAIResponsesRequestToGeminiKeepsMidConversationDeveloperInCon
 	assert.Equal(t, "user", got.Contents[3].Role)
 	assert.Equal(t, "turn 2", got.Contents[3].Parts[0].Text)
 }
+
+func TestConvertOpenAIResponsesRequestToGeminiDefersDeveloperBetweenFunctionCallAndOutput(t *testing.T) {
+	got := mustConvertResponsesToGemini(t, dto.OpenAIResponsesRequest{
+		Model:        "gemini-test",
+		Instructions: mustGeminiRawMessage(t, "base system"),
+		Input: mustGeminiRawMessage(t, []map[string]any{
+			{"role": "user", "content": "spawn worker"},
+			{"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": map[string]any{"q": "a"}},
+			{"type": "function_call", "call_id": "call_2", "name": "create_thread", "arguments": map[string]any{"title": "t"}},
+			{"type": "function_call_output", "call_id": "call_1", "output": "ok"},
+			{"role": "developer", "content": "mid-tool developer update"},
+			{"type": "function_call_output", "call_id": "call_2", "output": "thread_123"},
+		}),
+	})
+
+	require.NotNil(t, got.SystemInstructions)
+	assert.Equal(t, "base system", got.SystemInstructions.Parts[0].Text)
+
+	require.Len(t, got.Contents, 4)
+	assert.Equal(t, "user", got.Contents[0].Role)
+	assert.Equal(t, "model", got.Contents[1].Role)
+	require.Len(t, got.Contents[1].Parts, 2)
+	assert.Equal(t, "lookup", got.Contents[1].Parts[0].FunctionCall.FunctionName)
+	assert.Equal(t, "create_thread", got.Contents[1].Parts[1].FunctionCall.FunctionName)
+
+	assert.Equal(t, "user", got.Contents[2].Role)
+	require.Len(t, got.Contents[2].Parts, 2)
+	require.NotNil(t, got.Contents[2].Parts[0].FunctionResponse)
+	require.NotNil(t, got.Contents[2].Parts[1].FunctionResponse)
+	assert.Equal(t, "lookup", got.Contents[2].Parts[0].FunctionResponse.Name)
+	assert.Equal(t, "create_thread", got.Contents[2].Parts[1].FunctionResponse.Name)
+
+	assert.Equal(t, "user", got.Contents[3].Role)
+	assert.Equal(t, "mid-tool developer update", got.Contents[3].Parts[0].Text)
+}
+
+func TestConvertOpenAIResponsesRequestToGeminiFallsBackOrphanedFunctionOutputToUserText(t *testing.T) {
+	got := mustConvertResponsesToGemini(t, dto.OpenAIResponsesRequest{
+		Model: "gemini-test",
+		Input: mustGeminiRawMessage(t, []map[string]any{
+			{"role": "user", "content": "compacted summary"},
+			{"type": "function_call_output", "call_id": "call_orphan", "name": "create_thread", "output": "thread_123"},
+			{"role": "user", "content": "continue"},
+		}),
+	})
+
+	require.Len(t, got.Contents, 3)
+	assert.Equal(t, "user", got.Contents[1].Role)
+	require.Len(t, got.Contents[1].Parts, 1)
+	assert.Nil(t, got.Contents[1].Parts[0].FunctionResponse)
+	assert.Contains(t, got.Contents[1].Parts[0].Text, "create_thread")
+	assert.Contains(t, got.Contents[1].Parts[0].Text, "thread_123")
+}
