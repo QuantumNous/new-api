@@ -1154,15 +1154,14 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 		failure := channelRecoveryFailure{
 			ChannelID: channel.Id, Model: result.model, ElapsedMS: milliseconds,
 		}
+		// An unsupported probe cannot verify the upstream: re-enable the channel on the recovery check and let live traffic auto-ban it again if the upstream still fails.
 		switch {
-		case result.unsupported:
-			failure.Reason = "unsupported"
-		case apiErr != nil:
+		case !result.unsupported && apiErr != nil:
 			failure.Reason = service.RelayErrorSource(apiErr)
 			failure.StatusCode = result.upstreamStatus
-		case result.localErr != nil:
+		case !result.unsupported && result.localErr != nil:
 			failure.Reason = "local"
-		case slow:
+		case !result.unsupported && slow:
 			failure.Reason = "slow"
 			failure.ThresholdMS = disableThreshold
 		case !service.ShouldEnableChannel(nil, channel.Status):

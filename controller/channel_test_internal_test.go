@@ -788,3 +788,25 @@ func TestChannelRecoveryTaskRecordsActualProbe(t *testing.T) {
 	assert.NotContains(t, stored.Result, "private upstream details")
 	assert.NotContains(t, stored.Result, channel.Key)
 }
+
+func TestChannelRecoveryEnablesUnsupportedProbe(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	disable, enable := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = disable, enable
+	})
+	common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = true, true
+	channel := &model.Channel{Name: "task-plugin-probe", Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusAutoDisabled, Models: "jev", Group: "default", Key: "fixture-key"}
+	require.NoError(t, channel.Insert())
+
+	got := applyChannelHealthCheck(channel, testResult{unsupported: true, localErr: fmt.Errorf("Channel tests only support synchronous image generation for task endpoints")}, 5, false, 20000)
+
+	assert.Equal(t, 1, got.Enabled)
+	assert.Empty(t, got.RecoveryFailures)
+	assert.Equal(t, 0, got.Tested)
+	assert.Equal(t, 0, got.Failed)
+
+	var current model.Channel
+	require.NoError(t, db.First(&current, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, current.Status)
+}
