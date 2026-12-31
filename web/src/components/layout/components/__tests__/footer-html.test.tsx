@@ -71,7 +71,7 @@ describe('custom footer HTML', () => {
       '<p id="contact">Contact: <a href="https://example.com">example.com</a></p>'
     )
 
-    expect(document.getElementById('contact')).toHaveTextContent(
+    expect(document.querySelector('#contact')).toHaveTextContent(
       'Contact: example.com'
     )
   })
