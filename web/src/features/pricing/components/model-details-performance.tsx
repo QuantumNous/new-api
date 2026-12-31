@@ -29,6 +29,7 @@ import { ErrorState } from '@/components/error-state'
 import { GroupBadge } from '@/components/group-badge'
 import { LoadingState } from '@/components/loading-state'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
+import { PerformanceRefreshNotice } from '@/features/performance-metrics/components/performance-refresh-notice'
 import {
   formatLatency,
   formatSummaryTtft,
@@ -145,7 +146,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
   )
 
   if (metricsQuery.isLoading) return <LoadingState />
-  if (metricsQuery.isError) {
+  if (metricsQuery.isError && performances.length === 0) {
     return (
       <ErrorState
         title={t('Failed to query statistics')}
@@ -170,6 +171,9 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
 
   return (
     <div className='flex flex-col gap-4'>
+      {metricsQuery.isRefetchError && (
+        <PerformanceRefreshNotice onRetry={() => void metricsQuery.refetch()} />
+      )}
       <div className='grid grid-cols-2 gap-2 lg:grid-cols-4'>
         <StatCard
           icon={Timer}

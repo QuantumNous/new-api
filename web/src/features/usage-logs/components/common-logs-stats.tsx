@@ -100,7 +100,11 @@ export function CommonLogsStats() {
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
-      <div className='flex flex-wrap items-center gap-2'>
+      <div
+        role='group'
+        aria-label={t('Selected period')}
+        className='flex flex-wrap items-center gap-2'
+      >
         <span className='text-muted-foreground text-xs'>
           {t('Selected period')}
         </span>
@@ -110,7 +114,11 @@ export function CommonLogsStats() {
           accent='bg-sky-500/70'
         />
       </div>
-      <div className='flex flex-wrap items-center gap-2'>
+      <div
+        role='group'
+        aria-label={t('Last 60 seconds')}
+        className='flex flex-wrap items-center gap-2'
+      >
         <span className='text-muted-foreground text-xs'>
           {t('Last 60 seconds')}
         </span>

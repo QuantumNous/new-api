@@ -285,6 +285,47 @@ describe('dashboard usage totals', () => {
   })
 })
 
+// In America/Santiago, 2026-09-06 begins at 01:00 instead of midnight.
+test('daily and weekly buckets use local calendar days across a skipped midnight', () => {
+  const day = (date: number) => new Date(2026, 8, date).getTime() / 1000
+  const rows = [7, 12, 13].map((date) => ({
+    created_at: day(date),
+    model_name: 'a',
+    count: 1,
+  }))
+  const daily = aggregateUsage(
+    rows.slice(0, 1),
+    'model_name',
+    'day',
+    'requests',
+    (key) => key,
+    {
+      start_timestamp: day(5),
+      end_timestamp: day(8),
+    }
+  )
+  expect(daily.timeline.map((point) => point.label)).toEqual([
+    '09-05',
+    '09-06',
+    '09-07',
+    '09-08',
+  ])
+  const weekly = aggregateUsage(
+    rows,
+    'model_name',
+    'week',
+    'requests',
+    (key) => key,
+    {
+      start_timestamp: day(6),
+      end_timestamp: day(20),
+    }
+  )
+  expect(
+    weekly.timeline.map(({ bucket }) => bucket.get('a')?.requests ?? 0)
+  ).toEqual([2, 1, 0])
+})
+
 test('hourly cache rates sum matched input and reads, leaving gaps for legacy or invalid samples', () => {
   const rows = [
     {

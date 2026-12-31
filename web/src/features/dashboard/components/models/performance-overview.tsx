@@ -23,6 +23,7 @@ import { ErrorState } from '@/components/error-state'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDashboardPerformance } from '@/features/dashboard/hooks/use-dashboard-config'
+import { PerformanceRefreshNotice } from '@/features/performance-metrics/components/performance-refresh-notice'
 import {
   formatLatency,
   formatSummaryTtft,
@@ -39,7 +40,7 @@ export function PerformanceOverview() {
   const { query: metricsQuery, summary, topModels } = useDashboardPerformance()
   const loading = metricsQuery.isLoading
   const hasData = topModels.length > 0
-  if (metricsQuery.isError) {
+  if (metricsQuery.isLoadingError) {
     return (
       <ErrorState
         className='min-h-36'
@@ -49,7 +50,7 @@ export function PerformanceOverview() {
     )
   }
 
-  if (!loading && !hasData) {
+  if (!loading && !hasData && !metricsQuery.isRefetchError) {
     return (
       <div className='text-muted-foreground overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border px-4 py-3 text-center text-xs'>
         {t('No performance data available')}
@@ -59,6 +60,9 @@ export function PerformanceOverview() {
 
   return (
     <div className='overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border'>
+      {metricsQuery.isRefetchError && (
+        <PerformanceRefreshNotice onRetry={() => void metricsQuery.refetch()} />
+      )}
       <div className='flex flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-2.5 sm:px-5 sm:py-3'>
         {/* Title */}
         <div className='flex flex-wrap items-center gap-1.5'>

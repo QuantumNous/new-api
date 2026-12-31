@@ -346,6 +346,8 @@ type RecordConsumeLogParams struct {
 
 	// Analytics only. The relay knows whether the reported prompt excludes cache.
 	PromptExcludesCache bool `json:"-"`
+	// Audio and realtime pricing logs do not carry measured cache reads.
+	AnalyticsCacheReadTokens *int `json:"-"`
 }
 
 // dashboardInputTokens normalizes the input denominator for analytics only.
@@ -428,6 +430,9 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			metadata = other.public
 		}
 		cacheReadTokens, _ := metadata["cache_tokens"].(int)
+		if params.AnalyticsCacheReadTokens != nil {
+			cacheReadTokens = *params.AnalyticsCacheReadTokens
+		}
 		normalized, _ := metadata["input_tokens_total"].(int)
 		// Settlement already normalizes the write total, including the 5m/1h breakdown.
 		cacheCreationTokens, _ := metadata["cache_write_tokens"].(int)

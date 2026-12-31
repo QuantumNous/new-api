@@ -17,6 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
@@ -28,6 +35,9 @@ import {
 } from '@/features/dashboard/lib'
 import type { UserChartsFilters } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { Route as DashboardRoute } from '@/routes/_authenticated/dashboard/$section'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { UserCharts } from '../user-charts'
 
@@ -44,8 +54,35 @@ beforeEach(() => {
 })
 afterEach(() => {
   client.clear()
+  useAuthStore.setState(useAuthStore.getInitialState(), true)
   localStorage.clear()
 })
+
+test.each([
+  [ROLE.USER, 'overview'],
+  [ROLE.ADMIN, 'users'],
+] as const)(
+  'direct user analytics links respect role %i',
+  async (role, section) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'viewer', role })
+    const root = createRootRoute()
+    const route = createRoute({
+      getParentRoute: () => root,
+      path: '/dashboard/$section',
+      beforeLoad: DashboardRoute.options.beforeLoad as (ctx: {
+        params: { section: string }
+      }) => void,
+      component: () => <div>Report</div>,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([route]),
+      history: createMemoryHistory({ initialEntries: ['/dashboard/users'] }),
+    })
+    render(<RouterProvider router={router} />)
+    expect(await screen.findByText('Report')).toBeVisible()
+    expect(router.state.location.pathname).toBe(`/dashboard/${section}`)
+  }
+)
 
 function UserAnalytics() {
   const [filters, setFilters] = useState<UserChartsFilters>({

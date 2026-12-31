@@ -83,12 +83,15 @@ export function aggregateUsage(
       Infinity
     )
   const anchor = dayjs.unix(first).startOf('day')
+  const anchorDate = Date.UTC(anchor.year(), anchor.month(), anchor.date())
   const bucketStart = (ts: number): number => {
     if (granularity === 'hour') return ts - (ts % 3600)
     const date = dayjs.unix(ts).startOf('day')
     if (granularity === 'day') return date.unix()
-    // Align seven-day periods to the start of the selected range.
-    return anchor.add(Math.floor(date.diff(anchor, 'day') / 7), 'week').unix()
+    // Compare calendar dates, since a local day can start at 01:00.
+    const localDate = Date.UTC(date.year(), date.month(), date.date())
+    const weeks = Math.floor((localDate - anchorDate) / (7 * 86_400_000))
+    return anchor.add(weeks, 'week').startOf('day').unix()
   }
 
   for (const row of data) {
@@ -128,21 +131,21 @@ export function aggregateUsage(
   if (!range && dimension === 'model_name') {
     start = Math.min(
       start,
-      dayjs
-        .unix(end)
-        .subtract(MAX_CHART_TREND_POINTS - 1, granularity)
-        .unix()
+      bucketStart(
+        dayjs
+          .unix(end)
+          .subtract(MAX_CHART_TREND_POINTS - 1, granularity)
+          .unix()
+      )
     )
   }
   // Bound padding on very long custom ranges. Always retain all observed buckets.
   const span = dayjs.unix(end).diff(dayjs.unix(start), granularity)
   if (span <= 1500) {
-    for (
-      let time = dayjs.unix(start);
-      time.unix() <= end;
-      time = time.add(1, granularity)
-    ) {
-      if (!buckets.has(time.unix())) buckets.set(time.unix(), new Map())
+    for (let time = start; time <= end;) {
+      if (!buckets.has(time)) buckets.set(time, new Map())
+      const next = dayjs.unix(time).add(1, granularity)
+      time = granularity === 'hour' ? next.unix() : next.startOf('day').unix()
     }
   }
   const includeYear = end - start >= 365 * 86400

@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PerformanceOverview } from '@/features/dashboard/components/models/performance-overview'
@@ -90,26 +91,28 @@ const groups = [
   },
 ]
 
-function renderModelDetails() {
-  client.setQueryData(['perf-metrics', 'test-model'], {
-    success: true,
-    data: {
-      model_name: 'test-model',
-      summary,
-      series: [
-        {
-          ts: windowStart,
-          avg_ttft_ms: 100,
-          avg_latency_ms: 1009,
-          success_rate: 99.01,
-          avg_tps: 5,
-        },
-      ],
-      window_start: windowStart,
-      window_end: windowEnd,
-      groups,
-    },
-  })
+const report = {
+  success: true,
+  data: {
+    model_name: 'test-model',
+    summary,
+    series: [
+      {
+        ts: windowStart,
+        avg_ttft_ms: 100,
+        avg_latency_ms: 1009,
+        success_rate: 99.01,
+        avg_tps: 5,
+      },
+    ],
+    window_start: windowStart,
+    window_end: windowEnd,
+    groups,
+  },
+}
+
+function renderModelDetails(withData = true) {
+  if (withData) client.setQueryData(['perf-metrics', 'test-model'], report)
   return render(
     <QueryClientProvider client={client}>
       <ModelDetailsPerformance
@@ -155,17 +158,82 @@ describe('server performance summaries', () => {
       expect(screen.getByText('1.01s')).toBeVisible()
       expect(screen.getByText('180ms')).toBeVisible()
       if (Component === PerformanceHealthPanel) {
+        expect(screen.getByText('180ms').closest('.grid')).toHaveClass(
+          'grid-cols-2',
+          'lg:grid-cols-4'
+        )
+        expect(
+          screen.getByText('Average TTFT', { selector: 'span' })
+        ).toHaveClass('break-words')
         const models = screen.getByRole('table', {
           name: 'Top models by traffic',
         })
+        expect(models.closest('[data-slot="table-container"]')).toHaveClass(
+          'overflow-x-auto'
+        )
         expect(within(models).getByText('100ms')).toBeVisible()
         expect(within(models).getByText('2.00s')).toBeVisible()
       }
     }
   )
 
+  it.each([PerformanceHealthPanel, PerformanceOverview])(
+    'keeps the last performance report visible through a failed refresh and retry',
+    async (Component) => {
+      const result = {
+        models: [{ ...groups[0], model_name: 'test-model' }],
+        summary,
+      }
+      vi.spyOn(api, 'get')
+        .mockResolvedValueOnce({ data: { success: true, data: result } })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { ...result, summary: { ...summary, avg_ttft_ms: 234 } },
+          },
+        })
+      render(
+        <QueryClientProvider client={client}>
+          <Component />
+        </QueryClientProvider>
+      )
+      expect(await screen.findByText('180ms')).toBeVisible()
+      await act(async () => {
+        await client.refetchQueries({
+          queryKey: ['dashboard-perf-metrics-summary', 24],
+        })
+      })
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      expect(screen.getByText('180ms')).toBeVisible()
+      await userEvent.click(retry)
+      expect(await screen.findByText('234ms')).toBeVisible()
+      expect(screen.queryByText('Failed to query statistics')).toBeNull()
+    }
+  )
+
+  it('retries a failed model performance request after the initial loading state', async () => {
+    let rejectRequest!: (error: Error) => void
+    const pending = new Promise<never>((_, reject) => {
+      rejectRequest = reject
+    })
+    vi.spyOn(api, 'get')
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({ data: report })
+    renderModelDetails(false)
+    expect(screen.getByText('Loading...')).toBeVisible()
+    rejectRequest(new Error('offline'))
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('180ms')).toBeVisible()
+    expect(screen.queryByText('Failed to query statistics')).toBeNull()
+  })
+
   it('uses the server summary and counts intervals with failures without inferring outages', () => {
     renderModelDetails()
+    expect(screen.getByText('180ms').closest('.grid')).toHaveClass(
+      'grid-cols-2',
+      'lg:grid-cols-4'
+    )
     expect(screen.getByText('180ms')).toBeVisible()
     expect(screen.getByText('99.01%')).toBeVisible()
     expect(screen.queryByText('50.00%')).not.toBeInTheDocument()

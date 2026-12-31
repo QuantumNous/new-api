@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -64,10 +64,14 @@ test('identifies the last minute for rates separately from usage in the filtered
     data: { success: true, data: { quota: 500000, rpm: 1234, tpm: 8765 } },
   })
   await renderStats()
-  expect(await screen.findByText('Last 60 seconds')).toBeVisible()
-  expect(screen.getByText('1,234')).toBeVisible()
-  expect(screen.getByText('8,765')).toBeVisible()
-  expect(screen.getByText('Selected period')).toBeVisible()
+  const rates = within(
+    await screen.findByRole('group', { name: 'Last 60 seconds' })
+  )
+  expect(rates.getByText('1,234')).toBeVisible()
+  expect(rates.getByText('8,765')).toBeVisible()
+  const period = within(screen.getByRole('group', { name: 'Selected period' }))
+  expect(period.getByText('Usage')).toBeVisible()
+  expect(period.queryByText('RPM')).not.toBeInTheDocument()
 })
 
 test('does not present a failed statistics request as zero traffic', async () => {

@@ -24,6 +24,7 @@ import { ErrorState } from '@/components/error-state'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDashboardPerformance } from '@/features/dashboard/hooks/use-dashboard-config'
+import { PerformanceRefreshNotice } from '@/features/performance-metrics/components/performance-refresh-notice'
 import {
   formatLatency,
   formatSummaryTtft,
@@ -38,7 +39,7 @@ export function PerformanceHealthPanel() {
   const { query: metricsQuery, summary, topModels } = useDashboardPerformance()
   const loading = metricsQuery.isLoading
   const hasData = topModels.length > 0
-  if (metricsQuery.isError) {
+  if (metricsQuery.isLoadingError) {
     return (
       <ErrorState
         className='min-h-36'
@@ -50,6 +51,9 @@ export function PerformanceHealthPanel() {
 
   return (
     <section className='bg-card h-full overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border shadow-xs'>
+      {metricsQuery.isRefetchError && (
+        <PerformanceRefreshNotice onRetry={() => void metricsQuery.refetch()} />
+      )}
       <div className='flex items-center gap-2 border-b px-4 py-3 sm:px-5'>
         <IconBadge tone='success' size='sm'>
           <HeartPulse />
