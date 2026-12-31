@@ -25,79 +25,36 @@ import { useTranslation } from 'react-i18next'
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
 import { getUserQuotaDates } from '@/features/dashboard/api'
-import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
+import { useUsageMetrics } from '@/features/dashboard/hooks/use-dashboard-config'
 import type { QuotaDataItem } from '@/features/dashboard/types'
-import { useStatus } from '@/hooks/use-status'
-import { getCurrencyLabel, isCurrencyDisplayEnabled } from '@/lib/currency'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import {
+  addUsage,
+  cacheRate,
+  dashboardTimeRange,
+  emptyUsage,
+  formatCacheRate,
+  usageValues,
+} from '../../lib/stats'
 import { StatCard } from '../ui/stat-card'
+import { UsageCount } from '../ui/usage-count'
 
-const SUMMARY_SPARKLINE_BUCKETS = 12
-
-type SummarySparklineKey = 'balance' | 'usage' | 'requests'
-
-function getBucketIndex(
-  timestamp: number,
-  start: number,
-  end: number,
-  bucketCount: number
-): number {
-  if (end <= start) return 0
-  const ratio = (timestamp - start) / (end - start)
-  return Math.min(bucketCount - 1, Math.max(0, Math.floor(ratio * bucketCount)))
-}
-
-function buildSummarySparklines(
-  data: QuotaDataItem[],
-  currentBalance: number,
-  start: number,
-  end: number
-): Record<SummarySparklineKey, number[]> {
-  const usage = Array.from({ length: SUMMARY_SPARKLINE_BUCKETS }, () => 0)
-  const requests = Array.from({ length: SUMMARY_SPARKLINE_BUCKETS }, () => 0)
-
-  for (const item of data) {
-    const timestamp = Number(item.created_at) || start
-    const index = getBucketIndex(
-      timestamp,
-      start,
-      end,
-      SUMMARY_SPARKLINE_BUCKETS
-    )
-    usage[index] += Number(item.quota) || 0
-    requests[index] += Number(item.count) || 0
+function recentActivity(data: QuotaDataItem[], start: number) {
+  const totals = emptyUsage()
+  const hours = Array.from({ length: 24 }, emptyUsage)
+  for (const row of data) {
+    const bucket = hours[Math.floor((row.created_at - start) / 3600)]
+    if (!bucket) continue
+    const values = usageValues(row)
+    addUsage(bucket, values)
+    addUsage(totals, values)
   }
-
-  let balance = currentBalance
-  const balanceTrend = Array.from(
-    { length: SUMMARY_SPARKLINE_BUCKETS },
-    () => 0
-  )
-
-  for (let index = SUMMARY_SPARKLINE_BUCKETS - 1; index >= 0; index--) {
-    balanceTrend[index] = Math.max(0, balance)
-    balance += usage[index]
-  }
-
-  return {
-    balance: balanceTrend,
-    usage,
-    requests,
-  }
-}
-
-function getSummarySparkline(
-  key: string,
-  sparklineData: Record<SummarySparklineKey, number[]>
-): number[] | undefined {
-  if (key === 'usage') return sparklineData.usage
-  if (key === 'requests') return sparklineData.requests
-  return undefined
+  return { totals, hours }
 }
 
 function getRunwayDays(
@@ -138,11 +95,12 @@ const HEALTH_CONFIG: Record<
 }
 
 export function SummaryCards() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const metrics = useUsageMetrics()
   const user = useAuthStore((state) => state.auth.user)
-  const { status, loading } = useStatus()
 
-  const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
+  const summaryTimeRange = useMemo(() => dashboardTimeRange(1), [])
   const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
@@ -152,6 +110,7 @@ export function SummaryCards() {
       'dashboard',
       'overview',
       'summary-sparklines',
+      user?.id,
       summaryTimeRange.start_timestamp,
       summaryTimeRange.end_timestamp,
     ],
@@ -166,62 +125,30 @@ export function SummaryCards() {
     staleTime: 60 * 1000,
   })
 
-  const summaryValues = useMemo(() => {
-    return {
-      usedDisplay: formatQuota(usedQuota),
-      requestCountDisplay: formatNumber(requestCount),
-    }
-  }, [requestCount, usedQuota])
-
-  const currencyEnabledFromStore = isCurrencyDisplayEnabled()
-  const statusCurrencyFlag =
-    typeof status?.display_in_currency === 'boolean'
-      ? Boolean(status.display_in_currency)
-      : undefined
-  const currencyEnabled =
-    statusCurrencyFlag !== undefined
-      ? statusCurrencyFlag
-      : currencyEnabledFromStore
-  const currencyLabel = currencyEnabled ? getCurrencyLabel() : 'Tokens'
-
-  const sparklineData = useMemo(
+  const { totals, hours } = useMemo(
     () =>
-      buildSummarySparklines(
+      recentActivity(
         usageTrendQuery.data?.data ?? [],
-        remainQuota,
-        summaryTimeRange.start_timestamp,
-        summaryTimeRange.end_timestamp
+        summaryTimeRange.start_timestamp
       ),
-    [
-      remainQuota,
-      summaryTimeRange.end_timestamp,
-      summaryTimeRange.start_timestamp,
-      usageTrendQuery.data?.data,
-    ]
+    [usageTrendQuery.data?.data, summaryTimeRange.start_timestamp]
   )
-
-  const recentUsage = useMemo(
-    () =>
-      (usageTrendQuery.data?.data ?? []).reduce(
-        (total, item) => total + (Number(item.quota) || 0),
-        0
-      ),
-    [usageTrendQuery.data?.data]
-  )
-
+  const recentUsage = totals.quota
+  const unavailable = !usageTrendQuery.isSuccess
   const healthLevel = getHealthLevel(remainQuota, recentUsage)
   const healthCfg = HEALTH_CONFIG[healthLevel]
   const runwayDays = getRunwayDays(remainQuota, recentUsage)
 
-  const todayUsageDisplay = formatQuota(recentUsage)
   let runwayDisplay: string
-  if (runwayDays !== null) {
+  if (unavailable) {
+    runwayDisplay = '—'
+  } else if (runwayDays !== null) {
     if (runwayDays < 1) {
       runwayDisplay = t('Less than 1 day left')
     } else if (runwayDays > 999) {
       runwayDisplay = `999+ ${t('days')}`
     } else {
-      runwayDisplay = `~${formatNumber(Math.floor(runwayDays))} ${t('days')}`
+      runwayDisplay = `~${formatNumber(Math.floor(runwayDays), locale)} ${t('days')}`
     }
   } else if (remainQuota <= 0) {
     runwayDisplay = t('Balance depleted')
@@ -229,63 +156,85 @@ export function SummaryCards() {
     runwayDisplay = t('No recent usage')
   }
 
-  const items = useSummaryCardsConfig({
-    ...summaryValues,
-    todayUsageDisplay,
-    currencyEnabled,
-    currencyLabel,
-  }).map((config, index) => {
-    const tones = ['accent-1', 'accent-2', 'accent-3'] as const
-
-    return {
-      key: config.key,
-      title: config.title,
-      value: config.value,
-      desc: config.description,
-      icon: config.icon,
-      tone: tones[index] ?? 'accent-3',
-      sparkline:
-        config.key === 'todayUsage'
-          ? sparklineData.usage
-          : getSummarySparkline(config.key, sparklineData),
-      sparklineVariant: 'line' as const,
-    }
-  })
+  const items = [
+    { key: 'quota', tone: 'accent-1', value: formatQuota(totals.quota) },
+    {
+      key: 'requests',
+      tone: 'accent-2',
+      value: <UsageCount value={totals.requests} />,
+    },
+    {
+      key: 'tokens',
+      tone: 'accent-3',
+      value: <UsageCount value={totals.tokens} />,
+    },
+  ] as const
 
   return (
-    <div className='bg-card overflow-hidden rounded-2xl border shadow-xs'>
+    <div className='bg-card overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border shadow-xs'>
       <div className='grid xl:grid-cols-[minmax(0,1fr)_19rem]'>
-        <div className='flex flex-col gap-2.5 p-3 sm:gap-3 sm:p-5'>
-          <div className='flex flex-wrap items-start justify-between gap-3'>
-            <div className='flex flex-col gap-1'>
-              <h3 className='text-sm font-semibold sm:text-base'>
-                {t('Usage at a glance')}
-              </h3>
-              <p className='text-muted-foreground text-xs sm:text-sm'>
-                {t('Monitor balance, usage, and request volume')}
-              </p>
-            </div>
+        <div className='flex min-w-0 flex-col gap-3 p-3 sm:p-5'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <h3 className='text-sm font-semibold sm:text-base'>
+              {t('Usage at a glance')}
+            </h3>
+            <span className='text-muted-foreground text-xs'>
+              {t('Personal')} · {t('Last 24h usage')}
+            </span>
           </div>
           <StaggerContainer className='grid grid-cols-3 gap-1.5 sm:gap-3'>
-            {items.map((it) => (
+            {items.map((item) => (
               <StaggerItem
-                key={it.key}
-                className='bg-background/60 rounded-lg border px-2 py-1.5 sm:rounded-xl sm:p-3'
+                key={item.key}
+                className='bg-background/60 min-w-0 rounded-[min(1.25rem,var(--radius)*2.25)] border px-2.5 py-2 sm:p-3'
               >
                 <StatCard
-                  title={it.title}
-                  value={it.value}
-                  description={it.desc}
-                  icon={it.icon}
-                  tone={it.tone}
-                  sparkline={it.sparkline}
-                  sparklineVariant={it.sparklineVariant}
-                  loading={loading}
+                  title={metrics[item.key].title}
+                  value={item.value}
+                  icon={metrics[item.key].icon}
+                  tone={item.tone}
+                  sparkline={
+                    unavailable
+                      ? undefined
+                      : hours.map((hour) => hour[item.key])
+                  }
+                  sparklineVariant='line'
+                  loading={usageTrendQuery.isLoading}
+                  error={usageTrendQuery.isError}
                   compactMobile
                 />
               </StaggerItem>
             ))}
           </StaggerContainer>
+          {usageTrendQuery.isError ? (
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => void usageTrendQuery.refetch()}
+            >
+              {t('Retry')}
+            </Button>
+          ) : (
+            <dl className='text-muted-foreground flex flex-wrap gap-x-5 gap-y-1 text-xs'>
+              {(['cacheRead', 'cacheWrite'] as const).map((key) => (
+                <div key={key} className='flex items-center gap-1.5'>
+                  <dt>{metrics[key].title}</dt>
+                  <dd className='text-foreground font-medium tabular-nums'>
+                    {unavailable ? '—' : <UsageCount value={totals[key]} />}
+                  </dd>
+                  <span>{t('Tokens')}</span>
+                </div>
+              ))}
+              <div className='flex items-center gap-1.5'>
+                <dt>{metrics.cacheRate.title}</dt>
+                <dd className='text-foreground font-medium tabular-nums'>
+                  {unavailable
+                    ? '—'
+                    : formatCacheRate(cacheRate(totals), locale)}
+                </dd>
+              </div>
+            </dl>
+          )}
         </div>
 
         <div className='flex flex-col justify-between gap-3 border-t bg-[linear-gradient(135deg,color-mix(in_oklch,var(--overview-accent-2)_12%,var(--background))_0%,color-mix(in_oklch,oklch(0.82_0.04_155)_8%,var(--background))_48%,color-mix(in_oklch,var(--overview-accent-1)_7%,var(--background))_100%)] p-3 sm:gap-4 sm:p-5 xl:border-t-0 xl:border-l'>
@@ -294,15 +243,17 @@ export function SummaryCards() {
               <span className='text-muted-foreground text-xs font-medium'>
                 {t('Credit remaining')}
               </span>
-              <span className='flex items-center gap-1.5'>
-                <span
-                  className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
-                  aria-hidden='true'
-                />
-                <span className='text-muted-foreground text-[11px] font-medium'>
-                  {t(healthCfg.labelKey)}
+              {!unavailable && (
+                <span className='flex items-center gap-1.5'>
+                  <span
+                    className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
+                    aria-hidden='true'
+                  />
+                  <span className='text-muted-foreground text-[11px] font-medium'>
+                    {t(healthCfg.labelKey)}
+                  </span>
                 </span>
-              </span>
+              )}
             </div>
 
             <div className='font-mono text-xl font-semibold tracking-tight sm:text-2xl'>
@@ -313,10 +264,10 @@ export function SummaryCards() {
               <div className='bg-background/60 rounded-lg px-2.5 py-2'>
                 <div className='text-muted-foreground flex items-center gap-1 text-[11px] leading-none font-medium'>
                   <Flame className='size-3 shrink-0' aria-hidden='true' />
-                  <span className='truncate'>{t('Last 24h usage')}</span>
+                  <span className='truncate'>{t('Historical Usage')}</span>
                 </div>
                 <div className='text-foreground mt-1.5 truncate text-xs font-semibold tabular-nums'>
-                  {formatQuota(recentUsage)}
+                  {formatQuota(usedQuota)}
                 </div>
               </div>
               <div className='bg-background/60 rounded-lg px-2.5 py-2'>
@@ -347,6 +298,14 @@ export function SummaryCards() {
             </div>
           </div>
 
+          <div className='flex justify-between gap-2 text-xs'>
+            <span className='text-muted-foreground'>
+              {t('Total requests made')}
+            </span>
+            <span className='font-medium tabular-nums'>
+              <UsageCount value={requestCount} />
+            </span>
+          </div>
           <Button className='justify-between' render={<Link to='/wallet' />}>
             <span>{t('Wallet')}</span>
             <ArrowRight data-icon='inline-end' />

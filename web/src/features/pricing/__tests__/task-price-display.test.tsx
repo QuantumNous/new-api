@@ -747,6 +747,14 @@ it('shows a zero ratio alongside zero prices in the static group table', () => {
   expect(within(row).getAllByRole('cell', { name: '$0' })).toHaveLength(2)
 })
 
+it('fits the four performance metrics into two columns on narrow model overviews', () => {
+  renderModelDetails(model)
+  expect(screen.getByText('Average TTFT').closest('.grid')).toHaveClass(
+    'grid-cols-2',
+    'sm:grid-cols-4'
+  )
+})
+
 it('shows a single unavailable notice when the server filters out every provider', () => {
   renderModelDetails({
     ...model,

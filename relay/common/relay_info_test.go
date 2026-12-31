@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -474,5 +475,116 @@ func TestClaudePromptCacheRuleCannotReadArbitraryContextOrWriteHeaders(t *testin
 			map[string]any{"mode": "sync_fields", "from": spec[0], "to": spec[1]},
 		}}, map[string]any{"user_id": 37})
 		require.Error(t, err)
+	}
+}
+
+func TestGenBaseRelayInfoRequestURLPathHasNoAuthority(t *testing.T) {
+	tests := []struct {
+		target string
+		want   string
+	}{
+		{"/v1/chat/completions?a=1&b=%2F", "/v1/chat/completions?a=1&b=%2F"},
+		{"/v1/chat/completions?", "/v1/chat/completions?"},
+		{"http://localhost/v1/chat/completions?a=1", "/v1/chat/completions?a=1"},
+		{"http://localhost/pg/chat/completions?a=1", "/v1/chat/completions?a=1"},
+		{"/%70g/chat/completions?a=1&b=%2F", "/v1/chat/completions?a=1&b=%2F"},
+		{"a.attacker.test://x/v1/chat/completions", "/v1/chat/completions"},
+		{"a.attacker.test:/v1/chat/completions", "/v1/chat/completions"},
+		{"a.attacker.test:@evil.test/v1/chat/completions", "/"},
+		{"//attacker.test/v1/chat/completions", "/attacker.test/v1/chat/completions"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			target, err := url.ParseRequestURI(tt.target)
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/", nil)
+			c.Request.URL = target
+
+			assert.Equal(t, tt.want, genBaseRelayInfo(c, nil).RequestURLPath)
+		})
+	}
+
+	t.Run("opaque_double_slash_and_nil_url", func(t *testing.T) {
+		assert.Equal(t, "/", common.RequestRelativeURL(nil))
+		assert.Equal(t, "/", common.RequestRelativeURL(&url.URL{Scheme: "a", Opaque: "//attacker.test/v1/chat/completions"}))
+		assert.Equal(t, "/v1/chat/completions", common.RequestRelativeURL(&url.URL{Scheme: "https", Host: "attacker.test", Path: "/v1/chat/completions", Fragment: "frag"}))
+	})
+}
+
+func TestGetFullRequestURLPreservesBaseHost(t *testing.T) {
+	tests := []struct {
+		name        string
+		baseURL     string
+		requestURL  string
+		channelType int
+		wantURL     string
+		wantHost    string
+	}{
+		{
+			name:        "standard_openai_path",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "/v1/chat/completions?stream=true",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com/v1/chat/completions?stream=true",
+			wantHost:    "api.openai.com",
+		},
+		{
+			name:        "non_leading_slash_scheme_cannot_hijack_host",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "a.attacker.test://x/v1/chat/completions",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com/a.attacker.test://x/v1/chat/completions",
+			wantHost:    "api.openai.com",
+		},
+		{
+			name:        "non_leading_slash_userinfo_cannot_hijack_host",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "@attacker.test/v1/chat/completions",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com/@attacker.test/v1/chat/completions",
+			wantHost:    "api.openai.com",
+		},
+		{
+			name:        "cloudflare_openai_strips_v1_prefix",
+			baseURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai",
+			requestURL:  "/v1/chat/completions",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai/chat/completions",
+			wantHost:    "gateway.ai.cloudflare.com",
+		},
+		{
+			name:        "cloudflare_openai_keeps_non_segment_v1beta_prefix",
+			baseURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai",
+			requestURL:  "/v1beta/models/gemini:generateContent",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai/v1beta/models/gemini:generateContent",
+			wantHost:    "gateway.ai.cloudflare.com",
+		},
+		{
+			name:        "cloudflare_openai_strips_v1_before_query_and_keeps_slash",
+			baseURL:     "https://gateway.ai.cloudflare.com",
+			requestURL:  "/v1?x=1",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://gateway.ai.cloudflare.com/?x=1",
+			wantHost:    "gateway.ai.cloudflare.com",
+		},
+		{
+			name:        "empty_request_path",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com",
+			wantHost:    "api.openai.com",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GetFullRequestURL(tt.baseURL, tt.requestURL, tt.channelType)
+			assert.Equal(t, tt.wantURL, got)
+			parsed, err := url.Parse(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantHost, parsed.Host)
+		})
 	}
 }

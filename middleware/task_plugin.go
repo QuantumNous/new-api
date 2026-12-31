@@ -92,7 +92,7 @@ func NativeRouteCredential(pluginKeys ...string) gin.HandlerFunc {
 			}
 			if removed {
 				c.Request.URL.RawQuery = strings.Join(kept, "&")
-				c.Request.RequestURI = c.Request.URL.RequestURI()
+				c.Request.RequestURI = common.RequestRelativeURL(c.Request.URL)
 			}
 			headerKey := header.Get("X-Goog-Api-Key")
 			header.Del("X-Goog-Api-Key")

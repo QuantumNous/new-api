@@ -71,6 +71,7 @@ const IMAGE_MODELS = {
   "qwen-image-2.0-pro": "qwen",
   "qwen-image-3.0": "qwen",
   "qwen-image-3.0-pro": "qwen",
+  "qwen-image-3.5": "qwen",
   "qwen-image-edit": "qwen",
   "qwen-image-edit-plus": "qwen",
   "qwen-image-edit-max": "qwen",
@@ -103,6 +104,7 @@ const QWEN_IMAGE_LIMITS = {
   "qwen-image-2.0-pro": { maxN: 6, maxInput: 3 },
   "qwen-image-3.0": { maxN: 6, maxInput: 3 },
   "qwen-image-3.0-pro": { maxN: 6, maxInput: 3 },
+  "qwen-image-3.5": { maxN: 6, maxInput: 10 },
   "qwen-image-edit": { maxN: 1, maxInput: 3, minInput: 1 },
   "qwen-image-edit-plus": { maxN: 6, maxInput: 3, minInput: 1 },
   "qwen-image-edit-max": { maxN: 6, maxInput: 3, minInput: 1 },
@@ -120,7 +122,7 @@ const IMAGE_MODEL_SNAPSHOTS = [
   "qwen-image-edit-plus-2025-12-15",
   "qwen-image-edit-max-2026-01-16",
 ];
-const QWEN_IMAGE3_MODELS = ["qwen-image-3.0", "qwen-image-3.0-pro"];
+const QWEN_IMAGE3_MODELS = ["qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-3.5"];
 const Z_IMAGE_MODELS = ["z-image-turbo"];
 // Qwen-Image-3.0 usage: output_image_type / input_image_type switch to the
 // 2K tier above this pixel area.
@@ -254,7 +256,7 @@ export const meta = {
     en: "Alibaba Bailian and QwenCloud image and video generation, speech transcription",
     zh: "阿里云百炼与 QwenCloud 图片生成、视频生成和语音转写",
   },
-  version: "1.6.0",
+  version: "1.7.0",
   author: { name: "QuantumNous" },
   channelTypes: [17],
   // Literal metadata also supports the dashboard's static script preview.
@@ -302,6 +304,7 @@ export const meta = {
     "qwen-image-2.0-pro",
     "qwen-image-3.0",
     "qwen-image-3.0-pro",
+    "qwen-image-3.5",
     "qwen-image-edit",
     "qwen-image-edit-plus",
     "qwen-image-edit-max",
@@ -620,6 +623,8 @@ function convertImage(ctx) {
     "prompt_extend",
     "prompt_extend_mode",
     "enable_thinking",
+    "consistent_edit",
+    "force_rgba",
     "watermark",
     "seed",
     "enable_interleave",
@@ -860,7 +865,7 @@ function imageUsage(ctx, body) {
   const facts = { image_count: count };
   if (qwenImage3(ctx)) {
     if (QWEN_IMAGE3_USAGE_SCHEMA.output_image_type.enum.includes(usage.output_image_type)) facts.output_image_type = usage.output_image_type;
-    if (Number.isInteger(usage.input_image_count) && usage.input_image_count >= 0 && usage.input_image_count <= 3)
+    if (Number.isInteger(usage.input_image_count) && usage.input_image_count >= 0 && usage.input_image_count <= QWEN_IMAGE_LIMITS[imageModelKey(ctx)].maxInput)
       facts.input_image_count = usage.input_image_count;
   }
   return facts;
@@ -1749,7 +1754,17 @@ export const protocols = {
         for (const key of ["n", "seed", "max_images", "upscale_factor", "strength", "top_scale", "bottom_scale", "left_scale", "right_scale"]) {
           if (req[key] !== undefined) req[key] = Number(req[key]);
         }
-        for (const key of ["prompt_extend", "watermark", "enable_thinking", "enable_interleave", "enable_sequential", "thinking_mode", "is_sketch"]) {
+        for (const key of [
+          "prompt_extend",
+          "watermark",
+          "enable_thinking",
+          "consistent_edit",
+          "force_rgba",
+          "enable_interleave",
+          "enable_sequential",
+          "thinking_mode",
+          "is_sketch",
+        ]) {
           if (req[key] === undefined) continue;
           if (req[key] !== "true" && req[key] !== "false") throw new Error(key + " must be true or false");
           req[key] = req[key] === "true";
@@ -1792,6 +1807,8 @@ export const protocols = {
         "prompt_extend",
         "prompt_extend_mode",
         "enable_thinking",
+        "consistent_edit",
+        "force_rgba",
         "watermark",
         "seed",
         "enable_interleave",

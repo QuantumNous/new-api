@@ -558,6 +558,45 @@ describe('access tokens card', () => {
     expect(verifyCalls()).toHaveLength(0)
   })
 
+  it('keeps the edit dialog hidden while saving verified permission changes', async () => {
+    list = { items: [tokenItem({ id: 7 })], legacy: null }
+    const scopes = ['tokens:read', 'tokens:write']
+    let finishUpdate!: () => void
+    const pendingUpdate = new Promise<void>((resolve) => {
+      finishUpdate = resolve
+    })
+    update.mockImplementation(async () => {
+      await pendingUpdate
+      return {
+        data: { success: true, data: { item: tokenItem({ id: 7, scopes }) } },
+      }
+    })
+    renderCard()
+    const user = userEvent.setup()
+    const dialog = await openEdit(user)
+    await user.click(permission(dialog, 'Edit'))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await verifyPassword(user)
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Security verification' })
+      ).not.toBeInTheDocument()
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit access token' })
+    ).not.toBeInTheDocument()
+
+    finishUpdate()
+    expect(await screen.findByText('Saved successfully')).toBeVisible()
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Edit access token' })
+      ).not.toBeInTheDocument()
+    )
+  })
+
   it('keeps permissions the catalog no longer offers on a rename and leaves them out of a new grant', async () => {
     list = {
       items: [tokenItem({ id: 7, scopes: ['retired:write'] })],

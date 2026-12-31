@@ -49,7 +49,7 @@ function formItemOf(control: HTMLElement) {
 }
 
 describe('channel health layout', () => {
-  it('nests only the test mode and interval under the scheduled channel tests switch', () => {
+  it('nests the test mode and separate intervals under the scheduled channel tests switch', () => {
     show()
     const options = screen.getByRole('group', {
       name: 'Scheduled test options',
@@ -61,11 +61,29 @@ describe('channel health layout', () => {
       })
     ).toBeVisible()
     expect(
+      within(options).getByRole('spinbutton', {
+        name: 'Recovery interval (minutes)',
+      })
+    ).toHaveValue(0)
+    expect(
       within(options).queryByRole('spinbutton', {
         name: 'Channel test concurrency',
       })
     ).not.toBeInTheDocument()
     expect(within(options).queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('keeps long mode names inside one narrow column and lets the selection wrap', () => {
+    show()
+    const options = screen.getByRole('group', {
+      name: 'Scheduled test options',
+    })
+    const trigger = within(options).getByRole('combobox')
+    expect(options).toHaveClass('grid-cols-1', 'lg:grid-cols-2')
+    expect(trigger).toHaveClass(
+      'whitespace-normal',
+      'data-[size=default]:h-auto'
+    )
   })
 
   it('marks every switch row as full width so it never shares a grid row with an input', () => {

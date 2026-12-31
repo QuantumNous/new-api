@@ -56,13 +56,36 @@ function isSafariBrowser(): boolean {
   )
 }
 
+function isSafePaymentRedirectUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url, window.location.origin)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /**
- * Submit payment form (for non-Stripe payments)
+ * Submit payment form (for non-Stripe payments), or redirect directly when
+ * the server created the order out-of-band and returned no form fields.
  */
 export function submitPaymentForm(
   url: string,
-  params: Record<string, unknown>
-): void {
+  params: Record<string, unknown>,
+  navigate: (targetUrl: string) => void = (targetUrl) => {
+    window.location.assign(targetUrl)
+  }
+): boolean {
+  if (!isSafePaymentRedirectUrl(url)) {
+    return false
+  }
+
+  const entries = Object.entries(params)
+  if (entries.length === 0) {
+    navigate(url)
+    return true
+  }
+
   const form = document.createElement('form')
   form.action = url
   form.method = 'POST'
@@ -73,7 +96,7 @@ export function submitPaymentForm(
   }
 
   // Add form parameters
-  Object.entries(params).forEach(([key, value]) => {
+  entries.forEach(([key, value]) => {
     const input = document.createElement('input')
     input.type = 'hidden'
     input.name = key
@@ -84,6 +107,7 @@ export function submitPaymentForm(
   document.body.appendChild(form)
   form.submit()
   document.body.removeChild(form)
+  return true
 }
 
 /**

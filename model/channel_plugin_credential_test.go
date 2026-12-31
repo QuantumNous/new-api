@@ -545,3 +545,31 @@ func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestAddAbilitiesSkipsEmptyModels(t *testing.T) {
+	useScheduledChannelDatabase(t)
+	channel := Channel{
+		Type:   constant.ChannelTypeTaskPlugin,
+		Name:   "empty-models-login",
+		Group:  "default",
+		Models: "",
+		Status: common.ChannelStatusAutoDisabled,
+	}
+	require.NoError(t, channel.Insert())
+	var count int64
+	require.NoError(t, DB.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
+	assert.Zero(t, count, "empty models must not create an empty-string ability row")
+
+	// Enabling the channel after login keeps zero abilities until models are selected.
+	require.NoError(t, UpdateAbilityStatus(channel.Id, true))
+	require.NoError(t, DB.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
+	assert.Zero(t, count)
+
+	// Once models are discovered and saved, UpdateAbilities populates only real model rows.
+	channel.Models = "gpt-5,gpt-5-mini"
+	channel.Status = common.ChannelStatusEnabled
+	require.NoError(t, channel.UpdateAbilities(nil))
+	var models []string
+	require.NoError(t, DB.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Order("model").Pluck("model", &models).Error)
+	assert.Equal(t, []string{"gpt-5", "gpt-5-mini"}, models)
+}

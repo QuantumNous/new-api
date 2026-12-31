@@ -22,6 +22,7 @@ import {
   DEFAULT_TIME_GRANULARITY,
   EMPTY_DASHBOARD_FILTERS,
   TIME_GRANULARITY_STORAGE_KEY,
+  USER_GRANULARITY_STORAGE_KEY,
   TIME_RANGE_PRESETS,
   TIME_RANGE_BY_GRANULARITY,
 } from '@/features/dashboard/constants'
@@ -31,7 +32,9 @@ import type {
   DashboardFilters,
   ModelAnalyticsChartTab,
 } from '@/features/dashboard/types'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import type { TimeGranularity } from '@/lib/time'
+
+import { dashboardTimeRange } from './stats'
 
 function isTimeGranularity(value: unknown): value is TimeGranularity {
   return value === 'hour' || value === 'day' || value === 'week'
@@ -82,13 +85,15 @@ export function getSavedGranularity(
   return getSavedChartPreferences().defaultTimeGranularity
 }
 
-export function saveGranularity(granularity: TimeGranularity): void {
+export function getSavedUserGranularity(): TimeGranularity {
+  if (typeof window === 'undefined') return DEFAULT_TIME_GRANULARITY
+  const saved = localStorage.getItem(USER_GRANULARITY_STORAGE_KEY)
+  return isTimeGranularity(saved) ? saved : getSavedGranularity()
+}
+
+export function saveUserGranularity(granularity: TimeGranularity): void {
   if (typeof window === 'undefined') return
-  saveChartPreferences({
-    ...getSavedChartPreferences(),
-    defaultTimeGranularity: granularity,
-  })
-  localStorage.setItem(TIME_GRANULARITY_STORAGE_KEY, granularity)
+  localStorage.setItem(USER_GRANULARITY_STORAGE_KEY, granularity)
 }
 
 export function getSavedChartPreferences(): DashboardChartPreferences {
@@ -135,6 +140,12 @@ export function saveChartPreferences(
   )
 }
 
+export function granularityForRangeDays(days: number): TimeGranularity {
+  if (days <= 1) return 'hour'
+  if (days >= 29) return 'week'
+  return 'day'
+}
+
 export function getDefaultDays(granularity?: TimeGranularity): number {
   if (!granularity) return getSavedChartPreferences().defaultTimeRangeDays
   return TIME_RANGE_BY_GRANULARITY[getSavedGranularity(granularity)]
@@ -143,11 +154,11 @@ export function getDefaultDays(granularity?: TimeGranularity): number {
 export function buildDefaultDashboardFilters(
   preferences: DashboardChartPreferences = getSavedChartPreferences()
 ): DashboardFilters {
-  const { start, end } = getRollingDateRange(preferences.defaultTimeRangeDays)
+  const range = dashboardTimeRange(preferences.defaultTimeRangeDays)
   return {
     ...EMPTY_DASHBOARD_FILTERS,
-    start_timestamp: start,
-    end_timestamp: end,
+    start_timestamp: new Date(range.start_timestamp * 1000),
+    end_timestamp: new Date(range.end_timestamp * 1000),
     time_granularity: preferences.defaultTimeGranularity,
   }
 }
