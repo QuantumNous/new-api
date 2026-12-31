@@ -200,7 +200,14 @@ func ApplyChannelSchedules(ctx context.Context) (applied int, err error) {
 			continue
 		}
 		if channel.Status == common.ChannelStatusEnabled &&
-			model.UpdateChannelStatus(channel.Id, "", common.ChannelStatusAutoDisabled, model.ChannelStatusReasonOutsideSchedule) {
+			model.DisableChannelForSchedule(channel.Id, func(stored *model.Channel) bool {
+				var storedSettings dto.ChannelOtherSettings
+				if stored.OtherSettings == "" || common.UnmarshalJsonStr(stored.OtherSettings, &storedSettings) != nil || storedSettings.Schedule == nil {
+					return false
+				}
+				storedActive, err := ChannelScheduleActive(now, *storedSettings.Schedule)
+				return err == nil && !storedActive
+			}) {
 			CloseActiveWebSocketsForChannel(channel.Id, ChannelDisabledCloseReason)
 			applied++
 		}

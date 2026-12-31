@@ -793,10 +793,12 @@ func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason
 		return
 	}
 	keyIndex := -1
-	for i, key := range keys {
-		if key == usingKey {
-			keyIndex = i
-			break
+	if usingKey != "" {
+		for i, key := range keys {
+			if key == usingKey {
+				keyIndex = i
+				break
+			}
 		}
 	}
 	if keyIndex < 0 {
@@ -804,6 +806,8 @@ func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason
 			common.SysLog(common.LogText("failed to update multi-key status: channel_id=%d, using key not found", channel.Id))
 			return
 		}
+		// usingKey == "" is the channel-wide branch; it must not match a blank
+		// key entry in the list and disable only that entry.
 		channel.Status = status
 		info := channel.GetOtherInfo()
 		info["status_reason"] = reason
@@ -985,6 +989,60 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
 	}
 	return written
+}
+
+// DisableChannelForSchedule auto-disables a channel whose schedule has closed
+// its window. It only writes when the stored row is still enabled and allow
+// (when non-nil) approves the stored row — e.g. the stored schedule is still
+// present and inactive — so a concurrent schedule removal is not overridden by
+// a stale evaluation. The whole channel is disabled regardless of key contents.
+func DisableChannelForSchedule(channelId int, allow func(*Channel) bool) (changed bool) {
+	defer func() {
+		if changed {
+			BumpSyncTopic(SyncTopicChannels)
+		}
+	}()
+	if common.MemoryCacheEnabled {
+		channelStatusLock.Lock()
+		defer channelStatusLock.Unlock()
+	}
+
+	pollingLock := GetChannelPollingLock(channelId)
+	pollingLock.Lock()
+	defer pollingLock.Unlock()
+
+	var updatedChannel *Channel
+	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
+		updatedChannel = nil
+		if channel.Status != common.ChannelStatusEnabled {
+			return nil, nil
+		}
+		if allow != nil && !allow(channel) {
+			return nil, nil
+		}
+		info := channel.GetOtherInfo()
+		info["status_reason"] = ChannelStatusReasonOutsideSchedule
+		info["status_time"] = common.GetTimestamp()
+		channel.SetOtherInfo(info)
+		channel.Status = common.ChannelStatusAutoDisabled
+		updatedChannel = channel
+		return map[string]any{"status": channel.Status}, nil
+	})
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, common.ChannelStatusAutoDisabled, err))
+	}
+	if !written {
+		return false
+	}
+	if common.MemoryCacheEnabled && updatedChannel != nil {
+		channelSyncLock.Lock()
+		if cached, ok := channelsIDM[channelId]; ok {
+			cached.OtherInfo = updatedChannel.OtherInfo
+		}
+		channelSyncLock.Unlock()
+		CacheUpdateChannelStatus(channelId, updatedChannel.Status)
+	}
+	return true
 }
 
 // EnableAutoDisabledChannel re-enables a channel only when its stored status is
