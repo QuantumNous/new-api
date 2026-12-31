@@ -74,6 +74,122 @@ func JoinBaseURLAndRequestPath(baseURL, requestPath string) string {
 	return baseURL + requestPath
 }
 
+// IsValidModelPath reports whether model is a safe relative model path
+// (single segment or slash-separated vendor/model segments) without empty
+// segments, dot-segments, percent-encoding, URL delimiters, or control
+// characters.
+func IsValidModelPath(model string) bool {
+	if model == "" {
+		return false
+	}
+	for seg := range strings.SplitSeq(model, "/") {
+		if seg == "" || seg == "." || strings.Contains(seg, "..") {
+			return false
+		}
+		for _, r := range seg {
+			if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+				r == '\\' || r == ':' || r == '?' || r == '#' || r == '%' || r == ';' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// EncodeModelPath validates model with IsValidModelPath and returns a
+// path-safe string with each slash-separated segment escaped via
+// url.PathEscape.
+func EncodeModelPath(model string) (string, bool) {
+	if !IsValidModelPath(model) {
+		return "", false
+	}
+	if !strings.Contains(model, "/") {
+		return url.PathEscape(model), true
+	}
+	var b strings.Builder
+	first := true
+	for seg := range strings.SplitSeq(model, "/") {
+		if !first {
+			b.WriteByte('/')
+		}
+		first = false
+		b.WriteString(url.PathEscape(seg))
+	}
+	return b.String(), true
+}
+
+func hasUnsafePathEncoding(u *url.URL) bool {
+	for _, candidate := range []string{u.Path, u.RawPath, u.EscapedPath()} {
+		if candidate == "" {
+			continue
+		}
+		for _, r := range candidate {
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\\' {
+				return true
+			}
+		}
+		lower := strings.ToLower(candidate)
+		for _, token := range []string{"%2f", "%2e", "%5c", "%3f", "%23", "%3a", "%3b", "%25"} {
+			if strings.Contains(lower, token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ParseGeminiModelActionURL parses and validates a Gemini relay path of the
+// form /v1beta/models/{model}:{action} or /v1/models/{model}:{action}.
+// It accepts single-segment and slash-namespaced model identifiers (such as
+// google/gemini-2.5-flash) while rejecting dot-segments, empty segments,
+// backslashes, encoded delimiters/traversal sequences, control characters,
+// and actions outside the explicit Gemini relay allowlist.
+func ParseGeminiModelActionURL(u *url.URL) (version, model, action string, ok bool) {
+	if u == nil || hasUnsafePathEncoding(u) {
+		return "", "", "", false
+	}
+
+	var rest string
+	if cut, found := strings.CutPrefix(u.Path, "/v1beta/models/"); found {
+		version = "v1beta"
+		rest = cut
+	} else if cut, found := strings.CutPrefix(u.Path, "/v1/models/"); found {
+		version = "v1"
+		rest = cut
+	} else {
+		return "", "", "", false
+	}
+
+	model, action, found := strings.Cut(rest, ":")
+	if !found || !IsValidModelPath(model) {
+		return "", "", "", false
+	}
+
+	switch action {
+	case "generateContent", "streamGenerateContent", "embedContent", "batchEmbedContents":
+		return version, model, action, true
+	default:
+		return "", "", "", false
+	}
+}
+
+// ParseEngineEmbeddingsModelURL parses and validates a legacy
+// /v1/engines/{model}/embeddings path, requiring a single safe model segment.
+func ParseEngineEmbeddingsModelURL(u *url.URL) (string, bool) {
+	if u == nil || hasUnsafePathEncoding(u) {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(u.Path, "/v1/engines/")
+	if !ok {
+		return "", false
+	}
+	model, ok := strings.CutSuffix(rest, "/embeddings")
+	if !ok || strings.Contains(model, "/") || !IsValidModelPath(model) {
+		return "", false
+	}
+	return model, true
+}
+
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	// 首先检查是否有 BodyStorage 缓存
 	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {

@@ -91,4 +91,7 @@ const (
 	ContextKeyTokenAuditParams ContextKey = "token_audit_params"
 	// ContextKeyTokenAuditSucceeded disambiguates token responses that exceed the audit buffer.
 	ContextKeyTokenAuditSucceeded ContextKey = "token_audit_succeeded"
+	// ContextKeyGeminiQueryKey records that TokenAuth extracted and stripped a
+	// non-empty ?key= query credential on a Gemini-compatible route.
+	ContextKeyGeminiQueryKey ContextKey = "gemini_query_key"
 )

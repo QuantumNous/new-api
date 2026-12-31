@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -542,13 +543,36 @@ func TokenAuth() func(c *gin.Context) {
 				c.Request.Header.Set("Authorization", "Bearer "+anthropicKey)
 			}
 		}
-		// gemini api 从query中获取key
+		// gemini api 从query中获取key，并在入口剥离以避免透传到上游或日志
 		if c.Request.URL.Path == "/v1/models" ||
 			strings.HasPrefix(c.Request.URL.Path, "/v1beta/models") ||
 			strings.HasPrefix(c.Request.URL.Path, "/v1beta/openai/models") ||
 			strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
-			skKey := c.Query("key")
+			skKey := ""
+			if c.Request.URL.RawQuery != "" {
+				removed := false
+				kept := make([]string, 0)
+				for part := range strings.SplitSeq(c.Request.URL.RawQuery, "&") {
+					rawName, rawValue, _ := strings.Cut(part, "=")
+					if name, err := url.QueryUnescape(rawName); err != nil || name != "key" {
+						kept = append(kept, part)
+						continue
+					}
+					removed = true
+					if value, err := url.QueryUnescape(rawValue); err == nil && skKey == "" {
+						skKey = value
+					}
+				}
+				if removed {
+					c.Request.URL.RawQuery = strings.Join(kept, "&")
+					if c.Request.URL.RawQuery == "" {
+						c.Request.URL.ForceQuery = false
+					}
+					c.Request.RequestURI = common.RequestRelativeURL(c.Request.URL)
+				}
+			}
 			if skKey != "" {
+				common.SetContextKey(c, constant.ContextKeyGeminiQueryKey, true)
 				c.Request.Header.Set("Authorization", "Bearer "+skKey)
 			}
 			// 从x-goog-api-key header中获取key

@@ -26,10 +26,19 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 	case types.RelayFormatOpenAI:
 		request, err = GetAndValidateTextRequest(c, relayMode)
 	case types.RelayFormatGemini:
-		if strings.Contains(c.Request.URL.Path, ":embedContent") {
-			request, err = GetAndValidateGeminiEmbeddingRequest(c)
-		} else if strings.Contains(c.Request.URL.Path, ":batchEmbedContents") {
-			request, err = GetAndValidateGeminiBatchEmbeddingRequest(c)
+		if strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/") || strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
+			_, _, action, ok := common.ParseGeminiModelActionURL(c.Request.URL)
+			if !ok {
+				return nil, errors.New("invalid Gemini model path")
+			}
+			switch action {
+			case "embedContent":
+				request, err = GetAndValidateGeminiEmbeddingRequest(c)
+			case "batchEmbedContents":
+				request, err = GetAndValidateGeminiBatchEmbeddingRequest(c)
+			default:
+				request, err = GetAndValidateGeminiRequest(c)
+			}
 		} else {
 			request, err = GetAndValidateGeminiRequest(c)
 		}
