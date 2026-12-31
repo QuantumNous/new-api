@@ -139,14 +139,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				// Preserve the existing shape of unmarked system prompts.
 				routerClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
 				if routerClaude || keepCacheControl && slices.ContainsFunc(systems, func(part dto.ClaudeMediaMessage) bool {
-					return len(part.CacheControl) > 0
+					return hasRawCacheControl(part.CacheControl)
 				}) {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for systemIndex, system := range systems {
 						message, ok := newTextMediaContent(system.GetText(), system.CacheControl)
 						if !ok {
-							if len(system.CacheControl) > 0 {
-								prefix.Lose("cache_prefix_changed", fmt.Sprintf("system[%d].cache_control", systemIndex), "An empty system block carried a cache marker, so the marker was omitted")
+							if hasRawCacheControl(system.CacheControl) {
+								prefix.Lose("cache_breakpoint_unrepresentable", fmt.Sprintf("system[%d].cache_control", systemIndex), "An empty system block carried a cache marker, so the marker was omitted")
 							}
 							continue
 						}
@@ -158,9 +158,12 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					}
 				} else if breakpoints.hasMarker(systems) {
 					parts := make([]dto.MediaContent, 0, len(systems))
-					for _, system := range systems {
+					for systemIndex, system := range systems {
 						message, ok := newTextMediaContent(system.GetText(), nil)
 						if !ok {
+							if breakpoints.hasBlockMarker(system) {
+								prefix.Lose("cache_breakpoint_unrepresentable", fmt.Sprintf("system[%d].cache_control", systemIndex), "An empty system block carried a cache marker, so the marker was omitted")
+							}
 							continue
 						}
 						message.PromptCacheBreakpoint = breakpoints.marker(system)
@@ -172,13 +175,17 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					}
 				} else {
 					var systemStr strings.Builder
-					for _, system := range systems {
-						if system.Text != nil {
-							systemStr.WriteString(*system.Text)
+					for systemIndex, system := range systems {
+						if text := system.GetText(); text != "" {
+							systemStr.WriteString(text)
+						} else if breakpoints.hasBlockMarker(system) {
+							prefix.Lose("cache_breakpoint_unrepresentable", fmt.Sprintf("system[%d].cache_control", systemIndex), "An empty system block carried a cache marker, so the marker was omitted")
 						}
 					}
-					openAIMessage.SetStringContent(systemStr.String())
-					openAIMessages = append(openAIMessages, openAIMessage)
+					if systemStr.Len() > 0 {
+						openAIMessage.SetStringContent(systemStr.String())
+						openAIMessages = append(openAIMessages, openAIMessage)
+					}
 				}
 			}
 		}
@@ -219,8 +226,8 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				}
 				// Chat emits tool messages before the remaining user content.
 				// A marker on that content would now include a later tool result.
-				if blockIndex < lastResult && mediaMsg.Type != "tool_result" && len(mediaMsg.CacheControl) > 0 &&
-					(len(breakpoints.marker(mediaMsg)) > 0 || keepCacheControl && (mediaMsg.Type == "text" || mediaMsg.Type == "input_text")) {
+				if blockIndex < lastResult && mediaMsg.Type != "tool_result" && hasRawCacheControl(mediaMsg.CacheControl) &&
+					(len(breakpoints.marker(mediaMsg)) > 0 || keepCacheControl && (mediaMsg.Type == "text" || mediaMsg.Type == "input_text") && mediaMsg.GetText() != "") {
 					prefix.Lose("cache_breakpoint_reordered", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "Chat would move a later tool result before the cache boundary")
 					mediaMsg.CacheControl = nil
 				}
@@ -228,8 +235,8 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				case "text", "input_text":
 					message, ok := newTextMediaContent(mediaMsg.GetText(), nil)
 					if !ok {
-						if (keepCacheControl && len(mediaMsg.CacheControl) > 0) || len(breakpoints.marker(mediaMsg)) > 0 {
-							prefix.Lose("cache_prefix_changed", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "An empty text block carried a cache marker, so the marker was omitted")
+						if (keepCacheControl && hasRawCacheControl(mediaMsg.CacheControl)) || breakpoints.hasBlockMarker(mediaMsg) {
+							prefix.Lose("cache_breakpoint_unrepresentable", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "An empty text block carried a cache marker, so the marker was omitted")
 						}
 						continue
 					}
@@ -265,8 +272,8 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						if message, ok := newTextMediaContent(kitutil.Interface2String(mediaMsg.Source.Data), nil); ok {
 							message.PromptCacheBreakpoint = prefix.Keep(breakpoints.marker(mediaMsg))
 							mediaMessages = append(mediaMessages, message)
-						} else if len(breakpoints.marker(mediaMsg)) > 0 {
-							prefix.Lose("cache_prefix_changed", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "An empty text document carried a cache marker, so the marker was omitted")
+						} else if breakpoints.hasBlockMarker(mediaMsg) {
+							prefix.Lose("cache_breakpoint_unrepresentable", fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex), "An empty text document carried a cache marker, so the marker was omitted")
 						}
 						continue
 					}
@@ -367,6 +374,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 	openAIRequest.Messages = openAIMessages
 	return &openAIRequest, nil
+}
+
+func hasRawCacheControl(raw json.RawMessage) bool {
+	jsonType := kitutil.GetJsonType(raw)
+	return jsonType != "unknown" && jsonType != "null"
 }
 
 // newTextMediaContent builds a Chat text content part and reports whether it should be emitted.
