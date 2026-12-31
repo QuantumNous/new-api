@@ -841,3 +841,64 @@ func TestChannelRecoveryUnsupportedProbeRestoresAutoDisabledKey(t *testing.T) {
 	assert.Equal(t, common.ChannelStatusManuallyDisabled, current.ChannelInfo.MultiKeyStatusList[1], "manually disabled key must stay disabled")
 	assert.Equal(t, common.ChannelStatusAutoDisabled, current.ChannelInfo.MultiKeyStatusList[2])
 }
+
+func TestChannelRecoveryUnsupportedProbeSkipsWhenAllKeysManuallyDisabled(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	disable, enable := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = disable, enable
+	})
+	common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = true, true
+	channel := &model.Channel{
+		Name: "task-plugin-all-manual", Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusAutoDisabled,
+		Models: "jev", Group: "default", Key: "key-a\nkey-b",
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyStatusList: map[int]int{
+			0: common.ChannelStatusManuallyDisabled,
+			1: common.ChannelStatusManuallyDisabled,
+		}},
+	}
+	require.NoError(t, channel.Insert())
+
+	got := applyChannelHealthCheck(channel, testResult{unsupported: true, localErr: fmt.Errorf("unsupported probe")}, 5, false, 20000)
+
+	assert.Equal(t, 0, got.Enabled)
+	require.Len(t, got.RecoveryFailures, 1)
+	assert.Equal(t, "unchanged", got.RecoveryFailures[0].Reason)
+	var current model.Channel
+	require.NoError(t, db.First(&current, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, current.Status)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, current.ChannelInfo.MultiKeyStatusList[0])
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, current.ChannelInfo.MultiKeyStatusList[1])
+}
+
+func TestChannelRecoveryUnsupportedProbeRotatesRestoredKey(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	disable, enable := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = disable, enable
+	})
+	common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = true, true
+	channel := &model.Channel{
+		Name: "task-plugin-rotate", Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusAutoDisabled,
+		Models: "jev", Group: "default", Key: "key-a\nkey-b",
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2,
+			MultiKeyStatusList: map[int]int{
+				0: common.ChannelStatusAutoDisabled,
+				1: common.ChannelStatusAutoDisabled,
+			},
+			MultiKeyDisabledTime: map[int]int64{0: 200, 1: 100},
+		},
+	}
+	require.NoError(t, channel.Insert())
+
+	got := applyChannelHealthCheck(channel, testResult{unsupported: true, localErr: fmt.Errorf("unsupported probe")}, 5, false, 20000)
+	assert.Equal(t, 1, got.Enabled)
+	var current model.Channel
+	require.NoError(t, db.First(&current, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, current.Status)
+	// Key 1 has been disabled longer, so it is the one restored; key 0 stays auto-disabled.
+	_, key0Disabled := current.ChannelInfo.MultiKeyStatusList[0]
+	_, key1Disabled := current.ChannelInfo.MultiKeyStatusList[1]
+	assert.True(t, key0Disabled, "key 0 should stay auto-disabled")
+	assert.False(t, key1Disabled, "key 1 should be restored")
+}
