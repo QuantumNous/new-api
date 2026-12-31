@@ -551,7 +551,7 @@ func orphanedFunctionOutputToGeminiUserParts(c context.Context, item map[string]
 			payloadText = str
 		}
 	}
-	if payloadText == "" && len(output) > 0 {
+	if payloadText == "" && output != nil && (len(output) > 0 || len(media) == 0) {
 		if encoded, err := kitutil.Marshal(output); err == nil {
 			payloadText = string(encoded)
 		}

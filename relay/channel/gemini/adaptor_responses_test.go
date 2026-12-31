@@ -296,4 +296,15 @@ func TestConvertOpenAIResponsesRequestToGeminiFallsBackOrphanedFunctionOutputToU
 	assert.Nil(t, got.Contents[1].Parts[0].FunctionResponse)
 	assert.Contains(t, got.Contents[1].Parts[0].Text, "create_thread")
 	assert.Contains(t, got.Contents[1].Parts[0].Text, "thread_123")
+
+	emptyGot := mustConvertResponsesToGemini(t, dto.OpenAIResponsesRequest{
+		Model: "gemini-test",
+		Input: mustGeminiRawMessage(t, []map[string]any{
+			{"role": "user", "content": "compacted summary"},
+			{"type": "function_call_output", "call_id": "call_empty", "name": "create_thread", "output": map[string]any{}},
+		}),
+	})
+	require.Len(t, emptyGot.Contents, 2)
+	assert.Contains(t, emptyGot.Contents[1].Parts[0].Text, "create_thread")
+	assert.Contains(t, emptyGot.Contents[1].Parts[0].Text, "{}")
 }

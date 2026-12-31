@@ -294,8 +294,11 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		}
 		shouldAttachThoughtSignature := (message.Role == "assistant" || message.Role == "model") && sharedgemini.ShouldAttachThoughtSignature(opts)
 		signatureAttached := false
+		hasMessageToolCalls := false
 		if message.ToolCalls != nil {
-			for _, call := range message.ParseToolCalls() {
+			parsedToolCalls := message.ParseToolCalls()
+			hasMessageToolCalls = len(parsedToolCalls) > 0
+			for _, call := range parsedToolCalls {
 				args := map[string]any{}
 				if call.Function.Arguments != "" {
 					if kitutil.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
@@ -414,7 +417,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				deferredUserContents = append(deferredUserContents, content)
 				continue
 			}
-			if content.Role == "model" && message.ToolCalls == nil && hasPendingToolCalls() {
+			if content.Role == "model" && !hasMessageToolCalls && hasPendingToolCalls() {
 				clear(pendingToolCalls)
 				pendingAnonToolCalls = 0
 				flushDeferredUserContents()

@@ -886,4 +886,20 @@ func TestGeminiLateInstructionKeepsTextOnlyAndPreservesToolAdjacency(t *testing.
 		assert.Nil(t, out.Contents[4].Parts[0].FunctionResponse)
 		assert.Contains(t, out.Contents[4].Parts[0].Text, "create_thread")
 	})
+
+	t.Run("chat assistant turn with empty tool_calls array flushes deferred developer turn", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAI,
+			`{"role":"user","content":"run"},`+
+				`{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"{}"}}]},`+
+				`{"role":"developer","content":"late dev"},`+
+				`{"role":"assistant","content":"moved on","tool_calls":[]}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 4)
+		assert.Equal(t, "user", out.Contents[2].Role)
+		assert.Equal(t, "late dev", out.Contents[2].Parts[0].Text)
+		assert.Equal(t, "model", out.Contents[3].Role)
+		assert.Equal(t, "moved on", out.Contents[3].Parts[0].Text)
+	})
 }
