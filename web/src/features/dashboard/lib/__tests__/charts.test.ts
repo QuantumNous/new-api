@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
@@ -285,8 +285,12 @@ describe('dashboard usage totals', () => {
   })
 })
 
-// In America/Santiago, 2026-09-06 begins at 01:00 instead of midnight.
 test('daily and weekly buckets use local calendar days across a skipped midnight', () => {
+  vi.stubEnv('TZ', 'America/Santiago')
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
+  expect(new Date(2026, 8, 6).getHours()).toBe(1)
   const day = (date: number) => new Date(2026, 8, date).getTime() / 1000
   const rows = [7, 12, 13].map((date) => ({
     created_at: day(date),
