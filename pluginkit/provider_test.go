@@ -3,6 +3,7 @@ package pluginkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -300,6 +301,9 @@ func TestCredentialExpiry(t *testing.T) {
 	assert.True(t, Credential{ExpiresAt: 1020}.ExpiresWithin(now, 30*time.Second))
 	assert.False(t, Credential{ExpiresAt: 1040}.ExpiresWithin(now, 30*time.Second))
 	assert.True(t, Credential{ExpiresAt: 999}.ExpiresWithin(now, 0))
+	assert.True(t, Credential{}.ProactiveRefreshAllowed(now), "no refreshNotBefore allows proactive refresh")
+	assert.False(t, Credential{RefreshNotBefore: 1001}.ProactiveRefreshAllowed(now))
+	assert.True(t, Credential{RefreshNotBefore: 1000}.ProactiveRefreshAllowed(now))
 }
 
 func loginStep(t *testing.T, step string) (LoginStep, error) {
@@ -397,16 +401,27 @@ func TestRefreshResults(t *testing.T) {
 		plugin := compileProviderPlugin(t, simpleRelay, `export function refresh(ctx) { return `+result+`; }`)
 		return plugin.CallRefresh(context.Background(), CredentialContext{BaseURL: "https://api.vendor.example", Credential: json.RawMessage(`{"t":1}`)})
 	}
-	result, err := call(`{credential: {t: ctx.credential.t + 1}, expiresAt: 5}`)
+	result, err := call(`{credential: {t: ctx.credential.t + 1}, expiresAt: 5, refreshNotBefore: 4}`)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"t":2}`, string(result.Credential))
+	assert.Equal(t, int64(5), result.ExpiresAt)
+	assert.Equal(t, int64(4), result.RefreshNotBefore)
 	result, err = call(`{relogin: true}`)
 	require.NoError(t, err)
 	assert.True(t, result.Relogin)
+	assert.Empty(t, result.Credential)
+	result, err = call(`{relogin: true, credential: {client_id: "c1"}}`)
+	require.NoError(t, err)
+	assert.True(t, result.Relogin)
+	assert.JSONEq(t, `{"client_id":"c1"}`, string(result.Credential))
 	_, err = call(`{relogin: false}`)
-	require.ErrorContains(t, err, "must be exactly")
-	_, err = call(`{relogin: true, credential: {}}`)
-	require.ErrorContains(t, err, "must be exactly")
+	require.ErrorContains(t, err, "relogin to true")
+	_, err = call(`{relogin: true, headers: {}}`)
+	require.ErrorContains(t, err, `unknown member "headers"`)
+	_, err = call(`{relogin: true, credential: null}`)
+	require.ErrorContains(t, err, "must not be null")
+	_, err = call(`{credential: {}, refreshNotBefore: -1}`)
+	require.ErrorContains(t, err, "refreshNotBefore must be unix seconds")
 	_, err = call(`{}`)
 	require.ErrorContains(t, err, "credential is required")
 }
@@ -743,6 +758,39 @@ export function convertStreamEvent() { return {}; }`)
 	for _, path := range []string{`""`, `"relative"`, `"//evil.example/x"`, `"https://x/y"`, `"/a/../b"`, `"/a/%2e%2e/b"`, `"/a/.."`, `"/a#frag"`, `"/a\u0000"`, `3`} {
 		_, err := plugin.CallConvertRequest(context.Background(), HookContext{BaseURL: "b"}, ConvertInput{Body: []byte(`{}`), Model: path})
 		require.ErrorContains(t, err, "convertRequest result path must start with a single /", path)
+	}
+}
+
+func TestConvertRequestErrors(t *testing.T) {
+	plugin := compileProviderPlugin(t, `[{incoming_path: "/v1/responses", upstream_path: "/v1/responses", converter: "plugin"}]`, `
+export function convertRequest(ctx, req) { return req.body; }
+export function convertResponse() { return {body: "x"}; }
+export function convertStreamEvent() { return {}; }`)
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		body string
+		want *UpstreamError
+		err  string
+	}{
+		"explicit 400":    {body: `{"error":{"status":400,"type":"invalid_request_error","code":"unsupported_parameter","message":"previous_response_id is not supported"}}`, want: &UpstreamError{Status: 400, Type: "invalid_request_error", Code: "unsupported_parameter", Message: "previous_response_id is not supported"}},
+		"default 400":     {body: `{"error":{"message":"bad request"}}`, want: &UpstreamError{Status: 400, Message: "bad request"}},
+		"422 allowed":     {body: `{"error":{"status":422,"message":"unprocessable"}}`, want: &UpstreamError{Status: 422, Message: "unprocessable"}},
+		"500 rejected":    {body: `{"error":{"status":500,"message":"boom"}}`, err: "400 to 499"},
+		"error with body": {body: `{"error":{"message":"bad"},"body":"x"}`, err: "must be the only member"},
+		"empty message":   {body: `{"error":{"status":400,"message":"  "}}`, err: "non-empty string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := plugin.CallConvertRequest(ctx, HookContext{BaseURL: "b"}, ConvertInput{Body: []byte(tc.body), Model: "m"})
+			require.Error(t, err)
+			var upstreamErr *UpstreamError
+			if tc.err != "" {
+				assert.False(t, errors.As(err, &upstreamErr))
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.True(t, errors.As(err, &upstreamErr))
+			assert.Equal(t, tc.want, upstreamErr)
+		})
 	}
 }
 
@@ -1255,6 +1303,75 @@ func TestSamplesCarryTextOnly(t *testing.T) {
 	// Samples belong to the request processing part.
 	_, err = CompilePlugin(`export const meta = {`+providerMeta+`, samples: []};`+providerTask, Options{})
 	require.ErrorContains(t, err, "plugin vendor meta samples belongs to the request processing part")
+}
+
+func TestVerifyOIDCIdTokenUtility(t *testing.T) {
+	plugin := compileProviderPlugin(t, `[{incoming_path: "/v1/chat/completions", upstream_path: "/g", converter: "plugin"}]`, `
+export function login(ctx, input) {
+  const claims = utils.verifyOIDCIdToken(input.fields.token, JSON.parse(input.fields.options));
+  return {type: "done", credential: {sub: claims.sub, email: claims.email}, accountId: claims.sub, refreshNotBefore: 2000};
+}
+export function refresh(ctx) {
+  const claims = utils.verifyOIDCIdToken("tok-refresh", {issuer: "https://auth.example", clientId: "cid"});
+  return {credential: {sub: claims.sub}};
+}
+export function convertRequest() {
+  utils.verifyOIDCIdToken("tok", {issuer: "https://auth.example", clientId: "cid"});
+  return {body: "x"};
+}
+export function convertResponse() { return {body: "x"}; }
+export function convertStreamEvent() { return {}; }`)
+
+	var seen []OIDCVerifyRequest
+	ctx := WithOIDCVerifier(context.Background(), func(_ context.Context, req OIDCVerifyRequest) ([]byte, error) {
+		seen = append(seen, req)
+		return []byte(`{"iss":"https://auth.example","sub":"user-1","email":"u@example.test"}`), nil
+	})
+
+	step, err := plugin.CallLogin(ctx, "https://api.example", LoginContext{}, nil, map[string]any{
+		"fields": map[string]any{
+			"token":   "jwt-token",
+			"options": `{"issuer":"https://auth.example","clientId":"cid-1","nonce":"n-1","accessToken":"at-1"}`,
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, step.Result)
+	assert.Equal(t, "user-1", step.Result.AccountID)
+	assert.Equal(t, int64(2000), step.Result.RefreshNotBefore)
+	assert.JSONEq(t, `{"sub":"user-1","email":"u@example.test"}`, string(step.Result.Credential))
+	require.Len(t, seen, 1)
+	assert.Equal(t, OIDCVerifyRequest{
+		IDToken: "jwt-token", Issuer: "https://auth.example", ClientID: "cid-1", Nonce: "n-1", AccessToken: "at-1",
+	}, seen[0])
+
+	refreshed, err := plugin.CallRefresh(ctx, CredentialContext{BaseURL: "https://api.example", Credential: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"sub":"user-1"}`, string(refreshed.Credential))
+
+	// Disallowed hook.
+	_, err = plugin.CallConvertRequest(ctx, HookContext{BaseURL: "https://api.example"}, ConvertInput{Body: []byte(`{}`), Model: "m"})
+	require.ErrorContains(t, err, "utils.verifyOIDCIdToken is not available in convertRequest")
+
+	// Missing host verifier.
+	_, err = plugin.CallRefresh(context.Background(), CredentialContext{BaseURL: "https://api.example", Credential: json.RawMessage(`{}`)})
+	require.ErrorContains(t, err, "utils.verifyOIDCIdToken is not available on this host")
+
+	// Argument validation.
+	for name, tc := range map[string]struct{ token, options, err string }{
+		"empty token":     {"   ", `{"issuer":"https://auth.example","clientId":"c"}`, "idToken must be a non-empty string"},
+		"http issuer":     {"jwt", `{"issuer":"http://auth.example","clientId":"c"}`, "absolute https URL"},
+		"issuer query":    {"jwt", `{"issuer":"https://auth.example?x=1","clientId":"c"}`, "absolute https URL"},
+		"issuer userinfo": {"jwt", `{"issuer":"https://u:p@auth.example","clientId":"c"}`, "absolute https URL"},
+		"empty clientId":  {"jwt", `{"issuer":"https://auth.example","clientId":""}`, "clientId must be a non-empty string"},
+		"unknown option":  {"jwt", `{"issuer":"https://auth.example","clientId":"c","extra":1}`, `unsupported member "extra"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := plugin.CallLogin(ctx, "https://api.example", LoginContext{}, nil, map[string]any{
+				"fields": map[string]any{"token": tc.token, "options": tc.options},
+			})
+			require.ErrorContains(t, err, tc.err)
+		})
+	}
 }
 
 func TestLocalizedTextFallbackIsDeterministic(t *testing.T) {

@@ -17,6 +17,7 @@ type HTTPTransportPolicy struct {
 	Protocol              string // dto.HTTPProtocolAuto or dto.HTTPProtocolHTTP1
 	Shards                int    // 1..dto.MaxHTTP2ConnectionShards
 	TLSInsecureSkipVerify bool
+	ForceVerifyTLS        bool
 }
 
 var httpTransportPolicyWarnings sync.Map
@@ -86,6 +87,9 @@ func warnHTTPTransportPolicyOnce(field, value string) {
 }
 
 func (p HTTPTransportPolicy) cacheKeyPart() string {
+	if p.ForceVerifyTLS {
+		return fmt.Sprintf("%s|%d|verify", p.Protocol, p.Shards)
+	}
 	return fmt.Sprintf("%s|%d|%t", p.Protocol, p.Shards, p.TLSInsecureSkipVerify)
 }
 

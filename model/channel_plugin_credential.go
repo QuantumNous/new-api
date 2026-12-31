@@ -71,7 +71,7 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 // node's channel cache, and a new status to the channel's abilities.
 func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*Channel, error) {
 	var channel Channel
-	var keyChanged, statusChanged, written bool
+	var keyChanged, statusChanged, infoChanged, otherChanged, written bool
 	// changes runs update on channel and returns the columns it changed.
 	changes := func() (map[string]any, error) {
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
@@ -91,12 +91,12 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			updates["status"], statusChanged = channel.Status, true
 		}
 		if channel.OtherInfo != otherInfo {
-			updates["other_info"] = channel.OtherInfo
+			updates["other_info"], otherChanged = channel.OtherInfo, true
 		}
 		if next, err := common.Marshal(channel.ChannelInfo); err != nil {
 			return nil, err
 		} else if string(next) != string(info) {
-			updates["channel_info"] = channel.ChannelInfo
+			updates["channel_info"], infoChanged = channel.ChannelInfo, true
 		}
 		return updates, nil
 	}
@@ -141,12 +141,29 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 	if written {
 		defer BumpSyncTopic(SyncTopicChannels)
 	}
-	if keyChanged {
+	if statusChanged || infoChanged || otherChanged {
+		if common.MemoryCacheEnabled {
+			channelSyncLock.Lock()
+			if cached, ok := channelsIDM[channelID]; ok {
+				updated := *cached
+				updated.Key, updated.Keys = channel.Key, nil
+				updated.ChannelInfo = channel.ChannelInfo
+				updated.ChannelInfo.MultiKeyPollingIndex = cached.ChannelInfo.MultiKeyPollingIndex
+				updated.OtherInfo = channel.OtherInfo
+				updated.Keys = updated.GetKeys()
+				channelsIDM[channelID] = &updated
+			}
+			channelSyncLock.Unlock()
+		}
+	} else if keyChanged {
 		CacheUpdateChannelKey(channelID, channel.Key)
 	}
 	if statusChanged {
+		CacheUpdateChannelStatus(channelID, channel.Status)
 		if err := UpdateAbilityStatus(channelID, channel.Status == common.ChannelStatusEnabled); err != nil {
-			return nil, err
+			// The channel row commit already succeeded; return it so callers can
+			// still observe the persisted terminal state while handling the error.
+			return &channel, err
 		}
 	}
 	return &channel, nil
@@ -402,7 +419,7 @@ func SetScheduledChannelKeyStatus(channel *Channel, keyIndex, status int, reason
 		return false
 	}
 	if channel.ChannelInfo.IsMultiKey {
-		handlerMultiKeyUpdate(channel, keys[keyIndex], status, reason)
+		applyMultiKeyStatusAtIndex(channel, keys, keyIndex, status, reason)
 		if status == common.ChannelStatusEnabled {
 			delete(channel.ChannelInfo.MultiKeyDisabledReason, keyIndex)
 			delete(channel.ChannelInfo.MultiKeyDisabledTime, keyIndex)

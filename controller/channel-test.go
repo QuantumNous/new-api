@@ -568,10 +568,11 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		newAPIErr := types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 		return testResult{
 			context:     c,
-			localErr:    err,
-			newAPIError: types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
+			localErr:    newAPIErr.ForClient(),
+			newAPIError: newAPIErr,
 		}
 	}
 	var httpResp *http.Response

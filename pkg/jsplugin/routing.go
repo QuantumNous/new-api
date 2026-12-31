@@ -70,6 +70,25 @@ type PinnedPlugin struct {
 	Plugin     *LoadedPlugin
 }
 
+// RouteDisablesPassThrough reports whether the matched provider plugin route
+// converts the request (through plugin convert hooks or a host converter) and
+// therefore must bypass body pass-through and global protocol auto-upgrades.
+func (p PinnedPlugin) RouteDisablesPassThrough(toggles map[string]bool, path, model string) bool {
+	if p.Plugin == nil {
+		return false
+	}
+	route, matched := p.Plugin.Meta.ChannelRelayRoute(toggles, path, model)
+	if !matched {
+		return false
+	}
+	hostConverter, hooks := pluginkit.SplitProviderConverter(route.Converter)
+	if hooks {
+		return true
+	}
+	route.Converter = hostConverter
+	return !route.SupportsPassThroughBody()
+}
+
 // PinnedRoute carries the generation and the bindings of the matched native
 // route. Plugin and Route name the binding that decodes or renders; on a path
 // several plugins declare, Candidates lists them all and distribution may
