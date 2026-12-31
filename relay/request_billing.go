@@ -23,7 +23,13 @@ import (
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
 	if info.Request != nil && constant.CountToken {
-		meta = info.Request.GetTokenCountMeta()
+		if request, ok := info.Request.(*dto.OpenAIResponsesRequest); ok {
+			// Channel attempts edit clones. The original input stays read-only
+			// through token estimation and request-scoped media cache cleanup.
+			meta = request.GetTokenCountMetaNoCopy()
+		} else {
+			meta = info.Request.GetTokenCountMeta()
+		}
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
 		switch request := info.Request.(type) {
