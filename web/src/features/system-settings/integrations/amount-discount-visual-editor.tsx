@@ -59,7 +59,9 @@ export function AmountDiscountVisualEditor({
         discountRate:
           typeof rate === 'number' ? rate : Number.parseFloat(String(rate)),
       }))
-      .filter((item) => !isNaN(item.amount) && !isNaN(item.discountRate))
+      .filter(
+        (item) => !Number.isNaN(item.amount) && !Number.isNaN(item.discountRate)
+      )
       .sort((a, b) => a.amount - b.amount)
   }, [value])
 
@@ -107,17 +109,16 @@ export function AmountDiscountVisualEditor({
     setDialogOpen(true)
   }
 
-  const formatPercentage = (rate: number) => {
-    if (rate >= 1) return '0%'
-    const discount = Math.round((1 - rate) * 100)
-    return `${discount}%`
+  const formatDiscount = (rate: number): string => {
+    if (rate >= 1) return t('No discount')
+    return t('{{percent}}% off', { percent: Math.round((1 - rate) * 100) })
   }
 
   return (
     <div className='space-y-4'>
       <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
         <p className='text-muted-foreground text-sm'>
-          {t('Configure discount rates based on recharge amounts')}
+          {t('Set a discount for each top-up amount.')}
         </p>
         <Button
           type='button'
@@ -157,7 +158,7 @@ export function AmountDiscountVisualEditor({
               },
               {
                 id: 'discount-rate',
-                header: t('Discount Rate'),
+                header: t('Price multiplier'),
                 cell: (discount) => (
                   <code className='bg-muted rounded px-1.5 py-0.5 text-sm'>
                     {discount.discountRate.toFixed(2)}
@@ -173,7 +174,7 @@ export function AmountDiscountVisualEditor({
                     className='font-mono'
                     copyable={false}
                   >
-                    {formatPercentage(discount.discountRate)} {t('off')}
+                    {formatDiscount(discount.discountRate)}
                   </StatusBadge>
                 ),
               },
@@ -209,7 +210,7 @@ export function AmountDiscountVisualEditor({
                       className='font-mono'
                       copyable={false}
                     >
-                      {formatPercentage(discount.discountRate)} {t('off')}
+                      {formatDiscount(discount.discountRate)}
                     </StatusBadge>
                   </div>
                   <div className='flex gap-1'>
@@ -241,7 +242,7 @@ export function AmountDiscountVisualEditor({
                 </div>
                 <div className='text-sm'>
                   <span className='text-muted-foreground'>
-                    {t('Discount Rate:')}{' '}
+                    {t('Price multiplier')}{' '}
                   </span>
                   <code className='bg-muted rounded px-1.5 py-0.5 text-xs'>
                     {discount.discountRate.toFixed(2)}

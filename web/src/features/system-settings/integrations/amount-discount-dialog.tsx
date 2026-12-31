@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useEffect } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
@@ -43,8 +43,8 @@ const createAmountDiscountDialogSchema = (t: (key: string) => string) =>
       .int(t('Amount must be a whole number')),
     discountRate: z
       .number()
-      .positive(t('Discount rate must be greater than 0'))
-      .max(1, t('Discount rate must be ≤ 1')),
+      .positive(t('Price multiplier must be greater than 0'))
+      .max(1, t('Price multiplier must be ≤ 1')),
   })
 
 type AmountDiscountDialogFormValues = z.infer<
@@ -83,12 +83,8 @@ export function AmountDiscountDialog({
     },
   })
 
-  const discountRate = form.watch('discountRate')
-
-  const discountPercentage = useMemo(() => {
-    if (!discountRate || discountRate >= 1) return 0
-    return Math.round((1 - discountRate) * 100)
-  }, [discountRate])
+  const discountRate = useWatch({ control: form.control, name: 'discountRate' })
+  const saved = Math.round((1 - discountRate) * 100)
 
   useEffect(() => {
     if (editData) {
@@ -115,9 +111,7 @@ export function AmountDiscountDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={isEditMode ? t('Edit discount tier') : t('Add discount tier')}
-      description={t(
-        'Set a discount rate for a specific recharge amount threshold.'
-      )}
+      description={t('This discount applies only to the exact top-up amount.')}
       contentClassName='sm:max-w-[500px]'
       contentHeight='auto'
       bodyClassName='space-y-4'
@@ -156,18 +150,16 @@ export function AmountDiscountDialog({
                     placeholder={t('e.g., 100')}
                     {...field}
                     onChange={(e) =>
-                      field.onChange(parseInt(e.target.value) || 0)
+                      field.onChange(Number.parseInt(e.target.value) || 0)
                     }
                     disabled={isEditMode}
                   />
                 </FormControl>
-                <FormDescription>
-                  {isEditMode
-                    ? t('Amount cannot be changed when editing.')
-                    : t(
-                        'Minimum recharge amount to qualify for this discount.'
-                      )}
-                </FormDescription>
+                {isEditMode && (
+                  <FormDescription>
+                    {t('Amount cannot be changed when editing.')}
+                  </FormDescription>
+                )}
                 <FormMessage />
               </FormItem>
             )}
@@ -178,7 +170,7 @@ export function AmountDiscountDialog({
             name='discountRate'
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('Discount Rate')}</FormLabel>
+                <FormLabel>{t('Price multiplier')}</FormLabel>
                 <FormControl>
                   <Input
                     type='number'
@@ -188,19 +180,20 @@ export function AmountDiscountDialog({
                     placeholder={t('e.g., 0.95')}
                     {...field}
                     onChange={(e) =>
-                      field.onChange(parseFloat(e.target.value) || 0)
+                      field.onChange(Number.parseFloat(e.target.value) || 0)
                     }
                   />
                 </FormControl>
                 <FormDescription>
-                  {t('Final price multiplier (0.95 = 5% discount')}
-                  {discountPercentage > 0 && (
-                    <span className='ml-1 font-medium text-green-600 dark:text-green-400'>
-                      = {discountPercentage}
-                      {t('% off')}
-                    </span>
-                  )}
-                  )
+                  {discountRate > 0 && discountRate < 1
+                    ? t(
+                        'Pay {{paid}}% of the original price ({{saved}}% off).',
+                        {
+                          paid: 100 - saved,
+                          saved,
+                        }
+                      )
+                    : t('A multiplier of 1 means no discount.')}
                 </FormDescription>
                 <FormMessage />
               </FormItem>
