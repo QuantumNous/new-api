@@ -70,7 +70,7 @@ func TestAlibabaResponsesProtocol(t *testing.T) {
 			case name == fileTransModel || name == asrFlashModel:
 				assert.ElementsMatch(t, []string{"seconds"}, keysOf(schema))
 				assert.Equal(t, "second", schema["seconds"].Unit)
-			case strings.HasPrefix(name, "qwen-image-3.0"):
+			case strings.HasPrefix(name, "qwen-image-3."):
 				assert.ElementsMatch(t, []string{"image_count", "output_image_type", "input_image_count"}, keysOf(schema), name)
 				assert.Equal(t, plugin.Meta.UsageSchema["image_count"], schema["image_count"], name)
 				assert.Equal(t, []string{"qima_output_1k", "qima_output_2k"}, schema["output_image_type"].Enum, name)
@@ -1641,6 +1641,9 @@ func TestAlibabaOpenAIImageDecodeAndSubmission(t *testing.T) {
 		{"qwen-image-3.0 edit counts input images", "qwen-image-3.0-pro", "edit", map[string]any{"prompt": "watercolor", "image": []any{"https://cdn.example/1.png", "https://cdn.example/2.png"}, "size": "2048x2048"},
 			"multimodal-generation/generation", "", "image_to_image", 1,
 			map[string]any{"image_count": float64(1), "output_image_type": "qima_output_2k", "input_image_count": float64(2)}, map[string]any{"image_count": float64(1)}},
+		{"qwen-image-3.5 edit takes ten input images", "qwen-image-3.5", "edit", map[string]any{"prompt": "collage", "image": slices.Repeat([]any{"https://cdn.example/1.png"}, 10), "size": "1024x1024", "consistent_edit": true, "force_rgba": true},
+			"multimodal-generation/generation", "", "image_to_image", 1,
+			map[string]any{"image_count": float64(1), "output_image_type": "qima_output_1k", "input_image_count": float64(10)}, map[string]any{"image_count": float64(1)}},
 		{"wan2.5 legacy edit is asynchronous", "wan2.5-i2i-preview", "edit", map[string]any{"prompt": "watercolor", "image": "https://cdn.example/input.png", "n": 2},
 			"image2image/image-synthesis", "enable", "image_to_image", 2, map[string]any{"image_count": float64(2)}, map[string]any{"image_count": float64(2)}},
 		{"wanx2.1 function edit is asynchronous", "wanx2.1-imageedit", "edit", map[string]any{"prompt": "make the hair red", "image": "https://cdn.example/input.png", "n": 2},
@@ -1669,6 +1672,9 @@ func TestAlibabaOpenAIImageDecodeAndSubmission(t *testing.T) {
 				for key, expected := range alibabaObject(t, extra) {
 					assert.Equal(t, expected, parameters[key], key)
 				}
+			}
+			for _, key := range []string{"consistent_edit", "force_rgba"} {
+				assert.Equal(t, tc.body[key], parameters[key], key)
 			}
 			assert.Equal(t, tc.wantFacts, facts)
 			value, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{"upstreamModel": tc.model, "model": tc.model, "usagePurpose": "billing_ratios", "requestBody": request})
@@ -1849,6 +1855,9 @@ func TestAlibabaOpenAIImageCountDerivationAndRender(t *testing.T) {
 		{"qwen-image-3.0 reports output_image_count", "qwen-image-3.0-pro", map[string]any{"choices": twoImagesOneChoice},
 			map[string]any{"output_width": 1024, "output_height": 1024, "input_image_count": 0, "input_image_type": "qima_input_1k", "output_image_count": 2, "output_image_type": "qima_output_1k"},
 			map[string]any{"image_count": float64(2), "output_image_type": "qima_output_1k", "input_image_count": float64(0)}, 2, false},
+		{"qwen-image-3.5 settles ten input images", "qwen-image-3.5", map[string]any{"choices": twoImagesOneChoice},
+			map[string]any{"input_image_count": 10, "output_image_count": 2, "output_image_type": "qima_output_2k"},
+			map[string]any{"image_count": float64(2), "output_image_type": "qima_output_2k", "input_image_count": float64(10)}, 2, false},
 		{"one choice with two images and no usage counts payloads", "qwen-image-2.0-pro", map[string]any{"choices": twoImagesOneChoice}, nil,
 			map[string]any{"image_count": float64(2)}, 2, false},
 		{"usage.image_count is preferred", "wan2.6-t2i", map[string]any{"choices": twoImagesOneChoice}, map[string]any{"image_count": 2},
