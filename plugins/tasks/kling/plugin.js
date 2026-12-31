@@ -506,7 +506,7 @@ export const native = {
     const entry = Object.assign(
       { status: statusMap[task.status] || "submitted", create_time: task.created_at * 1000, update_time: (task.updated_at || task.created_at) * 1000 },
       kling4Entry(result),
-      { id: task.task_id },
+      { id: task.task_id }
     );
     if (task.status === "FAILURE" && entry.status !== "failed") {
       entry.status = "failed";
@@ -548,7 +548,8 @@ export function buildSubmitRequest(ctx) {
     if (req.prompt) body.prompt = req.prompt;
     if (req.image) body.image = req.image;
     if (req.mode) body.mode = req.mode;
-    if (action === "text_to_video" && req.size !== undefined && req.size !== null && req.size !== "") body.aspect_ratio = aspectRatio(sizeDimensions(req.size), KLING_ASPECT_RATIOS);
+    if (action === "text_to_video" && req.size !== undefined && req.size !== null && req.size !== "")
+      body.aspect_ratio = aspectRatio(sizeDimensions(req.size), KLING_ASPECT_RATIOS);
     Object.assign(body, metadata);
     body.model_name = model;
     body.mode = klingMode(body.mode);
@@ -765,7 +766,7 @@ export const protocols = {
           let parsed;
           try {
             parsed = JSON.parse(req.metadata);
-          } catch (e) {
+          } catch {
             throw new Error("metadata must be a JSON object string");
           }
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");

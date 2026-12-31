@@ -24,8 +24,8 @@ const OMNI_USAGE_SCHEMA = {
   },
 };
 // Input and text output are only known on completion, which reports them.
-function omniUsageFacts(seconds, resolution) {
-  return { input_tokens: 0, output_tokens: 0, video_tokens: seconds * OMNI_VIDEO_TOKENS_PER_SECOND[resolution] };
+function omniUsageFacts(seconds, videoResolution) {
+  return { input_tokens: 0, output_tokens: 0, video_tokens: seconds * OMNI_VIDEO_TOKENS_PER_SECOND[videoResolution] };
 }
 
 export const meta = {
