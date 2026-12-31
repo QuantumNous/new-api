@@ -232,6 +232,14 @@ docker compose logs -f new-api
 
 **既有 Compose 部署**請在本機 `docker-compose.yml` 的 `new-api` 服務下加入 `stop_grace_period: 3m`。只拉取新映像不會更新此設定。首次重建時執行 `docker compose up -d --timeout 180 new-api`，讓舊容器也有 3 分鐘完成處理中的請求，並將剩餘的批次更新寫入資料庫。
 
+### 從桌面版移轉
+
+新版本不再提供 [New-API-App](https://github.com/QuantumNous/new-api/tree/v1.0.0/electron)。請從[版本發布頁面](https://github.com/QuantumNous/new-api/releases)下載對應平台的獨立執行檔，然後在桌面版的系統匣選單中選擇 **Quit** 結束程式。
+
+如果使用 SQLite，請找到包含 `new-api.db` 的 `data` 資料夾（Windows 使用者可在 `%APPDATA%` 中尋找）。將整個資料夾複製到可長期保存的位置，並保留原資料夾作為備份。請確認未設定 `SQL_DSN`，並將 `SQLITE_PATH` 設為副本中 `new-api.db` 的絕對路徑。
+
+若僅在本機使用，請設定 `HOST=127.0.0.1`，啟動獨立執行檔後用瀏覽器開啟 [http://127.0.0.1:3000](http://127.0.0.1:3000)。
+
 <a id="development"></a>
 
 ## 開發與擴充
@@ -266,7 +274,6 @@ bun run dev -- --port 5173
 | [relaykit/](./relaykit/README.md) | 可獨立建置的協定 DTO 與轉換 Go 模組 |
 | [plugins/tasks/](./plugins/tasks/) | JavaScript 任務外掛；編寫方式與宿主邊界見 [Task Plugin API v1](./pluginkit/v1.md) |
 | `web/` | Web 控制台，參閱[前端開發約定](./web/AGENTS.md) |
-| [electron/](./electron/README.md) | 桌面封裝與打包 |
 
 貢獻前請閱讀 [AGENTS.md](./AGENTS.md)。依改動範圍執行檢查：Go 模組使用 `make test`；前端在 `web/` 下執行 `bun check -b`、`bun run lint`、`bun run test` 和 `bun run build`。修改 RelayKit 後還必須在 `relaykit/` 下執行 `GOWORK=off go build ./...`。
 
