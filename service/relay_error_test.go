@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -323,4 +324,34 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 			assert.Equal(t, wantHealth, events[1].Health, "the logged health matches the disable decision")
 		})
 	}
+}
+
+func TestSkipRetryOnClientCancel(t *testing.T) {
+	readFailed := func() *types.NewAPIError {
+		return types.NewOpenAIError(context.Canceled, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	t.Run("cancelled caller stops retry and channel disable", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx, cancel := context.WithCancel(context.Background())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+		cancel()
+
+		err := SkipRetryOnClientCancel(c, readFailed())
+
+		require.NotNil(t, err)
+		assert.True(t, types.IsSkipRetryError(err))
+		assert.Equal(t, PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}, DecideRelayRetry(c, err, 1))
+		assert.False(t, ShouldDisableChannel(err))
+	})
+
+	t.Run("live caller keeps the upstream error retryable", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+		err := SkipRetryOnClientCancel(c, readFailed())
+
+		require.NotNil(t, err)
+		assert.False(t, types.IsSkipRetryError(err))
+		assert.Equal(t, "retry", DecideRelayRetry(c, err, 1).Action)
+	})
 }
