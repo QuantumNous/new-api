@@ -451,10 +451,13 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		if relayInfo.SubscriptionId == 0 {
 			return errors.New("subscription id is missing")
 		}
-		if err := model.PostConsumeSubscriptionQuota(relayInfo.SubscriptionId, int64(quota), token); err != nil {
+		change, err := model.PostConsumeSubscriptionQuota(relayInfo.SubscriptionId, int64(quota), token)
+		if err != nil {
 			return err
 		}
-		relayInfo.SubscriptionPostDelta += int64(quota)
+		if quota != 0 {
+			recordSubscriptionChange(relayInfo, change)
+		}
 	} else if err := model.SettleWalletQuota(relayInfo.UserId, quota, token); err != nil {
 		return err
 	}
@@ -504,10 +507,8 @@ func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 		}
 
 		userSetting := relayInfo.UserSetting
-		usedBefore := relayInfo.SubscriptionAmountUsedAfterPreConsume - relayInfo.SubscriptionPreConsumed
-		usedAfter := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
-		remaining := relayInfo.SubscriptionAmountTotal - usedAfter
-		if !quotaReminderDue(userSetting, relayInfo.SubscriptionAmountTotal-usedBefore, remaining) {
+		remaining := relayInfo.SubscriptionAmountTotal - relayInfo.SubscriptionAmountUsed
+		if !quotaReminderDue(userSetting, relayInfo.SubscriptionAmountTotal-relayInfo.SubscriptionAmountUsedBefore, remaining) {
 			return
 		}
 
