@@ -45,8 +45,12 @@ type DialogType =
   | 'ollama-models'
   | 'inference-status'
   | 'multi-key-manage'
-  | 'tag-batch-edit'
   | 'edit-tag'
+  | 'tag-members'
+  | 'tag-rename'
+  | 'tag-priority'
+  | 'tag-test'
+  | 'tag-upstream'
   | 'copy-channel'
   | null
 

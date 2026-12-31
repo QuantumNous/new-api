@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type {
   ColumnFiltersState,
+  ExpandedState,
   OnChangeFn,
   SortingState,
   Row,
@@ -80,12 +81,36 @@ import { ChannelTypeLogo } from './channel-type-badge'
 import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { TagChannelsCardGrid } from './tag-channels-card-grid'
 
 const route = getRouteApi('/_authenticated/channels/')
 const CHANNELS_COLUMN_VISIBILITY_STORAGE_KEY = 'channels:column-visibility'
 const CHANNELS_COLUMN_SIZING_STORAGE_KEY = 'channels:column-sizing'
 const CHANNELS_VIEW_MODE_STORAGE_KEY = 'channels:view-mode'
 const CHANNELS_STATUS_FILTER_STORAGE_KEY = 'channel-status-filter'
+const CHANNELS_TAG_SINGLE_EXPAND_STORAGE_KEY = 'channels:tag-single-expand'
+
+function applySingleExpand(
+  previous: ExpandedState,
+  next: ExpandedState
+): ExpandedState {
+  if (next === true) return next
+  const prevKeys =
+    previous === true
+      ? new Set<string>()
+      : new Set(
+          Object.entries(previous)
+            .filter(([, value]) => value)
+            .map(([key]) => key)
+        )
+  const activeKeys = Object.entries(next)
+    .filter(([, value]) => value)
+    .map(([key]) => key)
+  if (activeKeys.length <= 1) return next
+  const newlyOpened = activeKeys.find((key) => !prevKeys.has(key))
+  const kept = newlyOpened ?? activeKeys[0]
+  return { [kept]: true }
+}
 
 const CHANNEL_SORTABLE_COLUMNS = new Set<ChannelSortBy>([
   'id',
@@ -325,6 +350,33 @@ export function ChannelsTable() {
     storageKey: CHANNELS_VIEW_MODE_STORAGE_KEY,
     defaultMode: 'card',
   })
+  const [singleExpand, setSingleExpand] = useState(() => {
+    const stored = localStorage.getItem(CHANNELS_TAG_SINGLE_EXPAND_STORAGE_KEY)
+    return stored === null ? true : stored === 'true'
+  })
+  const [expanded, setExpanded] = useState<ExpandedState>({})
+
+  const handleExpandedChange: OnChangeFn<ExpandedState> = (updater) => {
+    setExpanded((previous) => {
+      const next = typeof updater === 'function' ? updater(previous) : updater
+      if (!enableTagMode || !singleExpand) {
+        return next
+      }
+      return applySingleExpand(previous, next)
+    })
+  }
+
+  const handleSingleExpandChange = (next: boolean) => {
+    setSingleExpand(next)
+    localStorage.setItem(CHANNELS_TAG_SINGLE_EXPAND_STORAGE_KEY, String(next))
+    if (next) {
+      setExpanded((previous) => {
+        if (previous === true) return {}
+        const firstOpen = Object.entries(previous).find(([, value]) => value)
+        return firstOpen ? { [firstOpen[0]]: true } : {}
+      })
+    }
+  }
   const user = useAuthStore((state) => state.auth.user)
   const sortField = (sorting[0]?.id ??
     (idSort ? 'id' : 'priority')) as ChannelSortBy
@@ -418,6 +470,7 @@ export function ChannelsTable() {
     columnFilters,
     pagination,
     globalFilter,
+    expanded,
     enableRowSelection: batchMode
       ? (row: Row<Channel>) => !isTagAggregateRow(row.original)
       : false,
@@ -425,6 +478,7 @@ export function ChannelsTable() {
     onColumnFiltersChange: handleColumnFiltersChange,
     onPaginationChange,
     onGlobalFilterChange,
+    onExpandedChange: handleExpandedChange,
     getRowId: getChannelTableRowId,
     getSubRows: (row: Channel & { children?: Channel[] }) => row.children,
     manualPagination: true,
@@ -541,9 +595,22 @@ export function ChannelsTable() {
             <ChannelCard
               row={row}
               isSelected={isSelected}
+              isExpanded={row.getIsExpanded()}
               reorderEnabled={reorderActive}
             />
           )}
+          renderCardGrid={
+            enableTagMode
+              ? (gridProps) => (
+                  <TagChannelsCardGrid
+                    {...gridProps}
+                    singleExpand={singleExpand}
+                    onSingleExpandChange={handleSingleExpandChange}
+                    onCollapseAll={() => setExpanded({})}
+                  />
+                )
+              : undefined
+          }
           cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3'
           applyHeaderSize
           afterTable={<ChannelPriorityStatus order={priorityOrder} />}

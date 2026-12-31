@@ -26,12 +26,16 @@ import { FetchModelsDialog } from './dialogs/fetch-models-dialog'
 import { InferenceStatusDialog } from './dialogs/inference-status-dialog'
 import { MultiKeyManageDialog } from './dialogs/multi-key-manage-dialog'
 import { OllamaModelsDialog } from './dialogs/ollama-models-dialog'
-import { TagBatchEditDialog } from './dialogs/tag-batch-edit-dialog'
+import { TagMembersDialog } from './dialogs/tag-members-dialog'
+import { TagPriorityDialog } from './dialogs/tag-priority-dialog'
+import { TagRenameDialog } from './dialogs/tag-rename-dialog'
+import { TagTestDialog } from './dialogs/tag-test-dialog'
+import { TagUpstreamUpdateDialog } from './dialogs/tag-upstream-update-dialog'
 import { UpstreamUpdateDialog } from './dialogs/upstream-update-dialog'
 import { ChannelMutateDrawer } from './drawers/channel-mutate-drawer'
 
 export function ChannelsDialogs() {
-  const { open, setOpen, currentRow, upstream } = useChannels()
+  const { open, setOpen, currentRow, currentTag, upstream } = useChannels()
 
   return (
     <>
@@ -93,17 +97,53 @@ export function ChannelsDialogs() {
         onOpenChange={(v) => !v && setOpen(null)}
       />
 
-      {/* Tag Batch Edit Dialog */}
-      <TagBatchEditDialog
-        open={open === 'tag-batch-edit'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
-
       {/* Edit Tag Dialog */}
       <EditTagDialog
         open={open === 'edit-tag'}
         onOpenChange={(v) => !v && setOpen(null)}
       />
+
+      {/* Manage Tag Members Dialog */}
+      {open === 'tag-members' && currentTag && (
+        <TagMembersDialog
+          key={currentTag}
+          tag={currentTag}
+          onOpenChange={(v) => !v && setOpen(null)}
+        />
+      )}
+
+      {/* Rename Tag Dialog */}
+      {open === 'tag-rename' && currentTag && (
+        <TagRenameDialog
+          key={currentTag}
+          tag={currentTag}
+          onOpenChange={(v) => !v && setOpen(null)}
+        />
+      )}
+
+      {/* Tag priority and weight */}
+      {open === 'tag-priority' && currentTag && (
+        <TagPriorityDialog
+          key={currentTag}
+          tag={currentTag}
+          onOpenChange={(v) => !v && setOpen(null)}
+        />
+      )}
+
+      {open === 'tag-test' && currentTag && (
+        <TagTestDialog
+          key={currentTag}
+          tag={currentTag}
+          onOpenChange={(v) => !v && setOpen(null)}
+        />
+      )}
+      {open === 'tag-upstream' && currentTag && (
+        <TagUpstreamUpdateDialog
+          key={currentTag}
+          tag={currentTag}
+          onOpenChange={(v) => !v && setOpen(null)}
+        />
+      )}
 
       {/* Upstream Model Update Dialog */}
       <UpstreamUpdateDialog upstream={upstream} />

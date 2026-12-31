@@ -28,6 +28,7 @@ import { isTagAggregateRow, parseGroupsList } from '../lib'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
+import { TagCard } from './tag-card'
 
 const SENSITIVE_MASK = '••••'
 
@@ -46,12 +47,18 @@ function ChannelCardComponent({
 }: {
   row: Row<Channel>
   isSelected: boolean
+  /** Passed so the memoized card re-renders when a tag card expands. */
+  isExpanded?: boolean
   reorderEnabled?: boolean
 }) {
   const { t } = useTranslation()
   const { sensitiveVisible } = useChannels()
   const isTagRow = isTagAggregateRow(row.original)
   const cells = row.getAllCells()
+
+  if (isTagRow) {
+    return <TagCard row={row} />
+  }
 
   const renderCell = (id: string) => {
     const cell = cells.find((c) => c.column.id === id)

@@ -59,7 +59,7 @@ import {
 } from '../hooks/use-data-table-view-mode'
 import { DataTableToolbar } from '../toolbar/toolbar'
 import { DataTableViewModeToggle } from '../toolbar/view-mode-toggle'
-import { DataTableCardGrid } from './card-grid'
+import { DataTableCardGrid, type DataTableCardGridProps } from './card-grid'
 import { MobileCardList } from './mobile-card-list'
 
 /**
@@ -288,6 +288,13 @@ export type DataTablePageProps<TData> = {
   >['renderCard']
 
   /**
+   * Custom card grid renderer for card view. Replaces {@link DataTableCardGrid}
+   * on both desktop and mobile card views (for example, to group expanded
+   * sub-rows into full-width drawers below each row of parent cards).
+   */
+  renderCardGrid?: (props: DataTableCardGridProps<TData>) => React.ReactNode
+
+  /**
    * Responsive grid className override for the card view.
    */
   cardGridClassName?: string
@@ -458,19 +465,22 @@ function renderMobile<TData>(
         />
       )
     } else if (cardViewActive) {
-      mobileContent = (
-        <DataTableCardGrid
-          table={props.table}
-          isLoading={props.isLoading}
-          emptyTitle={props.emptyTitle}
-          emptyDescription={props.emptyDescription}
-          emptyIcon={props.emptyIcon}
-          renderCard={props.renderCard}
-          gridClassName={props.cardGridClassName ?? 'grid grid-cols-1 gap-3'}
-          skeletonKeyPrefix={props.skeletonKeyPrefix}
-          getRowKey={props.mobileProps?.getRowKey}
-          getRowClassName={mobileGetRowClassName}
-        />
+      const mobileCardGridProps: DataTableCardGridProps<TData> = {
+        table: props.table,
+        isLoading: props.isLoading,
+        emptyTitle: props.emptyTitle,
+        emptyDescription: props.emptyDescription,
+        emptyIcon: props.emptyIcon,
+        renderCard: props.renderCard,
+        gridClassName: props.cardGridClassName ?? 'grid grid-cols-1 gap-3',
+        skeletonKeyPrefix: props.skeletonKeyPrefix,
+        getRowKey: props.mobileProps?.getRowKey,
+        getRowClassName: mobileGetRowClassName,
+      }
+      mobileContent = props.renderCardGrid ? (
+        props.renderCardGrid(mobileCardGridProps)
+      ) : (
+        <DataTableCardGrid {...mobileCardGridProps} />
       )
     } else {
       mobileContent = (
@@ -504,6 +514,18 @@ function renderDesktop<TData>(
   const fixedHeight = props.fixedHeight !== false
 
   if (cardViewActive && viewMode === DATA_TABLE_VIEW_MODES.CARD) {
+    const desktopCardGridProps: DataTableCardGridProps<TData> = {
+      table: props.table,
+      isLoading: props.isLoading,
+      emptyTitle: props.emptyTitle,
+      emptyDescription: props.emptyDescription,
+      emptyIcon: props.emptyIcon,
+      renderCard: props.renderCard,
+      gridClassName: props.cardGridClassName,
+      skeletonKeyPrefix: props.skeletonKeyPrefix,
+      getRowClassName: (row) =>
+        props.getRowClassName?.(row, { isMobile: false }),
+    }
     return (
       <div
         className={cn(
@@ -512,19 +534,11 @@ function renderDesktop<TData>(
           isFetchingOnly && 'pointer-events-none opacity-60'
         )}
       >
-        <DataTableCardGrid
-          table={props.table}
-          isLoading={props.isLoading}
-          emptyTitle={props.emptyTitle}
-          emptyDescription={props.emptyDescription}
-          emptyIcon={props.emptyIcon}
-          renderCard={props.renderCard}
-          gridClassName={props.cardGridClassName}
-          skeletonKeyPrefix={props.skeletonKeyPrefix}
-          getRowClassName={(row) =>
-            props.getRowClassName?.(row, { isMobile: false })
-          }
-        />
+        {props.renderCardGrid ? (
+          props.renderCardGrid(desktopCardGridProps)
+        ) : (
+          <DataTableCardGrid {...desktopCardGridProps} />
+        )}
       </div>
     )
   }
