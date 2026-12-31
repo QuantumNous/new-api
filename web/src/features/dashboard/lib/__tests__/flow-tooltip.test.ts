@@ -88,3 +88,37 @@ describe('flow sankey tooltip', () => {
     expect(root.textContent).toContain(markupName)
   })
 })
+
+test('shows cache reads and writes on the selected paths, omitting zero-width connections', () => {
+  const data = [
+    {
+      ...row,
+      cache_read_tokens: 30,
+      cache_creation_tokens: 4,
+      input_tokens: 120,
+      cache_rate_read_tokens: 30,
+    },
+    { ...row, model_name: 'other', cache_creation_tokens: 9 },
+  ]
+  const result = buildDashboardFlowData(data, 'cacheRead', { role: 'root' })
+  expect(result.summary).toMatchObject({ cacheRead: 30, cacheWrite: 13 })
+  expect(result.flow.links.every((link) => link.value === 30)).toBe(true)
+  expect(result.flow.nodes.some((node) => node.label === 'other')).toBe(false)
+  const spec = buildFlowSankeySpec(result.flow, 'Flow')
+  const link = spec.data[0].values[0].links.find(
+    (edge: { source: string }) => edge.source === 'model:gpt-4.1'
+  )
+  const lines = spec.tooltip.mark.content.map(
+    (line: { key: string; value: (v: unknown) => string }) => [
+      line.key,
+      line.value(link),
+    ]
+  )
+  expect(lines).toContainEqual(['Cache Read', '30'])
+  expect(lines).toContainEqual(['Cache Write', '4'])
+  expect(lines).toContainEqual(['Cache rate', '25%'])
+  const writes = buildDashboardFlowData(data, 'cacheWrite', { role: 'user' })
+  expect(writes.flow.nodes.find((node) => node.kind === 'group')?.value).toBe(
+    13
+  )
+})

@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PerformanceOverview } from '@/features/dashboard/components/models/performance-overview'
@@ -47,7 +48,12 @@ beforeEach(() => {
 })
 afterEach(() => client.clear())
 
-const summary = { success_rate: 99.01, avg_latency_ms: 1009, avg_tps: 5 }
+const summary = {
+  avg_ttft_ms: 180,
+  success_rate: 99.01,
+  avg_latency_ms: 1009,
+  avg_tps: 5,
+}
 const windowStart = 1789387200
 const windowEnd = windowStart + 23 * 3600 + 1800
 const groups = [
@@ -85,26 +91,28 @@ const groups = [
   },
 ]
 
-function renderModelDetails() {
-  client.setQueryData(['perf-metrics', 'test-model'], {
-    success: true,
-    data: {
-      model_name: 'test-model',
-      summary,
-      series: [
-        {
-          ts: windowStart,
-          avg_ttft_ms: 100,
-          avg_latency_ms: 1009,
-          success_rate: 99.01,
-          avg_tps: 5,
-        },
-      ],
-      window_start: windowStart,
-      window_end: windowEnd,
-      groups,
-    },
-  })
+const report = {
+  success: true,
+  data: {
+    model_name: 'test-model',
+    summary,
+    series: [
+      {
+        ts: windowStart,
+        avg_ttft_ms: 100,
+        avg_latency_ms: 1009,
+        success_rate: 99.01,
+        avg_tps: 5,
+      },
+    ],
+    window_start: windowStart,
+    window_end: windowEnd,
+    groups,
+  },
+}
+
+function renderModelDetails(withData = true) {
+  if (withData) client.setQueryData(['perf-metrics', 'test-model'], report)
   return render(
     <QueryClientProvider client={client}>
       <ModelDetailsPerformance
@@ -148,14 +156,92 @@ describe('server performance summaries', () => {
       })
       expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
       expect(screen.getByText('1.01s')).toBeVisible()
+      expect(screen.getByText('180ms')).toBeVisible()
+      if (Component === PerformanceHealthPanel) {
+        expect(screen.getByText('180ms').closest('.grid')).toHaveClass(
+          'grid-cols-2',
+          'lg:grid-cols-4'
+        )
+        expect(
+          screen.getByText('Average TTFT', { selector: 'span' })
+        ).toHaveClass('break-words')
+        const models = screen.getByRole('table', {
+          name: 'Top models by traffic',
+        })
+        expect(models.closest('[data-slot="table-container"]')).toHaveClass(
+          'overflow-x-auto'
+        )
+        expect(within(models).getByText('100ms')).toBeVisible()
+        expect(within(models).getByText('2.00s')).toBeVisible()
+      }
     }
   )
 
-  it('shows the server summary and series incident count for model details instead of averaging groups', () => {
+  it.each([PerformanceHealthPanel, PerformanceOverview])(
+    'keeps the last performance report visible through a failed refresh and retry',
+    async (Component) => {
+      const result = {
+        models: [{ ...groups[0], model_name: 'test-model' }],
+        summary,
+      }
+      vi.spyOn(api, 'get')
+        .mockResolvedValueOnce({ data: { success: true, data: result } })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { ...result, summary: { ...summary, avg_ttft_ms: 234 } },
+          },
+        })
+      render(
+        <QueryClientProvider client={client}>
+          <Component />
+        </QueryClientProvider>
+      )
+      expect(await screen.findByText('180ms')).toBeVisible()
+      await act(async () => {
+        await client.refetchQueries({
+          queryKey: ['dashboard-perf-metrics-summary', 24],
+        })
+      })
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      expect(screen.getByText('180ms')).toBeVisible()
+      await userEvent.click(retry)
+      expect(await screen.findByText('234ms')).toBeVisible()
+      expect(screen.queryByText('Failed to query statistics')).toBeNull()
+    }
+  )
+
+  it('retries a failed model performance request after the initial loading state', async () => {
+    let rejectRequest!: (error: Error) => void
+    const pending = new Promise<never>((_, reject) => {
+      rejectRequest = reject
+    })
+    vi.spyOn(api, 'get')
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({ data: report })
+    renderModelDetails(false)
+    expect(screen.getByText('Loading...')).toBeVisible()
+    rejectRequest(new Error('offline'))
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('180ms')).toBeVisible()
+    expect(screen.queryByText('Failed to query statistics')).toBeNull()
+  })
+
+  it('uses the server summary and counts intervals with failures without inferring outages', () => {
     renderModelDetails()
+    expect(screen.getByText('180ms').closest('.grid')).toHaveClass(
+      'grid-cols-2',
+      'lg:grid-cols-4'
+    )
+    expect(screen.getByText('180ms')).toBeVisible()
     expect(screen.getByText('99.01%')).toBeVisible()
     expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
-    expect(screen.getByText('1 incidents in the last 24 hours')).toBeVisible()
+    expect(screen.getByText('Intervals with failures')).toBeVisible()
+    expect(screen.getByText('1 / 1')).toBeVisible()
+    expect(
+      screen.queryByText('1 incidents in the last 24 hours')
+    ).not.toBeInTheDocument()
   })
 
   it('feeds the uptime chart from the backend series rather than group averages', async () => {
@@ -170,6 +256,9 @@ describe('server performance summaries', () => {
 
   it('shows each group success rate in its own sparkline label', () => {
     renderModelDetails()
+    expect(
+      screen.getByRole('img', { name: 'Success rate 100.00%' })
+    ).toBeVisible()
     expect(screen.getByText('100.00%')).toBeVisible()
     expect(screen.getByText('0.00%')).toBeVisible()
   })
@@ -208,7 +297,7 @@ describe('server performance summaries', () => {
         <PerformanceHealthPanel />
       </QueryClientProvider>
     )
-    expect(screen.getAllByText('—')).toHaveLength(3)
+    expect(screen.getAllByText('—')).toHaveLength(4)
     expect(screen.queryByText('0.00%')).not.toBeInTheDocument()
   })
 })

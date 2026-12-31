@@ -28,6 +28,12 @@ export function formatLatency(ms: number): string {
   return `${Math.round(ms)}ms`
 }
 
+// Summary responses omit TTFT if the window contains no measured first token.
+export function formatSummaryTtft(ms?: number): string {
+  if (ms === 0) return '0ms'
+  return formatLatency(ms ?? Number.NaN)
+}
+
 export function formatUptimePct(pct: number): string {
   if (!Number.isFinite(pct)) return '—'
   return `${pct.toFixed(2)}%`

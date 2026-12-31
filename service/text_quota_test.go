@@ -693,14 +693,32 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 					if tc.tool {
 						info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{"fixed_billing_tool": {CallCount: 1}}}
 					}
+					checkCache := tc.expression == imageExpression && (tc.realtime || tc.audio)
+					if checkCache {
+						enabled, previous := common.DataExportEnabled, model.CacheQuotaData
+						common.DataExportEnabled = true
+						model.CacheQuotaData = make(map[string]*model.QuotaData)
+						t.Cleanup(func() {
+							common.DataExportEnabled, model.CacheQuotaData = enabled, previous
+						})
+					}
 					if tc.realtime {
 						PostWssConsumeQuota(ctx, info, info.OriginModelName, &dto.RealtimeUsage{
 							InputTokens: tc.usage.PromptTokens, OutputTokens: tc.usage.CompletionTokens, TotalTokens: tc.usage.TotalTokens,
+							InputTokenDetails: dto.InputTokenDetails{CachedTokens: tc.usage.PromptTokensDetails.CachedTokens},
 						}, nil)
 					} else if tc.audio {
 						PostAudioConsumeQuota(ctx, info, tc.usage, nil)
 					} else {
 						PostTextConsumeQuota(ctx, info, tc.usage, nil)
+					}
+					if checkCache {
+						require.Len(t, model.CacheQuotaData, 1)
+						for _, row := range model.CacheQuotaData {
+							assert.EqualValues(t, 1000, row.InputTokens)
+							assert.EqualValues(t, 300, row.CacheReadTokens)
+							assert.EqualValues(t, 300, row.CacheRateReadTokens)
+						}
 					}
 					if !tc.persistentFailure {
 						require.NoError(t, info.Billing.Settle(tc.want), "a repeated settlement must not charge again")
