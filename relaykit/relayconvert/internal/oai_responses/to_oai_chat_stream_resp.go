@@ -2,11 +2,14 @@ package oairesponses
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	sharedopenai "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -21,6 +24,7 @@ type ResponsesToChatStreamState struct {
 	sentStart                  bool
 	finalized                  bool
 	hasSentText                bool
+	sentAnnotationCount        int
 	sawToolCall                bool
 	hasSentReasoning           bool
 	needsReasoningSummaryBreak bool
@@ -41,6 +45,7 @@ type responsesStreamTool struct {
 	Name       string
 	Arguments  string
 	Index      int
+	Custom     bool
 	Sent       bool
 	NameSent   bool
 	ArgsSentAt int
@@ -61,6 +66,19 @@ func NewResponsesToChatStreamState(model string, includeUsage bool) *ResponsesTo
 	}
 }
 
+func (s *ResponsesToChatStreamState) StreamUsage() *dto.Usage {
+	if s == nil {
+		return nil
+	}
+	return s.Usage
+}
+
+func (s *ResponsesToChatStreamState) SetStreamUsage(usage *dto.Usage) {
+	if s != nil && usage != nil {
+		s.Usage = usage
+	}
+}
+
 func (s *ResponsesToChatStreamState) UsageText() string {
 	if s == nil {
 		return ""
@@ -69,10 +87,15 @@ func (s *ResponsesToChatStreamState) UsageText() string {
 }
 
 func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state *ResponsesToChatStreamState) ([]dto.ChatCompletionsStreamResponse, error) {
-	if event == nil || state == nil {
+	if event == nil || state == nil || state.finalized {
 		return nil, nil
 	}
 
+	if event.IsFailure() {
+		state.applyResponseMetadata(event.Response)
+		state.finalized = true
+		return nil, fmt.Errorf("responses stream error: %s", event.Type)
+	}
 	switch event.Type {
 	case responsesEventCreated:
 		state.applyResponseMetadata(event.Response)
@@ -86,6 +109,8 @@ func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state 
 		return nil, nil
 	case responsesEventOutputTextDelta:
 		return state.textDelta(event.Delta), nil
+	case responsesEventOutputTextAnnotationAdded:
+		return state.annotationRawDelta(event.Annotation)
 	case responsesEventOutputItemAdded, responsesEventOutputItemDone:
 		if event.Item == nil || !isResponsesToolOutputType(event.Item.Type) {
 			return nil, nil
@@ -101,11 +126,12 @@ func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state 
 			response = ensureIncompleteResponse(response)
 		}
 		state.applyResponseMetadata(response)
-		chunks := state.terminalOutputChunks(response)
+		chunks, err := state.terminalOutputChunks(response)
+		if err != nil {
+			return nil, err
+		}
 		chunks = append(chunks, state.finalize(response)...)
 		return chunks, nil
-	case responsesEventFailed, responsesEventError:
-		return nil, fmt.Errorf("responses stream error: %s", event.Type)
 	default:
 		return nil, nil
 	}
@@ -132,7 +158,7 @@ func (s *ResponsesToChatStreamState) applyResponseMetadata(response *dto.OpenAIR
 		s.Created = int64(response.CreatedAt)
 	}
 	if response.Usage != nil {
-		s.Usage = UsageFromResponsesUsage(response.Usage)
+		s.Usage = dto.MergeUsageNonZero(s.Usage, UsageFromResponsesUsage(response.Usage))
 	}
 }
 
@@ -160,16 +186,19 @@ func (s *ResponsesToChatStreamState) textDelta(delta string) []dto.ChatCompletio
 	return chunks
 }
 
-func (s *ResponsesToChatStreamState) terminalOutputChunks(response *dto.OpenAIResponsesResponse) []dto.ChatCompletionsStreamResponse {
+func (s *ResponsesToChatStreamState) terminalOutputChunks(response *dto.OpenAIResponsesResponse) ([]dto.ChatCompletionsStreamResponse, error) {
 	if s == nil || response == nil || len(response.Output) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var chunks []dto.ChatCompletionsStreamResponse
+	hadSentText := s.hasSentText
+	hadSentReasoning := s.hasSentReasoning
+	annotationOffset := 0
 	for i := range response.Output {
 		out := &response.Output[i]
 		switch {
-		case out.Type == responsesOutputTypeMessage && !s.hasSentText:
+		case out.Type == responsesOutputTypeMessage && !hadSentText:
 			var text strings.Builder
 			for _, c := range out.Content {
 				if c.Type == "output_text" && c.Text != "" {
@@ -177,19 +206,85 @@ func (s *ResponsesToChatStreamState) terminalOutputChunks(response *dto.OpenAIRe
 				}
 			}
 			chunks = append(chunks, s.textDelta(text.String())...)
-		case out.Type == responsesOutputTypeReasoning && !s.hasSentReasoning:
-			var reasoning strings.Builder
-			for _, c := range out.Content {
-				if c.Text != "" {
-					reasoning.WriteString(c.Text)
-				}
+			annotationChunks, err := s.remainingAnnotationChunks(out, annotationOffset)
+			if err != nil {
+				return nil, err
 			}
-			chunks = append(chunks, s.reasoningDelta(reasoning.String())...)
+			chunks = append(chunks, annotationChunks...)
+			annotationOffset += responsesOutputAnnotationCount(out)
+		case out.Type == responsesOutputTypeMessage:
+			annotationChunks, err := s.remainingAnnotationChunks(out, annotationOffset)
+			if err != nil {
+				return nil, err
+			}
+			chunks = append(chunks, annotationChunks...)
+			annotationOffset += responsesOutputAnnotationCount(out)
+		case out.Type == responsesOutputTypeReasoning && !hadSentReasoning:
+			chunks = append(chunks, s.reasoningDelta(reasoningOutputText(out))...)
 		case isResponsesToolOutputType(out.Type):
 			chunks = append(chunks, s.toolItem(&dto.ResponsesStreamResponse{Item: out})...)
 		}
 	}
-	return chunks
+	return chunks, nil
+}
+
+func (s *ResponsesToChatStreamState) annotationRawDelta(raw []byte) ([]dto.ChatCompletionsStreamResponse, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var annotation map[string]any
+	if err := kitutil.Unmarshal(raw, &annotation); err != nil {
+		return nil, fmt.Errorf("invalid Responses stream annotation: %w", err)
+	}
+	return s.annotationDelta(annotation)
+}
+
+func (s *ResponsesToChatStreamState) annotationDelta(annotation any) ([]dto.ChatCompletionsStreamResponse, error) {
+	converted, err := responseAnnotationToChat(annotation)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := kitutil.Marshal([]any{converted})
+	if err != nil {
+		return nil, fmt.Errorf("marshal Chat annotation: %w", err)
+	}
+	s.sentAnnotationCount++
+	chunks := s.ensureStart()
+	chunks = append(chunks, s.makeChunk(dto.ChatCompletionsStreamResponseChoiceDelta{
+		Annotations: raw,
+	}, nil))
+	return chunks, nil
+}
+
+func (s *ResponsesToChatStreamState) remainingAnnotationChunks(output *dto.ResponsesOutput, offset int) ([]dto.ChatCompletionsStreamResponse, error) {
+	if output == nil {
+		return nil, nil
+	}
+	annotations := make([]any, 0)
+	for _, content := range output.Content {
+		annotations = append(annotations, content.Annotations...)
+	}
+	start := max(s.sentAnnotationCount-offset, 0)
+	if start >= len(annotations) {
+		return nil, nil
+	}
+	var chunks []dto.ChatCompletionsStreamResponse
+	for _, annotation := range annotations[start:] {
+		converted, err := s.annotationDelta(annotation)
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, converted...)
+	}
+	return chunks, nil
+}
+
+func responsesOutputAnnotationCount(output *dto.ResponsesOutput) int {
+	count := 0
+	for _, content := range output.Content {
+		count += len(content.Annotations)
+	}
+	return count
 }
 
 func (s *ResponsesToChatStreamState) reasoningDelta(delta string) []dto.ChatCompletionsStreamResponse {
@@ -221,7 +316,12 @@ func (s *ResponsesToChatStreamState) toolItem(event *dto.ResponsesStreamResponse
 	if tool == nil {
 		return nil
 	}
-	args := event.Item.ArgumentsString()
+	var args string
+	if event.Item.Type == responsesOutputTypeCustomToolCall {
+		args = event.Item.InputString()
+	} else {
+		args = event.Item.ArgumentsString()
+	}
 	if args != "" {
 		tool.Arguments = args
 	}
@@ -252,6 +352,17 @@ func (s *ResponsesToChatStreamState) flushPendingTool(event *dto.ResponsesStream
 	}
 	if tool == nil {
 		return nil
+	}
+	switch event.Type {
+	case responsesEventCustomToolInputDone:
+		tool.Custom = true
+		if event.Input != nil && len(*event.Input) > len(tool.Arguments) {
+			tool.Arguments = *event.Input
+		}
+	case responsesEventFunctionArgsDone:
+		if event.Arguments != nil && len(*event.Arguments) > len(tool.Arguments) {
+			tool.Arguments = *event.Arguments
+		}
 	}
 	return s.toolDelta(tool, "")
 }
@@ -315,6 +426,9 @@ func (s *ResponsesToChatStreamState) ensureToolForEvent(event *dto.ResponsesStre
 	}
 	if name := strings.TrimSpace(event.Item.Name); name != "" {
 		tool.Name = name
+	}
+	if event.Item.Type == responsesOutputTypeCustomToolCall {
+		tool.Custom = true
 	}
 	return tool
 }
@@ -380,6 +494,9 @@ func (s *ResponsesToChatStreamState) ensureFallbackToolForEvent(event *dto.Respo
 			delete(s.pendingArgsByItemID, itemID)
 		}
 	}
+	if event.Type == responsesEventCustomToolInputDelta || event.Type == responsesEventCustomToolInputDone {
+		tool.Custom = true
+	}
 	return tool
 }
 
@@ -401,17 +518,33 @@ func (s *ResponsesToChatStreamState) toolDelta(tool *responsesStreamTool, explic
 	if callID == "" {
 		callID = tool.Key
 	}
-	responseTool := dto.ToolCallResponse{
-		ID:   callID,
-		Type: "function",
-		Function: dto.FunctionResponse{
-			Arguments: argsDelta,
-		},
-	}
-	responseTool.SetIndex(tool.Index)
-	if !tool.NameSent && tool.Name != "" {
-		responseTool.Function.Name = tool.Name
-		tool.NameSent = true
+	var responseTool dto.ToolCallResponse
+	if tool.Custom {
+		responseTool = dto.ToolCallResponse{
+			ID:   callID,
+			Type: dto.CustomType,
+			Custom: &dto.CustomToolCallResponse{
+				Input: argsDelta,
+			},
+		}
+		responseTool.SetIndex(tool.Index)
+		if !tool.NameSent && tool.Name != "" {
+			responseTool.Custom.Name = tool.Name
+			tool.NameSent = true
+		}
+	} else {
+		responseTool = dto.ToolCallResponse{
+			ID:   callID,
+			Type: "function",
+			Function: dto.FunctionResponse{
+				Arguments: argsDelta,
+			},
+		}
+		responseTool.SetIndex(tool.Index)
+		if !tool.NameSent && tool.Name != "" {
+			responseTool.Function.Name = tool.Name
+			tool.NameSent = true
+		}
 	}
 	if !tool.Sent {
 		tool.Sent = true
@@ -420,7 +553,9 @@ func (s *ResponsesToChatStreamState) toolDelta(tool *responsesStreamTool, explic
 		tool.ArgsSentAt += len(argsDelta)
 		s.usageText.WriteString(argsDelta)
 	}
-	if responseTool.Function.Name != "" {
+	if responseTool.Custom != nil && responseTool.Custom.Name != "" {
+		s.usageText.WriteString(responseTool.Custom.Name)
+	} else if responseTool.Function.Name != "" {
 		s.usageText.WriteString(responseTool.Function.Name)
 	}
 
@@ -488,8 +623,8 @@ func (s *ResponsesToChatStreamState) flushAllPendingTools() []dto.ChatCompletion
 		tool := s.toolByKey[key]
 		if tool == nil {
 			callID := strings.TrimPrefix(key, "item:")
-			if strings.HasPrefix(key, "output:") {
-				callID = "call_output_" + strings.TrimPrefix(key, "output:")
+			if after, ok := strings.CutPrefix(key, "output:"); ok {
+				callID = "call_output_" + after
 			}
 			tool = &responsesStreamTool{
 				Key:    key,
@@ -506,8 +641,8 @@ func (s *ResponsesToChatStreamState) flushAllPendingTools() []dto.ChatCompletion
 				delete(s.pendingArgsByOutputIndex, outputIndex)
 			}
 		}
-		if strings.HasPrefix(key, "item:") {
-			itemID := strings.TrimPrefix(key, "item:")
+		if after, ok := strings.CutPrefix(key, "item:"); ok {
+			itemID := after
 			tool.Arguments += s.pendingArgsByItemID[itemID]
 			delete(s.pendingArgsByItemID, itemID)
 		}
@@ -554,13 +689,28 @@ func (s *ResponsesToChatStreamState) keyForEvent(event *dto.ResponsesStreamRespo
 }
 
 type ResponsesBufferedAccumulator struct {
-	text                 strings.Builder
-	reasoning            strings.Builder
-	tools                []*responsesBufferedTool
-	outputIndexToToolIdx map[int]int
-	itemIDToToolIdx      map[string]int
-	pendingByOutputIndex map[int]string
-	pendingByItemID      map[string]string
+	SkipCustomToolRecovery bool
+	ambiguousOutput        bool
+	items                  []*responsesBufferedItem
+	outputIndexToItemIdx   map[int]int
+	itemIDToItemIdx        map[string]int
+	lastUnindexedItemIdx   int
+	tools                  []*responsesBufferedTool
+	outputIndexToToolIdx   map[int]int
+	itemIDToToolIdx        map[string]int
+	pendingByOutputIndex   map[int]string
+	pendingByItemID        map[string]string
+}
+
+type responsesBufferedItem struct {
+	OutputIndex         *int
+	Done                *dto.ResponsesOutput
+	Type                string
+	ID                  string
+	Text                strings.Builder
+	Annotations         []any
+	ToolIndex           int
+	NeedsReasoningBreak bool
 }
 
 type responsesBufferedTool struct {
@@ -572,6 +722,9 @@ type responsesBufferedTool struct {
 
 func NewResponsesBufferedAccumulator() *ResponsesBufferedAccumulator {
 	return &ResponsesBufferedAccumulator{
+		outputIndexToItemIdx: make(map[int]int),
+		itemIDToItemIdx:      make(map[string]int),
+		lastUnindexedItemIdx: -1,
 		outputIndexToToolIdx: make(map[int]int),
 		itemIDToToolIdx:      make(map[string]int),
 		pendingByOutputIndex: make(map[int]string),
@@ -585,16 +738,71 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 	}
 	switch event.Type {
 	case responsesEventOutputTextDelta:
-		a.text.WriteString(event.Delta)
+		item := a.ensureItem(event, responsesOutputTypeMessage)
+		item.Text.WriteString(event.Delta)
+	case responsesEventOutputTextAnnotationAdded:
+		item := a.ensureItem(event, responsesOutputTypeMessage)
+		var annotation any
+		if err := kitutil.Unmarshal(event.Annotation, &annotation); err == nil && annotation != nil {
+			item.Annotations = append(item.Annotations, annotation)
+		}
 	case responsesEventReasoningSummaryDelta, responsesEventReasoningTextDelta:
-		a.reasoning.WriteString(event.Delta)
+		item := a.ensureItem(event, responsesOutputTypeReasoning)
+		if item.NeedsReasoningBreak {
+			appendSeparatedText(&item.Text, event.Delta)
+			item.NeedsReasoningBreak = false
+		} else {
+			item.Text.WriteString(event.Delta)
+		}
+	case responsesEventReasoningSummaryDone, responsesEventReasoningTextDone:
+		item := a.ensureItem(event, responsesOutputTypeReasoning)
+		if item.Text.Len() == 0 && event.Text != nil {
+			item.Text.WriteString(*event.Text)
+		}
+		if item.Text.Len() > 0 {
+			item.NeedsReasoningBreak = true
+		}
 	case responsesEventOutputItemAdded, responsesEventOutputItemDone:
-		if event.Item != nil && isResponsesToolOutputType(event.Item.Type) {
+		if event.Item == nil {
+			return
+		}
+		switch {
+		case event.Item.Type == responsesOutputTypeReasoning:
+			item := a.ensureItem(event, event.Item.Type)
+			if item.Text.Len() == 0 {
+				item.Text.WriteString(reasoningOutputText(event.Item))
+			}
+		case event.Item.Type == responsesOutputTypeMessage:
+			item := a.ensureItem(event, event.Item.Type)
+			seedText := item.Text.Len() == 0
+			seedAnnotations := len(item.Annotations) == 0
+			for _, content := range event.Item.Content {
+				if content.Type == "output_text" {
+					if seedText {
+						item.Text.WriteString(content.Text)
+					}
+					if seedAnnotations {
+						item.Annotations = append(item.Annotations, content.Annotations...)
+					}
+				}
+			}
+		case isResponsesToolOutputType(event.Item.Type):
 			tool := a.ensureTool(event)
-			if args := event.Item.ArgumentsString(); args != "" {
+			var args string
+			if event.Item.Type == responsesOutputTypeCustomToolCall {
+				args = event.Item.InputString()
+			} else {
+				args = event.Item.ArgumentsString()
+			}
+			if args != "" {
 				tool.Arguments.Reset()
 				tool.Arguments.WriteString(args)
 			}
+		case event.OutputIndex != nil && responseStreamEventItemID(event) != "":
+			// Unknown and hosted items can anchor the terminal order. Keep
+			// only the identity, never replay their payload as a new call.
+			anchor := dto.ResponsesStreamResponse{OutputIndex: event.OutputIndex, ItemID: responseStreamEventItemID(event)}
+			a.ensureItem(&anchor, event.Item.Type)
 		}
 	case responsesEventFunctionArgsDelta, responsesEventCustomToolInputDelta:
 		if idx, ok := a.findToolIndex(event); ok {
@@ -606,64 +814,331 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 		} else if itemID := strings.TrimSpace(event.ItemID); itemID != "" {
 			a.pendingByItemID[itemID] += event.Delta
 		}
+	case responsesEventFunctionArgsDone:
+		if event.Arguments != nil && *event.Arguments != "" {
+			if idx, ok := a.findToolIndex(event); ok && a.tools[idx].Arguments.Len() == 0 {
+				a.tools[idx].Arguments.WriteString(*event.Arguments)
+			}
+		}
+	case responsesEventCustomToolInputDone:
+		if event.Input != nil && *event.Input != "" {
+			if idx, ok := a.findToolIndex(event); ok && a.tools[idx].Arguments.Len() == 0 {
+				a.tools[idx].Arguments.WriteString(*event.Input)
+			}
+		}
 	}
 }
 
 func (a *ResponsesBufferedAccumulator) SupplementResponseOutput(resp *dto.OpenAIResponsesResponse) {
-	if a == nil || resp == nil || len(resp.Output) > 0 {
+	if a == nil || resp == nil {
 		return
 	}
-	resp.Output = a.BuildOutput()
+	status := resp.StatusString()
+	if len(resp.Output) == 0 {
+		// Keep partial text, but never promote failed or malformed calls to
+		// executable output. Some compatible streams only provide deltas.
+		output := slices.DeleteFunc(a.BuildOutput(), func(out dto.ResponsesOutput) bool {
+			return isResponsesToolOutputType(out.Type) && (a.ambiguousOutput || !a.recoverableBufferedOutput(&out, status))
+		})
+		if conflictingOutputIDs(output) {
+			output = slices.DeleteFunc(output, func(out dto.ResponsesOutput) bool {
+				return isResponsesToolOutputType(out.Type)
+			})
+		}
+		resp.Output = output
+		return
+	}
+	if a.ambiguousOutput || (status != "" && status != "completed" && status != "incomplete") {
+		return
+	}
+	// A full terminal list can omit call_id too. Restore identity independently
+	// of whether we can safely recover missing output items.
+	resp.Output = a.restoreCallIDs(resp.Output)
+	if len(a.outputIndexToItemIdx) != len(a.items) || len(resp.Output) >= len(a.items) {
+		return
+	}
+
+	// A partial terminal list must be an ordered subsequence of known items.
+	// Keep its values authoritative, and never guess where to place a call.
+	merged := make([]dto.ResponsesOutput, 0, len(a.outputIndexToItemIdx))
+	next := 0
+	for _, item := range a.orderedItems() {
+		out := item.Done
+		matched := false
+		if next < len(resp.Output) {
+			final := &resp.Output[next]
+			sameID := item.ID != "" && item.ID == final.ID
+			sameCall := out != nil && out.CallId != "" && out.CallId == final.CallId
+			matched = item.Type == final.Type && (sameID || sameCall)
+			if matched {
+				out = final
+				next++
+			}
+		}
+		if !matched && !a.recoverableBufferedOutput(out, status) {
+			continue
+		}
+		recovered := *out
+		if !matched && out.Type == responsesOutputTypeMessage {
+			recovered.Content = slices.Clone(out.Content)
+			for i := range recovered.Content {
+				recovered.Content[i].Annotations = recoverableAnnotations(out.Content[i].Annotations)
+			}
+		}
+		merged = append(merged, recovered)
+	}
+	if next == len(resp.Output) && len(merged) > next && !conflictingOutputIDs(merged) {
+		resp.Output = merged
+	}
+}
+
+// Match only by a stable item ID. Positions may shift in a sparse terminal
+// list, and the same function can be called more than once.
+func (a *ResponsesBufferedAccumulator) restoreCallIDs(output []dto.ResponsesOutput) []dto.ResponsesOutput {
+	var restored []dto.ResponsesOutput
+	for i := range output {
+		out := &output[i]
+		if !isResponsesToolOutputType(out.Type) || strings.TrimSpace(out.CallId) != "" {
+			continue
+		}
+		index, ok := a.itemIDToItemIdx[strings.TrimSpace(out.ID)]
+		if !ok {
+			continue
+		}
+		item := a.items[index]
+		if item.Type != out.Type || item.ToolIndex < 0 {
+			continue
+		}
+		tool := a.tools[item.ToolIndex]
+		if tool.CallID == "" || tool.Name != strings.TrimSpace(out.Name) {
+			continue
+		}
+		if restored == nil {
+			restored = slices.Clone(output)
+		}
+		restored[i].CallId = tool.CallID
+	}
+	if restored == nil || conflictingOutputIDs(restored) {
+		return output
+	}
+	return restored
+}
+
+// Item and call IDs have distinct namespaces, but a missing call ID falls
+// back to the item ID when emitting a Chat or Claude tool invocation.
+func conflictingOutputIDs(output []dto.ResponsesOutput) bool {
+	seenIDs := make(map[string]bool)
+	seenCalls := make(map[string]bool)
+	for i := range output {
+		out := &output[i]
+		if id := strings.TrimSpace(out.ID); id != "" {
+			if seenIDs[id] {
+				return true
+			}
+			seenIDs[id] = true
+		}
+		if isResponsesToolOutputType(out.Type) {
+			id := responsesToolCallID(out.CallId, out.ID)
+			if seenCalls[id] {
+				return true
+			}
+			seenCalls[id] = true
+		}
+	}
+	return false
+}
+
+// Filter only recovered annotations. Leave original events and authoritative
+// terminal messages untouched, including their normal validation path.
+func recoverableAnnotations(annotations []any) []any {
+	return slices.DeleteFunc(slices.Clone(annotations), func(annotation any) bool {
+		converted, err := responseAnnotationToChat(annotation)
+		return err != nil || converted == nil
+	})
+}
+
+func (a *ResponsesBufferedAccumulator) recoverableBufferedOutput(out *dto.ResponsesOutput, responseStatus string) bool {
+	if out == nil || (strings.TrimSpace(out.ID) == "" && strings.TrimSpace(out.CallId) == "") {
+		return false
+	}
+	// An incomplete response may still contain useful text, but it must
+	// never gain an executable tool call from the buffer.
+	if responseStatus != "" && responseStatus != "completed" && isResponsesToolOutputType(out.Type) {
+		return false
+	}
+	partialText := responseStatus == "incomplete" && out.Type == responsesOutputTypeMessage && out.Status == "incomplete"
+	if out.Status != "" && out.Status != "completed" && !partialText {
+		return false
+	}
+	switch out.Type {
+	case responsesOutputTypeMessage:
+		return (out.Role == "" || out.Role == "assistant") && len(out.Content) > 0
+	case responsesOutputTypeReasoning:
+		return len(out.Content) > 0 || len(out.Summary) > 0
+	case responsesOutputTypeFunctionCall:
+		return strings.TrimSpace(out.Name) != "" && sharedopenai.IsToolArgumentObject(out.ArgumentsString())
+	case responsesOutputTypeCustomToolCall:
+		return !a.SkipCustomToolRecovery && strings.TrimSpace(out.Name) != "" && kitutil.GetJsonType(out.Input) == "string" && kitutil.Valid(out.Input)
+	}
+	return false
+}
+
+// Preserve arrival order when an upstream omits indexes. Never allocate
+// by the largest provider-supplied index.
+func (a *ResponsesBufferedAccumulator) orderedItems() []*responsesBufferedItem {
+	if a.ambiguousOutput || len(a.outputIndexToItemIdx) != len(a.items) {
+		return a.items
+	}
+	ordered := make([]*responsesBufferedItem, 0, len(a.items))
+	for _, index := range slices.Sorted(maps.Keys(a.outputIndexToItemIdx)) {
+		ordered = append(ordered, a.items[a.outputIndexToItemIdx[index]])
+	}
+	return ordered
 }
 
 func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 	if a == nil {
 		return nil
 	}
-	out := make([]dto.ResponsesOutput, 0, 2+len(a.tools))
-	if a.reasoning.Len() > 0 {
-		out = append(out, dto.ResponsesOutput{
-			Type: responsesOutputTypeReasoning,
-			Content: []dto.ResponsesOutputContent{
-				{Type: "summary_text", Text: a.reasoning.String()},
-			},
-		})
-	}
-	if a.text.Len() > 0 {
-		out = append(out, dto.ResponsesOutput{
-			Type: responsesOutputTypeMessage,
-			Role: "assistant",
-			Content: []dto.ResponsesOutputContent{
-				{Type: "output_text", Text: a.text.String()},
-			},
-		})
-	}
-	for _, tool := range a.tools {
-		if tool == nil {
+	out := make([]dto.ResponsesOutput, 0, len(a.items))
+	for _, item := range a.orderedItems() {
+		if item == nil {
 			continue
 		}
-		argsRaw, _ := kitutil.Marshal(tool.Arguments.String())
-		out = append(out, dto.ResponsesOutput{
-			Type:      responsesOutputTypeFunctionCall,
-			ID:        tool.ItemID,
-			CallId:    tool.CallID,
-			Name:      tool.Name,
-			Arguments: argsRaw,
-		})
+		switch item.Type {
+		case responsesOutputTypeReasoning:
+			if item.Text.Len() == 0 {
+				continue
+			}
+			out = append(out, dto.ResponsesOutput{
+				Type: item.Type,
+				ID:   item.ID,
+				Summary: []dto.ResponsesReasoningSummaryPart{
+					{Type: "summary_text", Text: item.Text.String()},
+				},
+			})
+		case responsesOutputTypeMessage:
+			if item.Text.Len() == 0 {
+				continue
+			}
+			out = append(out, dto.ResponsesOutput{
+				Type: item.Type,
+				ID:   item.ID,
+				Role: "assistant",
+				Content: []dto.ResponsesOutputContent{
+					{Type: "output_text", Text: item.Text.String(), Annotations: recoverableAnnotations(item.Annotations)},
+				},
+			})
+		case responsesOutputTypeFunctionCall, responsesOutputTypeCustomToolCall:
+			if item.ToolIndex < 0 || item.ToolIndex >= len(a.tools) || a.tools[item.ToolIndex] == nil {
+				continue
+			}
+			tool := a.tools[item.ToolIndex]
+			payloadRaw, _ := kitutil.Marshal(tool.Arguments.String())
+			output := dto.ResponsesOutput{
+				Type:   item.Type,
+				ID:     tool.ItemID,
+				CallId: responsesToolCallID(tool.CallID, tool.ItemID),
+				Name:   tool.Name,
+			}
+			if item.Done != nil {
+				output.Status = item.Done.Status
+			}
+			if item.Type == responsesOutputTypeCustomToolCall {
+				output.Input = payloadRaw
+			} else {
+				output.Arguments = payloadRaw
+			}
+			out = append(out, output)
+		}
 	}
 	return out
+}
+
+func (a *ResponsesBufferedAccumulator) ensureItem(event *dto.ResponsesStreamResponse, itemType string) *responsesBufferedItem {
+	if idx, ok := a.findItemIndex(event); ok {
+		item := a.items[idx]
+		if item.Type == "" {
+			item.Type = itemType
+		} else if item.Type != itemType {
+			a.ambiguousOutput = true
+		}
+		a.applyItemMetadata(idx, item, event)
+		return item
+	}
+	if event != nil && event.OutputIndex == nil && responseStreamEventItemID(event) == "" && a.lastUnindexedItemIdx >= 0 {
+		item := a.items[a.lastUnindexedItemIdx]
+		if item != nil && item.Type == itemType {
+			return item
+		}
+	}
+	item := &responsesBufferedItem{Type: itemType, ToolIndex: -1}
+	idx := len(a.items)
+	a.items = append(a.items, item)
+	a.lastUnindexedItemIdx = idx
+	a.applyItemMetadata(idx, item, event)
+	return item
+}
+
+func (a *ResponsesBufferedAccumulator) applyItemMetadata(idx int, item *responsesBufferedItem, event *dto.ResponsesStreamResponse) {
+	if item == nil || event == nil {
+		return
+	}
+	if event.Type == responsesEventOutputItemDone && event.Item != nil {
+		item.Done = event.Item
+		if item.ToolIndex >= 0 && strings.TrimSpace(event.Item.CallId) == "" {
+			// Preserve an explicitly announced ID without mutating the event.
+			done := *event.Item
+			done.CallId = a.tools[item.ToolIndex].CallID
+			item.Done = &done
+		}
+	}
+	if event.OutputIndex != nil {
+		if *event.OutputIndex < 0 || (item.OutputIndex != nil && *item.OutputIndex != *event.OutputIndex) {
+			a.ambiguousOutput = true
+		}
+		item.OutputIndex = event.OutputIndex
+		a.outputIndexToItemIdx[*event.OutputIndex] = idx
+	}
+	if itemID := responseStreamEventItemID(event); itemID != "" {
+		if item.ID != "" && item.ID != itemID {
+			a.ambiguousOutput = true
+		}
+		item.ID = itemID
+		a.itemIDToItemIdx[itemID] = idx
+	}
+}
+
+func (a *ResponsesBufferedAccumulator) findItemIndex(event *dto.ResponsesStreamResponse) (int, bool) {
+	if event == nil {
+		return 0, false
+	}
+	if event.OutputIndex != nil {
+		if idx, ok := a.outputIndexToItemIdx[*event.OutputIndex]; ok {
+			return idx, true
+		}
+	}
+	if itemID := responseStreamEventItemID(event); itemID != "" {
+		idx, ok := a.itemIDToItemIdx[itemID]
+		return idx, ok
+	}
+	return 0, false
 }
 
 func (a *ResponsesBufferedAccumulator) ensureTool(event *dto.ResponsesStreamResponse) *responsesBufferedTool {
 	if idx, ok := a.findToolIndex(event); ok {
 		tool := a.tools[idx]
 		a.applyToolMetadata(tool, event)
+		item := a.ensureItem(event, event.Item.Type)
+		item.ToolIndex = idx
 		return tool
 	}
 	tool := &responsesBufferedTool{}
 	a.applyToolMetadata(tool, event)
 	idx := len(a.tools)
 	a.tools = append(a.tools, tool)
+	item := a.ensureItem(event, event.Item.Type)
+	item.ToolIndex = idx
 	if event.OutputIndex != nil {
 		a.outputIndexToToolIdx[*event.OutputIndex] = idx
 		if pending := a.pendingByOutputIndex[*event.OutputIndex]; pending != "" {
@@ -689,9 +1164,10 @@ func (a *ResponsesBufferedAccumulator) applyToolMetadata(tool *responsesBuffered
 		tool.ItemID = itemID
 	}
 	if callID := strings.TrimSpace(event.Item.CallId); callID != "" {
+		if tool.CallID != "" && tool.CallID != callID {
+			a.ambiguousOutput = true
+		}
 		tool.CallID = callID
-	} else if tool.CallID == "" {
-		tool.CallID = strings.TrimSpace(event.Item.ID)
 	}
 	if name := strings.TrimSpace(event.Item.Name); name != "" {
 		tool.Name = name

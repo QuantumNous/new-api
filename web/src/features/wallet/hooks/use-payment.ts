@@ -17,8 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
+
+import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
 
 import {
   calculateAmount,
@@ -72,11 +75,11 @@ export async function requestPaymentAmount(
   }
 
   const response = await calculator({ amount: topupAmount })
-  if (!isApiSuccess(response) || !response.data) {
-    return 0
+  const amount = Number(response.data)
+  if (!isApiSuccess(response) || !Number.isFinite(amount) || amount <= 0) {
+    throw createServerError(response, i18next.t('Payment request failed'))
   }
-
-  return Number.parseFloat(response.data)
+  return amount
 }
 
 export function usePayment() {
@@ -84,22 +87,36 @@ export function usePayment() {
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
 
-  // Calculate payment amount
+  // Typing a new quantity or choosing another method supersedes an in-flight quote.
+  const latestQuote = useRef(0)
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string) => {
-      try {
-        setCalculating(true)
-        const calculatedAmount = await requestPaymentAmount(
-          topupAmount,
-          paymentType
-        )
-        setAmount(calculatedAmount)
-        return calculatedAmount
-      } catch {
+    async (
+      topupAmount: number,
+      paymentType: string | undefined,
+      confirm = false
+    ) => {
+      const id = ++latestQuote.current
+      if (!paymentType || topupAmount <= 0) {
         setAmount(0)
+        setCalculating(false)
+        return 0
+      }
+      setCalculating(true)
+      try {
+        const quote = await requestPaymentAmount(topupAmount, paymentType)
+        if (id !== latestQuote.current) return 0
+        setAmount(quote)
+        return quote
+      } catch (error) {
+        if (id === latestQuote.current) {
+          setAmount(0)
+          if (confirm) {
+            handleServerError(error, i18next.t('Payment request failed'))
+          }
+        }
         return 0
       } finally {
-        setCalculating(false)
+        if (id === latestQuote.current) setCalculating(false)
       }
     },
     []
@@ -125,7 +142,7 @@ export function usePayment() {
             })
 
         if (!isApiSuccess(response)) {
-          toast.error(response.message || i18next.t('Payment request failed'))
+          handleServerError(response, i18next.t('Payment request failed'))
           return false
         }
 
@@ -147,8 +164,8 @@ export function usePayment() {
         }
 
         return false
-      } catch {
-        toast.error(i18next.t('Payment request failed'))
+      } catch (error) {
+        handleServerError(error, i18next.t('Payment request failed'))
         return false
       } finally {
         setProcessing(false)

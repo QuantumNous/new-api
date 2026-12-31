@@ -2,7 +2,6 @@ package dto
 
 import (
 	"encoding/json"
-	"regexp"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -33,29 +32,44 @@ func TestAdvancedCustomValidateResponsesToChatConverterPath(t *testing.T) {
 	}
 	require.NoError(t, validGemini.Validate())
 
+	validClaude := &AdvancedCustomConfig{
+		Routes: []AdvancedCustomRoute{
+			{
+				IncomingPath: "/v1/responses",
+				UpstreamPath: "/v1/messages",
+				Converter:    advancedCustomConverterOpenAIResponsesToClaudeMessages,
+			},
+		},
+	}
+	require.NoError(t, validClaude.Validate())
+	assert.Equal(t, []types.EndpointType{types.EndpointTypeOpenAIResponse}, validClaude.SupportedEndpointTypesForModel("claude-test"))
+
 	tests := []struct {
 		name         string
 		incomingPath string
 	}{
 		{name: "chat completions", incomingPath: "/v1/chat/completions"},
 		{name: "responses compact", incomingPath: "/v1/responses/compact"},
+		{name: "messages", incomingPath: "/v1/messages"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := &AdvancedCustomConfig{
-				Routes: []AdvancedCustomRoute{
-					{
-						IncomingPath: tt.incomingPath,
-						UpstreamPath: "/v1/chat/completions",
-						Converter:    advancedCustomConverterOpenAIResponsesToOpenAIChat,
+	for _, converter := range []string{advancedCustomConverterOpenAIResponsesToOpenAIChat, advancedCustomConverterOpenAIResponsesToClaudeMessages} {
+		for _, tt := range tests {
+			t.Run(converter+"/"+tt.name, func(t *testing.T) {
+				config := &AdvancedCustomConfig{
+					Routes: []AdvancedCustomRoute{
+						{
+							IncomingPath: tt.incomingPath,
+							UpstreamPath: "/v1/chat/completions",
+							Converter:    converter,
+						},
 					},
-				},
-			}
-			err := config.Validate()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "converter does not match incoming_path")
-		})
+				}
+				err := config.Validate()
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "converter does not match incoming_path")
+			})
+		}
 	}
 }
 
@@ -372,25 +386,13 @@ func TestAdvancedCustomMatchPathForModelRegexRules(t *testing.T) {
 	assert.Equal(t, advancedCustomConverterNone, fallbackRoute.Converter)
 }
 
-func TestAdvancedCustomRouteModelRegexRulesAreCachedCompiled(t *testing.T) {
-	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-model"))
-
-	cached, ok := advancedCustomModelRegexCache.Load("^cache-probe-")
-	require.True(t, ok)
-	require.NotNil(t, cached)
-	_, isRegexp := cached.(*regexp.Regexp)
-	require.True(t, isRegexp)
-
-	// Invalid patterns never match and are cached as nil so they are not recompiled.
-	require.False(t, matchAdvancedCustomRouteModelRule("re:(", "anything"))
-	cached, ok = advancedCustomModelRegexCache.Load("(")
-	require.True(t, ok)
-	re, _ := cached.(*regexp.Regexp)
-	require.Nil(t, re)
-
-	// Cached entries keep matching correctly on subsequent calls.
-	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-other"))
-	require.False(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "other-model"))
+func TestAdvancedCustomRouteAcceptsUnnormalizedModelRules(t *testing.T) {
+	route := AdvancedCustomRoute{Models: []string{" ", "re:(", " re:^gpt- ", " exact "}}
+	assert.True(t, route.AcceptsModel(" gpt-4o "))
+	assert.True(t, route.AcceptsModel("exact"))
+	assert.False(t, route.AcceptsModel("other-model"))
+	assert.False(t, route.AcceptsModel("re:("))
+	assert.True(t, (AdvancedCustomRoute{Models: []string{" "}}).AcceptsModel("other-model"))
 }
 
 func TestAdvancedCustomMatchPathForModelExactRuleDoesNotMatchPrefix(t *testing.T) {
@@ -564,6 +566,7 @@ func TestAdvancedCustomValidateAlphaSearchConverterPath(t *testing.T) {
 		advancedCustomConverterOpenAIChatToOpenAIResponses,
 		advancedCustomConverterOpenAIResponsesToOpenAIChat,
 		advancedCustomConverterOpenAIResponsesToGemini,
+		advancedCustomConverterOpenAIResponsesToClaudeMessages,
 		advancedCustomConverterGeminiContentToOpenAIChat,
 		advancedCustomConverterOpenAIChatToGeminiContent,
 	}
@@ -585,6 +588,84 @@ func TestAdvancedCustomValidateAlphaSearchConverterPath(t *testing.T) {
 	}
 }
 
+func TestAdvancedCustomValidateRoutePassThroughBody(t *testing.T) {
+	valid := &AdvancedCustomConfig{
+		Routes: []AdvancedCustomRoute{
+			{
+				IncomingPath:           "/v1/chat/completions",
+				UpstreamPath:           "/v1/chat/completions",
+				PassThroughBodyEnabled: true,
+			},
+			{
+				IncomingPath:           "/v1/rerank",
+				UpstreamPath:           "/v1/rerank",
+				Converter:              AdvancedCustomConverterSGLangRerank,
+				PassThroughBodyEnabled: true,
+			},
+			{
+				IncomingPath: "/v1/messages",
+				UpstreamPath: "/v1/chat/completions",
+				Converter:    advancedCustomConverterClaudeMessagesToOpenAIChat,
+			},
+		},
+	}
+	require.NoError(t, valid.Validate())
+
+	route, ok := valid.MatchPathForModel("/v1/chat/completions", "gpt-4o")
+	require.True(t, ok)
+	assert.True(t, route.PassThroughBodyEnabled)
+	route, ok = valid.MatchPathForModel("/v1/messages", "gpt-4o")
+	require.True(t, ok)
+	assert.False(t, route.PassThroughBodyEnabled)
+
+	encoded, err := json.Marshal(valid.Routes[2])
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "pass_through_body_enabled")
+
+	tests := []struct {
+		name  string
+		route AdvancedCustomRoute
+		want  string
+	}{
+		{
+			name: "converter route",
+			route: AdvancedCustomRoute{
+				IncomingPath:           "/v1/messages",
+				UpstreamPath:           "/v1/chat/completions",
+				Converter:              advancedCustomConverterClaudeMessagesToOpenAIChat,
+				PassThroughBodyEnabled: true,
+			},
+			want: "pass_through_body_enabled requires converter none",
+		},
+		{
+			name: "model list route",
+			route: AdvancedCustomRoute{
+				IncomingPath:           AdvancedCustomModelListPath,
+				UpstreamPath:           "/v1/models",
+				PassThroughBodyEnabled: true,
+			},
+			want: "pass_through_body_enabled must be false for /v1/models",
+		},
+		{
+			name: "balance route",
+			route: AdvancedCustomRoute{
+				IncomingPath:           AdvancedCustomBalancePath,
+				UpstreamPath:           "/provider/balance",
+				PassThroughBodyEnabled: true,
+			},
+			want: "pass_through_body_enabled must be false for /v1/dashboard/billing/credit_grants",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&AdvancedCustomConfig{Routes: []AdvancedCustomRoute{tt.route}}).Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
+
 func TestChannelSettingsHTTPTransportJSONRoundTrip(t *testing.T) {
 	legacy := `{"proxy":"http://127.0.0.1:8080","force_format":true}`
 	var settings ChannelSettings
@@ -598,20 +679,24 @@ func TestChannelSettingsHTTPTransportJSONRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "http_protocol")
 	assert.NotContains(t, string(encoded), "http2_connection_shards")
+	assert.NotContains(t, string(encoded), "tls_insecure_skip_verify")
 
 	explicit := ChannelSettings{
 		Proxy:                 "socks5://127.0.0.1:1080",
 		HTTPProtocol:          HTTPProtocolHTTP1,
 		HTTP2ConnectionShards: 1,
+		TLSInsecureSkipVerify: true,
 	}
 	encoded, err = json.Marshal(explicit)
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"http_protocol":"http1"`)
+	assert.Contains(t, string(encoded), `"tls_insecure_skip_verify":true`)
 
 	var decoded ChannelSettings
 	require.NoError(t, json.Unmarshal(encoded, &decoded))
 	assert.Equal(t, explicit.HTTPProtocol, decoded.HTTPProtocol)
 	assert.Equal(t, 1, decoded.HTTP2ConnectionShards)
+	assert.True(t, decoded.TLSInsecureSkipVerify)
 
 	sharded := ChannelSettings{HTTP2ConnectionShards: 4}
 	encoded, err = json.Marshal(sharded)
@@ -641,4 +726,29 @@ func TestChannelSettingsValidateHTTPTransport(t *testing.T) {
 	err = (&ChannelSettings{HTTPProtocol: "http1", HTTP2ConnectionShards: 2}).ValidateHTTPTransport()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "http2_connection_shards")
+}
+
+func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
+	require.NoError(t, (*ChannelOtherSettings)(nil).ValidateToolLossPolicy())
+	require.NoError(t, (&ChannelOtherSettings{}).ValidateToolLossPolicy())
+	require.NoError(t, (&ChannelOtherSettings{ToolLossPolicy: "allow"}).ValidateToolLossPolicy())
+	require.NoError(t, (&ChannelOtherSettings{ToolLossPolicy: "safe"}).ValidateToolLossPolicy())
+	require.NoError(t, (&ChannelOtherSettings{ToolLossPolicy: "strict"}).ValidateToolLossPolicy())
+
+	err := (&ChannelOtherSettings{ToolLossPolicy: "drop"}).ValidateToolLossPolicy()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tool_loss_policy")
+}
+
+func TestAdvancedCustomVideoRouteReportsOpenAIVideoEndpoint(t *testing.T) {
+	config := &AdvancedCustomConfig{
+		Routes: []AdvancedCustomRoute{
+			{
+				IncomingPath: "/v1/videos",
+				UpstreamPath: "/v1/videos",
+			},
+		},
+	}
+	require.NoError(t, config.Validate())
+	assert.Equal(t, []types.EndpointType{types.EndpointTypeOpenAIVideo}, config.SupportedEndpointTypesForModel("seedance-1-pro"))
 }

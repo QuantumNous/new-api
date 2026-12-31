@@ -3,24 +3,26 @@ package common
 import (
 	"errors"
 	"net/smtp"
+	"slices"
 	"strings"
 
 	ntlmssp "github.com/Azure/go-ntlmssp"
 )
 
 type smtpAutoAuth struct {
-	username string
-	password string
-	mech     string
+	smtpSettings
+	mech string
 }
 
 func AutoSMTPAuth(username, password string) smtp.Auth {
-	return &smtpAutoAuth{username: username, password: password}
+	settings := smtpSettingsSnapshot()
+	settings.username, settings.password = username, password
+	return &smtpAutoAuth{smtpSettings: settings}
 }
 
 func (a *smtpAutoAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
-	useLoginAuth := SMTPForceAuthLogin
-	if !useLoginAuth && shouldUseSMTPLoginAuth() {
+	useLoginAuth := a.forceLogin
+	if !useLoginAuth && (isOutlookServer(a.username) || slices.Contains(EmailLoginAuthServerList, a.server)) {
 		useLoginAuth = !(server != nil && len(server.Auth) == 1 && smtpServerSupportsAuth(server, "NTLM"))
 	}
 	if useLoginAuth {
@@ -31,7 +33,7 @@ func (a *smtpAutoAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
 	switch {
 	case smtpServerSupportsAuth(server, "PLAIN"):
 		a.mech = "PLAIN"
-		return smtp.PlainAuth("", a.username, a.password, SMTPServer).Start(server)
+		return smtp.PlainAuth("", a.username, a.password, a.server).Start(server)
 	case smtpServerSupportsAuth(server, "LOGIN"):
 		a.mech = "LOGIN"
 		return "LOGIN", []byte{}, nil
@@ -44,7 +46,7 @@ func (a *smtpAutoAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
 		return "NTLM", negotiateMessage, nil
 	default:
 		a.mech = "PLAIN"
-		return smtp.PlainAuth("", a.username, a.password, SMTPServer).Start(server)
+		return smtp.PlainAuth("", a.username, a.password, a.server).Start(server)
 	}
 }
 

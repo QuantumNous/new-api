@@ -16,246 +16,137 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
-const TURNSTILE_SCRIPT_ID = 'cf-turnstile'
-const TURNSTILE_SCRIPT_SRC =
-  'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-// Avoid leaving protected form actions disabled forever when the script load
-// never settles, while allowing slow networks a conservative grace period.
-const TURNSTILE_LOAD_TIMEOUT_MS = 15_000
-
-export type TurnstileStatus = 'loading' | 'verified' | 'error' | 'expired'
-
-export type TurnstileErrorCode =
-  | 'script-load-failed'
-  | 'script-timeout'
-  | 'render-failed'
-  | 'challenge-failed'
-
-interface TurnstileApi {
-  render: (
-    element: HTMLElement,
-    options: Record<string, unknown>
-  ) => string | number | undefined
-  remove?: (widgetId: string | number) => void
-}
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 
 declare global {
   interface Window {
-    turnstile?: TurnstileApi
+    turnstile?: {
+      render: (element: HTMLElement, options: Record<string, unknown>) => string
+      remove: (widgetId: string) => void
+    }
   }
-}
-
-interface TurnstileLoadError extends Error {
-  code: Extract<TurnstileErrorCode, 'script-load-failed' | 'script-timeout'>
-}
-
-let turnstileLoader: Promise<TurnstileApi> | undefined
-
-function createTurnstileLoadError(
-  code: TurnstileLoadError['code']
-): TurnstileLoadError {
-  const error = new Error(
-    'Turnstile script could not be loaded'
-  ) as TurnstileLoadError
-  error.code = code
-  return error
-}
-
-/**
- * Load the Turnstile script once for all mounted widgets. A script element may
- * already exist while another component is still loading it, so all callers
- * share the same promise instead of returning early and leaving a blank widget.
- */
-function loadTurnstile(): Promise<TurnstileApi> {
-  if (window.turnstile) {
-    return Promise.resolve(window.turnstile)
-  }
-
-  if (turnstileLoader) {
-    return turnstileLoader
-  }
-
-  const promise = new Promise<TurnstileApi>((resolve, reject) => {
-    let script = document.querySelector(
-      `#${TURNSTILE_SCRIPT_ID}`
-    ) as HTMLScriptElement | null
-    const shouldAppendScript = !script
-    let settled = false
-
-    const cleanup = () => {
-      script?.removeEventListener('load', handleLoad)
-      script?.removeEventListener('error', handleError)
-      window.clearTimeout(timeoutId)
-    }
-
-    const fail = (code: TurnstileLoadError['code']) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      if (script?.parentElement) {
-        script.remove()
-      }
-      reject(createTurnstileLoadError(code))
-    }
-
-    const handleLoad = () => {
-      if (window.turnstile) {
-        settled = true
-        cleanup()
-        resolve(window.turnstile)
-        return
-      }
-      fail('script-load-failed')
-    }
-
-    const handleError = () => fail('script-load-failed')
-
-    const timeoutId = window.setTimeout(
-      () => fail('script-timeout'),
-      TURNSTILE_LOAD_TIMEOUT_MS
-    )
-
-    if (!script) {
-      script = document.createElement('script')
-      script.id = TURNSTILE_SCRIPT_ID
-      script.src = TURNSTILE_SCRIPT_SRC
-      script.async = true
-      script.defer = true
-    }
-
-    script.addEventListener('load', handleLoad)
-    script.addEventListener('error', handleError)
-    if (shouldAppendScript) {
-      document.head.appendChild(script)
-    }
-
-    // The API can become available between the initial check and listener
-    // registration. Resolve on the next microtask without waiting for an
-    // event that may already have fired.
-    void Promise.resolve()
-      .then(() => {
-        if (!settled && window.turnstile) {
-          handleLoad()
-        }
-      })
-      .catch(() => undefined)
-  })
-
-  turnstileLoader = promise
-  void promise.then(
-    () => {
-      if (turnstileLoader === promise) turnstileLoader = undefined
-    },
-    () => {
-      if (turnstileLoader === promise) turnstileLoader = undefined
-    }
-  )
-  return promise
 }
 
 interface TurnstileProps {
   siteKey: string
   onVerify: (token: string) => void
   onExpire?: () => void
-  onError?: (errorCode: TurnstileErrorCode) => void
-  onStatusChange?: (
-    status: TurnstileStatus,
-    errorCode?: TurnstileErrorCode
-  ) => void
   className?: string
 }
 
-export function Turnstile(props: TurnstileProps) {
+export function Turnstile({
+  siteKey,
+  onVerify,
+  onExpire,
+  className,
+}: TurnstileProps) {
+  const { t } = useTranslation()
   const ref = useRef<HTMLDivElement | null>(null)
-  const renderedWidgetRef = useRef<{
-    api: TurnstileApi
-    id: string | number
-  } | null>(null)
-  const onVerifyRef = useRef(props.onVerify)
-  const onExpireRef = useRef(props.onExpire)
-  const onErrorRef = useRef(props.onError)
-  const onStatusChangeRef = useRef(props.onStatusChange)
-
-  onVerifyRef.current = props.onVerify
-  onExpireRef.current = props.onExpire
-  onErrorRef.current = props.onError
-  onStatusChangeRef.current = props.onStatusChange
+  const verify = useEffectEvent(onVerify)
+  const expire = useEffectEvent(() => onExpire?.())
+  const [failedSiteKey, setFailedSiteKey] = useState<string | null>(null)
+  const failed = failedSiteKey === siteKey
 
   useEffect(() => {
-    let cancelled = false
-    const isActive = () => !cancelled
-    const reportStatus = (
-      status: TurnstileStatus,
-      errorCode?: TurnstileErrorCode
-    ) => {
-      if (isActive()) {
-        onStatusChangeRef.current?.(status, errorCode)
-      }
+    if (!siteKey || failed) return
+    let active = true
+    let timeout: number | undefined
+    let widgetId: string | undefined
+    let script: HTMLScriptElement | null = null
+    const stopWaiting = () => {
+      window.clearTimeout(timeout)
+      script?.removeEventListener('load', render)
+      script?.removeEventListener('error', render)
+      script?.removeEventListener('turnstile-timeout', render)
     }
-
-    reportStatus('loading')
-
-    const renderWidget = (api: TurnstileApi) => {
-      if (!isActive() || !ref.current || renderedWidgetRef.current) return
-
+    const render = () => {
+      stopWaiting()
+      if (!active || !ref.current) return
+      if (!window.turnstile) {
+        // A failed tag cannot fire load again. Retry must insert a new one.
+        script?.remove()
+        setFailedSiteKey(siteKey)
+        return
+      }
+      const invalidate = () => {
+        if (active) expire()
+      }
       try {
-        const widgetId = api.render(ref.current, {
-          sitekey: props.siteKey,
+        widgetId = window.turnstile.render(ref.current, {
+          sitekey: siteKey,
           callback: (token: string) => {
-            if (!isActive()) return
-            reportStatus('verified')
-            onVerifyRef.current(token)
+            if (active) verify(token)
           },
-          'error-callback': () => {
-            if (!isActive()) return
-            reportStatus('error', 'challenge-failed')
-            onErrorRef.current?.('challenge-failed')
-            // Preserve the old callback contract: callers used onExpire to
-            // clear any token after a provider-side verification error too.
-            onExpireRef.current?.()
-          },
-          'expired-callback': () => {
-            if (!isActive()) return
-            reportStatus('expired')
-            onExpireRef.current?.()
-          },
+          'error-callback': invalidate,
+          'expired-callback': invalidate,
         })
-        renderedWidgetRef.current = { api, id: widgetId ?? '' }
       } catch {
-        reportStatus('error', 'render-failed')
-        onErrorRef.current?.('render-failed')
+        active = false
+        setFailedSiteKey(siteKey)
       }
     }
 
-    loadTurnstile()
-      .then((api) => {
-        renderWidget(api)
-      })
-      .catch((error: unknown) => {
-        if (!isActive()) return
-        const errorCode: TurnstileErrorCode =
-          error &&
-          typeof error === 'object' &&
-          'code' in error &&
-          (error.code === 'script-timeout' ||
-            error.code === 'script-load-failed')
-            ? error.code
-            : 'script-load-failed'
-        reportStatus('error', errorCode)
-        onErrorRef.current?.(errorCode)
-      })
-
+    if (window.turnstile) {
+      render()
+    } else {
+      // A previous page may have started loading the script before navigation.
+      script = document.querySelector<HTMLScriptElement>('#cf-turnstile')
+      if (!script) {
+        script = document.createElement('script')
+        script.id = 'cf-turnstile'
+        script.src =
+          'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+        script.async = true
+        script.defer = true
+      }
+      script.addEventListener('load', render)
+      script.addEventListener('error', render)
+      // All widgets waiting on this tag must settle before a retry replaces it.
+      script.addEventListener('turnstile-timeout', render)
+      timeout = window.setTimeout(() => {
+        script?.dispatchEvent(new Event('turnstile-timeout'))
+      }, 15_000)
+      if (!script.isConnected) document.head.appendChild(script)
+    }
     return () => {
-      cancelled = true
-      const widget = renderedWidgetRef.current
-      if (widget?.api.remove && widget.id !== '') {
-        widget.api.remove(widget.id)
-      }
-      renderedWidgetRef.current = null
+      active = false
+      stopWaiting()
+      if (widgetId) window.turnstile?.remove(widgetId)
     }
-  }, [props.siteKey])
+  }, [siteKey, failed])
 
-  return <div ref={ref} className={props.className} />
+  if (!siteKey) {
+    return (
+      <Alert variant='destructive'>
+        <AlertDescription>
+          {t('Turnstile is enabled but site key is empty.')}
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  if (failed) {
+    return (
+      <Alert variant='destructive'>
+        <AlertDescription>
+          {t('Verification failed. Please try again.')}
+        </AlertDescription>
+        <Button
+          type='button'
+          variant='outline'
+          size='sm'
+          className='mt-1 justify-self-start'
+          onClick={() => setFailedSiteKey(null)}
+        >
+          {t('Retry')}
+        </Button>
+      </Alert>
+    )
+  }
+
+  return <div ref={ref} className={className} />
 }

@@ -16,166 +16,211 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
 
-import { Turnstile, type TurnstileStatus } from '@/components/turnstile'
+import { Turnstile } from '@/components/turnstile'
 
-type TurnstileOptions = Record<string, unknown>
-
-function createTurnstileApi() {
-  const renderOptions: TurnstileOptions[] = []
-  const api = {
-    render: vi.fn((_element: HTMLElement, options: TurnstileOptions) => {
-      renderOptions.push(options)
-      return renderOptions.length
-    }),
-    remove: vi.fn(),
-  }
-  return { api, renderOptions }
-}
-
-function dispatchScriptEvent(type: 'load' | 'error') {
-  const script = document.querySelector('#cf-turnstile')
-  expect(script).not.toBeNull()
-  script?.dispatchEvent(new Event(type))
-}
-
-describe('Turnstile', () => {
-  beforeEach(() => {
-    delete window.turnstile
-    document.head.innerHTML = ''
-  })
-
-  afterEach(async () => {
-    const script = document.querySelector('#cf-turnstile')
-    if (script) {
-      script.dispatchEvent(new Event(window.turnstile ? 'load' : 'error'))
-    }
-    await Promise.resolve()
-    await Promise.resolve()
-    delete window.turnstile
-    document.head.innerHTML = ''
-  })
-
-  test('renders the replacement widget when navigation occurs during script loading', async () => {
-    const { api } = createTurnstileApi()
-    const firstStatus: TurnstileStatus[] = []
-    const secondStatus: TurnstileStatus[] = []
-
-    const firstWidget = render(
-      <Turnstile
-        siteKey='site-key'
-        onVerify={vi.fn()}
-        onStatusChange={(status) => firstStatus.push(status)}
-      />
-    )
-    expect(document.querySelectorAll('#cf-turnstile')).toHaveLength(1)
-
-    firstWidget.unmount()
-    render(
-      <Turnstile
-        siteKey='site-key'
-        onVerify={vi.fn()}
-        onStatusChange={(status) => secondStatus.push(status)}
-      />
-    )
-
-    expect(document.querySelectorAll('#cf-turnstile')).toHaveLength(1)
-    window.turnstile = api
-    dispatchScriptEvent('load')
-
-    await waitFor(() => expect(api.render).toHaveBeenCalledTimes(1))
-    expect(firstStatus).toEqual(['loading'])
-    expect(secondStatus[0]).toBe('loading')
-  })
-
-  test('ignores a script load failure after the widget unmounts', async () => {
-    const onError = vi.fn()
-    const widget = render(
-      <Turnstile
-        siteKey='site-key'
-        onVerify={vi.fn()}
-        onError={onError}
-      />
-    )
-
-    widget.unmount()
-    dispatchScriptEvent('error')
-
-    await waitFor(() =>
-      expect(document.querySelector('#cf-turnstile')).toBeNull()
-    )
-    expect(onError).not.toHaveBeenCalled()
-  })
-
-  test('reports a load error and retries after the failed script is removed', async () => {
-    const firstStatus: Array<[TurnstileStatus, string | undefined]> = []
-    const { rerender } = render(
-      <Turnstile
-        siteKey='site-key'
-        onVerify={vi.fn()}
-        onStatusChange={(status, errorCode) =>
-          firstStatus.push([status, errorCode])
-        }
-      />
-    )
-
-    const firstScript = document.querySelector('#cf-turnstile')
-    dispatchScriptEvent('error')
-    await waitFor(() =>
-      expect(firstStatus).toContainEqual(['error', 'script-load-failed'])
-    )
-    expect(document.querySelector('#cf-turnstile')).toBeNull()
-
-    rerender(
-      <Turnstile
-        key='retry'
-        siteKey='site-key'
-        onVerify={vi.fn()}
-        onStatusChange={vi.fn()}
-      />
-    )
-
-    const secondScript = document.querySelector('#cf-turnstile')
-    expect(secondScript).not.toBeNull()
-    expect(secondScript).not.toBe(firstScript)
-    const { api } = createTurnstileApi()
-    window.turnstile = api
-    secondScript?.dispatchEvent(new Event('load'))
-    await waitFor(() => expect(api.render).toHaveBeenCalledTimes(1))
-  })
-
-  test('reports provider errors and expiration while preserving legacy expiry callback behavior', async () => {
-    const { api, renderOptions } = createTurnstileApi()
-    window.turnstile = api
-    const statuses: Array<[TurnstileStatus, string | undefined]> = []
-    const onExpire = vi.fn()
-    const onError = vi.fn()
-
-    render(
-      <Turnstile
-        siteKey='site-key'
-        onVerify={vi.fn()}
-        onExpire={onExpire}
-        onError={onError}
-        onStatusChange={(status, errorCode) =>
-          statuses.push([status, errorCode])
-        }
-      />
-    )
-
-    await waitFor(() => expect(renderOptions).toHaveLength(1))
-    const options = renderOptions[0]
-    const errorCallback = options['error-callback'] as () => void
-    const expiredCallback = options['expired-callback'] as () => void
-
-    errorCallback()
-    expiredCallback()
-
-    expect(statuses).toContainEqual(['error', 'challenge-failed'])
-    expect(statuses).toContainEqual(['expired', undefined])
-    expect(onError).toHaveBeenCalledWith('challenge-failed')
-    expect(onExpire).toHaveBeenCalledTimes(2)
-  })
+afterEach(() => {
+  document.querySelector('#cf-turnstile')?.remove()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
+
+function pendingScript() {
+  const script = document.querySelector<HTMLScriptElement>('#cf-turnstile')
+  if (!script) throw new Error('Expected a pending Turnstile script')
+  return script
+}
+
+it('retries a failed script with the keyboard without submitting the form', async () => {
+  const user = userEvent.setup()
+  const verify = vi.fn()
+  const submit = vi.fn()
+  render(
+    <form onSubmit={submit}>
+      <Turnstile siteKey='test-site' onVerify={verify} />
+    </form>
+  )
+  const first = pendingScript()
+  fireEvent.error(first)
+  expect(screen.getByRole('alert')).toHaveTextContent('Verification failed')
+  expect(first).not.toBeInTheDocument()
+
+  await user.tab()
+  expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(submit).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  const next = pendingScript()
+  expect(next).not.toBe(first)
+  expect(verify).not.toHaveBeenCalled()
+
+  vi.stubGlobal('turnstile', {
+    render: (
+      _element: HTMLElement,
+      options: { callback: (value: string) => void }
+    ) => {
+      options.callback('fresh')
+      return 'widget'
+    },
+    remove: vi.fn(),
+  })
+  fireEvent.load(first)
+  expect(verify).not.toHaveBeenCalled()
+  fireEvent.load(next)
+  expect(verify).toHaveBeenCalledExactlyOnceWith('fresh')
+})
+
+it('offers a retry if the script loads without the Turnstile API', () => {
+  render(<Turnstile siteKey='test-site' onVerify={vi.fn()} />)
+  const script = pendingScript()
+  fireEvent.load(script)
+  expect(script).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+})
+
+it('removes a stalled script at the deadline and waits for an explicit retry', () => {
+  vi.useFakeTimers()
+  render(<Turnstile siteKey='test-site' onVerify={vi.fn()} />)
+  act(() => {
+    vi.advanceTimersByTime(15_000)
+  })
+  expect(document.querySelector('#cf-turnstile')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+})
+
+it('recovers from a render exception without accepting the failed widget callback', () => {
+  const verify = vi.fn()
+  const renderWidget = vi
+    .fn<
+      (
+        _element: HTMLElement,
+        options: { callback: (value: string) => void }
+      ) => string
+    >()
+    .mockImplementationOnce(() => {
+      throw new Error('render failed')
+    })
+    .mockReturnValue('widget')
+  vi.stubGlobal('turnstile', { render: renderWidget, remove: vi.fn() })
+  render(<Turnstile siteKey='test-site' onVerify={verify} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  renderWidget.mock.calls[0][1].callback('stale')
+  expect(verify).not.toHaveBeenCalled()
+  renderWidget.mock.calls[1][1].callback('fresh')
+  expect(verify).toHaveBeenCalledExactlyOnceWith('fresh')
+})
+
+it('leaves a shared script available when another widget unmounts', () => {
+  vi.useFakeTimers()
+  const first = render(<Turnstile siteKey='first' onVerify={vi.fn()} />)
+  const script = pendingScript()
+  const renderWidget = vi.fn().mockReturnValue('widget')
+  render(<Turnstile siteKey='second' onVerify={vi.fn()} />)
+  first.unmount()
+  vi.stubGlobal('turnstile', { render: renderWidget, remove: vi.fn() })
+  fireEvent.load(script)
+  act(() => {
+    vi.advanceTimersByTime(15_000)
+  })
+  expect(renderWidget).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('keeps the original deadline when the parent replaces its callbacks', () => {
+  vi.useFakeTimers()
+  const view = render(
+    <Turnstile siteKey='test-site' onVerify={vi.fn()} onExpire={vi.fn()} />
+  )
+  act(() => {
+    vi.advanceTimersByTime(14_000)
+  })
+  view.rerender(
+    <Turnstile siteKey='test-site' onVerify={vi.fn()} onExpire={vi.fn()} />
+  )
+  act(() => {
+    vi.advanceTimersByTime(1_000)
+  })
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+})
+
+it('uses current callbacks until an explicit key change retires the widget', () => {
+  const verify = vi.fn()
+  const expire = vi.fn()
+  const renderWidget = vi
+    .fn<
+      (
+        _element: HTMLElement,
+        options: {
+          callback: (value: string) => void
+          'expired-callback': () => void
+        }
+      ) => string
+    >()
+    .mockReturnValue('widget')
+  vi.stubGlobal('turnstile', { render: renderWidget, remove: vi.fn() })
+  const view = render(
+    <Turnstile key={1} siteKey='test-site' onVerify={vi.fn()} />
+  )
+  const first = renderWidget.mock.calls[0][1]
+  view.rerender(
+    <Turnstile
+      key={1}
+      siteKey='test-site'
+      onVerify={verify}
+      onExpire={expire}
+    />
+  )
+  first.callback('current')
+  first['expired-callback']()
+  expect(verify).toHaveBeenCalledExactlyOnceWith('current')
+  expect(expire).toHaveBeenCalledOnce()
+
+  view.rerender(
+    <Turnstile
+      key={2}
+      siteKey='test-site'
+      onVerify={verify}
+      onExpire={expire}
+    />
+  )
+  first.callback('stale')
+  first['expired-callback']()
+  expect(verify).toHaveBeenCalledOnce()
+  expect(expire).toHaveBeenCalledOnce()
+  renderWidget.mock.calls[1][1].callback('fresh')
+  expect(verify).toHaveBeenLastCalledWith('fresh')
+})
+
+it.each(['timeout', 'error'])(
+  'releases staggered waiters on shared script %s',
+  (cause) => {
+    vi.useFakeTimers()
+    render(<Turnstile siteKey='first' onVerify={vi.fn()} />)
+    const script = pendingScript()
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    render(<Turnstile siteKey='second' onVerify={vi.fn()} />)
+    if (cause === 'error') {
+      fireEvent.error(script)
+    } else {
+      act(() => {
+        vi.advanceTimersByTime(5_000)
+      })
+    }
+    const retries = screen.getAllByRole('button', { name: 'Retry' })
+    expect(retries).toHaveLength(2)
+    fireEvent.click(retries[0])
+    const next = pendingScript()
+    expect(next).not.toBe(script)
+    const renderWidget = vi.fn().mockReturnValue('widget')
+    vi.stubGlobal('turnstile', { render: renderWidget, remove: vi.fn() })
+    fireEvent.load(next)
+    fireEvent.click(retries[1])
+    expect(renderWidget).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  }
+)

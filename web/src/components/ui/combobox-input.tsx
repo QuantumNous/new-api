@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, ChevronsUpDown } from 'lucide-react'
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
@@ -27,18 +28,154 @@ export type ComboboxInputOption = {
   value: string
   label: string
   icon?: React.ReactNode
+  disabled?: boolean
+  description?: string
 }
 
 interface ComboboxInputProps {
-  options: ComboboxInputOption[]
+  options: readonly ComboboxInputOption[]
   value?: string
   onValueChange: (value: string) => void
   placeholder?: string
   emptyText?: string
   className?: string
+  popupClassName?: string
   id?: string
   allowCustomValue?: boolean
   openOnFocus?: boolean
+  disabled?: boolean
+  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>
+  'aria-label'?: string
+  'aria-labelledby'?: string
+  'aria-describedby'?: string
+  'aria-invalid'?: React.AriaAttributes['aria-invalid']
+}
+
+const DROPDOWN_GAP = 4
+const VIEWPORT_PADDING = 8
+const MAX_LIST_HEIGHT = 200
+const MIN_LIST_HEIGHT = 48
+
+type DropdownLayout = {
+  container: HTMLElement
+  side: 'top' | 'bottom'
+  top?: number
+  bottom?: number
+  left: number
+  width: number
+  maxHeight: number
+}
+
+function getFixedContainingBlock(container: HTMLElement): HTMLElement | null {
+  let node: HTMLElement | null = container
+  while (node && node !== document.body && node !== document.documentElement) {
+    const style = window.getComputedStyle(node)
+    if (
+      (style.transform && style.transform !== 'none') ||
+      (style.perspective && style.perspective !== 'none') ||
+      (style.filter && style.filter !== 'none') ||
+      (style.backdropFilter && style.backdropFilter !== 'none') ||
+      style.contain.includes('layout') ||
+      style.contain.includes('paint') ||
+      style.willChange.includes('transform') ||
+      style.willChange.includes('filter')
+    ) {
+      return node
+    }
+    node = node.parentElement
+  }
+  return null
+}
+
+function computeDropdownLayout(
+  input: HTMLInputElement,
+  container: HTMLElement
+): DropdownLayout | null {
+  const rect = input.getBoundingClientRect()
+  const visualViewport = window.visualViewport
+  const viewportTop = visualViewport?.offsetTop ?? 0
+  const viewportLeft = visualViewport?.offsetLeft ?? 0
+  const viewportWidth = visualViewport?.width ?? window.innerWidth
+  const viewportHeight = visualViewport?.height ?? window.innerHeight
+  const viewportBottom = viewportTop + viewportHeight
+
+  // Keep a fallback when layout metrics are zeroed in synthetic test DOMs
+  // (jsdom returns 0x0 rects by default) so existing tests stay interactive.
+  const hasMeasuredViewport =
+    viewportHeight > 0 &&
+    (rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.bottom !== 0)
+
+  const containingBlock = getFixedContainingBlock(container)
+  const blockRect = containingBlock?.getBoundingClientRect()
+  const originLeft = blockRect?.left ?? 0
+  const originTop = blockRect?.top ?? 0
+  const originBottom = blockRect
+    ? blockRect.bottom
+    : document.documentElement.clientHeight || window.innerHeight
+
+  if (!hasMeasuredViewport) {
+    return {
+      container,
+      side: 'bottom',
+      top: rect.bottom + DROPDOWN_GAP - originTop,
+      left: rect.left - originLeft,
+      width: rect.width,
+      maxHeight: MAX_LIST_HEIGHT,
+    }
+  }
+
+  // If the input itself has scrolled completely outside the visual viewport,
+  // omit the dropdown instead of floating it over unrelated content.
+  if (rect.bottom <= viewportTop || rect.top >= viewportBottom) {
+    return null
+  }
+
+  const spaceBelow =
+    viewportBottom - rect.bottom - DROPDOWN_GAP - VIEWPORT_PADDING
+  const spaceAbove = rect.top - viewportTop - DROPDOWN_GAP - VIEWPORT_PADDING
+
+  const useTop = spaceBelow < MAX_LIST_HEIGHT && spaceAbove > spaceBelow
+  const availableSpace = Math.floor(useTop ? spaceAbove : spaceBelow)
+
+  // If neither side has enough room for even a single option row, omit the
+  // popup rather than rendering it on top of the focused input.
+  if (availableSpace < MIN_LIST_HEIGHT) {
+    return null
+  }
+
+  const maxHeight = Math.min(MAX_LIST_HEIGHT, availableSpace)
+  const clampedWidth =
+    viewportWidth > VIEWPORT_PADDING * 2
+      ? Math.min(rect.width, viewportWidth - VIEWPORT_PADDING * 2)
+      : rect.width
+  const maxLeft = Math.max(
+    viewportLeft + VIEWPORT_PADDING,
+    viewportLeft + viewportWidth - VIEWPORT_PADDING - clampedWidth
+  )
+  const clampedLeft = Math.min(
+    Math.max(rect.left, viewportLeft + VIEWPORT_PADDING),
+    maxLeft
+  )
+
+  if (useTop) {
+    return {
+      container,
+      side: 'top',
+      bottom: originBottom - (rect.top - DROPDOWN_GAP),
+      left: clampedLeft - originLeft,
+      width: clampedWidth,
+      maxHeight,
+    }
+  }
+
+  return {
+    container,
+    side: 'bottom',
+    top: rect.bottom + DROPDOWN_GAP - originTop,
+    left: clampedLeft - originLeft,
+    width: clampedWidth,
+    maxHeight,
+  }
 }
 
 export function ComboboxInput({
@@ -48,17 +185,31 @@ export function ComboboxInput({
   placeholder = 'Select or type...',
   emptyText = 'No option found.',
   className,
+  popupClassName,
   id,
   allowCustomValue = false,
   openOnFocus = true,
+  disabled = false,
+  onKeyDown,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
 }: ComboboxInputProps) {
   const { t } = useTranslation()
+  const listId = React.useId()
   const [open, setOpen] = React.useState(false)
   const [searchValue, setSearchValue] = React.useState('')
+  const [searchChanged, setSearchChanged] = React.useState(false)
   const [highlightedIndex, setHighlightedIndex] = React.useState(-1)
   const containerRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const listRef = React.useRef<HTMLUListElement>(null)
+  const dropdownRef = React.useRef<HTMLDivElement>(null)
+  // The dropdown is portaled so scrolling ancestors cannot clip it. It goes
+  // into the enclosing dialog when there is one, which keeps a modal parent
+  // from treating option clicks as outside presses.
+  const [dropdown, setDropdown] = React.useState<DropdownLayout | null>(null)
   const pointerFocusRef = React.useRef(false)
   const selectedOption = React.useMemo(
     () => options.find((option) => option.value === value),
@@ -67,28 +218,30 @@ export function ComboboxInput({
   const displayValue = open ? searchValue : (selectedOption?.label ?? value)
 
   const filteredOptions = React.useMemo(() => {
-    if (!searchValue.trim()) return options
+    if (!searchChanged || !searchValue.trim()) return options
     const search = searchValue.toLowerCase().trim()
     return options.filter(
       (option) =>
         option.label.toLowerCase().includes(search) ||
         option.value.toLowerCase().includes(search)
     )
-  }, [options, searchValue])
+  }, [options, searchValue, searchChanged])
 
   // Reset highlight when filtered options change
   React.useEffect(() => {
     setHighlightedIndex(-1)
   }, [filteredOptions])
 
-  // Handle click outside to close
+  // Handle pointer/touch outside to close
   React.useEffect(() => {
     if (!open) return
 
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node
       if (
         containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
+        !containerRef.current.contains(target) &&
+        !dropdownRef.current?.contains(target)
       ) {
         setOpen(false)
         setSearchValue('')
@@ -96,7 +249,39 @@ export function ComboboxInput({
     }
 
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    document.addEventListener('touchstart', handleClickOutside)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('touchstart', handleClickOutside)
+    }
+  }, [open])
+
+  // Position the portaled dropdown clear of the input and track scroll, resize,
+  // and mobile visualViewport changes (e.g. iOS soft keyboard).
+  React.useLayoutEffect(() => {
+    if (!open) {
+      setDropdown(null)
+      return
+    }
+    const input = inputRef.current
+    if (!input) return
+    const container =
+      input.closest<HTMLElement>('[role="dialog"]') ?? document.body
+    const measure = () => {
+      setDropdown(computeDropdownLayout(input, container))
+    }
+    measure()
+    window.addEventListener('scroll', measure, true)
+    window.addEventListener('resize', measure)
+    const visualViewport = window.visualViewport
+    visualViewport?.addEventListener('resize', measure)
+    visualViewport?.addEventListener('scroll', measure)
+    return () => {
+      window.removeEventListener('scroll', measure, true)
+      window.removeEventListener('resize', measure)
+      visualViewport?.removeEventListener('resize', measure)
+      visualViewport?.removeEventListener('scroll', measure)
+    }
   }, [open])
 
   const handleSelect = (selectedValue: string) => {
@@ -108,6 +293,9 @@ export function ComboboxInput({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault()
+      setSearchValue(allowCustomValue ? value : '')
+      setSearchChanged(false)
       setOpen(true)
       return
     }
@@ -128,12 +316,14 @@ export function ComboboxInput({
         )
         break
       case 'Enter':
-        e.preventDefault()
         if (highlightedIndex >= 0 && filteredOptions[highlightedIndex]) {
+          e.preventDefault()
           handleSelect(filteredOptions[highlightedIndex].value)
         } else if (allowCustomValue && searchValue.trim()) {
+          e.preventDefault()
           handleSelect(searchValue.trim())
         } else {
+          if (!onKeyDown) e.preventDefault()
           // No highlighted option, just close the dropdown and keep current value
           setOpen(false)
           setSearchValue('')
@@ -141,6 +331,7 @@ export function ComboboxInput({
         break
       case 'Escape':
         e.preventDefault()
+        e.stopPropagation()
         setOpen(false)
         setSearchValue('')
         break
@@ -156,7 +347,12 @@ export function ComboboxInput({
 
   const showDropdown =
     open &&
-    (filteredOptions.length > 0 || (allowCustomValue && searchValue.trim()))
+    !disabled &&
+    (filteredOptions.length > 0 ||
+      Boolean(allowCustomValue && searchValue.trim()))
+
+  const isDropdownVisible = showDropdown && dropdown !== null
+  const isListboxVisible = isDropdownVisible && filteredOptions.length > 0
 
   return (
     <div ref={containerRef} className='relative'>
@@ -165,7 +361,18 @@ export function ComboboxInput({
         id={id}
         type='text'
         role='combobox'
-        aria-expanded={open}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        aria-describedby={ariaDescribedBy}
+        aria-invalid={ariaInvalid}
+        aria-expanded={isDropdownVisible}
+        aria-controls={isListboxVisible ? listId : undefined}
+        aria-activedescendant={
+          isListboxVisible && highlightedIndex >= 0
+            ? `${listId}-${highlightedIndex}`
+            : undefined
+        }
         aria-haspopup='listbox'
         aria-autocomplete='list'
         autoComplete='off'
@@ -174,6 +381,7 @@ export function ComboboxInput({
         onChange={(e) => {
           const nextValue = e.target.value
           setSearchValue(nextValue)
+          setSearchChanged(true)
           if (allowCustomValue) {
             onValueChange(nextValue)
           }
@@ -182,72 +390,105 @@ export function ComboboxInput({
         onPointerDown={() => {
           pointerFocusRef.current = true
           if (document.activeElement === inputRef.current && !open) {
+            setSearchValue(allowCustomValue ? value : '')
+            setSearchChanged(false)
             setOpen(true)
           }
         }}
         onFocus={() => {
-          setSearchValue(allowCustomValue && !selectedOption ? value : '')
+          setSearchValue(allowCustomValue ? value : '')
+          setSearchChanged(false)
           if (openOnFocus || pointerFocusRef.current) {
             setOpen(true)
           }
           pointerFocusRef.current = false
         }}
-        onKeyDown={handleKeyDown}
+        onBlur={() => {
+          setOpen(false)
+          setSearchValue('')
+        }}
+        onKeyDown={(event) => {
+          handleKeyDown(event)
+          if (!event.defaultPrevented) onKeyDown?.(event)
+        }}
         className={cn('pr-9', className)}
       />
       <ChevronsUpDown className='pointer-events-none absolute top-1/2 right-3 size-4 shrink-0 -translate-y-1/2 opacity-50' />
 
-      {showDropdown && (
-        <div className='bg-popover text-popover-foreground absolute top-full z-100 mt-1 w-full rounded-md border shadow-md'>
-          {filteredOptions.length > 0 ? (
-            <ul
-              ref={listRef}
-              role='listbox'
-              className='max-h-[200px] overflow-y-auto p-1'
-            >
-              {filteredOptions.map((option, index) => (
-                <li
-                  key={option.value}
-                  role='option'
-                  aria-selected={value === option.value}
-                  data-highlighted={index === highlightedIndex}
-                  className={cn(
-                    'relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none',
-                    index === highlightedIndex &&
-                      'bg-accent text-accent-foreground',
-                    value === option.value && 'font-medium'
-                  )}
-                  onMouseEnter={() => setHighlightedIndex(index)}
-                  onMouseDown={(e) => {
-                    e.preventDefault() // Prevent blur
-                    handleSelect(option.value)
-                  }}
-                >
-                  <Check
+      {isDropdownVisible &&
+        dropdown &&
+        createPortal(
+          <div
+            ref={dropdownRef}
+            data-side={dropdown.side}
+            style={{
+              position: 'fixed',
+              top: dropdown.top,
+              bottom: dropdown.bottom,
+              left: dropdown.left,
+              width: dropdown.width,
+            }}
+            className={cn(
+              'bg-popover text-popover-foreground z-100 rounded-md border shadow-md',
+              popupClassName
+            )}
+          >
+            {filteredOptions.length > 0 ? (
+              <ul
+                ref={listRef}
+                id={listId}
+                role='listbox'
+                style={{ maxHeight: dropdown.maxHeight }}
+                className='overflow-y-auto p-1'
+              >
+                {filteredOptions.map((option, index) => (
+                  <li
+                    key={option.value}
+                    id={`${listId}-${index}`}
+                    role='option'
+                    aria-selected={value === option.value}
+                    data-highlighted={index === highlightedIndex}
                     className={cn(
-                      'size-4 shrink-0',
-                      value === option.value ? 'opacity-100' : 'opacity-0'
+                      'relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none',
+                      index === highlightedIndex &&
+                        'bg-accent text-accent-foreground',
+                      value === option.value && 'font-medium'
                     )}
-                  />
-                  {option.icon && <span>{option.icon}</span>}
-                  <span className='truncate'>{option.label}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className='px-2 py-6 text-center text-sm'>
-              {t(emptyText)}
-              {allowCustomValue && searchValue.trim() && (
-                <div className='text-muted-foreground mt-1 text-xs'>
-                  {t('Press Enter to use "{{value}}"', {
-                    value: searchValue.trim(),
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+                    onMouseEnter={() => setHighlightedIndex(index)}
+                    onMouseDown={(e) => {
+                      e.preventDefault() // Prevent blur
+                      handleSelect(option.value)
+                    }}
+                  >
+                    <Check
+                      className={cn(
+                        'size-4 shrink-0',
+                        value === option.value ? 'opacity-100' : 'opacity-0'
+                      )}
+                    />
+                    {option.icon && <span aria-hidden>{option.icon}</span>}
+                    <span className='truncate'>{option.label}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div
+                style={{ maxHeight: dropdown.maxHeight }}
+                className='overflow-y-auto px-2 py-4 text-center text-sm'
+              >
+                {t(emptyText)}
+                {allowCustomValue && searchValue.trim() && (
+                  <div className='text-muted-foreground mt-1 text-xs'>
+                    {t('Press Enter to use "{{value}}"', {
+                      value: searchValue.trim(),
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>,
+          dropdown.container
+        )}
     </div>
   )
 }
