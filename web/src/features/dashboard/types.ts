@@ -22,6 +22,26 @@ import type { TimeGranularity } from '@/lib/time'
 // Quota & Usage Data Types
 // ============================================================================
 
+export type UsageMetric =
+  | 'quota'
+  | 'requests'
+  | 'tokens'
+  | 'cacheRead'
+  | 'cacheWrite'
+// Rates are derived after summing, and cannot be used as Sankey weights.
+export type AnalyticsMetric = UsageMetric | 'cacheRate'
+export type UsageTotals = Record<UsageMetric, number> & {
+  inputTokens: number
+  rateReadTokens: number
+}
+export type UsageRow = UsageTotals & { name: string }
+export interface UsageAggregation {
+  totals: UsageTotals
+  rows: UsageRow[]
+  timeline: { label: string; bucket: Map<string, UsageTotals> }[]
+}
+export type UsageRange = { start_timestamp: number; end_timestamp: number }
+
 export interface QuotaDataItem {
   id?: number
   user_id?: number
@@ -30,27 +50,23 @@ export interface QuotaDataItem {
   created_at: number
   cache_read_tokens?: number
   cache_creation_tokens?: number
+  input_tokens?: number
+  cache_rate_read_tokens?: number
   token_used?: number
   count?: number
   quota?: number
 }
 
-export interface FlowQuotaDataItem {
-  user_id?: number
-  username?: string
+export interface FlowQuotaDataItem extends Omit<QuotaDataItem, 'created_at'> {
   node_name?: string
   use_group?: string
   token_id?: number
   token_name?: string
   channel_id?: number
   channel_name?: string
-  model_name?: string
-  token_used?: number
-  count?: number
-  quota?: number
 }
 
-export type FlowMetric = 'quota' | 'tokens' | 'requests'
+export type FlowMetric = UsageMetric
 
 export type FlowOverflowMode = 'aggregate' | 'hide'
 
@@ -94,27 +110,21 @@ export interface FlowBuildOptions {
   otherNodeLabel?: (kind: FlowNodeKind) => string
 }
 
-export interface DashboardFlowNode {
+export interface DashboardFlowNode extends UsageTotals {
   id: string
   label: string
   kind: FlowNodeKind
   value: number
-  requests: number
-  quota: number
-  tokens: number
   color: string
   colorKey: string
   highlighted?: boolean
   dimmed?: boolean
 }
 
-export interface DashboardFlowLink {
+export interface DashboardFlowLink extends UsageTotals {
   source: string
   target: string
   value: number
-  requests: number
-  quota: number
-  tokens: number
   sourceLabel: string
   targetLabel: string
   color: string
@@ -154,11 +164,7 @@ export interface FlowFilterOptions {
   nodes: FlowNodeFilterOption[]
 }
 
-export interface FlowSummary {
-  quota: number
-  tokens: number
-  requests: number
-}
+export type FlowSummary = UsageTotals
 
 export interface ProcessedFlowData {
   summary: FlowSummary
@@ -244,13 +250,18 @@ export interface ProcessedChartData {
   spec_area: VChartSpec
   spec_model_line: VChartSpec
   spec_rank_bar: VChartSpec
-  totalQuotaDisplay: string
-  totalCountDisplay: string
+  totals: UsageTotals
+  rows: UsageRow[]
 }
 
 export interface ProcessedUserChartData {
   spec_user_rank: VChartSpec
   spec_user_trend: VChartSpec
+  totals: UsageTotals
+  rows: UsageRow[]
+  total: number
+  subtotal: number
+  topCount: number
 }
 
 // ============================================================================

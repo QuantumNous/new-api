@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PerformanceOverview } from '@/features/dashboard/components/models/performance-overview'
@@ -47,7 +47,12 @@ beforeEach(() => {
 })
 afterEach(() => client.clear())
 
-const summary = { success_rate: 99.01, avg_latency_ms: 1009, avg_tps: 5 }
+const summary = {
+  avg_ttft_ms: 180,
+  success_rate: 99.01,
+  avg_latency_ms: 1009,
+  avg_tps: 5,
+}
 const windowStart = 1789387200
 const windowEnd = windowStart + 23 * 3600 + 1800
 const groups = [
@@ -148,14 +153,27 @@ describe('server performance summaries', () => {
       })
       expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
       expect(screen.getByText('1.01s')).toBeVisible()
+      expect(screen.getByText('180ms')).toBeVisible()
+      if (Component === PerformanceHealthPanel) {
+        const models = screen.getByRole('table', {
+          name: 'Top models by traffic',
+        })
+        expect(within(models).getByText('100ms')).toBeVisible()
+        expect(within(models).getByText('2.00s')).toBeVisible()
+      }
     }
   )
 
-  it('shows the server summary and series incident count for model details instead of averaging groups', () => {
+  it('uses the server summary and counts intervals with failures without inferring outages', () => {
     renderModelDetails()
+    expect(screen.getByText('180ms')).toBeVisible()
     expect(screen.getByText('99.01%')).toBeVisible()
     expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
-    expect(screen.getByText('1 incidents in the last 24 hours')).toBeVisible()
+    expect(screen.getByText('Intervals with failures')).toBeVisible()
+    expect(screen.getByText('1 / 1')).toBeVisible()
+    expect(
+      screen.queryByText('1 incidents in the last 24 hours')
+    ).not.toBeInTheDocument()
   })
 
   it('feeds the uptime chart from the backend series rather than group averages', async () => {
@@ -170,6 +188,9 @@ describe('server performance summaries', () => {
 
   it('shows each group success rate in its own sparkline label', () => {
     renderModelDetails()
+    expect(
+      screen.getByRole('img', { name: 'Success rate 100.00%' })
+    ).toBeVisible()
     expect(screen.getByText('100.00%')).toBeVisible()
     expect(screen.getByText('0.00%')).toBeVisible()
   })
@@ -208,7 +229,7 @@ describe('server performance summaries', () => {
         <PerformanceHealthPanel />
       </QueryClientProvider>
     )
-    expect(screen.getAllByText('—')).toHaveLength(3)
+    expect(screen.getAllByText('—')).toHaveLength(4)
     expect(screen.queryByText('0.00%')).not.toBeInTheDocument()
   })
 })

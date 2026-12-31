@@ -18,11 +18,19 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { DashboardChartPreferences, DashboardFilters } from './types'
 
+export const USER_GRANULARITY_STORAGE_KEY = 'dashboard_users_time_granularity'
 export const TIME_GRANULARITY_STORAGE_KEY = 'data_export_default_time'
 export const DASHBOARD_CHART_PREFERENCES_STORAGE_KEY =
   'dashboard_models_chart_preferences'
 export const DEFAULT_TIME_GRANULARITY = 'hour' as const
 export const MAX_CHART_TREND_POINTS = 7
+export const USAGE_METRICS = [
+  'quota',
+  'requests',
+  'tokens',
+  'cacheRead',
+  'cacheWrite',
+] as const
 
 export const DEFAULT_DASHBOARD_CHART_PREFERENCES: DashboardChartPreferences = {
   consumptionDistributionChart: 'bar',
@@ -40,7 +48,7 @@ export const TIME_RANGE_BY_GRANULARITY = {
 export const TIME_GRANULARITY_OPTIONS = [
   { label: 'Hour', value: 'hour' },
   { label: 'Day', value: 'day' },
-  { label: 'Week', value: 'week' },
+  { label: 'Weekly', value: 'week' },
 ] as const
 
 export const TIME_RANGE_PRESETS = [

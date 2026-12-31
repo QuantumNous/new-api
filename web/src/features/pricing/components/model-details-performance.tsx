@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, HeartPulse, Timer } from 'lucide-react'
+import { HeartPulse, Timer, Zap } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,22 +25,21 @@ import {
   StaticDataTable,
   staticDataTableClassNames as tableStyles,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { GroupBadge } from '@/components/group-badge'
+import { LoadingState } from '@/components/loading-state'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
 import {
   formatLatency,
+  formatSummaryTtft,
   formatThroughput,
   formatUptimePct,
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
-import type {
-  PerformanceGroup,
-  PerformanceSeriesPoint,
-} from '@/features/performance-metrics/types'
+import type { PerformanceSeriesPoint } from '@/features/performance-metrics/types'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import type { UptimeDayPoint } from '../lib/mock-stats'
 import type { PricingModel } from '../types'
 import { LatencyTrendChart, UptimeTrendChart } from './model-details-charts'
 import { UptimeSparkline } from './model-details-uptime-sparkline'
@@ -100,25 +99,11 @@ function toLatencySeries(series: PerformanceSeriesPoint[]) {
     }))
 }
 
-function toUptimeSeries(series: PerformanceSeriesPoint[]): UptimeDayPoint[] {
+function toUptimeSeries(series: PerformanceSeriesPoint[]) {
   return series.map((point) => ({
     date: new Date(point.ts * 1000).toISOString(),
     uptime_pct: toUptimePct(point.success_rate),
-    incidents: point.success_rate < 100 ? 1 : 0,
-    outage_minutes: 0,
   }))
-}
-
-function toGroupUptimeSeries(group: PerformanceGroup): UptimeDayPoint[] {
-  return group.series.map((point) => {
-    const successRate = toUptimePct(point.success_rate)
-    return {
-      date: new Date(point.ts * 1000).toISOString(),
-      uptime_pct: successRate,
-      incidents: successRate < 100 ? 1 : 0,
-      outage_minutes: 0,
-    }
-  })
 }
 
 export function ModelDetailsPerformance(props: { model: PricingModel }) {
@@ -151,15 +136,24 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
   )
   const latencySeries = useMemo(() => toLatencySeries(series), [series])
   const uptimeSeries = useMemo(() => toUptimeSeries(series), [series])
-  const uptimeByGroup = useMemo<Record<string, UptimeDayPoint[]>>(() => {
-    const map: Record<string, UptimeDayPoint[]> = {}
-    for (const group of groups) {
-      map[group.group] = toGroupUptimeSeries(group)
-    }
-    return map
-  }, [groups])
+  const uptimeByGroup = useMemo(
+    () =>
+      new Map(
+        groups.map((group) => [group.group, toUptimeSeries(group.series)])
+      ),
+    [groups]
+  )
 
-  if (metricsQuery.isLoading || performances.length === 0) {
+  if (metricsQuery.isLoading) return <LoadingState />
+  if (metricsQuery.isError) {
+    return (
+      <ErrorState
+        title={t('Failed to query statistics')}
+        onRetry={() => void metricsQuery.refetch()}
+      />
+    )
+  }
+  if (performances.length === 0) {
     return (
       <div className='text-muted-foreground rounded-lg border p-6 text-center text-sm'>
         {t('Performance data is not yet available for this model.')}
@@ -170,11 +164,13 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
   const avgTps = summary?.avg_tps ?? 0
   const avgLatency = summary?.avg_latency_ms ?? 0
   const successRate = summary?.success_rate ?? Number.NaN
-  const incidentCount = uptimeSeries.reduce((s, p) => s + p.incidents, 0)
+  const affectedIntervals = series.filter(
+    (point) => point.success_rate < 100
+  ).length
 
   return (
     <div className='flex flex-col gap-4'>
-      <div className='grid grid-cols-1 gap-2 sm:grid-cols-3'>
+      <div className='grid grid-cols-2 gap-2 lg:grid-cols-4'>
         <StatCard
           icon={Timer}
           label='TPS'
@@ -187,16 +183,14 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           value={formatLatency(avgLatency)}
         />
         <StatCard
+          icon={Zap}
+          label={t('Average TTFT')}
+          value={formatSummaryTtft(summary?.avg_ttft_ms)}
+        />
+        <StatCard
           icon={HeartPulse}
           label={t('Success rate')}
           value={formatUptimePct(successRate)}
-          hint={
-            incidentCount > 0
-              ? t('{{count}} incidents in the last 24 hours', {
-                  count: incidentCount,
-                })
-              : t('No incidents in the last 24 hours')
-          }
           valueClassName={getSuccessRateTextClass(successRate)}
         />
       </div>
@@ -250,7 +244,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
               cell: (perf) => (
                 <UptimeSparkline
                   size='sm'
-                  series={uptimeByGroup[perf.group] ?? []}
+                  series={uptimeByGroup.get(perf.group) ?? []}
                   overallSuccessRate={perf.success_rate}
                 />
               ),
@@ -271,19 +265,19 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
       <section>
         <SectionHeader
           icon={HeartPulse}
-          title={t('Availability (last 24h)')}
+          title={t('Success rate')}
           description={t(
             'Success rate excludes business rejections and includes the current partial hour.'
           )}
           accent={
-            incidentCount > 0 ? (
-              <span className='inline-flex items-center gap-1 text-amber-600 dark:text-amber-400'>
-                <AlertTriangle className='size-3.5' />
-                {t('{{count}} incidents', {
-                  count: incidentCount,
-                })}
+            series.length > 0 && (
+              <span className='text-muted-foreground flex flex-wrap gap-1 tabular-nums'>
+                <span>{t('Intervals with failures')}</span>
+                <span>
+                  {affectedIntervals} / {series.length}
+                </span>
               </span>
-            ) : null
+            )
           }
         />
         <UptimeTrendChart series={uptimeSeries} />

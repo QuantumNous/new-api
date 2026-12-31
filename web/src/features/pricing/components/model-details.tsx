@@ -51,6 +51,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
 import {
   formatLatency,
+  formatSummaryTtft,
   formatThroughput,
   formatUptimePct,
   getSuccessRateTextClass,
@@ -290,7 +291,7 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
   const avgLatency = summary?.avg_latency_ms ?? 0
 
   return (
-    <div className='bg-muted/20 grid overflow-hidden rounded-lg border sm:grid-cols-3 sm:divide-x'>
+    <div className='bg-muted/20 grid grid-cols-2 overflow-hidden rounded-lg border sm:grid-cols-4 sm:divide-x'>
       <OverviewMetric
         icon={Timer}
         label='TPS'
@@ -300,6 +301,11 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
         icon={Timer}
         label={t('Average latency')}
         value={formatLatency(avgLatency)}
+      />
+      <OverviewMetric
+        icon={Timer}
+        label={t('Average TTFT')}
+        value={formatSummaryTtft(summary?.avg_ttft_ms)}
       />
       <OverviewMetric
         icon={HeartPulse}
