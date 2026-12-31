@@ -121,6 +121,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	openAIRequest.Tools = openAITools
 
 	breakpoints := openAIBreakpoints(info, types.RelayFormatOpenAI)
+	var prefix oaicache.Prefix
 	openAIMessages := make([]dto.Message, 0)
 	if claudeRequest.System != nil {
 		if claudeRequest.IsStringSystem() && claudeRequest.GetStringSystem() != "" {
@@ -141,9 +142,12 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					return len(part.CacheControl) > 0
 				}) {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
-					for _, system := range systems {
+					for systemIndex, system := range systems {
 						message, ok := newTextMediaContent(system.GetText(), system.CacheControl)
 						if !ok {
+							if len(system.CacheControl) > 0 {
+								prefix.Lose("cache_prefix_changed", fmt.Sprintf("system[%d].cache_control", systemIndex), "An empty system block carried a cache marker, so the marker was omitted")
+							}
 							continue
 						}
 						systemMediaMessages = append(systemMediaMessages, message)
@@ -186,7 +190,6 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 	toolNames := make(map[string]string)
 	var unnamedToolResults []unnamedToolResult
-	var prefix oaicache.Prefix
 	for messageIndex, claudeMessage := range claudeRequest.Messages {
 		openAIMessage := dto.Message{
 			Role: claudeMessage.Role,

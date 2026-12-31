@@ -374,3 +374,46 @@ func TestClaudeMessagesRequestToOpenAIChatRecordsEmptyBlockCacheMarkerLoss(t *te
 		})
 	}
 }
+
+func TestClaudeMessagesRequestToOpenAIChatRecordsEmptySystemCacheMarkerLoss(t *testing.T) {
+	cacheControl := json.RawMessage(`{"type":"ephemeral"}`)
+	info := &convmeta.Values{
+		UpstreamModelName:   "anthropic/claude-sonnet-5",
+		ChannelMetaAttached: true,
+		Options:             &convmeta.Options{OpenRouterDialect: true},
+	}
+	req := dto.ClaudeRequest{
+		Model:     "claude-test",
+		MaxTokens: lo.ToPtr(uint(64)),
+		System: []dto.ClaudeMediaMessage{
+			{Type: "text", Text: lo.ToPtr("rules"), CacheControl: cacheControl},
+			{Type: "text", Text: lo.ToPtr(""), CacheControl: cacheControl},
+		},
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "text", Text: lo.ToPtr("question"), CacheControl: cacheControl},
+			}},
+		},
+	}
+	ctx, collector := convdiag.WithCollector(context.Background())
+	got, err := ClaudeMessagesRequestToOpenAIChat(ctx, req, info)
+	require.NoError(t, err)
+
+	require.Len(t, got.Messages, 2)
+	systemParts := got.Messages[0].ParseContent()
+	require.Len(t, systemParts, 1)
+	assert.Equal(t, "rules", systemParts[0].Text)
+	assert.JSONEq(t, string(cacheControl), string(systemParts[0].CacheControl))
+	userParts := got.Messages[1].ParseContent()
+	require.Len(t, userParts, 1)
+	assert.JSONEq(t, string(cacheControl), string(userParts[0].CacheControl))
+	diagnostics := collector.Diagnostics()
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "cache_prefix_changed", diagnostics[0].Code)
+	assert.Equal(t, "system[1].cache_control", diagnostics[0].Path)
+
+	info.Options.ToolLossPolicy = types.ConversionLossPolicyStrict
+	_, err = ClaudeMessagesRequestToOpenAIChat(context.Background(), req, info)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, err, &loss)
+}
