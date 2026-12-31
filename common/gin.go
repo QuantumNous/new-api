@@ -46,6 +46,34 @@ func NormalizeRelayPath(path string) string {
 	return path
 }
 
+// RequestRelativeURL returns only the single-leading-slash escaped path and
+// optional query string of an incoming request URL. It ignores scheme,
+// userinfo, host, opaque data, and fragment so concatenating it onto a base
+// URL or using it in a relative redirect cannot alter the target authority.
+func RequestRelativeURL(u *url.URL) string {
+	if u == nil {
+		return "/"
+	}
+	path := "/" + strings.TrimLeft(u.EscapedPath(), "/")
+	if u.ForceQuery || u.RawQuery != "" {
+		return path + "?" + u.RawQuery
+	}
+	return path
+}
+
+// JoinBaseURLAndRequestPath appends a relative request path onto baseURL while
+// guaranteeing that a non-empty suffix begins with "/" so it cannot alter
+// baseURL's scheme, userinfo, or host.
+func JoinBaseURLAndRequestPath(baseURL, requestPath string) string {
+	if requestPath == "" {
+		return baseURL
+	}
+	if !strings.HasPrefix(requestPath, "/") {
+		requestPath = "/" + requestPath
+	}
+	return baseURL + requestPath
+}
+
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	// 首先检查是否有 BodyStorage 缓存
 	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {
