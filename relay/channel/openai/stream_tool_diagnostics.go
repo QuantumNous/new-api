@@ -2,6 +2,7 @@ package openai
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -31,12 +32,17 @@ type chatToolDiagnostics struct {
 	toolFinish bool
 }
 
-func newChatToolDiagnostics(info *relaycommon.RelayInfo) *chatToolDiagnostics {
+func newChatToolDiagnostics(info *relaycommon.RelayInfo, body io.Reader) *chatToolDiagnostics {
 	if info.RelayFormat != types.RelayFormatOpenAI || info.RelayMode != relayconstant.RelayModeChatCompletions ||
 		!common.GetEnvOrDefaultBool("CHAT_TOOL_ARGUMENT_DIAGNOSTICS", false) {
 		return nil
 	}
 	if info.ChannelMeta == nil || info.ChannelSetting.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+		return nil
+	}
+	// Provider plugins can emit Chat SSE after conversion even when RelayFormat
+	// and RelayMode describe native Chat. Only diagnose the original stream.
+	if converted, ok := body.(interface{ IsConvertedResponse() bool }); ok && converted.IsConvertedResponse() {
 		return nil
 	}
 	return &chatToolDiagnostics{inputs: make(map[chatToolIndex]*chatToolInput)}

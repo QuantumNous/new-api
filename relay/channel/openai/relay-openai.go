@@ -197,7 +197,7 @@ func scanChatStream(c *gin.Context, resp *http.Response, info *relaycommon.Relay
 	seen := make(map[string]struct{})
 	var names []string
 	var convertedText strings.Builder
-	diagnostics := newChatToolDiagnostics(info)
+	diagnostics := newChatToolDiagnostics(info, resp.Body)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		frame := observeStreamChoices(info, data, seen, &names, diagnostics)
 		// 转 Claude 和 Gemini 时，客户端的 RelayMode 不会走 Chat 的文本估算。
