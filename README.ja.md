@@ -233,6 +233,14 @@ docker compose logs -f new-api
 
 **既存の Compose 環境**では、手元の `docker-compose.yml` の `new-api` サービスに `stop_grace_period: 3m` を追加してください。新しいイメージを取得しても、このファイルは更新されません。初回のアップグレード時は `docker compose up -d --timeout 180 new-api` を実行してください。旧コンテナにも最大 3 分間の猶予ができ、処理中のリクエストを完了し、保留中の一括更新をデータベースに書き込めます。
 
+### デスクトップ版からの移行
+
+今後のリリースでは [New-API-App](https://github.com/QuantumNous/new-api/tree/v1.0.0/electron) を配布しません。[リリースページ](https://github.com/QuantumNous/new-api/releases)からお使いの環境に合った単体の実行ファイルをダウンロードし、システムトレイのメニューから **Quit** を選んでデスクトップ版を終了してください。
+
+SQLite をお使いの場合は、`new-api.db` が入っている `data` フォルダーを探してください（Windows では `%APPDATA%` 配下）。フォルダー全体を永続的な保存先にコピーし、元のフォルダーはバックアップとして残します。`SQL_DSN` は未設定のままにし、`SQLITE_PATH` にコピー先の `new-api.db` の絶対パスを指定します。
+
+ローカルでのみ使う場合は `HOST=127.0.0.1` を設定し、実行ファイルを起動してブラウザーで [http://127.0.0.1:3000](http://127.0.0.1:3000) を開いてください。
+
 <a id="development"></a>
 
 ## 開発と拡張
@@ -267,7 +275,6 @@ bun run dev -- --port 5173
 | [relaykit/](./relaykit/README.md) | プロトコル DTO と変換を提供する、独立してビルド可能な Go モジュール |
 | [plugins/tasks/](./plugins/tasks/) | JavaScript タスクプラグイン。作成方法とホストの境界は [Task Plugin API v1](./pluginkit/v1.md) を参照 |
 | `web/` | Web 管理画面。[フロントエンドの規約](./web/AGENTS.md)を参照 |
-| [electron/](./electron/README.md) | デスクトップアプリのラッパーとパッケージング |
 
 貢献前に [AGENTS.md](./AGENTS.md) を確認してください。変更に応じて、Go モジュールは `make test`、フロントエンドは `web/` で `bun check -b`、`bun run lint`、`bun run test`、`bun run build` を実行します。RelayKit を変更した場合は、`relaykit/` で `GOWORK=off go build ./...` も実行してください。
 
