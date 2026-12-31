@@ -256,7 +256,7 @@ export const meta = {
     en: "Alibaba Bailian and QwenCloud image and video generation, speech transcription",
     zh: "阿里云百炼与 QwenCloud 图片生成、视频生成和语音转写",
   },
-  version: "1.6.0",
+  version: "1.7.0",
   author: { name: "QuantumNous" },
   channelTypes: [17],
   // Literal metadata also supports the dashboard's static script preview.
