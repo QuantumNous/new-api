@@ -952,9 +952,11 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	// The status, the key statuses and the status reason are written from the
 	// stored row, keeping what another writer stores in other_info meanwhile.
 	var recoveredKeyIndex = -1
+	var recoveredKeyValue string
 	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
 		shouldUpdateAbilities = false
 		recoveredKeyIndex = -1
+		recoveredKeyValue = ""
 		// Check the stored row too, since this node's cache may be stale.
 		if recovery && channel.Status != common.ChannelStatusAutoDisabled {
 			return nil, nil
@@ -998,6 +1000,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 					return nil, nil
 				}
 				recoveredKeyIndex = recoveryIndex
+				recoveredKeyValue = channel.GetKeys()[recoveryIndex]
 			}
 			if recoveryIndex >= 0 {
 				applyMultiKeyStatusAtIndex(channel, channel.GetKeys(), recoveryIndex, status, reason)
@@ -1026,9 +1029,13 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if recovery && written && common.MemoryCacheEnabled {
 		if cached, _ := CacheGetChannel(channelId); cached != nil {
 			if cached.ChannelInfo.IsMultiKey {
-				if recoveredKeyIndex >= 0 && recoveredKeyIndex < len(cached.GetKeys()) {
-					applyMultiKeyStatusAtIndex(cached, cached.GetKeys(), recoveredKeyIndex, status, reason)
-				} else {
+				cachedKeys := cached.GetKeys()
+				// The cached key list can be stale (another node may have
+				// deleted or reindexed keys), so only apply the index when it
+				// still identifies the same key value.
+				if recoveredKeyIndex >= 0 && recoveredKeyIndex < len(cachedKeys) && cachedKeys[recoveredKeyIndex] == recoveredKeyValue {
+					applyMultiKeyStatusAtIndex(cached, cachedKeys, recoveredKeyIndex, status, reason)
+				} else if usingKey != "" {
 					handlerMultiKeyUpdate(cached, usingKey, status, reason)
 				}
 			}
