@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"strings"
@@ -984,6 +985,87 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
 	}
 	return written
+}
+
+// EnableAutoDisabledChannel re-enables a channel only when its stored status is
+// still ChannelStatusAutoDisabled and allow (when non-nil) approves the stored
+// row. For multi-key channels it restores auto-disabled keys, leaves manually
+// disabled keys untouched, and refuses to enable the channel if no usable key
+// remains.
+func EnableAutoDisabledChannel(channelId int, allow func(*Channel) bool) (changed bool) {
+	defer func() {
+		if changed {
+			BumpSyncTopic(SyncTopicChannels)
+		}
+	}()
+	if common.MemoryCacheEnabled {
+		channelStatusLock.Lock()
+		defer channelStatusLock.Unlock()
+	}
+
+	pollingLock := GetChannelPollingLock(channelId)
+	pollingLock.Lock()
+	defer pollingLock.Unlock()
+
+	var updatedChannel *Channel
+	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
+		updatedChannel = nil
+		if channel.Status != common.ChannelStatusAutoDisabled {
+			return nil, nil
+		}
+		if allow != nil && !allow(channel) {
+			return nil, nil
+		}
+		if channel.ChannelInfo.IsMultiKey {
+			for idx, keyStatus := range channel.ChannelInfo.MultiKeyStatusList {
+				if keyStatus == common.ChannelStatusAutoDisabled {
+					delete(channel.ChannelInfo.MultiKeyStatusList, idx)
+					delete(channel.ChannelInfo.MultiKeyDisabledReason, idx)
+					delete(channel.ChannelInfo.MultiKeyDisabledTime, idx)
+				}
+			}
+			if !hasEnabledMultiKey(channel.GetKeys(), channel.ChannelInfo.MultiKeyStatusList) {
+				return nil, nil
+			}
+		}
+		info := channel.GetOtherInfo()
+		info["status_reason"] = ""
+		info["status_time"] = common.GetTimestamp()
+		channel.SetOtherInfo(info)
+		channel.Status = common.ChannelStatusEnabled
+		updates := map[string]any{"status": channel.Status}
+		if channel.ChannelInfo.IsMultiKey {
+			updates["channel_info"] = channel.ChannelInfo
+		}
+		updatedChannel = channel
+		return updates, nil
+	})
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, common.ChannelStatusEnabled, err))
+	}
+	if !written {
+		return false
+	}
+	if common.MemoryCacheEnabled && updatedChannel != nil {
+		channelSyncLock.Lock()
+		if cached, ok := channelsIDM[channelId]; ok {
+			cached.Status = updatedChannel.Status
+			cached.OtherInfo = updatedChannel.OtherInfo
+			if updatedChannel.ChannelInfo.IsMultiKey {
+				cached.ChannelInfo.MultiKeyStatusList = maps.Clone(updatedChannel.ChannelInfo.MultiKeyStatusList)
+				cached.ChannelInfo.MultiKeyDisabledReason = maps.Clone(updatedChannel.ChannelInfo.MultiKeyDisabledReason)
+				cached.ChannelInfo.MultiKeyDisabledTime = maps.Clone(updatedChannel.ChannelInfo.MultiKeyDisabledTime)
+			}
+			if updatedChannel.Status == common.ChannelStatusEnabled {
+				restoreChannelRoutingLocked(channelId, cached)
+			}
+		}
+		channelSyncLock.Unlock()
+	}
+	if err := UpdateAbilityStatus(channelId, true); err != nil {
+		common.SysLog(common.LogText("failed to update ability status: channel_id=%d, error=%v", channelId, err))
+	}
+	return true
 }
 
 // channelPluginHasHook reports a task plugin channel whose plugin exports

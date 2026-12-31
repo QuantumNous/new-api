@@ -1154,8 +1154,9 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 		failure := channelRecoveryFailure{
 			ChannelID: channel.Id, Model: result.model, ElapsedMS: milliseconds,
 		}
+		scheduleAllows := service.ChannelScheduleAllowsAutoEnable(channel, time.Now())
 		switch {
-		case result.unsupported:
+		case result.unsupported && scheduleAllows:
 			failure.Reason = "unsupported"
 		case apiErr != nil:
 			failure.Reason = service.RelayErrorSource(apiErr)
@@ -1167,6 +1168,8 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 			failure.ThresholdMS = disableThreshold
 		case !service.ShouldEnableChannel(nil, channel.Status):
 			failure.Reason = "disabled"
+		case !scheduleAllows:
+			failure.Reason = "scheduled"
 		case !service.EnableChannel(channel.Id, usingKey, channel.Name):
 			failure.Reason = "unchanged"
 		default:
@@ -1348,6 +1351,7 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, payload channelTe
 	if !payload.Inspect && !payload.Recover {
 		payload.Inspect, payload.Recover = true, true
 	}
+	now := time.Now()
 	selected := make([]*model.Channel, 0, len(channels))
 	for _, channel := range channels {
 		if payload.Mode == operation_setting.ChannelTestModeAutoBanOnly && !channel.GetAutoBan() {
@@ -1360,6 +1364,10 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, payload channelTe
 			}
 		case common.ChannelStatusAutoDisabled:
 			if !payload.Recover {
+				continue
+			}
+			if payload.Mode == operation_setting.ChannelTestModePassiveRecovery &&
+				!service.ChannelScheduleAllowsAutoEnable(channel, now) {
 				continue
 			}
 		default:

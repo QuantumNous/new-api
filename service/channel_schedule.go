@@ -21,6 +21,9 @@ func channelScheduleLocation(schedule dto.ChannelSchedule) (*time.Location, erro
 	if err != nil {
 		return nil, fmt.Errorf("invalid channel schedule: timezone must be UTC or a fixed offset like +08:00: %w", err)
 	}
+	if schedule.TimeZone[1:3] > "23" || schedule.TimeZone[4:6] > "59" {
+		return nil, fmt.Errorf("invalid channel schedule: timezone must be UTC or a fixed offset like +08:00")
+	}
 	_, offset := parsed.Zone()
 	return time.FixedZone(schedule.TimeZone, offset), nil
 }
@@ -102,6 +105,29 @@ func otherInfoTimestamp(info map[string]any) int64 {
 	}
 }
 
+// ChannelScheduleAllowsAutoEnable reports whether automatic recovery (such as
+// health-check passive recovery) may re-enable channel at now. Channels without
+// a schedule are always allowed; scheduled channels may only be auto-enabled
+// while inside their active window.
+func ChannelScheduleAllowsAutoEnable(channel *model.Channel, now time.Time) bool {
+	if channel == nil {
+		return false
+	}
+	if channel.OtherSettings == "" {
+		return true
+	}
+	var settings dto.ChannelOtherSettings
+	if err := common.UnmarshalJsonStr(channel.OtherSettings, &settings); err != nil {
+		reason, _ := channel.GetOtherInfo()["status_reason"].(string)
+		return reason != model.ChannelStatusReasonOutsideSchedule
+	}
+	if settings.Schedule == nil {
+		return true
+	}
+	active, err := ChannelScheduleActive(now, *settings.Schedule)
+	return err == nil && active
+}
+
 // ApplyChannelSchedules evaluates the daily enable window of every channel
 // that has one and moves the channel status to match.
 func ApplyChannelSchedules(ctx context.Context) (applied int, err error) {
@@ -140,10 +166,34 @@ func ApplyChannelSchedules(ctx context.Context) (applied int, err error) {
 					continue
 				}
 				statusTime := otherInfoTimestamp(channel.GetOtherInfo())
-				if statusTime > 0 && statusTime > windowStart.Unix() {
+				statusReason, _ := channel.GetOtherInfo()["status_reason"].(string)
+				// A schedule closure (outside the window) is not a failure: if
+				// the window is now active again, e.g. because the schedule was
+				// extended, the channel may reopen. Suppress only failures that
+				// happened during the active window.
+				if statusReason != model.ChannelStatusReasonOutsideSchedule && statusTime > 0 && statusTime >= windowStart.Unix() {
 					continue
 				}
-				if model.UpdateChannelStatus(channel.Id, "", common.ChannelStatusEnabled, "") {
+				if model.EnableAutoDisabledChannel(channel.Id, func(stored *model.Channel) bool {
+					var storedSettings dto.ChannelOtherSettings
+					if stored.OtherSettings == "" || common.UnmarshalJsonStr(stored.OtherSettings, &storedSettings) != nil || storedSettings.Schedule == nil {
+						return false
+					}
+					storedActive, err := ChannelScheduleActive(now, *storedSettings.Schedule)
+					if err != nil || !storedActive {
+						return false
+					}
+					storedWindowStart, err := ChannelScheduleWindowStart(now, *storedSettings.Schedule)
+					if err != nil {
+						return false
+					}
+					storedStatusTime := otherInfoTimestamp(stored.GetOtherInfo())
+					storedReason, _ := stored.GetOtherInfo()["status_reason"].(string)
+					if storedReason == model.ChannelStatusReasonOutsideSchedule {
+						return true
+					}
+					return storedStatusTime <= 0 || storedStatusTime < storedWindowStart.Unix()
+				}) {
 					applied++
 				}
 			}

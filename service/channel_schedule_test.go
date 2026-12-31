@@ -1,13 +1,18 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestChannelScheduleActive(t *testing.T) {
@@ -110,6 +115,18 @@ func TestChannelScheduleActive(t *testing.T) {
 			name:     "invalid timezone fails",
 			now:      utcTime(8, 0),
 			schedule: dto.ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "Asia/Shanghai"},
+			wantErr:  "invalid channel schedule:",
+		},
+		{
+			name:     "timezone offset hour 24 fails",
+			now:      utcTime(8, 0),
+			schedule: dto.ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+24:00"},
+			wantErr:  "invalid channel schedule:",
+		},
+		{
+			name:     "timezone offset minute 60 fails",
+			now:      utcTime(8, 0),
+			schedule: dto.ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+08:60"},
 			wantErr:  "invalid channel schedule:",
 		},
 	}
@@ -255,4 +272,294 @@ func TestOtherInfoTimestamp(t *testing.T) {
 			assert.Equal(t, tt.want, otherInfoTimestamp(tt.info))
 		})
 	}
+}
+
+func TestChannelScheduleAllowsAutoEnable(t *testing.T) {
+	now := time.Now().UTC()
+	activeJSON, err := common.Marshal(dto.ChannelOtherSettings{
+		Schedule: &dto.ChannelSchedule{
+			EnableAt:  now.Add(-2 * time.Hour).Format("15:04"),
+			DisableAt: now.Add(2 * time.Hour).Format("15:04"),
+			TimeZone:  "UTC",
+		},
+	})
+	require.NoError(t, err)
+
+	inactiveJSON, err := common.Marshal(dto.ChannelOtherSettings{
+		Schedule: &dto.ChannelSchedule{
+			EnableAt:  now.Add(2 * time.Hour).Format("15:04"),
+			DisableAt: now.Add(4 * time.Hour).Format("15:04"),
+			TimeZone:  "UTC",
+		},
+	})
+	require.NoError(t, err)
+
+	invalidScheduleJSON, err := common.Marshal(dto.ChannelOtherSettings{
+		Schedule: &dto.ChannelSchedule{EnableAt: "08:00", DisableAt: "08:00"},
+	})
+	require.NoError(t, err)
+
+	outsideInfo, err := common.Marshal(map[string]any{"status_reason": model.ChannelStatusReasonOutsideSchedule})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		channel *model.Channel
+		want    bool
+	}{
+		{name: "nil channel rejected", channel: nil, want: false},
+		{name: "no other settings allowed", channel: &model.Channel{}, want: true},
+		{name: "other settings without schedule allowed", channel: &model.Channel{OtherSettings: `{}`}, want: true},
+		{name: "active schedule allowed", channel: &model.Channel{OtherSettings: string(activeJSON)}, want: true},
+		{name: "inactive schedule rejected", channel: &model.Channel{OtherSettings: string(inactiveJSON)}, want: false},
+		{name: "invalid schedule rejected", channel: &model.Channel{OtherSettings: string(invalidScheduleJSON)}, want: false},
+		{name: "unparseable settings allowed for ordinary disable", channel: &model.Channel{OtherSettings: `{bad`}, want: true},
+		{name: "unparseable settings rejected when disabled outside schedule", channel: &model.Channel{OtherSettings: `{bad`, OtherInfo: string(outsideInfo)}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ChannelScheduleAllowsAutoEnable(tt.channel, now))
+		})
+	}
+}
+
+func setupChannelScheduleTestDB(t *testing.T, cacheEnabled bool) {
+	t.Helper()
+	previousDB := model.DB
+	previousType := common.MainDatabaseType()
+	previousCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		common.MemoryCacheEnabled, common.RedisEnabled = previousCache, previousRedis
+	})
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.SystemTask{}))
+
+	model.DB = db
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.MemoryCacheEnabled, common.RedisEnabled = cacheEnabled, false
+	if cacheEnabled {
+		model.InitChannelCache()
+	}
+}
+
+func mustMarshalScheduleSettings(t *testing.T, schedule dto.ChannelSchedule) string {
+	t.Helper()
+	raw, err := common.Marshal(dto.ChannelOtherSettings{Schedule: &schedule})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func TestApplyChannelSchedulesSuppressionAndMultiKeyRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	activeSchedule := dto.ChannelSchedule{
+		EnableAt:  now.Add(-2 * time.Hour).Format("15:04"),
+		DisableAt: now.Add(2 * time.Hour).Format("15:04"),
+		TimeZone:  "UTC",
+	}
+	inactiveSchedule := dto.ChannelSchedule{
+		EnableAt:  now.Add(2 * time.Hour).Format("15:04"),
+		DisableAt: now.Add(4 * time.Hour).Format("15:04"),
+		TimeZone:  "UTC",
+	}
+	windowStart, err := ChannelScheduleWindowStart(now, activeSchedule)
+	require.NoError(t, err)
+
+	activeSettings := mustMarshalScheduleSettings(t, activeSchedule)
+	inactiveSettings := mustMarshalScheduleSettings(t, inactiveSchedule)
+
+	makeInfo := func(statusTime int64, reason string) string {
+		raw, marshalErr := common.Marshal(map[string]any{
+			"status_time":   statusTime,
+			"status_reason": reason,
+		})
+		require.NoError(t, marshalErr)
+		return string(raw)
+	}
+
+	t.Run("suppresses auto-disable at exact window opening second", func(t *testing.T) {
+		setupChannelScheduleTestDB(t, false)
+		ch := &model.Channel{
+			Name:          "disabled-at-opening-second",
+			Type:          1,
+			Key:           "sk-test",
+			Status:        common.ChannelStatusAutoDisabled,
+			Models:        "gpt-4o",
+			Group:         "default",
+			OtherSettings: activeSettings,
+			OtherInfo:     makeInfo(windowStart.Unix(), "rate limit"),
+		}
+		require.NoError(t, ch.Insert())
+
+		applied, applyErr := ApplyChannelSchedules(context.Background())
+		require.NoError(t, applyErr)
+		assert.Equal(t, 0, applied)
+
+		stored, getErr := model.GetChannelById(ch.Id, true)
+		require.NoError(t, getErr)
+		assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+	})
+
+	t.Run("re-enables auto-disable before window opened", func(t *testing.T) {
+		setupChannelScheduleTestDB(t, false)
+		ch := &model.Channel{
+			Name:          "disabled-before-window",
+			Type:          1,
+			Key:           "sk-test",
+			Status:        common.ChannelStatusAutoDisabled,
+			Models:        "gpt-4o",
+			Group:         "default",
+			OtherSettings: activeSettings,
+			OtherInfo:     makeInfo(windowStart.Unix()-1, model.ChannelStatusReasonOutsideSchedule),
+		}
+		require.NoError(t, ch.Insert())
+
+		applied, applyErr := ApplyChannelSchedules(context.Background())
+		require.NoError(t, applyErr)
+		assert.Equal(t, 1, applied)
+
+		stored, getErr := model.GetChannelById(ch.Id, true)
+		require.NoError(t, getErr)
+		assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	})
+
+	t.Run("multi-key channel restores only auto-disabled keys and preserves manual disables", func(t *testing.T) {
+		for _, cacheEnabled := range []bool{false, true} {
+			name := "cache=false"
+			if cacheEnabled {
+				name = "cache=true"
+			}
+			t.Run(name, func(t *testing.T) {
+				setupChannelScheduleTestDB(t, cacheEnabled)
+				ch := &model.Channel{
+					Name:          "multi-key-reopen",
+					Type:          1,
+					Key:           "key-0\nkey-1\nkey-2",
+					Status:        common.ChannelStatusAutoDisabled,
+					Models:        "gpt-4o",
+					Group:         "default",
+					OtherSettings: activeSettings,
+					OtherInfo:     makeInfo(windowStart.Unix()-60, model.ChannelStatusReasonAllKeysDisabled),
+					ChannelInfo: model.ChannelInfo{
+						IsMultiKey:   true,
+						MultiKeySize: 3,
+						MultiKeyStatusList: map[int]int{
+							0: common.ChannelStatusAutoDisabled,
+							1: common.ChannelStatusManuallyDisabled,
+							2: common.ChannelStatusAutoDisabled,
+						},
+						MultiKeyDisabledReason: map[int]string{
+							0: "quota",
+							1: "manual",
+							2: "rate limit",
+						},
+						MultiKeyDisabledTime: map[int]int64{
+							0: windowStart.Unix() - 120,
+							1: windowStart.Unix() - 120,
+							2: windowStart.Unix() - 60,
+						},
+					},
+				}
+				require.NoError(t, ch.Insert())
+				if cacheEnabled {
+					model.InitChannelCache()
+				}
+
+				applied, applyErr := ApplyChannelSchedules(context.Background())
+				require.NoError(t, applyErr)
+				assert.Equal(t, 1, applied)
+
+				stored, getErr := model.GetChannelById(ch.Id, true)
+				require.NoError(t, getErr)
+				assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 0)
+				assert.Equal(t, common.ChannelStatusManuallyDisabled, stored.ChannelInfo.MultiKeyStatusList[1])
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyStatusList, 2)
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyDisabledReason, 0)
+				assert.Equal(t, "manual", stored.ChannelInfo.MultiKeyDisabledReason[1])
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyDisabledReason, 2)
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyDisabledTime, 0)
+				assert.Contains(t, stored.ChannelInfo.MultiKeyDisabledTime, 1)
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyDisabledTime, 2)
+
+				key, keyIdx, keyErr := stored.GetNextEnabledKey()
+				require.Nil(t, keyErr)
+				assert.Contains(t, []string{"key-0", "key-2"}, key)
+				assert.NotEqual(t, 1, keyIdx)
+
+				if cacheEnabled {
+					cached, cacheErr := model.CacheGetChannel(ch.Id)
+					require.NoError(t, cacheErr)
+					assert.Equal(t, common.ChannelStatusEnabled, cached.Status)
+					assert.Equal(t, map[int]int{1: common.ChannelStatusManuallyDisabled}, cached.ChannelInfo.MultiKeyStatusList)
+				}
+			})
+		}
+	})
+
+	t.Run("multi-key channel with all keys manually disabled stays disabled", func(t *testing.T) {
+		setupChannelScheduleTestDB(t, false)
+		ch := &model.Channel{
+			Name:          "all-manual-disabled",
+			Type:          1,
+			Key:           "key-0\nkey-1",
+			Status:        common.ChannelStatusAutoDisabled,
+			Models:        "gpt-4o",
+			Group:         "default",
+			OtherSettings: activeSettings,
+			OtherInfo:     makeInfo(windowStart.Unix()-60, model.ChannelStatusReasonAllKeysDisabled),
+			ChannelInfo: model.ChannelInfo{
+				IsMultiKey:   true,
+				MultiKeySize: 2,
+				MultiKeyStatusList: map[int]int{
+					0: common.ChannelStatusManuallyDisabled,
+					1: common.ChannelStatusManuallyDisabled,
+				},
+			},
+		}
+		require.NoError(t, ch.Insert())
+
+		applied, applyErr := ApplyChannelSchedules(context.Background())
+		require.NoError(t, applyErr)
+		assert.Equal(t, 0, applied)
+
+		stored, getErr := model.GetChannelById(ch.Id, true)
+		require.NoError(t, getErr)
+		assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+		assert.Equal(t, map[int]int{
+			0: common.ChannelStatusManuallyDisabled,
+			1: common.ChannelStatusManuallyDisabled,
+		}, stored.ChannelInfo.MultiKeyStatusList)
+	})
+
+	t.Run("outside window disables enabled channel with outside schedule reason", func(t *testing.T) {
+		setupChannelScheduleTestDB(t, false)
+		ch := &model.Channel{
+			Name:          "disable-outside-window",
+			Type:          1,
+			Key:           "sk-test",
+			Status:        common.ChannelStatusEnabled,
+			Models:        "gpt-4o",
+			Group:         "default",
+			OtherSettings: inactiveSettings,
+		}
+		require.NoError(t, ch.Insert())
+
+		applied, applyErr := ApplyChannelSchedules(context.Background())
+		require.NoError(t, applyErr)
+		assert.Equal(t, 1, applied)
+
+		stored, getErr := model.GetChannelById(ch.Id, true)
+		require.NoError(t, getErr)
+		assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+		assert.Equal(t, model.ChannelStatusReasonOutsideSchedule, stored.GetOtherInfo()["status_reason"])
+	})
 }

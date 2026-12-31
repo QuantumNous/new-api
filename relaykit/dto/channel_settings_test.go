@@ -792,6 +792,52 @@ func TestChannelOtherSettingsValidateSchedule(t *testing.T) {
 			},
 		},
 		{
+			name: "zero offset accepted",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+00:00"},
+			},
+		},
+		{
+			name: "max positive offset accepted",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+23:59"},
+			},
+		},
+		{
+			name: "max negative offset accepted",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "-23:59"},
+			},
+		},
+		{
+			name: "offset hour 24 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+24:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "negative offset hour 24 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "-24:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "offset minute 60 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+08:60"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "negative offset minute 60 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "-05:60"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
 			name: "empty enable_at",
 			settings: &ChannelOtherSettings{
 				Schedule: &ChannelSchedule{DisableAt: "20:00"},
@@ -848,6 +894,7 @@ func TestChannelOtherSettingsValidateSchedule(t *testing.T) {
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.NotContains(t, err.Error(), "%!w(")
 				return
 			}
 			require.NoError(t, err)

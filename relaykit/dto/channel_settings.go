@@ -196,6 +196,9 @@ func (s *ChannelOtherSettings) ValidateSchedule() error {
 		if _, err := time.Parse("-07:00", schedule.TimeZone); err != nil {
 			return fmt.Errorf("invalid channel schedule: timezone must be UTC or a fixed offset like +08:00: %w", err)
 		}
+		if schedule.TimeZone[1:3] > "23" || schedule.TimeZone[4:6] > "59" {
+			return fmt.Errorf("invalid channel schedule: timezone must be UTC or a fixed offset like +08:00")
+		}
 	}
 	return nil
 }
