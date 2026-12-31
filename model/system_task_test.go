@@ -365,6 +365,47 @@ func TestExpireStaleSystemTaskLockFailsOldRunAndAllowsNewRun(t *testing.T) {
 	require.NotEqual(t, first.TaskID, second.TaskID)
 }
 
+// A running task with no lock row is failed so its type can be scheduled again; a locked or just-claimed one keeps running.
+func TestExpireStaleSystemTaskLocksFailsLocklessRunDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSystemTaskMatrixDB(t, dialect)
+			require.NoError(t, db.AutoMigrate(&SystemTaskLock{}))
+			t.Cleanup(func() {
+				require.NoError(t, db.Migrator().DropTable(&SystemTaskLock{}))
+			})
+			now := common.GetTimestamp()
+			stale := now - systemTaskLocklessGraceSeconds - 1
+			orphanType := SystemTaskTypeAsyncTaskPoll
+			require.NoError(t, db.Create(&[]SystemTask{
+				{TaskID: "orphan", Type: orphanType, Status: SystemTaskStatusRunning, ActiveKey: &orphanType, UpdatedAt: stale},
+				{TaskID: "locked", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, UpdatedAt: stale},
+				{TaskID: "claimed", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusRunning, UpdatedAt: now},
+			}).Error)
+			require.NoError(t, db.Create(&SystemTaskLock{Type: SystemTaskTypeChannelTest, TaskID: "locked", LockedUntil: now + 60}).Error)
+
+			require.NoError(t, ExpireStaleSystemTaskLocks(now))
+
+			orphan, err := GetSystemTaskByTaskID("orphan")
+			require.NoError(t, err)
+			require.NotNil(t, orphan)
+			assert.Equal(t, SystemTaskStatusFailed, orphan.Status)
+			assert.Equal(t, "task lease expired", orphan.Error)
+			assert.Nil(t, orphan.ActiveKey)
+
+			for _, taskID := range []string{"locked", "claimed"} {
+				kept, err := GetSystemTaskByTaskID(taskID)
+				require.NoError(t, err)
+				require.NotNil(t, kept)
+				assert.Equal(t, SystemTaskStatusRunning, kept.Status, taskID)
+			}
+
+			_, err = CreateSystemTask(orphanType, nil, nil)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestFindEarliestPendingSystemTasks(t *testing.T) {
 	truncateTables(t)
 
