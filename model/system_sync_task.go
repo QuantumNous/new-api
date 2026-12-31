@@ -13,6 +13,7 @@ import (
 // data bumps its topic: it adds a sync task, and every node that keeps the
 // topic applies the task by reloading the topic.
 const (
+	SyncTopicStorageEncryption = "storage_encryption"
 	SyncTopicOptions           = "options"
 	SyncTopicChannels          = "channels"
 	SyncTopicAuthz             = "authz"

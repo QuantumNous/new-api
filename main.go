@@ -475,6 +475,12 @@ func InitResources() error {
 	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()
+	storage, err := model.OpenStorageEncryption(model.DB, common.IsMasterNode, os.Getenv("DATA_ENCRYPTION_KEY_FILE"))
+	if err != nil {
+		common.FatalLog(common.LogText("failed to initialize storage encryption: %s", err.Error()))
+		return err
+	}
+	service.RegisterSyncTopic(model.SyncTopicStorageEncryption, storage.Reload)
 	if err = authz.Init(model.DB); err != nil {
 		common.FatalLog(common.LogText("failed to initialize authorization: %s", err.Error()))
 		return err
