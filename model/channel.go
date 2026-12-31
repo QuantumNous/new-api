@@ -68,6 +68,7 @@ type Channel struct {
 }
 
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
+const ChannelStatusReasonOutsideSchedule = "Outside the scheduled enable window"
 
 type ChannelInfo struct {
 	IsMultiKey             bool                  `json:"is_multi_key"`                        // 是否多Key模式
@@ -1152,6 +1153,9 @@ func (channel *Channel) ValidateSettings() error {
 		}
 	}
 	if err := channelOtherSettings.ValidateToolLossPolicy(); err != nil {
+		return err
+	}
+	if err := channelOtherSettings.ValidateSchedule(); err != nil {
 		return err
 	}
 	if preset := common.GetAdvancedCustomPreset(channel.Type); preset != nil {

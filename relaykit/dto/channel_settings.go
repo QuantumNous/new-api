@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -157,6 +158,46 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+	// Schedule is a daily window in which the channel is enabled. Outside the
+	// window the channel is disabled automatically. An empty Schedule means the
+	// channel follows no schedule.
+	Schedule *ChannelSchedule `json:"schedule,omitempty"`
+}
+
+// ChannelSchedule is a daily enable window for one channel. EnableAt and
+// DisableAt are wall-clock times in the format "HH:MM". The window runs from
+// EnableAt to DisableAt every day, in the given time zone. A window whose
+// DisableAt is earlier than EnableAt crosses midnight.
+type ChannelSchedule struct {
+	EnableAt  string `json:"enable_at"`
+	DisableAt string `json:"disable_at"`
+	// TimeZone is a fixed UTC offset such as "+08:00", or "UTC".
+	TimeZone string `json:"timezone,omitempty"`
+}
+
+// ValidateSchedule validates the daily enable window.
+func (s *ChannelOtherSettings) ValidateSchedule() error {
+	if s == nil || s.Schedule == nil {
+		return nil
+	}
+	schedule := s.Schedule
+	enableAt, err := time.Parse("15:04", schedule.EnableAt)
+	if err != nil || enableAt.Format("15:04") != schedule.EnableAt {
+		return fmt.Errorf("invalid channel schedule: enable_at must be in HH:MM format")
+	}
+	disableAt, err := time.Parse("15:04", schedule.DisableAt)
+	if err != nil || disableAt.Format("15:04") != schedule.DisableAt {
+		return fmt.Errorf("invalid channel schedule: disable_at must be in HH:MM format")
+	}
+	if enableAt.Hour() == disableAt.Hour() && enableAt.Minute() == disableAt.Minute() {
+		return fmt.Errorf("invalid channel schedule: enable_at and disable_at must differ")
+	}
+	if schedule.TimeZone != "" && schedule.TimeZone != "UTC" {
+		if _, err := time.Parse("-07:00", schedule.TimeZone); err != nil {
+			return fmt.Errorf("invalid channel schedule: timezone must be UTC or a fixed offset like +08:00: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
