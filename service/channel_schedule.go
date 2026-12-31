@@ -201,6 +201,7 @@ func ApplyChannelSchedules(ctx context.Context) (applied int, err error) {
 		}
 		if channel.Status == common.ChannelStatusEnabled &&
 			model.UpdateChannelStatus(channel.Id, "", common.ChannelStatusAutoDisabled, model.ChannelStatusReasonOutsideSchedule) {
+			CloseActiveWebSocketsForChannel(channel.Id, ChannelDisabledCloseReason)
 			applied++
 		}
 	}

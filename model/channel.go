@@ -1013,16 +1013,27 @@ func EnableAutoDisabledChannel(channelId int, allow func(*Channel) bool) (change
 		if channel.Status != common.ChannelStatusAutoDisabled {
 			return nil, nil
 		}
+		// A channel waiting for its first login has no usable credential; a
+		// schedule window must not replace the login that supplies one.
+		if storedReason, _ := channel.GetOtherInfo()["status_reason"].(string); IsLoginStatusReason(storedReason) {
+			return nil, nil
+		}
 		if allow != nil && !allow(channel) {
 			return nil, nil
 		}
 		if channel.ChannelInfo.IsMultiKey {
 			for idx, keyStatus := range channel.ChannelInfo.MultiKeyStatusList {
-				if keyStatus == common.ChannelStatusAutoDisabled {
-					delete(channel.ChannelInfo.MultiKeyStatusList, idx)
-					delete(channel.ChannelInfo.MultiKeyDisabledReason, idx)
-					delete(channel.ChannelInfo.MultiKeyDisabledTime, idx)
+				if keyStatus != common.ChannelStatusAutoDisabled {
+					continue
 				}
+				// Keys disabled because their credential needs a login stay
+				// disabled; only a login clears them.
+				if IsLoginStatusReason(channel.ChannelInfo.MultiKeyDisabledReason[idx]) {
+					continue
+				}
+				delete(channel.ChannelInfo.MultiKeyStatusList, idx)
+				delete(channel.ChannelInfo.MultiKeyDisabledReason, idx)
+				delete(channel.ChannelInfo.MultiKeyDisabledTime, idx)
 			}
 			if !hasEnabledMultiKey(channel.GetKeys(), channel.ChannelInfo.MultiKeyStatusList) {
 				return nil, nil
