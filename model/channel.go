@@ -784,11 +784,13 @@ func WithPluginCredentialRefreshLock(ctx context.Context, channelID int, refresh
 // another refresh of the channel longer than it may.
 var ErrPluginRefreshLockTimeout = errors.New("timed out waiting for another credential refresh of the channel")
 
-// pickAutoDisabledKey returns the auto-disabled key that has been disabled the
-// longest (ties broken by the lowest index). Later recovery cycles therefore
-// try a different key after the previously restored one fails again, instead of
-// retrying the same failing key forever. Keys disabled by hand are never picked.
-func pickAutoDisabledKey(channel *Channel) string {
+// pickAutoDisabledKeyIndex returns the index of the auto-disabled key that has
+// been disabled the longest (ties broken by the lowest index). Later recovery
+// cycles therefore try a different key after the previously restored one fails
+// again, instead of retrying the same failing key forever. Keys disabled by
+// hand or disabled for a login are never picked. Returning the index keeps the
+// choice unambiguous when duplicate key values exist.
+func pickAutoDisabledKeyIndex(channel *Channel) int {
 	keys := channel.GetKeys()
 	bestIdx := -1
 	var bestTime int64
@@ -796,15 +798,15 @@ func pickAutoDisabledKey(channel *Channel) string {
 		if channel.ChannelInfo.MultiKeyStatusList[i] != common.ChannelStatusAutoDisabled {
 			continue
 		}
+		if IsLoginStatusReason(channel.ChannelInfo.MultiKeyDisabledReason[i]) {
+			continue
+		}
 		t := channel.ChannelInfo.MultiKeyDisabledTime[i]
 		if bestIdx < 0 || t < bestTime || (t == bestTime && i < bestIdx) {
 			bestIdx, bestTime = i, t
 		}
 	}
-	if bestIdx < 0 {
-		return ""
-	}
-	return keys[bestIdx]
+	return bestIdx
 }
 
 func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason string) {
@@ -949,9 +951,10 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	}()
 	// The status, the key statuses and the status reason are written from the
 	// stored row, keeping what another writer stores in other_info meanwhile.
-	var recoveredKey string
+	var recoveredKeyIndex = -1
 	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
 		shouldUpdateAbilities = false
+		recoveredKeyIndex = -1
 		// Check the stored row too, since this node's cache may be stale.
 		if recovery && channel.Status != common.ChannelStatusAutoDisabled {
 			return nil, nil
@@ -972,23 +975,35 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if channel.Status == status && !overridesKeyExhaustion {
 			return nil, nil
 		}
+		if recovery {
+			storedReason, _ := channel.GetOtherInfo()["status_reason"].(string)
+			// A login-state disable is cleared only by a successful login.
+			if IsLoginStatusReason(storedReason) {
+				return nil, nil
+			}
+		}
 
 		if channel.ChannelInfo.IsMultiKey {
 			beforeStatus := channel.Status
-			recoveryKey := usingKey
-			if recovery && status == common.ChannelStatusEnabled && recoveryKey == "" &&
+			recoveryIndex := -1
+			if recovery && status == common.ChannelStatusEnabled && usingKey == "" &&
 				!hasEnabledMultiKey(channel.GetKeys(), channel.ChannelInfo.MultiKeyStatusList) {
 				// The probe named no key and none is enabled. Restore one
 				// auto-disabled key from the stored row (never a manual
-				// disable) so the channel is not enabled without a servable
-				// key; if none exists the channel stays disabled.
-				recoveryKey = pickAutoDisabledKey(channel)
-				if recoveryKey == "" {
+				// disable, never one waiting for a login) so the channel is
+				// not enabled without a servable key; if none exists the
+				// channel stays disabled.
+				recoveryIndex = pickAutoDisabledKeyIndex(channel)
+				if recoveryIndex < 0 {
 					return nil, nil
 				}
-				recoveredKey = recoveryKey
+				recoveredKeyIndex = recoveryIndex
 			}
-			handlerMultiKeyUpdate(channel, recoveryKey, status, reason)
+			if recoveryIndex >= 0 {
+				applyMultiKeyStatusAtIndex(channel, channel.GetKeys(), recoveryIndex, status, reason)
+			} else {
+				handlerMultiKeyUpdate(channel, usingKey, status, reason)
+			}
 			if recovery && channel.Status != common.ChannelStatusEnabled {
 				return nil, nil
 			}
@@ -1011,11 +1026,11 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if recovery && written && common.MemoryCacheEnabled {
 		if cached, _ := CacheGetChannel(channelId); cached != nil {
 			if cached.ChannelInfo.IsMultiKey {
-				cacheKey := usingKey
-				if recoveredKey != "" {
-					cacheKey = recoveredKey
+				if recoveredKeyIndex >= 0 && recoveredKeyIndex < len(cached.GetKeys()) {
+					applyMultiKeyStatusAtIndex(cached, cached.GetKeys(), recoveredKeyIndex, status, reason)
+				} else {
+					handlerMultiKeyUpdate(cached, usingKey, status, reason)
 				}
-				handlerMultiKeyUpdate(cached, cacheKey, status, reason)
 			}
 			CacheUpdateChannelStatus(channelId, status)
 		}
