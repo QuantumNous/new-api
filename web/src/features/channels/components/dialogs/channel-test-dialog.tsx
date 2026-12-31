@@ -92,6 +92,7 @@ import {
   extractRedirectModels,
   parseChannelOtherSettings,
   parseChannelSettings,
+  parseModelsList,
 } from '../../lib'
 import type {
   Channel,
@@ -499,20 +500,14 @@ function ChannelTestDialogContent({
   )
 
   const modelsValue = currentRow.models
-  const defaultTestModel = currentRow.test_model?.trim()
-
-  const baseModels = useMemo(() => {
-    if (!modelsValue) return []
-    return modelsValue
-      .split(',')
-      .map((model) => model.trim())
-      .filter(Boolean)
-  }, [modelsValue])
+  const baseModels = useMemo(() => parseModelsList(modelsValue), [modelsValue])
 
   const models = useMemo(
     () => baseModels.filter((model) => !removedModels.has(model)),
     [baseModels, removedModels]
   )
+
+  const defaultTestModel = currentRow.test_model?.trim() || models[0]
 
   const successModels = useMemo(
     () => models.filter((model) => testResults[model]?.status === 'success'),
@@ -954,7 +949,7 @@ function ChannelTestDialogContent({
               </span>
               {isDefault && (
                 <StatusBadge
-                  label={t('Default')}
+                  label={t('Test Model')}
                   variant='info'
                   size='sm'
                   copyable={false}

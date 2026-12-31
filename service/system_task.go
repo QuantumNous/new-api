@@ -36,14 +36,23 @@ type SystemTaskHandler interface {
 	Run(ctx context.Context, task *model.SystemTask, runnerID string)
 }
 
-// ScheduledSystemTaskHandler is a SystemTaskHandler that the scheduler also
-// creates periodically when enabled and the configured interval has elapsed
-// since the last run.
-type ScheduledSystemTaskHandler interface {
+type periodicSystemTaskHandler interface {
 	SystemTaskHandler
 	Enabled() bool
+}
+
+// ScheduledSystemTaskHandler waits a fixed interval after the last run finishes.
+type ScheduledSystemTaskHandler interface {
+	periodicSystemTaskHandler
 	Interval() time.Duration
 	NewPayload() any
+}
+
+// A handler with multiple schedules can combine due work under one task lease.
+// The latest row is shared by all schedulers and survives history cleanup.
+type plannedSystemTaskHandler interface {
+	periodicSystemTaskHandler
+	NextRun(latest *model.SystemTask, now int64) (payload any, due bool)
 }
 
 var (
@@ -298,10 +307,10 @@ func runSystemTaskClaimPass(ctx context.Context, runnerID string, running *sync.
 func runSystemTaskScheduler() {
 	now := common.GetTimestamp()
 	handlers := registeredSystemTaskHandlers()
-	scheduledHandlers := make([]ScheduledSystemTaskHandler, 0, len(handlers))
+	scheduledHandlers := make([]periodicSystemTaskHandler, 0, len(handlers))
 	taskTypes := make([]string, 0, len(handlers))
 	for _, handler := range handlers {
-		scheduled, ok := handler.(ScheduledSystemTaskHandler)
+		scheduled, ok := handler.(periodicSystemTaskHandler)
 		if !ok || !scheduled.Enabled() {
 			continue
 		}
@@ -315,15 +324,26 @@ func runSystemTaskScheduler() {
 	}
 	for _, scheduled := range scheduledHandlers {
 		latest := latestTasks[scheduled.Type()]
-		if latest != nil {
-			if latest.Status == model.SystemTaskStatusPending || latest.Status == model.SystemTaskStatusRunning {
-				continue // an active row already exists
-			}
-			if now-latest.UpdatedAt < int64(scheduled.Interval().Seconds()) {
-				continue // not due yet
-			}
+		if latest != nil && (latest.Status == model.SystemTaskStatusPending || latest.Status == model.SystemTaskStatusRunning) {
+			continue
 		}
-		if _, err := model.CreateSystemTask(scheduled.Type(), scheduled.NewPayload(), nil); err != nil {
+		var payload any
+		switch handler := scheduled.(type) {
+		case plannedSystemTaskHandler:
+			var due bool
+			payload, due = handler.NextRun(latest, now)
+			if !due {
+				continue
+			}
+		case ScheduledSystemTaskHandler:
+			if latest != nil && now-latest.UpdatedAt < int64(handler.Interval().Seconds()) {
+				continue
+			}
+			payload = handler.NewPayload()
+		default:
+			continue
+		}
+		if _, err := model.CreateSystemTask(scheduled.Type(), payload, nil); err != nil {
 			activeTask, activeErr := model.GetActiveSystemTask(scheduled.Type())
 			if activeErr == nil && activeTask != nil {
 				continue

@@ -57,6 +57,7 @@
   "Database pinged successfully": "数据库连接正常",
   "Delete abilities failed: %s": "修复渠道一致性: 删除 abilities 记录失败: %s",
   "Do gemini request failed: %s": "请求 Gemini 失败: %s",
+  "Environment variable %s is deprecated. Configure %s in the admin console.": "环境变量 %s 计划弃用，请在管理后台配置 %s。",
   "Epay callback order not found trade_no=%s callback_type=%s client_ip=%s verify_info=%q": "易支付 回调订单不存在 trade_no=%s callback_type=%s client_ip=%s verify_info=%q",
   "Epay client is not initialized path=%q client_ip=%s": "易支付 client 未初始化 path=%q client_ip=%s",
   "Epay duplicate callback ignored trade_no=%s callback_type=%s client_ip=%s": "易支付 重复回调幂等忽略 trade_no=%s callback_type=%s client_ip=%s",
