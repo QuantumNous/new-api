@@ -21,7 +21,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { channelsQueryKeys, handleTestChannel, parseModelsList } from '../lib'
+import {
+  UNSUPPORTED_CHANNEL_TEST,
+  channelsQueryKeys,
+  handleTestChannel,
+  parseModelsList,
+} from '../lib'
 import type { Channel } from '../types'
 
 const BATCH_TEST_CONCURRENCY = 5
@@ -30,6 +35,7 @@ const BATCH_TEST_DELAY_MS = 100
 export type ChannelTestResult =
   | { status: 'testing' }
   | { status: 'success'; responseTime?: number }
+  | { status: 'skipped'; error?: string; errorCode?: string }
   | { status: 'error'; error?: string; errorCode?: string }
 
 type Batch = {
@@ -37,6 +43,7 @@ type Batch = {
   completed: number
   success: number
   failed: number
+  skipped: number
   stopping: boolean
   toastId?: ReturnType<typeof toast.loading>
 }
@@ -74,6 +81,10 @@ export function useTagChannelTests(
     })
   }, [])
 
+  const clearResults = useCallback(() => {
+    setResults({})
+  }, [])
+
   const testChannel = useCallback(
     async (channel: Channel): Promise<ChannelTestResult> => {
       const id = channel.id
@@ -90,9 +101,13 @@ export function useTagChannelTests(
             silent: true,
           },
           (success, responseTime, error, errorCode) => {
-            result = success
-              ? { status: 'success', responseTime }
-              : { status: 'error', error, errorCode }
+            if (success) {
+              result = { status: 'success', responseTime }
+            } else if (errorCode === UNSUPPORTED_CHANNEL_TEST) {
+              result = { status: 'skipped', error, errorCode }
+            } else {
+              result = { status: 'error', error, errorCode }
+            }
           }
         )
       } catch (error) {
@@ -131,7 +146,9 @@ export function useTagChannelTests(
     })
     batch.toastId = toast.loading(title, {
       id: batch.toastId,
-      description: `${completed} · ${counts}`,
+      description: batch.skipped
+        ? `${completed} · ${counts} · ${t('Skipped ({{total}})', { total: batch.skipped })}`
+        : `${completed} · ${counts}`,
     })
   }
 
@@ -150,6 +167,7 @@ export function useTagChannelTests(
       completed: 0,
       success: 0,
       failed: 0,
+      skipped: 0,
       stopping: false,
     }
     activeBatch.current = batch
@@ -171,6 +189,7 @@ export function useTagChannelTests(
             const result = await testChannel(channel)
             batch.completed++
             if (result.status === 'success') batch.success++
+            else if (result.status === 'skipped') batch.skipped++
             else batch.failed++
             if (activeBatch.current === batch) showProgress(batch)
           })
@@ -190,6 +209,15 @@ export function useTagChannelTests(
               failed: batch.failed,
             }
           )
+        )
+      } else if (batch.skipped > 0) {
+        const notify = batch.failed ? toast.error : toast.info
+        notify(
+          t('{{success}} succeeded, {{failed}} failed, {{skipped}} skipped', {
+            success: batch.success,
+            failed: batch.failed,
+            skipped: batch.skipped,
+          })
         )
       } else if (batch.failed) {
         toast.error(
@@ -217,6 +245,7 @@ export function useTagChannelTests(
   return {
     models,
     selectModel,
+    clearResults,
     results,
     testSingle,
     batchState,

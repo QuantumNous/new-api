@@ -622,3 +622,54 @@ test('floating bulk toolbar localizes entity name in non-English locales', async
     await i18next.changeLanguage('en')
   }
 })
+
+test('unsupported task channel tests are marked Skipped, excluded from Disable failed channels, and cleared on endpoint switch', async () => {
+  const user = userEvent.setup()
+  const loading = vi.spyOn(toast, 'loading')
+  const info = vi.spyOn(toast, 'info')
+  const error = vi.spyOn(toast, 'error')
+  const unsupportedMessage =
+    'Channel tests only support synchronous image generation for task endpoints'
+
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/channel') {
+      return { data: { success: true, data: { items: channels, total: 1 } } }
+    }
+    if (url === '/api/channel/test/41') {
+      return {
+        data: {
+          success: false,
+          error_code: 'channel_test_unsupported',
+          message: unsupportedMessage,
+        },
+      }
+    }
+    if (url === '/api/channel/test/52') return ok
+    throw new Error(`Unexpected request: ${url}`)
+  })
+
+  render(dialog())
+  await user.click(
+    await screen.findByRole('button', { name: 'Test all 2 channels' })
+  )
+
+  expect(await screen.findByText('Skipped')).toBeVisible()
+  expect(screen.getByText(unsupportedMessage)).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: /Disable failed channels/ })
+  ).toBeNull()
+  expect(info).toHaveBeenCalledWith('1 succeeded, 0 failed, 1 skipped')
+  expect(error).not.toHaveBeenCalled()
+  expect(loading).toHaveBeenLastCalledWith('Batch testing channels...', {
+    id: loading.mock.results[0].value,
+    description: '2/2 completed · 1 succeeded, 0 failed · Skipped (1)',
+  })
+
+  // Changing the endpoint type clears stale test results.
+  await user.click(screen.getByRole('combobox', { name: 'Endpoint Type' }))
+  await user.click(
+    await screen.findByRole('option', { name: /Image Generation/ })
+  )
+  expect(screen.queryByText('Skipped')).toBeNull()
+  expect(screen.getAllByText('Not tested')).toHaveLength(2)
+})

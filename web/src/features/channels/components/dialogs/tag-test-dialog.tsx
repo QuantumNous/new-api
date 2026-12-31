@@ -336,6 +336,11 @@ function TestStatusBadge({ result }: { result?: ChannelTestResult }) {
       <StatusBadge label={t('Success')} variant='success' copyable={false} />
     )
   }
+  if (result.status === 'skipped') {
+    return (
+      <StatusBadge label={t('Skipped')} variant='neutral' copyable={false} />
+    )
+  }
   return <StatusBadge label={t('Failed')} variant='danger' copyable={false} />
 }
 
@@ -390,7 +395,7 @@ function TestResultCell(props: {
   const priceError = result.errorCode === 'model_price_error'
   const { summary, details } = getFailureStatusDisplay(
     result.error,
-    t('Test failed'),
+    result.status === 'skipped' ? t('Skipped') : t('Test failed'),
     priceError
       ? t(
           'Model price is not configured. Please complete model pricing in settings.'
@@ -642,6 +647,7 @@ export function TagTestDialog(props: TagTestDialogProps) {
   const {
     models,
     selectModel,
+    clearResults,
     results,
     testSingle,
     runBatch,
@@ -932,6 +938,9 @@ export function TagTestDialog(props: TagTestDialogProps) {
                     placeholder={t('Auto detect (default)')}
                     onValueChange={(value) => {
                       const next = value || 'auto'
+                      if (next === endpointType) return
+                      clearResults()
+                      setFailure(null)
                       setEndpointType(next)
                       if (STREAM_INCOMPATIBLE_ENDPOINTS.has(next)) {
                         setStream(false)
