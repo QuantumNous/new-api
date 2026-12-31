@@ -810,3 +810,34 @@ func TestChannelRecoveryEnablesUnsupportedProbe(t *testing.T) {
 	require.NoError(t, db.First(&current, channel.Id).Error)
 	assert.Equal(t, common.ChannelStatusEnabled, current.Status)
 }
+
+func TestChannelRecoveryUnsupportedProbeRestoresAutoDisabledKey(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	disable, enable := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = disable, enable
+	})
+	common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = true, true
+	channel := &model.Channel{
+		Name: "task-plugin-multi-key", Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusAutoDisabled,
+		Models: "jev", Group: "default", Key: "key-a\nkey-b\nkey-c",
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3, MultiKeyStatusList: map[int]int{
+			0: common.ChannelStatusAutoDisabled,
+			1: common.ChannelStatusManuallyDisabled,
+			2: common.ChannelStatusAutoDisabled,
+		}},
+	}
+	require.NoError(t, channel.Insert())
+
+	got := applyChannelHealthCheck(channel, testResult{unsupported: true, localErr: fmt.Errorf("Channel tests only support synchronous image generation for task endpoints")}, 5, false, 20000)
+
+	assert.Equal(t, 1, got.Enabled)
+	assert.Empty(t, got.RecoveryFailures)
+	var current model.Channel
+	require.NoError(t, db.First(&current, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, current.Status)
+	_, firstDisabled := current.ChannelInfo.MultiKeyStatusList[0]
+	assert.False(t, firstDisabled, "first auto-disabled key should be restored")
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, current.ChannelInfo.MultiKeyStatusList[1], "manually disabled key must stay disabled")
+	assert.Equal(t, common.ChannelStatusAutoDisabled, current.ChannelInfo.MultiKeyStatusList[2])
+}

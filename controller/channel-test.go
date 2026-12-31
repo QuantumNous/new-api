@@ -1155,6 +1155,19 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 			ChannelID: channel.Id, Model: result.model, ElapsedMS: milliseconds,
 		}
 		// An unsupported probe cannot verify the upstream: re-enable the channel on the recovery check and let live traffic auto-ban it again if the upstream still fails.
+		// An unsupported probe names no key. A multi-key channel whose keys are
+		// all auto-disabled would come back enabled with no key to serve, so
+		// restore the first auto-disabled key for live traffic to try; keys
+		// disabled by hand stay disabled.
+		recoveryKey := usingKey
+		if result.unsupported && recoveryKey == "" && channel.ChannelInfo.IsMultiKey && !hasEnabledMultiKey(channel) {
+			for i, key := range channel.GetKeys() {
+				if channel.ChannelInfo.MultiKeyStatusList[i] == common.ChannelStatusAutoDisabled {
+					recoveryKey = key
+					break
+				}
+			}
+		}
 		switch {
 		case !result.unsupported && apiErr != nil:
 			failure.Reason = service.RelayErrorSource(apiErr)
@@ -1166,7 +1179,7 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 			failure.ThresholdMS = disableThreshold
 		case !service.ShouldEnableChannel(nil, channel.Status):
 			failure.Reason = "disabled"
-		case !service.EnableChannel(channel.Id, usingKey, channel.Name):
+		case !service.EnableChannel(channel.Id, recoveryKey, channel.Name):
 			failure.Reason = "unchanged"
 		default:
 			summary.Enabled++
