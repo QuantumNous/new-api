@@ -471,7 +471,7 @@ function videoProfile(ctx) {
 // Read the duration that reaches Ark. Older profiles leave range checks to
 // Ark and may specify frames instead. The new profiles default to auto.
 function videoDuration(req, profile) {
-  const stated = req.vendorBody ? req.vendorBody.duration : (req.seconds ?? req.duration ?? req.metadata?.duration);
+  const stated = req.vendorBody ? req.vendorBody.duration : req.seconds ?? req.duration ?? req.metadata?.duration;
   if (stated == null) return profile.minDuration ? -1 : 0;
   const seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : NaN;
   if (profile.minDuration && seconds !== -1 && (!Number.isInteger(seconds) || seconds < profile.minDuration || seconds > profile.maxDuration))
@@ -1257,7 +1257,7 @@ export const protocols = {
           if (req[key] === undefined) continue;
           try {
             req[key] = JSON.parse(req[key]);
-          } catch {
+          } catch (e) {
             throw new Error(key + " must be a JSON string");
           }
         }
@@ -1357,7 +1357,7 @@ protocols.openai_video = {
       let parsed;
       try {
         parsed = JSON.parse(req.metadata);
-      } catch {
+      } catch (e) {
         throw new Error("metadata must be a JSON object string");
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");

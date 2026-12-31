@@ -1551,10 +1551,10 @@ export function buildContentRequest(ctx) {
     const images = imageContent(artifactData(ctx)).filter(function (part) {
       return part.image;
     });
-    const imageIndex = images.findIndex(function (_, index) {
+    const index = images.findIndex(function (_, index) {
       return ctx.artifactKey === "image-" + (index + 1);
     });
-    url = imageIndex >= 0 ? images[imageIndex].image : "";
+    url = index >= 0 ? images[index].image : "";
   }
   if (!url) throw new Error("artifact_not_found");
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
@@ -1773,7 +1773,7 @@ export const protocols = {
           if (req[key] === undefined) continue;
           try {
             req[key] = JSON.parse(req[key]);
-          } catch {
+          } catch (e) {
             throw new Error(key + " must be a JSON object string");
           }
         }
@@ -1866,7 +1866,7 @@ export const protocols = {
           let parsed;
           try {
             parsed = JSON.parse(req.metadata);
-          } catch {
+          } catch (e) {
             throw new Error("metadata must be a JSON object string");
           }
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
