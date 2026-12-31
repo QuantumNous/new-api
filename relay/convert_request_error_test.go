@@ -478,6 +478,7 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	t.Helper()
 	received := make(chan []byte, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1beta/models/"+endpoint, r.URL.RequestURI())
 		data, err := io.ReadAll(r.Body)
 		if assert.NoError(t, err) {
 			received <- data
@@ -499,10 +500,7 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	req, err := helper.GetAndValidateRequest(c, types.RelayFormatGemini)
 	require.NoError(t, err)
 	req.SetModelName(model)
-	info := &relaycommon.RelayInfo{
-		Request: req, OriginModelName: model, RelayFormat: types.RelayFormatGemini,
-		RelayMode: relayconstant.RelayModeGemini, RequestURLPath: c.Request.URL.Path,
-	}
+	info := relaycommon.GenRelayInfoGemini(c, req)
 	before, err := common.Marshal(req)
 	require.NoError(t, err)
 	var apiErr *types.NewAPIError
@@ -522,6 +520,37 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	default:
 		return nil, apiErr
 	}
+}
+
+func TestGeminiCacheControlForwarding(t *testing.T) {
+	service.InitHttpClient()
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.PassThroughRequestEnabled
+	settings.PassThroughRequestEnabled = false
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
+
+	const generate = "gemini-4-neon:generateContent"
+	const stream = "gemini-4-neon:streamGenerateContent?alt=sse"
+	const input = `{"contents":[{"parts":[{"text":"hello"}]}],"cacheControl":{"mode":"OFF"}}`
+	for _, tc := range []struct {
+		name, endpoint, body string
+	}{
+		{"generateContent", generate, input},
+		{"streamGenerateContent", stream, input},
+		{"snake case", generate, strings.Replace(input, "cacheControl", "cache_control", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := captureGeminiRequest(t, tc.endpoint, tc.body, false)
+			require.NotEmpty(t, got)
+			assert.Equal(t, "OFF", ojson.GetBytes(got, "cacheControl.mode").Str, "upstream body: %s", got)
+			assert.False(t, ojson.GetBytes(got, "cache_control").Exists())
+		})
+	}
+	t.Run("omitted", func(t *testing.T) {
+		got, _ := captureGeminiRequest(t, generate, `{"contents":[{"parts":[{"text":"hello"}]}]}`, false)
+		require.NotEmpty(t, got)
+		assert.False(t, ojson.GetBytes(got, "cacheControl").Exists())
+	})
 }
 
 func TestGeminiInlineDataForwarding(t *testing.T) {

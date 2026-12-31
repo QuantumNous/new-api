@@ -1280,11 +1280,21 @@ func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
+	return r.tokenCountMeta(r.ParseInput())
+}
+
+// GetTokenCountMetaNoCopy may borrow text and media strings from Input.
+// Keep Input immutable while the metadata or its file sources are in use.
+// Use GetTokenCountMeta when the result must own its data.
+func (r *OpenAIResponsesRequest) GetTokenCountMetaNoCopy() *types.TokenCountMeta {
+	return r.tokenCountMeta(r.parseInput(kitutil.UnmarshalNoCopy))
+}
+
+func (r *OpenAIResponsesRequest) tokenCountMeta(inputs []MediaInput) *types.TokenCountMeta {
 	var fileMeta = make([]*types.FileMeta, 0)
 	var texts = make([]string, 0)
 
-	if r.Input != nil {
-		inputs := r.ParseInput()
+	if len(inputs) > 0 {
 		for _, input := range inputs {
 			if input.Type == "input_image" {
 				if input.ImageUrl != "" {
@@ -1394,6 +1404,10 @@ type MediaInput struct {
 //     supported types: input_text, output_text, refusal, input_image, input_file
 //   - tool-call items contribute their name, arguments or input, and output as input_text
 func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
+	return r.parseInput(kitutil.Unmarshal)
+}
+
+func (r *OpenAIResponsesRequest) parseInput(unmarshal func([]byte, any) error) []MediaInput {
 	if r.Input == nil {
 		return nil
 	}
@@ -1407,7 +1421,7 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	// }
 	if kitutil.GetJsonType(r.Input) == "string" {
 		var str string
-		_ = kitutil.Unmarshal(r.Input, &str)
+		_ = unmarshal(r.Input, &str)
 		mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
 		return mediaInputs
 	}
@@ -1415,7 +1429,7 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	// Try array of parts
 	if kitutil.GetJsonType(r.Input) == "array" {
 		var inputs []Input
-		_ = kitutil.Unmarshal(r.Input, &inputs)
+		_ = unmarshal(r.Input, &inputs)
 		for _, input := range inputs {
 			content := input.Content
 			switch input.Type {
@@ -1432,13 +1446,13 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 
 			if kitutil.GetJsonType(content) == "string" {
 				var str string
-				_ = kitutil.Unmarshal(content, &str)
+				_ = unmarshal(content, &str)
 				mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
 			}
 
 			if kitutil.GetJsonType(content) == "array" {
 				var array []any
-				_ = kitutil.Unmarshal(content, &array)
+				_ = unmarshal(content, &array)
 				for _, itemAny := range array {
 					// Already parsed MediaContent
 					if media, ok := itemAny.(MediaInput); ok {

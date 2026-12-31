@@ -327,28 +327,30 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if pinnedPlugin.Plugin != nil {
 		pluginKey = pinnedPlugin.Plugin.Meta.Key
 	}
-	exprStr, overridden, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
-	useTiered := exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
-	// A plugin that also relays the model charges its chat requests with the
-	// model-level price. Its tasks share only a per-call price or a usage
-	// expression; any other price would charge them a chat price.
 	relaysModel := pinnedPlugin.Plugin != nil && pinnedPlugin.Plugin.Meta.RelaysModel(modelName)
-	if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, relaysModel) {
-		err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
-	}
-	if useTiered {
+	price := billing_setting.ResolveTaskPrice(pluginKey, modelName, info.UpstreamModelName, relaysModel)
+	info.TaskPriceSource, info.TaskPriceModel = price.Source, price.Model
+	exprStr := price.Expression
+	if price.Tiered {
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
 		if billingexpr.UsesFixedPricing(exprStr) {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
-		if !exists || !supported {
+		if !price.HasExpression || !supported {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
-		sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
-		if sharedModel && pinnedPlugin.Plugin != nil {
-			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
-			if !billing_setting.TaskExprCompatible(exprStr, schema) {
+		var schema map[string]jsplugin.UsageFieldSchema
+		if pinnedPlugin.Plugin != nil {
+			schema, _ = pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
+		}
+		// Keep accepting previously saved single-provider expressions when a
+		// plugin narrows its schema. Shared providers require an exact match.
+		switch price.Issue(relaysModel, schema) {
+		case billing_setting.TaskPriceMissing:
+			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
+			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		case billing_setting.TaskPriceIncompatible:
+			if pinnedPlugin.Plugin != nil && (pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)) {
 				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 			}
 		}
@@ -414,7 +416,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 7. 预扣费：首次尝试创建计费会话；重试时会话已存在，换到更贵的渠道要在
 	//    发起上游请求前补足预扣，余额不足就不发请求。
-	if info.Billing != nil || !info.PriceData.FreeModel {
+	// Only the internal channel probe sets IsChannelTest. It evaluates the
+	// same request and completion facts, without opening a billing session.
+	if info.IsChannelTest {
+		endpoint, ok := common.GetContextKeyType[jsplugin.PinnedEndpoint](c, jsplugin.ContextKeyPinnedEndpoint)
+		if !ok || endpoint.Protocol != jsplugin.ProtocolOpenAIImage || endpoint.Plugin == nil || endpoint.Plugin != pinnedPlugin.Plugin || info.Billing != nil {
+			return nil, service.TaskErrorWrapperLocal(errors.New("Channel tests only support synchronous image generation for task endpoints"), "plugin_request_invalid", http.StatusBadRequest)
+		}
+	} else if info.Billing != nil || !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
 		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
 			return nil, service.TaskErrorFromAPIError(apiErr)
@@ -579,7 +588,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		return
 	}
 
-	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
+	isOpenAIVideoAPI := strings.HasPrefix(c.Request.URL.Path, "/v1/videos/")
 
 	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
 	if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {

@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils'
 
 import {
   getModeLabel,
+  hasOnlyProviderPrices,
   getPriceChangeKind,
   getPriceDetail,
   getPriceSummary,
@@ -184,12 +185,26 @@ export function buildModelRatioColumns({
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title={t('Mode')} />
       ),
-      cell: ({ row }) => (
-        <span className='text-foreground block truncate'>
-          {t(getModeLabel(row.original.billingMode))}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const taskLabel = pricingIssues?.has(row.original.name)
+          ? t('Not configured')
+          : t('Task pricing')
+        return (
+          <span className='text-foreground block truncate'>
+            {hasOnlyProviderPrices(row.original)
+              ? taskLabel
+              : t(getModeLabel(row.original.billingMode))}
+          </span>
+        )
+      },
       filterFn: (row, id, value) => {
+        if (hasOnlyProviderPrices(row.original)) {
+          return (
+            !Array.isArray(value) ||
+            value.length === 0 ||
+            value.includes(TASK_PRICING_MODE_FILTER)
+          )
+        }
         if (filterBySelectedValues(row.getValue(id), value)) return true
         if (
           !Array.isArray(value) ||

@@ -139,10 +139,16 @@ func TestPluginLoginPasteRejectsBadAddresses(t *testing.T) {
 	f := newLoginFixture(t, "login-paste-bad", "paste")
 	started := f.start(t)
 	for name, tc := range map[string]struct{ address, message string }{
-		"no query":     {"http://localhost:1455/auth/callback", "not a valid callback address"},
-		"wrong state":  {"http://localhost:1455/auth/callback?code=c&state=other", "does not belong to this login"},
-		"oversized":    {"http://localhost/?code=" + strings.Repeat("a", 65<<10), "not a valid callback address"},
-		"vendor error": {"http://localhost/?error=access_denied&error_description=secret-detail", "The login was refused"},
+		"no query":        {"http://localhost:1455/auth/callback", "not a valid callback address"},
+		"wrong state":     {"http://localhost:1455/auth/callback?code=c&state=other", "does not belong to this login"},
+		"duplicate state": {"http://localhost:1455/auth/callback?code=c&state=" + started.Flow + "&state=other", "not a valid callback address"},
+		"duplicate code":  {"http://localhost:1455/auth/callback?code=a&code=b&state=" + started.Flow, "not a valid callback address"},
+		"fragment":        {"http://localhost:1455/auth/callback?code=c&state=" + started.Flow + "#frag", "not a valid callback address"},
+		"userinfo":        {"http://user:pass@localhost:1455/auth/callback?code=c&state=" + started.Flow, "not a valid callback address"},
+		"non-http scheme": {"javascript://localhost/cb?code=c&state=" + started.Flow, "not a valid callback address"},
+		"malformed query": {"http://localhost:1455/auth/callback?code=%ZZ&state=" + started.Flow, "not a valid callback address"},
+		"oversized":       {"http://localhost/?code=" + strings.Repeat("a", 65<<10), "not a valid callback address"},
+		"vendor error":    {"http://localhost/?error=access_denied&error_description=secret-detail", "The login was refused"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, PluginLoginInput{CallbackURL: tc.address})

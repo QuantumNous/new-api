@@ -377,9 +377,9 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 	}{
 		{[]string{pro10, "doubao-seedance-1-0-lite-t2v", "doubao-seedance-1-0-lite-i2v"}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens"}},
 		{[]string{pro15}, []string{"480p", "720p", "1080p"}, []string{"generate_audio", "resolution", "tokens"}},
-		{[]string{v20, "dreamina-seedance-2-0-260128"}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{v20, v25, "dreamina-seedance-2-0-260128", "dreamina-seedance-2-5-260628"}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
 		{[]string{fast20, mini20, flash25, "dreamina-seedance-2-0-fast-260128", "dreamina-seedance-2-0-mini-260615", "dreamina-seedance-2-5-flash-261115"}, []string{"480p", "720p"}, []string{"resolution", "tokens", "video_input"}},
-		{[]string{v25, flash26, "dreamina-seedance-2-5-260628", "dreamina-seedance-2-6-flash-261215"}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{flash26, "dreamina-seedance-2-6-flash-261215"}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens", "video_input"}},
 		{[]string{v26, "dreamina-seedance-2-6-261215"}, []string{"720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
 	}
 	profiled := make([]string, 0, len(plugin.Meta.Models))
@@ -438,7 +438,6 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		{"mini rejects 1080p", mini20, map[string]any{"metadata": map[string]any{"resolution": "1080p"}}, nil, mini20 + " resolution must be one of 480p, 720p"},
 		{"mini rejects a 1080p size", mini20, map[string]any{"size": "1920x1080"}, nil, mini20 + " resolution must be one of 480p, 720p"},
 		{"fast rejects 4k", fast20, map[string]any{"metadata": map[string]any{"resolution": "4k"}}, nil, fast20 + " resolution must be one of 480p, 720p"},
-		{"2.5 rejects 4k", v25, map[string]any{"metadata": map[string]any{"resolution": "4K"}}, nil, v25 + " resolution must be one of 480p, 720p, 1080p"},
 		{"2.5 flash rejects 1080p", flash25, map[string]any{"size": "1920x1080"}, nil, flash25 + " resolution must be one of 480p, 720p"},
 		{"2.6 rejects 480p", v26, map[string]any{"metadata": map[string]any{"resolution": "480p"}}, nil, v26 + " resolution must be one of 720p, 1080p, 4k"},
 		{"2.6 flash rejects 4k", flash26, map[string]any{"size": "3840x2160"}, nil, flash26 + " resolution must be one of 480p, 720p, 1080p"},
@@ -492,6 +491,8 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		}{
 			{flash25, "ep-ark", "1280x720", "720p", true, 28.0 / 46},
 			{flash25, fast20, "720p", "720p", true, 22.0 / 37},
+			{v25, "ep-ark", "3840x2160", "4k", true, 19.0 / 70},
+			{v25, v25, "4k", "4k", false, 31.0 / 70},
 			{v26, "ep-ark", "3840x2160", "4k", true, 19.0 / 70},
 			{v26, v26, "1440x1440", "1080p", false, 77.0 / 70},
 			{v26, "ep-ark", "2880x2880", "4k", false, 31.0 / 70},
@@ -610,7 +611,7 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 			want       map[string]any
 		}{
 			{mini20, "1080p", map[string]any{"tokens": float64(90000)}},
-			{v25, "4k", map[string]any{"tokens": float64(90000)}},
+			{v25, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 			{v20, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 			{v26, "4K", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 			{flash26, "480p", map[string]any{"tokens": float64(90000), "resolution": "480p"}},

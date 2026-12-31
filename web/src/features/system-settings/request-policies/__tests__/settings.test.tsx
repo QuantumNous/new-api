@@ -207,6 +207,13 @@ describe('request policy settings', () => {
   it.each([
     [
       'health',
+      'Recovery interval (minutes)',
+      '2',
+      'monitor_setting.channel_recovery_minutes',
+      2,
+    ],
+    [
+      'health',
       'Channel test concurrency',
       '4',
       'monitor_setting.channel_test_concurrency',
@@ -276,6 +283,84 @@ describe('request policy settings', () => {
       })
     ).toHaveValue(2)
     expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('shows effective node overrides without writing them into the saved settings', async () => {
+    settings['monitor_setting.auto_test_channel_minutes'] = 5
+    settings['monitor_setting.auto_test_channel_enabled'] = false
+    vi.mocked(api.get).mockResolvedValueOnce({
+      data: {
+        ...optionsResponse(),
+        channel_monitor: {
+          auto_test_channel_enabled: true,
+          auto_test_channel_minutes: 10,
+          channel_recovery_minutes: 10,
+          channel_test_mode: 'auto_ban_only',
+          channel_test_concurrency: 10,
+          enabled_by: 'CHANNEL_TEST_FREQUENCY',
+          interval_by: 'CHANNEL_TEST_FREQUENCY',
+        },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/health')
+    expect(
+      await screen.findByText('Legacy environment overrides')
+    ).toBeVisible()
+    expect(screen.getByText('CHANNEL_TEST_FREQUENCY = 10')).toBeVisible()
+    expect(screen.getByText(/Active checks every 10 min/)).toBeVisible()
+    expect(
+      screen.getByRole('spinbutton', { name: 'Test interval (minutes)' })
+    ).toHaveValue(5)
+    expect(
+      screen.getByRole('switch', { name: 'Scheduled channel tests' })
+    ).not.toBeChecked()
+    expect(
+      screen.queryByText(/Scheduled recovery is off/)
+    ).not.toBeInTheDocument()
+    fireEvent.change(
+      screen.getByRole('spinbutton', { name: 'Recovery interval (minutes)' }),
+      { target: { value: '2' } }
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledExactlyOnceWith(
+        '/api/option/request_policy',
+        { options: { 'monitor_setting.channel_recovery_minutes': '2' } }
+      )
+    )
+  })
+
+  it('uses only the recovery interval in passive mode until inheritance is restored', async () => {
+    settings['monitor_setting.channel_test_mode'] = 'passive_recovery'
+    settings['monitor_setting.channel_recovery_minutes'] = 2
+    await renderPolicies('/system-settings/request-policies/health')
+    const interval = await screen.findByRole('spinbutton', {
+      name: 'Test interval (minutes)',
+    })
+    expect(interval).toBeDisabled()
+    fireEvent.change(
+      screen.getByRole('spinbutton', { name: 'Recovery interval (minutes)' }),
+      { target: { value: '0' } }
+    )
+    expect(interval).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledExactlyOnceWith(
+        '/api/option/request_policy',
+        { options: { 'monitor_setting.channel_recovery_minutes': '0' } }
+      )
+    )
+  })
+
+  it('rejects a negative recovery interval and keeps the saved schedule', async () => {
+    await renderPolicies('/system-settings/request-policies/health')
+    const input = await screen.findByRole('spinbutton', {
+      name: 'Recovery interval (minutes)',
+    })
+    fireEvent.change(input, { target: { value: '-1' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+    expect(api.post).not.toHaveBeenCalled()
   })
 
   it('turning scheduled checks off explains recovery without changing the recovery setting', async () => {

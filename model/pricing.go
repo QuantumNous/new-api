@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
@@ -147,6 +146,48 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 }
 
+// A plugin's task protocols can be absent from its relay routes. Show only
+// model-specific relays alongside an explicitly declared task protocol.
+func (scope *priceScope) pluginEndpointTypes(a AbilityWithChannel, config *dto.AdvancedCustomConfig, fallback []constant.EndpointType) []constant.EndpointType {
+	var endpoints []constant.EndpointType
+	claimed := false
+	for _, p := range scope.plugins {
+		if !slices.Contains(scope.providers[p.Meta.Key].ids, a.ChannelId) {
+			continue
+		}
+		_, explicit := jsplugin.TaskModelBinding(p.Meta, scope.declared)
+		if !explicit {
+			continue
+		}
+		claimed = true
+		for _, claim := range p.Meta.Protocols {
+			if len(claim.Models) > 0 && !slices.Contains(claim.Models, scope.declared) {
+				continue
+			}
+			switch claim.Name {
+			case jsplugin.ProtocolOpenAIImage:
+				endpoints = append(endpoints, constant.EndpointTypeImageGeneration)
+			case "openai_video":
+				endpoints = append(endpoints, constant.EndpointTypeOpenAIVideo)
+			case "openai_responses":
+				endpoints = append(endpoints, constant.EndpointTypeOpenAIResponse)
+			}
+		}
+	}
+	if !claimed {
+		return fallback
+	}
+	if config != nil && slices.Contains(scope.ordinary.ids, a.ChannelId) {
+		for _, route := range config.Routes {
+			if len(route.Models) > 0 {
+				routes := dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}
+				endpoints = append(endpoints, routes.SupportedEndpointTypesForModel(a.Model)...)
+			}
+		}
+	}
+	return endpoints
+}
+
 // pricingUsesRelayRoutes reports a channel type whose endpoints come from its
 // relay routes: Advanced Custom settings, or a task plugin's meta.relay.
 func pricingUsesRelayRoutes(channelType int) bool {
@@ -261,14 +302,7 @@ func updatePricing() {
 
 	modelGroupsMap := make(map[string]*types.Set[string])
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()
-	// Shared model -> provider -> groups with an enabled channel.
-	sharedGroups := make(map[string]map[string][]string)
-	ordinaryGroups := make(map[string][]string)
-	bindings := make(map[int]dto.ChannelSettings)
-	// Models an ordinary channel serves: neither a task plugin channel nor a
-	// legacy channel type that one of the model's plugins claims.
-	ordinaryChannelModels := make(map[string]bool)
-
+	scopes := pricingScopes(pluginGeneration, enableAbilities)
 	for _, ability := range enableAbilities {
 		groups, ok := modelGroupsMap[ability.Model]
 		if !ok {
@@ -276,53 +310,6 @@ func updatePricing() {
 			modelGroupsMap[ability.Model] = groups
 		}
 		groups.Add(ability.Group)
-		if pluginGeneration.SharedModel(ability.Model) {
-			byProvider := sharedGroups[ability.Model]
-			if byProvider == nil {
-				byProvider = make(map[string][]string)
-				sharedGroups[ability.Model] = byProvider
-			}
-			setting, loaded := bindings[ability.ChannelId]
-			if !loaded && ability.TaskSetting != nil && *ability.TaskSetting != "" {
-				if err := common.UnmarshalJsonStr(*ability.TaskSetting, &setting); err != nil {
-					common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", ability.ChannelId, err))
-					continue
-				}
-				bindings[ability.ChannelId] = setting
-			}
-			claimed, relays := false, false
-			for _, provider := range pluginGeneration.PluginsByModel(ability.Model) {
-				key := provider.Meta.Key
-				serves := slices.Contains(provider.Meta.ChannelTypes, ability.ChannelType)
-				claimed = claimed || serves
-				if ability.ChannelType == constant.ChannelTypeTaskPlugin || ability.ChannelType == constant.ChannelTypeNewAPI {
-					serves = setting.BindsTaskPlugin(key)
-				}
-				if !serves {
-					continue
-				}
-				relays = relays || provider.Meta.RelaysModel(ability.Model)
-				if !slices.Contains(byProvider[key], ability.Group) {
-					byProvider[key] = append(byProvider[key], ability.Group)
-				}
-			}
-			if relays || (ability.ChannelType != constant.ChannelTypeTaskPlugin && !claimed) {
-				ordinaryChannelModels[ability.Model] = true
-				if !slices.Contains(ordinaryGroups[ability.Model], ability.Group) {
-					ordinaryGroups[ability.Model] = append(ordinaryGroups[ability.Model], ability.Group)
-				}
-			}
-			continue
-		}
-		if ability.ChannelType == constant.ChannelTypeTaskPlugin || ordinaryChannelModels[ability.Model] {
-			continue
-		}
-		claimed := slices.ContainsFunc(pluginGeneration.PluginsByModel(ability.Model), func(plugin *jsplugin.LoadedPlugin) bool {
-			return slices.Contains(plugin.Meta.ChannelTypes, ability.ChannelType)
-		})
-		if !claimed {
-			ordinaryChannelModels[ability.Model] = true
-		}
 	}
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
@@ -333,6 +320,9 @@ func updatePricing() {
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
 		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+		if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+			channelTypes = scopes[ability.Model].pluginEndpointTypes(ability, advancedCustomConfigs[ability.ChannelId], channelTypes)
+		}
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))
@@ -415,7 +405,7 @@ func updatePricing() {
 		pricing := Pricing{
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
-			OrdinaryPricingGroups:  ordinaryGroups[model],
+			OrdinaryPricingGroups:  scopes[model].ordinary.groups,
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}
 
@@ -482,28 +472,30 @@ func updatePricing() {
 			pricing.BillingUsageSchema = jsplugin.CloneUsageSchema(usageSchema)
 			pricing.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
 		}
-		providers := pluginGeneration.PluginsByModel(model)
-		hasProviderOverride, relayed := false, false
-		for _, provider := range providers {
-			if _, configured := billing_setting.GetPluginBillingExpr(provider.Meta.Key, model); configured {
-				hasProviderOverride = true
-			}
-			if sharedGroups[model] == nil || len(sharedGroups[model][provider.Meta.Key]) > 0 {
-				relayed = relayed || provider.Meta.RelaysModel(model)
+		scope := scopes[model]
+		providers := scope.plugins
+		// Keep the compact model-level display for one compatible task
+		// expression or a shared per-call rate. Split the display if channels
+		// use different prices, have different usage contracts or lack a rate.
+		prices := make([]billing_setting.TaskPrice, len(providers))
+		listVariants := len(providers) > 1 && pricing.BillingMode == billing_setting.BillingModeTieredExpr
+		for i, provider := range providers {
+			relays := provider.Meta.RelaysModel(model)
+			price := billing_setting.ResolveTaskPrice(provider.Meta.Key, model, scope.declared, relays)
+			prices[i] = price
+			bound := len(scope.providers[provider.Meta.Key].ids) > 0
+			schema, _ := provider.Meta.UsageForModels(scope.declared, model)
+			needsSeparateExpression := price.Tiered && (!bound || len(scope.ordinary.ids) > 0 || price.Issue(relays, schema) != "")
+			if price.Source == billing_setting.TaskSourcePlugin || needsSeparateExpression || (bound && (relays || price.Source == "")) {
+				listVariants = true
 			}
 		}
-		// The model-level price may be only a chat price: a provider also
-		// relays the model, or the expression reads chat request quantities.
-		// List the providers so those whose tasks it cannot price show as
-		// unconfigured.
-		tieredModel := pricing.BillingMode == billing_setting.BillingModeTieredExpr
-		listVariants := hasProviderOverride || relayed || tieredModel && (len(providers) >= 2 || billingexpr.UsesChatQuantities(pricing.BillingExpr))
 		if !listVariants && len(providers) > 1 {
 			// A shared per-call price has no provider rows. Logs still need
 			// the units declared by the provider that served each task.
 			pricing.BillingPluginUsageSchemas = make(map[string]map[string]jsplugin.UsageFieldSchema, len(providers))
 			for _, provider := range providers {
-				schema, _ := provider.Meta.UsageForModel(model)
+				schema, _ := provider.Meta.UsageForModels(scope.declared, model)
 				if schema == nil {
 					schema = map[string]jsplugin.UsageFieldSchema{}
 				}
@@ -511,28 +503,21 @@ func updatePricing() {
 			}
 		}
 		if listVariants {
-			_, defaultPrice := ratio_setting.GetDefaultModelPriceMap()[model]
-			perCall := pricing.QuotaType == 1 || defaultPrice
-			for _, provider := range providers {
-				schema, examples := provider.Meta.UsageForModel(model)
+			for i, provider := range providers {
+				schema, examples := provider.Meta.UsageForModels(scope.declared, model)
 				if schema == nil {
 					schema = map[string]jsplugin.UsageFieldSchema{}
 				}
-				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
 				relaysModel := provider.Meta.RelaysModel(model)
-				mode := billing_setting.BillingModeRatio
-				// Inherited ratio pricing prices the provider's tasks per call
-				// only; with just a token ratio its tasks have no price.
-				if hasExpression || billing_setting.GetBillingMode(model) == billing_setting.BillingModeTieredExpr || relaysModel && !perCall {
+				price := prices[i]
+				mode, expression := billing_setting.BillingModeRatio, price.Expression
+				if price.Tiered || price.Source == "" {
 					mode = billing_setting.BillingModeTieredExpr
 				}
-				if mode == billing_setting.BillingModeTieredExpr && (!billing_setting.TaskExprCompatible(expression, schema) || !billing_setting.TaskPriceExpr(expression, overridden, relaysModel)) {
+				if price.Issue(relaysModel, schema) != "" {
 					expression = ""
 				}
-				var groups []string
-				if byProvider := sharedGroups[model]; byProvider != nil {
-					groups = append([]string{}, byProvider[provider.Meta.Key]...)
-				}
+				groups := append([]string{}, scope.providers[provider.Meta.Key].groups...)
 				pricing.BillingPluginVariants = append(pricing.BillingPluginVariants, PricingPluginVariant{
 					EnableGroups: groups,
 					PluginKey:    provider.Meta.Key, PluginName: provider.Meta.Name, Icon: provider.Meta.Icon,
@@ -540,12 +525,7 @@ func updatePricing() {
 					BillingUsageSchema: jsplugin.CloneUsageSchema(schema), BillingUsageExamples: jsplugin.CloneUsageExamples(examples),
 				})
 			}
-			// A fallback ratio is not a price unless self-use mode allows it.
-			// A model expression replaces the ratio, but u() is task-only.
-			if tieredModel {
-				hasOrdinaryPrice = !billingexpr.UsedVars(pricing.BillingExpr)["u"]
-			}
-			pricing.OrdinaryPricing = hasOrdinaryPrice && (relayed || ordinaryChannelModels[model])
+			pricing.OrdinaryPricing = len(scope.ordinary.ids) > 0 && billing_setting.CurrentPrice(model, "").Ordinary()
 		}
 		pricingMap = append(pricingMap, pricing)
 	}

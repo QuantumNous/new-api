@@ -24,17 +24,26 @@ type HasImage interface {
 }
 
 func GetFullRequestURL(baseURL string, requestURL string, channelType int) string {
-	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
-
 	if strings.HasPrefix(baseURL, "https://gateway.ai.cloudflare.com") {
 		switch channelType {
 		case constant.ChannelTypeOpenAI:
-			fullRequestURL = fmt.Sprintf("%s%s", baseURL, strings.TrimPrefix(requestURL, "/v1"))
+			requestURL = trimLeadingPathSegmentPrefix(requestURL, "/v1")
 		case constant.ChannelTypeAzure:
-			fullRequestURL = fmt.Sprintf("%s%s", baseURL, strings.TrimPrefix(requestURL, "/openai/deployments"))
+			requestURL = trimLeadingPathSegmentPrefix(requestURL, "/openai/deployments")
 		}
 	}
-	return fullRequestURL
+	return common.JoinBaseURLAndRequestPath(baseURL, requestURL)
+}
+
+func trimLeadingPathSegmentPrefix(requestURL, prefix string) string {
+	rest, ok := strings.CutPrefix(requestURL, prefix)
+	if !ok {
+		return requestURL
+	}
+	if rest == "" || strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "?") {
+		return rest
+	}
+	return requestURL
 }
 
 func SanitizeURLForLog(rawURL string) string {

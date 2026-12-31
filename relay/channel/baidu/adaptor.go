@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
@@ -99,7 +100,11 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	case "tao-8k":
 		suffix += "tao_8k"
 	default:
-		suffix += strings.ToLower(info.UpstreamModelName)
+		encodedModel, ok := common.EncodeModelPath(strings.ToLower(info.UpstreamModelName))
+		if !ok {
+			return "", errors.New("invalid upstream model name")
+		}
+		suffix += encodedModel
 	}
 	fullRequestURL := fmt.Sprintf("%s/rpc/2.0/ai_custom/v1/wenxinworkshop/%s", info.ChannelBaseUrl, suffix)
 	var accessToken string

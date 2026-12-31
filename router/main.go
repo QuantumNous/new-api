@@ -1,7 +1,6 @@
 package router
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -34,7 +33,7 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 			middleware.RouteTag("web"),
 			middleware.AccessTokenAudit(),
 			func(c *gin.Context) {
-				c.Redirect(http.StatusMovedPermanently, fmt.Sprintf("%s%s", frontendBaseUrl, c.Request.RequestURI))
+				c.Redirect(http.StatusMovedPermanently, common.JoinBaseURLAndRequestPath(frontendBaseUrl, common.RequestRelativeURL(c.Request.URL)))
 			},
 		)
 	}

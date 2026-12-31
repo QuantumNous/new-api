@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,11 +168,23 @@ func GetEpayClient() *epay.Client {
 	return withUrl
 }
 
+const (
+	epayRSACreatePath       = "/api/pay/create"
+	epayRSARequestTimeout   = 30 * time.Second
+	epayRSAMaxResponseBytes = 1 << 20 // 1 MiB
+)
+
+var errEpayCreateOutcomeUncertain = errors.New("epay create order outcome uncertain")
+
+func isEpayRSAClient(client *epay.Client) bool {
+	return client != nil && client.Config != nil && strings.EqualFold(client.Config.SignType, epay.SignTypeRSA)
+}
+
 func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) bool {
 	if client == nil || client.Config == nil {
 		return false
 	}
-	if !strings.EqualFold(client.Config.SignType, epay.SignTypeRSA) {
+	if !isEpayRSAClient(client) {
 		return true
 	}
 	expectedPID := client.Config.PartnerID
@@ -177,6 +192,102 @@ func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) b
 		return false
 	}
 	return params["pid"] == expectedPID
+}
+
+// startEpayPurchase initiates an Epay checkout.
+// In MD5 mode it returns the gateway submit URL and signed form parameters for browser POST.
+// In RSA mode it posts the merchant-signed request directly from the server to /api/pay/create
+// and returns only the verified jump URL with an empty parameter map so the merchant RSA signature
+// never leaves the backend.
+func startEpayPurchase(ctx context.Context, client *epay.Client, args *epay.PurchaseArgs, clientIP string) (string, map[string]string, error) {
+	if !isEpayRSAClient(client) {
+		return client.Purchase(args)
+	}
+	if args == nil || args.NotifyUrl == nil || args.ReturnUrl == nil || client.BaseUrl == nil {
+		return "", nil, errors.New("epay create order missing required arguments")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	clientIP = strings.TrimSpace(clientIP)
+	if clientIP == "" {
+		clientIP = "127.0.0.1"
+	}
+	signedParams, err := client.SignParams(map[string]string{
+		"type":         args.Type,
+		"out_trade_no": args.ServiceTradeNo,
+		"notify_url":   args.NotifyUrl.String(),
+		"return_url":   args.ReturnUrl.String(),
+		"name":         args.Name,
+		"money":        args.Money,
+		"device":       string(args.Device),
+		"method":       "jump",
+		"clientip":     clientIP,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+
+	createURL := *client.BaseUrl
+	createURL.Path = path.Join(createURL.Path, epayRSACreatePath)
+	createURL.RawPath = ""
+	createURL.RawQuery = ""
+	createURL.Fragment = ""
+
+	form := url.Values{}
+	for key, value := range signedParams {
+		form.Set(key, value)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, epayRSARequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, createURL.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	httpClient := &http.Client{
+		Timeout: epayRSARequestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %w", errEpayCreateOutcomeUncertain, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("epay create order returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, epayRSAMaxResponseBytes+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %w", errEpayCreateOutcomeUncertain, err)
+	}
+	if len(body) > epayRSAMaxResponseBytes {
+		return "", nil, errors.New("epay create order response exceeds maximum size")
+	}
+
+	fields, err := client.VerifyResponse(body)
+	if err != nil {
+		return "", nil, err
+	}
+	if pid := strings.TrimSpace(fields["pid"]); pid != "" && pid != client.Config.PartnerID {
+		return "", nil, errors.New("epay create order partner id mismatch")
+	}
+	payType := strings.TrimSpace(fields["pay_type"])
+	if !strings.EqualFold(payType, "jump") {
+		return "", nil, fmt.Errorf("epay create order returned unsupported pay_type %q", payType)
+	}
+	payInfo := strings.TrimSpace(fields["pay_info"])
+	parsedPayURL, err := url.Parse(payInfo)
+	if err != nil || (!strings.EqualFold(parsedPayURL.Scheme, "http") && !strings.EqualFold(parsedPayURL.Scheme, "https")) || parsedPayURL.Host == "" {
+		return "", nil, errors.New("epay create order returned invalid payment URL")
+	}
+	return payInfo, map[string]string{}, nil
 }
 
 // Keep the original selection for preset discounts, its value in price
@@ -352,10 +463,18 @@ func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64) (to
 }
 
 func RequestEpay(c *gin.Context) {
+	if !isPaymentComplianceConfirmed() {
+		paymentError(c, common.NewMessage("Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them."))
+		return
+	}
 	var req EpayRequest
 	err := c.ShouldBindJSON(&req)
 	if err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if !isEpayTopUpEnabled() {
+		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
 	}
 	id := c.GetInt("id")
@@ -390,7 +509,14 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
 	}
-	uri, params, err := client.Purchase(&epay.PurchaseArgs{
+	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, req.PaymentMethod, payMoney)
+	err = topUp.Insert()
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
+		paymentError(c, common.NewMessage("Failed to create order"))
+		return
+	}
+	uri, params, err := startEpayPurchase(c.Request.Context(), client, &epay.PurchaseArgs{
 		Type:           req.PaymentMethod,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("TUC%d", req.Amount),
@@ -398,17 +524,14 @@ func RequestEpay(c *gin.Context) {
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
-	})
+	}, c.ClientIP())
 	if err != nil {
+		if !errors.Is(err, errEpayCreateOutcomeUncertain) {
+			topUp.Status = common.TopUpStatusFailed
+			_ = topUp.Update()
+		}
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to start payment user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))
-		return
-	}
-	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, req.PaymentMethod, payMoney)
-	err = topUp.Insert()
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
-		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
 	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))

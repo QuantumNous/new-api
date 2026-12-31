@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -165,7 +166,7 @@ func popTaskArtifactAccessQuery(request *http.Request) (string, bool, bool) {
 	}
 	invalid = invalid || count != 1
 	request.URL.RawQuery = strings.Join(kept, "&")
-	request.RequestURI = request.URL.RequestURI()
+	request.RequestURI = common.RequestRelativeURL(request.URL)
 	return rawAccess, true, invalid
 }
 

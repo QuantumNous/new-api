@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -226,6 +227,25 @@ func TestConvertResponseDirectAndMultiHopConverters(t *testing.T) {
 	assert.Equal(t, "lookup", geminiValue.Candidates[0].Content.Parts[1].FunctionCall.FunctionName)
 	assert.Equal(t, map[string]any{"q": "x"}, geminiValue.Candidates[0].Content.Parts[1].FunctionCall.Arguments)
 	assert.Equal(t, 11, toGemini.Usage.TotalTokens)
+}
+
+func TestConvertResponsePreservesClaudeToolInputNumbers(t *testing.T) {
+	const arguments = `{"ids":[9007199254740993,-9007199254740993,0.1234567890123456789]}`
+	encoded, err := kitutil.Marshal(arguments)
+	require.NoError(t, err)
+	result, err := ConvertResponse(nil, nil, types.RelayFormatClaude, &dto.OpenAIResponsesResponse{
+		Model: "gpt-test", Status: []byte(`"completed"`),
+		Output: []dto.ResponsesOutput{{
+			Type: "function_call", ID: "fc_1", CallId: "call_1", Name: "lookup",
+			Status: "completed", Arguments: encoded,
+		}},
+	})
+	require.NoError(t, err)
+	response := result.Value.(*dto.ClaudeResponse)
+	require.Len(t, response.Content, 1)
+	input, err := kitutil.Marshal(response.Content[0].Input)
+	require.NoError(t, err)
+	assert.Equal(t, arguments, string(input))
 }
 
 func TestConvertResponsePreservesInterleavedResponsesBlocksForClaude(t *testing.T) {

@@ -32,26 +32,32 @@ func openAIBreakpoints(info convmeta.Meta, target types.RelayFormat) breakpointT
 	return noBreakpoints
 }
 
-// Keep only the prefix boundary. Claude's 5m/1h do not map to OpenAI's
-// 30m/12h. In particular a 1h hint must not opt a caller into a 12h write.
-func (target breakpointTarget) marker(block dto.ClaudeMediaMessage) json.RawMessage {
+// hasBlockMarker reports whether block carries a cache control directive that
+// this target translates for its block type, even if empty content prevents
+// emitting a part to hold the breakpoint.
+func (target breakpointTarget) hasBlockMarker(block dto.ClaudeMediaMessage) bool {
 	if target == noBreakpoints || len(block.CacheControl) == 0 {
-		return nil
+		return false
 	}
 	switch block.Type {
 	case "image", "document":
 		if target != nativeBreakpoints {
-			return nil
+			return false
 		}
-	case "text", "input_text", "":
-		if block.GetText() == "" {
-			return nil
-		}
-	case "tool_result":
+	case "text", "input_text", "", "tool_result":
 	default:
+		return false
+	}
+	return sharedclaude.NativeCacheControl(block.CacheControl) != nil
+}
+
+// Keep only the prefix boundary. Claude's 5m/1h do not map to OpenAI's
+// 30m/12h. In particular a 1h hint must not opt a caller into a 12h write.
+func (target breakpointTarget) marker(block dto.ClaudeMediaMessage) json.RawMessage {
+	if !target.hasBlockMarker(block) {
 		return nil
 	}
-	if sharedclaude.NativeCacheControl(block.CacheControl) == nil {
+	if (block.Type == "text" || block.Type == "input_text" || block.Type == "") && block.GetText() == "" {
 		return nil
 	}
 	return json.RawMessage(`{"mode":"explicit"}`)

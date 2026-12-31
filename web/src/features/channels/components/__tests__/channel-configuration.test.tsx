@@ -3432,6 +3432,57 @@ test('a login plugin saves without a key, then logs in on the new channel', asyn
   )
 })
 
+test('a login plugin without static models saves with empty models, clears stale plugin models on switch, and opens login', async () => {
+  const dynamicLoginPlugin: TaskPluginOption = {
+    ...loginPlugin,
+    key: 'acct-dynamic',
+    name: 'Dynamic Account Plugin',
+    models: [],
+  }
+  pluginOptions = [...plugins, loginPlugin, dynamicLoginPlugin]
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel') {
+      return { data: { success: true, message: '', data: { ids: [88] } } }
+    }
+    if (url === '/api/channel/88/plugin_login') return redirectStart
+    throw new Error(`Unexpected POST ${url}`)
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  // Pick a plugin with static models first, then switch to one without models;
+  // the previous plugin's auto-filled models must not carry over.
+  await user.click(
+    await screen.findByRole('option', { name: /^Account Plugin Plugin/ })
+  )
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(
+    await screen.findByRole('option', {
+      name: /^Dynamic Account Plugin Plugin/,
+    })
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Save and log in' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in to Dynamic Account Plugin',
+  })
+  expect(dialog).toBeVisible()
+  expect(post).toHaveBeenNthCalledWith(
+    1,
+    '/api/channel',
+    expect.objectContaining({
+      mode: 'single',
+      channel: expect.objectContaining({ type: 61, key: null, models: null }),
+    }),
+    expect.anything()
+  )
+  expect(post).toHaveBeenNthCalledWith(
+    2,
+    '/api/channel/88/plugin_login',
+    { key_index: null },
+    expect.anything()
+  )
+})
+
 test('editing a login plugin channel lists its credentials and logs in again on one line', async () => {
   pluginOptions = [...plugins, loginPlugin]
   editingChannel = {

@@ -445,6 +445,23 @@ func InitResources() error {
 
 	logger.SetupLogger()
 
+	// Report legacy names only. Never log values or copy a node's environment
+	// into the settings shared by the cluster.
+	for _, legacy := range []struct{ env, option string }{
+		{"CHANNEL_TEST_FREQUENCY", "monitor_setting.auto_test_channel_minutes"},
+		{"CHANNEL_TEST_ENABLED", "monitor_setting.auto_test_channel_enabled"},
+		{"SMTP_STARTTLS_ENABLE", "SMTPStartTLSEnabled"},
+		{"SMTP_STARTTLS_ENABLED", "SMTPStartTLSEnabled"},
+		{"SMTP_INSECURE_SKIP_VERIFY", "SMTPInsecureSkipVerify"},
+		{"SMTP_TLS_INSECURE_SKIP_VERIFY", "SMTPInsecureSkipVerify"},
+		{"TASK_PLUGIN_ENABLED", "TaskPluginEnabled"},
+		{"GEMINI_SAFETY_SETTING", "gemini.safety_settings"},
+	} {
+		if os.Getenv(legacy.env) != "" {
+			logger.LogWarn(context.Background(), common.LogText("Environment variable %s is deprecated. Configure %s in the admin console.", legacy.env, legacy.option))
+		}
+	}
+
 	// Initialize model settings
 	ratio_setting.InitRatioSettings()
 

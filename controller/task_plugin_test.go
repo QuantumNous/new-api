@@ -960,9 +960,11 @@ func TestTaskPluginChangesReportPricingIssuesOfServingPlugin(t *testing.T) {
 	require.NoError(t, model.InitLogDB())
 	key := "pricing-notice-probe"
 	cleanupTaskPluginControllerRuntime(t, key)
+	channel := model.Channel{Id: 1, Type: 9100, Status: common.ChannelStatusEnabled, Name: key}
+	require.NoError(t, model.DB.Create(&channel).Error)
 	require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: "doc-1", ChannelId: 1, Enabled: true}).Error)
 	upload := func(version string) string {
-		body, err := common.Marshal(map[string]any{"source": taskPluginControllerTestSource(key, version)})
+		body, err := common.Marshal(map[string]any{"source": strings.Replace(taskPluginControllerTestSource(key, version), "fetchMode:", "channelTypes: [9100], fetchMode:", 1)})
 		require.NoError(t, err)
 		return string(body)
 	}
@@ -1043,6 +1045,7 @@ func TestSwitchedOffPluginPricesAreNotPricingIssues(t *testing.T) {
 	freshIssues, err := model.GetModelPricingIssues("")
 	require.NoError(t, err)
 	assert.Empty(t, freshIssues)
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 1, Type: constant.ChannelTypeKling, Status: common.ChannelStatusEnabled, Name: "kling"}).Error)
 	for _, name := range kling.Models {
 		require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: name, ChannelId: 1, Enabled: true}).Error)
 	}

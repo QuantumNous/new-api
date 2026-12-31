@@ -31,6 +31,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api, type ApiRequestConfig } from '@/lib/api'
 
 import { SystemTasksPanel } from '../components/system-tasks-panel'
+import { SystemTasksTable } from '../components/system-tasks-table'
 
 const task = {
   id: 1,
@@ -285,4 +286,56 @@ it('refreshes history when the last running task finishes', async () => {
   )
   expect(screen.getByText('history-runner')).toBeVisible()
   client.clear()
+})
+
+it('opens recovery diagnostics by keyboard for channel tests and accepts old results', async () => {
+  render(
+    <SystemTasksTable
+      tasks={[
+        {
+          ...task,
+          type: 'channel_test',
+          task_id: 'legacy',
+          status: 'succeeded',
+          result: { tested: 3 },
+        },
+        {
+          ...task,
+          type: 'channel_test',
+          status: 'succeeded',
+          result: {
+            recovery_failures: [
+              {
+                channel_id: 229,
+                model: 'mapped-model',
+                reason: 'slow',
+                elapsed_ms: 49000,
+                threshold_ms: 20000,
+              },
+              {
+                channel_id: 162,
+                model: 'other-model',
+                reason: 'upstream',
+                status_code: 401,
+                elapsed_ms: 112,
+              },
+            ],
+            omitted_failures: 1,
+          },
+        },
+      ]}
+    />
+  )
+  const trigger = screen.getByRole('button', { name: 'Not restored (3)' })
+  trigger.focus()
+  await userEvent.keyboard('{Enter}')
+  const details = await screen.findByRole('dialog', {
+    name: 'Channels not restored',
+  })
+  expect(within(details).getByText('#229 · mapped-model')).toBeVisible()
+  expect(within(details).getByText(/49,000 ms.*20,000 ms/)).toBeVisible()
+  expect(within(details).getByText(/HTTP 401/)).toBeVisible()
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
 })

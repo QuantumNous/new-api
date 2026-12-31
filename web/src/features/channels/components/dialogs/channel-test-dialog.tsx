@@ -85,10 +85,14 @@ import { updateChannel } from '../../api'
 import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
+  UNSUPPORTED_CHANNEL_TEST,
   channelsQueryKeys,
   formatResponseTime,
   handleTestChannel,
+  extractRedirectModels,
+  parseChannelOtherSettings,
   parseChannelSettings,
+  parseModelsList,
 } from '../../lib'
 import type {
   Channel,
@@ -110,7 +114,7 @@ type ModelRow = {
   model: string
 }
 
-type TestStatus = 'idle' | 'testing' | 'success' | 'error'
+type TestStatus = 'idle' | 'testing' | 'success' | 'error' | 'skipped'
 
 type TestResult = {
   status: TestStatus
@@ -125,6 +129,7 @@ type BatchProgress = {
   completed: number
   success: number
   failed: number
+  skipped: number
 }
 
 type ChannelTestCachePatch = {
@@ -176,7 +181,7 @@ function getLatestChannelTestCachePatch(
 }
 
 // `path` is the client path an endpoint is tested on; a plugin channel offers
-// only the endpoints its plugin's routes serve.
+// the enabled relay routes and supported task protocols.
 const endpointTypeOptions: Array<{
   value: string
   label: string
@@ -382,20 +387,38 @@ function ChannelTestDialogContent({
       ? parseChannelSettings(currentRow.setting)?.task_plugin_key
       : undefined
   )
-  const relayPaths = plugin?.relayPaths
-  const endpointSelectItems = useMemo(
-    () =>
-      endpointTypeOptions
-        .filter(
-          (option) =>
-            !relayPaths || !option.path || relayPaths.includes(option.path)
-        )
-        .map((option) => ({
-          value: option.value,
-          label: t(option.label),
-        })),
-    [relayPaths, t]
-  )
+  const hasImageTasks = useMemo(() => {
+    if (!plugin?.imageGenerationModels?.length) return false
+    const images = new Set(
+      plugin.imageGenerationModels.map((name) => name.toLowerCase())
+    )
+    const models = [
+      ...currentRow.models.split(','),
+      ...extractRedirectModels(currentRow.model_mapping ?? ''),
+    ]
+    return models.some((name) => images.has(name.trim().toLowerCase()))
+  }, [plugin, currentRow.models, currentRow.model_mapping])
+  const endpointSelectItems = useMemo(() => {
+    const toggles = parseChannelOtherSettings(
+      currentRow.settings
+    )?.plugin_routes
+    const paths =
+      plugin?.relayRoutes
+        ?.filter((route) => toggles?.[route.key] ?? route.default_enabled)
+        .map((route) => route.incoming_path) ?? plugin?.relayPaths
+    return endpointTypeOptions
+      .filter(
+        (option) =>
+          !paths ||
+          !option.path ||
+          paths.includes(option.path) ||
+          (option.value === 'image-generation' && hasImageTasks)
+      )
+      .map((option) => ({
+        value: option.value,
+        label: t(option.label),
+      }))
+  }, [plugin, currentRow.settings, hasImageTasks, t])
 
   const dismissBatchProgressToast = useCallback(() => {
     if (batchProgressToastIdRef.current === null) return
@@ -405,8 +428,7 @@ function ChannelTestDialogContent({
   }, [])
 
   useEffect(() => {
-    if (!batchProgress) {
-      dismissBatchProgressToast()
+    if (!batchProgress || batchProgress.completed === batchProgress.total) {
       return
     }
 
@@ -424,9 +446,11 @@ function ChannelTestDialogContent({
 
     batchProgressToastIdRef.current = toast.loading(title, {
       id: batchProgressToastIdRef.current ?? undefined,
-      description: `${completedText} · ${resultText}`,
+      description: batchProgress.skipped
+        ? `${completedText} · ${resultText} · ${t('Skipped ({{total}})', { total: batchProgress.skipped })}`
+        : `${completedText} · ${resultText}`,
     })
-  }, [batchProgress, dismissBatchProgressToast, isBatchStopRequested, t])
+  }, [batchProgress, isBatchStopRequested, t])
 
   useEffect(() => dismissBatchProgressToast, [dismissBatchProgressToast])
 
@@ -451,14 +475,19 @@ function ChannelTestDialogContent({
   const streamDisabled = STREAM_INCOMPATIBLE_ENDPOINTS.has(endpointType)
   const effectiveStreamTest = !streamDisabled && isStreamTest
 
-  const handleEndpointTypeChange = useCallback((value: string | null) => {
-    if (value === null) return
+  const handleEndpointTypeChange = useCallback(
+    (value: string | null) => {
+      if (value === null || value === endpointType) return
 
-    setEndpointType(value)
-    if (STREAM_INCOMPATIBLE_ENDPOINTS.has(value)) {
-      setIsStreamTest(false)
-    }
-  }, [])
+      setTestResults({})
+      setFailureDetails(null)
+      setEndpointType(value)
+      if (STREAM_INCOMPATIBLE_ENDPOINTS.has(value)) {
+        setIsStreamTest(false)
+      }
+    },
+    [endpointType]
+  )
 
   const handleSearchTermChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -471,20 +500,14 @@ function ChannelTestDialogContent({
   )
 
   const modelsValue = currentRow.models
-  const defaultTestModel = currentRow.test_model?.trim()
-
-  const baseModels = useMemo(() => {
-    if (!modelsValue) return []
-    return modelsValue
-      .split(',')
-      .map((model) => model.trim())
-      .filter(Boolean)
-  }, [modelsValue])
+  const baseModels = useMemo(() => parseModelsList(modelsValue), [modelsValue])
 
   const models = useMemo(
     () => baseModels.filter((model) => !removedModels.has(model)),
     [baseModels, removedModels]
   )
+
+  const defaultTestModel = currentRow.test_model?.trim() || models[0]
 
   const successModels = useMemo(
     () => models.filter((model) => testResults[model]?.status === 'success'),
@@ -606,6 +629,9 @@ function ChannelTestDialogContent({
               error,
               errorCode,
             }
+            if (errorCode === UNSUPPORTED_CHANNEL_TEST) {
+              finalResult.status = 'skipped'
+            }
             updateTestResult(model, finalResult)
           }
         )
@@ -662,6 +688,7 @@ function ChannelTestDialogContent({
         completed: 0,
         success: 0,
         failed: 0,
+        skipped: 0,
       })
 
       let resultPatch: ChannelTestCachePatch | undefined
@@ -669,6 +696,7 @@ function ChannelTestDialogContent({
       let completedCount = 0
       let successCount = 0
       let failedCount = 0
+      let skippedCount = 0
 
       try {
         const createFallbackResult = (error?: unknown): TestResult => ({
@@ -682,14 +710,18 @@ function ChannelTestDialogContent({
           completedCount += 1
           if (result.status === 'success') {
             successCount += 1
+          } else if (result.status === 'skipped') {
+            skippedCount += 1
+          } else {
+            failedCount += 1
           }
-          failedCount = completedCount - successCount
 
           setBatchProgress({
             total: uniqueModels.length,
             completed: completedCount,
             success: successCount,
             failed: failedCount,
+            skipped: skippedCount,
           })
         }
 
@@ -739,7 +771,13 @@ function ChannelTestDialogContent({
         const stopped =
           batchStopRequestedRef.current && completedCount < uniqueModels.length
 
-        dismissBatchProgressToast()
+        // Replace the loading notification in place. A fast batch can finish
+        // before the toast has mounted, when dismissing it has no effect.
+        const resultToast = {
+          id: batchProgressToastIdRef.current ?? undefined,
+          description: null,
+        }
+        batchProgressToastIdRef.current = null
         if (stopped) {
           toast.info(
             t(
@@ -750,7 +788,18 @@ function ChannelTestDialogContent({
                 success: successCount,
                 failed: failedCount,
               }
-            )
+            ),
+            resultToast
+          )
+        } else if (skippedCount > 0) {
+          const notify = failedCount ? toast.error : toast.info
+          notify(
+            t('{{success}} succeeded, {{failed}} failed, {{skipped}} skipped', {
+              success: successCount,
+              failed: failedCount,
+              skipped: skippedCount,
+            }),
+            resultToast
           )
         } else if (failedCount > 0) {
           toast.error(
@@ -760,13 +809,15 @@ function ChannelTestDialogContent({
                 success: successCount,
                 failed: failedCount,
               }
-            )
+            ),
+            resultToast
           )
         } else {
           toast.success(
             t('Batch test completed: {{count}} succeeded', {
               count: successCount,
-            })
+            }),
+            resultToast
           )
         }
       } finally {
@@ -778,13 +829,7 @@ function ChannelTestDialogContent({
         refreshChannelLists(resultPatch)
       }
     },
-    [
-      dismissBatchProgressToast,
-      refreshChannelLists,
-      t,
-      testSingleModel,
-      updateTestResult,
-    ]
+    [refreshChannelLists, t, testSingleModel, updateTestResult]
   )
 
   const handleSelectSuccessfulModels = useCallback(() => {
@@ -798,9 +843,7 @@ function ChannelTestDialogContent({
   }, [successModels])
 
   const handleDeleteFailedModels = useCallback(async () => {
-    const failed = models.filter(
-      (model) => testResults[model]?.status === 'error'
-    )
+    const failed = failedModels
     if (!failed.length) {
       setIsDeleteFailedDialogOpen(false)
       return
@@ -843,7 +886,7 @@ function ChannelTestDialogContent({
     } finally {
       setIsDeletingFailed(false)
     }
-  }, [currentRow.id, models, refreshChannelLists, t, testResults])
+  }, [currentRow.id, failedModels, models, refreshChannelLists, t])
 
   const handleClose = useCallback(() => {
     resetState()
@@ -906,7 +949,7 @@ function ChannelTestDialogContent({
               </span>
               {isDefault && (
                 <StatusBadge
-                  label={t('Default')}
+                  label={t('Test Model')}
                   variant='info'
                   size='sm'
                   copyable={false}
@@ -1030,13 +1073,19 @@ function ChannelTestDialogContent({
                 value={endpointType}
                 onValueChange={handleEndpointTypeChange}
                 id='endpoint-type'
+                disabled={isAnyTesting}
                 className='w-full min-w-0'
                 placeholder={t('Auto detect (default)')}
               />
               <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Override the endpoint used for testing. Leave empty to auto detect.'
-                )}
+                {hasImageTasks &&
+                (endpointType === 'auto' || endpointType === 'image-generation')
+                  ? t(
+                      'Auto detect tests each model on its supported endpoint. Image tests generate one image and may incur provider charges.'
+                    )
+                  : t(
+                      'Override the endpoint used for testing. Leave empty to auto detect.'
+                    )}
               </p>
             </div>
             <div className='grid gap-2'>
@@ -1216,6 +1265,12 @@ function TestStatusCell({ result }: { result?: TestResult }) {
   if (result.status === 'success') {
     return (
       <StatusBadge label={t('Success')} variant='success' copyable={false} />
+    )
+  }
+
+  if (result.status === 'skipped') {
+    return (
+      <StatusBadge label={t('Skipped')} variant='neutral' copyable={false} />
     )
   }
 
