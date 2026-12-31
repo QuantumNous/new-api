@@ -113,13 +113,18 @@ export function SubscriptionPlansCard({
     useState('subscription_first')
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [now, setNow] = useState(() => Date.now() / 1000)
 
   const [purchaseOpen, setPurchaseOpen] = useState(false)
   const [selectedPlan, setSelectedPlan] = useState<PlanRecord | null>(null)
 
-  const enableStripe = !!topupInfo?.enable_stripe_topup
-  const enableCreem = !!topupInfo?.enable_creem_topup
-  const enableWaffoPancake = !!topupInfo?.enable_waffo_pancake_topup
+  const enableStripe =
+    topupInfo?.enable_stripe_subscription ?? topupInfo?.enable_stripe_topup
+  const enableCreem =
+    topupInfo?.enable_creem_subscription ?? topupInfo?.enable_creem_topup
+  const enableWaffoPancake =
+    topupInfo?.enable_waffo_pancake_subscription ??
+    topupInfo?.enable_waffo_pancake_topup
   const enableOnlineTopUp = !!topupInfo?.enable_online_topup
   const epayMethods = useMemo(
     () => getEpayMethods(topupInfo?.pay_methods),
@@ -145,6 +150,7 @@ export function SubscriptionPlansCard({
         setBillingPreference(
           res.data.billing_preference || 'subscription_first'
         )
+        setNow(Date.now() / 1000)
         setActiveSubscriptions(res.data.subscriptions || [])
         setAllSubscriptions(res.data.all_subscriptions || [])
       }
@@ -198,6 +204,12 @@ export function SubscriptionPlansCard({
     billingPreference === 'subscription_first' ||
     billingPreference === 'subscription_only'
 
+  useEffect(() => {
+    if (!hasActive) return
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 60_000)
+    return () => window.clearInterval(timer)
+  }, [hasActive])
+
   const planPurchaseCountMap = useMemo(() => {
     const map = new Map<number, number>()
     for (const sub of allSubscriptions) {
@@ -225,7 +237,6 @@ export function SubscriptionPlansCard({
   const getRemainingDays = (sub: UserSubscriptionRecord) => {
     const endTime = sub?.subscription?.end_time || 0
     if (!endTime) return 0
-    const now = Date.now() / 1000
     return Math.max(0, Math.ceil((endTime - now) / 86400))
   }
 
@@ -408,7 +419,6 @@ export function SubscriptionPlansCard({
                     planTitleMap.get(subscription?.plan_id) || ''
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
-                  const now = Date.now() / 1000
                   const isExpired = (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
                   const isActive =

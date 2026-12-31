@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v81/webhook"
+	"gorm.io/gorm"
 )
 
 func confirmPaymentComplianceForTest(t *testing.T) {
@@ -38,50 +40,64 @@ func confirmPaymentComplianceForTest(t *testing.T) {
 	paymentSetting.ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
 }
 
-func TestStripeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
+func TestSubscriptionPaymentAvailability(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
-	originalAPISecret := setting.StripeApiSecret
-	originalWebhookSecret := setting.StripeWebhookSecret
-	originalPriceID := setting.StripePriceId
+	key, secret, price := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	api, hook, products := setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts
+	merchant, private, store, product := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID
 	t.Cleanup(func() {
-		setting.StripeApiSecret = originalAPISecret
-		setting.StripeWebhookSecret = originalWebhookSecret
-		setting.StripePriceId = originalPriceID
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = key, secret, price
+		setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts = api, hook, products
+		setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID = merchant, private, store, product
 	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_local", "whsec_fixture", ""
+	setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts = "api_local", "secret", "[]"
+	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "merchant", "private"
+	setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID = "store", ""
+	info := func() map[string]any {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+		GetTopUpInfo(c)
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+		return result.Data
+	}
+	methods := []string{"stripe", "creem", "waffo_pancake"}
+	check := func(topUp, subscription, webhook bool) {
+		t.Helper()
+		data := info()
+		for _, method := range methods {
+			assert.Equal(t, topUp, data["enable_"+method+"_topup"], method)
+			assert.Equal(t, subscription, data["enable_"+method+"_subscription"], method)
+		}
+		assert.Equal(t, webhook, isStripeWebhookEnabled(), "stripe")
+		assert.Equal(t, webhook, isCreemWebhookEnabled(), "creem")
+		assert.Equal(t, webhook, isWaffoPancakeWebhookEnabled(), "pancake")
+	}
+	check(false, true, true)
 
-	setting.StripeWebhookSecret = ""
-	setting.StripeApiSecret = "sk_test_123"
-	setting.StripePriceId = "price_123"
-	require.False(t, isStripeWebhookEnabled())
+	setting.StripePriceId = "price_wallet"
+	setting.CreemProducts = `[{"productId":"wallet","quota":123}]`
+	setting.WaffoPancakeProductID = "wallet"
+	check(true, true, true)
 
-	setting.StripeWebhookSecret = "whsec_test"
-	require.True(t, isStripeWebhookEnabled())
+	operation_setting.GetPaymentSetting().ComplianceConfirmed = false
+	check(false, false, false)
+	operation_setting.GetPaymentSetting().ComplianceConfirmed = true
 
-	setting.StripePriceId = ""
-	require.False(t, isStripeWebhookEnabled())
-}
+	// Removing checkout credentials stops new orders. Existing orders can
+	// still be fulfilled while their callback verification is configured.
+	setting.StripeApiSecret, setting.CreemApiKey, setting.WaffoPancakeMerchantID = "", "", ""
+	check(false, false, true)
+	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "merchant", ""
+	check(false, false, true)
 
-func TestCreemWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalAPIKey := setting.CreemApiKey
-	originalProducts := setting.CreemProducts
-	originalWebhookSecret := setting.CreemWebhookSecret
-	t.Cleanup(func() {
-		setting.CreemApiKey = originalAPIKey
-		setting.CreemProducts = originalProducts
-		setting.CreemWebhookSecret = originalWebhookSecret
-	})
-
-	setting.CreemWebhookSecret = ""
-	setting.CreemApiKey = "creem_api_key"
-	setting.CreemProducts = `[{"productId":"prod_123"}]`
-	require.False(t, isCreemWebhookEnabled())
-
-	setting.CreemWebhookSecret = "creem_secret"
-	require.True(t, isCreemWebhookEnabled())
-
-	setting.CreemProducts = "[]"
-	require.False(t, isCreemWebhookEnabled())
+	setting.StripeApiSecret, setting.CreemApiKey, setting.WaffoPancakePrivateKey = "sk_test_local", "api_local", "private"
+	setting.StripeWebhookSecret, setting.CreemWebhookSecret, setting.WaffoPancakeStoreID = " ", " ", " "
+	check(false, false, false)
 }
 
 func TestWaffoWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
@@ -127,36 +143,6 @@ func TestWaffoWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 
 	setting.WaffoSandboxApiKey = "sandbox_api"
 	require.True(t, isWaffoWebhookEnabled())
-}
-
-func TestWaffoPancakeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalMerchantID := setting.WaffoPancakeMerchantID
-	originalPrivateKey := setting.WaffoPancakePrivateKey
-	originalProductID := setting.WaffoPancakeProductID
-	t.Cleanup(func() {
-		setting.WaffoPancakeMerchantID = originalMerchantID
-		setting.WaffoPancakePrivateKey = originalPrivateKey
-		setting.WaffoPancakeProductID = originalProductID
-	})
-
-	// Presence of all three credentials enables the gateway. Webhook public
-	// keys are bundled in the SDK and there is no separate Enabled toggle —
-	// clear any of the three fields to disable.
-	setting.WaffoPancakeMerchantID = ""
-	setting.WaffoPancakePrivateKey = "private"
-	setting.WaffoPancakeProductID = "product"
-	require.False(t, isWaffoPancakeWebhookEnabled())
-
-	setting.WaffoPancakeMerchantID = "merchant"
-	require.True(t, isWaffoPancakeWebhookEnabled())
-
-	setting.WaffoPancakeProductID = ""
-	require.False(t, isWaffoPancakeWebhookEnabled())
-
-	setting.WaffoPancakeProductID = "product"
-	setting.WaffoPancakePrivateKey = ""
-	require.False(t, isWaffoPancakeWebhookEnabled())
 }
 
 func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
@@ -579,6 +565,7 @@ func TestStripePaidWebhookRetries(t *testing.T) {
 	require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", u.Id, model.LogTypeTopup).Count(&logs).Error)
 	assert.Equal(t, int64(1), logs)
 
+	setting.StripePriceId = "" // The subscription uses its own Price.
 	sub := model.SubscriptionOrder{UserId: u.Id, PlanId: plan.Id, TradeNo: stripeTradeNo("cs_plan"), Money: 2, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
 	require.NoError(t, sub.Insert())
 	require.NoError(t, db.Exec("CREATE TRIGGER fail_plan BEFORE INSERT ON user_subscriptions BEGIN SELECT RAISE(ABORT, 'activation failed'); END").Error)
@@ -588,6 +575,61 @@ func TestStripePaidWebhookRetries(t *testing.T) {
 	require.NoError(t, db.Exec("DROP TRIGGER fail_plan").Error)
 	for range 2 {
 		assert.Equal(t, http.StatusOK, deliver("cs_plan", asyncPaid, "paid", true))
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ? AND plan_id = ?", u.Id, plan.Id).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+}
+
+func TestCreemCheckoutAndSubscriptionWebhook(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	key, secret, products, testMode := setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts, setting.CreemTestMode
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts, setting.CreemTestMode = key, secret, products, testMode
+		_ = model.PurgeSubscriptionPlanCache()
+	})
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}))
+	u := model.User{Username: "creem-fixture", Quota: 7}
+	require.NoError(t, db.Create(&u).Error)
+	plan := model.SubscriptionPlan{Title: "Plan", Enabled: true, PriceAmount: 2, CreemProductId: "plan", DurationUnit: "day", DurationValue: 1}
+	require.NoError(t, db.Create(&plan).Error)
+	_ = model.PurgeSubscriptionPlanCache()
+	setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemTestMode = "fixture", "", false
+	setting.CreemProducts = `[{"productId":"wallet","price":2,"currency":"USD","quota":10000}]`
+	// Stop an unsafe checkout before any real HTTP call.
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:creem_no_checkout", func(tx *gorm.DB) { tx.AddError(errors.New("unexpected order insert")) }))
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("id", u.Id)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/creem/pay", strings.NewReader(`{"payment_method":"creem","product_id":"wallet"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	RequestCreemPay(c)
+	require.NoError(t, db.Callback().Create().Remove("test:creem_no_checkout"))
+	assert.Contains(t, w.Body.String(), "Creem webhook is not configured")
+	setting.CreemWebhookSecret, setting.CreemProducts = "local_secret", "[]"
+	order := model.SubscriptionOrder{UserId: u.Id, PlanId: plan.Id, Money: 2, TradeNo: "plan-order", PaymentProvider: model.PaymentProviderCreem, PaymentMethod: model.PaymentMethodCreem, Status: common.TopUpStatusPending}
+	require.NoError(t, order.Insert())
+	const body = `{"eventType":"checkout.completed","object":{"request_id":"plan-order","order":{"status":"paid"}}}`
+	deliver := func(signature string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/creem/webhook", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set(CreemSignatureHeader, signature)
+		CreemWebhook(c)
+		c.Writer.WriteHeaderNow()
+		return w.Code
+	}
+	assert.Equal(t, http.StatusUnauthorized, deliver("invalid"))
+	require.NoError(t, db.First(&order, order.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, order.Status)
+	for range 2 {
+		assert.Equal(t, http.StatusOK, deliver(generateCreemSignature(body, setting.CreemWebhookSecret)))
 	}
 	var count int64
 	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ? AND plan_id = ?", u.Id, plan.Id).Count(&count).Error)

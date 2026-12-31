@@ -8,7 +8,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v81"
 )
@@ -37,16 +36,16 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		common.ApiErrorT(c, "Subscription plan is not enabled")
 		return
 	}
-	if plan.StripePriceId == "" {
+	if strings.TrimSpace(plan.StripePriceId) == "" {
 		common.ApiErrorT(c, "StripePriceId is not configured for this plan")
 		return
 	}
-	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
-		common.ApiErrorT(c, "Stripe is not configured or key is invalid")
+	if !isStripeWebhookEnabled() {
+		common.ApiErrorT(c, "Stripe webhook is not configured")
 		return
 	}
-	if setting.StripeWebhookSecret == "" {
-		common.ApiErrorT(c, "Stripe webhook is not configured")
+	if !isStripeCheckoutEnabled() {
+		common.ApiErrorT(c, "Stripe is not configured or key is invalid")
 		return
 	}
 
