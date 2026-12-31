@@ -2,11 +2,15 @@ package model
 
 import (
 	"context"
+	"math"
+	"net/http/httptest"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,47 +30,213 @@ func seedFlowLookupData(t *testing.T) {
 }
 
 func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
+	for _, dialect := range []struct{ name, env string }{
+		{"sqlite", ""}, {"mysql", "TEST_DASHBOARD_MYSQL_DSN"}, {"postgres", "TEST_DASHBOARD_POSTGRES_DSN"},
+	} {
+		t.Run(dialect.name, func(t *testing.T) {
+			if dialect.env == "" {
+				truncateTables(t)
+			} else {
+				if os.Getenv(dialect.env) == "" {
+					t.Skip("isolated dashboard database is not configured")
+				}
+				db, dbType, err := chooseDB(dialect.env, false)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, closeDB(db)) })
+				prev, prevType := DB, common.MainDatabaseType()
+				common.SetMainDatabaseType(dbType)
+				initCol()
+				t.Cleanup(func() {
+					DB = prev
+					common.SetMainDatabaseType(prevType)
+					initCol()
+				})
+				require.NoError(t, db.AutoMigrate(&QuotaData{}, &Token{}, &Channel{}))
+				DB = db.Begin()
+				require.NoError(t, DB.Error)
+				t.Cleanup(func() { require.NoError(t, DB.Rollback().Error) })
+			}
+			checkDashboardQuotaTotals(t)
+			checkDashboardCacheRateCounters(t)
+		})
+	}
+}
+
+func setupDashboardCounters(t *testing.T) {
+	t.Helper()
+	enabled := common.DataExportEnabled
+	common.DataExportEnabled = true
+	CacheQuotaDataLock.Lock()
+	previous := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = previous
+		CacheQuotaDataLock.Unlock()
+		common.DataExportEnabled = enabled
+	})
+}
+
+func checkDashboardCacheRateCounters(t *testing.T) {
+	t.Helper()
+	setupDashboardCounters(t)
+
+	// During an upgrade, new requests can update an existing hourly row.
+	seedFlowQuotaData(t, QuotaData{
+		UserID: 1, Username: "alice", ModelName: "cached", CreatedAt: 7200,
+		UseGroup: "vip", Count: 1, CacheReadTokens: 190, TokenUsed: 220,
+	})
+	params := QuotaDataLogParams{
+		UserID: 1, Username: "alice", ModelName: "cached", CreatedAt: 7230,
+		UseGroup: "vip", TokenUsed: 160, InputTokens: 100, CacheReadTokens: 40,
+	}
+	LogQuotaData(params)
+	params.InputTokens, params.CacheReadTokens, params.TokenUsed = 300, 0, 310
+	LogQuotaData(params)
+	saveQuotaDataCache(t.Context())
+	params.CreatedAt, params.InputTokens, params.CacheReadTokens = 7350, 10, 5
+	LogQuotaData(params)
+	saveQuotaDataCache(t.Context())
+	params.ModelName = "second"
+	LogQuotaData(params)
+	saveQuotaDataCache(t.Context())
+
+	personal, err := GetQuotaDataByUserId(1, 7200, 7200)
+	require.NoError(t, err)
+	require.Len(t, personal, 2)
+	all, err := GetAllQuotaDates(7200, 7200, "alice")
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	for _, rows := range [][]*QuotaData{personal, all} {
+		for _, row := range rows {
+			if row.ModelName == "second" {
+				assert.Equal(t, int64(10), row.InputTokens)
+				assert.Equal(t, int64(5), row.CacheRateReadTokens)
+			} else {
+				assert.Equal(t, "cached", row.ModelName)
+				assert.Equal(t, 4, row.Count)
+				assert.Equal(t, int64(235), row.CacheReadTokens)
+				assert.Equal(t, int64(410), row.InputTokens)
+				assert.Equal(t, int64(45), row.CacheRateReadTokens)
+			}
+		}
+	}
+	users, err := GetQuotaDataGroupByUser(7200, 7200)
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	assert.Equal(t, int64(420), users[0].InputTokens)
+	assert.Equal(t, int64(50), users[0].CacheRateReadTokens)
+	flow, err := GetFlowQuotaData(7200, 7200, "", 1, common.RoleCommonUser)
+	require.NoError(t, err)
+	require.Len(t, flow, 2)
+	for _, row := range flow {
+		if row.ModelName == "cached" {
+			assert.Equal(t, int64(410), row.InputTokens)
+			assert.Equal(t, int64(45), row.CacheRateReadTokens)
+		}
+	}
+}
+
+func TestDashboardInputTokens(t *testing.T) {
 	truncateTables(t)
+	setupDashboardCounters(t)
+	logging := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = logging })
+	require.NoError(t, DB.Create(&User{Id: 44, Username: "analyst"}).Error)
+	for _, tc := range []struct {
+		name                          string
+		prompt, output, read, written int
+		separate                      bool
+		normalized                    int
+		want                          int64
+	}{
+		{"inclusive prompt", 100, 36, 20, 5, false, 0, 100},
+		{"uncached prompt", 80, 36, 0, 0, false, 0, 80},
+		{"separate cache", 10, 36, 70, 20, true, 0, 100},
+		{"fully cached", 0, 36, 80, 0, true, 0, 80},
+		{"normalized input", 10, 36, 70, 20, true, 120, 120},
+		{"invalid read", 20, 36, 21, 0, false, 0, 0},
+		{"invalid prompt", -5, 36, 1, 0, false, 0, 0},
+		{"overflow", math.MaxInt, 0, 40, 5, true, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Set("username", "analyst")
+			other := NewLogOther()
+			other.SetPublic("cache_tokens", tc.read)
+			other.SetPublic("cache_write_tokens", tc.written)
+			if tc.normalized > 0 {
+				other.SetPublic("input_tokens_total", tc.normalized)
+			}
+			RecordConsumeLog(ctx, 44, RecordConsumeLogParams{
+				ModelName: tc.name, PromptTokens: tc.prompt, PromptExcludesCache: tc.separate,
+				CompletionTokens: tc.output, Other: other,
+			})
+			saveQuotaDataCache(t.Context())
+			var row QuotaData
+			require.NoError(t, DB.Where("model_name = ?", tc.name).First(&row).Error)
+			assert.Equal(t, tc.want, row.InputTokens)
+			assert.Equal(t, tc.prompt+tc.output, row.TokenUsed)
+			assert.Equal(t, int64(tc.read), row.CacheReadTokens)
+			if tc.want == 0 {
+				assert.Zero(t, row.CacheRateReadTokens)
+			} else {
+				assert.Equal(t, int64(tc.read), row.CacheRateReadTokens)
+			}
+		})
+	}
+}
+
+func checkDashboardQuotaTotals(t *testing.T) {
+	t.Helper()
 	seedFlowLookupData(t)
 
 	seedFlowQuotaData(t, QuotaData{
-		UserID:    1,
-		Username:  "alice",
-		NodeName:  "node-a",
-		TokenID:   11,
-		UseGroup:  "vip",
-		ModelName: "gpt-a",
-		ChannelID: 1,
-		CreatedAt: 1000,
-		Count:     2,
-		Quota:     100,
-		TokenUsed: 40,
+		UserID:              1,
+		Username:            "alice",
+		NodeName:            "node-a",
+		TokenID:             11,
+		UseGroup:            "vip",
+		ModelName:           "gpt-a",
+		ChannelID:           1,
+		CreatedAt:           1000,
+		Count:               2,
+		Quota:               100,
+		TokenUsed:           40,
+		CacheReadTokens:     12,
+		CacheCreationTokens: 2,
 	})
 	seedFlowQuotaData(t, QuotaData{
-		UserID:    1,
-		Username:  "alice",
-		NodeName:  "node-a",
-		TokenID:   11,
-		UseGroup:  "vip",
-		ModelName: "gpt-a",
-		ChannelID: 1,
-		CreatedAt: 1100,
-		Count:     1,
-		Quota:     50,
-		TokenUsed: 20,
+		UserID:              1,
+		Username:            "alice",
+		NodeName:            "node-a",
+		TokenID:             11,
+		UseGroup:            "vip",
+		ModelName:           "gpt-a",
+		ChannelID:           1,
+		CreatedAt:           1000,
+		Count:               1,
+		Quota:               50,
+		TokenUsed:           20,
+		CacheReadTokens:     3,
+		CacheCreationTokens: 4,
 	})
 	seedFlowQuotaData(t, QuotaData{
-		UserID:    1,
-		Username:  "alice",
-		NodeName:  "node-a",
-		TokenID:   11,
-		UseGroup:  "vip",
-		ModelName: "gpt-a",
-		ChannelID: 2,
-		CreatedAt: 1200,
-		Count:     1,
-		Quota:     25,
-		TokenUsed: 10,
+		UserID:              1,
+		Username:            "alice",
+		NodeName:            "node-a",
+		TokenID:             11,
+		UseGroup:            "vip",
+		ModelName:           "gpt-a",
+		ChannelID:           2,
+		CreatedAt:           1200,
+		Count:               1,
+		Quota:               25,
+		TokenUsed:           10,
+		CacheReadTokens:     8,
+		CacheCreationTokens: 1,
 	})
 	seedFlowQuotaData(t, QuotaData{
 		UserID:    2,
@@ -91,24 +261,43 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 		TokenUsed: 999,
 	})
 
+	all, err := GetAllQuotaDates(1000, 1000, "")
+	require.NoError(t, err)
+	filtered, err := GetAllQuotaDates(1000, 1000, "alice")
+	require.NoError(t, err)
+	personal, err := GetQuotaDataByUserId(1, 1000, 1000)
+	require.NoError(t, err)
+	users, err := GetQuotaDataGroupByUser(1000, 1000)
+	require.NoError(t, err)
+	for _, rows := range [][]*QuotaData{all, filtered, personal, users} {
+		require.Len(t, rows, 1)
+		assert.Equal(t, 3, rows[0].Count)
+		assert.Equal(t, 150, rows[0].Quota)
+		assert.Equal(t, 60, rows[0].TokenUsed)
+		assert.Equal(t, int64(15), rows[0].CacheReadTokens)
+		assert.Equal(t, int64(6), rows[0].CacheCreationTokens)
+	}
+
 	rootRows, err := GetFlowQuotaData(900, 2000, "", 0, common.RoleRootUser)
 	require.NoError(t, err)
 	require.Len(t, rootRows, 3)
 	// Token 11 was soft-deleted, so its name is intentionally left empty for the
 	// frontend to render a localized "deleted (id)" label instead.
 	require.Equal(t, FlowQuotaData{
-		UserID:      1,
-		Username:    "alice",
-		NodeName:    "node-a",
-		TokenID:     11,
-		TokenName:   "",
-		UseGroup:    "vip",
-		ChannelID:   1,
-		ChannelName: "east",
-		ModelName:   "gpt-a",
-		TokenUsed:   60,
-		Count:       3,
-		Quota:       150,
+		UserID:              1,
+		Username:            "alice",
+		NodeName:            "node-a",
+		TokenID:             11,
+		TokenName:           "",
+		UseGroup:            "vip",
+		ChannelID:           1,
+		ChannelName:         "east",
+		ModelName:           "gpt-a",
+		TokenUsed:           60,
+		CacheReadTokens:     15,
+		CacheCreationTokens: 6,
+		Count:               3,
+		Quota:               150,
 	}, *rootRows[0])
 	// A token that still exists resolves to its current name.
 	require.Equal(t, 22, rootRows[1].TokenID)
@@ -124,6 +313,8 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	require.Equal(t, "vip", adminRows[0].UseGroup)
 	require.Equal(t, "east", adminRows[0].ChannelName)
 	require.Equal(t, 150, adminRows[0].Quota)
+	assert.Equal(t, int64(15), adminRows[0].CacheReadTokens)
+	assert.Equal(t, int64(6), adminRows[0].CacheCreationTokens)
 
 	selfRows, err := GetFlowQuotaData(900, 2000, "", 1, common.RoleCommonUser)
 	require.NoError(t, err)
@@ -134,6 +325,8 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	require.Empty(t, selfRows[0].TokenName)
 	require.Equal(t, "vip", selfRows[0].UseGroup)
 	require.Equal(t, 175, selfRows[0].Quota)
+	assert.Equal(t, int64(23), selfRows[0].CacheReadTokens)
+	assert.Equal(t, int64(7), selfRows[0].CacheCreationTokens)
 }
 
 func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {

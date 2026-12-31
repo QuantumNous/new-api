@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -342,6 +343,31 @@ type RecordConsumeLogParams struct {
 	IsStream         bool              `json:"is_stream"`
 	Group            string            `json:"group"`
 	Other            *LogOther         `json:"other"`
+
+	// Analytics only. The relay knows whether the reported prompt excludes cache.
+	PromptExcludesCache bool `json:"-"`
+}
+
+// dashboardInputTokens normalizes the input denominator for analytics only.
+// OpenAI and Gemini include cache in the prompt. Anthropic and older Claude
+// conversions with split writes report ordinary input, reads and writes separately.
+func dashboardInputTokens(prompt, read, written, normalized int, promptExcludesCache bool) int64 {
+	if prompt < 0 || read < 0 || written < 0 {
+		return 0
+	}
+	total := int64(prompt)
+	if normalized > 0 {
+		total = int64(normalized)
+	} else if promptExcludesCache {
+		if total > math.MaxInt64-int64(read)-int64(written) {
+			return 0
+		}
+		total += int64(read) + int64(written)
+	}
+	if total < int64(read) {
+		return 0
+	}
+	return total
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
@@ -397,13 +423,14 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
 	if common.DataExportEnabled {
-		var cacheReadTokens, cacheCreationTokens int
+		var metadata map[string]any
 		if other != nil {
-			cacheReadTokens, _ = other.public["cache_tokens"].(int)
-			// The settlement path already normalizes the cache creation total.
-			// Do not add the 5m/1h breakdown again or infer tokens from prices.
-			cacheCreationTokens, _ = other.public["cache_write_tokens"].(int)
+			metadata = other.public
 		}
+		cacheReadTokens, _ := metadata["cache_tokens"].(int)
+		normalized, _ := metadata["input_tokens_total"].(int)
+		// Settlement already normalizes the write total, including the 5m/1h breakdown.
+		cacheCreationTokens, _ := metadata["cache_write_tokens"].(int)
 		LogQuotaData(QuotaDataLogParams{
 			UserID:              userId,
 			Username:            username,
@@ -411,6 +438,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			Quota:               params.Quota,
 			CreatedAt:           createdAt,
 			TokenUsed:           params.PromptTokens + params.CompletionTokens,
+			InputTokens:         dashboardInputTokens(params.PromptTokens, cacheReadTokens, cacheCreationTokens, normalized, params.PromptExcludesCache),
 			CacheReadTokens:     int64(cacheReadTokens),
 			CacheCreationTokens: int64(cacheCreationTokens),
 			UseGroup:            params.Group,
