@@ -1213,7 +1213,7 @@
     "Channels and groups": "Каналы и группы",
     "Channels deleted successfully": "Каналы успешно удалены",
     "Channels must also enable Auto Ban before automatic disabling can take effect.": "Для применения правил автоотключение также должно быть включено у самого канала.",
-    "Channels not restored": "Неактивированные каналы",
+    "Channels not restored": "Невосстановленные каналы",
     "Channels only": "Только каналы",
     "Channels that add it": "Каналы, где он добавлен",
     "Channels that use this plugin stop working after it is deleted or turned off.": "Каналы с этим плагином перестанут работать после его удаления или отключения.",

@@ -327,23 +327,26 @@ func runSystemTaskScheduler() {
 		if latest != nil && (latest.Status == model.SystemTaskStatusPending || latest.Status == model.SystemTaskStatusRunning) {
 			continue
 		}
-		var payload any
+		var createErr error
 		switch handler := scheduled.(type) {
 		case plannedSystemTaskHandler:
-			var due bool
-			payload, due = handler.NextRun(latest, now)
+			payload, due := handler.NextRun(latest, now)
 			if !due {
 				continue
+			}
+			createErr = model.CreatePlannedSystemTask(handler.Type(), payload, latest)
+			if errors.Is(createErr, model.ErrSystemTaskPlanStale) {
+				continue // replan from the newer run on the next pass
 			}
 		case ScheduledSystemTaskHandler:
 			if latest != nil && now-latest.UpdatedAt < int64(handler.Interval().Seconds()) {
 				continue
 			}
-			payload = handler.NewPayload()
+			_, createErr = model.CreateSystemTask(handler.Type(), handler.NewPayload(), nil)
 		default:
 			continue
 		}
-		if _, err := model.CreateSystemTask(scheduled.Type(), payload, nil); err != nil {
+		if createErr != nil {
 			activeTask, activeErr := model.GetActiveSystemTask(scheduled.Type())
 			if activeErr == nil && activeTask != nil {
 				continue
@@ -351,7 +354,7 @@ func runSystemTaskScheduler() {
 			if activeErr != nil {
 				logger.LogWarn(context.Background(), common.LogText("system task scheduler active lookup failed: type=%s err=%v", scheduled.Type(), activeErr))
 			}
-			logger.LogWarn(context.Background(), common.LogText("system task scheduler create failed: type=%s err=%v", scheduled.Type(), err))
+			logger.LogWarn(context.Background(), common.LogText("system task scheduler create failed: type=%s err=%v", scheduled.Type(), createErr))
 			continue
 		}
 	}

@@ -30,7 +30,10 @@ const (
 	systemTaskCleanupBatchSize = 500
 )
 
-var ErrSystemTaskLockLost = errors.New("system task lock lost")
+var (
+	ErrSystemTaskLockLost  = errors.New("system task lock lost")
+	ErrSystemTaskPlanStale = errors.New("system task plan superseded by another run")
+)
 
 // SystemTask is one run of a background job, or one sync task (see
 // SyncTaskType). The (type, id) index answers "newest row of a type" without
@@ -100,6 +103,36 @@ func GenerateSystemTaskID() (string, error) {
 }
 
 func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, error) {
+	return createSystemTask(DB, taskType, payload, state)
+}
+
+// CreatePlannedSystemTask only publishes a plan based on the latest completed
+// run. A nil snapshot means the scheduler saw no previous run of this type.
+func CreatePlannedSystemTask(taskType string, payload any, latest *SystemTask) error {
+	var expectedID int64
+	if latest != nil {
+		expectedID = latest.ID
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		// Reserve the unique active key before reading history. Another run
+		// can no longer start and finish between the check and the commit.
+		task, err := createSystemTask(tx, taskType, payload, nil)
+		if err != nil {
+			return err
+		}
+		var previous SystemTask
+		if err := tx.Select("id").Where("type = ? AND id <> ?", taskType, task.ID).
+			Order("id DESC").Limit(1).Find(&previous).Error; err != nil {
+			return err
+		}
+		if previous.ID != expectedID {
+			return ErrSystemTaskPlanStale
+		}
+		return nil
+	})
+}
+
+func createSystemTask(db *gorm.DB, taskType string, payload any, state any) (*SystemTask, error) {
 	taskID, err := GenerateSystemTaskID()
 	if err != nil {
 		return nil, err
@@ -122,7 +155,7 @@ func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, err
 		State:     stateText,
 	}
 
-	if err := DB.Create(task).Error; err != nil {
+	if err := db.Create(task).Error; err != nil {
 		return nil, err
 	}
 	return task, nil
