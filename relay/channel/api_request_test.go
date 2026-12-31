@@ -2,12 +2,14 @@ package channel
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -92,7 +94,11 @@ func TestDoApiRequestAndFormRequestInheritClientCancellation(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("upstream request was not cancelled when the client request was cancelled")
 			}
-			require.Error(t, <-errCh)
+			err := <-errCh
+			require.Error(t, err)
+			var apiErr *types.NewAPIError
+			require.True(t, errors.As(err, &apiErr))
+			assert.True(t, types.IsSkipRetryError(apiErr))
 		})
 	}
 }
