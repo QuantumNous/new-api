@@ -20,6 +20,13 @@ import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
+import {
+  Popover,
+  PopoverContent,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { Progress } from '@/components/ui/progress'
 import {
   TableBody,
@@ -33,7 +40,11 @@ import type {
   SystemTaskStatus,
 } from '@/features/system-settings/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
+import {
+  formatNumber,
+  formatTimestampRelative,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { SYSTEM_TASK_TYPE_LABEL } from '../constants'
@@ -79,6 +90,78 @@ function getProgress(task: SystemTask): number | null {
   return Math.min(100, Math.max(0, progress))
 }
 
+type RecoveryFailure = {
+  channel_id: number
+  model: string
+  reason: string
+  status_code?: number
+  elapsed_ms: number
+  threshold_ms?: number
+}
+
+function ChannelRecoveryDetails(props: {
+  failures: RecoveryFailure[]
+  omitted: number
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const reasons: Record<string, string> = {
+    unsupported: t('No supported test endpoint is enabled for this model.'),
+    upstream: t('Upstream request failed'),
+    transport: t('Upstream connection failed'),
+    channel: t('Channel error'),
+    local: t('Local check failed'),
+    disabled: t('Re-enable on success is off'),
+    unchanged: t('Channel status was not updated'),
+  }
+
+  return (
+    <Popover>
+      <PopoverTrigger className='text-foreground inline-flex items-center gap-1.5 rounded-sm text-xs font-medium underline underline-offset-4 focus-visible:ring-2'>
+        {t('Not restored ({{total}})', {
+          total: formatNumber(props.failures.length + props.omitted, locale),
+        })}
+      </PopoverTrigger>
+      <PopoverContent align='end' className='w-96 max-w-[90vw]'>
+        <PopoverHeader>
+          <PopoverTitle>{t('Channels not restored')}</PopoverTitle>
+        </PopoverHeader>
+        <ul className='max-h-[50vh] divide-y overflow-y-auto text-xs'>
+          {props.failures.map((failure) => (
+            <li
+              key={failure.channel_id}
+              className='space-y-1 py-2 wrap-anywhere'
+            >
+              <div className='font-medium'>
+                #{failure.channel_id} · {failure.model}
+              </div>
+              <div className='text-muted-foreground'>
+                {failure.status_code && `HTTP ${failure.status_code} · `}
+                {failure.reason === 'slow'
+                  ? t(
+                      'Check took {{elapsed}} ms, exceeding the {{limit}} ms threshold.',
+                      {
+                        elapsed: formatNumber(failure.elapsed_ms, locale),
+                        limit: formatNumber(failure.threshold_ms, locale),
+                      }
+                    )
+                  : (reasons[failure.reason] ?? t('Request failed'))}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {props.omitted > 0 && (
+          <p className='text-muted-foreground text-xs'>
+            {t('{{total}} more channels omitted', {
+              total: formatNumber(props.omitted, locale),
+            })}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 type SystemTasksTableProps = {
   tasks: SystemTask[]
 }
@@ -111,6 +194,10 @@ export function SystemTasksTable(props: SystemTasksTableProps) {
       <TableBody>
         {props.tasks.map((task) => {
           const progress = getProgress(task)
+          const failures =
+            task.type === 'channel_test'
+              ? task.result?.recovery_failures
+              : undefined
           return (
             <TableRow key={task.task_id} className='hover:bg-muted/30'>
               <TableCell className='px-4 py-3 align-middle'>
@@ -166,7 +253,15 @@ export function SystemTasksTable(props: SystemTasksTableProps) {
                 className='text-destructive max-w-[220px] truncate py-3 pr-4 align-middle text-xs'
                 title={task.error || undefined}
               >
-                {task.error || '-'}
+                {task.error ||
+                  (Array.isArray(failures) && failures.length ? (
+                    <ChannelRecoveryDetails
+                      failures={failures}
+                      omitted={Number(task.result?.omitted_failures ?? 0)}
+                    />
+                  ) : (
+                    '-'
+                  ))}
               </TableCell>
             </TableRow>
           )

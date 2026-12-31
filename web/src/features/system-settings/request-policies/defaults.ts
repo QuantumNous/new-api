@@ -30,6 +30,7 @@ export type HealthSettings = {
   AutomaticDisableStatusCodes: string
   'monitor_setting.auto_test_channel_enabled': boolean
   'monitor_setting.auto_test_channel_minutes': number
+  'monitor_setting.channel_recovery_minutes': number
   'monitor_setting.channel_test_concurrency': number
   'monitor_setting.channel_test_mode':
     | 'scheduled_all'
@@ -51,6 +52,7 @@ export const defaultRequestPolicySettings: RequestPolicySettings = {
   AutomaticDisableStatusCodes: '401',
   'monitor_setting.auto_test_channel_enabled': false,
   'monitor_setting.auto_test_channel_minutes': 10,
+  'monitor_setting.channel_recovery_minutes': 0,
   'monitor_setting.channel_test_concurrency': 1,
   'monitor_setting.channel_test_mode': 'scheduled_all',
   'channel_affinity_setting.enabled': false,

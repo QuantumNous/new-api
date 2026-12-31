@@ -225,3 +225,27 @@ test('an unsupported plugin task is skipped and cannot be deleted as a failed mo
     'Channel tests only support synchronous image generation for task endpoints'
   )
 })
+
+test.each([
+  { configured: null, expected: 'first-model' },
+  { configured: 'other-model', expected: 'other-model' },
+])(
+  'marks $expected as the health check model when the configured value is $configured',
+  async ({ configured, expected }) => {
+    const data = {
+      ...channel(1),
+      models: 'first-model,other-model',
+      test_model: configured,
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={data} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    const row = await screen.findByRole('row', { name: new RegExp(expected) })
+    expect(within(row).getByText('Test Model')).toBeVisible()
+    expect(screen.getAllByText('Test Model')).toHaveLength(1)
+  }
+)

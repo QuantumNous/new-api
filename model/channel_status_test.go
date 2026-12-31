@@ -400,3 +400,22 @@ func TestAutoDisableOfAScheduledPluginKeyBumpsChannelsOnFollowers(t *testing.T) 
 		})
 	}
 }
+
+func TestRecoverAutoDisabledChannelKeepsConcurrentManualDisable(t *testing.T) {
+	setupChannelStatusTest(t)
+	common.MemoryCacheEnabled = true
+	channel := Channel{Name: "recovery", Key: "fixture-key", Status: common.ChannelStatusAutoDisabled, Models: "test-model", Group: "default"}
+	require.NoError(t, channel.Insert())
+	InitChannelCache()
+	// Another node changes just the status between the probe's read and write.
+	writeAfterNextChannelRead(t, channel.Id, func(*Channel) map[string]any {
+		return map[string]any{"status": common.ChannelStatusManuallyDisabled}
+	})
+	assert.False(t, RecoverAutoDisabledChannel(channel.Id, "fixture-key"))
+	stored, err := GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, stored.Status)
+	cached, err := CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	assert.NotEqual(t, common.ChannelStatusEnabled, cached.Status)
+}

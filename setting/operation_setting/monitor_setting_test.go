@@ -18,11 +18,12 @@ func TestGetMonitorSetting_ChannelTestEnabledEnvOverridesEnabledConfig(t *testin
 		AutoTestChannelMinutes: 20,
 	}
 
-	setting := GetMonitorSetting()
-
-	require.NotNil(t, setting)
+	setting := ResolveMonitorSetting()
 	assert.False(t, setting.AutoTestChannelEnabled)
+	assert.Equal(t, "CHANNEL_TEST_ENABLED", setting.EnabledBy)
+	assert.Equal(t, "CHANNEL_TEST_FREQUENCY", setting.IntervalBy)
 	assert.Equal(t, float64(5), setting.AutoTestChannelMinutes)
+	assert.Equal(t, float64(5), setting.ChannelRecoveryMinutes)
 }
 
 func TestGetMonitorSetting_ChannelTestEnabledEnvCanEnableDisabledConfig(t *testing.T) {
@@ -30,6 +31,7 @@ func TestGetMonitorSetting_ChannelTestEnabledEnvCanEnableDisabledConfig(t *testi
 	t.Cleanup(func() { monitorSetting = orig })
 
 	t.Setenv("CHANNEL_TEST_ENABLED", "true")
+	t.Setenv("CHANNEL_TEST_FREQUENCY", "")
 	monitorSetting = MonitorSetting{
 		AutoTestChannelEnabled: false,
 		AutoTestChannelMinutes: 12,
@@ -88,4 +90,23 @@ func TestValidateChannelTestConcurrency(t *testing.T) {
 	assert.Error(t, ValidateChannelTestConcurrency("0"))
 	assert.Error(t, ValidateChannelTestConcurrency("33"))
 	assert.Error(t, ValidateChannelTestConcurrency("1.5"))
+}
+
+func TestChannelTestFrequencyPreservesScopeAndStoredSettings(t *testing.T) {
+	orig := monitorSetting
+	t.Cleanup(func() { monitorSetting = orig })
+	t.Setenv("CHANNEL_TEST_FREQUENCY", "10")
+	t.Setenv("CHANNEL_TEST_ENABLED", "")
+	for _, mode := range []string{ChannelTestModeAutoBanOnly, ChannelTestModePassiveRecovery} {
+		stored := MonitorSetting{AutoTestChannelMinutes: 5, ChannelTestMode: mode, ChannelTestConcurrency: 4}
+		monitorSetting = stored
+		effective := GetMonitorSetting()
+		assert.True(t, effective.AutoTestChannelEnabled)
+		assert.Equal(t, 10.0, effective.AutoTestChannelMinutes)
+		assert.Equal(t, mode, effective.ChannelTestMode)
+		assert.Equal(t, stored, monitorSetting)
+	}
+	t.Setenv("CHANNEL_TEST_FREQUENCY", "")
+	assert.False(t, GetMonitorSetting().AutoTestChannelEnabled)
+	assert.Equal(t, 5.0, GetMonitorSetting().AutoTestChannelMinutes)
 }
