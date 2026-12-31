@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -69,5 +70,22 @@ func TestRelayClientCancellation(t *testing.T) {
 	case <-canceled:
 	case <-time.After(time.Second):
 		t.Fatal("upstream request remained active after client cancellation")
+	}
+}
+
+func TestCanceledRelayErrorPreservesViolationForSettlement(t *testing.T) {
+	for _, attempt := range []*types.NewAPIError{
+		types.NewOpenAIError(errors.New(service.CSAMViolationMarker), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest),
+		types.WithOpenAIError(types.OpenAIError{Code: string(types.ErrorCodeViolationFeeGrokCSAM), Message: "blocked"}, http.StatusBadRequest),
+	} {
+		got := canceledRelayError(context.Canceled, attempt)
+		require.Equal(t, types.ErrorCodeViolationFeeGrokCSAM, got.GetErrorCode())
+		require.True(t, types.IsSkipRetryError(got))
+	}
+	for _, attempt := range []*types.NewAPIError{nil, types.NewError(io.ErrUnexpectedEOF, types.ErrorCodeDoRequestFailed)} {
+		got := canceledRelayError(context.Canceled, attempt)
+		require.ErrorIs(t, got, context.Canceled)
+		require.Equal(t, http.StatusRequestTimeout, got.StatusCode)
+		require.True(t, types.IsSkipRetryError(got))
 	}
 }

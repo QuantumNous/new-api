@@ -46,6 +46,18 @@ func getScannerBufferSize() int {
 	return DefaultMaxScannerBufferSize
 }
 
+func recordScannerEnd(c *gin.Context, status *relaycommon.StreamStatus, scanErr error) {
+	// The upstream read can unblock before the main select observes cancellation.
+	if err := c.Request.Context().Err(); err != nil {
+		status.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
+	} else if scanErr != nil && scanErr != io.EOF {
+		logger.LogError(c, common.LogText("scanner error: %s", scanErr.Error()))
+		status.SetEndReason(relaycommon.StreamEndReasonScannerErr, scanErr)
+	} else {
+		status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	}
+}
+
 // NewStreamScanner shares relay scanner configuration. Callers buffering bounded
 // task state may additionally cap a line without increasing the configured limit.
 func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
@@ -390,13 +402,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		if ctx.Err() != nil {
 			return
 		}
-		if err := scanner.Err(); err != nil {
-			if err != io.EOF {
-				logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
-				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)
-			}
-		}
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+		recordScannerEnd(c, info.StreamStatus, scanner.Err())
 	})
 
 	// 主循环等待完成或超时
