@@ -39,14 +39,27 @@ type GeneralErrorResponse struct {
 }
 
 func (e GeneralErrorResponse) TryToOpenAIError() *types.OpenAIError {
-	var openAIError types.OpenAIError
-	if len(e.Error) > 0 {
-		err := kitutil.Unmarshal(e.Error, &openAIError)
-		if err == nil && openAIError.Message != "" {
-			return &openAIError
-		}
+	if len(e.Error) == 0 {
+		return nil
 	}
-	return nil
+	var openAIError types.OpenAIError
+	if err := kitutil.Unmarshal(e.Error, &openAIError); err != nil {
+		return nil
+	}
+	// Some upstreams send a usable type or code with an empty message. Keep
+	// the error so the handler can preserve those fields and fill the message.
+	usableCode := false
+	switch code := openAIError.Code.(type) {
+	case nil, map[string]any, []any:
+	case string:
+		usableCode = code != ""
+	default:
+		usableCode = true
+	}
+	if openAIError.Message == "" && openAIError.Type == "" && !usableCode {
+		return nil
+	}
+	return &openAIError
 }
 
 func (e GeneralErrorResponse) ToMessage() string {
