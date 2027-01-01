@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -152,12 +153,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			candidate, groupErr := model.GetRandomSatisfiedChannel(
-				autoGroup,
-				param.ModelName,
-				priorityRetry,
-				filters,
-			)
+			candidate, groupErr := getRetryChannel(param, autoGroup, priorityRetry, filters)
 			if groupErr != nil {
 				lookupErr = groupErr
 			}
@@ -202,9 +198,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		return nil, param.TokenGroup, lookupErr
 	}
 
-	channel, err := model.GetRandomSatisfiedChannel(
+	channel, err := getRetryChannel(
+		param,
 		param.TokenGroup,
-		param.ModelName,
 		max(param.GetRetry()-affinityRetryOffset, 0),
 		filters,
 	)
@@ -212,6 +208,29 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		return nil, param.TokenGroup, err
 	}
 	return channel, param.TokenGroup, nil
+}
+
+// getRetryChannel prefers candidates not yet attempted by this request. Once
+// every eligible channel has been tried, retain the existing priority retry
+// behavior so single-channel and multi-key requests can still recover.
+func getRetryChannel(param *RetryParam, group string, retry int, filters []dto.ChannelFilter) (*model.Channel, error) {
+	used := param.Ctx.GetStringSlice("use_channel")
+	_, pinned, _ := GetChannelConstraints(param.Ctx).ResolvedPin()
+	if len(used) > 0 && !pinned {
+		excluded := make([]int, 0, len(used))
+		for _, value := range used {
+			if id, err := strconv.Atoi(value); err == nil {
+				excluded = append(excluded, id)
+			}
+		}
+		candidateFilters := append([]dto.ChannelFilter(nil), filters...)
+		candidateFilters = append(candidateFilters, dto.ChannelFilter{Kind: dto.FilterExcludeChannels, ExcludedChannelIDs: excluded})
+		channel, err := model.GetRandomSatisfiedChannel(group, param.ModelName, 0, candidateFilters)
+		if err != nil || channel != nil {
+			return channel, err
+		}
+	}
+	return model.GetRandomSatisfiedChannel(group, param.ModelName, retry, filters)
 }
 
 func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []string) {
