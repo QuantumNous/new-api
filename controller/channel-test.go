@@ -130,7 +130,7 @@ func resolveChannelTestModel(channel *model.Channel, requested string) string {
 			return name
 		}
 	}
-	return "gpt-4o-mini"
+	return "gpt-6-luna"
 }
 
 func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int, testModel, endpointType string, isStream, manual bool) (outcome testResult) {

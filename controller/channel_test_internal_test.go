@@ -682,7 +682,7 @@ func TestChannelTestModelSelection(t *testing.T) {
 	channel.TestModel = new(" configured-model ")
 	assert.Equal(t, "configured-model", resolveChannelTestModel(channel, ""))
 	assert.Equal(t, "manual", resolveChannelTestModel(channel, "manual"))
-	assert.Equal(t, "gpt-4o-mini", resolveChannelTestModel(&model.Channel{}, ""))
+	assert.Equal(t, "gpt-6-luna", resolveChannelTestModel(&model.Channel{}, ""))
 }
 
 func TestChannelRecoveryDatabaseMatrix(t *testing.T) {
