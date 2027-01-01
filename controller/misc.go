@@ -47,6 +47,10 @@ func GetStatus(c *gin.Context) {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
+	provider, capConfig := common.BotProtectionLocked()
+	if provider != "cap" || !common.TurnstileCheckEnabled {
+		capConfig.Endpoint = ""
+	}
 	legalSetting := system_setting.GetLegalSettings()
 
 	data := gin.H{
@@ -70,6 +74,8 @@ func GetStatus(c *gin.Context) {
 		"wechat_qrcode":               common.WeChatAccountQRCodeImageURL,
 		"wechat_login":                common.WeChatAuthEnabled,
 		"server_address":              system_setting.ServerAddress,
+		"bot_protection_provider":     provider,
+		"cap_endpoint":                capConfig.Endpoint,
 		"turnstile_check":             common.TurnstileCheckEnabled,
 		"turnstile_site_key":          common.TurnstileSiteKey,
 		"docs_link":                   operation_setting.GetGeneralSetting().DocsLink,

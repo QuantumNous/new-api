@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
+    "@cap.js/widget": "0.1.71",
     "@codemirror/lang-javascript": "^6.2.5",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.13.1",

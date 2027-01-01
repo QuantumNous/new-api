@@ -85,7 +85,12 @@ func GetOptions(c *gin.Context) {
 	var options []*model.Option
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
+	_, capConfig := common.BotProtectionLocked()
+	options = append(options, &model.Option{Key: "CapEndpoint", Value: capConfig.Endpoint})
 	for k, v := range common.OptionMap {
+		if k == "CapEndpoint" {
+			continue
+		}
 		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
 			continue
 		}
@@ -256,8 +261,34 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Cannot enable WeChat login. Enter the WeChat login settings first.")
 			return
 		}
-	case "TurnstileCheckEnabled":
-		if option.Value == "true" && common.TurnstileSiteKey == "" {
+	case "CapEndpoint":
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	case "CapConfigSecret":
+		if _, ok := common.ParseCapConfig(option.Value.(string)); !ok {
+			common.ApiErrorT(c, "Enter the HTTPS Cap endpoint including the site key and its secret.")
+			return
+		}
+	case "BotProtectionProvider", "TurnstileCheckEnabled":
+		common.OptionMapRWMutex.RLock()
+		provider, cfg := common.BotProtectionLocked()
+		enabled := common.TurnstileCheckEnabled
+		hasKeys := common.TurnstileSiteKey != "" && common.TurnstileSecretKey != ""
+		common.OptionMapRWMutex.RUnlock()
+		if option.Key == "BotProtectionProvider" {
+			provider = option.Value.(string)
+		} else {
+			enabled = option.Value == "true"
+		}
+		if provider != "cap" && provider != "turnstile" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if enabled && provider == "cap" && cfg.Endpoint == "" {
+			common.ApiErrorT(c, "Enter the HTTPS Cap endpoint including the site key and its secret.")
+			return
+		}
+		if enabled && provider == "turnstile" && !hasKeys {
 			common.ApiErrorT(c, "Cannot enable Turnstile verification. Enter the Turnstile settings first.")
 			return
 		}

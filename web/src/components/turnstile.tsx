@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -31,6 +31,7 @@ declare global {
 }
 
 interface TurnstileProps {
+  cap?: boolean
   siteKey: string
   onVerify: (token: string) => void
   onExpire?: () => void
@@ -38,6 +39,7 @@ interface TurnstileProps {
 }
 
 export function Turnstile({
+  cap,
   siteKey,
   onVerify,
   onExpire,
@@ -45,9 +47,48 @@ export function Turnstile({
 }: TurnstileProps) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement | null>(null)
+  const onVerifyRef = useRef(onVerify)
+  const onExpireRef = useRef(onExpire)
 
   useEffect(() => {
+    onVerifyRef.current = onVerify
+    onExpireRef.current = onExpire
+  }, [onVerify, onExpire])
+
+  const [failedSiteKey, setFailedSiteKey] = useState<string | null>(null)
+  const loadFailed = Boolean(cap && siteKey && failedSiteKey === siteKey)
+  useEffect(() => {
     if (!siteKey) return
+    if (cap) {
+      const host = ref.current
+      if (!host) return
+      let disposed = false
+      const widget = document.createElement('cap-widget')
+      widget.setAttribute('data-cap-api-endpoint', siteKey)
+      const solve = (event: CustomEvent<{ token: string }>) =>
+        onVerifyRef.current(event.detail.token)
+      const reset = () => onExpireRef.current?.()
+      widget.addEventListener('solve', solve)
+      widget.addEventListener('reset', reset)
+      widget.addEventListener('error', reset)
+      import('@cap.js/widget')
+        .then(() => {
+          if (!disposed) {
+            setFailedSiteKey(null)
+            host.replaceChildren(widget)
+          }
+        })
+        .catch(() => {
+          if (!disposed) setFailedSiteKey(siteKey)
+        })
+      return () => {
+        disposed = true
+        widget.removeEventListener('solve', solve as EventListener)
+        widget.removeEventListener('reset', reset)
+        widget.removeEventListener('error', reset)
+        widget.remove()
+      }
+    }
     let widgetId: string | undefined
     let script: HTMLScriptElement | null = null
     const render = () => {
@@ -55,9 +96,9 @@ export function Turnstile({
       try {
         widgetId = window.turnstile.render(ref.current, {
           sitekey: siteKey,
-          callback: (token: string) => onVerify(token),
-          'error-callback': () => onExpire?.(),
-          'expired-callback': () => onExpire?.(),
+          callback: (token: string) => onVerifyRef.current(token),
+          'error-callback': () => onExpireRef.current?.(),
+          'expired-callback': () => onExpireRef.current?.(),
         })
       } catch {
         /* empty */
@@ -84,13 +125,15 @@ export function Turnstile({
       script?.removeEventListener('load', render)
       if (widgetId) window.turnstile?.remove(widgetId)
     }
-  }, [siteKey, onVerify, onExpire])
+  }, [cap, siteKey])
 
-  if (!siteKey) {
+  if (!siteKey || (cap && loadFailed)) {
     return (
       <Alert variant='destructive'>
         <AlertDescription>
-          {t('Turnstile is enabled but site key is empty.')}
+          {cap
+            ? t('Cap verification failed. Please try again.')
+            : t('Turnstile is enabled but site key is empty.')}
         </AlertDescription>
       </Alert>
     )

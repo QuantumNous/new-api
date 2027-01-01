@@ -60,6 +60,8 @@ const defaultAuthSettings: AuthSettings = {
   WeChatServerAddress: '',
   WeChatServerToken: '',
   WeChatAccountQRCodeImageURL: '',
+  BotProtectionProvider: 'turnstile',
+  CapEndpoint: '',
   TurnstileCheckEnabled: false,
   TurnstileSiteKey: '',
   TurnstileSecretKey: '',

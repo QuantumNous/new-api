@@ -117,3 +117,30 @@ describe('Bot Protection settings saves', () => {
     })
   })
 })
+
+it('pairs the Cap endpoint with a new secret before activating Cap', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  await user.click(screen.getByRole('combobox'))
+  await user.click(await screen.findByRole('option', { name: 'Cap' }))
+  const endpoint = 'https://cap.example.com/site/'
+  await user.type(screen.getByLabelText('Cap endpoint'), endpoint)
+  await user.click(screen.getByRole('switch', { name: 'Enable Cap' }))
+  const save = screen.getByRole('button', { name: 'Save Changes' })
+  await user.click(save)
+  await screen.findByText(/Enter the HTTPS Cap endpoint/, {
+    selector: '[data-slot="form-message"]',
+  })
+  expect(api.put).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('Secret Key'), 'secret')
+  await user.click(save)
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(3))
+  expect(vi.mocked(api.put).mock.calls.map(([, body]) => body)).toEqual([
+    {
+      key: 'CapConfigSecret',
+      value: JSON.stringify({ endpoint, secret: 'secret' }),
+    },
+    { key: 'BotProtectionProvider', value: 'cap' },
+    { key: 'TurnstileCheckEnabled', value: true },
+  ])
+})
