@@ -181,7 +181,7 @@ it('keeps the disabled reason and available key count visible on the card while 
   const user = userEvent.setup()
   await renderChannelsPage(undefined, [item])
   const card = within(screen.getByRole('article'))
-  expect(card.getByText('3/4')).toBeVisible()
+  expect(card.getByRole('button', { name: 'Manage Keys 3/4' })).toBeVisible()
   await user.click(card.getByRole('button', { name: 'Auto Disabled' }))
   expect(await screen.findByText(/rate limit reached/)).toBeVisible()
   await user.keyboard('{Escape}')
@@ -241,6 +241,18 @@ it('shows enabled keys, lets users inspect all groups and models and masks the c
   expect(card.queryByText('default')).not.toBeInTheDocument()
   expect(card.queryByText('3')).not.toBeInTheDocument()
   expect(card.getAllByText('••••').length).toBeGreaterThan(1)
+})
+
+it('distinguishes a sub-millisecond tag average from an untested tag', async () => {
+  localStorage.setItem('enable-tag-mode', 'true')
+  await renderChannelsPage(undefined, [
+    { ...channel('first'), tag: 'measured', response_time: 1 },
+    { ...channel('second'), id: 4, tag: 'measured' },
+    { ...channel('third'), id: 5, tag: 'measured' },
+    { ...channel('fourth'), id: 6, tag: 'untested' },
+  ])
+  expect(screen.getByText('<1ms')).toBeVisible()
+  expect(screen.getByText('Not tested')).toBeVisible()
 })
 
 it('expands a tag across the grid and preserves the tag actions and child selection', async () => {
@@ -347,9 +359,10 @@ it('updates key availability when switching interface languages and falls back f
         await i18n.changeLanguage(language)
       })
       const locale = toIntlLocale(language)
+      const count = `${formatNumber(1200, locale)}/${formatNumber(1201, locale)}`
       expect(
-        screen.getByRole('button', { name: 'Manage Keys' }).textContent
-      ).toBe(`${formatNumber(1200, locale)}/${formatNumber(1201, locale)}`)
+        screen.getByRole('button', { name: `Manage Keys ${count}` }).textContent
+      ).toBe(count)
     }
   } finally {
     await act(async () => {

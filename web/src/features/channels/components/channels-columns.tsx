@@ -208,7 +208,11 @@ function ChannelKeyCount(props: {
             variant='ghost'
             size='xs'
             className='order-last h-4 gap-1 px-0.5 text-[11px] tabular-nums'
-            aria-label={t('Manage Keys')}
+            aria-label={
+              props.availability
+                ? `${t('Manage Keys')} ${props.availability}`
+                : t('Manage Keys')
+            }
             onClick={() => {
               setCurrentRow(props.channel)
               setOpen('multi-key-manage')
@@ -1289,15 +1293,17 @@ export function useChannelsColumns(
         header: t('Response'),
         meta: { mobileHidden: true },
         cell: ({ row }) => {
-          const response = row.getValue('response_time') as number
-          const responseTime =
-            card && isTagAggregateRow(row.original)
-              ? Math.round(response)
-              : response
+          const responseTime = row.getValue<number>('response_time')
           const config = getResponseTimeConfig(responseTime)
+          const tagCard = card && isTagAggregateRow(row.original)
+          const displayTime = tagCard ? Math.round(responseTime) : responseTime
+          const label =
+            tagCard && responseTime > 0 && responseTime < 1
+              ? `<${formatResponseTime(1, t)}`
+              : formatResponseTime(displayTime, t)
           return (
             <StatusBadge
-              label={formatResponseTime(responseTime, t)}
+              label={label}
               variant={config.variant}
               size='sm'
               type={card ? 'text' : undefined}
