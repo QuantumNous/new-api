@@ -219,13 +219,17 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 @utility hover-scrollbar {
-  /* Hide scrollbar by default */
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+  /* Non-auto native properties override the themed WebKit thumb. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 
-  /* Show scrollbar on hover */
-  &:hover {
-    scrollbar-color: var(--border) transparent;
+  @supports not selector(::-webkit-scrollbar) {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+
+    &:hover {
+      scrollbar-color: var(--border) transparent;
+    }
   }
 
   /* Webkit browsers (Chrome, Safari, Edge) */

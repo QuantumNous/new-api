@@ -1176,7 +1176,6 @@ function ChannelTestDialogContent({
             <div className='space-y-3'>
               <DataTableView
                 table={table}
-                containerClassName='rounded-md'
                 containerProps={{
                   role: 'region',
                   'aria-label': t('Channel models'),
