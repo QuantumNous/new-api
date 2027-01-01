@@ -20,7 +20,7 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 	maxOutputTokens := uint(128)
 	parallelToolCalls := true
 
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model:                "gpt-test",
 		Instructions:         mustRawMessage(t, "system rules"),
 		Input:                mustRawMessage(t, "hello"),
@@ -34,6 +34,7 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 		Metadata:             mustRawMessage(t, map[string]any{"trace": "abc"}),
 		ParallelToolCalls:    mustRawMessage(t, parallelToolCalls),
 		PromptCacheKey:       mustRawMessage(t, "cache-key"),
+		PromptCacheOptions:   mustRawMessage(t, map[string]any{"mode": "implicit", "ttl": "30m", "prewarm": false}),
 		PromptCacheRetention: mustRawMessage(t, "24h"),
 		Reasoning:            &dto.Reasoning{Effort: "medium"},
 	})
@@ -51,10 +52,111 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 	assert.Equal(t, 0.9, lo.FromPtr(got.TopP))
 	assert.True(t, lo.FromPtr(got.ParallelTooCalls))
 	assert.Equal(t, "cache-key", got.PromptCacheKey)
+	encoded, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"mode":"implicit","ttl":"30m"}`, ojson.GetBytes(encoded, "prompt_cache_options").Raw)
+	assert.JSONEq(t, `"24h"`, string(got.PromptCacheRetention))
 	assert.Equal(t, "medium", got.ReasoningEffort)
 	assert.Equal(t, `"user-1"`, string(got.User))
 	assert.Equal(t, `false`, string(got.Store))
 	assert.Equal(t, "abc", ojson.GetBytes(got.Metadata, "trace").String())
+}
+
+func TestResponsesRequestToChatCompletionsRequestCacheControls(t *testing.T) {
+	for _, tc := range []struct {
+		name, options, wantOptions, wantError string
+	}{
+		{name: "absent"},
+		{name: "no-op Responses fields", options: `{"prewarm":false,"comparison_response_id":null}`},
+		{name: "prewarm cannot become generation", options: `{"prewarm":true}`, wantError: "prompt_cache_options.prewarm"},
+		{name: "keep mode when TTL is unsupported", options: `{"mode":"explicit","ttl":"12h"}`, wantOptions: `{"mode":"explicit"}`},
+		{name: "malformed comparison", options: `{"comparison_response_id":false}`, wantError: "comparison_response_id"},
+		{name: "explicit without breakpoints", options: `{"mode":"explicit"}`, wantOptions: `{"mode":"explicit"}`},
+		{name: "malformed prewarm", options: `{"prewarm":"false"}`, wantError: "prompt_cache_options.prewarm"},
+		{name: "non-object", options: `[]`, wantError: "prompt_cache_options"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			converted, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
+				Model:              "gpt-test",
+				Input:              json.RawMessage(`"hello"`),
+				PromptCacheOptions: json.RawMessage(tc.options),
+			})
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				assert.Nil(t, converted)
+				return
+			}
+			require.NoError(t, err)
+			encoded, err := kitutil.Marshal(converted)
+			require.NoError(t, err)
+			options := ojson.GetBytes(encoded, "prompt_cache_options")
+			if tc.wantOptions == "" {
+				assert.False(t, options.Exists())
+			} else {
+				assert.JSONEq(t, tc.wantOptions, options.Raw)
+			}
+		})
+	}
+}
+
+func TestResponsesRequestToChatCompletionsRequestCacheBreakpoints(t *testing.T) {
+	for _, tc := range []struct {
+		name, request, wantPath string
+	}{
+		{
+			name:     "implicit mode by omission",
+			request:  `{"input":[{"role":"user","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":{}}]}]}`,
+			wantPath: "input[0].content[0].prompt_cache_breakpoint",
+		},
+		{
+			name:     "implicit mode with instruction blocks",
+			request:  `{"prompt_cache_options":{"mode":"implicit"},"input":"hello","instructions":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":{}}]}]}`,
+			wantPath: "instructions[0].content[0].prompt_cache_breakpoint",
+		},
+		{
+			name:     "invalid lifetime on a function output block",
+			request:  `{"prompt_cache_options":{"mode":"explicit"},"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"prefix","prompt_cache_breakpoint":{"mode":"explicit","ttl":"9h"}}]}]}`,
+			wantPath: "input[0].output[0].prompt_cache_breakpoint",
+		},
+		{
+			name:     "custom tool output image block",
+			request:  `{"input":[{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"https://example.test/a.png","prompt_cache_breakpoint":{"ttl":"30m"}}]}]}`,
+			wantPath: "input[0].output[0].prompt_cache_breakpoint",
+		},
+		{
+			name:    "text and function parameter names",
+			request: `{"instructions":"{\"prompt_cache_breakpoint\":{}}","input":"prompt_cache_breakpoint","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"prompt_cache_breakpoint":{"type":"string"}}}}]}`,
+		},
+		{
+			name:     "a refusal is a protocol part but cannot carry a tool output breakpoint",
+			request:  `{"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"refusal","refusal":"no","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			wantPath: "input[0].output[0].prompt_cache_breakpoint",
+		},
+		{
+			name:    "arbitrary JSON tool output",
+			request: `{"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"record","prompt_cache_breakpoint":{}}]}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, kitutil.Unmarshal([]byte(tc.request), &req))
+			req.Model = "gpt-test"
+			converted, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &req)
+			if tc.wantPath != "" {
+				require.ErrorContains(t, err, tc.wantPath)
+				assert.Nil(t, converted)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, converted.Messages)
+			assert.Contains(t, converted.Messages[0].StringContent(), "prompt_cache_breakpoint")
+			if len(req.Tools) > 0 {
+				tools, err := kitutil.Marshal(converted.Tools)
+				require.NoError(t, err)
+				assert.Contains(t, string(tools), "prompt_cache_breakpoint")
+			}
+		})
+	}
 }
 
 func TestResponsesRequestToChatCompletionsRequestPreservesQwenThinkingBudget(t *testing.T) {
@@ -69,7 +171,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesQwenThinkingBudget(t *
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model:          "qwen-plus",
 				Input:          mustRawMessage(t, "hello"),
 				EnableThinking: json.RawMessage(`true`),
@@ -90,7 +192,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesQwenThinkingBudget(t *
 }
 
 func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -124,7 +226,7 @@ func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
 }
 
 func TestResponsesRequestToChatCompletionsRequestAssistantTextAndFunctionCallCoexist(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -163,7 +265,7 @@ func TestResponsesRequestToChatCompletionsRequestAssistantTextAndFunctionCallCoe
 }
 
 func TestResponsesRequestToChatCompletionsRequestOnlyFunctionCallCreatesAssistant(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -185,7 +287,7 @@ func TestResponsesRequestToChatCompletionsRequestOnlyFunctionCallCreatesAssistan
 }
 
 func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, "hello"),
 		Tools: mustRawMessage(t, []map[string]any{
@@ -234,7 +336,7 @@ func TestResponsesRequestToChatCompletionsRequestToolsToolChoiceAndTextFormat(t 
 }
 
 func TestResponsesRequestToChatCompletionsRequestEncodesCustomToolHistoryAsFunction(t *testing.T) {
-	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{
@@ -264,7 +366,7 @@ func TestResponsesRequestToChatCompletionsRequestEncodesCustomToolHistoryAsFunct
 }
 
 func TestResponsesRequestToChatCompletionsRequestRejectsNamelessCustomToolCall(t *testing.T) {
-	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model: "gpt-test",
 		Input: mustRawMessage(t, []map[string]any{
 			{"type": "custom_tool_call", "call_id": "call_custom", "input": "ls"},
@@ -303,7 +405,7 @@ func TestResponsesRequestToChatCompletionsRequestRejectsStatefulFields(t *testin
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), tt.req)
+			_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, tt.req)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 			assert.Contains(t, err.Error(), "stateful fields")
@@ -342,7 +444,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesPenalties(t *testing.T
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model:            "gpt-test",
 				Input:            mustRawMessage(t, "hello"),
 				FrequencyPenalty: tt.frequencyRaw,
@@ -357,7 +459,7 @@ func TestResponsesRequestToChatCompletionsRequestPreservesPenalties(t *testing.T
 }
 
 func TestResponsesRequestToChatCompletionsRequestRejectsMalformedPenalty(t *testing.T) {
-	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+	_, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 		Model:            "gpt-test",
 		Input:            mustRawMessage(t, "hello"),
 		FrequencyPenalty: json.RawMessage(`"not-a-number"`),
@@ -431,7 +533,7 @@ func TestResponsesRequestToChatCompletionsRequestToolOutputContentParts(t *testi
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 				Model: "gpt-test",
 				Input: mustRawMessage(t, []map[string]any{
 					{"type": "function_call", "call_id": "call_1", "name": "view_image", "arguments": "{}"},
@@ -475,12 +577,13 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	imageOutput := []any{map[string]any{"type": "input_image", "image_url": dataURL}}
 
 	t.Run("parallel outputs stay contiguous", func(t *testing.T) {
-		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 			Model: "gpt-test",
 			Input: mustRawMessage(t, []map[string]any{
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
 				{"type": "function_call", "call_id": "call_2", "name": "read_file", "arguments": "{}"},
 				{"type": "function_call_output", "call_id": "call_1", "output": imageOutput},
+				{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "search"}}},
 				{"type": "function_call_output", "call_id": "call_2", "output": "file contents"},
 				{"role": "user", "content": "what do you see?"},
 			}),
@@ -500,7 +603,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	})
 
 	t.Run("custom tool outputs stay in the same batch", func(t *testing.T) {
-		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 			Model: "gpt-test",
 			Input: mustRawMessage(t, []map[string]any{
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
@@ -519,7 +622,7 @@ func TestResponsesRequestToChatCompletionsRequestHoistsToolOutputMediaAfterToolB
 	})
 
 	t.Run("trailing output flushes media at end of input", func(t *testing.T) {
-		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+		got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
 			Model: "gpt-test",
 			Input: mustRawMessage(t, []map[string]any{
 				{"type": "function_call", "call_id": "call_1", "name": "screenshot", "arguments": "{}"},
@@ -543,4 +646,79 @@ func mustRawMessage(t *testing.T, value any) []byte {
 	raw, err := kitutil.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+func TestResponsesRequestToChatCompletionsRequestSkipsNonMessageItems(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "reasoning", "summary": []any{}},
+			{"type": "item_reference", "id": "item_1"},
+			{"type": "web_search_call", "action": map[string]any{"query": "x"}},
+			{"type": "message", "role": "user", "content": "hello"},
+			{"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+			{"type": "custom_tool_call", "call_id": "call_2", "name": "read", "input": "file"},
+			{"type": "function_call_output", "call_id": "call_1", "output": "result"},
+			{"type": "custom_tool_call_output", "call_id": "call_2", "output": "custom-result"},
+		}),
+	})
+	require.NoError(t, err)
+
+	require.Len(t, got.Messages, 4)
+	assert.Equal(t, "user", got.Messages[0].Role)
+	assert.Equal(t, "hello", got.Messages[0].StringContent())
+
+	assert.Equal(t, "assistant", got.Messages[1].Role)
+	toolCalls := got.Messages[1].ParseToolCalls()
+	require.Len(t, toolCalls, 2)
+	assert.Equal(t, "lookup", toolCalls[0].Function.Name)
+
+	assert.Equal(t, "tool", got.Messages[2].Role)
+	assert.Equal(t, "call_1", got.Messages[2].ToolCallId)
+
+	assert.Equal(t, "tool", got.Messages[3].Role)
+	assert.Equal(t, "call_2", got.Messages[3].ToolCallId)
+	assert.Equal(t, "custom-result", got.Messages[3].StringContent())
+}
+
+func TestResponsesToolReasoningStaysWithItsAssistantTurn(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "lookup plan"}}},
+			{"role": "assistant", "content": "Looking up"},
+			{"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+			{"type": "reasoning", "content": []any{map[string]any{"type": "reasoning_text", "text": "read plan"}}},
+			{"type": "custom_tool_call", "call_id": "call_2", "name": "read", "input": "data"},
+			{"type": "function_call_output", "call_id": "call_1", "output": "found"},
+			{"type": "custom_tool_call_output", "call_id": "call_2", "output": "done"},
+			{"type": "reasoning", "content": []any{map[string]any{"type": "reasoning_text", "text": "previous turn"}}},
+			{"role": "assistant", "content": "All done"},
+			{"role": "user", "content": "Next"},
+			{"type": "reasoning", "encrypted_content": "opaque"},
+			{"type": "function_call", "call_id": "call_3", "name": "other", "arguments": "{}"},
+		}),
+	})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 6)
+	assert.Equal(t, "Looking up", got.Messages[0].StringContent())
+	assert.Equal(t, "lookup plan\n\nread plan", got.Messages[0].GetReasoningContent())
+	assert.Len(t, got.Messages[0].ParseToolCalls(), 2)
+	assert.Equal(t, "Next", got.Messages[4].StringContent())
+	assert.Nil(t, got.Messages[5].ReasoningContent)
+}
+
+func TestResponsesToolReasoningPrefersInlineText(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: mustRawMessage(t, []map[string]any{
+			{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "brief"}}},
+			{"type": "custom_tool_call", "call_id": "call_1", "name": "read", "input": "file", "reasoning_content": "explicit"},
+			{"type": "function_call", "call_id": "call_2", "name": "lookup", "arguments": "{}", "reasoning_content": "explicit"},
+			{"type": "function_call", "call_id": "call_3", "name": "lookup", "arguments": "{}"},
+		}),
+	})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	assert.Equal(t, "explicit", got.Messages[0].GetReasoningContent())
 }

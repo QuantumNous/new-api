@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -38,9 +40,12 @@ import (
 )
 
 type testResult struct {
-	context     *gin.Context
-	localErr    error
-	newAPIError *types.NewAPIError
+	model          string
+	upstreamStatus int
+	context        *gin.Context
+	localErr       error
+	newAPIError    *types.NewAPIError
+	unsupported    bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -66,21 +71,28 @@ var providerTestEndpoints = []constant.EndpointType{
 	constant.EndpointTypeImageGeneration,
 }
 
-// providerTestEndpoint returns the endpoint a task plugin channel test uses
-// for model instead of requestPath, which meta's relay routes that are on for
-// the channel (toggles are its plugin_routes) do not serve. ok is false when
-// they serve requestPath or none of the test endpoints.
-func providerTestEndpoint(meta jsplugin.Meta, toggles map[string]bool, requestPath, model string) (endpoint constant.EndpointType, ok bool) {
-	if _, served := meta.ChannelRelayRoute(toggles, requestPath, model); served {
-		return "", false
-	}
+// providerTestEndpoint prefers the usual endpoint when available, then the
+// first enabled protocol that can probe this specific model.
+func providerTestEndpoint(routes dto.AdvancedCustomConfig, requestPath, model string) constant.EndpointType {
+	var fallback constant.EndpointType
 	for _, endpoint := range providerTestEndpoints {
 		info, _ := common.GetDefaultEndpointInfo(endpoint)
-		if _, served := meta.ChannelRelayRoute(toggles, strings.ReplaceAll(info.Path, "{model}", model), model); served {
-			return endpoint, true
+		path := strings.ReplaceAll(info.Path, "{model}", model)
+		if _, served := routes.MatchPathForModel(path, model); !served {
+			continue
+		}
+		if path == requestPath {
+			return endpoint
+		}
+		if fallback == "" {
+			fallback = endpoint
 		}
 	}
-	return "", false
+	return fallback
+}
+
+func unsupportedChannelTest(c *gin.Context, reason string) testResult {
+	return testResult{context: c, localErr: common.NewMessage(reason), unsupported: true}
 }
 
 func resolveChannelTestUserID(c *gin.Context) (int, error) {
@@ -101,6 +113,27 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 }
 
 func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+	return runChannelTest(ctx, channel, testUserID, testModel, endpointType, isStream, true)
+}
+
+func resolveChannelTestModel(channel *model.Channel, requested string) string {
+	if name := strings.TrimSpace(requested); name != "" {
+		return name
+	}
+	if channel.TestModel != nil {
+		if name := strings.TrimSpace(*channel.TestModel); name != "" {
+			return name
+		}
+	}
+	for modelName := range strings.SplitSeq(channel.Models, ",") {
+		if name := strings.TrimSpace(modelName); name != "" {
+			return name
+		}
+	}
+	return "gpt-4o-mini"
+}
+
+func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int, testModel, endpointType string, isStream, manual bool) (outcome testResult) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -113,34 +146,22 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		constant.ChannelTypeJimeng,
 		constant.ChannelTypeDoubaoVideo,
 		constant.ChannelTypeVidu,
-		constant.ChannelTypeTaskPlugin,
 	}
 	// A task plugin channel whose plugin has relay routes tests like an
 	// Advanced Custom channel.
-	plugin, bound := service.PluginOfChannel(channel)
-	providerChannel := bound && plugin.Meta.HasProviderPart()
-	if lo.Contains(unsupportedTestChannelTypes, channel.Type) && !providerChannel {
-		channelTypeName := constant.GetChannelTypeName(channel.Type)
-		return testResult{
-			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
-		}
+	generation := jsplugin.DefaultRegistry.Generation()
+	var plugin *jsplugin.LoadedPlugin
+	if channel.Type == constant.ChannelTypeTaskPlugin {
+		plugin, _ = generation.Get(channel.GetSetting().TaskPluginKey)
 	}
+	bound := plugin != nil
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-
-	testModel = strings.TrimSpace(testModel)
-	if testModel == "" {
-		if channel.TestModel != nil && *channel.TestModel != "" {
-			testModel = strings.TrimSpace(*channel.TestModel)
-		} else {
-			models := channel.GetModels()
-			if len(models) > 0 {
-				testModel = strings.TrimSpace(models[0])
-			}
-			if testModel == "" {
-				testModel = "gpt-4o-mini"
-			}
-		}
+	testModel = resolveChannelTestModel(channel, testModel)
+	// The relay may map the requested name before contacting the upstream.
+	defer func() { outcome.model = testModel }()
+	if channel.Type == constant.ChannelTypeTaskPlugin && !bound {
+		return unsupportedChannelTest(c, "No supported test endpoint is enabled for this model.")
 	}
 
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
@@ -171,6 +192,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		// VolcEngine 图像生成模型
 		if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
 			requestPath = "/v1/images/generations"
+			endpointType = string(constant.EndpointTypeImageGeneration)
 		}
 
 		// responses-only models
@@ -179,25 +201,84 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 
 	}
-	// A task plugin channel tests on an endpoint its relay routes serve for the
-	// model: the default one when they serve it, else the first they serve.
-	if providerChannel && endpointType == "" {
-		if endpoint, ok := providerTestEndpoint(plugin.Meta, channel.GetOtherSettings().PluginRoutes, requestPath, testModel); ok {
+	// Apply the relay policy only to the automatic Chat default. An explicit
+	// endpoint tests that protocol even when the relay would convert it.
+	if endpointType == "" && !bound && requestPath == "/v1/chat/completions" &&
+		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+		service.ShouldChatCompletionsUseResponsesGlobal(channel.Id, channel.Type, testModel) &&
+		!channel.GetSetting().PassThroughBodyEnabled {
+		endpointType = string(constant.EndpointTypeOpenAIResponse)
+		requestPath = "/v1/responses"
+	}
+	// A generic chat relay may accept every string, including a task model.
+	// Resolve model-specific routes before trying the provider's fallback.
+	var providerRoutes dto.AdvancedCustomConfig
+	if bound {
+		_, declared, known := model.ResolveTaskPluginModel(generation, testModel, plugin.Meta.Models)
+		providerRoutes.Routes = jsplugin.ModelRelayRoutes(plugin.Meta, channel.GetOtherSettings().PluginRoutes, testModel, declared)
+		if endpointType == "" {
+			endpoint := providerTestEndpoint(providerRoutes, requestPath, testModel)
+			task, _ := jsplugin.TaskModelBinding(plugin.Meta, declared)
+			if endpoint == "" && known && task {
+				if !slices.Contains(imageGenerationModels(plugin.Meta), declared) {
+					return unsupportedChannelTest(c, "Channel tests only support synchronous image generation for task endpoints")
+				}
+				endpoint = constant.EndpointTypeImageGeneration
+			}
 			endpointType = string(endpoint)
-			endpointInfo, _ := common.GetDefaultEndpointInfo(endpoint)
-			requestPath = strings.ReplaceAll(endpointInfo.Path, "{model}", testModel)
 		}
+		info, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType))
+		if !ok {
+			return unsupportedChannelTest(c, "No supported test endpoint is enabled for this model.")
+		}
+		requestPath = strings.ReplaceAll(info.Path, "{model}", testModel)
 	}
 	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
 	if isStream && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
 	}
+	// Resolve the same endpoint and binding as distribution, but keep the
+	// administrator's selected channel. Only an image probe can use the task
+	// adapter. Do not turn automatic health checks into new task submissions.
+	endpoint, matched := middleware.LookupTaskPluginEndpoint(generation, http.MethodPost, requestPath, testModel)
+	taskImage := false
+	if matched {
+		setting := channel.GetSetting()
+		for _, candidate := range endpoint.Candidates {
+			if !model.ChannelServesTaskPlugin(channel.Type, setting, candidate.Plugin) {
+				continue
+			}
+			if candidate.Protocol != jsplugin.ProtocolOpenAIImage || (!manual && bound) {
+				return unsupportedChannelTest(c, "Channel tests only support synchronous image generation for task endpoints")
+			}
+			endpoint.Plugin, endpoint.Protocol, endpoint.Operation = candidate.Plugin, candidate.Protocol, candidate.Operation
+			endpoint.Candidates = []jsplugin.ProtocolBinding{candidate}
+			taskImage = true
+			break
+		}
+		if !taskImage {
+			c.Set(jsplugin.ContextKeyRelayEndpoint, endpoint)
+		}
+	}
+	if bound && !taskImage {
+		if _, ok := providerRoutes.MatchPathForModel(requestPath, testModel); !ok {
+			return unsupportedChannelTest(c, "This model does not support the selected endpoint. Choose Auto detect.")
+		}
+	}
+	if lo.Contains(unsupportedTestChannelTypes, channel.Type) && !taskImage {
+		channelTypeName := constant.GetChannelTypeName(channel.Type)
+		return testResult{
+			context:  c,
+			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
+		}
+	}
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
 
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
 		return testResult{
+			context:     c,
 			localErr:    err,
 			newAPIError: nil,
 		}
@@ -273,6 +354,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	request := buildTestRequest(testModel, endpointType, channel, isStream)
 
+	if taskImage {
+		image, ok := request.(*dto.ImageRequest)
+		if !ok {
+			return testResult{context: c, localErr: errors.New("The task plugin rejected the channel test request")}
+		}
+		return testTaskImageChannel(c, channel, testUserID, image, endpoint, tik)
+	}
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
 	if err != nil {
@@ -480,10 +568,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		newAPIErr := types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 		return testResult{
 			context:     c,
-			localErr:    err,
-			newAPIError: types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
+			localErr:    newAPIErr.ForClient(),
+			newAPIError: newAPIErr,
 		}
 	}
 	var httpResp *http.Response
@@ -502,9 +591,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 				err,
 			))
 			return testResult{
-				context:     c,
-				localErr:    err,
-				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+				context:        c,
+				localErr:       err,
+				upstreamStatus: httpResp.StatusCode,
+				newAPIError:    types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
 			}
 		}
 	}
@@ -568,6 +658,57 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 }
 
+// testTaskImageChannel submits one image through the real plugin. Only an
+// immediate result can be quoted here: a probe has no persisted task to poll.
+func testTaskImageChannel(c *gin.Context, channel *model.Channel, userID int, image *dto.ImageRequest, endpoint jsplugin.PinnedEndpoint, started time.Time) testResult {
+	image.Model = endpoint.Model
+	// Let the provider choose its supported default resolution.
+	image.Size = ""
+	body, err := common.Marshal(image)
+	if err != nil {
+		return testResult{context: c, localErr: err}
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	c.Request.ContentLength = int64(len(body))
+	defer common.CleanupBodyStorage(c)
+	c.Set(jsplugin.ContextKeyPinnedEndpoint, endpoint)
+	middleware.PrepareTaskPluginEndpoint()(c)
+	if c.IsAborted() {
+		return testResult{context: c, localErr: errors.New("The task plugin rejected the channel test request")}
+	}
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
+	if err != nil {
+		return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeGenRelayInfoFailed)}
+	}
+	info.IsChannelTest = true
+	info.Action = c.GetString("task_action")
+	result, taskErr := relay.RelayTaskSubmit(c, info)
+	if taskErr != nil {
+		err = errors.New(taskErr.Message)
+		if taskErr.Message == "" {
+			err = errors.New(taskErr.Code)
+		}
+		return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCode(taskErr.Code), types.ErrOptionWithStatusCode(taskErr.StatusCode))}
+	}
+	if result.Immediate == nil {
+		return unsupportedChannelTest(c, "Channel tests only support synchronous image generation for task endpoints")
+	}
+	if result.Immediate.Status != model.TaskStatusSuccess {
+		return testResult{context: c, localErr: errors.New("Image generation failed during the channel test")}
+	}
+	model.RecordConsumeLog(c, userID, model.RecordConsumeLogParams{
+		ChannelId:      channel.Id,
+		ModelName:      info.OriginModelName,
+		TokenName:      "Model test",
+		Quota:          result.Quota,
+		Content:        []*common.Message{common.NewMessage("Model test")},
+		UseTimeSeconds: int(time.Since(started).Seconds()),
+		Group:          info.UsingGroup,
+		Other:          service.TaskConsumptionOther(c, info, nil),
+	})
+	return testResult{context: c}
+}
+
 func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Request) error {
 	if info == nil {
 		return nil
@@ -607,6 +748,7 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData,
 func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage, tieredResult *billingexpr.TieredResult) *model.LogOther {
 	other := service.GenerateTextOtherInfo(c, info, priceData.ModelRatio, priceData.GroupRatioInfo.GroupRatio, priceData.CompletionRatio,
 		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
+	other.SetPublic("is_channel_test", true)
 	if tieredResult != nil {
 		service.InjectTieredBillingInfo(other, info, tieredResult)
 	}
@@ -926,7 +1068,10 @@ func TestChannel(c *gin.Context) {
 			"message": common.PublicError(result.localErr).Error(),
 			"time":    0.0,
 		}
-		if result.newAPIError != nil {
+		if result.unsupported {
+			resp["error_code"] = "channel_test_unsupported"
+			resp["message_key"] = resp["message"]
+		} else if result.newAPIError != nil {
 			resp["error_code"] = result.newAPIError.GetErrorCode()
 		}
 		c.JSON(http.StatusOK, resp)
@@ -955,61 +1100,101 @@ func TestChannel(c *gin.Context) {
 // channelTestSummary records the outcome of one channel test cycle so the
 // system task can persist a per-run result for history.
 type channelTestSummary struct {
-	Tested    int `json:"tested"`
-	Succeeded int `json:"succeeded"`
-	Failed    int `json:"failed"`
-	Disabled  int `json:"disabled"`
-	Enabled   int `json:"enabled"`
+	StartedAt        int64                    `json:"started_at,omitempty"`
+	Tested           int                      `json:"tested"`
+	Succeeded        int                      `json:"succeeded"`
+	Failed           int                      `json:"failed"`
+	Disabled         int                      `json:"disabled"`
+	Enabled          int                      `json:"enabled"`
+	RecoveryFailures []channelRecoveryFailure `json:"recovery_failures,omitempty"`
+	OmittedFailures  int                      `json:"omitted_failures,omitempty"`
+}
+
+// System task results are TEXT on MySQL. Bound both the number of entries and
+// the encoded model names, and never persist provider error bodies or keys.
+const maxRecoveryFailures = 50
+
+type channelRecoveryFailure struct {
+	ChannelID   int    `json:"channel_id"`
+	Model       string `json:"model"`
+	Reason      string `json:"reason"`
+	StatusCode  int    `json:"status_code,omitempty"`
+	ElapsedMS   int64  `json:"elapsed_ms"`
+	ThresholdMS int64  `json:"threshold_ms,omitempty"`
 }
 
 func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64) channelTestSummary {
-	summary := channelTestSummary{}
-	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
 	tik := time.Now()
-	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
-	milliseconds := time.Since(tik).Milliseconds()
+	result := runChannelTest(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel), false)
 	if ctx.Err() != nil {
-		return summary
+		return channelTestSummary{}
 	}
+	return applyChannelHealthCheck(channel, result, time.Since(tik).Milliseconds(), allowDisable, disableThreshold)
+}
 
-	summary.Tested++
-
-	shouldBanChannel := false
-	newAPIError := result.newAPIError
-	if newAPIError != nil {
-		shouldBanChannel = service.ShouldDisableChannel(result.newAPIError)
-	}
-
-	if common.AutomaticDisableChannelEnabled && !shouldBanChannel {
-		if milliseconds > disableThreshold {
-			// The reason is stored with the channel and sent in the disable
-			// notice; no request states a language here.
-			err := errors.New(i18n.Translate("", i18n.MsgChannelResponseTimeExceeded, map[string]any{
-				"Seconds":   fmt.Sprintf("%.2f", float64(milliseconds)/1000.0),
-				"Threshold": fmt.Sprintf("%.2f", float64(disableThreshold)/1000.0),
-			}))
-			newAPIError = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
-			shouldBanChannel = true
+func applyChannelHealthCheck(channel *model.Channel, result testResult, milliseconds int64, allowDisable bool, disableThreshold int64) channelTestSummary {
+	summary := channelTestSummary{}
+	apiErr := result.newAPIError
+	slow := common.AutomaticDisableChannelEnabled && disableThreshold > 0 && milliseconds > disableThreshold
+	if !result.unsupported {
+		defer channel.UpdateResponseTime(milliseconds)
+		summary.Tested++
+		if apiErr != nil || result.localErr != nil || slow {
+			summary.Failed++
+		} else {
+			summary.Succeeded++
 		}
 	}
 
-	if newAPIError == nil {
-		summary.Succeeded++
-	} else {
-		summary.Failed++
+	var usingKey string
+	if result.context != nil {
+		usingKey = common.GetContextKeyString(result.context, constant.ContextKeyChannelKey)
+	}
+	if channel.Status == common.ChannelStatusAutoDisabled {
+		failure := channelRecoveryFailure{
+			ChannelID: channel.Id, Model: result.model, ElapsedMS: milliseconds,
+		}
+		switch {
+		case result.unsupported:
+			failure.Reason = "unsupported"
+		case apiErr != nil:
+			failure.Reason = service.RelayErrorSource(apiErr)
+			failure.StatusCode = result.upstreamStatus
+		case result.localErr != nil:
+			failure.Reason = "local"
+		case slow:
+			failure.Reason = "slow"
+			failure.ThresholdMS = disableThreshold
+		case !service.ShouldEnableChannel(nil, channel.Status):
+			failure.Reason = "disabled"
+		case !service.EnableChannel(channel.Id, usingKey, channel.Name):
+			failure.Reason = "unchanged"
+		default:
+			summary.Enabled++
+		}
+		if failure.Reason != "" {
+			if len(failure.Model) > 128 {
+				failure.Model = strings.ToValidUTF8(failure.Model[:128], "") + "…"
+			}
+			summary.RecoveryFailures = []channelRecoveryFailure{failure}
+		}
 	}
 
-	if allowDisable && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
-		processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, nil)
-		summary.Disabled++
+	if result.unsupported || !allowDisable || channel.Status != common.ChannelStatusEnabled || !channel.GetAutoBan() {
+		return summary
 	}
-
-	if result.localErr == nil && !isChannelEnabled && service.ShouldEnableChannel(newAPIError, channel.Status) {
-		service.EnableChannel(channel.Id, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.Name)
-		summary.Enabled++
+	if !service.ShouldDisableChannel(apiErr) {
+		if !slow {
+			return summary
+		}
+		err := errors.New(i18n.Translate("", i18n.MsgChannelResponseTimeExceeded, map[string]any{
+			"Seconds":   fmt.Sprintf("%.2f", float64(milliseconds)/1000.0),
+			"Threshold": fmt.Sprintf("%.2f", float64(disableThreshold)/1000.0),
+		}))
+		apiErr = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
 	}
-
-	channel.UpdateResponseTime(milliseconds)
+	processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), apiErr, nil)
+	summary.Disabled++
 	return summary
 }
 
@@ -1098,6 +1283,13 @@ func runChannelTestWorkers(
 		summary.Failed += result.Failed
 		summary.Disabled += result.Disabled
 		summary.Enabled += result.Enabled
+		for _, failure := range result.RecoveryFailures {
+			if len(summary.RecoveryFailures) < maxRecoveryFailures {
+				summary.RecoveryFailures = append(summary.RecoveryFailures, failure)
+			} else {
+				summary.OmittedFailures++
+			}
+		}
 		processed++
 		if report != nil && ctx.Err() == nil {
 			report(processed, total)
@@ -1114,9 +1306,6 @@ func performChannelTests(ctx context.Context, channels []*model.Channel, testUse
 		ctx = context.Background()
 	}
 	disableThreshold := int64(common.ChannelDisableThreshold * 1000)
-	if disableThreshold == 0 {
-		disableThreshold = 10000000 // an impossible value
-	}
 	return runChannelTestWorkers(
 		ctx,
 		channels,
@@ -1128,16 +1317,7 @@ func performChannelTests(ctx context.Context, channels []*model.Channel, testUse
 	)
 }
 
-// runChannelTestTask runs one synchronous channel test cycle for the system task
-// runner (both the scheduled job and the manual "test all channels" trigger go
-// through here). It honors ctx cancellation so a runner that loses its lease
-// stops promptly. mode selects the channel set: an empty mode falls back to the
-// configured monitor ChannelTestMode (scheduled behavior), while a manual
-// trigger passes ChannelTestModeScheduledAll to test every channel. When notify
-// is set, the administrators who receive channel notices are notified on
-// completion. Cross-instance execution is guarded by the system task per-type
-// lock, so no process-local guard is needed.
-func runChannelTestTask(ctx context.Context, mode string, notify bool, report func(processed, total int)) (channelTestSummary, error) {
+func runChannelTestTask(ctx context.Context, payload channelTestTaskPayload, report func(processed, total int)) (channelTestSummary, error) {
 	testUserID, err := resolveChannelTestUserID(nil)
 	if err != nil {
 		return channelTestSummary{}, err
@@ -1146,14 +1326,16 @@ func runChannelTestTask(ctx context.Context, mode string, notify bool, report fu
 	if err != nil {
 		return channelTestSummary{}, err
 	}
-	if strings.TrimSpace(mode) == "" {
-		mode = operation_setting.GetMonitorSetting().ChannelTestMode
+	settings := operation_setting.GetMonitorSetting()
+	// Scheduled runs use the current scope even if it changed while queued.
+	// Manual bulk tests explicitly request all channels and have no flags.
+	if payload.Mode == "" || payload.Inspect || payload.Recover {
+		payload.Mode = settings.ChannelTestMode
 	}
-	selected := selectChannelsForAutomaticTest(channels, mode)
-	allowDisable := mode != operation_setting.ChannelTestModePassiveRecovery
-	concurrency := operation_setting.GetMonitorSetting().ChannelTestConcurrency
-	summary := performChannelTests(ctx, selected, testUserID, allowDisable, concurrency, report)
-	if notify && (ctx == nil || ctx.Err() == nil) {
+	selected := selectChannelsForAutomaticTest(channels, payload)
+	allowDisable := payload.Mode != operation_setting.ChannelTestModePassiveRecovery
+	summary := performChannelTests(ctx, selected, testUserID, allowDisable, settings.ChannelTestConcurrency, report)
+	if payload.Notify && (ctx == nil || ctx.Err() == nil) {
 		service.NotifyChannelWatchers(dto.NotifyTypeChannelTest, func(lang string) (string, string) {
 			return i18n.Translate(lang, i18n.MsgChannelTestCompletedSubject), i18n.Translate(lang, i18n.MsgChannelTestCompletedContent)
 		})
@@ -1161,16 +1343,26 @@ func runChannelTestTask(ctx context.Context, mode string, notify bool, report fu
 	return summary, nil
 }
 
-func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*model.Channel {
+func selectChannelsForAutomaticTest(channels []*model.Channel, payload channelTestTaskPayload) []*model.Channel {
+	// Empty flags are the pre-split scheduled job or a manual "test all".
+	if !payload.Inspect && !payload.Recover {
+		payload.Inspect, payload.Recover = true, true
+	}
 	selected := make([]*model.Channel, 0, len(channels))
 	for _, channel := range channels {
-		if channel.Status == common.ChannelStatusManuallyDisabled {
+		if payload.Mode == operation_setting.ChannelTestModeAutoBanOnly && !channel.GetAutoBan() {
 			continue
 		}
-		if mode == operation_setting.ChannelTestModeAutoBanOnly && !channel.GetAutoBan() {
-			continue
-		}
-		if mode == operation_setting.ChannelTestModePassiveRecovery && channel.Status != common.ChannelStatusAutoDisabled {
+		switch channel.Status {
+		case common.ChannelStatusEnabled:
+			if !payload.Inspect || payload.Mode == operation_setting.ChannelTestModePassiveRecovery {
+				continue
+			}
+		case common.ChannelStatusAutoDisabled:
+			if !payload.Recover {
+				continue
+			}
+		default:
 			continue
 		}
 		selected = append(selected, channel)

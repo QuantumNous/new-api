@@ -25,9 +25,11 @@ import (
 )
 
 // eventSource reads an upstream stream event by event. more is false at its
-// end.
+// end. keepAlive is true when the upstream sent a comment/heartbeat line
+// without completing an event yet, so a streaming reader can refresh downstream
+// idle timeouts without invoking the plugin hook.
 type eventSource interface {
-	next() (event jsplugin.StreamEvent, more bool, err error)
+	next() (event jsplugin.StreamEvent, more bool, keepAlive bool, err error)
 }
 
 // streamConverter reads an upstream stream or WebSocket session event by
@@ -81,15 +83,20 @@ func (a *Adaptor) newStreamConverter(c *gin.Context, info *relaycommon.RelayInfo
 }
 
 // streamSource is the event source of an upstream HTTP stream: an AWS event
-// stream by its content type, else server-sent events or, without that
-// content type, a line-delimited stream.
+// stream by its content type, server-sent events for text/event-stream (or
+// auto-detected when Content-Type is omitted and the first non-empty line is
+// an SSE field/comment), else a line-delimited stream.
 func (s *streamConverter) streamSource(resp *http.Response) eventSource {
 	body := &activityReader{reader: resp.Body, touch: s.touch}
-	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	if strings.HasPrefix(contentType, eventStreamContentType) {
 		return &eventStreamReader{reader: body, limit: streamLineLimit()}
 	}
-	return &lineSource{reader: bufio.NewReader(body), sse: strings.HasPrefix(contentType, "text/event-stream")}
+	return &lineSource{
+		reader:   bufio.NewReader(body),
+		sse:      strings.HasPrefix(contentType, "text/event-stream"),
+		sniffSSE: contentType == "",
+	}
 }
 
 // respond primes the conversion and answers the client: the event stream, or
@@ -230,9 +237,12 @@ func (s *streamConverter) stopIdle() {
 // convertNext converts the next upstream event, or the end of the stream,
 // and queues the output the plugin returns.
 func (s *streamConverter) convertNext() (*jsplugin.UpstreamError, error) {
-	event, more, err := s.source.next()
+	event, more, keepAlive, err := s.source.next()
 	if err != nil {
 		return nil, err
+	}
+	if keepAlive {
+		return nil, nil
 	}
 	plugin := s.adaptor.plugin
 	var result jsplugin.StreamResult
@@ -336,56 +346,109 @@ func (r *activityReader) Read(p []byte) (int, error) {
 }
 
 // lineSource reads server-sent events, or the non-empty lines of a
-// line-delimited stream.
+// line-delimited stream. When sniffSSE is set (upstream omitted Content-Type),
+// the first non-empty line decides between SSE framing and line-delimited mode.
+// Pending SSE fields survive comment heartbeats so a live upstream can keep
+// the downstream stream scanner's timeout alive mid-event.
 type lineSource struct {
-	reader *bufio.Reader
-	sse    bool
+	reader      *bufio.Reader
+	sse         bool
+	sniffSSE    bool
+	bomConsumed bool
+	eventName   string
+	dataBuf     strings.Builder
+	hasData     bool
+}
+
+func looksLikeSSELine(line string) bool {
+	return strings.HasPrefix(line, "event:") ||
+		strings.HasPrefix(line, "data:") ||
+		strings.HasPrefix(line, ":") ||
+		strings.HasPrefix(line, "id:") ||
+		strings.HasPrefix(line, "retry:")
+}
+
+func (s *lineSource) takePendingEvent() (jsplugin.StreamEvent, bool) {
+	if !s.hasData && s.eventName == "" {
+		return jsplugin.StreamEvent{}, false
+	}
+	event := jsplugin.StreamEvent{Event: s.eventName, Data: s.dataBuf.String()}
+	s.eventName = ""
+	s.dataBuf.Reset()
+	s.hasData = false
+	return event, true
 }
 
 // next reads one upstream event: a server-sent event, or a non-empty line of
 // a line-delimited stream. more is false at the end of the stream.
-func (s *lineSource) next() (event jsplugin.StreamEvent, more bool, err error) {
-	var data []string
-	hasData := false
+func (s *lineSource) next() (event jsplugin.StreamEvent, more bool, keepAlive bool, err error) {
+	limit := streamLineLimit()
 	for {
 		line, readErr := s.readLine()
 		if readErr != nil && readErr != io.EOF {
-			return jsplugin.StreamEvent{}, false, readErr
+			return jsplugin.StreamEvent{}, false, false, readErr
+		}
+		if !s.bomConsumed {
+			s.bomConsumed = true
+			line = strings.TrimPrefix(line, "\uFEFF")
 		}
 		atEOF := readErr == io.EOF
 		if !s.sse {
-			if strings.TrimSpace(line) != "" {
-				return jsplugin.StreamEvent{Data: line}, true, nil
+			if strings.TrimSpace(line) == "" {
+				if atEOF {
+					return jsplugin.StreamEvent{}, false, false, nil
+				}
+				continue
 			}
-			if atEOF {
-				return jsplugin.StreamEvent{}, false, nil
+			if s.sniffSSE {
+				s.sniffSSE = false
+				if looksLikeSSELine(line) {
+					s.sse = true
+				} else {
+					return jsplugin.StreamEvent{Data: line}, true, false, nil
+				}
+			} else {
+				return jsplugin.StreamEvent{Data: line}, true, false, nil
 			}
-			continue
 		}
 		switch {
 		case line == "":
-			if hasData || event.Event != "" {
-				event.Data = strings.Join(data, "\n")
-				return event, true, nil
+			if pending, ok := s.takePendingEvent(); ok {
+				return pending, true, false, nil
 			}
 		case strings.HasPrefix(line, ":"):
+			if !atEOF {
+				return jsplugin.StreamEvent{}, true, true, nil
+			}
 		default:
 			name, value, _ := strings.Cut(line, ":")
 			value = strings.TrimPrefix(value, " ")
 			switch name {
 			case "event":
-				event.Event = value
+				if len(value)+s.dataBuf.Len() > limit {
+					return jsplugin.StreamEvent{}, false, false, fmt.Errorf("upstream stream event exceeds %d bytes", limit)
+				}
+				s.eventName = value
 			case "data":
-				data = append(data, value)
-				hasData = true
+				added := len(value)
+				if s.hasData {
+					added++
+				}
+				if len(s.eventName)+s.dataBuf.Len()+added > limit {
+					return jsplugin.StreamEvent{}, false, false, fmt.Errorf("upstream stream event exceeds %d bytes", limit)
+				}
+				if s.hasData {
+					s.dataBuf.WriteByte('\n')
+				}
+				s.dataBuf.WriteString(value)
+				s.hasData = true
 			}
 		}
 		if atEOF {
-			if hasData || event.Event != "" {
-				event.Data = strings.Join(data, "\n")
-				return event, true, nil
+			if pending, ok := s.takePendingEvent(); ok {
+				return pending, true, false, nil
 			}
-			return jsplugin.StreamEvent{}, false, nil
+			return jsplugin.StreamEvent{}, false, false, nil
 		}
 	}
 }
@@ -428,23 +491,23 @@ type webSocketSource struct {
 	limit   int
 }
 
-func (s *webSocketSource) next() (jsplugin.StreamEvent, bool, error) {
+func (s *webSocketSource) next() (jsplugin.StreamEvent, bool, bool, error) {
 	messageType, data, err := s.session.ReadMessage()
 	if err != nil {
 		var closeErr *websocket.CloseError
 		if errors.As(err, &closeErr) || errors.Is(err, net.ErrClosed) {
-			return jsplugin.StreamEvent{}, false, nil
+			return jsplugin.StreamEvent{}, false, false, nil
 		}
-		return jsplugin.StreamEvent{}, false, err
+		return jsplugin.StreamEvent{}, false, false, err
 	}
 	s.touch()
 	if len(data) > s.limit {
-		return jsplugin.StreamEvent{}, false, fmt.Errorf("upstream WebSocket message exceeds %d bytes", s.limit)
+		return jsplugin.StreamEvent{}, false, false, fmt.Errorf("upstream WebSocket message exceeds %d bytes", s.limit)
 	}
 	if messageType == websocket.BinaryMessage {
-		return jsplugin.StreamEvent{Binary: data}, true, nil
+		return jsplugin.StreamEvent{Binary: data}, true, false, nil
 	}
-	return jsplugin.StreamEvent{Data: string(data)}, true, nil
+	return jsplugin.StreamEvent{Data: string(data)}, true, false, nil
 }
 
 func writeWebSocketMessage(session *websocket.Conn, message jsplugin.WebSocketMessage) error {

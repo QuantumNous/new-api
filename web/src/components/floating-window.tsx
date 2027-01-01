@@ -171,7 +171,7 @@ function clampSize(
 
 /**
  * Non-modal window that floats above the page: dragged by its header, resized
- * from any edge or corner, collapsible to a pill. It renders where it is
+ * from any edge or corner, collapsible to a compact panel. It renders where it is
  * mounted (no portal) with `position: fixed`, so a parent modal keeps
  * treating it as its own content.
  */
@@ -374,7 +374,7 @@ export function FloatingWindow(props: FloatingWindowProps) {
         {...dragHandleProps}
         style={style}
         className={cn(
-          'bg-background border-border z-50 flex cursor-move touch-none items-center gap-2 rounded-full border py-1 pr-1 pl-3 shadow-lg select-none',
+          'bg-background border-border z-50 flex cursor-move touch-none items-center gap-2 rounded-xl border py-1 pr-1 pl-3 shadow-lg select-none',
           props.className
         )}
       >

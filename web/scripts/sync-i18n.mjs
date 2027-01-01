@@ -76,6 +76,7 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'One API',
   'OpenAI',
   'OpenAIMax',
+  'OpenCode',
   'OpenRouter',
   'Pancake',
   'Passkey',
@@ -126,7 +127,7 @@ function stableStringify(obj) {
   for (const key of OBFUSCATED_KEYS) {
     text = text.replaceAll(`"${key.runtime}":`, `"${key.serialized}":`)
   }
-  return text + '\n'
+  return `${text}\n`
 }
 
 function countLeafKeys(obj) {
@@ -157,7 +158,7 @@ function reorderLikeBase(
 
     for (const key of Object.keys(base)) {
       const nextPath = [...currentPath, key]
-      if (Object.prototype.hasOwnProperty.call(t, key)) {
+      if (Object.hasOwn(t, key)) {
         out[key] = reorderLikeBase(
           base[key],
           t[key],
@@ -180,7 +181,7 @@ function reorderLikeBase(
     }
 
     for (const key of Object.keys(t)) {
-      if (!Object.prototype.hasOwnProperty.call(base, key)) {
+      if (!Object.hasOwn(base, key)) {
         const nextPath = [...currentPath, key].join('.')
         extras[nextPath] = t[key]
       }
@@ -213,10 +214,10 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
     /^[\w.-]+@[\w.-]+$/.test(s) ||
     /^smtp\./i.test(s) ||
     /^socks5:/i.test(s) ||
-    /^org-/.test(s) ||
+    s.startsWith('org-') ||
     /^gpt-/i.test(s) ||
-    /^checkout\./.test(s) ||
-    /^footer\./.test(s) ||
+    s.startsWith('checkout.') ||
+    s.startsWith('footer.') ||
     /^[A-Z0-9_ *./:-]+$/.test(s) ||
     s.startsWith('{') ||
     s.startsWith('[') ||
@@ -232,8 +233,9 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
   if (locale === 'ru') return true
 
   // For fr/vi: still useful but noisier; keep it conservative.
-  if (locale === 'fr' || locale === 'vi')
+  if (locale === 'fr' || locale === 'vi') {
     return /\b(the|and|or|to|with|please)\b/i.test(s)
+  }
 
   return false
 }

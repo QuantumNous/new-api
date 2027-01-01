@@ -29,25 +29,30 @@ import type {
   FlowOverflowMode,
   FlowQuotaDataItem,
   FlowRole,
-  FlowSummary,
+  UsageTotals,
   ProcessedFlowData,
 } from '@/features/dashboard/types'
+import { formatNumber } from '@/lib/format'
 
 import { getDashboardChartColors } from './charts'
+import {
+  addUsage,
+  cacheRate,
+  emptyUsage,
+  formatCacheRate,
+  usageValues,
+} from './stats'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type VChartSpec = Record<string, any>
-
-type FlowMetrics = {
-  quota: number
-  tokens: number
-  requests: number
-}
 
 type FlowSankeyLabels = {
   quota: string
   tokens: string
   requests: string
+  cacheRead: string
+  cacheWrite: string
+  cacheRate: string
   share: string
 }
 
@@ -59,7 +64,7 @@ type FlowPathNode = {
 
 type PreparedFlowPath = {
   path: FlowPathNode[]
-  metrics: FlowMetrics
+  metrics: UsageTotals
 }
 
 type FlowNodeRank = {
@@ -95,6 +100,9 @@ const DEFAULT_FLOW_SANKEY_LABELS: FlowSankeyLabels = {
   quota: 'Quota',
   tokens: 'Tokens',
   requests: 'Requests',
+  cacheRead: 'Cache Read',
+  cacheWrite: 'Cache Write',
+  cacheRate: 'Cache rate',
   share: 'Share',
 }
 
@@ -155,20 +163,6 @@ function isFlowNodeKind(value: unknown): value is FlowNodeKind {
   return (
     typeof value === 'string' && FLOW_NODE_KIND_SET.has(value as FlowNodeKind)
   )
-}
-
-function rowMetrics(row: FlowQuotaDataItem): FlowMetrics {
-  return {
-    quota: numberValue(row.quota),
-    tokens: numberValue(row.token_used),
-    requests: numberValue(row.count),
-  }
-}
-
-function metricValue(metrics: FlowMetrics, metric: FlowMetric): number {
-  if (metric === 'requests') return metrics.requests
-  if (metric === 'tokens') return metrics.tokens
-  return metrics.quota
 }
 
 function userNode(row: FlowQuotaDataItem): FlowPathNode {
@@ -416,7 +410,7 @@ function selectedNodeFiltersExceptKind(
 function addNode(
   map: Map<string, DashboardFlowNode>,
   pathNode: FlowPathNode,
-  metrics: FlowMetrics,
+  metrics: UsageTotals,
   metric: FlowMetric,
   color: string,
   colorKey: string
@@ -426,16 +420,12 @@ function addNode(
     label: pathNode.label,
     kind: pathNode.kind,
     value: 0,
-    requests: 0,
-    quota: 0,
-    tokens: 0,
+    ...emptyUsage(),
     color,
     colorKey,
   }
-  previous.value += metricValue(metrics, metric)
-  previous.requests += metrics.requests
-  previous.quota += metrics.quota
-  previous.tokens += metrics.tokens
+  previous.value += metrics[metric]
+  addUsage(previous, metrics)
   map.set(pathNode.id, previous)
 }
 
@@ -443,7 +433,7 @@ function addLink(
   map: Map<string, DashboardFlowLink>,
   source: FlowPathNode,
   target: FlowPathNode,
-  metrics: FlowMetrics,
+  metrics: UsageTotals,
   metric: FlowMetric,
   color: string,
   colorKey: string
@@ -453,9 +443,7 @@ function addLink(
     source: source.id,
     target: target.id,
     value: 0,
-    requests: 0,
-    quota: 0,
-    tokens: 0,
+    ...emptyUsage(),
     sourceLabel: source.label,
     targetLabel: target.label,
     color,
@@ -465,10 +453,8 @@ function addLink(
     colorKey,
     share: 0,
   }
-  previous.value += metricValue(metrics, metric)
-  previous.requests += metrics.requests
-  previous.quota += metrics.quota
-  previous.tokens += metrics.tokens
+  previous.value += metrics[metric]
+  addUsage(previous, metrics)
   map.set(key, previous)
 }
 
@@ -524,23 +510,6 @@ function byLinkDrawPriority(
   )
 }
 
-function buildSummary(rows: FlowQuotaDataItem[]): FlowSummary {
-  return rows.reduce<FlowSummary>(
-    (summary, row) => {
-      const metrics = rowMetrics(row)
-      summary.quota += metrics.quota
-      summary.tokens += metrics.tokens
-      summary.requests += metrics.requests
-      return summary
-    },
-    {
-      quota: 0,
-      tokens: 0,
-      requests: 0,
-    }
-  )
-}
-
 function normalizeTopNodeLimit(limit?: number): number | undefined {
   if (limit === undefined) return undefined
   const parsed = Math.floor(limit)
@@ -573,8 +542,8 @@ function buildTopNodeSets(
   }
 
   for (const row of rows) {
-    const metrics = rowMetrics(row)
-    const value = metricValue(metrics, metric)
+    const metrics = usageValues(row)
+    const value = metrics[metric]
     const path = flowPathForStages(row, stages, ctx)
     for (const node of path) {
       const stageTotals = totals.get(node.kind)
@@ -766,7 +735,7 @@ function buildFlowGraph(
       options.otherNodeLabel
     )
     if (!path) continue
-    preparedPaths.push({ path, metrics: rowMetrics(row) })
+    preparedPaths.push({ path, metrics: usageValues(row) })
   }
 
   const nodes = new Map<string, DashboardFlowNode>()
@@ -809,10 +778,12 @@ function buildFlowGraph(
     )
   )
 
-  const flowLinks = [...links.values()].sort(
-    (a, b) =>
-      a.source.localeCompare(b.source) || a.target.localeCompare(b.target)
-  )
+  const flowLinks = [...links.values()]
+    .filter((link) => link.value > 0)
+    .sort(
+      (a, b) =>
+        a.source.localeCompare(b.source) || a.target.localeCompare(b.target)
+    )
   const firstStepSources = new Set(
     preparedPaths
       .map((prepared) => prepared.path[0]?.id)
@@ -827,15 +798,11 @@ function buildFlowGraph(
   assignLinkDisplayColors(flowLinks)
 
   return {
-    nodes: [...nodes.values()].sort(byValueThenLabel),
+    nodes: [...nodes.values()]
+      .filter((node) => node.value > 0)
+      .sort(byValueThenLabel),
     links: flowLinks,
   }
-}
-
-function formatNumber(value: number): string {
-  return Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(
-    value
-  )
 }
 
 function buildUserFilterOptions(
@@ -859,8 +826,8 @@ function buildUserFilterOptions(
   for (const row of rows) {
     const user = userNode(row)
     if (!row.user_id && !row.username) continue
-    const metrics = rowMetrics(row)
-    const value = metricValue(metrics, metric)
+    const metrics = usageValues(row)
+    const value = metrics[metric]
     const current = users.get(user.id) ?? {
       label: user.label,
       value: 0,
@@ -921,8 +888,8 @@ function buildNodeFilterOptions(
     )
 
     for (const row of candidateRows) {
-      const metrics = rowMetrics(row)
-      const value = metricValue(metrics, metric)
+      const metrics = usageValues(row)
+      const value = metrics[metric]
       const node = NODE_BUILDERS[stage](row, ctx)
       const key = nodeFilterKey({ kind: node.kind, id: node.id })
       const current = totals.get(key) ?? { node, value: 0 }
@@ -992,8 +959,10 @@ export function buildDashboardFlowData(
     ctx
   )
 
+  const summary = emptyUsage()
+  for (const row of filteredRows) addUsage(summary, usageValues(row))
   return {
-    summary: buildSummary(filteredRows),
+    summary,
     flow: buildFlowGraph(
       filteredRows,
       metric,
@@ -1085,12 +1054,13 @@ export function flowNodeFilterFromSankeyDatum(
 
 function tooltipMetricLines(
   valueFormatter: (value: number) => string,
-  labels: FlowSankeyLabels
+  labels: FlowSankeyLabels,
+  locale?: Intl.LocalesArgument
 ) {
   const metricValue = (datum: Record<string, unknown>, key: string) =>
     numberValue(sankeyDatumValue(datum, key))
   const formattedNumber = (datum: Record<string, unknown>, key: string) =>
-    formatNumber(metricValue(datum, key))
+    formatNumber(metricValue(datum, key), locale)
   const hasMetric = (datum: Record<string, unknown>, key: string) =>
     metricValue(datum, key) > 0
 
@@ -1111,6 +1081,27 @@ function tooltipMetricLines(
         formattedNumber(datum, 'requests'),
     },
     {
+      key: labels.cacheRead,
+      value: (datum: Record<string, unknown>) =>
+        formattedNumber(datum, 'cacheRead'),
+      visible: (datum: Record<string, unknown>) =>
+        hasMetric(datum, 'cacheRead'),
+    },
+    {
+      key: labels.cacheWrite,
+      value: (datum: Record<string, unknown>) =>
+        formattedNumber(datum, 'cacheWrite'),
+      visible: (datum: Record<string, unknown>) =>
+        hasMetric(datum, 'cacheWrite'),
+    },
+    {
+      key: labels.cacheRate,
+      value: (datum: Record<string, unknown>) =>
+        formatCacheRate(metricValue(datum, 'cacheRate'), locale),
+      visible: (datum: Record<string, unknown>) =>
+        sankeyDatumValue(datum, 'cacheRate') != null,
+    },
+    {
       key: labels.share,
       value: (datum: Record<string, unknown>) =>
         `${(metricValue(datum, 'share') * 100).toFixed(1)}%`,
@@ -1126,7 +1117,8 @@ export function buildFlowSankeySpec(
   labels: FlowSankeyLabels = DEFAULT_FLOW_SANKEY_LABELS,
   // The app theme's text color, so labels and the active node outline match
   // the surrounding UI in every light/dark mode and theme preset.
-  textColor?: string
+  textColor?: string,
+  locale?: Intl.LocalesArgument
 ): VChartSpec {
   const labelColor = textColor ?? DEFAULT_FLOW_LABEL_COLOR
   const activeStroke = textColor ?? DEFAULT_FLOW_ACTIVE_STROKE
@@ -1146,6 +1138,9 @@ export function buildFlowSankeySpec(
               requests: node.requests,
               quota: node.quota,
               tokens: node.tokens,
+              cacheRead: node.cacheRead,
+              cacheWrite: node.cacheWrite,
+              cacheRate: cacheRate(node),
               color: node.color,
               colorKey: node.colorKey,
               highlighted: node.highlighted,
@@ -1172,6 +1167,9 @@ export function buildFlowSankeySpec(
                   requests: link.requests,
                   quota: link.quota,
                   tokens: link.tokens,
+                  cacheRead: link.cacheRead,
+                  cacheWrite: link.cacheWrite,
+                  cacheRate: cacheRate(link),
                   color: link.color,
                   linkColor: link.linkColor,
                   linkAlpha: link.linkAlpha,
@@ -1335,7 +1333,7 @@ export function buildFlowSankeySpec(
             return `${sankeyDatumValue(datum, 'name') ?? sankeyDatumValue(datum, 'rawLabel') ?? ''}`
           },
         },
-        content: tooltipMetricLines(valueFormatter, labels),
+        content: tooltipMetricLines(valueFormatter, labels, locale),
       },
     },
     background: { fill: 'transparent' },

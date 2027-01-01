@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -33,9 +34,7 @@ func supportsAliAnthropicMessages(modelName string) bool {
 		return false
 	}
 
-	return lo.SomeBy(aliAnthropicMessagesModelPatterns(), func(pattern string) bool {
-		return strings.Contains(normalizedModelName, pattern)
-	})
+	return match.Contains.Any(normalizedModelName, aliAnthropicMessagesModelPatterns())
 }
 
 func aliAnthropicMessagesModelPatterns() []string {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/gopsutil/cpu"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -184,6 +185,54 @@ func TestContainerMemoryUsageFallsBackWhenUnavailable(t *testing.T) {
 			}
 			_, ok := usage.memoryUsage()
 			assert.False(t, ok, "拿不到可信工作集时交由调用方回退宿主机口径")
+		})
+	}
+}
+
+func TestHostCPUUsage(t *testing.T) {
+	// 起点取非零值：/proc/stat 是开机以来的累计时间。
+	base := cpu.TimesStat{User: 1000, Nice: 10, System: 500, Idle: 9000, Iowait: 200, Irq: 5, Softirq: 50, Steal: 20}
+	tests := []struct {
+		name string
+		next cpu.TimesStat
+		want float64
+	}{
+		{
+			name: "disk stall is not CPU usage",
+			next: cpu.TimesStat{User: 1001, Nice: 10, System: 500.5, Idle: 9000, Iowait: 228, Irq: 5, Softirq: 50.5, Steal: 20},
+			want: 6.6667, // 30 核秒里 2 秒占用、28 秒等磁盘
+		},
+		{
+			name: "saturated CPU keeps protection",
+			next: cpu.TimesStat{User: 1020, Nice: 11, System: 505, Idle: 9001, Iowait: 200, Irq: 6, Softirq: 52, Steal: 20},
+			want: 96.6667,
+		},
+		{
+			name: "steal counts as usage",
+			next: cpu.TimesStat{User: 1005, Nice: 10, System: 500, Idle: 9005, Iowait: 200, Irq: 5, Softirq: 50, Steal: 40},
+			want: 83.3333,
+		},
+		{
+			name: "guest time is already part of user and nice",
+			next: cpu.TimesStat{User: 1010, Nice: 15, System: 500, Idle: 9015, Iowait: 200, Irq: 5, Softirq: 50, Steal: 20, Guest: 10, GuestNice: 5},
+			want: 50,
+		},
+		{
+			name: "iowait counter going backwards",
+			next: cpu.TimesStat{User: 1015, Nice: 10, System: 500, Idle: 9015, Iowait: 199, Irq: 5, Softirq: 50, Steal: 20},
+			want: 50,
+		},
+		{name: "no progress", next: base, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var usage hostCPUUsage
+			got, ok := usage.update(base)
+			assert.False(t, ok, "首次采样只建立基线")
+			assert.Zero(t, got)
+			got, ok = usage.update(tt.next)
+			require.True(t, ok)
+			assert.InDelta(t, tt.want, got, 0.001)
 		})
 	}
 }

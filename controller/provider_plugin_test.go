@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -994,4 +995,48 @@ func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChannelTestSurfacesConvertRequestClientDiagnostic(t *testing.T) {
+	modelManagementDB(t, "sqlite", "")
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-test":1}`))
+	pluginKey := "test-conv-diag"
+	source := `export const meta = {
+  apiVersion: 1, key: "` + pluginKey + `", name: "Diag", version: "1.0.0", author: {name: "Test"},
+  relay: [{incoming_path: "/v1/responses", upstream_path: "/v1/responses", converter: "plugin"}],
+};
+export function convertRequest() {
+  return {error: {status: 400, type: "invalid_request_error", code: "unsupported_parameter", message: "custom provider rejection detail"}};
+}
+export function convertResponse(ctx, resp) { return {body: resp.body}; }
+export function convertStreamEvent() { return {}; }`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(pluginKey) })
+
+	rootUser := model.User{Username: "test-root-diag", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&rootUser).Error)
+
+	channel := insertPluginChannel(t, pluginKey, "https://api.example", "sk-static", false)
+	channel.Models = "gpt-test"
+	require.NoError(t, model.DB.Model(channel).Update("models", channel.Models).Error)
+	model.InitChannelCache()
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/channel/test/%d?model=gpt-test&endpoint_type=openai-response", channel.Id), nil)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+	c.Set("id", rootUser.Id)
+	TestChannel(c)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body struct {
+		Success   bool   `json:"success"`
+		Message   string `json:"message"`
+		ErrorCode string `json:"error_code"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &body))
+	assert.False(t, body.Success)
+	assert.Contains(t, body.Message, "custom provider rejection detail")
+	assert.Equal(t, "invalid_request", body.ErrorCode)
 }

@@ -26,66 +26,112 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import type { PriorityFeedback } from '../hooks/use-channel-priority-drag'
 import type { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
 import type { Channel } from '../types'
 
 export function ChannelPriorityDropHint(props: {
-  container: HTMLElement | null
+  feedback: PriorityFeedback | null
   order: ReturnType<typeof useChannelPriorityOrder>
   channels: Channel[]
+  desc: boolean
 }) {
   const { t, i18n } = useTranslation()
   const hover = useSyncExternalStore(
     props.order.previewStore.subscribe,
     props.order.previewStore.getSnapshot
   )
-  if (!props.container || !hover.drop) return null
-  const joining = hover.drop.position === 'same'
+  if (!props.feedback) return null
+  const { id, name, card, container } = props.feedback
+  const { drop, preview } = hover
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const joining = drop?.position === 'same'
+  const sourcePriority =
+    props.channels.find((item) => item.id === id)?.priority ?? 0
   const targetPriority =
-    props.channels.find((item) => item.id === hover.drop?.target_id)
-      ?.priority ?? 0
+    props.channels.find((item) => item.id === drop?.target_id)?.priority ?? 0
   const priority =
-    hover.preview?.items.find((item) => item.id === hover.drop?.id)?.priority ??
-    targetPriority
+    preview?.items.find((item) => item.id === id)?.priority ??
+    (joining ? targetPriority : sourcePriority)
+  let action = t('Release to insert a new priority tier')
+  if (joining) {
+    action = t('Release to join priority {{priority}}', {
+      priority: formatNumber(priority, locale),
+    })
+  } else if (
+    card &&
+    drop &&
+    props.channels.some(
+      (channel) =>
+        channel.id !== drop.id &&
+        channel.id !== drop.target_id &&
+        (channel.priority ?? 0) === targetPriority
+    )
+  ) {
+    const values = { priority: formatNumber(targetPriority, locale) }
+    action =
+      (drop.position === 'before') === props.desc
+        ? t('Insert before all channels with priority {{priority}}', values)
+        : t('Insert after all channels with priority {{priority}}', values)
+  }
   let detail = t('Use the same priority as the highlighted channels')
   if (!joining) {
-    detail = hover.preview
+    detail = preview
       ? t('New priority: {{priority}}', {
           priority: formatNumber(priority, locale),
         })
       : t('Calculating priority...')
   }
   return createPortal(
-    <div
-      data-priority-hint
-      className={cn(
-        'text-popover-foreground p-3',
-        props.container.dataset.priorityView !== 'table' &&
-          'bg-popover rounded-xl border shadow-xl'
-      )}
-    >
-      <Badge
-        variant={joining ? 'default' : 'warning'}
-        className='h-auto min-h-7 w-full justify-start gap-2 rounded-lg px-2.5 py-1.5 text-sm leading-snug whitespace-normal'
-      >
-        {joining ? (
-          <Layers aria-hidden className='shrink-0' />
-        ) : (
-          <ArrowDownToLine aria-hidden className='shrink-0' />
+    <>
+      <div
+        className={cn(
+          'flex min-w-0 items-center gap-2 px-3 pt-3 text-sm',
+          card && 'pt-2',
+          !drop && 'pb-2'
         )}
-        <span>
-          {joining
-            ? t('Release to join priority {{priority}}', {
-                priority: formatNumber(priority, locale),
-              })
-            : t('Release to insert a new priority tier')}
+      >
+        <span className='min-w-0 flex-1 truncate font-medium'>{name}</span>
+        <span
+          data-column-id='priority'
+          className={cn(
+            'text-muted-foreground shrink-0 text-xs',
+            card ? 'tabular-nums' : 'font-mono'
+          )}
+        >
+          {card && joining && <>{formatNumber(sourcePriority, locale)} → </>}
+          <span data-slot='numeric-spinner-value'>
+            {card && drop && !joining ? detail : formatNumber(priority, locale)}
+          </span>
         </span>
-      </Badge>
-      <p className='text-muted-foreground mt-2 text-xs leading-relaxed'>
-        {detail}
-      </p>
-    </div>,
-    props.container
+      </div>
+      {drop && (
+        <div
+          data-priority-hint
+          className={cn('text-popover-foreground p-3', card && 'pt-1.5 pb-2')}
+        >
+          <Badge
+            variant={joining ? 'default' : 'warning'}
+            className={cn(
+              'h-auto min-h-7 w-full justify-start gap-2 rounded-lg px-2.5 py-1.5 text-sm leading-snug whitespace-normal',
+              card && 'py-1 text-xs'
+            )}
+          >
+            {joining ? (
+              <Layers aria-hidden className='shrink-0' />
+            ) : (
+              <ArrowDownToLine aria-hidden className='shrink-0' />
+            )}
+            <span>{action}</span>
+          </Badge>
+          {!card && (
+            <p className='text-muted-foreground mt-2 text-xs leading-relaxed'>
+              {detail}
+            </p>
+          )}
+        </div>
+      )}
+    </>,
+    container
   )
 }

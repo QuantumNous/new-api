@@ -43,9 +43,12 @@ type (
 	LoginField             = pluginkit.LoginField
 	LoginStep              = pluginkit.LoginStep
 	MediaInfo              = pluginkit.MediaInfo
+	MediaReader            = pluginkit.MediaReader
 	MediaSource            = pluginkit.MediaSource
 	MediaText              = pluginkit.MediaText
 	Meta                   = pluginkit.Meta
+	OIDCVerifier           = pluginkit.OIDCVerifier
+	OIDCVerifyRequest      = pluginkit.OIDCVerifyRequest
 	Options                = pluginkit.Options
 	ParamOverrideFunc      = pluginkit.ParamOverrideFunc
 	PrepareInput           = pluginkit.PrepareInput
@@ -101,6 +104,7 @@ const (
 	CapabilityDurationAuto   = pluginkit.CapabilityDurationAuto
 	CapabilityJSONClone      = pluginkit.CapabilityJSONClone
 	CapabilityJSONOrder      = pluginkit.CapabilityJSONOrder
+	CapabilityMediaRead      = pluginkit.CapabilityMediaRead
 	CapabilitySubmitSSEDelta = pluginkit.CapabilitySubmitSSEDelta
 	CredentialType           = pluginkit.CredentialType
 	DefaultCallTimeout       = pluginkit.DefaultCallTimeout
@@ -124,22 +128,27 @@ const (
 	ProviderConverter        = pluginkit.ProviderConverter
 	ReplyHook                = pluginkit.ReplyHook
 	ReportHook               = pluginkit.ReportHook
-	RouteTypeDynamic         = pluginkit.RouteTypeDynamic
-	RouteTypeQuery           = pluginkit.RouteTypeQuery
-	RouteTypeRead            = pluginkit.RouteTypeRead
-	RouteTypeSubmit          = pluginkit.RouteTypeSubmit
-	TransformErrorCanceled   = pluginkit.TransformErrorCanceled
-	TransformErrorFailed     = pluginkit.TransformErrorFailed
-	TransformErrorMemory     = pluginkit.TransformErrorMemory
-	TransformErrorResult     = pluginkit.TransformErrorResult
-	TransformErrorThrow      = pluginkit.TransformErrorThrow
-	TransformErrorTimeout    = pluginkit.TransformErrorTimeout
-	UpstreamKindNewAPI       = pluginkit.UpstreamKindNewAPI
-	UpstreamKindVendor       = pluginkit.UpstreamKindVendor
+
+	RouteMissingCollect          = pluginkit.RouteMissingCollect
+	RouteUpstreamErrorStructured = pluginkit.RouteUpstreamErrorStructured
+
+	RouteTypeDynamic       = pluginkit.RouteTypeDynamic
+	RouteTypeQuery         = pluginkit.RouteTypeQuery
+	RouteTypeRead          = pluginkit.RouteTypeRead
+	RouteTypeSubmit        = pluginkit.RouteTypeSubmit
+	TransformErrorCanceled = pluginkit.TransformErrorCanceled
+	TransformErrorFailed   = pluginkit.TransformErrorFailed
+	TransformErrorMemory   = pluginkit.TransformErrorMemory
+	TransformErrorResult   = pluginkit.TransformErrorResult
+	TransformErrorThrow    = pluginkit.TransformErrorThrow
+	TransformErrorTimeout  = pluginkit.TransformErrorTimeout
+	UpstreamKindNewAPI     = pluginkit.UpstreamKindNewAPI
+	UpstreamKindVendor     = pluginkit.UpstreamKindVendor
 )
 
 var (
 	ErrCallAdmissionTimeout     = pluginkit.ErrCallAdmissionTimeout
+	ErrCallTimeout              = pluginkit.ErrCallTimeout
 	ProviderHooks               = pluginkit.ProviderHooks
 	TransformStages             = pluginkit.TransformStages
 	ASCIIFold                   = pluginkit.ASCIIFold
@@ -175,4 +184,5 @@ var (
 	ValidateServiceURL          = pluginkit.ValidateServiceURL
 	ValidateV1Meta              = pluginkit.ValidateV1Meta
 	WithFetcher                 = pluginkit.WithFetcher
+	WithOIDCVerifier            = pluginkit.WithOIDCVerifier
 )

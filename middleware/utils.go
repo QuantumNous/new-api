@@ -17,8 +17,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		codeStr = string(code[0])
 	}
 	userId := c.GetInt("id")
-	_, preparedPluginRoute := c.Get(pluginruntime.ContextKeyRouteRequest)
-	if !preparedPluginRoute || !RespondTaskPluginError(c, &dto.TaskError{
+	if _, preparedPluginRoute := c.Get(pluginruntime.ContextKeyRouteRequest); !preparedPluginRoute || !RespondTaskPluginError(c, &dto.TaskError{
 		Code:       codeStr,
 		Message:    message,
 		StatusCode: statusCode,
@@ -32,6 +31,28 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		})
 	}
 	c.Abort()
+	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
+}
+
+// abortTokenAuthMessage aborts a TokenAuth 401/403 failure first, then lets a
+// uniquely owned native task route with meta.earlyNativeError customize only
+// the JSON response body while keeping the host's HTTP status.
+func abortTokenAuthMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
+	codeStr := ""
+	if len(code) > 0 {
+		codeStr = string(code[0])
+	}
+	userId := c.GetInt("id")
+	c.Abort()
+	if !respondEarlyNativeAuthError(c, statusCode) {
+		c.JSON(statusCode, gin.H{
+			"error": gin.H{
+				"message": common.MessageWithRequestId(message, c.GetString(common.RequestIdKey)),
+				"type":    "new_api_error",
+				"code":    codeStr,
+			},
+		})
+	}
 	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
 }
 

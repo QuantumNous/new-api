@@ -32,42 +32,42 @@ type eventStreamReader struct {
 // :event-type header, or :exception-type or :error-code for an exception or
 // an error, and data the payload as text. more is false at the end of the
 // stream; a bad length or CRC fails it.
-func (r *eventStreamReader) next() (jsplugin.StreamEvent, bool, error) {
+func (r *eventStreamReader) next() (jsplugin.StreamEvent, bool, bool, error) {
 	prelude := make([]byte, eventStreamPreludeBytes)
 	if n, err := io.ReadFull(r.reader, prelude); err != nil {
 		if errors.Is(err, io.EOF) && n == 0 {
-			return jsplugin.StreamEvent{}, false, nil
+			return jsplugin.StreamEvent{}, false, false, nil
 		}
 		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return jsplugin.StreamEvent{}, false, fmt.Errorf("%w: truncated message", errEventStreamFraming)
+			return jsplugin.StreamEvent{}, false, false, fmt.Errorf("%w: truncated message", errEventStreamFraming)
 		}
-		return jsplugin.StreamEvent{}, false, err
+		return jsplugin.StreamEvent{}, false, false, err
 	}
 	totalLength := int(binary.BigEndian.Uint32(prelude[0:4]))
 	headersLength := int(binary.BigEndian.Uint32(prelude[4:8]))
 	if crc32.ChecksumIEEE(prelude[:8]) != binary.BigEndian.Uint32(prelude[8:12]) {
-		return jsplugin.StreamEvent{}, false, fmt.Errorf("%w: prelude CRC mismatch", errEventStreamFraming)
+		return jsplugin.StreamEvent{}, false, false, fmt.Errorf("%w: prelude CRC mismatch", errEventStreamFraming)
 	}
 	if totalLength < eventStreamPreludeBytes+4 || headersLength > totalLength-eventStreamPreludeBytes-4 {
-		return jsplugin.StreamEvent{}, false, fmt.Errorf("%w: bad message length", errEventStreamFraming)
+		return jsplugin.StreamEvent{}, false, false, fmt.Errorf("%w: bad message length", errEventStreamFraming)
 	}
 	if totalLength > r.limit {
-		return jsplugin.StreamEvent{}, false, fmt.Errorf("upstream event stream message exceeds %d bytes", r.limit)
+		return jsplugin.StreamEvent{}, false, false, fmt.Errorf("upstream event stream message exceeds %d bytes", r.limit)
 	}
 	message := make([]byte, totalLength)
 	copy(message, prelude)
 	if _, err := io.ReadFull(r.reader, message[eventStreamPreludeBytes:]); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return jsplugin.StreamEvent{}, false, fmt.Errorf("%w: truncated message", errEventStreamFraming)
+			return jsplugin.StreamEvent{}, false, false, fmt.Errorf("%w: truncated message", errEventStreamFraming)
 		}
-		return jsplugin.StreamEvent{}, false, err
+		return jsplugin.StreamEvent{}, false, false, err
 	}
 	if crc32.ChecksumIEEE(message[:totalLength-4]) != binary.BigEndian.Uint32(message[totalLength-4:]) {
-		return jsplugin.StreamEvent{}, false, fmt.Errorf("%w: message CRC mismatch", errEventStreamFraming)
+		return jsplugin.StreamEvent{}, false, false, fmt.Errorf("%w: message CRC mismatch", errEventStreamFraming)
 	}
 	headers, err := eventStreamHeaders(message[eventStreamPreludeBytes : eventStreamPreludeBytes+headersLength])
 	if err != nil {
-		return jsplugin.StreamEvent{}, false, err
+		return jsplugin.StreamEvent{}, false, false, err
 	}
 	event := headers[":event-type"]
 	switch headers[":message-type"] {
@@ -81,7 +81,7 @@ func (r *eventStreamReader) next() (jsplugin.StreamEvent, bool, error) {
 	if len(payload) == 0 && headers[":message-type"] == "error" {
 		data = headers[":error-message"]
 	}
-	return jsplugin.StreamEvent{Event: strings.TrimSpace(event), Data: data}, true, nil
+	return jsplugin.StreamEvent{Event: strings.TrimSpace(event), Data: data}, true, false, nil
 }
 
 // eventStreamHeaders reads the string headers of a message and skips the

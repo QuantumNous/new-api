@@ -1,6 +1,6 @@
 export type JSONValue = null | boolean | number | string | readonly JSONValue[] | {readonly [key: string]: JSONValue};
 /** json-clone@1, submit-sse-delta@1 and duration-auto@1 are accepted for earlier hosts; new plugins need none of them. */
-export type HostCapability = "json-clone@1" | "submit-sse-delta@1" | "json-order@1" | "duration-auto@1";
+export type HostCapability = "json-clone@1" | "submit-sse-delta@1" | "json-order@1" | "duration-auto@1" | "media-read@1";
 /** Kinds of upstream a driver can address: the vendor API itself, or another New API gateway with the same plugin installed. */
 export type UpstreamKind = "vendor" | "new_api";
 /** Host-injected on every driver hook context. With "new_api" the driver uses its own native-route prefix and the host already set Bearer credentials. */
@@ -30,12 +30,16 @@ export interface HostUtils {
    * Response bodies may use up to 4 MiB each and 8 MiB in total, including bytes read from failed responses.
    * In a stage hook, the host streams each "[media:N]" ref used as a JSON string value in the body as that file's data URL, up to 8 refs and 32 MiB of file data per body. */
   fetch(request: FetchRequest): FetchResponse;
+  /** login and refresh hooks only: verifies an OIDC ID token against the issuer's discovery metadata and JWKS over verified-TLS HTTPS on the channel Base URL host or allowedHosts, and returns the verified claims object. */
+  verifyOIDCIdToken(idToken: string, options: OIDCVerifyOptions): Record<string, JSONValue>;
   /** new-api only: outbound hooks only, runs the new-api channel parameter override language on body, with conditions reading ctx. A return_error operation comes back as reject. On a host without it, it is missing or throws "utils.paramOverride is not available on this host". */
   paramOverride?(body: Readonly<Record<string, JSONValue>>, override: Readonly<Record<string, JSONValue>>): {body: Record<string, JSONValue>; headers?: {set?: Record<string, string>; remove?: string[]}} | {reject: {code: string; message: string}};
   /** Stage hooks only: the request's files in body order, then the file parts of a form body. The host never downloads a file the request only names. */
   attachments(): Attachment[];
   /** Stage hooks only: null for a string that is not a ref of the call. */
   media(ref: string): MediaInfo | null;
+  /** Request stages only. Requires media-read@1 and approval for this instance and exact source. Returns the original inline Base64 payload without a data URL header, or null for a non-inline or unknown ref. maxBytes counts encoded UTF-8 bytes, 1 to 1048576 (default), up to 4 MiB per hook call. Throws on missing permission, invalid options or overflow. */
+  mediaRead(ref: string, options?: {encoding?: "base64"; maxBytes?: number}): string | null;
   /** Stage hooks only: the text of a text, PDF or DOCX file, read once per request, with the hook's clock stopped. maxChars is 1 to 131072 (the default) UTF-16 code units. null for a string that is not a ref of the call. */
   mediaText(ref: string, options?: {maxChars?: number}): {text: string; truncated: boolean} | {unchecked: MediaTextUnchecked} | null;
   /** Stage hooks, reply and report: the distinct keywords of the instance config property field (format "keywords") that text contains, as the list spells them, in the order they end in text, at most 32. Letter case is ignored unless caseSensitive is true. */
@@ -54,6 +58,7 @@ export interface KeywordsSummary {count: number; longest: number}
 export interface FetchRequest {url: string; method?: "GET" | "HEAD" | "POST"; headers?: Record<string, string>; body?: string; responseType?: "json" | "bytes"}
 /** headers holds the first value of each header under its canonical name; body is parsed JSON when the response parses, otherwise text, and "" for HEAD; with responseType "bytes" it is an ArrayBuffer of the response bytes. */
 export interface FetchResponse {status: number; headers: Record<string, string>; body: JSONValue | string | ArrayBuffer}
+export interface OIDCVerifyOptions {issuer: string; clientId: string; nonce?: string; accessToken?: string}
 declare global {const utils: HostUtils;}
 export type SigningInput = string | ArrayBuffer | ArrayBufferView;
 /** Lowercase hex, padded base64, unpadded base64url, or an ArrayBuffer. */
@@ -72,7 +77,16 @@ export interface ProtocolDecodeContext extends NativeDecodeContext {protocol: Pr
 export type SubmitIntent = {kind: "submit"; model: string; action?: string; requestBody?: unknown; originTaskIds?: readonly string[]};
 export type QueryIntent = {kind: "query"; taskIds: readonly string[]};
 export type TaskIntent = SubmitIntent | QueryIntent;
-export interface NativeTaskRoute {method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; /** The vendor's own path; the host also serves it under /{key} unless its first segment is the key or a proper prefix of it. */ path: string; type: "submit" | "query" | "dynamic"; action?: string; /** Query routes: the path parameter carrying the gateway task id or, when the path has none, the query-string parameter of that name. Default "task_id". */ taskIdParam?: string; decode?: string; render: string; models?: readonly string[]; retainResult?: boolean}
+type NativeTaskRouteBase = {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  /** The vendor's own path; the host also serves it under /{key} unless its first segment is the key or a proper prefix of it. */
+  path: string;
+  render: string;
+};
+export type NativeTaskRoute =
+  | (NativeTaskRouteBase & {type: "submit"; decode: string; action?: string; models?: readonly string[]; retainResult?: boolean; upstreamError?: "structured"; taskIdParam?: never; missing?: never})
+  | (NativeTaskRouteBase & {type: "query"; /** Query routes: the path parameter carrying the gateway task id or, when the path has none, the query-string parameter of that name. Default "task_id". */ taskIdParam?: string; decode?: never; action?: never; models?: never; retainResult?: never; missing?: never; upstreamError?: never})
+  | (NativeTaskRouteBase & {type: "dynamic"; decode: string; action?: string; models?: readonly string[]; retainResult?: boolean; missing?: "collect"; taskIdParam?: never; upstreamError?: never});
 export type NativeReadContext = Readonly<{
   method: "GET"; path: string; params: Readonly<Record<string, string>>;
   query: Readonly<Record<string, readonly string[]>>; body: Readonly<{kind: "none"}>
@@ -102,7 +116,8 @@ export type ImageResponseEntry = {url?: string; b64_json?: string; revised_promp
 export type LocalizedText = string | ({ en: string } & Record<string, string>);
 export type UsageFieldSchema =
   | {type: "number"; unit: "count"; unitLabel?: LocalizedText; description?: LocalizedText}
-  | {type: "number"; unit: "second" | "token" | "credit"; unitLabel?: never; description?: LocalizedText}
+  | {type: "number"; unit: "second"; /** Inclusive integer limit, 1 to 5529600. Defaults to 3600. */ maxSeconds?: number; unitLabel?: never; description?: LocalizedText}
+  | {type: "number"; unit: "token" | "credit"; unitLabel?: never; description?: LocalizedText}
   | {type: "boolean"; unitLabel?: never; description?: LocalizedText}
   | {enum: readonly string[]; unitLabel?: never; description?: LocalizedText; enumLabels?: Readonly<Record<string, LocalizedText>>};
 export type UsageExample = {label: string; facts: Readonly<Record<string, string | number | boolean>>};
@@ -118,11 +133,11 @@ export interface RelayRoute {incoming_path: string; upstream_path: string; conve
 /** One field of an instance config: a JSON Schema subset. title is required; nesting is at most 4 levels; unit, visibleWhen and every format but url are form hints that never change the check, the defaults or the config. A non-empty url value must be an absolute http(s) URL without credentials or fragment, and its host is one utils.fetch may address in ingress, egress, reply and report; password marks a secret the form hides. The form shows a slider for an integer field whose minimum and maximum are both set and at most 100 apart. */
 export interface ConfigField {type: "string" | "number" | "integer" | "boolean" | "array" | "object"; title: LocalizedText; description?: LocalizedText; default?: JSONValue; examples?: readonly JSONValue[]; enum?: readonly (string | number)[]; enumTitles?: readonly LocalizedText[]; minimum?: number; maximum?: number; /** number and integer fields: byte values get a KB/MB choice (1000-based, stored in bytes), the others a suffix. */ unit?: "byte" | "pixel" | "character" | "second"; minLength?: number; maxLength?: number; /** RE2 regular expression. */ pattern?: string; /** string: textarea, regex, url, password, keywords (a property of the schema itself only); object: json. */ format?: "textarea" | "regex" | "url" | "password" | "keywords" | "json"; items?: ConfigField; minItems?: number; maxItems?: number; uniqueItems?: boolean; properties?: Readonly<Record<string, ConfigField>>; required?: readonly string[]; /** meta.channelConfig only, on an object field without properties: a value per model, keyed by model name. A string, number, integer or boolean field without default or visibleWhen. */ additionalProperties?: ConfigField; /** A property only, not an items field: shown while every named sibling property (string, number, integer or boolean) holds one of the listed values. Values must be valid for that sibling; lists are non-empty without repeats. API responses always write lists. */ visibleWhen?: Readonly<Record<string, string | number | boolean | readonly (string | number | boolean)[]>>}
 /** The schema of a request processing instance's config. Without it the config is {}. */
-/** Request processing part only. models: at most 100 names of 1 to 128 characters, matched like an instance's models. channelTypes: at most 64 new-api channel type numbers; other hosts ignore them. An empty or missing list leaves that side open. */
+/** Request processing part only. Up to 100 exact names or re: expressions of 1 to 128 characters each match the full client model or its base. The host checks the declared and confirmed scopes independently. Up to 64 new-api channel type numbers restrict channels on new-api hosts. An empty or missing list leaves that side open. */
 export interface TransformScope {models?: readonly string[]; channelTypes?: readonly number[]}
 export interface ConfigSchema {type: "object"; properties: Readonly<Record<string, ConfigField>>; required?: readonly string[]}
 /** A plugin has a task part when it exports buildSubmitRequest, which needs models and fetchMode, a provider part when relay is not empty, and a request processing part when it exports ingress, request, outbound, egress, reply or report. A provider without a task part may declare native read routes, but no task fields. */
-export interface Meta {requiredCapabilities?: readonly HostCapability[]; submitResponseTypes?: readonly ("json" | "sse")[]; sortPriority?: number; website?: string; apiVersion: 1; key: string; /** A locale object gives at most 128 characters per locale; its en text is the name. */ name: LocalizedText; icon?: string; /** At most 512 runes per locale. The plugin site's marketplace list shows it on one line: keep each locale within 80 columns, a Chinese, Japanese or Korean character or full-width punctuation mark counting as two. */ description?: LocalizedText; version: string; author: {name: string; url?: string}; baseUrl?: string; /** new-api built-in channel type numbers; other hosts ignore them. */ channelTypes?: readonly number[]; models?: readonly string[]; fetchMode?: "per_task" | "batch"; allowedHosts?: readonly string[]; upstreams?: readonly UpstreamKind[]; routes?: readonly NativeRoute[]; protocols?: readonly ProtocolClaim[]; usageSchema?: Readonly<Record<string, UsageFieldSchema>>; usageExamples?: readonly UsageExample[]; usageProfiles?: readonly UsageProfile[]; auth?: "none" | "api_key" | "vertex_oauth" | {type: "none" | "api_key" | "oauth2_jwt"}; relay?: readonly RelayRoute[]; /** Task or provider part only: the settings of each type-61 channel bound to the plugin, stored in its settings as plugin_config and read as ctx.config with the defaults applied. A format url field is an upstream address a relay upstream_path can start with as {config.<name>}. */ channelConfig?: ConfigSchema; /** Task or provider part only: the channel key field's hint, at most 256 runes per locale. */ keyHint?: LocalizedText; configSchema?: ConfigSchema; /** Request processing part only: a request skips a failed instance of the plugin instead of stopping with 500 request_plugin_failed. Default false. */ optional?: boolean; /** Request processing part only: the requests the plugin is made for, which an administrator confirms once. At least one list must be non-empty. */ scope?: TransformScope; /** Request processing part only: requests the request plugin settings offer to try the plugin with. At most 8, at most 3 with the same lang (those without lang count as one). */ samples?: readonly Sample[]}
+export interface Meta {requiredCapabilities?: readonly HostCapability[]; submitResponseTypes?: readonly ("json" | "sse")[]; sortPriority?: number; website?: string; apiVersion: 1; key: string; /** A locale object gives at most 128 characters per locale; its en text is the name. */ name: LocalizedText; icon?: string; /** At most 512 runes per locale. The plugin site's marketplace list shows it on one line: keep each locale within 80 columns, a Chinese, Japanese or Korean character or full-width punctuation mark counting as two. */ description?: LocalizedText; version: string; author: {name: string; url?: string}; baseUrl?: string; /** new-api built-in channel type numbers; other hosts ignore them. */ channelTypes?: readonly number[]; models?: readonly string[]; fetchMode?: "per_task" | "batch"; allowedHosts?: readonly string[]; upstreams?: readonly UpstreamKind[]; /** Task part only. When true, TokenAuth 401/403 failures on uniquely owned native task routes call native.error to format a plain JSON object body while the host keeps the HTTP status. Requires native.error. */ earlyNativeError?: boolean; routes?: readonly NativeRoute[]; protocols?: readonly ProtocolClaim[]; usageSchema?: Readonly<Record<string, UsageFieldSchema>>; usageExamples?: readonly UsageExample[]; usageProfiles?: readonly UsageProfile[]; auth?: "none" | "api_key" | "vertex_oauth" | {type: "none" | "api_key" | "oauth2_jwt"}; relay?: readonly RelayRoute[]; /** Task or provider part only: the settings of each type-61 channel bound to the plugin, stored in its settings as plugin_config and read as ctx.config with the defaults applied. A format url field is an upstream address a relay upstream_path can start with as {config.<name>}. */ channelConfig?: ConfigSchema; /** Task or provider part only: the channel key field's hint, at most 256 runes per locale. */ keyHint?: LocalizedText; configSchema?: ConfigSchema; /** Request processing part only: a request skips a failed instance of the plugin instead of stopping with 500 request_plugin_failed. Default false. */ optional?: boolean; /** Request processing part only: the requests the plugin is made for, which an administrator confirms once. At least one list must be non-empty. */ scope?: TransformScope; /** Request processing part only: requests the request plugin settings offer to try the plugin with. At most 8, at most 3 with the same lang (those without lang count as one). */ samples?: readonly Sample[]}
 /** A sample request: text only. A string that starts with data:, is 100 or more characters of only base64 letters, is a URL as a whole or holds "[media:N]", and an object with inlineData, inline_data, fileData or file_data, with data next to media_type, mimeType or mime_type, or with type "base64", fail the load. "[sample-image]" as a whole element of a content or parts array stands for an image the settings supply; anywhere else it fails the load. */
 export interface Sample {
   /** At most 64 characters per locale. */
@@ -146,10 +161,14 @@ export interface NormalizedTaskResult {taskId?: string; status: "NOT_START" | "S
 export interface TaskArtifact {key: string; type: "video" | "audio" | "image" | "file"; mimeType?: string}
 export declare const meta: Meta;
 /** A query presenter's context: artifacts holds the gateway download addresses of one task in SUCCESS (from listArtifacts) and is empty otherwise. Throwing "artifact_not_found" answers 404. */
-export interface NativeQueryContext extends NativeDecodeContext {artifacts: Readonly<Record<string, {key: string; type: string; url: string; mimeType?: string}>>}
-/** A native presenter's reply with the vendor's own HTTP status (200–599); only Location and Retry-After may be set, and a reply without __body has no body. Any other value is the JSON body of a 200 reply, or of the host's status for the error presenter. */
+export interface NativeQueryContext extends NativeDecodeContext {artifacts: Readonly<Record<string, {key: string; type: string; url: string; mimeType?: string}>>; missedTaskIds?: readonly string[]}
+/** Context passed to native.error. During earlyNativeError TokenAuth 401/403 failures before Prepare, params, query and requestHeaders are empty and body is null. Once Prepare runs—including when request body decoding fails—body is a DecodedBody ({kind: "none"} when no body was decoded). */
+export interface NativeErrorContext {method: string; path: string; params: Readonly<Record<string, string>>; query: Readonly<Record<string, readonly string[]>>; requestHeaders: Readonly<Record<string, string>>; body: DecodedBody | null}
+/** A native presenter's reply with the vendor's own HTTP status (200–599); only Location and Retry-After may be set, and a reply without __body has no body. Any other value is the JSON body of a 200 reply, or of the host's status for the error presenter. Early TokenAuth errors forbid reply wrappers and require a non-empty plain JSON object body. */
 export type NativeReply = {__status: number; __headers?: {Location?: string; "Retry-After"?: string}; __body?: unknown};
-export declare const native: Record<string, NativeReadHook | ((ctx: NativeDecodeContext) => TaskIntent) | ((ctx: NativeQueryContext, task: TaskView | readonly TaskView[]) => unknown | NativeReply)> & {error?: (ctx: NativeDecodeContext, error: {code: string; message: string; httpStatus: number; retryable: boolean; requestId: string}) => unknown | NativeReply};
+/** Public fields projected from the final non-2xx submit response when the route declares upstreamError: "structured". */
+export interface NativeUpstreamError {status: number; code?: string | number; retryAfter?: string}
+export declare const native: Record<string, NativeReadHook | ((ctx: NativeDecodeContext) => TaskIntent) | ((ctx: NativeQueryContext, task: TaskView | readonly TaskView[]) => unknown | NativeReply)> & {error?: (ctx: NativeErrorContext, error: {code: string; message: string; httpStatus: number; retryable: boolean; requestId: string; upstream?: NativeUpstreamError}) => unknown | NativeReply};
 export declare const protocols: {
   openai_responses?: {decodeRequest(ctx: ProtocolDecodeContext): SubmitIntent; renderEvents?(ctx: unknown, task: TaskView, previousState: unknown): unknown; renderFinal?(ctx: unknown, task: TaskView): unknown};
   openai_video?: {decodeRequest(ctx: ProtocolDecodeContext): SubmitIntent; render(ctx: unknown, task: TaskView): unknown};
@@ -183,8 +202,8 @@ export interface CredentialHookContext {baseUrl: string; credential: JSONValue |
 export interface PluginLoginContext {baseUrl: string; /** The channel config with its defaults. */ config: Readonly<Record<string, JSONValue>>; /** The data of the credential being replaced, on a new login. */ credential?: JSONValue; /** Values the host generated for this login; session is the last step's session, at most 16 KiB. */ login: {state: string; nonce: string; codeVerifier: string; codeChallenge: string; codeChallengeMethod: "S256"; redirectUri: string; session: JSONValue | null}}
 export type LoginInput = null | {callback: Readonly<Record<string, string>>} | {poll: true} | {fields: Readonly<Record<string, string>>};
 export interface LoginField {name: string; label: LocalizedText; type?: "text" | "password" | "textarea"; required?: boolean; placeholder?: LocalizedText; description?: LocalizedText}
-/** What a finished login and a refresh return. expiresAt is unix seconds. */
-export interface CredentialResult {credential: JSONValue; headers?: Record<string, string>; query?: Record<string, string>; expiresAt?: number; accountId?: string; label?: string}
+/** What a finished login and a refresh return. expiresAt and refreshNotBefore are unix seconds. */
+export interface CredentialResult {credential: JSONValue; headers?: Record<string, string>; query?: Record<string, string>; expiresAt?: number; refreshNotBefore?: number; accountId?: string; label?: string}
 /** session stays on the gateway and is read back as ctx.login.session: omitted keeps it, null clears it. interval and expiresIn are whole seconds from 1 to 3600. */
 export type LoginStep =
   | {type: "redirect"; url: string; issuer?: string; session?: JSONValue}
@@ -194,8 +213,8 @@ export type LoginStep =
   | {type: "fields"; fields: readonly LoginField[]; session?: JSONValue}
   | ({type: "done"} & CredentialResult);
 export declare function login(ctx: PluginLoginContext, input: LoginInput): LoginStep;
-/** {relogin: true} marks the credential as needing a new login and disables it; a throw is a temporary failure. */
-export declare function refresh(ctx: CredentialHookContext): CredentialResult | {relogin: true};
+/** {relogin: true} marks the credential as needing a new login and disables it; optional non-null credential replaces stored data while clearing headers/query/expiry. A throw is a temporary failure. */
+export declare function refresh(ctx: CredentialHookContext): CredentialResult | {relogin: true; credential?: Exclude<JSONValue, null>};
 export declare function revoke(ctx: CredentialHookContext): unknown;
 /** Runs on every upstream request of the channel, after the header overrides. bodySha256 is the hex SHA-256 of the body. */
 export declare function signRequest(ctx: CredentialHookContext, request: {method: string; url: string; headers: Readonly<Record<string, string>>; bodySha256: string}): {headers?: Record<string, string>; query?: Record<string, string>};
@@ -226,9 +245,9 @@ export type WebSocketMessage = string | {bodyBase64: string};
 export interface WebSocketRequest {path?: string; url?: string; headers?: Record<string, string>; protocols?: readonly string[]; messages?: readonly WebSocketMessage[]}
 /** Built-in tool calls by tool name, billed at the model's tool prices: at most 64 names, each count 0 to 10000. */
 export type ToolCounts = Readonly<Record<string, number>>;
-/** state is the ctx.state of the hooks that read the response. */
+/** state is the ctx.state of the hooks that read the response. Returning {error} rejects the client request with status 400..499 (default 400) before sending anything upstream. */
 export declare function convertRequest(ctx: ConvertContext, request: {body: JSONValue; model: string; stream: boolean} | {form: ConvertRequestForm; model: string; stream: boolean}):
-  (UpstreamRequest & {state?: JSONValue}) | {websocket: WebSocketRequest; state?: JSONValue};
+  (UpstreamRequest & {state?: JSONValue}) | {websocket: WebSocketRequest; state?: JSONValue} | {error: ConvertError};
 /** The gateway error a converter hook makes of a vendor error. status is 400 to 599; message is cut at 4096 characters, type and code at 256. */
 export interface ConvertError {status?: number; message: string; type?: string; code?: string}
 /** Receives every status, with a text body as body and any other as bodyBase64. {body} or {bodyBase64} is for a 2xx response only, with contentType application/json by default; a non-2xx response without {error} or next keeps its own status and body. next sends one more request, whatever the status, at most 32 after the first; delayMs waits up to 10000 ms first. ctx.state is the state of the request whose response this is. On /v1/models, {body} is an OpenAI model list, next the next page, and {error} fails the fetch with its message. */
@@ -272,20 +291,23 @@ export declare function scheduled(ctx: ScheduledContext): ScheduledResult;
 export type TransformStage = "ingress" | "request" | "outbound" | "egress";
 /** ctx of the stage hooks, of reply and of report. config is the instance config with the schema defaults applied. format is "task" on task submissions ("openai_responses" or "openai_image" at ingress when a task plugin serves those APIs) and "mj_proxy" on Midjourney submissions. In a Realtime session, format is "openai_responses" at ingress and "openai_realtime" in reply and report, path is "/v1/realtime", and channel is set from ingress on. upstreamModel and channel are set from request on, and in the late ingress of an instance the channel binds or of a group settled at channel selection, which runs on each attempt before outbound, on the upstream body (on a task submission, on the client body before the attempt is priced). In reply, format is the client's format. In report they are those of the last attempt, absent when the request reached no channel. user and token are those of the report record; token is absent without one. In a dry run, user is the administrator and there is no token. */
 export interface TransformContext {stage: TransformStage | "reply" | "report"; /** The protocol name of req.body. A hook returns continue for a name it does not handle. */ format: RelayFormat | (string & {}); path: string; model: string; upstreamModel?: string; /** new-api only. */ group?: string; /** new-api only. */ channel?: {id: number; type: number}; attempt: number; /** new-api only. */ user?: {id: number; username: string}; /** new-api only. */ token?: {id: number; name: string}; /** Host-specific: the client application the host recognized; new-api never sets it. */ client?: string; /** Host-specific: the client session; new-api never sets it. */ session?: {id: string; turn: number}; instance: {id: string; name: string}; /** A property of format "keywords" reads as a KeywordsSummary. */ config: Readonly<Record<string, JSONValue>>}
-/** An inline image of req.body, which holds "[media:<index>]" in its place. path is its JSON Pointer; bytes is its decoded size; width and height are given at outbound only. */
+/** An inline file of req.body, which holds "[media:<index>]" in its place. path is its JSON Pointer; bytes is its decoded size; width and height are given at outbound only. */
 export interface TransformMedia {index: number; path: string; mimeType: string; bytes: number; width?: number; height?: number}
 /** headers: outbound and egress, the headers earlier instances of the attempt set with header.patch. summary: request only; reasoningEffort is "" when the client and the model modifiers set none. form: ingress, set when body is the text fields of a multipart form body, each a string or, for a repeated field, an array of strings; its only effects are json.patch replace operations that set a field to a string, and media.text, which leaves a form file as it is. */
 export interface TransformRequest {body: JSONValue; headers?: Readonly<Record<string, string>>; media?: readonly TransformMedia[]; summary?: {messageCount: number; toolCount: number; lastUserTextLength: number; totalTextLength: number; hasImages: boolean; reasoningEffort: string}; form?: true}
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-/** ingress: json.patch, keeping model and stream, and media.text. request: reasoning.set. outbound: json.patch (keeping the billing members), header.patch, media.reencode and media.text. egress: none. */
+/** ingress: json.patch, keeping model and stream, media.normalize and media.text. request: reasoning.set. outbound: json.patch (keeping the billing members), header.patch, media.normalize, media.reencode and media.text. egress: none. */
 export type TransformEffect =
   | RequestEffect
   | {type: "reasoning.set"; effort: ReasoningEffort; override?: boolean}
   /** Replaces the text of a rewritable text file with text (UTF-8, at most 1 MiB). On another file of the call, or a text file the hook read in part, it changes nothing and the log shows the file unchecked with reason not_rewritable. */
   | {type: "media.text"; media: number; text: string}
-  | {type: "media.reencode"; media: number; format: "auto" | "jpeg" | "png"; quality?: number; maxSide?: number}
-  /** Lossless WebP; it takes no quality. */
-  | {type: "media.reencode"; media: number; format: "webp"; maxSide?: number};
+  /** Standard padded Base64, preserving a data URL's header and the decoded bytes. Runs before any re-encoding. */
+  | {type: "media.normalize"; media: number; encoding: "base64"}
+  /** force allows an equal or larger result within the host limits. */
+  | {type: "media.reencode"; media: number; format: "auto" | "jpeg" | "png"; quality?: number; maxSide?: number; force?: boolean}
+  /** Lossless WebP takes no quality. force has the same meaning as for other formats. */
+  | {type: "media.reencode"; media: number; format: "webp"; maxSide?: number; force?: boolean};
 /** What matched, by rule and count, never the matched text. rule, category and path are at most 256 characters. */
 export interface TransformFinding {rule: string; category?: string; path?: string; count: number}
 /** At most 64 findings. code matches ^[a-z0-9_.-]{1,64}$; message and ruleId are at most 256 characters. notice is shown to the user in the log as it is: at most 8 locales of at most 200 characters. */

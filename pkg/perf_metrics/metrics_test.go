@@ -35,6 +35,8 @@ func TestClassifyRelayOutcome(t *testing.T) {
 		{"upstream rate limit", context.Background(), types.InitOpenAIError("rate_limit_exceeded", 429), OutcomeFailure},
 		{"local quota", context.Background(), types.NewError(errors.New("quota"), types.ErrorCodeInsufficientUserQuota), OutcomeIgnored},
 		{"local violation fee", context.Background(), types.NewError(errors.New("csam"), types.ErrorCodeViolationFeeGrokCSAM), OutcomeIgnored},
+		{"local client count token failure", context.Background(), types.NewError(errors.New("bad base64"), types.ErrorCodeCountTokenFailed, types.ErrOptionWithStatusCode(400)), OutcomeIgnored},
+		{"local internal count token failure", context.Background(), types.NewError(errors.New("internal"), types.ErrorCodeCountTokenFailed), OutcomeFailure},
 		{"upstream quota", context.Background(), types.InitOpenAIError("insufficient_quota", 429), OutcomeFailure},
 		{"upstream gateway quota", context.Background(), types.InitOpenAIError(types.ErrorCodeInsufficientUserQuota, 403), OutcomeFailure},
 		{"unavailable channel", context.Background(), types.NewErrorWithStatusCode(errors.New("disabled"), types.ErrorCodeGetChannelFailed, 403), OutcomeFailure},
@@ -248,7 +250,7 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			before, err := Query(QueryParams{Model: "test-model", Hours: 24, AllowedGroups: groups})
 			require.NoError(t, err)
 			require.NotNil(t, before.Summary)
-			assert.Equal(t, Summary{SuccessRate: 99.01, AvgLatencyMs: 1009, AvgTps: 5}, *before.Summary)
+			assert.Equal(t, Summary{SuccessRate: 99.01, AvgLatencyMs: 1009, AvgTps: 5, AvgTtftMs: lo.ToPtr(int64(100))}, *before.Summary)
 			assert.Equal(t, start, before.WindowStart)
 			require.Len(t, before.Series, 1)
 			assert.Equal(t, hour, before.Series[0].Ts)
@@ -260,6 +262,7 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			assert.Equal(t, before.Summary, summary.Summary)
 			require.Len(t, summary.Models, 1)
 			assert.Equal(t, 99.01, summary.Models[0].SuccessRate)
+			assert.Equal(t, before.Summary.AvgTtftMs, summary.Models[0].AvgTtftMs)
 			assert.Equal(t, 99.01, summary.Models[0].RecentSuccessSeries[0].SuccessRate)
 			encoded, err := common.Marshal(summary)
 			require.NoError(t, err)
@@ -290,6 +293,21 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 98.04, combined.Summary.SuccessRate)
 			assert.Equal(t, 99.01, combined.Models[0].SuccessRate)
+			require.Len(t, combined.Models, 2)
+			assert.Nil(t, combined.Models[1].AvgTtftMs)
+			t.Run("TTFT weights only measured samples across hot and persisted groups", func(t *testing.T) {
+				key := bucketKey{model: "second-model", group: "b", bucketTs: hour}
+				samples := &atomicBucket{}
+				samples.add(Sample{HasTtft: true, TtftMs: 1110})
+				hotBuckets.Store(key, samples)
+				t.Cleanup(func() { hotBuckets.Delete(key) })
+				result, err := QuerySummaryAll(24, groups)
+				require.NoError(t, err)
+				require.NotNil(t, result.Summary)
+				assert.Equal(t, lo.ToPtr(int64(110)), result.Summary.AvgTtftMs)
+				require.Len(t, result.Models, 2)
+				assert.Equal(t, lo.ToPtr(int64(1110)), result.Models[1].AvgTtftMs)
+			})
 
 			t.Run("recent models are summarized over their status sample hours", func(t *testing.T) {
 				for i := range 26 {

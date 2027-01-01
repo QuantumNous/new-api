@@ -35,10 +35,19 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getChannelOps } from './api'
 import { ChannelsDialogs } from './components/channels-dialogs'
 import { ChannelsPrimaryButtons } from './components/channels-primary-buttons'
-import { ChannelsProvider } from './components/channels-provider'
+import { ChannelsProvider, useChannels } from './components/channels-provider'
 import { ChannelsTable } from './components/channels-table'
 
 export function Channels() {
+  return (
+    <ChannelsProvider>
+      <ChannelsPage />
+    </ChannelsProvider>
+  )
+}
+
+function ChannelsPage() {
+  const { viewMode } = useChannels()
   const { t } = useTranslation()
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
@@ -86,8 +95,8 @@ export function Channels() {
   }
 
   return (
-    <ChannelsProvider>
-      <SectionPageLayout fixedContent>
+    <>
+      <SectionPageLayout fixedContent wrapActions={viewMode === 'card'}>
         <SectionPageLayout.Title>
           <span className='flex min-w-0 items-center gap-2'>
             <span className='truncate'>{t('Channels')}</span>
@@ -103,6 +112,6 @@ export function Channels() {
       </SectionPageLayout>
 
       <ChannelsDialogs />
-    </ChannelsProvider>
+    </>
   )
 }

@@ -27,6 +27,16 @@ export type SystemOptionsResponse = {
   success: boolean
   message: string
   data: SystemOption[]
+  channel_monitor?: {
+    node_name?: string
+    auto_test_channel_enabled: boolean
+    auto_test_channel_minutes: number
+    channel_recovery_minutes: number
+    channel_test_mode: string
+    channel_test_concurrency: number
+    enabled_by?: string
+    interval_by?: string
+  }
 }
 
 export type UpdateOptionRequest = {
@@ -63,6 +73,19 @@ export interface UpdatePasskeyDomainsRequest {
 export interface UpdatePasskeyDomainsResponse extends UpdateOptionResponse {
   code?: string
   data: PasskeyDomainChange
+}
+
+export type ProbeEpaySettingsRequest = {
+  pay_address: string
+  epay_id: string
+  epay_sign_type: string
+  epay_merchant_private_key: string
+  epay_platform_public_key: string
+  epay_skip_create_response_verify: boolean
+  custom_callback_address: string
+  payment_method: string
+  min_topup: number
+  price: number
 }
 
 export type ConfirmPaymentComplianceResponse = {
@@ -318,6 +341,7 @@ export type BillingSettings = {
   'payment_setting.epay_sign_type': string
   'payment_setting.epay_merchant_private_key': string
   'payment_setting.epay_platform_public_key': string
+  'payment_setting.epay_skip_create_response_verify': boolean
   'payment_setting.compliance_confirmed': boolean
   'payment_setting.compliance_terms_version': string
   'payment_setting.compliance_confirmed_at': number

@@ -12,6 +12,13 @@ import (
 //go:embed tasks
 var taskPlugins embed.FS
 
+var embedded = make(map[*jsplugin.LoadedPlugin]bool)
+
+// IsEmbedded distinguishes the exact built-in from overrides of the same key.
+func IsEmbedded(plugin *jsplugin.LoadedPlugin) bool {
+	return embedded[plugin]
+}
+
 func init() {
 	entries, err := fs.ReadDir(taskPlugins, "tasks")
 	if err != nil {
@@ -26,9 +33,11 @@ func init() {
 		if sourceErr != nil {
 			panic(fmt.Sprintf("read embedded task plugin %s: %v", key, sourceErr))
 		}
-		if _, registerErr := jsplugin.DefaultRegistry.RegisterFactory(source, jsplugin.Options{Key: key}); registerErr != nil {
+		plugin, registerErr := jsplugin.DefaultRegistry.RegisterFactory(source, jsplugin.Options{Key: key})
+		if registerErr != nil {
 			panic(fmt.Sprintf("register embedded task plugin %s: %v", key, registerErr))
 		}
+		embedded[plugin] = true
 		if mediaType, data, ok := Icon(key); ok {
 			if iconErr := jsplugin.ValidateIconImage(mediaType, data); iconErr != nil {
 				panic(fmt.Sprintf("embedded task plugin %s icon: %v", key, iconErr))

@@ -17,10 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Minus, Plus } from 'lucide-react'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useContext } from 'react'
+import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
+
+import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 
 interface NumericSpinnerInputProps {
   value: number | null | undefined
@@ -32,6 +37,7 @@ interface NumericSpinnerInputProps {
   disabled?: boolean
   className?: string
   label?: string
+  ariaLabel: string
 }
 
 export function NumericSpinnerInput({
@@ -44,7 +50,10 @@ export function NumericSpinnerInput({
   disabled = false,
   className,
   label,
+  ariaLabel,
 }: NumericSpinnerInputProps) {
+  const { t } = useTranslation()
+  const card = useContext(ChannelRowActionsLayoutContext) === 'card'
   const [localValue, setLocalValue] = useState(String(value ?? 0))
   const [editing, setEditing] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -148,14 +157,18 @@ export function NumericSpinnerInput({
           editing && 'bg-muted/60 ring-primary/30 ring-1'
         )}
       >
-        <button
+        <Button
+          variant='ghost'
+          size='icon-xs'
           type='button'
-          tabIndex={-1}
-          aria-label='Decrement'
+          tabIndex={card ? 0 : -1}
+          aria-label={t('Decrease {{field}}', { field: ariaLabel })}
           onClick={handleDecrement}
           disabled={disabled || atMin}
           className={cn(
-            'text-muted-foreground/0 group-hover/spinner:text-muted-foreground flex h-7 w-6 shrink-0 items-center justify-center rounded-l-md transition-colors',
+            'text-muted-foreground h-7 w-6 rounded-r-none border-0 p-0',
+            !card &&
+              'text-muted-foreground/0 group-hover/spinner:text-muted-foreground',
             !disabled &&
               !atMin &&
               'group-hover/spinner:hover:text-foreground group-hover/spinner:hover:bg-muted',
@@ -163,10 +176,11 @@ export function NumericSpinnerInput({
           )}
         >
           <Minus className='size-3' />
-        </button>
+        </Button>
 
         {editing ? (
-          <input
+          <Input
+            aria-label={ariaLabel}
             data-slot='numeric-spinner-value'
             ref={inputRef}
             type='text'
@@ -174,33 +188,41 @@ export function NumericSpinnerInput({
             onChange={handleInputChange}
             onBlur={commitValue}
             onKeyDown={handleKeyDown}
-            className='h-7 w-10 bg-transparent text-center font-mono text-sm outline-none'
+            className='h-7 w-10 rounded-none border-0 bg-transparent p-0 text-center font-mono text-sm shadow-none dark:bg-transparent'
             autoFocus
           />
         ) : (
-          <button
+          <Button
+            variant='ghost'
+            size='icon-xs'
             data-slot='numeric-spinner-value'
             type='button'
             onClick={handleStartEdit}
             disabled={disabled}
+            aria-label={`${ariaLabel} ${localValue}`}
             title={localValue}
             className={cn(
-              'h-7 min-w-8 max-w-16 cursor-text truncate px-1 text-center font-mono text-sm tabular-nums',
+              'h-7 w-auto min-w-8 max-w-16 cursor-text truncate rounded-none border-0 px-1 text-center font-mono text-sm tabular-nums',
+              card && 'font-sans text-[13px] font-semibold',
               disabled && 'cursor-default opacity-50'
             )}
           >
             {localValue}
-          </button>
+          </Button>
         )}
 
-        <button
+        <Button
+          variant='ghost'
+          size='icon-xs'
           type='button'
-          tabIndex={-1}
-          aria-label='Increment'
+          tabIndex={card ? 0 : -1}
+          aria-label={t('Increase {{field}}', { field: ariaLabel })}
           onClick={handleIncrement}
           disabled={disabled || atMax}
           className={cn(
-            'text-muted-foreground/0 group-hover/spinner:text-muted-foreground flex h-7 w-6 shrink-0 items-center justify-center rounded-r-md transition-colors',
+            'text-muted-foreground h-7 w-6 rounded-l-none border-0 p-0',
+            !card &&
+              'text-muted-foreground/0 group-hover/spinner:text-muted-foreground',
             !disabled &&
               !atMax &&
               'group-hover/spinner:hover:text-foreground group-hover/spinner:hover:bg-muted',
@@ -208,7 +230,7 @@ export function NumericSpinnerInput({
           )}
         >
           <Plus className='size-3' />
-        </button>
+        </Button>
       </div>
     </div>
   )

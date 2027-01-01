@@ -311,13 +311,27 @@ func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
 	}
 	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	StreamErrorEvent(c, format, apiError)
+	if format != types.RelayFormatClaude && format != types.RelayFormatGemini {
+		Done(c)
+	}
+}
+
+// StreamErrorEvent writes only the error frame. The caller owns stream termination.
+func StreamErrorEvent(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
 		return
 	}
+	if format == types.RelayFormatGemini {
+		_ = ObjectData(c, gin.H{"error": gin.H{
+			"code":    apiError.StatusCode,
+			"message": apiError.ToOpenAIError(upstreamURLs...).Message,
+		}})
+		return
+	}
 	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

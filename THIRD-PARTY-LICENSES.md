@@ -1,10 +1,14 @@
 # Third-Party Licenses
 
 This file summarizes direct third-party dependencies used by distributed builds of this project.
-It is an engineering compliance artifact and should be kept with Docker images, standalone binaries, frontend bundles, and Electron installers.
+It is an engineering compliance artifact and should be kept with Docker images, standalone binaries, and frontend bundles.
 
-Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` and `tokenkit` modules), `web/package.json`, and `electron/package.json`.
+This inventory covers direct dependencies from `go.mod` (including the in-repo `relaykit` and `tokenkit` modules) and `web/package.json`.
 Transitive dependencies should be audited before a final external release.
+
+The shared Chinese holiday calendar in `pkg/billingexpr/holiday-cn.json`
+uses [holiday-cn](https://github.com/NateScarlet/holiday-cn) data,
+Copyright (c) 2019 NateScarlet, under the [MIT license](#mit).
 
 ## Dependency Inventory
 
@@ -14,8 +18,8 @@ Transitive dependencies should be audited before a final external release.
 | backend  | production  | Go        | `github.com/Calcium-Ion/go-epay`                        | `v0.0.6`                             | MIT                     |
 | backend  | production  | Go        | `github.com/ClickHouse/clickhouse-go/v2`                | `v2.46.0`                            | Apache-2.0              |
 | backend  | production  | Go        | `github.com/HugoSmits86/nativewebp`                     | `v1.3.0`                             | MIT                     |
-| backend  | production  | Go        | `github.com/MoeForge/moego`                             | `v0.1.0-alpha.5`                     | MIT                     |
-| backend  | production  | Go        | `github.com/MoeForge/moejs`                             | `v0.1.0`                             | Apache-2.0              |
+| backend  | production  | Go        | `github.com/MoeForge/moego`                             | `v0.1.0-alpha.6`                     | MIT                     |
+| backend  | production  | Go        | `github.com/MoeForge/moejs`                             | `v0.2.0-alpha.6`                     | Apache-2.0              |
 | backend  | production  | Go        | `github.com/abema/go-mp4`                               | `v1.4.1`                             | MIT                     |
 | backend  | test        | Go        | `github.com/alicebob/miniredis/v2`                      | `v2.38.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/andybalholm/brotli`                         | `v1.2.7`                             | MIT                     |
@@ -166,9 +170,6 @@ Transitive dependencies should be audited before a final external release.
 | web      | development | npm       | `oxlint`                                                | `1.74.0`                             | MIT                     |
 | web      | development | npm       | `shadcn`                                                | `4.13.1`                             | MIT                     |
 | web      | development | npm       | `vitest`                                                | `4.1.10`                             | MIT                     |
-| electron | development | npm       | `cross-env`                                             | `7.0.3`                              | MIT                     |
-| electron | development | npm       | `electron`                                              | `41.10.6`                            | MIT                     |
-| electron | development | npm       | `electron-builder`                                      | `26.15.3`                            | MIT                     |
 
 ## License Texts
 
@@ -353,7 +354,7 @@ For more information, please refer to https://unlicense.org/
 
 ## moejs Bundled Notices
 
-[moejs v0.1.0 — THIRD_PARTY_NOTICES, sections 1–4](https://github.com/MoeForge/moejs/blob/v0.1.0/THIRD_PARTY_NOTICES)
+[moejs v0.2.0-alpha.6 — THIRD_PARTY_NOTICES, sections 1–4](https://github.com/MoeForge/moejs/blob/v0.2.0-alpha.6/THIRD_PARTY_NOTICES)
 
 ```text
 ------------------------------------------------------------------------

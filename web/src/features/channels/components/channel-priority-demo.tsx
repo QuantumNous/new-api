@@ -51,11 +51,14 @@ export function ChannelPriorityDemo(props: {
   const between = !same && reached
   const result = same ? 80 : 90
   const card = props.viewMode === 'card'
-  const reorder = between && (card || current.phase === 'done')
+  const reorder = between && current.phase === 'done'
   const order = reorder ? ['A', 'C', 'B'] : ['A', 'B', 'C']
   let pointerY = 150
   if (reached) pointerY = same ? 92 : 66
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const tableInstruction = same
+    ? t('Drop in the center to use the same priority.')
+    : t('Drop at an edge to create a different priority.')
   let instruction = t('Drag the handle to move a channel.')
   if (current.phase === 'target') {
     instruction = same
@@ -97,9 +100,11 @@ export function ChannelPriorityDemo(props: {
         )}
       >
         <p className='text-sm font-medium'>
-          {same
-            ? t('Drop in the center to use the same priority.')
-            : t('Drop at an edge to create a different priority.')}
+          {card
+            ? t(
+                'Drop on the left to insert before a card, on the right to insert after it, or in the center to join its tier.'
+              )
+            : tableInstruction}
         </p>
         <p className='text-muted-foreground text-xs tabular-nums'>
           {t('Priority')} {formatNumber(0, locale)} →{' '}
@@ -136,7 +141,7 @@ export function ChannelPriorityDemo(props: {
             aria-hidden
             role='presentation'
             className={cn(
-              'absolute z-20 rounded-full bg-amber-500',
+              'absolute z-20 rounded-xs bg-amber-500',
               card
                 ? 'top-3 left-1/2 h-24 w-0.5'
                 : 'inset-x-3 top-[4.5rem] h-0.5'
@@ -155,9 +160,9 @@ export function ChannelPriorityDemo(props: {
           if (card) {
             let column = index % 2
             y = Math.floor(index / 2) * 108
-            if (lifted && same && reached) {
+            if (lifted && reached) {
               column = 1
-              y = 24
+              y = same ? 24 : 0
             }
             x = `calc(${column * 100}% + ${column * 12 + (lifted ? 4 : 0)}px)`
           }
@@ -191,26 +196,14 @@ export function ChannelPriorityDemo(props: {
                   'border-amber-500'
               )}
             >
-              {target && (
+              {target && !card && (
                 <span
                   aria-hidden
                   className={cn(
-                    'pointer-events-none absolute',
+                    'pointer-events-none absolute inset-x-0 border-dashed',
                     same
-                      ? 'border-primary/60 bg-primary/10'
-                      : 'border-amber-500/60 bg-amber-500/10',
-                    card &&
-                      same &&
-                      'inset-y-0 inset-x-6 border-x border-dashed',
-                    card &&
-                      !same &&
-                      'inset-y-0 left-0 w-6 border-r border-dashed',
-                    !card &&
-                      same &&
-                      'inset-x-0 inset-y-2 border-y border-dashed',
-                    !card &&
-                      !same &&
-                      'inset-x-0 top-0 h-2 border-b border-dashed'
+                      ? 'border-primary/60 bg-primary/10 inset-y-2 border-y'
+                      : 'top-0 h-2 border-b border-amber-500/60 bg-amber-500/10'
                   )}
                 />
               )}

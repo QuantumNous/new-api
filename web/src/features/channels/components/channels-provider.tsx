@@ -28,6 +28,11 @@ import React, {
   useEffect,
 } from 'react'
 
+import {
+  useDataTableViewMode,
+  type DataTableViewMode,
+} from '@/components/data-table'
+
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
 import { channelsQueryKeys } from '../lib'
 import type { Channel } from '../types'
@@ -63,6 +68,8 @@ type ChannelsContextType = {
   setEnableTagMode: (enabled: boolean) => void
   sorting: SortingState
   setSorting: OnChangeFn<SortingState>
+  viewMode: DataTableViewMode
+  setViewMode: (mode: DataTableViewMode) => void
   batchMode: boolean
   setBatchMode: (enabled: boolean) => void
   sensitiveVisible: boolean
@@ -103,6 +110,10 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     // Retain the existing ID-sort preference for returning users.
     localStorage.setItem('channels-id-sort', String(idSort))
   }, [idSort])
+  const [viewMode, setViewMode] = useDataTableViewMode({
+    storageKey: 'channels:view-mode',
+    defaultMode: 'card',
+  })
   const [batchMode, setBatchMode] = useState(false)
   const [sensitiveVisible, setSensitiveVisible] = useState(true)
   const [priorityActionContainer, setPriorityActionContainer] =
@@ -129,6 +140,8 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       setEnableTagMode,
       sorting,
       setSorting,
+      viewMode,
+      setViewMode,
       batchMode,
       setBatchMode,
       sensitiveVisible,
@@ -143,6 +156,8 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       currentTag,
       enableTagMode,
       sorting,
+      viewMode,
+      setViewMode,
       batchMode,
       sensitiveVisible,
       priorityActionContainer,

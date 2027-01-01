@@ -51,7 +51,11 @@ import {
   useCallback,
   useRef,
 } from 'react'
-import { type SubmitErrorHandler, useForm } from 'react-hook-form'
+import {
+  type Resolver,
+  type SubmitErrorHandler,
+  useForm,
+} from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -72,6 +76,7 @@ import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
@@ -143,6 +148,7 @@ import {
 import {
   ADD_MODE_OPTIONS,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
+  CHANNEL_STATUS,
   CHANNEL_STATUS_LABELS,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
@@ -171,7 +177,9 @@ import {
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
+  channelFormOptionalModelsSchema,
   channelFormSchema,
+  routingFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
@@ -630,9 +638,54 @@ export function ChannelMutateDrawer({
   const isMultiKeyChannel =
     isEditing && channelData?.data?.channel_info?.is_multi_key === true
 
+  const taskPluginOptionsQuery = useQuery({
+    queryKey: ['task-plugin-options'],
+    queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
+    enabled: open && canBindTaskPlugin,
+    meta: { errorToast: false },
+  })
+
+  const allowEmptyModels = useCallback(
+    (
+      values: Pick<ChannelFormValues, 'type' | 'task_plugin_key' | 'status'>
+    ) => {
+      if (values.type !== CHANNEL_TYPE_TASK_PLUGIN) return false
+      const plugin = taskPluginOptionsQuery.data?.find(
+        (item) => item.key === values.task_plugin_key
+      )
+      if (plugin?.login !== true) return false
+      if (!isEditing) return true
+      const savedStatus = channelData?.data?.status
+      return (
+        values.status !== CHANNEL_STATUS.ENABLED &&
+        savedStatus !== CHANNEL_STATUS.ENABLED &&
+        !channelData?.data?.models?.trim()
+      )
+    },
+    [
+      taskPluginOptionsQuery.data,
+      isEditing,
+      channelData?.data?.status,
+      channelData?.data?.models,
+    ]
+  )
+
+  const formResolver = useCallback<Resolver<ChannelFormValues>>(
+    (values, context, options) => {
+      if (sensitiveLocked) {
+        return zodResolver(routingFormSchema)(values, context, options)
+      }
+      const schema = allowEmptyModels(values)
+        ? channelFormOptionalModelsSchema
+        : channelFormSchema
+      return zodResolver(schema)(values, context, options)
+    },
+    [sensitiveLocked, allowEmptyModels]
+  )
+
   // Form setup
   const form = useForm<ChannelFormValues>({
-    resolver: zodResolver(channelFormSchema),
+    resolver: formResolver,
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
 
@@ -654,6 +707,22 @@ export function ChannelMutateDrawer({
   const currentStatus = formValues.status
   const currentBaseUrl = formValues.base_url
   const currentTaskPluginKey = formValues.task_plugin_key
+  const isAlibabaChannel =
+    currentType === 17 ||
+    (currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+      currentTaskPluginKey === 'alibaba')
+  const bailianBaseUrl =
+    defaultBaseURLs?.[17] || 'https://dashscope.aliyuncs.com'
+  const alibabaEndpoints = useMemo(() => {
+    const singapore = 'https://ap-southeast-1.maas.qwencloudapi.com'
+    return [
+      { value: bailianBaseUrl, label: `${t('Ali')} · ${bailianBaseUrl}` },
+      {
+        value: singapore,
+        label: `${t('QwenCloud (Singapore)')} · ${singapore}`,
+      },
+    ]
+  }, [bailianBaseUrl, t])
   const currentTaskExtendPluginKeys = formValues.task_extend_plugin_keys
   const currentKey = formValues.key
   const currentModels = formValues.models
@@ -823,12 +892,6 @@ export function ChannelMutateDrawer({
         ?.label || `#${currentType}`,
     [currentType]
   )
-  const taskPluginOptionsQuery = useQuery({
-    queryKey: ['task-plugin-options'],
-    queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
-    enabled: open && canBindTaskPlugin,
-    meta: { errorToast: false },
-  })
   const canHavePluginExtensions = supportsChannelPluginExtensions(currentType)
   const pluginExtensions = useMemo(() => {
     if (!canBindTaskPlugin || !taskPluginOptionsQuery.isSuccess) return []
@@ -930,6 +993,13 @@ export function ChannelMutateDrawer({
           form.setValue('models', formatModelsArray(plugin.models), {
             shouldDirty: true,
           })
+        } else if (
+          previousPlugin &&
+          previousPlugin.key !== plugin.key &&
+          previousPlugin.models.length > 0 &&
+          form.getValues('models') === formatModelsArray(previousPlugin.models)
+        ) {
+          form.setValue('models', '', { shouldDirty: true })
         }
         const baseUrl = nextTaskPluginBaseUrl(
           form.getValues('base_url'),
@@ -979,12 +1049,14 @@ export function ChannelMutateDrawer({
       ? assessBaseUrlTrust(currentBaseUrl)
       : null
 
+  const modelsOptional = allowEmptyModels(formValues)
   const formErrors = form.formState.errors
   const configuration = getChannelConfigurationState(
     formValues,
     formErrors,
     isEditing || pluginLogin,
-    boundTaskPlugin
+    boundTaskPlugin,
+    modelsOptional
   )
 
   // Extract redirect models from model_mapping (target values)
@@ -2594,7 +2666,7 @@ export function ChannelMutateDrawer({
                     triggerProps={{
                       type: 'button',
                       'aria-label': t('How model mapping works'),
-                      className: 'size-4 rounded-full',
+                      className: 'size-4',
                     }}
                     contentProps={{
                       collisionPadding: 16,
@@ -3353,7 +3425,9 @@ export function ChannelMutateDrawer({
                 >
                   <div className='flex items-start justify-between gap-3'>
                     <div className='min-w-0 space-y-1'>
-                      <FormLabel required>{t('Models')}</FormLabel>
+                      <FormLabel required={!modelsOptional}>
+                        {t('Models')}
+                      </FormLabel>
                       <FormDescription>
                         {t(FIELD_DESCRIPTIONS.MODELS)}
                       </FormDescription>
@@ -4419,16 +4493,41 @@ export function ChannelMutateDrawer({
                       {t('Base URL')}
                     </FormLabel>
                     <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
+                      {isAlibabaChannel ? (
+                        <ComboboxInput
+                          options={alibabaEndpoints}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                          placeholder={
+                            currentType === 17
+                              ? bailianBaseUrl
+                              : t('Select or enter a Base URL')
+                          }
+                          emptyText='No matching items'
+                          allowCustomValue
+                          disabled={sensitiveLocked}
+                        />
+                      ) : (
+                        <Input placeholder={baseUrlPlaceholder} {...field} />
+                      )}
                     </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                    {isAlibabaChannel && (
                       <FormDescription>
                         {t(
-                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          'Select an endpoint or enter a custom Base URL. Use an API key for the selected region.'
                         )}
                       </FormDescription>
                     )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+                    {!isAlibabaChannel &&
+                      currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                        <FormDescription>
+                          {t(
+                            'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          )}
+                        </FormDescription>
+                      )}
+                    {!isAlibabaChannel &&
+                      currentType === CHANNEL_TYPE_TASK_PLUGIN &&
                       !boundTaskPlugin?.baseUrl && (
                         <FormDescription>
                           {t(

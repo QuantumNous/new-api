@@ -137,6 +137,13 @@ async function renderEditor(fixture: EditorFixture = {}) {
   return { ...view, queryClient }
 }
 
+it('uses the shared panel radius for the model pricing table', async () => {
+  await renderEditor()
+  expect(
+    screen.getByRole('table').closest('.overflow-hidden.border')
+  ).toHaveClass('rounded-xl')
+})
+
 // A drag-select ends with mousedown/mouseup inside the row and the browser
 // then fires `click` on the row. Only that final `click` is dispatched here so
 // the text selection created by the drag is still active when the row opens

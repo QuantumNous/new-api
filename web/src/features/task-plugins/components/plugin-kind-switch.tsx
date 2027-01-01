@@ -64,7 +64,7 @@ export function PluginKindSwitch(props: PluginKindSwitchProps) {
           className={SEGMENTED_SWITCH_ITEM_CLASS}
         >
           {t(PLUGIN_KIND_LABELS[kind])}{' '}
-          <span className='bg-foreground/[0.06] group-aria-pressed/toggle:bg-primary/10 group-aria-pressed/toggle:text-primary min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums'>
+          <span className='bg-foreground/[0.06] group-aria-pressed/toggle:bg-primary/10 group-aria-pressed/toggle:text-primary min-w-5 rounded-sm px-1.5 text-center text-xs tabular-nums'>
             {formatNumber(props.counts[kind], locale)}
           </span>
         </ToggleGroupItem>

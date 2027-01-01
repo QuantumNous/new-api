@@ -18,6 +18,9 @@ const (
 	RouteTypeQuery   RouteType = "query"
 	RouteTypeDynamic RouteType = "dynamic"
 	RouteTypeRead    RouteType = "read"
+
+	RouteMissingCollect          = "collect"
+	RouteUpstreamErrorStructured = "structured"
 )
 
 type Route struct {
@@ -40,7 +43,9 @@ type Route struct {
 	// Models restricts this route to the listed models. The host matches the
 	// canonical top-level "model" body field before any JS hook runs; empty
 	// means unrestricted. Must be a subset of meta.models.
-	Models []string `json:"models,omitempty"`
+	Models        []string `json:"models,omitempty"`
+	Missing       string   `json:"missing,omitempty"`
+	UpstreamError string   `json:"upstreamError,omitempty"`
 }
 
 // ProtocolClaim is one entry of meta.protocols. Models narrows the protocol's
@@ -472,6 +477,12 @@ func validateRoute(route *Route) error {
 	}
 	if namespace, reserved := intersectingReservedNamespace(route.Path); reserved {
 		return fmt.Errorf("plugin route path %q intersects reserved namespace %s", route.Path, namespace)
+	}
+	if route.Missing != "" && (route.Type != RouteTypeDynamic || route.Missing != RouteMissingCollect) {
+		return fmt.Errorf("%s route %s %s must not declare missing %q", route.Type, route.Method, route.Path, route.Missing)
+	}
+	if route.UpstreamError != "" && (route.Type != RouteTypeSubmit || route.UpstreamError != RouteUpstreamErrorStructured) {
+		return fmt.Errorf("%s route %s %s must not declare upstreamError %q", route.Type, route.Method, route.Path, route.UpstreamError)
 	}
 	switch route.Type {
 	case RouteTypeRead:

@@ -97,7 +97,7 @@ func TaskReport(c *gin.Context, info *relaycommon.RelayInfo) *model.TaskRequestP
 		return stored
 	}
 	body, err := storage.Bytes()
-	if err != nil || !gjson.ValidBytes(body) {
+	if err != nil || !common.Valid(body) {
 		return stored
 	}
 	view, media := scanMedia(body)

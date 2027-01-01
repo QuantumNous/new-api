@@ -265,7 +265,7 @@ function ImageFacts(props: {
 function ArrowStep() {
   return (
     <div className='flex justify-center' aria-hidden='true'>
-      <span className='bg-background text-muted-foreground grid size-6 place-items-center rounded-full border'>
+      <span className='bg-background text-muted-foreground grid size-6 place-items-center rounded-sm border'>
         <ArrowDown className='size-3.5' />
       </span>
     </div>
@@ -766,7 +766,7 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
                   key={item.id}
                   value={item.id}
                   size='sm'
-                  className='bg-background data-pressed:border-primary/40 data-pressed:bg-primary/10 data-pressed:text-primary rounded-full px-3'
+                  className='bg-background data-pressed:border-primary/40 data-pressed:bg-primary/10 data-pressed:text-primary px-3'
                 >
                   {item.name}
                 </ToggleGroupItem>

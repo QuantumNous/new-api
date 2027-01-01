@@ -18,945 +18,500 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { dataScheme as vchartDefaultDataScheme } from '@visactor/vchart/esm/theme/color-scheme/builtin/default'
 
-import { MAX_CHART_TREND_POINTS } from '@/features/dashboard/constants'
-import type {
-  QuotaDataItem,
-  ProcessedChartData,
-  ProcessedUserChartData,
-} from '@/features/dashboard/types'
-import { getCurrencyDisplay } from '@/lib/currency'
+import dayjs from '@/lib/dayjs'
+import { formatLogQuota, formatNumber, formatQuota } from '@/lib/format'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
+import { MAX_CHART_TREND_POINTS } from '../constants'
+import type {
+  AnalyticsMetric,
+  ProcessedChartData,
+  ProcessedUserChartData,
+  QuotaDataItem,
+  UsageAggregation,
+  UsageMetric,
+  UsageRange,
+  UsageRow,
+  UsageTotals,
+} from '../types'
+import {
+  addUsage,
+  cacheRate,
+  emptyUsage,
+  formatUsageCount,
+  usageValues,
+} from './stats'
+
 type TFunction = (key: string) => string
-type TooltipLineItem = {
-  key: string
-  value: string | number
-  datum?: Record<string, unknown>
-  hasShape?: boolean
-  shapeType?: string
-  shapeFill?: string
-  shapeStroke?: string
-  shapeSize?: number
+type ChartOptions = {
+  cornerRadius?: number
+  labelColor?: string
+  range?: UsageRange
+  metric?: UsageMetric
+  locale?: Intl.LocalesArgument
 }
+type TooltipLine = { key: string; value: string | number }
+type Datum = Record<string, unknown>
 
 export function getDashboardChartColors(domainLength: number): string[] {
   const scheme =
     vchartDefaultDataScheme.find(
       (item) => !item.maxDomainLength || domainLength <= item.maxDomainLength
     ) ?? vchartDefaultDataScheme.at(-1)
-
   return (scheme?.scheme ?? []).filter(
     (color): color is string => typeof color === 'string'
   )
 }
 
-function renderQuotaCompat(rawQuota: number, digits = 4): string {
-  const { config, meta } = getCurrencyDisplay()
-  if (meta.kind === 'tokens') return rawQuota.toLocaleString()
-  const usd = rawQuota / config.quotaPerUnit
-  const rate = 'exchangeRate' in meta ? meta.exchangeRate : 1
-  const symbol = 'symbol' in meta ? meta.symbol : '$'
-  const value = usd * rate
-  const fixed = value.toFixed(digits)
-  if (Number.parseFloat(fixed) === 0 && rawQuota > 0 && value > 0) {
-    return symbol + Math.pow(10, -digits).toFixed(digits)
+export function aggregateUsage(
+  data: QuotaDataItem[],
+  dimension: 'model_name' | 'username',
+  granularity: TimeGranularity,
+  metric: AnalyticsMetric,
+  t: TFunction,
+  range?: UsageRange
+): UsageAggregation {
+  const totals = emptyUsage()
+  const byName = new Map<string, UsageRow>()
+  const buckets = new Map<number, Map<string, UsageTotals>>()
+  const timeKeys = new Map<number, number>()
+  const first =
+    range?.start_timestamp ??
+    data.reduce(
+      (min, row) =>
+        Number.isFinite(row.created_at) ? Math.min(min, row.created_at) : min,
+      Infinity
+    )
+  const anchor = dayjs.unix(first).startOf('day')
+  const anchorDate = Date.UTC(anchor.year(), anchor.month(), anchor.date())
+  const bucketStart = (ts: number): number => {
+    if (granularity === 'hour') return ts - (ts % 3600)
+    const date = dayjs.unix(ts).startOf('day')
+    if (granularity === 'day') return date.unix()
+    // Compare calendar dates, since a local day can start at 01:00.
+    const localDate = Date.UTC(date.year(), date.month(), date.date())
+    const weeks = Math.floor((localDate - anchorDate) / (7 * 86_400_000))
+    return anchor.add(weeks, 'week').startOf('day').unix()
   }
-  return symbol + fixed
+
+  for (const row of data) {
+    const ts = row.created_at
+    if (!Number.isFinite(ts)) continue
+    let time = timeKeys.get(ts)
+    if (time === undefined) {
+      time = bucketStart(ts)
+      timeKeys.set(ts, time)
+    }
+    const name = row[dimension] || t('Unknown')
+    const values = usageValues(row)
+    const summary = byName.get(name) ?? { name, ...emptyUsage() }
+    const bucket = buckets.get(time) ?? new Map<string, UsageTotals>()
+    const point = bucket.get(name)
+    if (point) addUsage(point, values)
+    else bucket.set(name, values)
+    addUsage(summary, values)
+    addUsage(totals, values)
+    byName.set(name, summary)
+    buckets.set(time, bucket)
+  }
+
+  const rows = [...byName.values()].sort((a, b) => {
+    const delta =
+      metric === 'cacheRate'
+        ? (cacheRate(b) ?? -1) - (cacheRate(a) ?? -1)
+        : b[metric] - a[metric]
+    return delta || a.name.localeCompare(b.name)
+  })
+  if (buckets.size === 0) return { rows, totals, timeline: [] }
+  let start = bucketStart(first)
+  let end = range ? bucketStart(range.end_timestamp) : start
+  if (!range) {
+    for (const ts of buckets.keys()) end = Math.max(end, ts)
+  }
+  if (!range && dimension === 'model_name') {
+    start = Math.min(
+      start,
+      bucketStart(
+        dayjs
+          .unix(end)
+          .subtract(MAX_CHART_TREND_POINTS - 1, granularity)
+          .unix()
+      )
+    )
+  }
+  // Bound padding on very long custom ranges. Always retain all observed buckets.
+  const span = dayjs.unix(end).diff(dayjs.unix(start), granularity)
+  if (span <= 1500) {
+    for (let time = start; time <= end;) {
+      if (!buckets.has(time)) buckets.set(time, new Map())
+      const next = dayjs.unix(time).add(1, granularity)
+      time = granularity === 'hour' ? next.unix() : next.startOf('day').unix()
+    }
+  }
+  const includeYear = end - start >= 365 * 86400
+  const labels = new Set<string>()
+  const timeline = [...buckets]
+    .sort(([a], [b]) => a - b)
+    .map(([ts, bucket]) => {
+      const date = dayjs.unix(ts)
+      let label = formatChartTime(ts, granularity)
+      if (granularity === 'hour') label = date.format('MM-DD HH:mm')
+      if (granularity === 'week' && range && ts === end) {
+        label = `${date.format('MM-DD')} - ${dayjs.unix(range.end_timestamp).format('MM-DD')}`
+      }
+      if (includeYear) label = date.format('YYYY-') + label
+      // A repeated local hour during a daylight-saving transition is a distinct sample.
+      if (labels.has(label)) label += ` ${date.format('Z')}`
+      labels.add(label)
+      return { label, bucket }
+    })
+  return { rows, totals, timeline }
 }
 
-/**
- * Process and aggregate chart data
- */
+export function cacheRateTrend(
+  timeline: UsageAggregation['timeline'],
+  selected: string
+) {
+  return timeline.map(({ label, bucket }) => {
+    const totals = emptyUsage()
+    if (selected) {
+      const point = bucket.get(selected)
+      if (point) addUsage(totals, point)
+    } else {
+      for (const point of bucket.values()) addUsage(totals, point)
+    }
+    return { time: label, rate: cacheRate(totals) }
+  })
+}
+
+function trendSpec(
+  type: 'bar' | 'area' | 'line',
+  values: Datum[],
+  category: 'Model' | 'User',
+  field: 'rawQuota' | 'Count' | 'value',
+  names: string[],
+  metric: UsageMetric,
+  t: TFunction,
+  locale?: Intl.LocalesArgument
+) {
+  const format = (value: number) =>
+    metric === 'quota' ? formatLogQuota(value) : formatNumber(value, locale)
+  return {
+    type,
+    animation: false,
+    data: [{ id: 'usage', values }],
+    xField: 'Time',
+    yField: field,
+    seriesField: category,
+    stack: type === 'bar',
+    color: {
+      type: 'ordinal',
+      domain: names,
+      range: getDashboardChartColors(names.length),
+    },
+    legends: { visible: true, orient: 'bottom', item: { maxWidth: 180 } },
+    axes: [
+      { orient: 'bottom', type: 'band', label: { autoHide: true } },
+      {
+        orient: 'left',
+        type: 'linear',
+        label: {
+          formatMethod: (v: number) => {
+            if (metric === 'quota') return formatQuota(Number(v))
+            return formatUsageCount(Number(v), locale)
+          },
+        },
+      },
+    ],
+    area: { style: { fillOpacity: 0.08 } },
+    line: { style: { lineWidth: 2 } },
+    point: { visible: values.length <= names.length * 7 },
+    tooltip: {
+      mark: {
+        content: [
+          {
+            key: (d: Datum) => d[category],
+            value: (d: Datum) => format(Number(d[field])),
+          },
+        ],
+      },
+      dimension: {
+        content: [
+          { key: (d: Datum) => d[category], value: (d: Datum) => d[field] },
+        ],
+        updateContent: (lines: TooltipLine[]) => {
+          const total = lines.reduce((sum, line) => sum + Number(line.value), 0)
+          const sorted = lines
+            .filter((line) => Number(line.value) !== 0)
+            .sort((a, b) => Number(b.value) - Number(a.value))
+          const visible = sorted
+            .slice(0, 12)
+            .map((line) => ({ ...line, value: format(Number(line.value)) }))
+          if (sorted.length > 12) {
+            const remainder = sorted
+              .slice(12)
+              .reduce((sum, line) => sum + Number(line.value), 0)
+            visible.push({ key: t('Other'), value: format(remainder) })
+          }
+          return [{ key: t('Total:'), value: format(total) }, ...visible]
+        },
+      },
+    },
+  }
+}
+
+function rankingSpec(
+  rows: Datum[],
+  category: 'Model' | 'User',
+  field: 'Count' | 'value',
+  names: string[],
+  metric: UsageMetric,
+  options: ChartOptions
+) {
+  const { locale } = options
+  const largest = rows.reduce(
+    (max, row) => Math.max(max, Number(row[field])),
+    0
+  )
+  return {
+    type: 'bar',
+    // Animated updates can misalign bars and parse localized labels as bare numbers.
+    animation: false,
+    data: [{ id: 'rank', values: rows }],
+    xField: field,
+    yField: category,
+    seriesField: category,
+    direction: 'horizontal',
+    barMaxWidth: 24,
+    bar: { style: { cornerRadius: options.cornerRadius ?? 0 } },
+    color: {
+      type: 'ordinal',
+      domain: names,
+      range: getDashboardChartColors(names.length),
+    },
+    legends: { visible: false },
+    axes: [
+      { orient: 'left', type: 'band', label: { maxLineWidth: 130 } },
+      { orient: 'bottom', type: 'linear', visible: false, max: largest * 1.45 },
+    ],
+    label: {
+      visible: true,
+      position: 'outside',
+      style: { fill: options.labelColor },
+      formatMethod: (v: string) => {
+        const value = Number(v)
+        if (metric === 'quota') return formatQuota(value)
+        return formatUsageCount(value, locale)
+      },
+    },
+    tooltip: {
+      mark: {
+        content: [
+          {
+            key: (d: Datum) => d[category],
+            value: (d: Datum) =>
+              metric === 'quota'
+                ? formatLogQuota(Number(d[field]))
+                : formatNumber(Number(d[field]), locale),
+          },
+        ],
+      },
+    },
+  }
+}
+
 export function processChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
-  t?: TFunction,
-  chartCornerRadius?: number
+  t: TFunction = (key) => key,
+  chartCornerRadius?: number,
+  options: ChartOptions = {}
 ): ProcessedChartData {
-  const tt: TFunction = t ?? ((x) => x)
-  const otherLabel = tt('Other')
-
-  const formatInt = (value: number) =>
-    Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
-  const formatQuotaValue = (value: number) => renderQuotaCompat(value, 4)
-  const formatQuotaTotal = (value: number) => renderQuotaCompat(value, 2)
-
-  const MAX_TOOLTIP_MODELS = 15
-  const isOtherTooltipKey = (key: string) =>
-    key === 'Other' || key === otherLabel
-
-  const makeTooltipDimensionUpdateContent = (options?: {
-    collapseOverflow?: boolean
-  }) => {
-    const collapseOverflow = options?.collapseOverflow ?? true
-
-    return (array: TooltipLineItem[]) => {
-      const modelItems = array.filter((item) => !isOtherTooltipKey(item.key))
-      const otherItems = array.filter((item) => isOtherTooltipKey(item.key))
-      modelItems.sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))
-      array = [...modelItems, ...otherItems]
-
-      let sum = 0
-      for (let i = 0; i < array.length; i++) {
-        const v = Number(array[i].value) || 0
-        if (
-          array[i].datum &&
-          (array[i].datum as Record<string, unknown>)?.TimeSum
-        ) {
-          sum =
-            Number((array[i].datum as Record<string, unknown>)?.TimeSum) || sum
-        }
-        array[i].value = formatQuotaValue(v)
-      }
-
-      if (collapseOverflow && array.length > MAX_TOOLTIP_MODELS) {
-        const visible = modelItems.slice(0, MAX_TOOLTIP_MODELS)
-        const otherSum = [
-          ...modelItems.slice(MAX_TOOLTIP_MODELS),
-          ...otherItems,
-        ].reduce((sum, item) => {
-          const raw = item.datum
-            ? Number((item.datum as Record<string, unknown>)?.rawQuota) || 0
-            : 0
-          return sum + raw
-        }, 0)
-        array = [
-          ...visible,
-          {
-            key: otherLabel,
-            value: formatQuotaValue(otherSum),
-            hasShape: true,
-            shapeType: 'square',
-            shapeFill: otherTooltipColor,
-            shapeStroke: otherTooltipColor,
-            shapeSize: 8,
-          },
-        ]
-      }
-
-      array.unshift({
-        key: tt('Total:'),
-        value: formatQuotaValue(sum),
-      })
-      return array
-    }
-  }
-
-  if (!data || data.length === 0) {
-    return {
-      spec_pie: {
-        type: 'pie',
-        data: [{ id: 'id0', values: [] }],
-        outerRadius: 0.8,
-        innerRadius: 0.5,
-        padAngle: 0.6,
-        valueField: 'value',
-        categoryField: 'type',
-        title: {
-          visible: true,
-          text: tt('Call Count Distribution'),
-          subtext: tt('No data available'),
-        },
-        legends: { visible: false },
-        label: { visible: false },
-        tooltip: {
-          mark: {
-            content: [],
-          },
-        },
-      },
-      spec_line: {
-        type: 'bar',
-        data: [{ id: 'barData', values: [] }],
-        xField: 'Time',
-        yField: 'Usage',
-        seriesField: 'Model',
-        stack: true,
-        legends: { visible: true, selectMode: 'single' },
-      },
-      spec_area: {
-        type: 'area',
-        data: [{ id: 'areaData', values: [] }],
-        xField: 'Time',
-        yField: 'Usage',
-        seriesField: 'Model',
-        stack: true,
-        legends: { visible: true, selectMode: 'single' },
-      },
-      spec_model_line: {
-        type: 'area',
-        data: [{ id: 'lineData', values: [] }],
-        xField: 'Time',
-        yField: 'Count',
-        seriesField: 'Model',
-        legends: { visible: true, selectMode: 'single' },
-        title: {
-          visible: true,
-          text: tt('Call Trend'),
-        },
-      },
-      spec_rank_bar: {
-        type: 'bar',
-        data: [{ id: 'rankData', values: [] }],
-        xField: 'Model',
-        yField: 'Count',
-        seriesField: 'Model',
-        legends: { visible: true, selectMode: 'single' },
-        title: {
-          visible: true,
-          text: tt('Call Count Ranking'),
-        },
-      },
-      totalQuotaDisplay: formatQuotaTotal(0),
-      totalCountDisplay: formatInt(0),
-    }
-  }
-
-  const { config } = getCurrencyDisplay()
-  const quotaPerUnit = config.quotaPerUnit
-
-  // Aggregate all metrics by time and model
-  const timeModelMap = new Map<
-    string,
-    Map<string, { quota: number; count: number; tokens: number }>
-  >()
-  const modelTotalsMap = new Map<
-    string,
-    { quota: number; count: number; tokens: number }
-  >()
-  const timeTimestamps = new Map<string, number>()
-
-  data.forEach((item) => {
-    const timestamp = Number(item.created_at)
-    const timeKey = formatChartTime(timestamp, timeGranularity)
-    timeTimestamps.set(
-      timeKey,
-      Math.min(timeTimestamps.get(timeKey) ?? timestamp, timestamp)
-    )
-    const model = item.model_name || 'Unknown'
-    const quota = Number(item.quota) || 0
-    const count = Number(item.count) || 0
-    const tokens = Number(item.token_used) || 0
-
-    // Aggregate by time and model
-    let modelMap = timeModelMap.get(timeKey)
-    if (!modelMap) {
-      modelMap = new Map()
-      timeModelMap.set(timeKey, modelMap)
-    }
-    const existing = modelMap.get(model) || { quota: 0, count: 0, tokens: 0 }
-    modelMap.set(model, {
-      quota: existing.quota + quota,
-      count: existing.count + count,
-      tokens: existing.tokens + tokens,
+  const metric = options.metric ?? 'requests'
+  const { rows, totals, timeline } = aggregateUsage(
+    data,
+    'model_name',
+    timeGranularity,
+    metric,
+    t,
+    options.range
+  )
+  // Bound the series count, not the totals. The detail table retains every model.
+  const ranked = rows.filter((row) => row[metric] > 0)
+  const top = ranked.slice(0, 10)
+  const topNames = new Set(top.map((row) => row.name))
+  let other = t('Other')
+  while (topNames.has(other)) other += ' …'
+  const rankValues = top.map((row) => ({ Model: row.name, Count: row[metric] }))
+  if (ranked.length > top.length) {
+    rankValues.push({
+      Model: other,
+      Count: ranked
+        .slice(top.length)
+        .reduce((sum, row) => sum + row[metric], 0),
     })
-
-    // Calculate totals
-    const totalExisting = modelTotalsMap.get(model) || {
-      quota: 0,
-      count: 0,
-      tokens: 0,
+  }
+  const names = rankValues.map((row) => row.Model)
+  const points = timeline.flatMap(({ label, bucket }) => {
+    const remainder = emptyUsage()
+    for (const [name, values] of bucket) {
+      if (!topNames.has(name)) addUsage(remainder, values)
     }
-    modelTotalsMap.set(model, {
-      quota: totalExisting.quota + quota,
-      count: totalExisting.count + count,
-      tokens: totalExisting.tokens + tokens,
+    return names.map((name) => {
+      const point = name === other ? remainder : bucket.get(name)
+      return {
+        Time: label,
+        Model: name,
+        Count: point?.[metric] ?? 0,
+        rawQuota: point?.quota ?? 0,
+      }
     })
   })
-
-  const allModels = [...modelTotalsMap.keys()]
-  const sortedTimes = [...timeTimestamps]
-    .sort((a, b) => a[1] - b[1])
-    .map(([time]) => time)
-  const sortedModels = [...allModels].sort()
-  const modelColorDomain = [...new Set([...sortedModels, otherLabel])]
-  const modelColorRange = getDashboardChartColors(modelColorDomain.length)
-  const otherColor = modelColorRange[modelColorDomain.indexOf(otherLabel)]
-  const otherTooltipColor =
-    typeof otherColor === 'string' ? otherColor : '#FF8A00'
-  const modelColor = {
+  const color = {
     type: 'ordinal',
-    domain: modelColorDomain,
-    range: modelColorRange,
+    domain: names,
+    range: getDashboardChartColors(names.length),
   }
-
-  // Pad time points if too few (default 7 points)
-  const MAX_TREND_POINTS = MAX_CHART_TREND_POINTS
-  const fillTimePoints = (times: string[]) => {
-    if (times.length >= MAX_TREND_POINTS) return times
-    const lastTime = Math.max(
-      ...data.map((item) => Number(item.created_at) || 0)
-    )
-    let intervalSec = 3600
-    if (timeGranularity === 'week') {
-      intervalSec = 604800
-    } else if (timeGranularity === 'day') {
-      intervalSec = 86400
-    }
-    const padded = Array.from({ length: MAX_TREND_POINTS }, (_, i) =>
-      formatChartTime(
-        lastTime - (MAX_TREND_POINTS - 1 - i) * intervalSec,
-        timeGranularity
-      )
-    )
-    return padded
-  }
-  const chartTimes = fillTimePoints(sortedTimes)
-
-  const totalTimes = [...modelTotalsMap.values()].reduce(
-    (sum, x) => sum + (Number(x.count) || 0),
-    0
-  )
-  const totalQuotaRaw = [...modelTotalsMap.values()].reduce(
-    (sum, x) => sum + (Number(x.quota) || 0),
-    0
-  )
-
-  // Pie chart (model call count proportion)
-  const pieValues = [...modelTotalsMap.entries()]
-    .map(([model, stats]) => ({
-      type: model,
-      value: Number(stats.count) || 0,
-    }))
-    .sort((a, b) => b.value - a.value)
-
-  // Stacked bar: model quota distribution (quota -> USD)
-  const lineValues: Array<{
-    Time: string
-    Model: string
-    rawQuota: number
-    Usage: number
-    TimeSum: number
-  }> = []
-
-  chartTimes.forEach((time) => {
-    let timeData = sortedModels.map((model) => {
-      const stats = timeModelMap.get(time)?.get(model)
-      const rawQuota = Number(stats?.quota) || 0
-      const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      // Match legacy frontend getQuotaWithUnit(..., 4)
-      const usage = usd ? Number(usd.toFixed(4)) : 0
-      return {
-        Time: time,
-        Model: model,
-        rawQuota,
-        Usage: usage,
-        TimeSum: 0,
-      }
-    })
-
-    const timeSum = timeData.reduce((sum, item) => sum + item.rawQuota, 0)
-    timeData.sort((a, b) => b.rawQuota - a.rawQuota)
-    timeData = timeData.map((item) => ({ ...item, TimeSum: timeSum }))
-    lineValues.push(...timeData)
-  })
-
-  // Area chart: top models by quota + "Other" bucket (too many series = unreadable)
-  const MAX_AREA_MODELS = 15
-  const rankedQuotaModels = [...modelTotalsMap.entries()]
-    .map(([model, stats]) => ({
-      Model: model,
-      Quota: Number(stats.quota) || 0,
-    }))
-    .sort((a, b) => b.Quota - a.Quota)
-  const topAreaModels = new Set(
-    rankedQuotaModels.slice(0, MAX_AREA_MODELS).map((m) => m.Model)
-  )
-
-  const areaValues: typeof lineValues = []
-  chartTimes.forEach((time) => {
-    const buckets = new Map<string, { rawQuota: number; usage: number }>()
-    const modelMap = timeModelMap.get(time)
-    let timeSum = 0
-    sortedModels.forEach((model) => {
-      const stats = modelMap?.get(model)
-      const rawQuota = Number(stats?.quota) || 0
-      const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      const usage = usd ? Number(usd.toFixed(4)) : 0
-      timeSum += rawQuota
-      const key = topAreaModels.has(model) ? model : otherLabel
-      const prev = buckets.get(key) || { rawQuota: 0, usage: 0 }
-      buckets.set(key, {
-        rawQuota: prev.rawQuota + rawQuota,
-        usage: Number((prev.usage + usage).toFixed(4)),
-      })
-    })
-    for (const [model, vals] of buckets) {
-      areaValues.push({
-        Time: time,
-        Model: model,
-        rawQuota: vals.rawQuota,
-        Usage: vals.usage,
-        TimeSum: timeSum,
-      })
-    }
-  })
-
-  // Line chart: model call trend (top models + "Other" bucket)
-  const MAX_TREND_MODELS = 20
-  const rankedTrendModels = [...modelTotalsMap.entries()]
-    .map(([model, stats]) => ({
-      Model: model,
-      Count: Number(stats.count) || 0,
-    }))
-    .sort((a, b) => b.Count - a.Count)
-  const topTrendModels = rankedTrendModels
-    .slice(0, MAX_TREND_MODELS)
-    .map((item) => item.Model)
-  const otherTrendModels = rankedTrendModels
-    .slice(MAX_TREND_MODELS)
-    .map((item) => item.Model)
-
-  const modelLineValues: Array<{
-    Time: string
-    Model: string
-    Count: number
-  }> = []
-  chartTimes.forEach((time) => {
-    const timeData = topTrendModels.map((model) => {
-      const stats = timeModelMap.get(time)?.get(model)
-      return {
-        Time: time,
-        Model: model,
-        Count: Number(stats?.count) || 0,
-      }
-    })
-    if (otherTrendModels.length > 0) {
-      const otherCount = otherTrendModels.reduce((sum, model) => {
-        const stats = timeModelMap.get(time)?.get(model)
-        return sum + (Number(stats?.count) || 0)
-      }, 0)
-      timeData.push({
-        Time: time,
-        Model: otherLabel,
-        Count: otherCount,
-      })
-    }
-    modelLineValues.push(...timeData)
-  })
-
-  // Rank bar: model call count ranking (top 20 + "Other" bucket)
-  const MAX_RANK_MODELS = 20
-  const allRankValues = [...modelTotalsMap.entries()]
-    .map(([model, stats]) => ({
-      Model: model,
-      Count: Number(stats.count) || 0,
-    }))
-    .sort((a, b) => b.Count - a.Count)
-
-  let rankValues: typeof allRankValues
-  if (allRankValues.length > MAX_RANK_MODELS) {
-    const topModels = allRankValues.slice(0, MAX_RANK_MODELS)
-    const otherCount = allRankValues
-      .slice(MAX_RANK_MODELS)
-      .reduce((sum, item) => sum + item.Count, 0)
-    rankValues = [...topModels, { Model: otherLabel, Count: otherCount }]
-  } else {
-    rankValues = allRankValues
-  }
-
+  const format = (value: number) =>
+    metric === 'quota'
+      ? formatLogQuota(value)
+      : formatNumber(value, options.locale)
+  const share = (value: number) =>
+    totals[metric] > 0
+      ? `${formatNumber((value / totals[metric]) * 100, options.locale)}%`
+      : '—'
   return {
+    rows,
+    totals,
+    spec_line: trendSpec(
+      'bar',
+      points,
+      'Model',
+      'rawQuota',
+      names,
+      'quota',
+      t,
+      options.locale
+    ),
+    spec_area: trendSpec(
+      'area',
+      points,
+      'Model',
+      'rawQuota',
+      names,
+      'quota',
+      t,
+      options.locale
+    ),
+    spec_model_line: trendSpec(
+      'line',
+      points,
+      'Model',
+      'Count',
+      names,
+      metric,
+      t,
+      options.locale
+    ),
     spec_pie: {
       type: 'pie',
-      data: [{ id: 'id0', values: pieValues }],
-      outerRadius: 0.8,
-      innerRadius: 0.5,
-      padAngle: 0.6,
+      data: [
+        {
+          id: 'share',
+          values: rankValues.map((row) => ({
+            type: row.Model,
+            value: row.Count,
+          })),
+        },
+      ],
       valueField: 'value',
       categoryField: 'type',
+      outerRadius: 0.7,
+      innerRadius: 0.44,
+      padAngle: 0.6,
       pie: {
         style:
           chartCornerRadius == null ? {} : { cornerRadius: chartCornerRadius },
-        state: {
-          hover: { outerRadius: 0.85, stroke: '#000', lineWidth: 1 },
-          selected: { outerRadius: 0.85, stroke: '#000', lineWidth: 1 },
-        },
       },
-      title: {
+      legends: { visible: true, orient: 'bottom', item: { maxWidth: 180 } },
+      label: {
         visible: true,
-        text: tt('Call Count Distribution'),
+        style: { fill: options.labelColor, fontSize: 11 },
+        line: { line1MinLength: 9, line2MinLength: 5 },
+        spaceWidth: 3,
+        formatMethod: (_label: string, datum: Datum) =>
+          share(Number(datum.value)),
       },
-      legends: { visible: true, orient: 'left' },
-      label: { visible: true },
-      color: modelColor,
+      color,
       tooltip: {
         mark: {
           content: [
             {
-              key: (datum: Record<string, unknown>) => datum?.type,
-              value: (datum: Record<string, unknown>) =>
-                formatInt(Number(datum?.value) || 0),
+              key: (d: Datum) => d.type,
+              value: (d: Datum) =>
+                `${format(Number(d.value))} · ${share(Number(d.value))}`,
             },
           ],
         },
       },
-      background: { fill: 'transparent' },
-      animation: true,
     },
-    spec_line: {
-      type: 'bar',
-      data: [{ id: 'barData', values: lineValues }],
-      xField: 'Time',
-      yField: 'Usage',
-      seriesField: 'Model',
-      stack: true,
-      legends: { visible: true, selectMode: 'single' },
-      color: modelColor,
-      bar: {
-        state: {
-          hover: { stroke: '#000', lineWidth: 1 },
-        },
-      },
-      tooltip: {
-        mark: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                formatQuotaValue(Number(datum?.rawQuota) || 0),
-            },
-          ],
-        },
-        dimension: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
-            },
-          ],
-          updateContent: makeTooltipDimensionUpdateContent(),
-        },
-      },
-      background: { fill: 'transparent' },
-      animation: true,
-    },
-    spec_area: {
-      type: 'area',
-      data: [{ id: 'areaData', values: areaValues }],
-      xField: 'Time',
-      yField: 'Usage',
-      seriesField: 'Model',
-      stack: false,
-      legends: { visible: true, selectMode: 'single' },
-      color: modelColor,
-      tooltip: {
-        mark: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                formatQuotaValue(Number(datum?.rawQuota) || 0),
-            },
-          ],
-        },
-        dimension: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
-            },
-          ],
-          updateContent: makeTooltipDimensionUpdateContent({
-            collapseOverflow: false,
-          }),
-        },
-      },
-      area: {
-        style: {
-          fillOpacity: 0.08,
-          curveType: 'monotone',
-        },
-      },
-      line: {
-        style: {
-          lineWidth: 2,
-          curveType: 'monotone',
-        },
-      },
-      point: { visible: false },
-      background: { fill: 'transparent' },
-      animation: true,
-    },
-    spec_model_line: {
-      type: 'area',
-      data: [{ id: 'lineData', values: modelLineValues }],
-      xField: 'Time',
-      yField: 'Count',
-      seriesField: 'Model',
-      stack: false,
-      legends: { visible: true, selectMode: 'single' },
-      color: modelColor,
-      title: {
-        visible: true,
-        text: tt('Call Trend'),
-      },
-      tooltip: {
-        mark: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                formatInt(Number(datum?.Count) || 0),
-            },
-          ],
-        },
-        dimension: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                Number(datum?.Count) || 0,
-            },
-          ],
-          updateContent: (
-            array: Array<{
-              key: string
-              value: string | number
-            }>
-          ) => {
-            const modelItems = array.filter(
-              (item) => !isOtherTooltipKey(item.key)
-            )
-            const otherItems = array.filter((item) =>
-              isOtherTooltipKey(item.key)
-            )
-            modelItems.sort(
-              (a, b) => (Number(b.value) || 0) - (Number(a.value) || 0)
-            )
-            array = [...modelItems, ...otherItems]
-
-            let sum = 0
-            for (let i = 0; i < array.length; i++) {
-              const v = Number(array[i].value) || 0
-              sum += v
-              array[i].value = formatInt(v)
-            }
-            array.unshift({
-              key: tt('Total:'),
-              value: formatInt(sum),
-            })
-            return array
-          },
-        },
-      },
-      area: {
-        style: {
-          fillOpacity: 0.08,
-          curveType: 'monotone',
-        },
-      },
-      line: {
-        style: {
-          lineWidth: 2,
-          curveType: 'monotone',
-        },
-      },
-      point: { visible: false },
-      background: { fill: 'transparent' },
-      animation: true,
-    },
-    spec_rank_bar: {
-      type: 'bar',
-      data: [{ id: 'rankData', values: rankValues }],
-      xField: 'Model',
-      yField: 'Count',
-      seriesField: 'Model',
-      legends: { visible: true, selectMode: 'single' },
-      color: modelColor,
-      title: {
-        visible: true,
-        text: tt('Call Count Ranking'),
-      },
-      bar: {
-        state: {
-          hover: { stroke: '#000', lineWidth: 1 },
-        },
-      },
-      tooltip: {
-        mark: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.Model,
-              value: (datum: Record<string, unknown>) =>
-                formatInt(Number(datum?.Count) || 0),
-            },
-          ],
-        },
-      },
-      background: { fill: 'transparent' },
-      animation: true,
-    },
-    totalQuotaDisplay: formatQuotaTotal(totalQuotaRaw),
-    totalCountDisplay: formatInt(totalTimes),
+    spec_rank_bar: rankingSpec(rankValues, 'Model', 'Count', names, metric, {
+      ...options,
+      cornerRadius: chartCornerRadius,
+    }),
   }
 }
-
-const USER_COLORS = [
-  '#5B8FF9',
-  '#5AD8A6',
-  '#F6BD16',
-  '#E8684A',
-  '#6DC8EC',
-  '#9270CA',
-  '#FF9D4D',
-  '#269A99',
-  '#FF99C3',
-  '#5D7092',
-]
 
 export function processUserChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
-  t?: TFunction,
-  limit = 10
+  t: TFunction = (key) => key,
+  limit = 10,
+  options: ChartOptions = {}
 ): ProcessedUserChartData {
-  const tt: TFunction = t ?? ((x) => x)
-  const { config } = getCurrencyDisplay()
-  const quotaPerUnit = config.quotaPerUnit
-
-  const formatVal = (raw: number) => renderQuotaCompat(raw, 2)
-
-  const emptyResult: ProcessedUserChartData = {
-    spec_user_rank: {
-      type: 'bar',
-      data: [{ id: 'userRankData', values: [] }],
-      xField: 'rawQuota',
-      yField: 'User',
-      seriesField: 'User',
-      direction: 'horizontal',
-      title: {
-        visible: true,
-        text: tt('User Consumption Ranking'),
-        subtext: tt('No data available'),
-      },
-      legends: { visible: false },
-      color: { type: 'ordinal', range: USER_COLORS },
-      background: { fill: 'transparent' },
-    },
-    spec_user_trend: {
-      type: 'area',
-      data: [{ id: 'userTrendData', values: [] }],
-      xField: 'Time',
-      yField: 'rawQuota',
-      seriesField: 'User',
-      title: {
-        visible: true,
-        text: tt('User Consumption Trend'),
-        subtext: tt('No data available'),
-      },
-      legends: { visible: true, selectMode: 'single' },
-      color: { type: 'ordinal', range: USER_COLORS },
-      point: { visible: false },
-      background: { fill: 'transparent' },
-    },
-  }
-
-  if (!data || data.length === 0) return emptyResult
-
-  const userQuotaTotal = new Map<string, number>()
-  data.forEach((item) => {
-    const username = item.username || 'unknown'
-    const prev = userQuotaTotal.get(username) || 0
-    userQuotaTotal.set(username, prev + (Number(item.quota) || 0))
-  })
-
-  const sorted = [...userQuotaTotal.entries()].sort((a, b) => b[1] - a[1])
-  const topUsers = sorted.slice(0, limit).map(([u]) => u)
-  const topUserSet = new Set(topUsers)
-  const totalQuota = sorted.slice(0, limit).reduce((s, [, q]) => s + q, 0)
-
-  const rankValues = sorted.slice(0, limit).map(([username, quota]) => ({
-    User: username,
-    rawQuota: quota,
-    Usage: Number((quota / quotaPerUnit).toFixed(4)),
-  }))
-
-  const userColorMap = topUsers.reduce<Record<string, string>>(
-    (acc, user, i) => {
-      acc[user] = USER_COLORS[i % USER_COLORS.length]
-      return acc
-    },
-    {}
+  const metric = options.metric ?? 'quota'
+  const { rows, totals, timeline } = aggregateUsage(
+    data,
+    'username',
+    timeGranularity,
+    metric,
+    t,
+    options.range
   )
-
-  const timeUserMap = new Map<string, Map<string, number>>()
-  const timeTimestamps = new Map<string, number>()
-
-  data.forEach((item) => {
-    const ts = Number(item.created_at)
-    const timeKey = formatChartTime(ts, timeGranularity)
-    timeTimestamps.set(timeKey, Math.min(timeTimestamps.get(timeKey) ?? ts, ts))
-    const user = item.username || 'unknown'
-    if (!topUserSet.has(user)) return
-    let map = timeUserMap.get(timeKey)
-    if (!map) {
-      map = new Map()
-      timeUserMap.set(timeKey, map)
-    }
-    map.set(user, (map.get(user) || 0) + (Number(item.quota) || 0))
-  })
-
-  const sortedTimePoints = [...timeTimestamps]
-    .sort((a, b) => a[1] - b[1])
-    .map(([time]) => time)
-  const trendValues: Array<{
-    Time: string
-    User: string
-    rawQuota: number
-    Usage: number
-  }> = []
-
-  sortedTimePoints.forEach((time) => {
-    topUsers.forEach((user) => {
-      const q = timeUserMap.get(time)?.get(user) || 0
-      trendValues.push({
-        Time: time,
-        User: user,
-        rawQuota: q,
-        Usage: Number((q / quotaPerUnit).toFixed(4)),
-      })
-    })
-  })
-
+  const top = rows.filter((row) => row[metric] > 0).slice(0, limit)
+  const names = top.map((row) => row.name)
+  const rankValues = top.map((row) => ({ User: row.name, value: row[metric] }))
+  const points = timeline.flatMap(({ label, bucket }) =>
+    names.map((User) => ({
+      Time: label,
+      User,
+      value: bucket.get(User)?.[metric] ?? 0,
+      rawQuota: bucket.get(User)?.quota ?? 0,
+    }))
+  )
   return {
-    spec_user_rank: {
-      type: 'bar',
-      data: [{ id: 'userRankData', values: rankValues }],
-      xField: 'rawQuota',
-      yField: 'User',
-      seriesField: 'User',
-      direction: 'horizontal',
-      title: {
-        visible: true,
-        text: tt('User Consumption Ranking'),
-        subtext: `${tt('Total:')} ${formatVal(totalQuota)}`,
-      },
-      legends: { visible: false },
-      bar: {
-        state: { hover: { stroke: '#000', lineWidth: 1 } },
-      },
-      label: {
-        visible: true,
-        position: 'outside',
-        formatMethod: (value: number) => formatVal(value),
-        style: { fontSize: 11 },
-      },
-      axes: [
-        { orient: 'left', type: 'band' },
-        { orient: 'bottom', type: 'linear', visible: false },
-      ],
-      tooltip: {
-        mark: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.User,
-              value: (datum: Record<string, unknown>) =>
-                formatVal(Number(datum?.rawQuota) || 0),
-            },
-          ],
-          updateContent: (
-            array: Array<{
-              key: string
-              value: string | number
-              datum?: Record<string, unknown>
-            }>
-          ) => {
-            for (let i = 0; i < array.length; i++) {
-              const rawQuota = array[i].datum?.rawQuota
-              const value =
-                rawQuota === undefined ? array[i].value : Number(rawQuota)
-              array[i].value = formatVal(Number(value) || 0)
-            }
-            return array
-          },
-        },
-      },
-      color: { specified: userColorMap },
-      background: { fill: 'transparent' },
-      animation: true,
-    },
-    spec_user_trend: {
-      type: 'area',
-      data: [{ id: 'userTrendData', values: trendValues }],
-      xField: 'Time',
-      yField: 'rawQuota',
-      seriesField: 'User',
-      stack: false,
-      title: {
-        visible: true,
-        text: tt('User Consumption Trend'),
-        subtext: `${tt('Total:')} ${formatVal(totalQuota)}`,
-      },
-      legends: { visible: true, selectMode: 'single' },
-      axes: [
-        { orient: 'bottom', type: 'band' },
-        {
-          orient: 'left',
-          type: 'linear',
-          label: {
-            formatMethod: (value: number) => formatVal(value),
-          },
-        },
-      ],
-      tooltip: {
-        mark: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.User,
-              value: (datum: Record<string, unknown>) =>
-                formatVal(Number(datum?.rawQuota) || 0),
-            },
-          ],
-        },
-        dimension: {
-          content: [
-            {
-              key: (datum: Record<string, unknown>) => datum?.User,
-              value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
-            },
-          ],
-          updateContent: (
-            array: Array<{
-              key: string
-              value: string | number
-            }>
-          ) => {
-            array.sort(
-              (a, b) => (Number(b.value) || 0) - (Number(a.value) || 0)
-            )
-            let sum = 0
-            for (let i = 0; i < array.length; i++) {
-              const v = Number(array[i].value) || 0
-              sum += v
-              array[i].value = formatVal(v)
-            }
-            array.unshift({
-              key: tt('Total:'),
-              value: formatVal(sum),
-            })
-            return array
-          },
-        },
-      },
-      area: {
-        style: {
-          fillOpacity: 0.15,
-          curveType: 'monotone',
-        },
-      },
-      line: {
-        style: {
-          lineWidth: 2,
-          curveType: 'monotone',
-        },
-      },
-      point: { visible: false },
-      color: { specified: userColorMap },
-      background: { fill: 'transparent' },
-      animation: true,
-    },
+    rows,
+    totals,
+    total: totals[metric],
+    topCount: top.length,
+    subtotal: top.reduce((sum, row) => sum + row[metric], 0),
+    spec_user_trend: trendSpec(
+      'line',
+      points,
+      'User',
+      'value',
+      names,
+      metric,
+      t,
+      options.locale
+    ),
+    spec_user_rank: rankingSpec(
+      rankValues,
+      'User',
+      'value',
+      names,
+      metric,
+      options
+    ),
   }
 }

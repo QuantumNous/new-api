@@ -158,22 +158,30 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 
 }
 
-func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+// A model mapping can replace an embedding model name with an arbitrary ID.
+// Route both the request and the reply by the validated operation.
+func isEmbeddingRequest(info *relaycommon.RelayInfo) bool {
+	return info.RelayMode == constant.RelayModeEmbeddings ||
+		info.RelayMode == constant.RelayModeGemini && info.IsNativeGeminiEmbedding()
+}
 
+func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	encodedModel, ok := common.EncodeModelPath(info.UpstreamModelName)
+	if !ok {
+		return "", errors.New("invalid upstream model name")
+	}
 	version := model_setting.GetGeminiVersionSetting(info.UpstreamModelName)
 
-	if strings.HasPrefix(info.UpstreamModelName, "imagen") {
-		return fmt.Sprintf("%s/%s/models/%s:predict", info.ChannelBaseUrl, version, info.UpstreamModelName), nil
-	}
-
-	if strings.HasPrefix(info.UpstreamModelName, "text-embedding") ||
-		strings.HasPrefix(info.UpstreamModelName, "embedding") ||
-		strings.HasPrefix(info.UpstreamModelName, "gemini-embedding") {
+	if isEmbeddingRequest(info) {
 		action := "embedContent"
 		if info.IsGeminiBatchEmbedding {
 			action = "batchEmbedContents"
 		}
-		return fmt.Sprintf("%s/%s/models/%s:%s", info.ChannelBaseUrl, version, info.UpstreamModelName, action), nil
+		return fmt.Sprintf("%s/%s/models/%s:%s", info.ChannelBaseUrl, version, encodedModel, action), nil
+	}
+
+	if strings.HasPrefix(info.UpstreamModelName, "imagen") {
+		return fmt.Sprintf("%s/%s/models/%s:predict", info.ChannelBaseUrl, version, encodedModel), nil
 	}
 
 	action := "generateContent"
@@ -183,7 +191,7 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			info.DisablePing = true
 		}
 	}
-	return fmt.Sprintf("%s/%s/models/%s:%s", info.ChannelBaseUrl, version, info.UpstreamModelName, action), nil
+	return fmt.Sprintf("%s/%s/models/%s:%s", info.ChannelBaseUrl, version, encodedModel, action), nil
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
@@ -289,11 +297,14 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		return GeminiResponsesHandler(c, info, resp)
 	}
 
-	if info.RelayMode == constant.RelayModeGemini {
-		if strings.Contains(info.RequestURLPath, ":embedContent") ||
-			strings.Contains(info.RequestURLPath, ":batchEmbedContents") {
+	if isEmbeddingRequest(info) {
+		if info.RelayMode == constant.RelayModeGemini {
 			return NativeGeminiEmbeddingHandler(c, resp, info)
 		}
+		return GeminiEmbeddingHandler(c, info, resp)
+	}
+
+	if info.RelayMode == constant.RelayModeGemini {
 		if info.IsStream {
 			return GeminiTextGenerationStreamHandler(c, info, resp)
 		} else {
@@ -303,13 +314,6 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 
 	if strings.HasPrefix(info.UpstreamModelName, "imagen") {
 		return GeminiImageHandler(c, info, resp)
-	}
-
-	// check if the model is an embedding model
-	if strings.HasPrefix(info.UpstreamModelName, "text-embedding") ||
-		strings.HasPrefix(info.UpstreamModelName, "embedding") ||
-		strings.HasPrefix(info.UpstreamModelName, "gemini-embedding") {
-		return GeminiEmbeddingHandler(c, info, resp)
 	}
 
 	if info.IsStream {

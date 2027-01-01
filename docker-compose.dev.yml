@@ -22,6 +22,7 @@ services:
     image: new-api-dev:local
     container_name: new-api-dev
     restart: unless-stopped
+    stop_grace_period: 3m
     ports:
       - "3000:3000"
     volumes:

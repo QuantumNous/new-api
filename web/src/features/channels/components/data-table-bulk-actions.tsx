@@ -17,11 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { type Table } from '@tanstack/react-table'
+import type { Table } from '@tanstack/react-table'
 import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
@@ -50,10 +51,12 @@ import type { Channel } from '../types'
 
 interface DataTableBulkActionsProps<TData> {
   table: Table<TData>
+  inline?: boolean
 }
 
 export function DataTableBulkActions<TData>({
   table,
+  inline,
 }: DataTableBulkActionsProps<TData>) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -67,6 +70,7 @@ export function DataTableBulkActions<TData>({
     ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
   )
 
+  const buttonSize = inline ? 'max-[350px]:size-7 size-8' : 'size-8'
   const selectedRows = table.getFilteredSelectedRowModel().rows
   const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
     const id = (row.original as Channel).id
@@ -108,7 +112,11 @@ export function DataTableBulkActions<TData>({
 
   return (
     <>
-      <BulkActionsToolbar table={table} entityName='channel'>
+      <BulkActionsToolbar
+        table={table}
+        entityName='channel'
+        placement={inline ? 'inline' : 'floating'}
+      >
         <Tooltip>
           <TooltipTrigger
             render={
@@ -116,7 +124,7 @@ export function DataTableBulkActions<TData>({
                 variant='outline'
                 size='icon'
                 onClick={handleEnableAll}
-                className='size-8'
+                className={buttonSize}
                 aria-label={t('Enable selected channels')}
                 title={t('Enable selected channels')}
               />
@@ -137,7 +145,7 @@ export function DataTableBulkActions<TData>({
                 variant='outline'
                 size='icon'
                 onClick={handleDisableAll}
-                className='size-8'
+                className={buttonSize}
                 aria-label={t('Disable selected channels')}
                 title={t('Disable selected channels')}
               />
@@ -158,7 +166,7 @@ export function DataTableBulkActions<TData>({
                 variant='outline'
                 size='icon'
                 onClick={() => setShowTagDialog(true)}
-                className='size-8'
+                className={buttonSize}
                 aria-label={t('Set tag for selected channels')}
                 title={t('Set tag for selected channels')}
               />
@@ -186,7 +194,7 @@ export function DataTableBulkActions<TData>({
                 }}
                 aria-disabled={!canEditSensitive}
                 className={cn(
-                  'size-8',
+                  buttonSize,
                   !canEditSensitive && 'cursor-not-allowed opacity-50'
                 )}
                 aria-label={t('Delete selected channels')}
@@ -253,39 +261,18 @@ export function DataTableBulkActions<TData>({
         </div>
       </Dialog>
 
-      {/* Delete Confirmation Dialog */}
-      <Dialog
+      <ConfirmDialog
         open={showDeleteConfirm}
         onOpenChange={setShowDeleteConfirm}
         title={t('Delete Channels?')}
-        description={
-          <>
-            {t('Are you sure you want to delete')}
-            {selectedIds.length}{' '}
-            {t('channel(s)? This action cannot be undone.')}
-          </>
-        }
-        contentHeight='auto'
-        footer={
-          <>
-            <Button
-              variant='outline'
-              onClick={() => setShowDeleteConfirm(false)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='destructive'
-              onClick={handleDeleteAll}
-              disabled={!canEditSensitive}
-            >
-              {t('Delete')}
-            </Button>
-          </>
-        }
-      >
-        {' '}
-      </Dialog>
+        desc={t('Delete {{count}} channels? This action cannot be undone.', {
+          count: selectedIds.length,
+        })}
+        disabled={!canEditSensitive || !selectedIds.length}
+        destructive
+        confirmText={t('Delete')}
+        handleConfirm={handleDeleteAll}
+      />
     </>
   )
 }

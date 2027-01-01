@@ -212,3 +212,35 @@ test('the task retention saves whole days and rejects less than one day', async 
     value: 7,
   })
 })
+
+test('cleans up server log files only after confirmation and refreshes the file count', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { deleted_count: 2, freed_bytes: 256 } },
+  })
+  await renderSettings()
+  const server = screen.getByRole('group', { name: 'Server Log Management' })
+  await user.click(
+    await within(server).findByRole('button', { name: 'Clean Up Log Files' })
+  )
+  expect(post).not.toHaveBeenCalled()
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: { enabled: true, log_dir: '/var/log/new-api', file_count: 1 },
+    },
+  })
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Confirm Cleanup',
+    })
+  )
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/api/performance/logs/clear',
+    undefined,
+    {
+      params: { mode: 'by_count', value: 10 },
+    }
+  )
+  expect(await within(server).findByText('1')).toBeVisible()
+})

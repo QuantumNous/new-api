@@ -39,6 +39,12 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 	return oaichat.ResponseOpenAI2Claude(openAIResponse, info)
 }
 
+// FinalizeStreamResponseOpenAI2Claude closes an active Chat-to-Messages
+// stream once the host has confirmed the upstream completed.
+func FinalizeStreamResponseOpenAI2Claude(info convmeta.Meta) []*dto.ClaudeResponse {
+	return oaichat.FinalizeStreamResponseOpenAI2Claude(info)
+}
+
 func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamResponse, info convmeta.Meta) []*dto.ClaudeResponse {
 	return oaichat.StreamResponseOpenAI2Claude(openAIResponse, info)
 }
@@ -187,6 +193,10 @@ func NormalizeResponsesUsage(src *dto.Usage) *dto.Usage {
 
 func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	return oairesponses.ExtractOutputTextFromResponses(resp)
+}
+
+func ExtractAssistantTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return oairesponses.ExtractAssistantTextFromResponses(resp)
 }
 
 func ExtractReasoningTextFromResponses(resp *dto.OpenAIResponsesResponse) string {

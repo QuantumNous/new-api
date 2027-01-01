@@ -68,7 +68,7 @@ afterEach(() => {
 
 describe('model deletion', () => {
   it('defaults to keeping channels and resets the option after cancelling', async () => {
-    const remove = vi.spyOn(api, 'delete').mockResolvedValue({
+    const remove = vi.spyOn(api, 'post').mockResolvedValue({
       data: {
         success: true,
         data: { deleted_count: 1, updated_channels: 0 },
@@ -90,7 +90,7 @@ describe('model deletion', () => {
     ).not.toBeChecked()
     await user.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
-    expect(remove).toHaveBeenCalledWith('/api/models/7', {
+    expect(remove).toHaveBeenCalledWith('/api/models/7/delete', undefined, {
       params: { remove_from_channels: false, remove_pricing: false },
     })
     expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['channels'] })
@@ -134,7 +134,7 @@ describe('model deletion', () => {
 
   it('disables dismissal and repeated submission while a single removal is pending', async () => {
     let complete!: (response: unknown) => void
-    const remove = vi.spyOn(api, 'delete').mockImplementation(
+    const remove = vi.spyOn(api, 'post').mockImplementation(
       () =>
         new Promise((resolve) => {
           complete = resolve
@@ -154,7 +154,7 @@ describe('model deletion', () => {
     await user.keyboard('{Escape}')
     expect(screen.getByRole('alertdialog')).toBeVisible()
     expect(remove).toHaveBeenCalledTimes(1)
-    expect(remove).toHaveBeenCalledWith('/api/models/7', {
+    expect(remove).toHaveBeenCalledWith('/api/models/7/delete', undefined, {
       params: { remove_from_channels: true, remove_pricing: false },
     })
     complete({

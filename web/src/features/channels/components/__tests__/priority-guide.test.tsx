@@ -202,7 +202,14 @@ test.each(['table', 'card'] as const)(
     expect(guide.getByRole('status')).toHaveTextContent(
       'Release to insert a new priority tier'
     )
-    if (viewMode === 'table') {
+    if (viewMode === 'card') {
+      expect(
+        guide.getByText(
+          'Drop on the left to insert before a card, on the right to insert after it, or in the center to join its tier.'
+        )
+      ).toBeVisible()
+      expect(guide.getByRole('list').querySelector('.border-dashed')).toBeNull()
+    } else {
       expect(
         guide.getAllByRole('listitem').map((row) => row.textContent)
       ).toEqual([

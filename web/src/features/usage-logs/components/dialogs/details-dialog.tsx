@@ -356,10 +356,29 @@ function BillingBreakdown(props: {
   }
 
   if (isAdmin && other.admin_info) {
-    rows.push({
-      label: t('Billing Path'),
-      value: getUsageBillingPathLabel(t, other.admin_info),
-    })
+    const admin = other.admin_info
+    if (admin.task_price_source) {
+      const sources = {
+        plugin: admin.task_plugin?.name || t('Task Plugin'),
+        model: t('Shared price'),
+        per_call: t('Per request'),
+        ratio: t('Ratio'),
+      }
+      rows.push({
+        label: t('Price source'),
+        value: [sources[admin.task_price_source], admin.task_price_model]
+          .filter(Boolean)
+          .join(' · '),
+      })
+    }
+    if (other.is_task && admin.task_plugin) {
+      rows.push({ label: t('Usage source'), value: t('Task Plugin') })
+    } else if (!other.is_task || admin.usage_billing_path) {
+      rows.push({
+        label: t('Usage source'),
+        value: getUsageBillingPathLabel(t, admin),
+      })
+    }
   }
 
   const usageFacts =
@@ -711,6 +730,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
       bodyClassName='pr-2 sm:pr-4'
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
+        {(other?.is_channel_test ||
+          (props.log.token_id === 0 &&
+            props.log.token_name === 'Model test')) && (
+          <p role='note' className='bg-muted rounded-md px-3 py-2 text-sm'>
+            {t('Channel test estimate. No account balance was deducted.')}
+          </p>
+        )}
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
           {props.log.request_id && (
@@ -1271,7 +1297,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
           props.log.type !== 6 &&
           other?.admin_info && (
             <DetailRow
-              label={t('Billing Path')}
+              label={t('Usage source')}
               value={
                 <span className='flex items-center gap-1'>
                   {isUsageBillingPathLocal(other.admin_info) ? (
