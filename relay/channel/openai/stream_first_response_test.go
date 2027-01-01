@@ -386,3 +386,56 @@ func TestOaiStreamHandlerClaudeUsageBetweenDeltas(t *testing.T) {
 	assert.Contains(t, tail, `"cache_read_input_tokens":5`)
 	assert.Contains(t, tail, `"output_tokens":4`)
 }
+
+func TestOaiStreamHandlerErrorRetriesOnlyBeforeTheReplyStarts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	keepAlive := `{"id":"chatcmpl-keepalive","object":"chat.completion.chunk","created":0,"model":"keepalive","choices":[]}`
+	role := `{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"role":"assistant"}}]}`
+	content := `{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"Hello"}}]}`
+	overloaded := `{"error":{"message":"Our servers are currently overloaded.","code":"server_is_overloaded"}}`
+	usage := `{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0,"total_tokens":10}}`
+	for _, tc := range []struct {
+		name      string
+		format    types.RelayFormat
+		events    []string
+		wantRetry bool
+	}{
+		{name: "error is the first frame", format: types.RelayFormatOpenAI, events: []string{overloaded, usage}, wantRetry: true},
+		{name: "error follows upstream keepalive frames", format: types.RelayFormatOpenAI, events: []string{keepAlive, keepAlive, overloaded, usage}, wantRetry: true},
+		{name: "error follows a role frame", format: types.RelayFormatOpenAI, events: []string{role, overloaded}},
+		{name: "error follows output", format: types.RelayFormatOpenAI, events: []string{role, content, overloaded}},
+		{name: "error follows output the client has not received", format: types.RelayFormatOpenAI, events: []string{content, overloaded}},
+		{name: "error is the first frame of a converted Claude stream", format: types.RelayFormatClaude, events: []string{overloaded, usage}, wantRetry: true},
+		{name: "error is the first frame of a converted Gemini stream", format: types.RelayFormatGemini, events: []string{overloaded, usage}, wantRetry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: tc.format, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+			body := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+
+			gotUsage, apiErr := OaiStreamHandler(c, info, resp)
+
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			if !tc.wantRetry {
+				require.Nil(t, apiErr)
+				assert.NotNil(t, gotUsage)
+				assert.Equal(t, 1, strings.Count(recorder.Body.String(), "currently overloaded"))
+				return
+			}
+			require.NotNil(t, apiErr)
+			assert.Nil(t, gotUsage, "a failure without output is refunded")
+			assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+			assert.False(t, types.IsSkipRetryError(apiErr))
+			assert.Equal(t, "server_is_overloaded", apiErr.ForClient().ToOpenAIError().Code)
+			assert.NotContains(t, recorder.Body.String(), "currently overloaded", "the relay sends the final error")
+			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+		})
+	}
+}
