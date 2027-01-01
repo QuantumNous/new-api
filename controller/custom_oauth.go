@@ -38,6 +38,9 @@ type CustomOAuthProviderResponse struct {
 	AuthStyle             int    `json:"auth_style"`
 	AccessPolicy          string `json:"access_policy"`
 	AccessDeniedMessage   string `json:"access_denied_message"`
+
+	DefaultGroup              string `json:"default_group"`
+	DefaultSubscriptionPlanId int    `json:"default_subscription_plan_id"`
 }
 
 type UserOAuthBindingResponse struct {
@@ -68,6 +71,9 @@ func toCustomOAuthProviderResponse(p *model.CustomOAuthProvider) *CustomOAuthPro
 		AuthStyle:             p.AuthStyle,
 		AccessPolicy:          p.AccessPolicy,
 		AccessDeniedMessage:   p.AccessDeniedMessage,
+
+		DefaultGroup:              p.DefaultGroup,
+		DefaultSubscriptionPlanId: p.DefaultSubscriptionPlanId,
 	}
 }
 
@@ -133,6 +139,9 @@ type CreateCustomOAuthProviderRequest struct {
 	AuthStyle             int    `json:"auth_style"`
 	AccessPolicy          string `json:"access_policy"`
 	AccessDeniedMessage   string `json:"access_denied_message"`
+
+	DefaultGroup              string `json:"default_group"`
+	DefaultSubscriptionPlanId int    `json:"default_subscription_plan_id"`
 }
 
 type FetchCustomOAuthDiscoveryRequest struct {
@@ -246,6 +255,9 @@ func CreateCustomOAuthProvider(c *gin.Context) {
 		AuthStyle:             req.AuthStyle,
 		AccessPolicy:          req.AccessPolicy,
 		AccessDeniedMessage:   req.AccessDeniedMessage,
+
+		DefaultGroup:              req.DefaultGroup,
+		DefaultSubscriptionPlanId: req.DefaultSubscriptionPlanId,
 	}
 
 	if err := model.CreateCustomOAuthProvider(provider); err != nil {
@@ -279,6 +291,9 @@ type UpdateCustomOAuthProviderRequest struct {
 	AuthStyle             *int    `json:"auth_style"`            // Optional: if nil, keep existing
 	AccessPolicy          *string `json:"access_policy"`         // Optional: if nil, keep existing
 	AccessDeniedMessage   *string `json:"access_denied_message"` // Optional: if nil, keep existing
+
+	DefaultGroup              *string `json:"default_group"`
+	DefaultSubscriptionPlanId *int    `json:"default_subscription_plan_id"`
 }
 
 // UpdateCustomOAuthProvider updates an existing custom OAuth provider
@@ -366,6 +381,12 @@ func UpdateCustomOAuthProvider(c *gin.Context) {
 	}
 	if req.AuthStyle != nil {
 		provider.AuthStyle = *req.AuthStyle
+	}
+	if req.DefaultGroup != nil {
+		provider.DefaultGroup = *req.DefaultGroup
+	}
+	if req.DefaultSubscriptionPlanId != nil {
+		provider.DefaultSubscriptionPlanId = *req.DefaultSubscriptionPlanId
 	}
 	if req.AccessPolicy != nil {
 		provider.AccessPolicy = *req.AccessPolicy

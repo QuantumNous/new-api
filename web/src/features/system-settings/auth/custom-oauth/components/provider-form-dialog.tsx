@@ -52,6 +52,7 @@ import {
   SettingsSwitchContent,
   SettingsSwitchItem,
 } from '../../../components/settings-form-layout'
+import { OAuthRegistrationFields } from '../../components/oauth-registration-fields'
 import { buildOAuthCallbackUrl } from '../../oauth-callback-url'
 import {
   useCreateProvider,
@@ -106,6 +107,8 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
       email_field: '',
       well_known: '',
       auth_style: 0,
+      default_group: '',
+      default_subscription_plan_id: 0,
       access_policy: '',
       access_denied_message: '',
     },
@@ -137,6 +140,9 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
         email_field: props.provider.email_field || '',
         well_known: props.provider.well_known || '',
         auth_style: props.provider.auth_style ?? 0,
+        default_group: props.provider.default_group ?? '',
+        default_subscription_plan_id:
+          props.provider.default_subscription_plan_id ?? 0,
         access_policy: props.provider.access_policy || '',
         access_denied_message: props.provider.access_denied_message || '',
       })
@@ -158,6 +164,8 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
         email_field: '',
         well_known: '',
         auth_style: 0,
+        default_group: '',
+        default_subscription_plan_id: 0,
         access_policy: '',
         access_denied_message: '',
       })
@@ -595,6 +603,14 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
             </div>
           </div>
 
+          <Separator />
+
+          <OAuthRegistrationFields
+            control={form.control}
+            groupName='default_group'
+            planIdName='default_subscription_plan_id'
+            enabled={props.open}
+          />
           <Separator />
 
           {/* Advanced */}

@@ -7,14 +7,16 @@ import (
 )
 
 type OIDCSettings struct {
-	Enabled               bool   `json:"enabled"`
-	DisplayName           string `json:"display_name"`
-	ClientId              string `json:"client_id"`
-	ClientSecret          string `json:"client_secret"`
-	WellKnown             string `json:"well_known"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	UserInfoEndpoint      string `json:"user_info_endpoint"`
+	Enabled                   bool   `json:"enabled"`
+	DisplayName               string `json:"display_name"`
+	ClientId                  string `json:"client_id"`
+	ClientSecret              string `json:"client_secret"`
+	WellKnown                 string `json:"well_known"`
+	AuthorizationEndpoint     string `json:"authorization_endpoint"`
+	TokenEndpoint             string `json:"token_endpoint"`
+	UserInfoEndpoint          string `json:"user_info_endpoint"`
+	DefaultGroup              string `json:"default_group"`
+	DefaultSubscriptionPlanId int    `json:"default_subscription_plan_id"`
 }
 
 // 默认配置

@@ -285,6 +285,22 @@ func validateOptionValue(key string, value string) error {
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}
+	if system_setting.IsOAuthRegistrationGroupOption(key) {
+		if value != strings.TrimSpace(value) {
+			return common.NewMessage("The default group does not exist")
+		}
+		return validateOAuthDefaultGroup(value)
+	}
+	if system_setting.IsOAuthRegistrationPlanOption(key) {
+		if value != strings.TrimSpace(value) {
+			return common.NewMessage("The subscription plan does not exist")
+		}
+		planID, err := strconv.Atoi(value)
+		if err != nil {
+			return common.NewMessage("The subscription plan does not exist")
+		}
+		return validateOAuthDefaultSubscriptionPlanID(planID)
+	}
 	return nil
 }
 
