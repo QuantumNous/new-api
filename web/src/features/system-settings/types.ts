@@ -75,6 +75,19 @@ export interface UpdatePasskeyDomainsResponse extends UpdateOptionResponse {
   data: PasskeyDomainChange
 }
 
+export type ProbeEpaySettingsRequest = {
+  pay_address: string
+  epay_id: string
+  epay_sign_type: string
+  epay_merchant_private_key: string
+  epay_platform_public_key: string
+  epay_skip_create_response_verify: boolean
+  custom_callback_address: string
+  payment_method: string
+  min_topup: number
+  price: number
+}
+
 export type ConfirmPaymentComplianceResponse = {
   success: boolean
   message: string
@@ -328,6 +341,7 @@ export type BillingSettings = {
   'payment_setting.epay_sign_type': string
   'payment_setting.epay_merchant_private_key': string
   'payment_setting.epay_platform_public_key': string
+  'payment_setting.epay_skip_create_response_verify': boolean
   'payment_setting.compliance_confirmed': boolean
   'payment_setting.compliance_terms_version': string
   'payment_setting.compliance_confirmed_at': number

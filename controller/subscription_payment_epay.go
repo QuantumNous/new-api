@@ -108,7 +108,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
-	}, c.ClientIP())
+	}, c.ClientIP(), operation_setting.GetPaymentSetting().EpaySkipCreateResponseVerify)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay subscription failed to start payment user_id=%d trade_no=%s payment_method=%s plan_id=%d error=%q", userId, tradeNo, req.PaymentMethod, plan.Id, err.Error()))
 		if !errors.Is(err, errEpayCreateOutcomeUncertain) {
