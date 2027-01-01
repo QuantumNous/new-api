@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
 import {
-  MoreHorizontal,
   Boxes,
   Pencil,
   PlugZap,
@@ -38,14 +37,12 @@ import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DataTableRowActionMenu } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
   Tooltip,
@@ -167,27 +164,31 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
-      {layout !== 'card' && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='ghost'
-                size='icon-sm'
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handleEdit()
-                }}
-                aria-label={t('Edit')}
-              />
-            }
-          >
-            <Pencil className='size-4' />
-          </TooltipTrigger>
-          <TooltipContent>{t('Edit')}</TooltipContent>
-        </Tooltip>
-      )}
+    <div
+      className={
+        layout === 'card'
+          ? 'flex shrink-0 items-center gap-0.5'
+          : '-ml-1.5 flex items-center gap-1'
+      }
+    >
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              onClick={(e) => {
+                e.stopPropagation()
+                handleEdit()
+              }}
+              aria-label={t('Edit')}
+            />
+          }
+        >
+          <Pencil className='size-4' />
+        </TooltipTrigger>
+        <TooltipContent>{t('Edit')}</TooltipContent>
+      </Tooltip>
 
       <Tooltip>
         <TooltipTrigger
@@ -255,123 +256,101 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </TooltipContent>
       </Tooltip>
 
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant='ghost'
-              className='data-popup-open:bg-muted flex h-8 w-8 p-0'
-            />
-          }
+      <DataTableRowActionMenu ariaLabel={t('Open menu')}>
+        {/* Test Connection */}
+        <DropdownMenuItem onClick={handleTest}>
+          {t('Test Connection')}
+          <DropdownMenuShortcut>
+            <PlugZap size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
+
+        {/* Query Balance */}
+        {balanceQueryable && (
+          <DropdownMenuItem onClick={handleQueryBalance}>
+            {t('Query Balance')}
+            <DropdownMenuShortcut>
+              <DollarSign size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
+
+        {/* Fetch Models */}
+        <DropdownMenuItem onClick={handleFetchModels}>
+          {t('Fetch Models')}
+          <DropdownMenuShortcut>
+            <Download size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
+
+        {/* Detect Upstream Updates (only for fetchable channel types) */}
+        {modelFetchable && (
+          <DropdownMenuItem
+            onClick={() => upstream.detectChannelUpdates(channel)}
+          >
+            {t('Upstream Updates')}
+            <DropdownMenuShortcut>
+              <RefreshCw size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
+
+        {/* Ollama Models (only for Ollama channels) */}
+        {channel.type === 4 && (
+          <DropdownMenuItem onClick={handleManageOllamaModels}>
+            {t('Manage Ollama Models')}
+            <DropdownMenuShortcut>
+              <Boxes size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
+
+        <DropdownMenuSeparator />
+
+        {/* Copy Channel */}
+        <DropdownMenuItem
+          disabled={!canEditSensitive}
+          onClick={canEditSensitive ? handleCopy : undefined}
         >
-          <MoreHorizontal className='h-4 w-4' />
-          <span className='sr-only'>{t('Open menu')}</span>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align='end' className='w-48'>
-          {layout === 'card' && (
-            <DropdownMenuItem onClick={handleEdit}>
-              {t('Edit')}
-              <DropdownMenuShortcut>
-                <Pencil size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
+          {t('Copy Channel')}
+          <DropdownMenuShortcut>
+            <Copy size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
+        {!canEditSensitive && (
+          <DropdownMenuItem disabled className='text-xs normal-case'>
+            {t('No permission to perform this action')}
+          </DropdownMenuItem>
+        )}
 
-          {/* Test Connection */}
-          <DropdownMenuItem onClick={handleTest}>
-            {t('Test Connection')}
+        {/* Manage Keys (only for multi-key channels) */}
+        {isMultiKey && (
+          <DropdownMenuItem onClick={handleManageKeys}>
+            {t('Manage Keys')}
             <DropdownMenuShortcut>
-              <PlugZap size={16} />
+              <Key size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
+        )}
 
-          {/* Query Balance */}
-          {balanceQueryable && (
-            <DropdownMenuItem onClick={handleQueryBalance}>
-              {t('Query Balance')}
-              <DropdownMenuShortcut>
-                <DollarSign size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
+        <DropdownMenuSeparator />
 
-          {/* Fetch Models */}
-          <DropdownMenuItem onClick={handleFetchModels}>
-            {t('Fetch Models')}
-            <DropdownMenuShortcut>
-              <Download size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-
-          {/* Detect Upstream Updates (only for fetchable channel types) */}
-          {modelFetchable && (
-            <DropdownMenuItem
-              onClick={() => upstream.detectChannelUpdates(channel)}
-            >
-              {t('Upstream Updates')}
-              <DropdownMenuShortcut>
-                <RefreshCw size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
-
-          {/* Ollama Models (only for Ollama channels) */}
-          {channel.type === 4 && (
-            <DropdownMenuItem onClick={handleManageOllamaModels}>
-              {t('Manage Ollama Models')}
-              <DropdownMenuShortcut>
-                <Boxes size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
-
-          <DropdownMenuSeparator />
-
-          {/* Copy Channel */}
-          <DropdownMenuItem
-            disabled={!canEditSensitive}
-            onClick={canEditSensitive ? handleCopy : undefined}
-          >
-            {t('Copy Channel')}
-            <DropdownMenuShortcut>
-              <Copy size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-          {!canEditSensitive && (
-            <DropdownMenuItem disabled className='text-xs normal-case'>
-              {t('No permission to perform this action')}
-            </DropdownMenuItem>
-          )}
-
-          {/* Manage Keys (only for multi-key channels) */}
-          {isMultiKey && (
-            <DropdownMenuItem onClick={handleManageKeys}>
-              {t('Manage Keys')}
-              <DropdownMenuShortcut>
-                <Key size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
-
-          <DropdownMenuSeparator />
-
-          {/* Delete */}
-          <DropdownMenuItem
-            disabled={!canEditSensitive}
-            onSelect={(e) => {
-              e.preventDefault()
-              if (!canEditSensitive) return
-              setDeleteConfirmOpen(true)
-            }}
-            className='text-destructive focus:text-destructive'
-          >
-            {t('Delete')}
-            <DropdownMenuShortcut>
-              <Trash2 size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        {/* Delete */}
+        <DropdownMenuItem
+          disabled={!canEditSensitive}
+          onSelect={(e) => {
+            e.preventDefault()
+            if (!canEditSensitive) return
+            setDeleteConfirmOpen(true)
+          }}
+          className='text-destructive focus:text-destructive'
+        >
+          {t('Delete')}
+          <DropdownMenuShortcut>
+            <Trash2 size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
+      </DataTableRowActionMenu>
 
       <ConfirmDialog
         open={deleteConfirmOpen}

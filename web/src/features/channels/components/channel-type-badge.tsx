@@ -60,7 +60,10 @@ export function ChannelTypeLogo(props: {
   )
 }
 
-export function TaskPluginChannelBadge(props: { pluginKey?: string }) {
+export function TaskPluginChannelBadge(props: {
+  pluginKey?: string
+  display?: 'logo' | 'label'
+}) {
   const { t } = useTranslation()
   const plugin = useTaskPluginOption(props.pluginKey)
   // Plugins that serve relay routes are not only task plugins.
@@ -68,6 +71,16 @@ export function TaskPluginChannelBadge(props: { pluginKey?: string }) {
   const label = plugin?.name || props.pluginKey || kind
   const iconInput =
     plugin ?? (props.pluginKey ? { key: props.pluginKey } : undefined)
+
+  if (props.display === 'logo') {
+    return (
+      <ChannelTypeLogo
+        type={CHANNEL_TYPE_TASK_PLUGIN}
+        plugin={iconInput}
+        size={21}
+      />
+    )
+  }
 
   return (
     <div
@@ -78,11 +91,17 @@ export function TaskPluginChannelBadge(props: { pluginKey?: string }) {
     >
       <ProviderBadge
         iconNode={
-          <ChannelTypeLogo
-            type={CHANNEL_TYPE_TASK_PLUGIN}
-            plugin={iconInput}
-            size={18}
-          />
+          props.display !== 'label' && (
+            <ChannelTypeLogo
+              type={CHANNEL_TYPE_TASK_PLUGIN}
+              plugin={iconInput}
+              size={18}
+            />
+          )
+        }
+        type={props.display === 'label' ? 'text' : undefined}
+        labelClassName={
+          props.display === 'label' ? 'text-[11px] font-normal' : undefined
         }
         label={label}
         colorText={false}

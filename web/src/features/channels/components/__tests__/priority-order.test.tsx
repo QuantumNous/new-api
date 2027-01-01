@@ -141,7 +141,11 @@ beforeEach(() => {
         return {
           data: {
             success: true,
-            data: { items, total: 3, type_counts: { 1: 3 } },
+            data: {
+              items,
+              total: items.length,
+              type_counts: { 1: items.length },
+            },
           },
         }
       }
@@ -446,23 +450,37 @@ test.each([
   }
 )
 
-test('the compact table preview respects masked channel names', async () => {
-  await mount('table')
-  await userEvent.setup().click(screen.getByRole('button', { name: /^Hide$/ }))
-  pointerGeometry()
-  const scope = screen.getByRole('region', { name: 'Channels' })
-  fireEvent.pointerDown(
-    screen.getByRole('button', { name: 'Reorder channel 3' }),
-    { pointerId: 1, button: 0, clientX: 20, clientY: 250 }
-  )
-  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 20, clientY: 190 })
-  await screen.findByText('Release to join priority 80')
-  const ghost = document.querySelector('[data-origin-x]')
-  expect(ghost).not.toHaveTextContent('Channel 3')
-  expect(ghost).toHaveTextContent('••••')
-  fireEvent.keyDown(window, { key: 'Escape' })
-  expect(requests.filter((request) => !request.preview)).toEqual([])
-})
+test.each(['table', 'card'] as const)(
+  'the compact %s preview respects masked channel names',
+  async (view) => {
+    await mount(view)
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: /^Hide$/ }))
+    pointerGeometry(2)
+    const scope = screen.getByRole('region', { name: 'Channels' })
+    fireEvent.pointerDown(
+      screen.getByRole('button', { name: 'Reorder channel 3' }),
+      {
+        pointerId: 1,
+        button: 0,
+        clientX: 20,
+        clientY: view === 'table' ? 250 : 350,
+      }
+    )
+    fireEvent.pointerMove(scope, {
+      pointerId: 1,
+      clientX: view === 'table' ? 20 : 470,
+      clientY: 190,
+    })
+    await screen.findByText('Release to join priority 80')
+    const ghost = document.querySelector('[data-origin-x]')
+    expect(ghost).not.toHaveTextContent('Channel 3')
+    expect(ghost).toHaveTextContent('••••')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(requests.filter((request) => !request.preview)).toEqual([])
+  }
+)
 
 test('table targets stay in place and the compact preview leaves the target rows visible', async () => {
   await mount('table')
@@ -520,6 +538,199 @@ test('dropping below the table rows cancels instead of selecting a distant row',
     expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
   )
   expect(requests.filter((request) => !request.preview)).toEqual([])
+})
+
+test('the entire column gutter keeps the same insertion target', async () => {
+  await mount()
+  pointerGeometry(2)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  fireEvent.pointerDown(
+    screen.getByRole('button', { name: 'Reorder channel 3' }),
+    { pointerId: 1, button: 0, clientX: 20, clientY: 350 }
+  )
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 319, clientY: 160 })
+  await screen.findByText('Release to insert a new priority tier')
+  fireEvent.pointerUp(scope, { pointerId: 1, clientX: 302, clientY: 160 })
+  await screen.findByRole('button', { name: 'Undo' })
+  expect(requests.filter((request) => !request.preview)).toEqual([
+    { id: 3, target_id: 2, position: 'before', revision: 'initial' },
+  ])
+})
+
+test('a single column uses the left edge and tolerates small movements in ascending order', async () => {
+  await mount()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Descending' }))
+  await waitFor(() =>
+    expect(orderInView()).toEqual(['channel:3', 'channel:2', 'channel:1'])
+  )
+  pointerGeometry(1)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  fireEvent.pointerDown(
+    screen.getByRole('button', { name: 'Reorder channel 1' }),
+    { pointerId: 1, button: 0, clientX: 20, clientY: 570 }
+  )
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 46, clientY: 410 })
+  await screen.findByText('Release to insert a new priority tier')
+  expect(document.querySelector('[data-priority-insertion]')).toHaveStyle({
+    width: '4px',
+    height: '200px',
+  })
+  fireEvent.pointerUp(scope, { pointerId: 1, clientX: 51, clientY: 410 })
+  await screen.findByRole('button', { name: 'Undo' })
+  expect(requests.filter((request) => !request.preview)).toEqual([
+    { id: 1, target_id: 2, position: 'after', revision: 'initial' },
+  ])
+})
+
+test('a short drag inside the original card does not change its priority', async () => {
+  await mount()
+  pointerGeometry(2)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  fireEvent.pointerDown(
+    screen.getByRole('button', { name: 'Reorder channel 2' }),
+    { pointerId: 1, button: 0, clientX: 340, clientY: 135 }
+  )
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 349, clientY: 135 })
+  fireEvent.pointerUp(scope, { pointerId: 1, clientX: 349, clientY: 135 })
+  await waitFor(() =>
+    expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
+  )
+  expect(requests).toEqual([])
+})
+
+test('inserting across a row boundary shows the outer edge of an equal-priority tier', async () => {
+  current = {
+    ...initial,
+    items: [
+      { id: 1, priority: 100 },
+      { id: 3, priority: 80 },
+      { id: 2, priority: 80 },
+    ],
+  }
+  await mount()
+  pointerGeometry(2)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  fireEvent.pointerDown(
+    screen.getByRole('button', { name: 'Reorder channel 1' }),
+    { pointerId: 1, button: 0, clientX: 20, clientY: 130 }
+  )
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 15, clientY: 345 })
+  await screen.findByText('Insert before all channels with priority 80')
+  expect(document.querySelector('[data-priority-insertion]')).toHaveStyle({
+    transform: 'translate3d(308px, 100px, 0)',
+    width: '4px',
+    height: '200px',
+  })
+  fireEvent.keyDown(window, { key: 'Escape' })
+  await waitFor(() =>
+    expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
+  )
+  expect(requests.filter((request) => !request.preview)).toEqual([])
+})
+
+test.each([
+  { x: 15, y: 328, target: 3, position: 'before', left: 0, top: 320 },
+  { x: 335, y: 328, target: 4, position: 'before', left: 308, top: 320 },
+  { x: 605, y: 328, target: 4, position: 'after', left: 616, top: 320 },
+  { x: 605, y: 292, target: 2, position: 'after', left: 616, top: 100 },
+])(
+  'dragging to ($x, $y) marks the vertical edge $position channel $target',
+  async ({ x, y, target, position, left, top }) => {
+    current = {
+      ...initial,
+      items: [...initial.items, { id: 4, priority: -10 }],
+    }
+    await mount()
+    pointerGeometry(2)
+    const scope = screen.getByRole('region', { name: 'Channels' })
+    const source = screen.getByRole('button', { name: 'Reorder channel 1' })
+    fireEvent.pointerDown(source, {
+      pointerId: 1,
+      button: 0,
+      clientX: 20,
+      clientY: 130,
+    })
+    fireEvent.pointerMove(scope, { pointerId: 1, clientX: x, clientY: y })
+    await screen.findByText('Release to insert a new priority tier')
+    const marker = document.querySelector('[data-priority-insertion]')
+    expect(marker).toBeVisible()
+    expect(marker).toHaveStyle({
+      width: '4px',
+      height: '200px',
+      transform: `translate3d(${left}px, ${top}px, 0)`,
+    })
+    const ghost = document.querySelector('[data-origin-x]')
+    expect(ghost).toHaveTextContent('Channel 1')
+    expect(ghost?.querySelector('article')).toBeNull()
+    for (const slot of scope.querySelectorAll<HTMLElement>(
+      '[data-sortable-id]'
+    )) {
+      expect(slot.style.transform).toBe('')
+      expect(slot.style.outline).not.toContain('dashed')
+    }
+    expect(scope.querySelector('.absolute.border-dashed')).toBeNull()
+    fireEvent.pointerUp(scope, { pointerId: 1, clientX: x, clientY: y })
+    await screen.findByRole('button', { name: 'Undo' })
+    expect(requests.filter((request) => !request.preview)).toEqual([
+      { id: 1, target_id: target, position, revision: 'initial' },
+    ])
+    expect(marker).not.toBeInTheDocument()
+  }
+)
+
+test('the gap above an empty column does not target a distant card on the next row', async () => {
+  await mount()
+  pointerGeometry(2)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  fireEvent.pointerDown(
+    screen.getByRole('button', { name: 'Reorder channel 1' }),
+    { pointerId: 1, button: 0, clientX: 20, clientY: 130 }
+  )
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 335, clientY: 195 })
+  await screen.findByText('Release to insert a new priority tier')
+  fireEvent.pointerUp(scope, { pointerId: 1, clientX: 470, clientY: 310 })
+  await waitFor(() =>
+    expect(document.querySelector('[data-origin-x]')).not.toBeInTheDocument()
+  )
+  expect(requests.filter((move) => !move.preview)).toEqual([])
+})
+
+test('crossing a row can switch from a column gap to joining the card under the pointer', async () => {
+  current = {
+    ...initial,
+    items: [...initial.items, { id: 4, priority: -10 }],
+  }
+  await mount()
+  pointerGeometry(2)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  fireEvent.pointerDown(
+    screen.getByRole('button', { name: 'Reorder channel 1' }),
+    { pointerId: 1, button: 0, clientX: 20, clientY: 130 }
+  )
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 310, clientY: 410 })
+  await screen.findByText('Release to insert a new priority tier')
+  const marker = document.querySelector('[data-priority-insertion]')
+  expect(marker).toBeVisible()
+  expect(marker).toHaveStyle({ width: '4px', height: '200px' })
+  // The preview's bottom should stay above the second row (y = 320).
+  const ghost = document.querySelector<HTMLElement>('[data-origin-x]')
+  const placement = ghost?.style.transform.match(
+    /, ([\d.]+)px, 0\) translateY\(-100%\)$/
+  )
+  expect(Number(placement?.[1])).toBeLessThan(320)
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 470, clientY: 331 })
+  await screen.findByText('Release to join priority -10')
+  expect(marker).not.toBeVisible()
+  expect(
+    document.querySelector('[data-sortable-id="channel:4"]')
+  ).toHaveAttribute('data-priority-drop', 'same')
+  fireEvent.pointerUp(scope, { pointerId: 1, clientX: 470, clientY: 331 })
+  await screen.findByRole('button', { name: 'Undo' })
+  expect(requests.filter((request) => !request.preview)).toEqual([
+    { id: 1, target_id: 4, position: 'same', revision: 'initial' },
+  ])
 })
 
 test('a card alone on the last grid row still uses horizontal edge targets', async () => {
@@ -865,7 +1076,9 @@ test.each(['table', 'card'] as const)(
     )
     fireEvent.pointerMove(scope, { pointerId: 1, ...edge })
     await screen.findByText('Release to insert a new priority tier')
-    expect(document.querySelector('[data-priority-insertion]')).toBeVisible()
+    const insertion = document.querySelector('[data-priority-insertion]')
+    expect(insertion).toBeVisible()
+    expect(insertion).toHaveStyle({ borderRadius: 'var(--radius-xs)' })
     expect(
       document.querySelector('[data-priority-drop="same"]')
     ).not.toBeInTheDocument()

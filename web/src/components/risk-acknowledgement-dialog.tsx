@@ -49,6 +49,8 @@ type RiskAcknowledgementDialogProps = {
   onOpenChange: (open: boolean) => void
   title: string
   description?: React.ReactNode
+  /** Additional content inside the scrollable body, above the checklist. */
+  children?: React.ReactNode
   items?: string[]
   checklist?: string[]
   requiredText?: string
@@ -73,6 +75,7 @@ export function RiskAcknowledgementDialog({
   onOpenChange,
   title,
   description,
+  children,
   items = [],
   checklist = [],
   requiredText = '',
@@ -200,6 +203,7 @@ export function RiskAcknowledgementDialog({
         </AlertDialogHeader>
 
         <div className='min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4 sm:px-6'>
+          {children}
           {items.length > 0 ? (
             <ol className='border-border/70 bg-muted/30 text-foreground list-decimal space-y-2 rounded-lg border px-4 py-3 pl-8 text-sm leading-6 sm:px-5 sm:py-4 sm:pl-9'>
               {items.map((item) => (
@@ -292,6 +296,10 @@ export function RiskAcknowledgementDialog({
                 </div>
               ) : (
                 <Textarea
+                  aria-label={
+                    inputPrompt ??
+                    t('Please type the following text to confirm:')
+                  }
                   value={typedText}
                   onChange={(event) => setTypedText(event.currentTarget.value)}
                   onCompositionEnd={(event) =>

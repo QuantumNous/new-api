@@ -33,12 +33,17 @@ import {
 } from 'react'
 
 import {
+  createPriorityGrid,
+  priorityZoneAt,
+  type PriorityLine,
+  type PriorityZone,
+} from '../lib/channel-priority-grid'
+import {
   previewPriorityDrop,
   type PriorityDrop,
   type PriorityPosition,
 } from '../lib/channel-priority-order'
 import type { Channel } from '../types'
-import type { useChannelPriorityOrder } from './use-channel-priority-order'
 
 function scrollParent(element: HTMLElement): HTMLElement {
   let parent = element.parentElement
@@ -77,7 +82,13 @@ type DragOptions = {
   select: (drop: PriorityDrop | null) => void
   commit: () => Promise<void>
   cancel: () => void
-  previewStore: ReturnType<typeof useChannelPriorityOrder>['previewStore']
+}
+
+export type PriorityFeedback = {
+  container: HTMLElement
+  id: number
+  name: string
+  card: boolean
 }
 
 type DragSlot = {
@@ -101,11 +112,10 @@ type DragPoint = {
   x: number
   y: number
   moved: boolean
-  clone: HTMLElement | null
+  ghost: HTMLElement | null
   overlay: HTMLElement | null
-  feedback: HTMLElement | null
   insertion: HTMLElement | null
-  insertionY: number | null
+  line: PriorityLine | null
   drop: PriorityDrop | null
   source: HTMLElement
   opacity: string
@@ -118,23 +128,101 @@ type DragPoint = {
   slotsByID: Map<number, DragSlot>
   items: Channel[]
   ordered: Channel[]
-  hitIndex: number
+  grid: ReturnType<typeof createPriorityGrid> | null
+  zone: PriorityZone | null
   hitTarget: number | null
-  horizontal: boolean
-  table: boolean
-  destination: DOMRect | null
   scrollTop: number
   scrollLeft: number
   lastFrame: number
   commit: boolean
 }
 
+function cardDrop(
+  current: DragPoint,
+  zone: PriorityZone | null,
+  desc: boolean
+): PriorityDrop | null {
+  const previous = current.zone
+  current.zone = zone
+  if (!zone) {
+    current.hitTarget = null
+    return null
+  }
+  let { index, edge } = zone
+  if (current.grid?.singleRow) {
+    // A sliding card can occupy the original source slot in a single row.
+    if (index !== previous?.index) {
+      const occupant = current.ordered[index]
+      if (occupant && occupant.id !== current.id) {
+        current.hitTarget = occupant.id
+      }
+    }
+  } else {
+    // The source itself is excluded. Only its left gutter can still hit
+    // this index, and that gutter touches the preceding card.
+    if (current.slots[index].id === current.id && edge === 'start') {
+      index--
+      edge = 'end'
+    }
+    current.hitTarget = current.slots[index]?.id ?? null
+  }
+  if (current.hitTarget === null || current.hitTarget === current.id) {
+    return null
+  }
+  let position: PriorityPosition = 'same'
+  if (edge !== 'center') {
+    position = (edge === 'start') === desc ? 'before' : 'after'
+  }
+  return { id: current.id, target_id: current.hitTarget, position }
+}
+
+function tableDrop(
+  current: DragPoint,
+  x: number,
+  y: number,
+  desc: boolean
+): PriorityDrop | null {
+  let closest: DragSlot | undefined
+  let distance = Infinity
+  for (const slot of current.slots) {
+    const dx = x - slot.rect.left - slot.rect.width / 2
+    const dy = y - slot.rect.top - slot.rect.height / 2
+    const squared = dx * dx + dy * dy
+    if (squared < distance) {
+      closest = slot
+      distance = squared
+    }
+  }
+  if (!closest || closest.id === current.id) return null
+  const { rect, id } = closest
+  if (
+    x < rect.left - 8 ||
+    x > rect.right + 8 ||
+    y < rect.top - 8 ||
+    y > rect.bottom + 8
+  ) {
+    return null
+  }
+  const edge = Math.min(10, rect.height * 0.18)
+  const leading = desc ? 'before' : 'after'
+  const trailing = desc ? 'after' : 'before'
+  let start = rect.top + edge
+  let end = rect.bottom - edge
+  if (current.drop?.target_id === id) {
+    start += current.drop.position === leading ? 3 : -3
+    end += current.drop.position === trailing ? -3 : 3
+  }
+  let position: PriorityPosition = 'same'
+  if (y < start) position = leading
+  else if (y > end) position = trailing
+  return { id: current.id, target_id: id, position }
+}
+
 /** The gesture keeps React rows and DOM order fixed. Only transforms change. */
 export function useChannelPriorityDrag(options: DragOptions) {
   const root = useRef<HTMLDivElement>(null)
   const point = useRef<DragPoint | null>(null)
-  const [feedbackContainer, setFeedbackContainer] =
-    useState<HTMLElement | null>(null)
+  const [feedback, setFeedback] = useState<PriorityFeedback | null>(null)
   const frame = useRef<number | undefined>(undefined)
   const released = useRef<DragPoint | null>(null)
   const landing = useRef<AnimationPlaybackControls | null>(null)
@@ -152,7 +240,7 @@ export function useChannelPriorityDrag(options: DragOptions) {
 
   const clearVisuals = useCallback((current: DragPoint) => {
     current.overlay?.remove()
-    setFeedbackContainer(null)
+    setFeedback(null)
     current.source.style.opacity = current.opacity
     current.source.style.outline = current.outline
     for (const slot of current.slots) {
@@ -178,29 +266,47 @@ export function useChannelPriorityDrag(options: DragOptions) {
         : current.items
       current.ordered = ordered
       current.drop = drop
-      if (current.clone) {
-        current.clone.style.outline =
+      if (current.ghost) {
+        current.ghost.style.outline =
           drop && drop.position !== 'same'
             ? '1px solid var(--warning)'
             : '1px solid var(--primary)'
       }
       const targetPriority =
         current.items.find((item) => item.id === drop?.target_id)?.priority ?? 0
-      current.insertionY = null
-      if (current.table && drop && drop.position !== 'same') {
-        const tierIDs = new Set(
-          current.items
-            .filter(
-              (item) =>
-                item.id !== current.id &&
-                (item.priority ?? 0) === targetPriority
-            )
-            .map((item) => item.id)
-        )
-        const tier = current.slots.filter((slot) => tierIDs.has(slot.id))
+      current.line = null
+      if (drop && drop.position !== 'same') {
+        // A tier can straddle a row break. Show the real outer boundary,
+        // since a new priority can never split equal-priority channels.
         const before = (drop.position === 'before') === latest.current.desc
-        current.insertionY =
-          (before ? tier[0]?.rect.top : tier.at(-1)?.rect.bottom) ?? null
+        const inTier = (item: Channel) =>
+          item.id !== current.id && (item.priority ?? 0) === targetPriority
+        let index = current.items.findIndex(inTier)
+        if (!before) {
+          for (let i = index + 1; i < current.items.length; i++) {
+            if (inTier(current.items[i])) index = i
+          }
+        }
+        if (current.grid?.singleRow) {
+          index = ordered.findIndex((item) => item.id === current.id)
+        }
+        const rect = current.slots[index]?.rect
+        if (rect && current.grid) {
+          const edge = current.grid.edges[index]
+          current.line = {
+            left: before ? edge.start : edge.end,
+            top: rect.top,
+            width: 4,
+            height: rect.height,
+          }
+        } else if (rect) {
+          current.line = {
+            left: rect.left,
+            top: (before ? rect.top : rect.bottom) - 2,
+            width: rect.width,
+            height: 4,
+          }
+        }
       }
       for (const [index, item] of ordered.entries()) {
         const slot = current.slotsByID.get(item.id)
@@ -215,23 +321,21 @@ export function useChannelPriorityDrag(options: DragOptions) {
         slot.element.style.boxShadow = joining
           ? 'inset 0 0 0 2px var(--primary)'
           : slot.boxShadow
-        if (current.table) {
-          slot.element.style.backgroundColor = joining
-            ? 'color-mix(in srgb, var(--primary) 8%, var(--card))'
-            : slot.backgroundColor
-        }
+        slot.element.style.backgroundColor = joining
+          ? 'color-mix(in srgb, var(--primary) 8%, var(--card))'
+          : slot.backgroundColor
         const x = destination.left - slot.rect.left
         const y = destination.top - slot.rect.top
-        if (item.id === current.id) current.destination = destination
-        // Table rows remain stable hit targets; animate the result on release.
-        if (current.table && !settling) continue
+        // Keep rows fixed under the pointer until release. A single strip
+        // of cards can still slide sideways without crossing a row break.
+        if (!current.grid?.singleRow && !settling) continue
         if (slot.x === x && slot.y === y) continue
         slot.x = x
         slot.y = y
         const transform = `translate3d(${x}px, ${y}px, 0)`
         animations.current.get(slot.element)?.stop()
         if (item.id === current.id) {
-          if (!current.table) slot.element.style.transform = transform
+          if (current.grid?.singleRow) slot.element.style.transform = transform
         } else if (transition.duration === 0) {
           slot.element.style.transform = transform
         } else {
@@ -261,64 +365,28 @@ export function useChannelPriorityDrag(options: DragOptions) {
       if (root.current?.hasPointerCapture(current.pointerId)) {
         root.current.releasePointerCapture(current.pointerId)
       }
-      if (!current.moved || !current.clone) return
-      if (current.feedback) current.feedback.hidden = true
-      if (current.insertion) current.insertion.hidden = true
+      if (!current.moved || !current.ghost) return
       current.commit = commit && !!current.target
       released.current = current
-      if (transition.duration === 0) {
+      if (transition.duration === 0 || !current.commit) {
         clearVisuals(current)
         if (current.commit) void latest.current.commit()
         else latest.current.cancel()
         return
       }
-      if (current.table) {
-        if (current.overlay) current.overlay.hidden = true
-        if (!current.commit) {
-          clearVisuals(current)
-          latest.current.cancel()
-          return
-        }
-        current.source.style.opacity = current.opacity
-        preview(current, current.drop, true)
-        const source = current.slotsByID.get(current.id)
-        if (!source) {
-          clearVisuals(current)
-          latest.current.cancel()
-          return
-        }
-        landing.current = animateDragTransform(
-          current.source,
-          `translate3d(${source.x}px, ${source.y}px, 0)`,
-          {
-            ...transition,
-            onComplete: () => {
-              clearVisuals(current)
-              if (current.commit) void latest.current.commit()
-              else latest.current.cancel()
-            },
-          }
-        )
-        return
-      }
-      if (!current.commit) preview(current, null)
-      const origin = current.slotsByID.get(current.id)?.rect
-      const target = current.destination ?? origin
-      if (!origin || !target) {
+      if (current.overlay) current.overlay.hidden = true
+      current.source.style.opacity = current.opacity
+      current.source.style.outline = current.outline
+      preview(current, current.drop, true)
+      const source = current.slotsByID.get(current.id)
+      if (!source) {
         clearVisuals(current)
         latest.current.cancel()
         return
       }
-      const x =
-        target.left -
-        origin.left -
-        current.scroller.scrollLeft +
-        current.scrollLeft
-      const y =
-        target.top - origin.top - current.scroller.scrollTop + current.scrollTop
       landing.current = animateDragTransform(
-        current.clone,
-        `translate3d(${x}px, ${y}px, 0)`,
+        current.source,
+        `translate3d(${source.x}px, ${source.y}px, 0)`,
         {
           ...transition,
           onComplete: () => {
@@ -368,67 +436,26 @@ export function useChannelPriorityDrag(options: DragOptions) {
         )
         const origin = current.slotsByID.get(current.id)?.rect
         if (!origin) return
-        current.table = current.source.tagName === 'TR'
+        if (current.source.tagName !== 'TR') {
+          current.grid = createPriorityGrid(current.slots)
+        }
         current.scrollBounds = current.scroller.getBoundingClientRect()
         current.rootBounds = root.current.getBoundingClientRect()
         current.scrollTop = current.scroller.scrollTop
         current.scrollLeft = current.scroller.scrollLeft
-        current.horizontal =
-          !current.table &&
-          current.slots.some(
-            (slot, index) =>
-              index > 0 &&
-              Math.abs(
-                slot.rect.top - (current.slots[index - 1]?.rect.top ?? Infinity)
-              ) < 4
-          )
-        current.destination = origin
         current.moved = true
         latest.current.begin()
 
-        let clone: HTMLElement
-        if (current.table) {
-          clone = document.createElement('div')
-          const identity = document.createElement('div')
-          identity.className =
-            'flex min-w-0 items-center gap-2 px-3 pt-3 text-sm'
-          const name = document.createElement('span')
-          name.className = 'min-w-0 flex-1 truncate font-medium'
-          // Read displayed text so the preview respects the visibility toggle.
-          name.textContent =
-            current.source.querySelector('[data-column-id="name"]')
-              ?.textContent ?? ''
-          const priority = document.createElement('span')
-          priority.dataset.columnId = 'priority'
-          priority.className =
-            'text-muted-foreground shrink-0 font-mono text-xs'
-          const value = document.createElement('span')
-          value.dataset.slot = 'numeric-spinner-value'
-          value.textContent =
-            current.source.querySelector(
-              '[data-column-id="priority"] [data-slot="numeric-spinner-value"]'
-            )?.textContent ?? ''
-          priority.append(value)
-          identity.append(name, priority)
-          clone.append(identity)
-        } else clone = current.source.cloneNode(true) as HTMLElement
-        clone.style.animation = 'none'
-        clone.removeAttribute('id')
-        clone.removeAttribute('data-sortable-id')
-        clone
-          .querySelectorAll('[id]')
-          .forEach((element) => element.removeAttribute('id'))
-        const ghost = clone
+        const ghost = document.createElement('div')
         ghost.dataset.originX = String(origin.left)
         ghost.dataset.originY = String(origin.top)
         Object.assign(ghost.style, {
           position: 'absolute',
-          left: current.table ? '0' : `${origin.left}px`,
-          top: current.table ? '0' : `${origin.top}px`,
+          left: '0',
+          top: '0',
           margin: '0',
-          width: current.table ? '300px' : `${origin.width}px`,
+          width: '300px',
           maxWidth: 'calc(100vw - 16px)',
-          height: current.table ? 'auto' : `${origin.height}px`,
           pointerEvents: 'none',
           background: 'var(--card)',
           borderRadius: 'var(--radius)',
@@ -455,31 +482,24 @@ export function useChannelPriorityDrag(options: DragOptions) {
           left: '0',
           top: '0',
           background: 'var(--warning)',
-          borderRadius: '999px',
+          borderRadius: 'var(--radius-xs)',
           boxShadow: '0 0 0 2px var(--background)',
           pointerEvents: 'none',
         })
-        const feedback = document.createElement('div')
-        Object.assign(feedback.style, {
-          position: current.table ? 'relative' : 'absolute',
-          left: '0',
-          top: '0',
-          width: '300px',
-          maxWidth: 'calc(100vw - 16px)',
-          pointerEvents: 'none',
-          willChange: 'transform',
-        })
-        if (current.table) {
-          feedback.dataset.priorityView = 'table'
-          ghost.append(feedback)
-          overlay.append(insertion, ghost)
-        } else overlay.append(ghost, insertion, feedback)
+        overlay.append(insertion, ghost)
         document.body.append(overlay)
-        current.feedback = feedback
         current.insertion = insertion
-        setFeedbackContainer(feedback)
+        setFeedback({
+          container: ghost,
+          card: !!current.grid,
+          id: current.id,
+          // Use the displayed name so a masked channel stays masked.
+          name:
+            current.source.querySelector('[data-column-id="name"]')
+              ?.textContent ?? '',
+        })
         current.overlay = overlay
-        current.clone = ghost
+        current.ghost = ghost
         for (const slot of current.slots) {
           slot.element.style.willChange = 'transform'
           if (slot.element.tagName !== 'TR') {
@@ -487,7 +507,9 @@ export function useChannelPriorityDrag(options: DragOptions) {
           }
         }
         current.source.style.opacity = '0.2'
-        current.source.style.outline = '2px dashed var(--primary)'
+        if (!current.grid) {
+          current.source.style.outline = '2px dashed var(--primary)'
+        }
         root.current.dataset.priorityDragging = 'true'
       }
       // No geometry reads, sorting or React table updates in the pointer frame.
@@ -497,7 +519,17 @@ export function useChannelPriorityDrag(options: DragOptions) {
         ? Math.min(32, time - current.lastFrame)
         : 16
       current.lastFrame = time
-      if (current.x >= bounds.left && current.x <= bounds.right) {
+      const withinX = current.x >= bounds.left && current.x <= bounds.right
+      const withinY = current.y >= bounds.top && current.y <= bounds.bottom
+      if (current.grid && withinX && withinY) {
+        const margin = Math.min(56, bounds.height / 4)
+        const top = Math.max(0, bounds.top + margin - current.y)
+        const bottom = Math.max(0, current.y - bounds.bottom + margin)
+        if (margin && (top || bottom)) {
+          current.scroller.scrollTop +=
+            ((bottom - top) / margin) * elapsed * 0.6
+        }
+      } else if (!current.grid && withinX) {
         if (current.y < bounds.top + 32) {
           current.scroller.scrollTop -= elapsed * 0.45
         } else if (current.y > bounds.bottom - 32) {
@@ -508,71 +540,33 @@ export function useChannelPriorityDrag(options: DragOptions) {
       const scrollY = current.scroller.scrollTop - current.scrollTop
       const pointerX = current.x + scrollX
       const pointerY = current.y + scrollY
-      let hitIndex = -1
-      let distance = Infinity
-      for (const [index, slot] of current.slots.entries()) {
-        const dx = pointerX - slot.rect.left - slot.rect.width / 2
-        const dy = pointerY - slot.rect.top - slot.rect.height / 2
-        const squared = dx * dx + dy * dy
-        if (squared < distance) {
-          hitIndex = index
-          distance = squared
-        }
-      }
-      let next: PriorityDrop | null = null
-      const slot = current.slots[hitIndex]
-      if (
-        slot &&
-        pointerX >= slot.rect.left - 8 &&
-        pointerX <= slot.rect.right + 8 &&
-        pointerY >= slot.rect.top - 8 &&
-        pointerY <= slot.rect.bottom + 8 &&
+      const inside =
         current.x >= current.rootBounds.left &&
         current.x <= current.rootBounds.right &&
         current.y >= current.rootBounds.top &&
         current.y <= current.rootBounds.bottom
-      ) {
-        if (current.table) {
-          current.hitIndex = hitIndex
-          current.hitTarget = slot.id === current.id ? null : slot.id
-        } else if (hitIndex !== current.hitIndex) {
-          current.hitIndex = hitIndex
-          const occupant = current.ordered[hitIndex]
-          // Resolve the card/row now occupying this slot, not its original ID.
-          // A moving placeholder retains the previous target instead of resetting.
-          if (occupant && occupant.id !== current.id) {
-            current.hitTarget = occupant.id
-          }
-        }
-        if (current.hitTarget !== null) {
-          const offset = current.horizontal
-            ? pointerX - slot.rect.left
-            : pointerY - slot.rect.top
-          const size = current.horizontal ? slot.rect.width : slot.rect.height
-          const edge = Math.min(current.table ? 10 : 24, size * 0.18)
-          const leading: PriorityPosition = latest.current.desc
-            ? 'before'
-            : 'after'
-          const trailing: PriorityPosition = latest.current.desc
-            ? 'after'
-            : 'before'
-          let leadingEdge = edge
-          let trailingEdge = size - edge
-          if (current.drop?.target_id === current.hitTarget) {
-            leadingEdge += current.drop.position === leading ? 3 : -3
-            trailingEdge += current.drop.position === trailing ? -3 : 3
-          }
-          let position: PriorityPosition = 'same'
-          if (offset < leadingEdge) position = leading
-          else if (offset > trailingEdge) position = trailing
-          next = { id: current.id, target_id: current.hitTarget, position }
-        }
-      } else {
-        current.hitIndex = -1
-        current.hitTarget = null
-      }
-      if (current.clone && !current.table) {
-        current.clone.style.transform = `translate3d(${current.x - current.startX}px, ${current.y - current.startY}px, 0)`
+      let next: PriorityDrop | null = null
+      if (current.grid) {
+        const source = current.slotsByID.get(current.id)?.rect
+        const onSource =
+          !current.grid.singleRow &&
+          source &&
+          pointerX >= source.left &&
+          pointerX <= source.right &&
+          pointerY >= source.top &&
+          pointerY <= source.bottom
+        const zone =
+          inside && withinX && withinY && !onSource
+            ? priorityZoneAt(
+                current.grid.zones,
+                pointerX,
+                pointerY,
+                current.zone
+              )
+            : null
+        next = cardDrop(current, zone, latest.current.desc)
+      } else if (inside) {
+        next = tableDrop(current, pointerX, pointerY, latest.current.desc)
       }
       const key = next ? `${next.target_id}:${next.position}` : ''
       if (key !== current.target) {
@@ -580,37 +574,52 @@ export function useChannelPriorityDrag(options: DragOptions) {
         preview(current, next)
         latest.current.select(next)
       }
-      if (current.feedback) {
-        const left = Math.max(
-          8,
-          Math.min(current.x + 16, window.innerWidth - 308)
-        )
-        const top = Math.max(
-          8,
-          Math.min(
-            current.table ? current.y - 132 : current.y + 20,
-            window.innerHeight - 148
-          )
-        )
-        const floating = current.table ? current.clone : current.feedback
-        if (floating) {
-          floating.style.transform = `translate3d(${left}px, ${top}px, 0)`
+      if (current.ghost) {
+        let left = current.x + 16
+        let top = current.y - 132
+        let above = false
+        if (current.grid) {
+          const target = current.zone && current.slots[current.zone.index].rect
+          // Anchor outside the card without measuring the translated text
+          // on each frame. Keep the target name and insertion mark visible.
+          if (target && target.top - scrollY >= 144) {
+            left = current.x - 150
+            top = target.top - scrollY - 12
+            above = true
+          } else if (
+            target &&
+            target.bottom - scrollY <= window.innerHeight - 144
+          ) {
+            left = current.x - 150
+            top = target.bottom - scrollY + 12
+          } else {
+            if (current.x > window.innerWidth - 316 && current.x > 316) {
+              left = current.x - 316
+            }
+            if (top < 8) top = current.y + 20
+          }
         }
+        left = Math.max(8, Math.min(left, window.innerWidth - 308))
+        if (!above) top = Math.max(8, Math.min(top, window.innerHeight - 148))
+        current.ghost.style.transform = `translate3d(${left}px, ${top}px, 0)${above ? ' translateY(-100%)' : ''}`
       }
-      const destination = current.destination
       if (current.insertion) {
-        current.insertion.hidden =
-          !current.drop || current.drop.position === 'same' || !destination
-        if (!current.insertion.hidden && destination) {
-          const left = destination.left - scrollX
-          const top = (current.insertionY ?? destination.top) - scrollY
-          const vertical = current.horizontal
+        const line = current.line
+        current.insertion.hidden = !line
+        if (line) {
+          const left = Math.max(line.left - scrollX, bounds.left)
+          const right = Math.min(line.left + line.width - scrollX, bounds.right)
+          const top = current.grid
+            ? Math.max(line.top - scrollY, bounds.top)
+            : line.top - scrollY
+          const bottom = current.grid
+            ? Math.min(line.top + line.height - scrollY, bounds.bottom)
+            : top + line.height
+          current.insertion.hidden = right <= left || bottom <= top
           Object.assign(current.insertion.style, {
-            transform: `translate3d(${vertical ? left - 6 : Math.max(left, current.scrollBounds.left)}px, ${vertical ? top : top - 2}px, 0)`,
-            width: vertical
-              ? '4px'
-              : `${Math.min(destination.right - scrollX, current.scrollBounds.right) - Math.max(left, current.scrollBounds.left)}px`,
-            height: vertical ? `${destination.height}px` : '4px',
+            transform: `translate3d(${left}px, ${top}px, 0)`,
+            width: `${right - left}px`,
+            height: `${bottom - top}px`,
           })
         }
       }
@@ -646,11 +655,10 @@ export function useChannelPriorityDrag(options: DragOptions) {
         x: event.clientX,
         y: event.clientY,
         moved: false,
-        clone: null,
+        ghost: null,
         overlay: null,
-        feedback: null,
         insertion: null,
-        insertionY: null,
+        line: null,
         drop: null,
         source,
         opacity: source.style.opacity,
@@ -663,11 +671,9 @@ export function useChannelPriorityDrag(options: DragOptions) {
         slotsByID: new Map(),
         items: latest.current.items,
         ordered: latest.current.items,
-        hitIndex: -1,
+        grid: null,
+        zone: null,
         hitTarget: null,
-        horizontal: false,
-        table: false,
-        destination: null,
         scrollTop: 0,
         scrollLeft: 0,
         lastFrame: 0,
@@ -705,38 +711,6 @@ export function useChannelPriorityDrag(options: DragOptions) {
     [stop]
   )
 
-  useEffect(
-    () =>
-      options.previewStore.subscribe(() => {
-        const current = point.current ?? released.current
-        if (!current?.clone) return
-        const { drop, preview } = options.previewStore.getSnapshot()
-        let priority =
-          current.items.find((item) => item.id === current.id)?.priority ?? 0
-        if (drop?.id === current.id) {
-          if (drop.position === 'same') {
-            priority =
-              current.items.find((item) => item.id === drop.target_id)
-                ?.priority ?? 0
-          }
-          if (preview) {
-            priority =
-              preview.items.find((item) => item.id === current.id)?.priority ??
-              priority
-          }
-        }
-        const value = current.clone.querySelector<HTMLElement>(
-          '[data-column-id="priority"] [data-slot="numeric-spinner-value"]'
-        )
-        if (value instanceof HTMLInputElement) value.value = String(priority)
-        else if (value) {
-          value.textContent = String(priority)
-          value.title = String(priority)
-        }
-      }),
-    [options.previewStore]
-  )
-
   useEffect(() => {
     stop()
   }, [options.scope, options.enabled, stop])
@@ -763,10 +737,15 @@ export function useChannelPriorityDrag(options: DragOptions) {
 
   return {
     root,
-    feedbackContainer,
+    feedback,
     start,
     keyDown,
     rootEvents: {
+      onScrollCapture: () => {
+        if (point.current?.grid && frame.current === undefined) {
+          frame.current = requestAnimationFrame(tick)
+        }
+      },
       onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
         if (point.current?.pointerId !== event.pointerId) return
         point.current.x = event.clientX
