@@ -2366,6 +2366,7 @@
     "Enable io.net model deployment service in console": "コンソールで io.net モデルデプロイサービスを有効化",
     "Enable LinuxDO OAuth": "LinuxDO OAuthを有効にする",
     "Enable model performance metrics": "モデル性能メトリクスを有効化",
+    "Enable native image generation": "ネイティブ画像生成を有効にする",
     "Enable OIDC": "OIDCを有効にする",
     "Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.": "上流サービスが Responses WebSocket に対応している場合のみ有効にしてください。無効時も通常の HTTP リクエストは利用できます。",
     "Enable or disable this channel": "このチャネルを有効または無効にする",

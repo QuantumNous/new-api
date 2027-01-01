@@ -2366,6 +2366,7 @@
     "Enable io.net model deployment service in console": "Bật dịch vụ triển khai mô hình io.net trong bảng điều khiển",
     "Enable LinuxDO OAuth": "Bật LinuxDO OAuth",
     "Enable model performance metrics": "Bật chỉ số hiệu năng mô hình",
+    "Enable native image generation": "Bật tính năng tạo ảnh tích hợp",
     "Enable OIDC": "Bật OIDC",
     "Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.": "Chỉ bật khi nhà cung cấp hỗ trợ Responses WebSocket. Yêu cầu HTTP thông thường vẫn hoạt động khi tắt.",
     "Enable or disable this channel": "Bật hoặc tắt kênh này",

@@ -2366,6 +2366,7 @@
     "Enable io.net model deployment service in console": "Enable io.net model deployment service in console",
     "Enable LinuxDO OAuth": "Enable LinuxDO OAuth",
     "Enable model performance metrics": "Enable model performance metrics",
+    "Enable native image generation": "Enable native image generation",
     "Enable OIDC": "Enable OIDC",
     "Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.": "Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.",
     "Enable or disable this channel": "Enable or disable this channel",
