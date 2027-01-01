@@ -16,13 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link, createFileRoute, redirect } from '@tanstack/react-router'
+import {
+  Link,
+  createFileRoute,
+  redirect,
+  useNavigate,
+} from '@tanstack/react-router'
 import { Loader2, MessageCircleWarning } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { ChatKeyDialog } from '@/features/chat/components/chat-key-dialog'
 import { useActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import {
@@ -41,6 +47,7 @@ export const Route = createFileRoute('/_authenticated/chat/$chatId')({
 
 function ChatRouteComponent() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const { chatId } = Route.useParams()
   const { chatPresets, serverAddress } = useChatPresets()
   const preset = useMemo(() => {
@@ -59,9 +66,9 @@ function ChatRouteComponent() {
   const {
     data: activeKey,
     isPending,
-    isError,
+    picker,
     error,
-  } = useActiveChatKey(Boolean(preset && requiresActiveKey))
+  } = useActiveChatKey(isWebLink ? preset : undefined, serverAddress)
 
   const iframeSrc = useMemo(() => {
     if (!preset || !isWebLink) return ''
@@ -112,6 +119,17 @@ function ChatRouteComponent() {
     )
   }
 
+  if (picker) {
+    return (
+      <ChatKeyDialog
+        name={preset.name}
+        choices={picker.choices}
+        onSelect={picker.select}
+        onCancel={() => void navigate({ to: '/dashboard' })}
+      />
+    )
+  }
+
   if (requiresActiveKey && isPending) {
     return (
       <div className='flex h-full flex-col items-center justify-center gap-4'>
@@ -123,7 +141,7 @@ function ChatRouteComponent() {
     )
   }
 
-  if (requiresActiveKey && (isError || !activeKey || !iframeSrc)) {
+  if (requiresActiveKey && (error || !activeKey || !iframeSrc)) {
     const message =
       error instanceof Error
         ? error.message

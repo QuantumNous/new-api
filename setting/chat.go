@@ -40,6 +40,13 @@ var Chats = []map[string]string{
 	{
 		"OpenCat": "opencat://team/join?domain={address}&token={key}",
 	},
+	// Append new presets to preserve the destinations of numbered /chat links.
+	{
+		"Cindy": "cindy://provider/import?v=1&data={cindyConfig}",
+	},
+	{
+		"Hermes Desktop": "hermes://provider/import?v=1#{hermesConfig}",
+	},
 }
 
 func UpdateChatsByJsonString(jsonString string) error {

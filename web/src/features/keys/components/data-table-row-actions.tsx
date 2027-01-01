@@ -47,8 +47,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useChatLaunch } from '@/features/chat/hooks/use-chat-launch'
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
-import { resolveChatUrl, type ChatPreset } from '@/features/chat/lib/chat-links'
+import {
+  desktopImportClient,
+  resolveChatUrl,
+  type ChatPreset,
+} from '@/features/chat/lib/chat-links'
 import { sendToFluent } from '@/features/chat/lib/send-to-fluent'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels } from '@/lib/api'
@@ -96,6 +101,9 @@ export function DataTableRowActions<TData>({
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
   const { status } = useStatus()
   const { chatPresets, serverAddress } = useChatPresets()
+  const { start, dialog } = useChatLaunch(chatPresets, serverAddress, {
+    rowKeyId: apiKey.id,
+  })
   const userGroup = useAuthStore((s) => s.auth.user?.group) ?? ''
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const [isOpeningAstrLink, setIsOpeningAstrLink] = useState(false)
@@ -193,6 +201,7 @@ export function DataTableRowActions<TData>({
 
   const handleOpenChatPreset = useCallback(
     async (preset: ChatPreset) => {
+      if (desktopImportClient(preset.url)) return start(preset)
       const realKey = await resolveRealKey(apiKey.id)
       if (!realKey) return
 
@@ -229,7 +238,7 @@ export function DataTableRowActions<TData>({
         window.location.href = resolvedUrl
       }
     },
-    [resolveRealKey, apiKey.id, serverAddress, t]
+    [resolveRealKey, apiKey.id, serverAddress, t, start]
   )
 
   const handleToggleStatus = async (
@@ -268,6 +277,7 @@ export function DataTableRowActions<TData>({
 
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
+      {dialog}
       <Tooltip>
         <TooltipTrigger
           render={
