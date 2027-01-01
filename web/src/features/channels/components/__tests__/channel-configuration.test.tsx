@@ -377,6 +377,16 @@ test.each([
   }
 )
 
+test('an OpenAI channel turns off browser autofill for the organization', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: /^OpenAI / }))
+
+  expect(
+    screen.getByRole('textbox', { name: 'OpenAI Organization' })
+  ).toHaveAttribute('autocomplete', 'off')
+})
+
 test('a custom Alibaba endpoint stays editable after selecting a preset', async () => {
   editingChannel.type = 17
   const put = vi
