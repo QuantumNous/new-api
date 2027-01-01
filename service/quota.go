@@ -38,6 +38,9 @@ type QuotaInfo struct {
 	GroupRatio    float64
 }
 
+// ErrInsufficientTokenQuota distinguishes a declined debit from a failed lookup.
+var ErrInsufficientTokenQuota = errors.New("token quota is not enough")
+
 func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 	defaultRatio, exists := ratio_setting.GetDefaultModelRatioMap()[modelName]
 	if !exists {
@@ -154,7 +157,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	}
 
 	if !token.UnlimitedQuota && token.RemainQuota < quota {
-		return 0, fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
+		return 0, fmt.Errorf("%w, token remain quota: %s, need quota: %s", ErrInsufficientTokenQuota, logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
 	}
 
 	err = PostConsumeQuota(relayInfo, quota, 0, false)
@@ -170,6 +173,62 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	relayInfo.FinalPreConsumedQuota += quota
 	logger.LogInfo(ctx, common.LogText("realtime streaming consume quota success, quota: %d", quota))
 	return quota, nil
+}
+
+// ReserveRealtimeAudioInput covers the cumulative input audio tokens of an
+// input-only stream before forwarding the next frame. ReserveBeforeSubmit
+// checks even trusted wallets and reserves only the increase over prior frames.
+func ReserveRealtimeAudioInput(info *relaycommon.RelayInfo, tokens int) error {
+	if info == nil || tokens < 0 || tokens > common.MaxQuota {
+		return errors.New("invalid realtime audio input")
+	}
+	if info.RealtimeCommitUnknown {
+		return model.ErrSettlementCommitUnknown
+	}
+	if tokens == 0 || info.PriceData.FreeModel {
+		return nil
+	}
+
+	// Match PostWssConsumeQuota: Realtime expressions receive total input
+	// as P and Len, whereas ratio pricing uses the audio token breakdown.
+	tiered, quota, result := TryTieredSettle(info, billingexpr.TokenParams{
+		P:   float64(tokens),
+		Len: float64(tokens),
+	})
+	if !tiered {
+		var clamp *common.QuotaClamp
+		quota, clamp = calculateAudioQuota(QuotaInfo{
+			InputDetails: TokenDetails{AudioTokens: tokens},
+			ModelName:    info.GetBillingModelName(),
+			UsePrice:     info.PriceData.UsePrice,
+			ModelPrice:   info.PriceData.ModelPrice,
+			ModelRatio:   info.PriceData.ModelRatio,
+			GroupRatio:   info.PriceData.GroupRatioInfo.GroupRatio,
+		})
+		noteQuotaClamp(info, clamp)
+	} else if result == nil {
+		// Settlement can retain the existing reservation on an expression
+		// error, but it cannot authorize additional audio at that price.
+		return errors.New("cannot price realtime audio input")
+	}
+	if info.QuotaClamp != nil {
+		return info.QuotaClamp
+	}
+	if quota < 0 || quota > common.MaxQuota {
+		return errors.New("realtime charges exceed the request quota limit")
+	}
+	if quota == 0 {
+		return nil
+	}
+	if info.Billing == nil {
+		return errors.New("realtime audio input requires a billing session")
+	}
+	err := info.Billing.ReserveBeforeSubmit(quota)
+	if errors.Is(err, model.ErrSettlementCommitUnknown) {
+		// A reservation may already have committed. Leave it for reconciliation.
+		info.RealtimeCommitUnknown = true
+	}
+	return err
 }
 
 // PostWssConsumeQuota 结算 Realtime 会话。会话可以只产生输入用量，
@@ -442,7 +501,7 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 		if token, tokenErr := model.GetTokenByKey(relayInfo.TokenKey, false); tokenErr == nil && token != nil {
 			remainQuota = token.RemainQuota
 		}
-		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(remainQuota), logger.FormatQuota(quota))
+		return fmt.Errorf("%w, token remain quota: %s, need quota: %s", ErrInsufficientTokenQuota, logger.FormatQuota(remainQuota), logger.FormatQuota(quota))
 	}
 	return nil
 }

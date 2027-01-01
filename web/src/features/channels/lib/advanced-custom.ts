@@ -79,6 +79,11 @@ export const ADVANCED_CUSTOM_CONVERTER_OPTIONS: Array<{
     triggerLabel: 'To Anthropic Messages',
   },
   {
+    value: 'openai_realtime_to_funasr_2pass',
+    label: 'OpenAI Realtime to FunASR 2pass',
+    triggerLabel: 'To FunASR',
+  },
+  {
     value: 'gemini_generate_content_to_openai_chat_completions',
     label: 'Gemini Generate Content to OpenAI Chat',
     triggerLabel: 'To OpenAI Chat',
@@ -462,6 +467,9 @@ export function getAdvancedCustomConverterDefaults(
       upstream_path: normalizedIncomingPath,
       auth: getAdvancedCustomNativeAuth(normalizedIncomingPath),
     }
+  }
+  if (converter === 'openai_realtime_to_funasr_2pass') {
+    return { upstream_path: '/', auth: { type: 'none' } }
   }
   if (
     converter === 'anthropic_messages_to_openai_chat_completions' ||
@@ -937,6 +945,9 @@ function isConverterPathAllowed(
 ): boolean {
   if (converter === 'none') return true
   if (incomingPath === '/v1/alpha/search') return false
+  if (converter === 'openai_realtime_to_funasr_2pass') {
+    return incomingPath === '/v1/realtime'
+  }
   if (
     converter === 'anthropic_messages_to_openai_chat_completions' ||
     converter === 'claude_messages_to_openai_responses'
