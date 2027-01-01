@@ -82,7 +82,9 @@ func runSubscriptionQuotaResetOnce() {
 	}
 	lastCleanup := time.Unix(subscriptionCleanupLast.Load(), 0)
 	if time.Since(lastCleanup) >= subscriptionCleanupInterval {
-		if _, err := model.CleanupSubscriptionPreConsumeRecords(7 * 24 * 3600); err == nil {
+		_, subErr := model.CleanupSubscriptionPreConsumeRecords(7 * 24 * 3600)
+		_, idemErr := model.CleanupExpiredIdempotencyKeys(time.Now().Unix())
+		if subErr == nil && idemErr == nil {
 			subscriptionCleanupLast.Store(time.Now().Unix())
 		}
 	}
