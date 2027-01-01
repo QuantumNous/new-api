@@ -135,6 +135,12 @@ var (
 	rankingCache   = map[string]rankingCacheItem{}
 )
 
+func InvalidateRankingsCache(period string) {
+	rankingCacheMu.Lock()
+	defer rankingCacheMu.Unlock()
+	delete(rankingCache, period)
+}
+
 func GetRankingsSnapshot(period string) (*RankingsResponse, error) {
 	config, err := rankingConfig(period)
 	if err != nil {
@@ -199,7 +205,7 @@ func buildRankingsSnapshot(config rankingPeriodConfig, now time.Time) (*Rankings
 		}
 	}
 
-	meta := buildRankingModelMeta()
+	meta := buildRankingModelMeta(currentTotals, previousTotals)
 	totalTokens := sumRankingTokens(currentTotals)
 	previousRankByModel := rankingRankMap(previousTotals)
 	previousTokensByModel := rankingTokenMap(previousTotals)
@@ -234,14 +240,15 @@ func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (i
 	return previousStart, previousEnd
 }
 
-func buildRankingModelMeta() map[string]rankingModelMeta {
+func buildRankingModelMeta(periods ...[]model.RankingQuotaTotal) map[string]rankingModelMeta {
+	catalog := model.GetPricingSnapshot()
 	vendorByID := make(map[int]model.PricingVendor)
-	for _, vendor := range model.GetVendors() {
+	for _, vendor := range catalog.Vendors {
 		vendorByID[vendor.ID] = vendor
 	}
 
 	meta := make(map[string]rankingModelMeta)
-	for _, pricing := range model.GetPricing() {
+	for _, pricing := range catalog.Pricing {
 		item := rankingModelMeta{vendor: rankingUnknownVendor}
 		if vendor, ok := vendorByID[pricing.VendorID]; ok {
 			item.vendor = vendor.Name
@@ -250,6 +257,19 @@ func buildRankingModelMeta() map[string]rankingModelMeta {
 			item.vendor = pricing.OwnerBy
 		}
 		meta[pricing.ModelName] = item
+	}
+
+	var missing []string
+	for _, totals := range periods {
+		for _, row := range totals {
+			if _, ok := meta[row.ModelName]; !ok {
+				missing = append(missing, row.ModelName)
+				meta[row.ModelName] = rankingModelMeta{vendor: rankingUnknownVendor}
+			}
+		}
+	}
+	for name, vendor := range catalog.ResolveModelVendors(missing) {
+		meta[name] = rankingModelMeta{vendor: vendor.Name, vendorIcon: vendor.Icon}
 	}
 	return meta
 }

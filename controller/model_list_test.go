@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -259,6 +260,65 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			assert.Equal(t, 33.33, dashboard.Summary.SuccessRate)
 		})
 	}
+}
+
+func TestRankingsHistoricalVendors(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	prevDB := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		model.DB = prevDB
+		conn, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.Vendor{}, &model.Model{}, &model.Channel{}, &model.Ability{}))
+	vendor := model.Vendor{Name: "Acme", Icon: "Acme.Color"}
+	require.NoError(t, db.Create(&vendor).Error)
+	hidden := model.Model{ModelName: "gpt-hidden", VendorID: vendor.Id}
+	require.NoError(t, db.Create(&hidden).Error)
+	require.NoError(t, db.Model(&hidden).Update("status", 0).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Model: "gpt-hidden", Group: "default", ChannelId: 1, Enabled: true},
+		{Model: "gemini-live", Group: "default", ChannelId: 1, Enabled: true},
+	}).Error)
+	model.InvalidatePricingCache()
+	t.Cleanup(model.InvalidatePricingCache)
+	service.InvalidateRankingsCache("week")
+	t.Cleanup(func() { service.InvalidateRankingsCache("week") })
+
+	now := time.Now().Unix()
+	require.NoError(t, db.Create(&[]model.QuotaData{
+		{ModelName: "gpt-hidden", CreatedAt: now - 3600, TokenUsed: 90},
+		{ModelName: "gemini-retired", CreatedAt: now - 3600, TokenUsed: 60},
+		{ModelName: "gemini-live", CreatedAt: now - 3600, TokenUsed: 40},
+		{ModelName: "unmapped", CreatedAt: now - 3600, TokenUsed: 10},
+		{ModelName: "gemini-previous", CreatedAt: now - 8*24*3600, TokenUsed: 80},
+	}).Error)
+
+	data := modelSquareData[service.RankingsResponse](t, GetRankings, "/api/rankings?period=week", "")
+	require.Len(t, data.Models, 4)
+	assert.Equal(t, "Acme", data.Models[0].Vendor)
+	assert.Equal(t, "Acme.Color", data.Models[0].VendorIcon)
+	assert.Equal(t, "Google", data.Models[1].Vendor)
+	assert.Equal(t, "Gemini.Color", data.Models[1].VendorIcon)
+	assert.Equal(t, "Unknown", data.Models[3].Vendor)
+	require.NotEmpty(t, data.Vendors)
+	assert.Equal(t, "Google", data.Vendors[0].Vendor)
+	assert.Equal(t, int64(100), data.Vendors[0].TotalTokens)
+	assert.Equal(t, 25.0, data.Vendors[0].GrowthPct)
+	pricing := model.GetPricing()
+	require.Len(t, pricing, 1)
+	assert.Equal(t, "gemini-live", pricing[0].ModelName)
+
+	// A channel refresh between reading pricing and resolving historical
+	// models must not replace the configured vendor with the default.
+	catalog := model.GetPricingSnapshot()
+	model.InvalidatePricingCache()
+	resolved := catalog.ResolveModelVendors([]string{hidden.ModelName})
+	require.NotNil(t, resolved[hidden.ModelName])
+	assert.Equal(t, vendor.Name, resolved[hidden.ModelName].Name)
 }
 
 func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {

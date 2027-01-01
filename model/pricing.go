@@ -71,6 +71,7 @@ type PricingVendor struct {
 
 var (
 	pricingMap           []Pricing
+	pricingMetadata      []Model
 	vendorsList          []PricingVendor
 	supportedEndpointMap map[string]common.EndpointInfo
 	lastGetPricingTime   time.Time
@@ -87,18 +88,28 @@ var (
 	modelSupportEndpointsLock = sync.RWMutex{}
 )
 
-func GetPricing() []Pricing {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing()
-		}
+// PricingSnapshot holds read-only slices from the same catalog refresh.
+// Invalidation replaces the slices, so readers can use them after unlocking.
+type PricingSnapshot struct {
+	Pricing  []Pricing
+	Vendors  []PricingVendor
+	metadata []Model
+}
+
+func GetPricingSnapshot() PricingSnapshot {
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+
+	if time.Since(lastGetPricingTime) > time.Minute || len(pricingMap) == 0 {
+		modelSupportEndpointsLock.Lock()
+		defer modelSupportEndpointsLock.Unlock()
+		updatePricing()
 	}
-	return pricingMap
+	return PricingSnapshot{Pricing: pricingMap, Vendors: vendorsList, metadata: pricingMetadata}
+}
+
+func GetPricing() []Pricing {
+	return GetPricingSnapshot().Pricing
 }
 
 func InvalidatePricingCache() {
@@ -106,17 +117,37 @@ func InvalidatePricingCache() {
 	defer updatePricingLock.Unlock()
 
 	pricingMap = nil
+	pricingMetadata = nil
 	vendorsList = nil
 	lastGetPricingTime = time.Time{}
 }
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
+	return GetPricingSnapshot().Vendors
+}
+
+// ResolveModelVendors applies the catalog rules even when a model is hidden
+// or has no enabled channel. Default vendors stay local to this lookup.
+func (s PricingSnapshot) ResolveModelVendors(names []string) map[string]*Vendor {
+	if len(names) == 0 {
+		return nil
 	}
-	return vendorsList
+
+	byID := make(map[int]*Vendor, len(s.Vendors))
+	for _, v := range s.Vendors {
+		byID[v.ID] = &Vendor{Id: v.ID, Name: v.Name, Icon: v.Icon}
+	}
+	resolved := resolveModelMetadata(s.metadata, names)
+	initDefaultVendorMapping(resolved, byID, names)
+
+	result := make(map[string]*Vendor, len(names))
+	for _, name := range names {
+		if vendor := byID[resolved[name].VendorID]; vendor != nil {
+			result[name] = vendor
+		}
+	}
+	return result
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -287,7 +318,8 @@ func updatePricing() {
 	}
 
 	// 初始化默认供应商映射
-	initDefaultVendorMapping(metaMap, vendorMap, enableAbilities)
+	initDefaultVendorMapping(metaMap, vendorMap, names)
+	pricingMetadata = allMeta
 
 	// 构建对前端友好的供应商列表
 	vendorsList = make([]PricingVendor, 0, len(vendorMap))
