@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import {
@@ -116,8 +116,9 @@ async function expectStaleThumbnailIgnored() {
     )
   )
 
-  oldThumbnail.resolve('data:image/webp;base64,OLD')
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await act(async () => {
+    oldThumbnail.resolve('data:image/webp;base64,OLD')
+  })
   expect(screen.getByAltText('new.png')).toHaveAttribute(
     'src',
     'data:image/webp;base64,NEW'
