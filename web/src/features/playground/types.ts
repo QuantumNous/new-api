@@ -34,6 +34,8 @@ export interface MessageImage {
   mediaType?: string
   /** data URL (data:image/...;base64,...) —— 只驻留内存，不写 localStorage */
   dataUrl: string
+  /** 小尺寸预览 data URL；气泡渲染用它，避免解码整张原图 */
+  previewUrl?: string
 }
 
 export interface Message {

@@ -7934,6 +7934,19 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Edit image": "Edit image",
+    "Output size: {{width}} × {{height}}": "Output size: {{width}} × {{height}}",
+    "Rotate, flip or crop the image before sending it.": "Rotate, flip or crop the image before sending it.",
+    "Rotate left": "Rotate left",
+    "Rotate right": "Rotate right",
+    "Flip horizontal": "Flip horizontal",
+    "Flip vertical": "Flip vertical",
+    "Aspect ratio": "Aspect ratio",
+    "Crop area": "Crop area",
+    "Free crop": "Free crop",
+    "The edited image is still larger than the size limit.": "The edited image is still larger than the size limit.",
+    "Failed to edit the image": "Failed to edit the image",
+    "Failed to load this image": "Failed to load this image"
   }
 }

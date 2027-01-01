@@ -7934,6 +7934,19 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Edit image": "编辑图片",
+    "Output size: {{width}} × {{height}}": "输出尺寸：{{width}} × {{height}}",
+    "Rotate, flip or crop the image before sending it.": "发送前可旋转、翻转或裁剪图片。",
+    "Rotate left": "向左旋转",
+    "Rotate right": "向右旋转",
+    "Flip horizontal": "水平翻转",
+    "Flip vertical": "垂直翻转",
+    "Aspect ratio": "宽高比",
+    "Crop area": "裁剪区域",
+    "Free crop": "自由裁剪",
+    "The edited image is still larger than the size limit.": "编辑后的图片仍超过大小限制。",
+    "Failed to edit the image": "编辑图片失败",
+    "Failed to load this image": "无法加载此图片"
   }
 }

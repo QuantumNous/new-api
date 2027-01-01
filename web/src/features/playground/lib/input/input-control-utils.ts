@@ -26,6 +26,7 @@ type InputFilePart = {
   url?: string
   mediaType?: string
   filename?: string
+  previewUrl?: string
 }
 
 /** 把 PromptInput 转成 data URL 的附件转成消息里的图片附件（非图片一律忽略）。 */
@@ -33,17 +34,18 @@ export function toMessageImages(files?: InputFilePart[]): MessageImage[] {
   if (!files || files.length === 0) return []
 
   return files
-    .filter((file): file is InputFilePart & { url: string } =>
-      typeof file.url === 'string' && file.url.startsWith('data:image/')
+    .filter(
+      (file): file is InputFilePart & { url: string } =>
+        typeof file.url === 'string' && file.url.startsWith('data:image/')
     )
     .map((file, index) => ({
       id: file.id ?? `image-${index}`,
       name: file.filename,
       mediaType: file.mediaType,
       dataUrl: file.url,
+      ...(file.previewUrl ? { previewUrl: file.previewUrl } : {}),
     }))
 }
-
 
 type InputControlStateOptions = {
   disabled?: boolean

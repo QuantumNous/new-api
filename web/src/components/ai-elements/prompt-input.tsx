@@ -89,16 +89,89 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { createThumbnailDataUrl } from '@/lib/image'
 import { cn } from '@/lib/utils'
 
 // ============================================================================
 // Provider Context & Types
 // ============================================================================
 
+export type PromptInputFile = FileUIPart & {
+  id: string
+  /** Original file, kept for image editing. Never submitted. */
+  file?: File
+  /** Inline thumbnail (data URL) used for rendering. Never submitted. */
+  previewUrl?: string
+}
+
+export type PromptInputMessageFile = FileUIPart & {
+  previewUrl?: string
+}
+
+const EMPTY_FILES: PromptInputFile[] = []
+
+function createAttachment(file: File): PromptInputFile {
+  return {
+    id: nanoid(),
+    type: 'file',
+    url: URL.createObjectURL(file),
+    mediaType: file.type,
+    filename: file.name,
+    file,
+  }
+}
+
+/** Best-effort inline thumbnail so chips never decode the full-size image. */
+function scheduleThumbnail(
+  attachment: PromptInputFile,
+  onReady: (id: string, previewUrl: string) => void
+): void {
+  const { file, id } = attachment
+  if (!file || !file.type.startsWith('image/')) return
+  void createThumbnailDataUrl(file)
+    .then((previewUrl) => {
+      if (previewUrl) onReady(id, previewUrl)
+    })
+    .catch(() => {
+      // Thumbnails are best-effort; the placeholder stays on failure.
+    })
+}
+
+/**
+ * Revoke blob URLs after they stop being referenced by the attachment list.
+ * URLs still listed stay alive: thumbnail updates rebuild the array while the
+ * attachment keeps its URL, and submit reads it to build the data URL.
+ */
+function useRevokeStaleUrls(files: PromptInputFile[]): void {
+  const liveRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    const live = new Set<string>()
+    for (const item of files) {
+      if (item.url?.startsWith('blob:')) live.add(item.url)
+    }
+    for (const url of liveRef.current) {
+      if (!live.has(url)) URL.revokeObjectURL(url)
+    }
+    liveRef.current = live
+  }, [files])
+
+  // Release whatever is still alive when the composer unmounts.
+  useEffect(
+    () => () => {
+      for (const url of liveRef.current) URL.revokeObjectURL(url)
+      liveRef.current = new Set()
+    },
+    []
+  )
+}
+
 export type AttachmentsContext = {
-  files: (FileUIPart & { id: string })[]
+  files: PromptInputFile[]
   add: (files: File[] | FileList) => void
   remove: (id: string) => void
+  /** Swap an attachment in place (used by the image editor). */
+  replace: (id: string, file: File) => void
   clear: () => void
   openFileDialog: () => void
   fileInputRef: RefObject<HTMLInputElement | null>
@@ -170,24 +243,38 @@ export function PromptInputProvider({
   const clearInput = useCallback(() => setTextInput(''), [])
 
   // ----- attachments state (global when wrapped)
-  const [attachements, setAttachements] = useState<
-    (FileUIPart & { id: string })[]
-  >([])
+  const [attachements, setAttachements] = useState<PromptInputFile[]>([])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const openRef = useRef<() => void>(() => {})
+  useRevokeStaleUrls(attachements)
 
   const add = useCallback((files: File[] | FileList) => {
     const incoming = [...files]
     if (incoming.length === 0) return
 
-    const additions = incoming.map((file) => ({
-      id: nanoid(),
-      type: 'file' as const,
-      url: URL.createObjectURL(file),
-      mediaType: file.type,
-      filename: file.name,
-    }))
+    const additions = incoming.map(createAttachment)
     setAttachements((prev) => [...prev, ...additions])
+    for (const addition of additions) {
+      scheduleThumbnail(addition, (id, previewUrl) => {
+        setAttachements((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, previewUrl } : item))
+        )
+      })
+    }
+  }, [])
+
+  const replace = useCallback((id: string, file: File) => {
+    const next: PromptInputFile = { ...createAttachment(file), id }
+    setAttachements((prev) =>
+      prev.map((item) => (item.id === id ? next : item))
+    )
+    scheduleThumbnail(next, (attachmentId, previewUrl) => {
+      setAttachements((prev) =>
+        prev.map((item) =>
+          item.id === attachmentId ? { ...item, previewUrl } : item
+        )
+      )
+    })
   }, [])
 
   const remove = useCallback((id: string) => {
@@ -214,11 +301,12 @@ export function PromptInputProvider({
       files: attachements,
       add,
       remove,
+      replace,
       clear,
       openFileDialog,
       fileInputRef,
     }),
-    [attachements, add, remove, clear, openFileDialog]
+    [attachements, add, remove, replace, clear, openFileDialog]
   )
 
   const __registerFileInput = useCallback(
@@ -271,13 +359,16 @@ export const usePromptInputAttachments = () => {
 }
 
 export type PromptInputAttachmentProps = HTMLAttributes<HTMLDivElement> & {
-  data: FileUIPart & { id: string }
+  data: PromptInputFile
   className?: string
+  /** When provided, clicking the attachment opens the image editor. */
+  onEdit?: (data: PromptInputFile) => void
 }
 
 export function PromptInputAttachment({
   data,
   className,
+  onEdit,
   ...props
 }: PromptInputAttachmentProps) {
   const { t } = useTranslation()
@@ -288,8 +379,17 @@ export function PromptInputAttachment({
   const mediaType =
     data.mediaType?.startsWith('image/') && data.url ? 'image' : 'file'
   const isImage = mediaType === 'image'
+  const editable = Boolean(onEdit) && isImage
 
   const attachmentLabel = filename || (isImage ? 'Image' : 'Attachment')
+
+  const handleEditKeyDown: KeyboardEventHandler<HTMLDivElement> = (event) => {
+    if (!editable) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onEdit?.(data)
+    }
+  }
 
   return (
     <PromptInputHoverCard>
@@ -298,9 +398,15 @@ export function PromptInputAttachment({
           <div
             className={cn(
               'group border-border hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 relative flex h-8 cursor-default items-center gap-1.5 rounded-md border px-1.5 text-sm font-medium transition-all select-none',
+              editable && 'cursor-pointer',
               className
             )}
             key={data.id}
+            onClick={editable ? () => onEdit?.(data) : undefined}
+            onKeyDown={editable ? handleEditKeyDown : undefined}
+            role={editable ? 'button' : undefined}
+            tabIndex={editable ? 0 : undefined}
+            title={editable ? t('Edit image') : undefined}
             {...props}
           />
         }
@@ -308,13 +414,17 @@ export function PromptInputAttachment({
         <div className='relative size-5 shrink-0'>
           <div className='bg-background absolute inset-0 flex size-5 items-center justify-center overflow-hidden rounded transition-opacity group-hover:opacity-0'>
             {isImage ? (
-              <img
-                alt={filename || 'attachment'}
-                className='size-5 object-cover'
-                height={20}
-                src={data.url}
-                width={20}
-              />
+              data.previewUrl ? (
+                <img
+                  alt={filename || 'attachment'}
+                  className='size-5 object-cover'
+                  height={20}
+                  src={data.previewUrl}
+                  width={20}
+                />
+              ) : (
+                <ImageIcon className='text-muted-foreground size-3' />
+              )
             ) : (
               <div className='text-muted-foreground flex size-5 items-center justify-center'>
                 <PaperclipIcon className='size-3' />
@@ -346,7 +456,7 @@ export function PromptInputAttachment({
                 alt={filename || 'attachment preview'}
                 className='max-h-full max-w-full object-contain'
                 height={384}
-                src={data.url}
+                src={data.previewUrl ?? data.url}
                 width={448}
               />
             </div>
@@ -373,7 +483,7 @@ export type PromptInputAttachmentsProps = Omit<
   HTMLAttributes<HTMLDivElement>,
   'children'
 > & {
-  children: (attachment: FileUIPart & { id: string }) => ReactNode
+  children: (attachment: PromptInputFile) => ReactNode
 }
 
 export function PromptInputAttachments({
@@ -419,7 +529,7 @@ export const PromptInputActionAddAttachments = ({
 
 export type PromptInputMessage = {
   text?: string
-  files?: FileUIPart[]
+  files?: PromptInputMessageFile[]
 }
 
 export type PromptInputProps = Omit<
@@ -483,8 +593,9 @@ export const PromptInput = ({
   }, [])
 
   // ----- Local attachments (only used when no provider)
-  const [items, setItems] = useState<(FileUIPart & { id: string })[]>([])
+  const [items, setItems] = useState<PromptInputFile[]>([])
   const files = usingProvider ? controller.attachments.files : items
+  useRevokeStaleUrls(usingProvider ? EMPTY_FILES : items)
 
   const openFileDialogLocal = useCallback(() => {
     inputRef.current?.click()
@@ -526,33 +637,31 @@ export const PromptInput = ({
         return
       }
 
-      setItems((prev) => {
-        const capacity =
-          typeof maxFiles === 'number'
-            ? Math.max(0, maxFiles - prev.length)
-            : undefined
-        const capped =
-          typeof capacity === 'number' ? sized.slice(0, capacity) : sized
-        if (typeof capacity === 'number' && sized.length > capacity) {
-          onError?.({
-            code: 'max_files',
-            message: t('Too many files. Some were not added.'),
-          })
-        }
-        const next: (FileUIPart & { id: string })[] = []
-        for (const file of capped) {
-          next.push({
-            id: nanoid(),
-            type: 'file',
-            url: URL.createObjectURL(file),
-            mediaType: file.type,
-            filename: file.name,
-          })
-        }
-        return [...prev, ...next]
-      })
+      const capacity =
+        typeof maxFiles === 'number'
+          ? Math.max(0, maxFiles - files.length)
+          : undefined
+      const capped =
+        typeof capacity === 'number' ? sized.slice(0, capacity) : sized
+      if (typeof capacity === 'number' && sized.length > capacity) {
+        onError?.({
+          code: 'max_files',
+          message: t('Too many files. Some were not added.'),
+        })
+      }
+      const additions = capped.map(createAttachment)
+      setItems((prev) => [...prev, ...additions])
+      for (const addition of additions) {
+        scheduleThumbnail(addition, (id, previewUrl) => {
+          setItems((prev) =>
+            prev.map((item) =>
+              item.id === id ? { ...item, previewUrl } : item
+            )
+          )
+        })
+      }
     },
-    [matchesAccept, maxFiles, maxFileSize, onError, t]
+    [matchesAccept, maxFiles, maxFileSize, onError, t, files.length]
   )
 
   const add = useMemo(
@@ -561,6 +670,26 @@ export const PromptInput = ({
         ? (files: File[] | FileList) => controller.attachments.add(files)
         : addLocal,
     [controller, addLocal]
+  )
+
+  const replaceLocal = useCallback((id: string, file: File) => {
+    const next: PromptInputFile = { ...createAttachment(file), id }
+    setItems((prev) => prev.map((item) => (item.id === id ? next : item)))
+    scheduleThumbnail(next, (attachmentId, previewUrl) => {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === attachmentId ? { ...item, previewUrl } : item
+        )
+      )
+    })
+  }, [])
+
+  const replace = useMemo(
+    () =>
+      controller
+        ? (id: string, file: File) => controller.attachments.replace(id, file)
+        : replaceLocal,
+    [controller, replaceLocal]
   )
 
   const remove = useMemo(
@@ -666,17 +795,6 @@ export const PromptInput = ({
     }
   }, [add, globalDrop])
 
-  useEffect(
-    () => () => {
-      if (!usingProvider) {
-        for (const f of files) {
-          if (f.url) URL.revokeObjectURL(f.url)
-        }
-      }
-    },
-    [usingProvider, files]
-  )
-
   const handleChange: ChangeEventHandler<HTMLInputElement> = (event) => {
     if (event.currentTarget.files) {
       add(event.currentTarget.files)
@@ -700,11 +818,12 @@ export const PromptInput = ({
       files: files.map((item) => ({ ...item, id: item.id })),
       add,
       remove,
+      replace,
       clear,
       openFileDialog,
       fileInputRef: inputRef,
     }),
-    [files, add, remove, clear, openFileDialog]
+    [files, add, remove, replace, clear, openFileDialog]
   )
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = async (event) => {
@@ -724,12 +843,20 @@ export const PromptInput = ({
       form.reset()
     }
 
-    let convertedFiles: FileUIPart[]
+    let convertedFiles: PromptInputMessageFile[]
     try {
       convertedFiles = await Promise.all(
-        files.map(async ({ id, ...item }) => {
-          if (!item.url?.startsWith('blob:')) return item
-          return { ...item, url: await convertBlobUrlToDataUrl(item.url) }
+        files.map(async (item) => {
+          const url = item.url?.startsWith('blob:')
+            ? await convertBlobUrlToDataUrl(item.url)
+            : item.url
+          return {
+            type: 'file' as const,
+            url: url ?? '',
+            mediaType: item.mediaType,
+            filename: item.filename,
+            ...(item.previewUrl ? { previewUrl: item.previewUrl } : {}),
+          }
         })
       )
     } catch {

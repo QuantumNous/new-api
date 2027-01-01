@@ -124,7 +124,7 @@ export function PlaygroundMessageContent({
               alt={image.name ?? 'image'}
               className='border-border size-28 rounded-lg border object-cover'
               key={image.id}
-              src={image.dataUrl}
+              src={image.previewUrl ?? image.dataUrl}
             />
           ))}
         </div>
