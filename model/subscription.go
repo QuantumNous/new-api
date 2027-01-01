@@ -927,6 +927,26 @@ func UserActiveSubscriptionsAllowWalletOverflow(userId int) (bool, error) {
 	return strictCount == 0, nil
 }
 
+// SyncPlanAllowWalletOverflowToActiveSubscriptions propagates a plan-level
+// allow_wallet_overflow change to the active subscriptions created from that
+// plan, so admin changes take effect for existing subscribers immediately.
+// Expired subscriptions keep their historical snapshot. Pass the surrounding
+// transaction so the subscription rows stay in lockstep with the plan row.
+func SyncPlanAllowWalletOverflowToActiveSubscriptions(tx *gorm.DB, planId int, allow bool) (int64, error) {
+	if planId <= 0 {
+		return 0, errors.New("invalid plan id")
+	}
+	query := DB
+	if tx != nil {
+		query = tx
+	}
+	now := common.GetTimestamp()
+	res := query.Model(&UserSubscription{}).
+		Where("plan_id = ? AND status = ? AND end_time > ?", planId, "active", now).
+		Update("allow_wallet_overflow", allow)
+	return res.RowsAffected, res.Error
+}
+
 // GetAllUserSubscriptions returns all subscriptions (active and expired) for a user.
 func GetAllUserSubscriptions(userId int) ([]SubscriptionSummary, error) {
 	if userId <= 0 {

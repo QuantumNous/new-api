@@ -279,6 +279,16 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	}
 
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// 读取旧的 allow_wallet_overflow，仅在开关本身发生变化时同步已有活跃订阅，
+		// 避免普通的套餐编辑覆盖掉管理员在单个订阅上做的设置。
+		var currentPlan model.SubscriptionPlan
+		if err := tx.Select("id", "allow_wallet_overflow").Where("id = ?", id).First(&currentPlan).Error; err != nil {
+			return err
+		}
+		previousOverflow := true
+		if currentPlan.AllowWalletOverflow != nil {
+			previousOverflow = *currentPlan.AllowWalletOverflow
+		}
 		// update plan (allow zero values updates with map)
 		updateMap := map[string]any{
 			"title":                      req.Plan.Title,
@@ -309,6 +319,11 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		}
 		if err := tx.Model(&model.SubscriptionPlan{}).Where("id = ?", id).Updates(updateMap).Error; err != nil {
 			return err
+		}
+		if req.Plan.AllowWalletOverflow != nil && *req.Plan.AllowWalletOverflow != previousOverflow {
+			if _, err := model.SyncPlanAllowWalletOverflowToActiveSubscriptions(tx, id, *req.Plan.AllowWalletOverflow); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
