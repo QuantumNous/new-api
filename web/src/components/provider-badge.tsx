@@ -30,6 +30,7 @@ type ProviderBadgeProps = Omit<StatusBadgeProps, 'children' | 'label'> & {
   label: string
   /** Color the label text by provider name. Set false for a neutral label. */
   colorText?: boolean
+  labelClassName?: string
 }
 
 export function ProviderBadge({
@@ -39,6 +40,7 @@ export function ProviderBadge({
   iconSize = 14,
   label,
   colorText = true,
+  labelClassName,
   ...badgeProps
 }: ProviderBadgeProps) {
   const icon = iconNode ?? (iconKey ? getLobeIcon(iconKey, iconSize) : null)
@@ -54,7 +56,11 @@ export function ProviderBadge({
         autoColor={colorText ? label : undefined}
         variant={colorText ? undefined : 'neutral'}
         size='sm'
-        className={cn('min-w-0 shrink overflow-hidden', !icon && 'pl-0')}
+        className={cn(
+          'min-w-0 shrink overflow-hidden',
+          !icon && 'pl-0',
+          labelClassName
+        )}
         {...badgeProps}
       />
     </div>

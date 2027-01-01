@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  Copy,
   Check,
   RefreshCw,
   ChevronDown,
@@ -47,7 +46,9 @@ import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -64,16 +65,9 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from '@/components/ui/empty'
 import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import dayjs from '@/lib/dayjs'
 import { formatDateTimeStr, formatTimestampToDate } from '@/lib/format'
 import { createServerError, getServerMessage } from '@/lib/server-error-message'
@@ -608,9 +602,7 @@ function InfoField(props: {
   className?: string
 }) {
   const { t } = useTranslation()
-  const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
   const text = props.value?.trim() || ''
-  const hasCopied = copiedText === text
 
   return (
     <div
@@ -632,15 +624,7 @@ function InfoField(props: {
           {text || '-'}
         </span>
         {props.copyable !== false && text ? (
-          <Button
-            type='button'
-            variant='ghost'
-            size='icon-xs'
-            aria-label={t('Copy')}
-            onClick={() => copyToClipboard(text)}
-          >
-            {hasCopied ? <Check className='text-success' /> : <Copy />}
-          </Button>
+          <CopyButton value={text} size='icon-xs' aria-label={t('Copy')} />
         ) : null}
       </div>
     </div>
@@ -798,14 +782,12 @@ function ResetCreditsPanel(props: {
     )
   } else {
     creditsContent = (
-      <Empty className='min-h-32 border'>
-        <EmptyHeader>
-          <EmptyTitle>{t('No reset credits')}</EmptyTitle>
-          <EmptyDescription>
-            {t('Upstream did not return reset credit details.')}
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <EmptyState
+        className='min-h-32'
+        bordered
+        title={t('No reset credits')}
+        description={t('Upstream did not return reset credit details.')}
+      />
     )
   }
 
@@ -913,7 +895,6 @@ export function CodexUsageDialog({
   isRefreshing,
 }: CodexUsageDialogProps) {
   const { t } = useTranslation()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const [showRawJson, setShowRawJson] = useState(false)
   const [showResetCredits, setShowResetCredits] = useState(false)
   const [resetCreditsResponse, setResetCreditsResponse] =
@@ -1298,20 +1279,15 @@ export function CodexUsageDialog({
           <CollapsibleContent>
             <>
               <div className='flex justify-end border-t px-3 py-2'>
-                <Button
-                  type='button'
+                <CopyButton
                   variant='outline'
                   size='sm'
-                  onClick={() => copyToClipboard(rawJsonText)}
+                  aria-label={t('Copy')}
+                  value={rawJsonText}
                   disabled={!rawJsonText}
                 >
-                  {copiedText === rawJsonText ? (
-                    <Check data-icon='inline-start' className='text-success' />
-                  ) : (
-                    <Copy data-icon='inline-start' />
-                  )}
                   {t('Copy')}
-                </Button>
+                </CopyButton>
               </div>
               <ScrollArea className='max-h-[50vh]'>
                 <pre className='bg-muted/30 m-0 p-3 text-xs break-words whitespace-pre-wrap'>

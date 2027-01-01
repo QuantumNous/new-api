@@ -24,6 +24,8 @@ import {
   type ReactNode,
 } from 'react'
 
+import { cn } from '@/lib/utils'
+
 import { Main } from './main'
 import { PageFooterProvider } from './page-footer'
 
@@ -53,6 +55,8 @@ export type SectionPageLayoutProps = {
   children: ReactNode
   fixedContent?: boolean
   stackActionsOnMobile?: boolean
+  /** Wrap the actions before the title would be truncated. */
+  wrapActions?: boolean
 }
 
 export function SectionPageLayout(props: SectionPageLayoutProps) {
@@ -87,11 +91,11 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
           )}
           <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
             <div
-              className={
-                props.stackActionsOnMobile
-                  ? 'min-w-0 flex-1 max-sm:basis-full'
-                  : 'min-w-0 flex-1'
-              }
+              className={cn(
+                'min-w-0',
+                props.wrapActions ? 'flex-auto' : 'flex-1',
+                props.stackActionsOnMobile && 'max-sm:basis-full'
+              )}
             >
               <h2 className='truncate text-base font-bold tracking-tight sm:text-lg'>
                 {title}

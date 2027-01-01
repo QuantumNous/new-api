@@ -25,6 +25,7 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
@@ -270,12 +271,12 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
             </Label>
 
             {isLoadingTagModels ? (
-              <div className='flex items-center gap-2 py-4'>
-                <Loader2 className='h-4 w-4 animate-spin' />
-                <span className='text-muted-foreground text-sm'>
-                  {t('Loading current models...')}
-                </span>
-              </div>
+              <LoadingState
+                inline
+                size='sm'
+                message={t('Loading current models...')}
+                className='py-4'
+              />
             ) : (
               <>
                 <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>

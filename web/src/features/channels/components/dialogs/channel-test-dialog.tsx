@@ -23,9 +23,7 @@ import type {
   Table as TanStackTable,
 } from '@tanstack/react-table'
 import {
-  Check,
   CheckCircle2,
-  Copy,
   Gauge,
   Info,
   Loader2,
@@ -44,6 +42,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
 import {
   DataTableBulkActions as BulkActionsToolbar,
   DataTablePagination,
@@ -77,7 +76,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -1387,7 +1385,6 @@ function FailureDetailsSheet({
 }) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
 
   return (
     <Sheet open={Boolean(details)} onOpenChange={onOpenChange}>
@@ -1432,18 +1429,15 @@ function FailureDetailsSheet({
               </section>
             </div>
             <SheetFooter className={sideDrawerFooterClassName('sm:px-5')}>
-              <Button
+              <CopyButton
+                value={details.details}
+                aria-label={t('Copy')}
                 variant='outline'
+                size='default'
                 className='w-full sm:w-auto'
-                onClick={() => copyToClipboard(details.details)}
               >
-                {copiedText === details.details ? (
-                  <Check className='mr-2 h-4 w-4 text-green-600' />
-                ) : (
-                  <Copy className='mr-2 h-4 w-4' />
-                )}
                 {t('Copy')}
-              </Button>
+              </CopyButton>
             </SheetFooter>
           </>
         )}
@@ -1454,34 +1448,22 @@ function FailureDetailsSheet({
 
 function TestModelsBulkActions({ table }: { table: TanStackTable<ModelRow> }) {
   const { t } = useTranslation()
-  const { copyToClipboard } = useCopyToClipboard()
   const selectedRows = table.getFilteredSelectedRowModel().rows
   const selectedModels = selectedRows.map((row) => row.original.model)
 
-  const handleCopySelected = useCallback(() => {
-    if (selectedModels.length === 0) return
-    void copyToClipboard(selectedModels.join(','))
-  }, [copyToClipboard, selectedModels])
-
   return (
     <BulkActionsToolbar table={table} entityName='model'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              size='sm'
-              onClick={handleCopySelected}
-              disabled={selectedModels.length === 0}
-            />
-          }
-        >
-          <Copy data-icon='inline-start' />
-          {t('Copy selected models')}
-        </TooltipTrigger>
-        <TooltipContent>
-          <p>{t('Copy selected models separated by commas (e.g. a,b)')}</p>
-        </TooltipContent>
-      </Tooltip>
+      <CopyButton
+        value={selectedModels.join(',')}
+        variant='default'
+        size='sm'
+        notify
+        disabled={selectedModels.length === 0}
+        aria-label={t('Copy selected models')}
+        tooltip={t('Copy selected models separated by commas (e.g. a,b)')}
+      >
+        {t('Copy selected models')}
+      </CopyButton>
     </BulkActionsToolbar>
   )
 }

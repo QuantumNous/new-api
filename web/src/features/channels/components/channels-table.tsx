@@ -36,7 +36,6 @@ import {
   DataTablePage,
   useDebouncedColumnFilter,
   useDataTable,
-  useDataTableViewMode,
 } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -84,7 +83,6 @@ import { DataTableBulkActions } from './data-table-bulk-actions'
 const route = getRouteApi('/_authenticated/channels/')
 const CHANNELS_COLUMN_VISIBILITY_STORAGE_KEY = 'channels:column-visibility'
 const CHANNELS_COLUMN_SIZING_STORAGE_KEY = 'channels:column-sizing'
-const CHANNELS_VIEW_MODE_STORAGE_KEY = 'channels:view-mode'
 const CHANNELS_STATUS_FILTER_STORAGE_KEY = 'channel-status-filter'
 
 const CHANNEL_SORTABLE_COLUMNS = new Set<ChannelSortBy>([
@@ -108,6 +106,8 @@ export function ChannelsTable() {
     enableTagMode,
     sorting,
     setSorting,
+    viewMode,
+    setViewMode,
     batchMode,
     sensitiveVisible,
     setSensitiveVisible,
@@ -321,10 +321,8 @@ export function ChannelsTable() {
   const totalCount = data?.data?.total || 0
   const typeCounts = data?.data?.type_counts
 
-  const [viewMode, setViewMode] = useDataTableViewMode({
-    storageKey: CHANNELS_VIEW_MODE_STORAGE_KEY,
-    defaultMode: 'card',
-  })
+  const card = viewMode === 'card'
+  const mobileCard = card && isMobile
   const user = useAuthStore((state) => state.auth.user)
   const sortField = (sorting[0]?.id ??
     (idSort ? 'id' : 'priority')) as ChannelSortBy
@@ -364,7 +362,6 @@ export function ChannelsTable() {
     select: priorityOrder.select,
     commit: priorityOrder.commit,
     cancel: priorityOrder.cancel,
-    previewStore: priorityOrder.previewStore,
   })
   let dragReason: 'sort' | 'tag' | 'permission' | 'busy' | null = null
   if (sortField !== 'priority') dragReason = 'sort'
@@ -378,7 +375,10 @@ export function ChannelsTable() {
   )
 
   // Reuse the same handle cell in the table and channel cards.
-  const baseColumns = useChannelsColumns({ enableSelection: batchMode })
+  const baseColumns = useChannelsColumns({
+    enableSelection: batchMode,
+    card,
+  })
   const columns = useMemo<ColumnDef<Channel>[]>(
     () =>
       reorderActive
@@ -513,7 +513,8 @@ export function ChannelsTable() {
           priorityActionContainer
         )}
       <ChannelPriorityDropHint
-        container={drag.feedbackContainer}
+        feedback={drag.feedback}
+        desc={sortDesc}
         order={priorityOrder}
         channels={channels}
       />
@@ -522,7 +523,10 @@ export function ChannelsTable() {
         role='region'
         aria-label={t('Channels')}
         {...drag.rootEvents}
-        className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
+        className={cn(
+          '@container/channels relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none',
+          mobileCard && 'flex flex-col gap-1.5'
+        )}
       >
         <DataTablePage
           table={table}
@@ -541,14 +545,28 @@ export function ChannelsTable() {
             <ChannelCard
               row={row}
               isSelected={isSelected}
+              isExpanded={row.getIsExpanded()}
               reorderEnabled={reorderActive}
             />
           )}
-          cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3'
+          cardGridClassName={cn(
+            'grid grid-cols-1 @min-[620px]/channels:grid-cols-2 @min-[950px]/channels:grid-cols-3',
+            reorderActive ? 'gap-x-5 gap-y-3.5' : 'gap-3 sm:gap-3.5'
+          )}
+          showMobileBulkActions={card}
           applyHeaderSize
-          afterTable={<ChannelPriorityStatus order={priorityOrder} />}
+          afterTable={
+            <ChannelPriorityStatus
+              order={priorityOrder}
+              cardReorder={card && reorderActive}
+            />
+          }
           toolbarProps={{
             collapsibleOnMobile: true,
+            className: mobileCard
+              ? 'gap-1.5 border-0 bg-transparent p-0 [&_input]:w-[calc(50%_-_0.25rem)]'
+              : undefined,
+            hasAdditionalFilters: card && !!modelFilterInput,
             searchPlaceholder: t('Filter by name, ID, or key...'),
             searchDebounceMs: 500,
             onReset: () => {
@@ -633,6 +651,12 @@ export function ChannelsTable() {
             ),
           }}
           getRowClassName={(row, { isMobile }) => {
+            if (card) {
+              if (isTagAggregateRow(row.original)) {
+                return 'col-span-full rounded-none border-0 bg-transparent px-0 py-0'
+              }
+              return '@container/tile flex min-w-0 flex-col p-3 shadow-xs @min-[1050px]/channels:p-3.5'
+            }
             if (!isDisabledChannelRow(row.original)) {
               return undefined
             }
@@ -642,7 +666,9 @@ export function ChannelsTable() {
             return DISABLED_ROW_DESKTOP
           }}
           bulkActions={
-            batchMode ? <DataTableBulkActions table={table} /> : null
+            batchMode ? (
+              <DataTableBulkActions table={table} inline={mobileCard} />
+            ) : null
           }
         />
       </div>
