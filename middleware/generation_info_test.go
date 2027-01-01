@@ -148,3 +148,21 @@ func TestGenerationInfoCostStreamHoldsOnlyFinalUsage(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"usage":{"total_tokens":4,"cost":0.003}`)
 	assert.Contains(t, rec.Body.String(), `"usage":{"total_tokens":3}}`)
 }
+
+// A task plugin is charged again when the task completes, so the submission quota is not reported as the cost.
+func TestGenerationInfoCostDeferredForTasks(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(GenerationInfo())
+	r.POST("/v1/responses", func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyCostDeferred, true)
+		_, err := c.Writer.WriteString(`{"id":"resp_1","usage":{"total_tokens":1}}`)
+		require.NoError(t, err)
+		common.SetContextKey(c, constant.ContextKeyConsumeLog, &model.RecordConsumeLogParams{Quota: 1500})
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	req.Header.Set(IncludeCostHeader, "true")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	assert.Equal(t, `{"id":"resp_1","usage":{"total_tokens":1}}`, rec.Body.String())
+}

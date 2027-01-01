@@ -166,6 +166,8 @@ func serveTaskPluginProtocol(
 	deps pluginProtocolBridgeDeps,
 ) {
 	deps = deps.withDefaults()
+	// The task is billed again when it completes, after this response is written.
+	common.SetContextKey(c, constant.ContextKeyCostDeferred, true)
 	generation := uint64(0)
 	if pinned.Generation != nil {
 		generation = pinned.Generation.Number
