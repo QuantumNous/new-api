@@ -178,6 +178,9 @@ function converted(ctx) {
   if (!params.resolution && req.size) params.resolution = resolutionForSize(req.size);
   if (!params.aspectRatio && req.size) params.aspectRatio = aspectForSize(req.size);
   if (params.resolution) params.resolution = String(params.resolution).toLowerCase();
+  // SDK callers may include numberOfVideos in metadata. The Gemini REST
+  // endpoint only accepts sampleCount, and this driver returns one video.
+  delete params.numberOfVideos;
   params.sampleCount = 1;
   const instance = { prompt: req.prompt };
   const image = imageInput((req.images || [])[0], ctx.files);

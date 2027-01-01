@@ -16,14 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  getCoreRowModel,
-  useReactTable,
-  type ColumnDef,
-} from '@tanstack/react-table'
+import type { ColumnDef } from '@tanstack/react-table'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test, vi } from 'vitest'
+
+import { useDataTable } from '@/components/data-table'
 
 import { MarketplacePluginCard } from '../components/marketplace-plugin-card'
 import { PluginCard } from '../components/plugin-card'
@@ -78,10 +76,10 @@ function PluginCardHarness({
   item: TaskPluginListItem
   kind?: PluginKind
 }) {
-  const table = useReactTable({
+  const { table } = useDataTable({
     data: [item],
     columns: stubColumns,
-    getCoreRowModel: getCoreRowModel(),
+    manualPagination: true,
   })
   return <PluginCard row={table.getRowModel().rows[0]} kind={kind} />
 }
@@ -189,6 +187,29 @@ describe('PluginCard website', () => {
       ).not.toBeInTheDocument()
     }
   )
+})
+
+test('a same-version conflict shows a source warning and keeps review available', async () => {
+  const onInstall = vi.fn()
+  render(
+    <MarketplacePluginCard
+      kind='task'
+      plugin={{
+        key: 'google',
+        name: 'Google',
+        latest: '1.2.0',
+        versions: [{ version: '1.2.0', path: 'plugin.js' }],
+      }}
+      installState={{ status: 'source_mismatch', installedVersion: '1.2.0' }}
+      onInstall={onInstall}
+    />
+  )
+  expect(screen.getByText('Source mismatch')).toBeVisible()
+  expect(screen.queryByText('Up to date')).not.toBeInTheDocument()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Version differences' }))
+  expect(onInstall).toHaveBeenCalledOnce()
 })
 
 test.each(['override', 'factory', 'override_over_factory'] as const)(

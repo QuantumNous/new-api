@@ -376,8 +376,31 @@ export function findMarketplaceVersion(
 export type InstallState =
   | { status: 'not_installed' }
   | { status: 'up_to_date'; installedVersion: string }
+  | { status: 'source_mismatch'; installedVersion: string }
   | { status: 'upgradable'; installedVersion: string; latestVersion: string }
   | { status: 'diverged'; installedVersion: string; latestVersion: string }
+
+function sourceHashesDiffer(first?: string, second?: string): boolean {
+  if (!first || !second) return false
+  return (
+    /^[0-9a-f]{64}$/i.test(first) &&
+    /^[0-9a-f]{64}$/i.test(second) &&
+    first.toLowerCase() !== second.toLowerCase()
+  )
+}
+
+// An active override can hide a built-in release under the same version.
+function conflictsWithLocalSource(
+  release: MarketplaceIndexVersion,
+  installed: TaskPluginListItem
+): boolean {
+  return (
+    (release.version === installed.meta.version &&
+      sourceHashesDiffer(release.sha256, installed.source_hash)) ||
+    (release.version === installed.factory_meta?.version &&
+      sourceHashesDiffer(release.sha256, installed.factory_source_hash))
+  )
+}
 
 /**
  * Compares a marketplace entry against the gateway's installed plugins.
@@ -395,6 +418,10 @@ export function deriveInstallState(
   if (!match) return { status: 'not_installed' }
 
   const installedVersion = match.meta.version
+  const latest = findMarketplaceVersion(plugin, plugin.latest)
+  if (latest && conflictsWithLocalSource(latest, match)) {
+    return { status: 'source_mismatch', installedVersion }
+  }
   if (installedVersion === plugin.latest) {
     return { status: 'up_to_date', installedVersion }
   }
@@ -432,7 +459,8 @@ export function isStaleFactoryOverride(item: TaskPluginListItem): boolean {
   return (
     item.source === 'override_over_factory' &&
     item.factory_meta != null &&
-    item.factory_meta.version !== item.meta.version
+    (item.factory_meta.version !== item.meta.version ||
+      sourceHashesDiffer(item.factory_source_hash, item.source_hash))
   )
 }
 
@@ -591,7 +619,8 @@ export function getMarketplaceUpdates(
     ) {
       skip = 'unverified'
     } else if (
-      local.source_hash.toLowerCase() !== current.sha256?.toLowerCase()
+      conflictsWithLocalSource(current, local) ||
+      conflictsWithLocalSource(target, local)
     ) {
       skip = 'modified'
     }
