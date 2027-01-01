@@ -120,6 +120,7 @@ func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	assert.NotContains(t, response.Data, constant.ChannelTypeNewAPI)
 	assert.NotContains(t, response.Data, constant.ChannelTypeTaskPlugin)
 	assert.Equal(t, "https://opencode.ai/inference/openai", response.Data[constant.ChannelTypeOpenCode])
+	assert.Equal(t, "https://api.getapi.pro", response.Data[constant.ChannelTypeGetAPI])
 }
 
 func TestValidateChannelProxy(t *testing.T) {
@@ -218,6 +219,29 @@ func TestOpenCodeChannelRegistration(t *testing.T) {
 	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "gpt-image-2.5-sunburst"))
 }
 
+func TestGetAPIChannelRegistration(t *testing.T) {
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeGetAPI)
+
+	require.True(t, ok)
+	assert.Equal(t, constant.APITypeGetAPI, apiType)
+	assert.Equal(t, "GetAPI", constant.GetChannelTypeName(constant.ChannelTypeGetAPI))
+	assert.Equal(t, "https://api.getapi.pro", constant.GetChannelBaseURL(constant.ChannelTypeGetAPI))
+	assert.Equal(t, "getapi", channelOwnerName(constant.ChannelTypeGetAPI))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeGemini,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeGetAPI, "anthropic/claude-opus-5.6"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeImageGeneration,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeGemini,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeGetAPI, "gpt-image-2.5-sunburst"))
+}
+
 func TestResponsesCompactChannelSupport(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -232,6 +256,7 @@ func TestResponsesCompactChannelSupport(t *testing.T) {
 		{name: "Sub2API", channelType: constant.ChannelTypeSub2API, apiType: constant.APITypeSub2API, want: true},
 		{name: "New API", channelType: constant.ChannelTypeNewAPI, apiType: constant.APITypeNewAPI, want: true},
 		{name: "OpenCode", channelType: constant.ChannelTypeOpenCode, apiType: constant.APITypeOpenCode, want: false},
+		{name: "GetAPI", channelType: constant.ChannelTypeGetAPI, apiType: constant.APITypeGetAPI, want: false},
 		{name: "Anthropic", channelType: constant.ChannelTypeAnthropic, apiType: constant.APITypeAnthropic, want: false},
 	}
 

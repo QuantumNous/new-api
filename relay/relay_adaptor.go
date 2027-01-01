@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/deepseek"
 	"github.com/QuantumNous/new-api/relay/channel/dify"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/getapi"
 	"github.com/QuantumNous/new-api/relay/channel/jimeng"
 	"github.com/QuantumNous/new-api/relay/channel/jina"
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
@@ -102,6 +103,8 @@ func GetAdaptor(apiType int) channel.Adaptor {
 		return &openai.Adaptor{}
 	case constant.APITypeOpenCode:
 		return &openai.Adaptor{}
+	case constant.APITypeGetAPI:
+		return &getapi.Adaptor{}
 	case constant.APITypeXinference:
 		return &openai.Adaptor{}
 	case constant.APITypeXai:

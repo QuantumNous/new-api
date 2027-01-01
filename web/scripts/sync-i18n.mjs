@@ -56,6 +56,7 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'FastGPT',
   'Gemini',
   'Gemini Image 4K',
+  'GetAPI',
   'GitHub',
   'Jimeng',
   'JustSong',

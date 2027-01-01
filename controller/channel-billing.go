@@ -650,6 +650,10 @@ func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
 		if channel.GetBaseURL() != "" {
 			baseURL = channel.GetBaseURL()
 		}
+	case constant.ChannelTypeGetAPI:
+		if customBaseURL := strings.TrimSpace(channel.GetBaseURL()); customBaseURL != "" {
+			baseURL = strings.TrimRight(customBaseURL, "/")
+		}
 	case constant.ChannelTypeAzure:
 		return 0, common.NewMessage("Not implemented yet")
 	case constant.ChannelTypeCustom:

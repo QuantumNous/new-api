@@ -21,6 +21,7 @@ import {
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_OPENCODE,
+  CHANNEL_TYPE_GETAPI,
 } from '../constants'
 
 // ============================================================================
@@ -50,6 +51,14 @@ export interface ChannelTypeConfig {
  * Configuration for each channel type
  */
 export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
+  [CHANNEL_TYPE_GETAPI]: {
+    id: CHANNEL_TYPE_GETAPI,
+    name: CHANNEL_TYPES[CHANNEL_TYPE_GETAPI],
+    icon: 'NewAPI',
+    hints: {
+      key: 'GetAPI API Key',
+    },
+  },
   [CHANNEL_TYPE_OPENCODE]: {
     id: CHANNEL_TYPE_OPENCODE,
     name: CHANNEL_TYPES[CHANNEL_TYPE_OPENCODE],

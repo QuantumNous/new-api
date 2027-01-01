@@ -113,6 +113,9 @@ export const STATIC_I18N_KEYS = [
   'OpenCode',
   'OpenCode API Key',
   'Connect to OpenCode model inference services',
+  'GetAPI',
+  'GetAPI API Key',
+  'Connect to GetAPI unified multi-model gateway services',
 
   'Price per image',
   'Per image',

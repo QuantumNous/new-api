@@ -181,3 +181,44 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateChannelGetAPIBalanceUsesStandardOpenAIBilling(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	var requestedPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		switch r.URL.Path {
+		case "/v1/dashboard/billing/subscription":
+			assert.Equal(t, "Bearer sk-getapi-upstream", r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{"object":"billing_subscription","has_payment_method":true,"hard_limit_usd":125.5}`))
+		case "/v1/dashboard/billing/usage":
+			assert.Equal(t, "Bearer sk-getapi-upstream", r.Header.Get("Authorization"))
+			assert.NotEmpty(t, r.URL.Query().Get("start_date"))
+			assert.NotEmpty(t, r.URL.Query().Get("end_date"))
+			_, _ = w.Write([]byte(`{"object":"list","total_usage":2550}`))
+		case "/api/status":
+			t.Errorf("GetAPI balance sync must not call /api/status")
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	baseURL := server.URL + "/"
+	channel := &model.Channel{
+		Type:    constant.ChannelTypeGetAPI,
+		BaseURL: &baseURL,
+		Key:     "sk-getapi-upstream",
+		Name:    "getapi-upstream",
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	result, err := updateChannelBalance(channel)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"/v1/dashboard/billing/subscription",
+		"/v1/dashboard/billing/usage",
+	}, requestedPaths)
+	assert.InDelta(t, 100.0, result.Balance, 1e-9)
+	assert.InDelta(t, 100.0, channel.Balance, 1e-9)
+}
