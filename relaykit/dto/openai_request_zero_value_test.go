@@ -143,6 +143,16 @@ func TestOpenAIResponsesRequestPreserveExplicitZeroValues(t *testing.T) {
 	require.True(t, ojson.GetBytes(encoded, "presence_penalty").Exists())
 }
 
+func TestOpenAIResponsesRequestPreservesPersistentReasoning(t *testing.T) {
+	const raw = `{"model":"gpt-6.3-astra","input":"Check the plan.","tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`
+	var req OpenAIResponsesRequest
+	require.NoError(t, kitutil.UnmarshalJsonStr(raw, &req))
+
+	encoded, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	assert.JSONEq(t, raw, string(encoded))
+}
+
 func TestOpenAIResponsesRequestPreserveQwenThinkingBudget(t *testing.T) {
 	req := OpenAIResponsesRequest{
 		Model:          "qwen-plus",
