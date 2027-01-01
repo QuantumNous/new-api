@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -2571,18 +2572,45 @@ func TestStreamPingsFollowTheClientProtocol(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			harness := newRelayHarness(t)
 			harness.install(t, harness.newChannel(tc.channelType, "sk-ping"))
+			pinged := make(chan struct{})
+			silence := 1300 * time.Millisecond
+			if tc.pings {
+				silence = 10 * time.Second // ends at the first ping
+			}
 			harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.(http.Flusher).Flush()
-				time.Sleep(1300 * time.Millisecond)
+				select {
+				case <-pinged:
+				case <-time.After(silence):
+				}
 				_, _ = io.WriteString(w, "data: "+tc.event+"\n\n")
 			}
 
-			outcome := harness.post(t, tc.path, tc.body)
+			request, err := http.NewRequest(http.MethodPost, harness.gateway.URL+tc.path, strings.NewReader(tc.body))
+			require.NoError(t, err)
+			request.Header.Set("Authorization", "Bearer "+relayTestToken)
+			request.Header.Set("Content-Type", "application/json")
+			response, err := http.DefaultClient.Do(request)
+			require.NoError(t, err)
+			defer response.Body.Close()
+			var body strings.Builder
+			pings := 0
+			lines := bufio.NewScanner(response.Body)
+			for lines.Scan() {
+				body.WriteString(lines.Text() + "\n")
+				if lines.Text() == ": PING" {
+					if pings++; pings == 1 {
+						close(pinged)
+					}
+				}
+			}
+			require.NoError(t, lines.Err())
+			harness.waitIdle(t)
 
-			require.Equal(t, http.StatusOK, outcome.status, outcome.body)
-			assert.Contains(t, outcome.body, "hi")
-			assert.Equal(t, tc.pings, strings.Contains(outcome.body, ": PING"), outcome.body)
+			require.Equal(t, http.StatusOK, response.StatusCode, body.String())
+			assert.Contains(t, body.String(), "hi")
+			assert.Equal(t, tc.pings, pings > 0, body.String())
 		})
 	}
 }
