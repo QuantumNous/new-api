@@ -110,8 +110,17 @@ func (w *generationWriter) start(data []byte) {
 		w.idDone, w.withCost = true, false
 		return
 	}
+	contentType := strings.ToLower(w.Header().Get("Content-Type"))
 	first := bytes.TrimLeft(data, " \t\r\n")
-	w.sse = len(first) == 0 || first[0] != '{'
+	switch {
+	case strings.HasPrefix(contentType, "text/event-stream"):
+		w.sse = true
+	case contentType != "" && !strings.Contains(contentType, "json") && !strings.HasPrefix(contentType, "text/"):
+		// audio and other binary bodies carry neither an id nor usage
+		w.idDone, w.withCost = true, false
+	default:
+		w.sse = len(first) == 0 || first[0] != '{'
+	}
 }
 
 // writeEvents passes complete SSE events through until the one that carries the final usage; from there
@@ -265,10 +274,13 @@ func (w *generationWriter) trackChoices(payload []byte) {
 	}
 }
 
-// bodyUsagePath returns the usage object of a JSON body: chat completions, Claude messages and Responses.
+// bodyUsagePath returns the usage object of a JSON body: "usage" in chat completions, Claude messages and
+// Responses, "usageMetadata" in native Gemini.
 func bodyUsagePath(body []byte) string {
-	if gjson.GetBytes(body, "usage").IsObject() {
-		return "usage"
+	for _, path := range []string{"usage", "usageMetadata"} {
+		if gjson.GetBytes(body, path).IsObject() {
+			return path
+		}
 	}
 	return ""
 }

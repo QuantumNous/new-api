@@ -166,3 +166,40 @@ func TestGenerationInfoCostDeferredForTasks(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	assert.Equal(t, `{"id":"resp_1","usage":{"total_tokens":1}}`, rec.Body.String())
 }
+
+func TestGenerationInfoCostNativeGeminiBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(GenerationInfo())
+	r.POST("/v1beta/models/m", func(c *gin.Context) {
+		c.Data(http.StatusOK, "application/json", []byte(`{"responseId":"g1","usageMetadata":{"totalTokenCount":3}}`))
+		common.SetContextKey(c, constant.ContextKeyConsumeLog, &model.RecordConsumeLogParams{Quota: 1500})
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/m", nil)
+	req.Header.Set(IncludeCostHeader, "true")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	assert.InDelta(t, 1500/common.QuotaPerUnit, gjson.Get(rec.Body.String(), "usageMetadata.cost").Float(), 1e-12)
+}
+
+// Binary audio has no usage to wait for: each chunk reaches the client at once.
+func TestGenerationInfoCostPassesBinaryThrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, chunk := range [][]byte{{0, 0, 0, 0}, []byte("{audio")} {
+		rec := httptest.NewRecorder()
+		r := gin.New()
+		r.Use(GenerationInfo())
+		r.POST("/v1/audio/speech", func(c *gin.Context) {
+			c.Header("Content-Type", "audio/pcm")
+			_, err := c.Writer.Write(chunk)
+			require.NoError(t, err)
+			c.Writer.Flush()
+			assert.Equal(t, chunk, rec.Body.Bytes())
+			common.SetContextKey(c, constant.ContextKeyConsumeLog, &model.RecordConsumeLogParams{Quota: 1500})
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil)
+		req.Header.Set(IncludeCostHeader, "true")
+		r.ServeHTTP(rec, req)
+		assert.Equal(t, chunk, rec.Body.Bytes())
+	}
+}
