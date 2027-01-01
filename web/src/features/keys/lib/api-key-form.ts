@@ -21,8 +21,24 @@ import { z } from 'zod'
 
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
-import { DEFAULT_GROUP } from '../constants'
+import { API_KEY_VALIDATION, DEFAULT_GROUP } from '../constants'
 import type { ApiKey, ApiKeyFormData } from '../types'
+
+// ============================================================================
+// Input Parsing
+// ============================================================================
+
+export function parseTokenCountInput(raw: string): number {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return Number.NaN
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed)) {
+    return Number.NaN
+  }
+  return parsed
+}
 
 // ============================================================================
 // Form Schema
@@ -31,6 +47,15 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
+  const tokenCountMessage = t('Count must be between {{min}} and {{max}}', {
+    min: API_KEY_VALIDATION.TOKEN_COUNT_MIN,
+    max: API_KEY_VALIDATION.TOKEN_COUNT_MAX,
+  })
+  const tokenCountSchema = z
+    .number({ error: tokenCountMessage })
+    .int(tokenCountMessage)
+    .min(API_KEY_VALIDATION.TOKEN_COUNT_MIN, tokenCountMessage)
+    .max(API_KEY_VALIDATION.TOKEN_COUNT_MAX, tokenCountMessage)
 
   return z
     .object({
@@ -45,7 +70,12 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
-      tokenCount: z.number().min(1).optional(),
+      tokenCount: z
+        .union([z.number(), z.string()], { error: tokenCountMessage })
+        .transform((value) =>
+          typeof value === 'string' ? parseTokenCountInput(value) : value
+        )
+        .pipe(tokenCountSchema),
     })
     .superRefine((data, ctx) => {
       if (data.group === 'auto') {
@@ -98,7 +128,8 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
     })
 }
 
-export type ApiKeyFormValues = z.infer<ReturnType<typeof getApiKeyFormSchema>>
+export type ApiKeyFormInput = z.input<ReturnType<typeof getApiKeyFormSchema>>
+export type ApiKeyFormValues = z.output<ReturnType<typeof getApiKeyFormSchema>>
 
 // ============================================================================
 // Form Defaults

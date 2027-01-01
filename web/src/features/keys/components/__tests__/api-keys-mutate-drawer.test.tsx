@@ -440,3 +440,95 @@ describe('API keys mutate drawer user quota query switch', () => {
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
   })
 })
+
+describe('API keys mutate drawer quantity validation', () => {
+  test.each([
+    ['overlong digit string', '99999999999999999999999'],
+    ['above maximum', '101'],
+    ['zero', '0'],
+    ['negative', '-5'],
+    ['decimal', '1.5'],
+    ['scientific notation', '1e5'],
+    ['empty', ''],
+  ])(
+    'rejects invalid quantity (%s: %j) without creating keys',
+    async (_label, rawValue) => {
+      const createdPayloads: Array<Record<string, unknown>> = []
+      installApiFixtures(createdPayloads)
+      const originalFixturePost = apiClient.post
+      apiClient.post = async (url, data) => {
+        if (createdPayloads.length >= 2) {
+          return {
+            data: {
+              success: false,
+              message: 'Maximum number of tokens reached',
+            },
+          }
+        }
+        return originalFixturePost(url, data)
+      }
+      await renderCreateDrawer()
+
+      const quantityInput = getControlByLabel('Quantity')
+      expect(quantityInput).toHaveAttribute('min', '1')
+      expect(quantityInput).toHaveAttribute('max', '100')
+      expect(quantityInput).toHaveAttribute('step', '1')
+
+      changeInput(getControlByLabel('Name'), 'invalid-count')
+      changeInput(quantityInput, rawValue)
+      expect(quantityInput.value).toBe(rawValue)
+      fireEvent.click(findButton('Save changes', true))
+
+      await waitFor(() => {
+        expect(quantityInput).toHaveAttribute('aria-invalid', 'true')
+      })
+      expect(
+        screen.getByText('Count must be between 1 and 100')
+      ).toBeInTheDocument()
+      expect(createdPayloads).toHaveLength(0)
+    }
+  )
+
+  test('allows clearing the quantity input and typing a valid count', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    const quantityInput = getControlByLabel('Quantity')
+    changeInput(getControlByLabel('Name'), 'valid-count')
+    changeInput(quantityInput, '')
+    expect(quantityInput.value).toBe('')
+
+    changeInput(quantityInput, '3')
+    expect(quantityInput.value).toBe('3')
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(3))
+    expect(createdPayloads[0]?.name).toBe('valid-count')
+  })
+
+  test('recovers and creates the requested count after correcting an overlong value', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    const quantityInput = getControlByLabel('Quantity')
+    changeInput(getControlByLabel('Name'), 'recovered-count')
+    changeInput(quantityInput, '99999999999999999999999')
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => {
+      expect(quantityInput).toHaveAttribute('aria-invalid', 'true')
+    })
+    expect(createdPayloads).toHaveLength(0)
+
+    changeInput(quantityInput, '2')
+    await waitFor(() => {
+      expect(quantityInput).toHaveAttribute('aria-invalid', 'false')
+    })
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(2))
+    expect(createdPayloads[0]?.name).toBe('recovered-count')
+  })
+})
