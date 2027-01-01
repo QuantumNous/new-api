@@ -48,7 +48,7 @@ type textQuotaSummary struct {
 	AudioTokens            int
 	ModelName              string
 	TokenName              string
-	UseTimeSeconds         int64
+	UseTimeSeconds         float64
 	CompletionRatio        float64
 	CacheRatio             float64
 	ImageRatio             float64
@@ -230,7 +230,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	summary := textQuotaSummary{
 		ModelName:             relayInfo.GetBillingModelName(),
 		TokenName:             ctx.GetString("token_name"),
-		UseTimeSeconds:        time.Now().Unix() - relayInfo.StartTime.Unix(),
+		UseTimeSeconds:        time.Since(relayInfo.StartTime).Seconds(),
 		CompletionRatio:       relayInfo.PriceData.CompletionRatio,
 		CacheRatio:            relayInfo.PriceData.CacheRatio,
 		ImageRatio:            relayInfo.PriceData.ImageRatio,
@@ -550,7 +550,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Quota:            charged,
 		Content:          extraContent,
 		TokenId:          relayInfo.TokenId,
-		UseTimeSeconds:   int(summary.UseTimeSeconds),
+		UseTimeSeconds:   summary.UseTimeSeconds,
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,

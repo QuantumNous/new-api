@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -55,6 +56,26 @@ type migrationDecimalV2 struct {
 type migrationDecimalV3 struct {
 	ID    int     `gorm:"primaryKey"`
 	Price float64 `gorm:"type:decimal(12,6);not null;default:1.25"`
+}
+
+func TestMigrateLogUseTimeToFractionalSecondsSQLite(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("CREATE TABLE logs (id integer primary key, use_time integer)").Error)
+	require.NoError(t, db.Exec("INSERT INTO logs (id, use_time) VALUES (1, 5)").Error)
+
+	require.NoError(t, migrateLogUseTimeToFractionalSeconds(db))
+	require.NoError(t, migrateLogUseTimeToFractionalSeconds(db))
+	require.NoError(t, db.AutoMigrate(&Log{}))
+	var columnType string
+	require.NoError(t, db.Raw("SELECT type FROM pragma_table_info('logs') WHERE name = 'use_time'").Scan(&columnType).Error)
+	assert.Equal(t, "integer", strings.ToLower(columnType))
+
+	require.NoError(t, db.Exec("INSERT INTO logs (id, use_time) VALUES (2, ?)", 1.25).Error)
+
+	var values []float64
+	require.NoError(t, db.Raw("SELECT use_time FROM logs ORDER BY id").Scan(&values).Error)
+	assert.Equal(t, []float64{5, 1.25}, values)
 }
 
 func TestMigrationSchemaStability(t *testing.T) {

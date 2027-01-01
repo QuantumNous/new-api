@@ -227,6 +227,39 @@ export function getThroughputColor(
 }
 
 /**
+ * Get output throughput (tokens/s) after excluding the time to first output
+ * when the log has a valid first-response time. Falls back to total request
+ * duration for non-streaming requests and legacy logs without a usable frt.
+ */
+export function getTokensPerSecond(
+  log: Pick<UsageLog, 'completion_tokens' | 'use_time' | 'is_stream'>,
+  other: LogOtherData | null
+): number | null {
+  const completionTokens = log.completion_tokens
+  const totalSeconds = log.use_time
+  if (
+    !Number.isFinite(completionTokens) ||
+    !Number.isFinite(totalSeconds) ||
+    completionTokens <= 0 ||
+    totalSeconds <= 0
+  ) {
+    return null
+  }
+  if (
+    log.is_stream &&
+    other?.frt != null &&
+    Number.isFinite(other.frt) &&
+    other.frt > 0
+  ) {
+    const decodeSeconds = totalSeconds - other.frt / 1000
+    if (decodeSeconds > 0) {
+      return completionTokens / decodeSeconds
+    }
+  }
+  return completionTokens / totalSeconds
+}
+
+/**
  * Get response color using throughput only when enough output tokens exist.
  */
 export function getResponseTimeColor(
