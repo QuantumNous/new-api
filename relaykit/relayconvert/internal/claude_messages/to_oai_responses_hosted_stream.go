@@ -15,6 +15,10 @@ import (
 // until content_block_stop and only then starts the Responses output item.
 type ClaudeHostedStreamBridge struct {
 	pending map[int]*claudeHostedStreamCall
+	// awaitingResult holds started calls per Responses output type in stream
+	// order, so a result block without tool_use_id pairs with the earliest
+	// call of its type that has no result yet.
+	awaitingResult map[string][]string
 }
 
 type claudeHostedStreamCall struct {
@@ -28,7 +32,10 @@ type claudeHostedStreamCall struct {
 }
 
 func NewClaudeHostedStreamBridge() *ClaudeHostedStreamBridge {
-	return &ClaudeHostedStreamBridge{pending: make(map[int]*claudeHostedStreamCall)}
+	return &ClaudeHostedStreamBridge{
+		pending:        make(map[int]*claudeHostedStreamCall),
+		awaitingResult: make(map[string][]string),
+	}
 }
 
 // Convert consumes provider-hosted stream frames and reports whether the frame
@@ -42,6 +49,9 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 	}
 	if b.pending == nil {
 		b.pending = make(map[int]*claudeHostedStreamCall)
+	}
+	if b.awaitingResult == nil {
+		b.awaitingResult = make(map[string][]string)
 	}
 	index := response.GetIndex()
 
@@ -65,7 +75,7 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 			}
 			pending := &claudeHostedStreamCall{
 				blockType:  blockType,
-				id:         block.Id,
+				id:         claudeHostedStreamCallID(state, block, index),
 				name:       block.Name,
 				serverName: block.ServerName,
 				caller:     append([]byte(nil), block.Caller...),
@@ -96,9 +106,18 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 					return nil, true, fmt.Errorf("marshal Claude hosted-tool result: %w", err)
 				}
 			}
+			resultID := strings.TrimSpace(block.ToolUseId)
+			if resultID != "" {
+				b.removeAwaitingHostedCall(outputType, resultID)
+			} else {
+				resultID = b.takeAwaitingHostedCall(outputType)
+				if resultID == "" {
+					return nil, true, fmt.Errorf("Claude hosted-tool result has no tool_use_id and no pending %s call", outputType)
+				}
+			}
 			events, err := state.CompleteHostedTool(oaichat.HostedToolStreamResult{
 				Type:      outputType,
-				ID:        block.ToolUseId,
+				ID:        resultID,
 				Result:    result,
 				ErrorCode: claudeHostedResultErrorCode(block.Content, block.ErrorCode),
 				IsError:   block.IsError != nil && *block.IsError,
@@ -133,6 +152,12 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 		if err != nil {
 			return nil, true, err
 		}
+		if outputType == "web_search_call" {
+			trimmed := strings.TrimSpace(string(action))
+			if trimmed == "" || trimmed == "null" || strings.Join(strings.Fields(trimmed), "") == "{}" {
+				action = nil
+			}
+		}
 		events, err := state.StartHostedTool(oaichat.HostedToolStreamStart{
 			Type:        outputType,
 			ID:          pending.id,
@@ -141,9 +166,57 @@ func (b *ClaudeHostedStreamBridge) Convert(response *dto.ClaudeResponse, state *
 			Caller:      pending.caller,
 			ServerLabel: pending.serverName,
 		})
+		if err == nil {
+			b.awaitingResult[outputType] = append(b.awaitingResult[outputType], pending.id)
+		}
 		return events, true, err
 	default:
 		return nil, false, nil
+	}
+}
+
+func claudeHostedStreamCallID(state *oaichat.ChatToResponsesStreamState, block *dto.ClaudeMediaMessage, index int) string {
+	if id := strings.TrimSpace(block.Id); id != "" {
+		return id
+	}
+	responseID := ""
+	if state != nil {
+		responseID = strings.TrimSpace(state.ID)
+	}
+	if responseID == "" {
+		return fmt.Sprintf("srvtoolu_%d", index)
+	}
+	return fmt.Sprintf("srvtoolu_%s_%d", responseID, index)
+}
+
+func (b *ClaudeHostedStreamBridge) takeAwaitingHostedCall(outputType string) string {
+	ids := b.awaitingResult[outputType]
+	if len(ids) == 0 {
+		return ""
+	}
+	id := ids[0]
+	ids = ids[1:]
+	if len(ids) == 0 {
+		delete(b.awaitingResult, outputType)
+	} else {
+		b.awaitingResult[outputType] = ids
+	}
+	return id
+}
+
+func (b *ClaudeHostedStreamBridge) removeAwaitingHostedCall(outputType, id string) {
+	ids := b.awaitingResult[outputType]
+	for index := range ids {
+		if ids[index] != id {
+			continue
+		}
+		ids = append(ids[:index], ids[index+1:]...)
+		break
+	}
+	if len(ids) == 0 {
+		delete(b.awaitingResult, outputType)
+	} else {
+		b.awaitingResult[outputType] = ids
 	}
 }
 

@@ -165,11 +165,13 @@ func (s *ChatToResponsesStreamState) StartHostedTool(start HostedToolStreamStart
 	}
 	switch start.Type {
 	case "web_search_call":
-		action, err := dto.NormalizeResponsesWebSearchAction(start.Action)
-		if err != nil {
-			return nil, err
+		if len(start.Action) > 0 {
+			action, err := dto.NormalizeResponsesWebSearchAction(start.Action)
+			if err != nil {
+				return nil, err
+			}
+			tool.Output.Action = action
 		}
-		tool.Output.Action = action
 	case "code_interpreter_call":
 		return nil, fmt.Errorf("cannot map provider code execution to Responses code_interpreter_call without a container_id")
 	case "mcp_call":
