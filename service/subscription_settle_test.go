@@ -270,3 +270,44 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
+
+func TestBillingSessionCancelsSubscriptionEligibilityRead(t *testing.T) {
+	database := useProviderPluginDatabase(t)
+	require.NoError(t, database.AutoMigrate(&model.UserSubscription{}))
+	t.Cleanup(func() { require.NoError(t, database.Migrator().DropTable(&model.UserSubscription{})) })
+	db, err := database.DB()
+	require.NoError(t, err)
+
+	oldLimit := db.Stats().MaxOpenConnections
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.SetMaxOpenConns(oldLimit) })
+	conn, err := db.Conn(context.Background())
+	require.NoError(t, err)
+	defer conn.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newBillingTestContext(t)
+	c.Request = c.Request.WithContext(ctx)
+	info := &relaycommon.RelayInfo{
+		UserId:      42,
+		UserSetting: dto.UserSetting{BillingPreference: "subscription_first"},
+	}
+	waitCount := db.Stats().WaitCount
+	result := make(chan *types.NewAPIError, 1)
+	go func() {
+		_, apiErr := NewBillingSession(c, info, 1)
+		result <- apiErr
+	}()
+	require.Eventually(t, func() bool { return db.Stats().WaitCount > waitCount }, time.Second, time.Millisecond)
+	cancel()
+
+	select {
+	case apiErr := <-result:
+		require.ErrorIs(t, apiErr, context.Canceled)
+	case <-time.After(time.Second):
+		require.NoError(t, conn.Close())
+		<-result
+		t.Fatal("billing read still waits for the database connection after cancellation")
+	}
+}
