@@ -305,11 +305,13 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	properties := Properties{}
 	privateData := TaskPrivateData{}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
-		// A New API channel may rotate between several gateway tokens, so the
-		// task keeps the key that submitted it and polls with the same identity.
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeNewAPI {
+		// A multi-key channel (for example a New API channel rotating several
+		// gateway tokens) polls with the key that submitted the task. A single-key
+		// channel polls with its own key, so the task row keeps no copy of it.
+		if relayInfo.ChannelMeta.ChannelIsMultiKey &&
+			(relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
+				relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
+				relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeNewAPI) {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}
 		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeTaskPlugin {
