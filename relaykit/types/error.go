@@ -101,6 +101,7 @@ type NewAPIError struct {
 	clientDetail   *OpenAIError
 	StatusCode     int
 	Metadata       json.RawMessage
+	retryAfter     string
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -123,6 +124,15 @@ func (e *NewAPIError) GetErrorType() ErrorType {
 		return ""
 	}
 	return e.errorType
+}
+
+// GetRetryAfter returns the server-directed Retry-After value, if one was
+// provided when the error was created.
+func (e *NewAPIError) GetRetryAfter() string {
+	if e == nil {
+		return ""
+	}
+	return e.retryAfter
 }
 
 func (e *NewAPIError) Error() string {
@@ -484,6 +494,15 @@ func ErrOptionWithNoRecordErrorLog() NewAPIErrorOptions {
 func ErrOptionWithStatusCode(statusCode int) NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.StatusCode = statusCode
+	}
+}
+
+// ErrOptionWithRetryAfter carries a Retry-After header value from an HTTP
+// response into transports that render the error without HTTP headers, such as
+// Responses WebSocket error events.
+func ErrOptionWithRetryAfter(retryAfter string) NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.retryAfter = retryAfter
 	}
 }
 

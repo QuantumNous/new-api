@@ -104,7 +104,14 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 			Error *types.OpenAIError `json:"error"`
 		}
 		if common.Unmarshal(response.body.Bytes(), &body) == nil && body.Error != nil {
-			return types.WithOpenAIError(*body.Error, response.status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+			ops := []types.NewAPIErrorOptions{
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithNoRecordErrorLog(),
+			}
+			if retryAfter := response.header.Get("Retry-After"); retryAfter != "" {
+				ops = append(ops, types.ErrOptionWithRetryAfter(retryAfter))
+			}
+			return types.WithOpenAIError(*body.Error, response.status, ops...)
 		}
 		// A rejection without an OpenAI error body keeps its HTTP status text.
 		return types.NewErrorWithStatusCode(errors.New(http.StatusText(response.status)), types.ErrorCodeInvalidRequest, response.status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
