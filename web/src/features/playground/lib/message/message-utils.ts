@@ -24,6 +24,7 @@ import type {
   MessageVersion,
   ChatCompletionMessage,
   ContentPart,
+  MessageImage,
 } from '../../types'
 
 /**
@@ -76,13 +77,15 @@ export function updateCurrentVersionContent(
  */
 export function createUserMessage(
   content: string,
-  createdAt: number = Date.now()
+  createdAt: number = Date.now(),
+  images: MessageImage[] = []
 ): Message {
   return {
     key: nanoid(),
     from: MESSAGE_ROLES.USER,
     versions: [createMessageVersion(content)],
     createdAt,
+    ...(images.length > 0 ? { images } : {}),
   }
 }
 
@@ -120,10 +123,14 @@ export function buildMessageContent(
   }
 
   const parts: ContentPart[] = [
-    {
-      type: 'text',
-      text: text || '',
-    },
+    ...(text.trim()
+      ? [
+          {
+            type: 'text' as const,
+            text,
+          },
+        ]
+      : []),
     ...validImages.map((url) => ({
       type: 'image_url' as const,
       image_url: { url: url.trim() },
@@ -154,9 +161,10 @@ export function getTextContent(content: string | ContentPart[]): string {
  */
 export function formatMessageForAPI(message: Message): ChatCompletionMessage {
   const currentVersion = getCurrentVersion(message)
+  const imageUrls = (message.images ?? []).map((image) => image.dataUrl)
   return {
     role: message.from,
-    content: currentVersion.content,
+    content: buildMessageContent(currentVersion.content, imageUrls),
   }
 }
 

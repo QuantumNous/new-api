@@ -117,6 +117,19 @@ export function PlaygroundMessageContent({
         </Reasoning>
       )}
 
+      {message.images && message.images.length > 0 && (
+        <div className='mb-2 flex flex-wrap gap-2'>
+          {message.images.map((image) => (
+            <img
+              alt={image.name ?? 'image'}
+              className='border-border size-28 rounded-lg border object-cover'
+              key={image.id}
+              src={image.dataUrl}
+            />
+          ))}
+        </div>
+      )}
+
       {showLoader && (
         <div className='flex items-center gap-2 py-2'>
           <Loader />

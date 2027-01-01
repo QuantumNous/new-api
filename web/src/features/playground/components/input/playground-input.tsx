@@ -18,27 +18,37 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   PromptInput,
+  PromptInputAttachment,
+  PromptInputAttachments,
   PromptInputFooter,
+  PromptInputHeader,
   PromptInputTextarea,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
 
-import { getSubmittableInputText } from '../../lib'
+import {
+  MAX_PLAYGROUND_IMAGE_BYTES,
+  MAX_PLAYGROUND_IMAGE_FILES,
+  getSubmittableInputText,
+  toMessageImages,
+} from '../../lib'
 import type {
   ModelOption,
   GroupOption,
   ParameterEnabled,
   PlaygroundConfig,
+  MessageImage,
 } from '../../types'
 import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
 
 interface PlaygroundInputProps {
   config: PlaygroundConfig
-  onSubmit: (text: string) => void
+  onSubmit: (text: string, images?: MessageImage[]) => void
   onStop?: () => void
   disabled?: boolean
   isGenerating?: boolean
@@ -85,20 +95,37 @@ export function PlaygroundInput({
   const [text, setText] = useState('')
 
   const handleSubmit = (message: PromptInputMessage) => {
-    const submittableText = getSubmittableInputText(message, disabled)
+    const images = toMessageImages(message.files)
+    const submittableText = getSubmittableInputText(
+      message,
+      disabled,
+      images.length > 0
+    )
 
-    if (!submittableText) return
-    onSubmit(submittableText)
+    if (submittableText === null) return
+
+    onSubmit(submittableText, images)
     setText('')
   }
 
   return (
     <div className='grid shrink-0 gap-4 px-1 md:pb-4'>
       <PromptInput
+        accept='image/*'
         className='relative'
+        maxFiles={MAX_PLAYGROUND_IMAGE_FILES}
+        maxFileSize={MAX_PLAYGROUND_IMAGE_BYTES}
+        multiple
+        onError={(error) => toast.error(error.message)}
         groupClassName='bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
         onSubmit={handleSubmit}
       >
+        <PromptInputHeader className='empty:hidden px-3 pt-3'>
+          <PromptInputAttachments>
+            {(attachment) => <PromptInputAttachment data={attachment} />}
+          </PromptInputAttachments>
+        </PromptInputHeader>
+
         <PromptInputTextarea
           autoComplete='off'
           autoCorrect='off'

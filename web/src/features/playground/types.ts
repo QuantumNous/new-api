@@ -28,10 +28,19 @@ export interface MessageVersion {
   content: string
 }
 
+export interface MessageImage {
+  id: string
+  name?: string
+  mediaType?: string
+  /** data URL (data:image/...;base64,...) —— 只驻留内存，不写 localStorage */
+  dataUrl: string
+}
+
 export interface Message {
   key: string
   from: MessageRole
   versions: MessageVersion[]
+  images?: MessageImage[]
   createdAt?: number
   startedAt?: number
   completedAt?: number
