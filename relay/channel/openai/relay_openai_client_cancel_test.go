@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	appcommon "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,6 +51,17 @@ func TestOpenaiHandlerClientCancelDuringBodyReadIsNotRetried(t *testing.T) {
 	_, apiErr := OpenaiHandler(c, &common.RelayInfo{ChannelMeta: &common.ChannelMeta{}}, resp)
 	require.NotNil(t, apiErr)
 	assert.Equal(t, types.ErrorCodeReadResponseBodyFailed, apiErr.GetErrorCode())
+
+	prevEnabled := appcommon.AutomaticDisableChannelEnabled
+	prevRanges := operation_setting.AutomaticDisableStatusCodeRanges
+	appcommon.AutomaticDisableChannelEnabled = true
+	operation_setting.AutomaticDisableStatusCodeRanges = []operation_setting.StatusCodeRange{{Start: http.StatusInternalServerError, End: http.StatusInternalServerError}}
+	t.Cleanup(func() {
+		appcommon.AutomaticDisableChannelEnabled = prevEnabled
+		operation_setting.AutomaticDisableStatusCodeRanges = prevRanges
+	})
+	// Baseline: the unmarked 500 would disable the channel.
+	assert.True(t, service.ShouldDisableChannel(apiErr))
 
 	apiErr = service.SkipRetryOnClientCancel(c, apiErr)
 	assert.True(t, types.IsSkipRetryError(apiErr))
