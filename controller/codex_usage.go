@@ -132,10 +132,12 @@ func fetchCodexChannelWhamData(
 
 			encoded, encErr := common.Marshal(oauthKey)
 			if encErr == nil {
-				if model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error == nil {
-					model.BumpSyncTopic(model.SyncTopicChannels)
+				if encrypted, encErr := common.EncryptChannelKey(string(encoded)); encErr == nil {
+					if model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", encrypted).Error == nil {
+						model.BumpSyncTopic(model.SyncTopicChannels)
+					}
+					model.InitChannelCache()
 				}
-				model.InitChannelCache()
 			}
 
 			ctx2, cancel2 := context.WithTimeout(c.Request.Context(), 15*time.Second)

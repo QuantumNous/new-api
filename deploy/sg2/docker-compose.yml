@@ -23,7 +23,7 @@ services:
     stop_grace_period: 3m
     command: --log-dir /app/logs
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./data:/data
       - ./logs:/app/logs
@@ -37,8 +37,8 @@ services:
       - SESSION_SECRET=${SESSION_SECRET}
       - CRYPTO_SECRET=${CRYPTO_SECRET}
       - SETUP_TOKEN=${SETUP_TOKEN}
-      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-false}
-      # - SESSION_COOKIE_TRUSTED_URL=https://example.com
+      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-true}
+      - SESSION_COOKIE_TRUSTED_URL=${SESSION_COOKIE_TRUSTED_URL:-}
     depends_on:
       - redis
       - postgres

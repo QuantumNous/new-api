@@ -452,9 +452,12 @@ func GetChannelsByTag(tag string, idSort bool, selectAll bool, sortOptions ...Ch
 }
 
 func ApplyChannelSearchFilter(query *gorm.DB, keyword, model string, tagMode bool) *gorm.DB {
-	condition := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR base_url LIKE ?) AND models LIKE ?"
+	// The key column is encrypted at rest, so match the plaintext keyword against
+	// both its legacy plaintext form and its (deterministic) encrypted form.
+	encryptedKeyword, _ := common.EncryptChannelKey(keyword)
+	condition := "(id = ? OR name LIKE ? OR (" + commonKeyCol + " = ? OR " + commonKeyCol + " = ?) OR base_url LIKE ?) AND models LIKE ?"
 	pattern := "%" + keyword + "%"
-	matches := query.Session(&gorm.Session{}).Where(condition, common.String2Int(keyword), pattern, keyword, pattern, "%"+model+"%")
+	matches := query.Session(&gorm.Session{}).Where(condition, common.String2Int(keyword), pattern, keyword, encryptedKeyword, pattern, "%"+model+"%")
 	if !tagMode {
 		return matches
 	}

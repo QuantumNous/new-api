@@ -135,7 +135,14 @@ hardening items — no Critical/High flaws were identified.
 
 ## Self-hosting: are my LLM provider API keys safe?
 
-**In transit and in the UI: yes. At rest in the database: not encrypted.**
+> **Updated:** channel keys are now encrypted at rest (see
+> [Fixes Implemented](#fixes-implemented)). New and updated keys are stored as
+> AES-256-GCM ciphertext; only legacy rows written before this change remain
+> plaintext until their next write. Encryption derives from `CRYPTO_SECRET`
+> (falling back to `SESSION_SECRET`), so preserving that secret across restarts
+> and nodes is essential or encrypted keys become undecryptable.
+
+**In transit and in the UI: yes. At rest in the database: now encrypted for new writes.**
 
 Protected:
 - Keys are masked in the admin UI/API responses; full values need root role + a
@@ -146,26 +153,23 @@ Protected:
   cannot redirect them to another host.
 
 Not protected:
-- Keys are plaintext in `channels.key` (`model/channel.go:31`) — no at-rest
-  encryption. A DB dump, backup file, SQL injection read, or compromised host
-  exposes every key at once.
+- Legacy channel keys written before this change remain plaintext in
+  `channels.key` until their next write. New/updated keys are encrypted at rest.
 - First-run setup is unauthenticated (`controller/setup.go`) — whoever reaches a
-  fresh instance first becomes root.
+  fresh instance first becomes root (mitigate with `SETUP_TOKEN`).
 - Default DB/Redis passwords in `docker-compose.yml` are `123456`.
 
 Deployment checklist:
-1. Finish `/setup` immediately, on localhost, before exposing the port publicly.
+1. Finish `/setup` immediately, on localhost, before exposing the port publicly
+   (or set `SETUP_TOKEN`).
 2. Set strong, unique DB/Redis/MySQL passwords — don't use the committed defaults.
-3. Set a stable, high-entropy `SESSION_SECRET` (and `CRYPTO_SECRET`).
+3. Set a stable, high-entropy `SESSION_SECRET` (and `CRYPTO_SECRET`), and preserve
+   it across restarts/nodes — it is the channel-key encryption key.
 4. Keep `DEBUG=false` in production.
 5. Use HTTPS + `SESSION_COOKIE_SECURE=true`.
 6. Restrict DB access (private network, no public port) and encrypt disk/backups —
-   since keys are plaintext at rest, the DB files and backups are the crown jewels.
+   the DB files and backups are still the crown jewels.
 7. Firewall/allowlist the gateway if public admin access isn't required.
-
-If DB/backup protection can't be guaranteed, treat plaintext-at-rest (M3) as the
-primary residual risk and apply at-rest encryption before storing very sensitive
-keys.
 
 ---
 

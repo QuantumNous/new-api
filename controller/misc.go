@@ -378,6 +378,13 @@ func ResetPassword(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// Also confirm the password can actually be stored before consuming the
+	// token: the bcrypt storage mode rejects passwords over 72 bytes, and a
+	// rejected password must leave the reset link reusable.
+	if _, err := common.HashAccountPassword(req.NewPassword); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return

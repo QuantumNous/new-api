@@ -53,6 +53,25 @@ func registerModelTestPlugin(t *testing.T, source, key string) {
 	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(key) })
 }
 
+// TestChannelKeyStoredEncryptedAtRest guards the encryption-at-rest contract:
+// the raw key column must hold ciphertext (so a DB dump does not expose the
+// credential), while the ORM transparently decrypts it back to plaintext.
+func TestChannelKeyStoredEncryptedAtRest(t *testing.T) {
+	truncateTables(t)
+	const plain = "sk-plaintext-key-123"
+	channel := Channel{Id: 990001, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "enc-at-rest", Key: common.EncryptedString(plain), Models: "m", Group: "default"}
+	require.NoError(t, channel.Insert())
+
+	var raw string
+	require.NoError(t, DB.Raw("SELECT "+commonKeyCol+" FROM channels WHERE id = ?", channel.Id).Scan(&raw).Error)
+	require.NotEqual(t, plain, raw, "the raw key column must not store the plaintext key")
+	assert.True(t, strings.HasPrefix(raw, "enc:v1:"), "the raw key column must be encrypted")
+
+	loaded, err := GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, plain, string(loaded.Key))
+}
+
 func TestUpdateAuthFlowPayloadSwapsOnlyTheExpectedPayload(t *testing.T) {
 	truncateTables(t)
 	match := AuthFlowMatch{Purpose: AuthFlowPurposePluginLogin, Provider: "plugin", UserId: 1, SessionId: "session"}

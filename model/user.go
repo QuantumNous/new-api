@@ -851,6 +851,8 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		"aff_quota",
 		"aff_history",
 		"auth_version",
+		"password_failed_attempts",
+		"password_locked_until",
 	).Updates(newUser).Error; err != nil {
 		return err
 	}
@@ -1090,11 +1092,15 @@ func (user *User) ValidateAndFill() (err error) {
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
 	}
 	if user.Password == "" {
+		// Passwordless (e.g. OAuth-only) account: equalize timing like the
+		// unknown-account path so login timing does not reveal its existence.
+		common.ValidatePasswordWithDummyHash(password)
 		return ErrInvalidCredentials
 	}
 	// Per-account brute-force protection: reject password login while the
 	// account is locked out without extending the lockout.
 	if user.PasswordLoginLocked() {
+		common.ValidatePasswordWithDummyHash(password)
 		return ErrInvalidCredentials
 	}
 	okay := common.ValidatePasswordAndHash(password, user.Password)
