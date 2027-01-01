@@ -17,6 +17,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +27,7 @@ import (
 
 func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
 	server := httptest.NewServer(nil)
 	server.Close()
 	address := strings.TrimPrefix(server.URL, "http://")
@@ -110,6 +113,42 @@ func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFetchCustomOAuthDiscoveryRespectsSSRFProtection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+
+	discovery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/authorize"}`))
+	}))
+	t.Cleanup(discovery.Close)
+
+	fetchSetting := system_setting.GetFetchSetting()
+	saved := *fetchSetting
+	t.Cleanup(func() { *fetchSetting = saved })
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(discovery.URL, "http://"))
+	require.NoError(t, err)
+	fetchSetting.AllowedPorts = []string{port}
+
+	request := func() string {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/custom-oauth-provider/discovery",
+			strings.NewReader(fmt.Sprintf(`{"well_known_url":%q}`, discovery.URL+"/.well-known/openid-configuration")))
+		c.Request.Header.Set("Content-Type", "application/json")
+		FetchCustomOAuthDiscovery(c)
+		return rec.Body.String()
+	}
+
+	fetchSetting.EnableSSRFProtection = true
+	fetchSetting.AllowPrivateIp = false
+	assert.Contains(t, request(), "Unable to connect to OIDC server")
+
+	fetchSetting.AllowPrivateIp = true
+	body := request()
+	assert.Contains(t, body, `"success":true`)
+	assert.Contains(t, body, "issuer.example")
 }
 
 func TestStoredFailureHidesEndpointsInEveryRepresentation(t *testing.T) {
