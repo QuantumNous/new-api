@@ -69,7 +69,11 @@ import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import dayjs from '@/lib/dayjs'
-import { formatDateTimeStr, formatTimestampToDate } from '@/lib/format'
+import {
+  formatDateTimeStr,
+  formatDurationSeconds,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { createServerError, getServerMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -78,6 +82,7 @@ import {
   resetCodexUsage,
   type CodexResetCreditsResponse,
 } from '../../api'
+import { getBalanceWindowTone } from '../../lib/channel-balance'
 
 type CodexRateLimitWindow = {
   used_percent?: number
@@ -178,29 +183,6 @@ function formatIsoTimestamp(value: unknown): string {
     return value
   }
   return formatDateTimeStr(d.toDate())
-}
-
-function formatDurationSeconds(
-  seconds: unknown,
-  t: (key: string) => string
-): string {
-  const s = Number(seconds)
-  if (!Number.isFinite(s) || s <= 0) {
-    return '-'
-  }
-
-  const total = Math.floor(s)
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const secs = total % 60
-
-  if (hours > 0) {
-    return `${hours}${t('h')} ${minutes}${t('m')}`
-  }
-  if (minutes > 0) {
-    return `${minutes}${t('m')} ${secs}${t('s')}`
-  }
-  return `${secs}${t('s')}`
 }
 
 function formatTimeLeftUntil(
@@ -383,13 +365,7 @@ function getResetCreditStatusBadge(
 
 function windowLabel(windowData?: CodexRateLimitWindow | null) {
   const percent = clampPercent(windowData?.used_percent)
-  let variant: StatusBadgeProps['variant'] = 'info'
-  if (percent >= 95) {
-    variant = 'danger'
-  } else if (percent >= 80) {
-    variant = 'warning'
-  }
-  return { percent, variant }
+  return { percent, variant: getBalanceWindowTone(percent) }
 }
 
 function getUsageStatusBadge(
@@ -472,7 +448,7 @@ function RateLimitWindow(props: RateLimitWindowProps) {
             <div
               className={cn(
                 'text-xl leading-none font-semibold tabular-nums',
-                percentTextClassName[variant ?? 'neutral']
+                percentTextClassName[variant]
               )}
             >
               {hasData ? `${percent}%` : '-'}

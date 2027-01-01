@@ -57,14 +57,34 @@ export function formatChannelBalanceAmount(
   }
 }
 
+/** One window's used percent, rounded; null without a positive limit. */
+export function getBalanceWindowPercent(
+  window: ChannelBalanceWindow | null | undefined
+): number | null {
+  if (!window || !(window.limit > 0)) return null
+  return Math.round((window.used / window.limit) * 100)
+}
+
+export type BalanceWindowTone = 'neutral' | 'info' | 'warning' | 'danger'
+
+/** Tone by used percent: danger from 95, warning from 80, info below. */
+export function getBalanceWindowTone(
+  percent: number | null
+): BalanceWindowTone {
+  if (percent === null) return 'neutral'
+  if (percent >= 95) return 'danger'
+  if (percent >= 80) return 'warning'
+  return 'info'
+}
+
 /** How full the fullest window is, in percent; null without a limit. */
 export function getChannelBalanceUsedPercent(
   windows: ChannelBalanceWindow[] | null | undefined
 ): number | null {
   let percent: number | null = null
   for (const window of windows ?? []) {
-    if (!(window.limit > 0)) continue
-    const used = Math.round((window.used / window.limit) * 100)
+    const used = getBalanceWindowPercent(window)
+    if (used === null) continue
     percent = Math.max(percent ?? 0, used)
   }
   return percent

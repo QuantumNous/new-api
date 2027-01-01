@@ -279,6 +279,32 @@ export function formatUseTime(seconds: number): string {
 }
 
 /**
+ * Format seconds as `Xh Ym`, `Xm Ys` or `Xs`, with unit labels from `t`.
+ * `-` for anything that is not a positive number.
+ */
+export function formatDurationSeconds(
+  seconds: number | null | undefined,
+  t: (key: string) => string
+): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) {
+    return '-'
+  }
+
+  const total = Math.floor(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+
+  if (hours > 0) {
+    return `${hours}${t('h')} ${minutes}${t('m')}`
+  }
+  if (minutes > 0) {
+    return `${minutes}${t('m')} ${secs}${t('s')}`
+  }
+  return `${secs}${t('s')}`
+}
+
+/**
  * Format timestamp to date input value (YYYY-MM-DDTHH:mm)
  */
 export function formatTimestampForInput(timestamp: number): string {
