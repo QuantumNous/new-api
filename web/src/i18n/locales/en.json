@@ -785,7 +785,7 @@
     "Auth value is required": "Auth value is required",
     "auth.resetPasswordConfirm.backToLogin": "Return to login",
     "auth.resetPasswordConfirm.confirm": "Confirm reset password",
-    "auth.resetPasswordConfirm.description": "Confirm the reset request to generate a new password.",
+    "auth.resetPasswordConfirm.description": "Enter and confirm a new password.",
     "auth.resetPasswordConfirm.retry": "Retry ({{seconds}}s)",
     "auth.resetPasswordConfirm.success": "Your password has been reset successfully",
     "Authentication": "Authentication",

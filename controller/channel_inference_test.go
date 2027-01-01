@@ -144,7 +144,7 @@ func TestVLLMStatusLive(t *testing.T) {
 	}
 	service.InitHttpClient()
 	status, err := fetchInferenceStatus(context.Background(), &model.Channel{
-		Type: constant.ChannelTypeVLLM, BaseURL: &base, Key: os.Getenv("NEW_API_VLLM_TEST_KEY"),
+		Type: constant.ChannelTypeVLLM, BaseURL: &base, Key: common.EncryptedString(os.Getenv("NEW_API_VLLM_TEST_KEY")),
 	})
 	require.NoError(t, err)
 	for path, endpoint := range status.Endpoints {

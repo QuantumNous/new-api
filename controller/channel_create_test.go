@@ -99,7 +99,7 @@ func TestAddChannelReturnsCreatedIDs(t *testing.T) {
 				_, err := model.BatchDeleteChannels(ids)
 				require.NoError(t, err)
 			})
-			channel := &model.Channel{Name: name, Type: tc.channelType, Key: tc.key, Models: "test-model", Group: "default", OtherSettings: tc.settings}
+			channel := &model.Channel{Name: name, Type: tc.channelType, Key: common.EncryptedString(tc.key), Models: "test-model", Group: "default", OtherSettings: tc.settings}
 			if channel.Type == 0 {
 				channel.Type = constant.ChannelTypeOpenAI
 			}
@@ -134,7 +134,7 @@ func TestAddChannelReturnsCreatedIDs(t *testing.T) {
 			for i, channel := range created {
 				assert.Positive(t, result.Data.IDs[i])
 				assert.Equal(t, channel.Id, result.Data.IDs[i])
-				assert.Equal(t, tc.wantKeys[i], channel.Key)
+				assert.Equal(t, tc.wantKeys[i], string(channel.Key))
 				assert.Equal(t, tc.mode == "multi_to_single", channel.ChannelInfo.IsMultiKey)
 			}
 			require.NotNil(t, result.Data.Results, "empty creations must return an empty results array")
@@ -173,7 +173,7 @@ func TestAddChannelInvalidVertexBatchDoesNotReturnResults(t *testing.T) {
 		for _, key := range []string{"[]", `["", "  "]`, "[{"} {
 			t.Run(mode+"/"+key, func(t *testing.T) {
 				request, err := common.Marshal(AddChannelRequest{Mode: mode, Channel: &model.Channel{
-					Name: "invalid-vertex-array", Type: constant.ChannelTypeVertexAi, Key: key,
+					Name: "invalid-vertex-array", Type: constant.ChannelTypeVertexAi, Key: common.EncryptedString(key),
 					Models: "test-model", Group: "default", Other: `{"default":"us-central1"}`,
 				}})
 				require.NoError(t, err)
@@ -209,7 +209,7 @@ func TestAddChannelRollbackDoesNotReturnIDs(t *testing.T) {
 	}
 	keys[50] = keys[0]
 	request, err := common.Marshal(AddChannelRequest{Mode: "batch", Channel: &model.Channel{
-		Name: "created-id-rollback", Type: 1, Key: strings.Join(keys, "\n"), Models: "test-model", Group: "default",
+		Name: "created-id-rollback", Type: 1, Key: common.EncryptedString(strings.Join(keys, "\n")), Models: "test-model", Group: "default",
 	}})
 	require.NoError(t, err)
 	response := postAddChannel(t, rootID, common.RoleRootUser, string(request))
@@ -245,7 +245,7 @@ func TestAddChannelPanicRollsBackWithoutSuccess(t *testing.T) {
 		keys[i] = fmt.Sprintf("sk-create-panic-%02d", i)
 	}
 	request, err := common.Marshal(AddChannelRequest{Mode: "batch", Channel: &model.Channel{
-		Name: "created-id-panic", Type: 1, Key: strings.Join(keys, "\n"), Models: "test-model", Group: "default",
+		Name: "created-id-panic", Type: 1, Key: common.EncryptedString(strings.Join(keys, "\n")), Models: "test-model", Group: "default",
 	}})
 	require.NoError(t, err)
 	require.PanicsWithValue(t, "second channel chunk failed", func() {

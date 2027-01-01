@@ -785,7 +785,7 @@
     "Auth value is required": "认证值不能为空",
     "auth.resetPasswordConfirm.backToLogin": "返回登录",
     "auth.resetPasswordConfirm.confirm": "确认重置密码",
-    "auth.resetPasswordConfirm.description": "确认重置请求以生成新密码。",
+    "auth.resetPasswordConfirm.description": "输入并确认新密码。",
     "auth.resetPasswordConfirm.retry": "重试 ({{seconds}}s)",
     "auth.resetPasswordConfirm.success": "您的密码已成功重置",
     "Authentication": "身份验证",

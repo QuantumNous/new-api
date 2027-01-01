@@ -113,7 +113,19 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			return nil, err
 		}
 		if len(updates) > 0 {
-			result := DB.Model(&Channel{}).Where("id = ?", channelID).Where(map[string]any{"key": stored}).Updates(updates)
+			// The optimistic-lock comparison must match the raw stored key. The
+			// in-memory value is always decrypted, so match either its encrypted
+			// form or the legacy plaintext form (which is re-encrypted on its
+			// next write). A concurrent direct write of a different key matches
+			// neither and is detected.
+			encryptedStored, err := common.EncryptChannelKey(string(stored))
+			if err != nil {
+				return nil, err
+			}
+			result := DB.Model(&Channel{}).
+				Where("id = ?", channelID).
+				Where("key IN (?, ?)", encryptedStored, string(stored)).
+				Updates(updates)
 			if result.Error != nil {
 				return nil, result.Error
 			}
@@ -156,7 +168,7 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			channelSyncLock.Unlock()
 		}
 	} else if keyChanged {
-		CacheUpdateChannelKey(channelID, channel.Key)
+		CacheUpdateChannelKey(channelID, string(channel.Key))
 	}
 	if statusChanged {
 		CacheUpdateChannelStatus(channelID, channel.Status)
@@ -243,7 +255,7 @@ func CacheUpdateChannelKey(id int, key string) {
 		return
 	}
 	updated := *cached
-	updated.Key = key
+	updated.Key = common.EncryptedString(key)
 	updated.Keys = nil
 	updated.Keys = updated.GetKeys()
 	channelsIDM[id] = &updated
@@ -331,7 +343,7 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 	}
 	defer BumpSyncTopic(SyncTopicChannels)
 	if keyChanged {
-		CacheUpdateChannelKey(channelID, channel.Key)
+		CacheUpdateChannelKey(channelID, string(channel.Key))
 	}
 	if common.MemoryCacheEnabled && (statusChanged || infoChanged || otherChanged) {
 		channelSyncLock.Lock()
@@ -390,7 +402,7 @@ func SetScheduledChannelKeyStatus(channel *Channel, keyIndex, status int, reason
 		return false
 	}
 	channel.Keys = nil
-	keys := []string{channel.Key}
+	keys := []string{string(channel.Key)}
 	if channel.ChannelInfo.IsMultiKey {
 		keys = channel.GetKeys()
 	}

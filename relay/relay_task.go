@@ -652,12 +652,12 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		ChannelType:     channelModel.Type,
 		ChannelId:       channelModel.Id,
 		ChannelBaseUrl:  baseURL,
-		ApiKey:          channelModel.Key,
+		ApiKey:          string(channelModel.Key),
 		ChannelSetting:  channelModel.GetSetting(),
 		HeadersOverride: channelModel.GetHeaderOverride(),
 	}})
 
-	resp, err := adaptor.FetchTask(baseURL, channelModel.Key, task, proxy)
+	resp, err := adaptor.FetchTask(baseURL, string(channelModel.Key), task, proxy)
 	if err != nil || resp == nil {
 		return nil
 	}

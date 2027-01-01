@@ -785,7 +785,7 @@
     "Auth value is required": "La valeur auth est requise",
     "auth.resetPasswordConfirm.backToLogin": "Retour à la connexion",
     "auth.resetPasswordConfirm.confirm": "Confirmer la réinitialisation du mot de passe",
-    "auth.resetPasswordConfirm.description": "Confirmez la demande de réinitialisation pour générer un nouveau mot de passe.",
+    "auth.resetPasswordConfirm.description": "Saisissez et confirmez un nouveau mot de passe.",
     "auth.resetPasswordConfirm.retry": "Réessayer ({{seconds}}s)",
     "auth.resetPasswordConfirm.success": "Votre mot de passe a été réinitialisé avec succès",
     "Authentication": "Authentification",

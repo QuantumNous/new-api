@@ -785,7 +785,7 @@
     "Auth value is required": "認証値は必須です",
     "auth.resetPasswordConfirm.backToLogin": "ログインに戻る",
     "auth.resetPasswordConfirm.confirm": "パスワードリセットを確認",
-    "auth.resetPasswordConfirm.description": "新しいパスワードを生成するには、リセット要求を確認してください。",
+    "auth.resetPasswordConfirm.description": "新しいパスワードを入力して確認してください。",
     "auth.resetPasswordConfirm.retry": "再試行 ({{seconds}}秒)",
     "auth.resetPasswordConfirm.success": "パスワードが正常にリセットされました",
     "Authentication": "認証",

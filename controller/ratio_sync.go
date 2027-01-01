@@ -21,6 +21,7 @@ import (
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/lo"
@@ -318,6 +319,16 @@ func FetchUpstreamRatios(c *gin.Context) {
 			uniqueName := chItem.Name
 			if chItem.ID != 0 {
 				uniqueName = fmt.Sprintf("%s(%d)", chItem.Name, chItem.ID)
+			}
+
+			// Reject upstream URLs that SSRF protection disallows (loopback,
+			// private, link-local addresses and disallowed ports) before dialing.
+			// The upstream URL is operator/request supplied here, so this is the
+			// only path that must apply the fetch SSRF policy. The rejection is
+			// surfaced as a generic message so it never leaks the host or port.
+			if err := service.ValidateSSRFProtectedFetchURL(fullURL); err != nil {
+				ch <- upstreamResult{Name: uniqueName, Err: "Network connection failed or server not responding"}
+				return
 			}
 
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(req.Timeout)*time.Second)

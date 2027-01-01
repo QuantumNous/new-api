@@ -394,7 +394,7 @@ func TestExactAccountEmailLookup(t *testing.T) {
 			previous := DB
 			DB = db
 			t.Cleanup(func() { DB = previous; assert.NoError(t, sqlDB.Close()) })
-			require.NoError(t, db.Exec("CREATE TEMPORARY TABLE users (id integer primary key, username varchar(20), email "+emailType+", password varchar(256), status integer, deleted_at timestamp null)").Error)
+			require.NoError(t, db.Exec("CREATE TEMPORARY TABLE users (id integer primary key, username varchar(20), email "+emailType+", password varchar(256), status integer, deleted_at timestamp null, password_failed_attempts integer, password_locked_until timestamp null)").Error)
 			password := "test-lookup-password"
 			hash, err := common.HashAccountPassword(password)
 			require.NoError(t, err)

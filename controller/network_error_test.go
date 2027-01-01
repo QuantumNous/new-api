@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +26,13 @@ import (
 
 func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 	require.NoError(t, i18n.Init())
+	// ratio sync applies the fetch SSRF policy; allow the loopback test server.
+	originalFetch := *system_setting.GetFetchSetting()
+	system_setting.GetFetchSetting().EnableSSRFProtection = true
+	system_setting.GetFetchSetting().AllowPrivateIp = true
+	system_setting.GetFetchSetting().AllowedPorts = []string{"1-65535"}
+	t.Cleanup(func() { *system_setting.GetFetchSetting() = originalFetch })
+
 	server := httptest.NewServer(nil)
 	server.Close()
 	address := strings.TrimPrefix(server.URL, "http://")

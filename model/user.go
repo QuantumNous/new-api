@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -112,6 +113,11 @@ type User struct {
 	LastLoginAt          int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 	AuthVersion          int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
 	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
+
+	// Password login throttling counters. These are written only on password
+	// login and never serialized to clients.
+	PasswordFailedAttempts int        `json:"-" gorm:"type:int;default:0;column:password_failed_attempts"`
+	PasswordLockedUntil    *time.Time `json:"-" gorm:"column:password_locked_until"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -1076,6 +1082,9 @@ func (user *User) ValidateAndFill() (err error) {
 	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {
+			// Equalize the response time for non-existent accounts so login
+			// timing cannot be used to enumerate usernames/emails.
+			common.ValidatePasswordWithDummyHash(password)
 			return ErrInvalidCredentials
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
@@ -1083,11 +1092,91 @@ func (user *User) ValidateAndFill() (err error) {
 	if user.Password == "" {
 		return ErrInvalidCredentials
 	}
-	okay := common.ValidatePasswordAndHash(password, user.Password)
-	if !okay || user.Status != common.UserStatusEnabled {
+	// Per-account brute-force protection: reject password login while the
+	// account is locked out without extending the lockout.
+	if user.PasswordLoginLocked() {
 		return ErrInvalidCredentials
 	}
+	okay := common.ValidatePasswordAndHash(password, user.Password)
+	if !okay || user.Status != common.UserStatusEnabled {
+		if !okay && user.Status == common.UserStatusEnabled {
+			if recordErr := user.RecordPasswordLoginFailure(); recordErr != nil {
+				common.SysError(common.LogText("failed to record password login failure for user %d: %v", user.Id, recordErr))
+			}
+		}
+		return ErrInvalidCredentials
+	}
+	if resetErr := user.ResetPasswordLoginFailures(); resetErr != nil {
+		common.SysError(common.LogText("failed to reset password login failures for user %d: %v", user.Id, resetErr))
+	}
 	return nil
+}
+
+// RecordPasswordLoginFailure increments the account's failed password count and
+// locks the account after common.MaxFailAttempts failures. The compare-and-set
+// update prevents lost updates under concurrency and does not extend an active
+// lockout. (OWASP ASVS V2.2.1)
+func (user *User) RecordPasswordLoginFailure() error {
+	if user.Id == 0 {
+		return nil
+	}
+	const maxUpdateRetries = 5
+	for range maxUpdateRetries {
+		var current User
+		if err := DB.Select("id", "password_failed_attempts", "password_locked_until").First(&current, user.Id).Error; err != nil {
+			return err
+		}
+		now := time.Now()
+		if current.PasswordLockedUntil != nil && now.Before(*current.PasswordLockedUntil) {
+			return nil // already locked; do not extend the lockout
+		}
+		nextAttempts := current.PasswordFailedAttempts + 1
+		nextLockedUntil := current.PasswordLockedUntil
+		if current.PasswordLockedUntil != nil {
+			// The previous lockout expired, so this failure starts a new window.
+			nextAttempts = 1
+			nextLockedUntil = nil
+		}
+		if nextAttempts >= common.MaxFailAttempts {
+			lockUntil := now.Add(time.Duration(common.LockoutDuration) * time.Second)
+			nextLockedUntil = &lockUntil
+		}
+		result := DB.Model(&User{}).
+			Where("id = ? AND password_failed_attempts = ? AND (password_locked_until IS NULL OR password_locked_until <= ?)", current.Id, current.PasswordFailedAttempts, now).
+			Updates(map[string]any{
+				"password_failed_attempts": nextAttempts,
+				"password_locked_until":    nextLockedUntil,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			continue
+		}
+		return nil
+	}
+	return errors.New("conflicting updates to the password failure count, please retry")
+}
+
+// PasswordLoginLocked reports whether the account is currently locked out from
+// password login.
+func (user *User) PasswordLoginLocked() bool {
+	if user.PasswordLockedUntil == nil {
+		return false
+	}
+	return time.Now().Before(*user.PasswordLockedUntil)
+}
+
+// ResetPasswordLoginFailures clears the failed password count after a successful
+// password login.
+func (user *User) ResetPasswordLoginFailures() error {
+	if user.Id == 0 {
+		return nil
+	}
+	return DB.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
+		"password_failed_attempts": 0,
+		"password_locked_until":    nil,
+	}).Error
 }
 
 func (user *User) FillUserById() error {

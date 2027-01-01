@@ -14,6 +14,15 @@
     />
 
     <meta name="theme-color" content="#fff" />
+    <!-- Content-Security-Policy. script-src keeps 'unsafe-inline'/'unsafe-eval'
+         because the theme boot script below is inline and the dev server's HMR
+         needs eval; tightening these (external script + nonce/hash) is a
+         follow-up. The policy still blocks object/embed, base-uri hijacking and
+         restricts form/frame/connect targets. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self' https:;"
+    />
     <!-- Resolve the theme before first paint so the page never flashes light
          and one-shot detectors (e.g. Dark Reader) see the real theme.
          Keep in sync with ThemeProvider and THEME_STORAGE_KEYS.mode. -->

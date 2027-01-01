@@ -212,7 +212,7 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 		if err != nil {
 			return err
 		}
-		channelName, storedKey = channel.Name, channel.Key
+		channelName, storedKey = channel.Name, string(channel.Key)
 		plugin, ok := PluginOfChannel(channel)
 		if !ok || plugin.Meta.Key != usedCredential.Plugin {
 			return fmt.Errorf("channel #%d is not bound to plugin %s", channelID, usedCredential.Plugin)
@@ -277,7 +277,7 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 			}
 			current, needsLogin = refreshed, result.Relogin
 			lines[index] = refreshed
-			channel.Key = strings.Join(lines, "\n")
+			channel.Key = common.EncryptedString(strings.Join(lines, "\n"))
 			if result.Relogin {
 				disabledForLogin = model.SetScheduledChannelKeyStatus(channel, index, common.ChannelStatusAutoDisabled, model.ChannelStatusReasonPluginNeedsLogin)
 			}
@@ -296,7 +296,7 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 			}
 		}
 		channelName = stored.Name
-		storedKey = stored.Key
+		storedKey = string(stored.Key)
 		if disabledForLogin {
 			disabledChannel = stored
 		}
@@ -483,13 +483,13 @@ func refreshedPluginCredential(stored jsplugin.Credential, result jsplugin.Crede
 // pluginCredentialKeyLines splits a channel key into its lines: the whole key
 // is the one line of a single-key channel. An empty key has none.
 func pluginCredentialKeyLines(channel *model.Channel) []string {
-	if strings.TrimSpace(channel.Key) == "" {
+	if strings.TrimSpace(string(channel.Key)) == "" {
 		return nil
 	}
 	if !channel.ChannelInfo.IsMultiKey {
-		return []string{channel.Key}
+		return []string{string(channel.Key)}
 	}
-	return strings.Split(strings.Trim(channel.Key, "\n"), "\n")
+	return strings.Split(strings.Trim(string(channel.Key), "\n"), "\n")
 }
 
 // locatePluginCredentialLine finds the stored line of a used credential: at
@@ -723,18 +723,18 @@ func keyCredentialCandidates(key string) []string {
 	if key == "" {
 		return nil
 	}
-	return append([]string{key}, (&model.Channel{Key: key}).GetKeys()...)
+	return append([]string{key}, (&model.Channel{Key: common.EncryptedString(key)}).GetKeys()...)
 }
 
 // DropPluginCredentials removes the credential lines from the key of a
 // channel copy, since a credential belongs to the channel its login stored it
 // on. A task plugin copy left without a key waits for a login.
 func DropPluginCredentials(channel *model.Channel) {
-	if !strings.Contains(channel.Key, jsplugin.CredentialType) {
+	if !strings.Contains(string(channel.Key), jsplugin.CredentialType) {
 		return
 	}
 	if !channel.ChannelInfo.IsMultiKey {
-		if _, ok := jsplugin.ParseCredential(channel.Key); ok {
+		if _, ok := jsplugin.ParseCredential(string(channel.Key)); ok {
 			channel.Key = ""
 		}
 	} else {
@@ -761,14 +761,14 @@ func DropPluginCredentials(channel *model.Channel) {
 		if len(kept) == len(keys) {
 			return
 		}
-		channel.Key = strings.Join(kept, "\n")
+		channel.Key = common.EncryptedString(strings.Join(kept, "\n"))
 		channel.Keys = nil
 		info.MultiKeySize = len(kept)
 		info.MultiKeyStatusList, info.MultiKeyDisabledReason, info.MultiKeyDisabledTime = statusList, reasons, times
 		info.MultiKeyPollingIndex = 0
 		channel.ChannelInfo = info
 	}
-	if strings.TrimSpace(channel.Key) == "" {
+	if strings.TrimSpace(string(channel.Key)) == "" {
 		PluginLoginNeededStatus(channel)
 	}
 }

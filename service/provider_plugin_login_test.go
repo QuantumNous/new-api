@@ -502,7 +502,7 @@ func TestPluginLoginOnExistingCredential(t *testing.T) {
 	f.server.account.Store("acct-2")
 	_, err = CompletePluginLoginCallback(context.Background(), loginAdmin, "login-again", callbackParams(visitAuthorize(t, started.Step.URL)))
 	require.ErrorContains(t, err, "different account")
-	assert.Equal(t, line, storedChannel(t, f.channel.Id).Key)
+	assert.Equal(t, line, string(storedChannel(t, f.channel.Id).Key))
 	require.Eventually(t, func() bool { return f.server.revoked.Load() == 1 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "refresh-1", f.server.revokedToken.Load(), "a grant of an account stored nowhere is revoked")
 
@@ -595,7 +595,7 @@ func TestPluginLoginSingleKeyReplacesTheKey(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Zero(t, view.Index)
-	_, ok := jsplugin.ParseCredential(storedChannel(t, channel.Id).Key)
+	_, ok := jsplugin.ParseCredential(string(storedChannel(t, channel.Id).Key))
 	assert.True(t, ok)
 }
 
@@ -631,7 +631,7 @@ func TestPluginLoginAddAccount(t *testing.T) {
 			stored := storedChannel(t, channel.Id)
 			if tc.message != "" {
 				require.ErrorContains(t, err, tc.message)
-				assert.Equal(t, tc.key, stored.Key)
+				assert.Equal(t, tc.key, string(stored.Key))
 				assert.False(t, stored.ChannelInfo.IsMultiKey)
 				return
 			}

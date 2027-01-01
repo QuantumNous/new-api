@@ -123,7 +123,7 @@ func pluginCredentialLine(t *testing.T, pluginKey, token string) string {
 
 func insertPluginChannel(t *testing.T, pluginKey, baseURL, key string, multiKey bool) *model.Channel {
 	t.Helper()
-	channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Key: key, Status: common.ChannelStatusEnabled, Name: "login-channel", Models: "m", Group: "default", BaseURL: &baseURL}
+	channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Key: common.EncryptedString(key), Status: common.ChannelStatusEnabled, Name: "login-channel", Models: "m", Group: "default", BaseURL: &baseURL}
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: pluginKey})
 	if multiKey {
 		channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: len(strings.Split(key, "\n")), MultiKeyMode: constant.MultiKeyModePolling}
@@ -200,7 +200,7 @@ export const native = {
 				{"other", "default", "demo", "hidden", "foreign", 3},
 			} {
 				channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled,
-					Group: row.group, Models: row.models, Key: row.key, Priority: &row.priority,
+					Group: row.group, Models: row.models, Key: common.EncryptedString(row.key), Priority: &row.priority,
 					BaseURL:       common.GetPointer(upstream.URL + "/base"),
 					OtherSettings: fmt.Sprintf(`{"plugin_config":{"project":%q}}`, row.project)}
 				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin})
@@ -419,7 +419,7 @@ func TestSubmittedCredentialsAreRejected(t *testing.T) {
 	assert.True(t, response.Success, raw, "the stored credential may be sent back unchanged")
 	reloaded, err := model.GetChannelById(channel.Id, true)
 	require.NoError(t, err)
-	assert.Equal(t, stored, reloaded.Key)
+	assert.Equal(t, stored, string(reloaded.Key))
 	assert.Equal(t, "m,n", reloaded.Models)
 }
 
@@ -473,7 +473,7 @@ func TestCopyChannelDropsCredentials(t *testing.T) {
 	assert.Equal(t, common.ChannelStatusAutoDisabled, copied.Status, "the copy waits for its own login")
 
 	copied = copyOf(multi.Id)
-	assert.Equal(t, "sk-static", copied.Key)
+	assert.Equal(t, "sk-static", string(copied.Key))
 	assert.Equal(t, 1, copied.ChannelInfo.MultiKeySize)
 	assert.Equal(t, common.ChannelStatusEnabled, copied.Status)
 }
@@ -521,7 +521,7 @@ func TestRemovingCredentialsRevokesThem(t *testing.T) {
 		waitForRevokes("/revoke second")
 		stored, err := model.GetChannelById(channel.Id, true)
 		require.NoError(t, err)
-		assert.Equal(t, first, stored.Key)
+		assert.Equal(t, first, string(stored.Key))
 		assert.Equal(t, 1, stored.ChannelInfo.MultiKeySize)
 	})
 }
@@ -549,7 +549,7 @@ func TestPluginLoginAPI(t *testing.T) {
 
 	stored, err := model.GetChannelById(channel.Id, true)
 	require.NoError(t, err)
-	credential, ok := jsplugin.ParseCredential(stored.Key)
+	credential, ok := jsplugin.ParseCredential(string(stored.Key))
 	require.True(t, ok)
 	assert.JSONEq(t, `{"token":"tok-123"}`, string(credential.Data))
 
@@ -822,7 +822,7 @@ func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
 			for index, id := range batch {
 				stored, err := model.GetChannelById(id, true)
 				require.NoError(t, err)
-				assert.Equal(t, fmt.Sprintf("sk-%d", index+1), stored.Key, "each returned id is the channel of its key")
+				assert.Equal(t, fmt.Sprintf("sk-%d", index+1), string(stored.Key), "each returned id is the channel of its key")
 			}
 
 			conversion, err := model.PreviewModelPricingConversion("relay-model", model.PricingValues{})
@@ -982,7 +982,7 @@ func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
 
 						stored, err := model.GetChannelById(channel.Id, true)
 						require.NoError(t, err)
-						lines := strings.Split(stored.Key, "\n")
+						lines := strings.Split(string(stored.Key), "\n")
 						credential, ok := jsplugin.ParseCredential(lines[0])
 						require.True(t, ok, stored.Key)
 						assert.JSONEq(t, `{"token":"rotated"}`, string(credential.Data), "the write kept the rotated credential")

@@ -785,7 +785,7 @@
     "Auth value is required": "認證值不能為空",
     "auth.resetPasswordConfirm.backToLogin": "返回登入",
     "auth.resetPasswordConfirm.confirm": "確認重設密碼",
-    "auth.resetPasswordConfirm.description": "確認重設請求以產生新密碼。",
+    "auth.resetPasswordConfirm.description": "輸入並確認新密碼。",
     "auth.resetPasswordConfirm.retry": "重試 ({{seconds}}s)",
     "auth.resetPasswordConfirm.success": "您的密碼已成功重設",
     "Authentication": "身份驗證",

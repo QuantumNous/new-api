@@ -785,7 +785,7 @@
     "Auth value is required": "Значение auth обязательно",
     "auth.resetPasswordConfirm.backToLogin": "Вернуться ко входу",
     "auth.resetPasswordConfirm.confirm": "Подтвердить сброс пароля",
-    "auth.resetPasswordConfirm.description": "Подтвердите запрос на сброс, чтобы создать новый пароль.",
+    "auth.resetPasswordConfirm.description": "Введите и подтвердите новый пароль.",
     "auth.resetPasswordConfirm.retry": "Повторить ({{seconds}}с)",
     "auth.resetPasswordConfirm.success": "Ваш пароль успешно сброшен",
     "Authentication": "Аутентификация",

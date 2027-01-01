@@ -1,6 +1,9 @@
 package controller
 
 import (
+	"crypto/subtle"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -50,6 +53,14 @@ func PostSetup(c *gin.Context) {
 		return
 	}
 
+	// Harden the unauthenticated first-run setup endpoint. When SETUP_TOKEN is
+	// configured, require the matching header before creating the root account.
+	// (OWASP ASVS V4.3.1: restrict access to installation/setup functionality.)
+	if common.SetupToken != "" && !constantTimeSetupTokenMatch(c.GetHeader("X-Setup-Token")) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+
 	// Check if root user already exists
 	rootExists := model.RootUserExists()
 
@@ -62,6 +73,9 @@ func PostSetup(c *gin.Context) {
 
 	// If root doesn't exist, validate and create admin account
 	if !rootExists {
+		if !isLoopbackIP(c.ClientIP()) {
+			common.SysLog(common.LogText("WARNING: initial setup completed from non-loopback address %s; consider setting SETUP_TOKEN to prevent remote first-run takeover", c.ClientIP()))
+		}
 		// Validate username length: max 12 characters to align with model.User validation
 		if len(req.Username) > 12 {
 			common.ApiErrorT(c, "Username must be {{max}} characters or fewer", map[string]any{"max": 12})
@@ -139,4 +153,16 @@ func boolToString(b bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+// constantTimeSetupTokenMatch compares the submitted setup token against the
+// configured token in constant time to avoid leaking the token length/value.
+func constantTimeSetupTokenMatch(submitted string) bool {
+	return subtle.ConstantTimeCompare([]byte(submitted), []byte(common.SetupToken)) == 1
+}
+
+// isLoopbackIP reports whether the given client IP is a loopback address.
+func isLoopbackIP(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	return parsed != nil && parsed.IsLoopback()
 }

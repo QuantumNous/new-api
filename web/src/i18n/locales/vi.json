@@ -785,7 +785,7 @@
     "Auth value is required": "Bắt buộc giá trị xác thực",
     "auth.resetPasswordConfirm.backToLogin": "Quay lại đăng nhập",
     "auth.resetPasswordConfirm.confirm": "Xác nhận đặt lại mật khẩu",
-    "auth.resetPasswordConfirm.description": "Xác nhận yêu cầu đặt lại để tạo mật khẩu mới.",
+    "auth.resetPasswordConfirm.description": "Nhập và xác nhận mật khẩu mới.",
     "auth.resetPasswordConfirm.retry": "Thử lại ({{seconds}} giây)",
     "auth.resetPasswordConfirm.success": "Mật khẩu của bạn đã được đặt lại thành công",
     "Authentication": "Xác thực",

@@ -118,7 +118,7 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("mj-api-secret", midjourneyChannel.Key)
+		req.Header.Set("mj-api-secret", string(midjourneyChannel.Key))
 		resp, err := service.GetHttpClient().Do(req)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("Get Task Do req error: %v", err))

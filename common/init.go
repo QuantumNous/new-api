@@ -64,6 +64,10 @@ func InitEnv() {
 	} else {
 		CryptoSecret = SessionSecret
 	}
+	SetupToken = os.Getenv("SETUP_TOKEN")
+	if os.Getenv("SESSION_SECRET") == "" && os.Getenv("CRYPTO_SECRET") == "" {
+		log.Println(LogText("WARNING: SESSION_SECRET and CRYPTO_SECRET are not set; a random per-process value is used. Set both to stable, high-entropy values so sessions and encrypted channel keys survive restarts and match across nodes."))
+	}
 	if err := InitSessionCookieSettings(); err != nil {
 		log.Fatal(err)
 	}

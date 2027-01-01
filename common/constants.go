@@ -36,6 +36,11 @@ var SessionSecret = uuid.New().String()
 var CryptoSecret = uuid.New().String()
 var SessionCookieSecure = false
 
+// SetupToken, when non-empty, is required (via the X-Setup-Token header) to
+// complete initial setup. This hardens the unauthenticated first-run setup
+// endpoint against remote account takeover before the operator finishes setup.
+var SetupToken = ""
+
 // DefaultLanguage is the DEFAULT_LANGUAGE environment variable: the language of
 // server log lines and of text for a reader who states no language: en, zh-CN
 // or zh-TW. English when empty.

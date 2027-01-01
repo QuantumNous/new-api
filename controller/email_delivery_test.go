@@ -485,14 +485,14 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	// 3. Redeeming with look-alike email fails even with the real token.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@exámple.com","token":"`+token+`"}`))
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@exámple.com","token":"`+token+`","new_password":"NewPassword123!"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 
 	// 4. Redeeming once with the real email resets the password and rotates auth version.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"Victim+Tag@Example.com","token":"`+token+`"}`))
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"Victim+Tag@Example.com","token":"`+token+`","new_password":"NewPassword123!"}`))
 	ResetPassword(ctx)
 	require.Equal(t, http.StatusOK, resp.Code)
 	var resetResp struct {
@@ -501,18 +501,18 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &resetResp))
 	require.True(t, resetResp.Success)
-	require.NotEmpty(t, resetResp.Data)
+	require.Empty(t, resetResp.Data, "the new password must not be returned in the response")
 
 	var updated model.User
 	require.NoError(t, db.First(&updated, victim.Id).Error)
-	assert.True(t, common.ValidatePasswordAndHash(resetResp.Data, updated.Password))
+	assert.True(t, common.ValidatePasswordAndHash("NewPassword123!", updated.Password))
 	assert.False(t, common.ValidatePasswordAndHash("OriginalPass123!", updated.Password))
 	assert.Equal(t, int64(2), updated.AuthVersion)
 
 	// 5. Replaying the same token is rejected.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"`+token+`"}`))
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"`+token+`","new_password":"NewPassword123!"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 
@@ -543,7 +543,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	common.RegisterVerificationCodeWithKey("victim+tag@example.com", "expired-token-value", common.PasswordResetPurpose)
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"expired-token-value"}`))
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"expired-token-value","new_password":"NewPassword123!"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 }

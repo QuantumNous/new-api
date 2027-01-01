@@ -352,8 +352,9 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 }
 
 type PasswordResetRequest struct {
-	Email string `json:"email"`
-	Token string `json:"token"`
+	Email       string `json:"email"`
+	Token       string `json:"token"`
+	NewPassword string `json:"new_password"`
 }
 
 func ResetPassword(c *gin.Context) {
@@ -371,12 +372,17 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// Validate the chosen password before consuming the single-use token so a
+	// typo does not invalidate the reset link.
+	if err := common.ValidateNewAccountPassword(req.NewPassword); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
-	password := common.GenerateVerificationCode(12)
-	err = model.ResetUserPasswordByEmail(req.Email, password)
+	err = model.ResetUserPasswordByEmail(req.Email, req.NewPassword)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
 			common.ApiErrorT(c, "Password reset link is invalid or has expired")
@@ -385,10 +391,11 @@ func ResetPassword(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// Do not return the new password in the response body; it is a user-chosen
+	// credential. (OWASP ASVS V2.4 / Forgot Password Cheat Sheet)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    password,
 	})
 	return
 }

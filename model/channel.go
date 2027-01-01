@@ -26,25 +26,25 @@ import (
 )
 
 type Channel struct {
-	Id                 int     `json:"id"`
-	Type               int     `json:"type" gorm:"default:0"`
-	Key                string  `json:"key" gorm:"not null"`
-	OpenAIOrganization *string `json:"openai_organization"`
-	TestModel          *string `json:"test_model"`
-	Status             int     `json:"status" gorm:"default:1"`
-	Name               string  `json:"name" gorm:"index"`
-	Weight             *uint   `json:"weight" gorm:"default:0"`
-	CreatedTime        int64   `json:"created_time" gorm:"bigint"`
-	TestTime           int64   `json:"test_time" gorm:"bigint"`
-	ResponseTime       int     `json:"response_time"` // in milliseconds
-	BaseURL            *string `json:"base_url" gorm:"column:base_url;default:''"`
-	Other              string  `json:"other"`
-	Balance            float64 `json:"balance"` // in USD
-	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
-	Models             string  `json:"models"`
-	Group              string  `json:"group" gorm:"type:varchar(64);default:'default'"`
-	UsedQuota          int64   `json:"used_quota" gorm:"bigint;default:0"`
-	ModelMapping       *string `json:"model_mapping" gorm:"type:text"`
+	Id                 int                    `json:"id"`
+	Type               int                    `json:"type" gorm:"default:0"`
+	Key                common.EncryptedString `json:"key" gorm:"not null"`
+	OpenAIOrganization *string                `json:"openai_organization"`
+	TestModel          *string                `json:"test_model"`
+	Status             int                    `json:"status" gorm:"default:1"`
+	Name               string                 `json:"name" gorm:"index"`
+	Weight             *uint                  `json:"weight" gorm:"default:0"`
+	CreatedTime        int64                  `json:"created_time" gorm:"bigint"`
+	TestTime           int64                  `json:"test_time" gorm:"bigint"`
+	ResponseTime       int                    `json:"response_time"` // in milliseconds
+	BaseURL            *string                `json:"base_url" gorm:"column:base_url;default:''"`
+	Other              string                 `json:"other"`
+	Balance            float64                `json:"balance"` // in USD
+	BalanceUpdatedTime int64                  `json:"balance_updated_time" gorm:"bigint"`
+	Models             string                 `json:"models"`
+	Group              string                 `json:"group" gorm:"type:varchar(64);default:'default'"`
+	UsedQuota          int64                  `json:"used_quota" gorm:"bigint;default:0"`
+	ModelMapping       *string                `json:"model_mapping" gorm:"type:text"`
 	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
 	StatusCodeMapping *string `json:"status_code_mapping" gorm:"type:varchar(1024);default:''"`
 	Priority          *int64  `json:"priority" gorm:"bigint;default:0"`
@@ -199,7 +199,7 @@ func (channel *Channel) GetKeys() []string {
 	if len(channel.Keys) > 0 {
 		return channel.Keys
 	}
-	trimmed := strings.TrimSpace(channel.Key)
+	trimmed := strings.TrimSpace(string(channel.Key))
 	// If the key starts with '[', try to parse it as a JSON array (e.g., for Vertex AI scenarios)
 	if strings.HasPrefix(trimmed, "[") {
 		var arr []json.RawMessage
@@ -212,14 +212,14 @@ func (channel *Channel) GetKeys() []string {
 		}
 	}
 	// Otherwise, fall back to splitting by newline
-	keys := strings.Split(strings.Trim(channel.Key, "\n"), "\n")
+	keys := strings.Split(strings.Trim(string(channel.Key), "\n"), "\n")
 	return keys
 }
 
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 	// If not in multi-key mode, return the original key string directly.
 	if !channel.ChannelInfo.IsMultiKey {
-		return channel.Key, 0, nil
+		return string(channel.Key), 0, nil
 	}
 
 	// Obtain all keys (split by \n)
@@ -607,7 +607,7 @@ func (channel *Channel) Update() error {
 	if channel.ChannelInfo.IsMultiKey {
 		var keyStr string
 		if existing, err := GetChannelById(channel.Id, true); err == nil {
-			keyStr = existing.Key
+			keyStr = string(existing.Key)
 		}
 		// Parse the key list (supports newline separation or JSON array)
 		keys := []string{}

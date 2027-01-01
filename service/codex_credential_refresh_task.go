@@ -95,7 +95,7 @@ func runCodexCredentialAutoRefreshOnce() {
 				continue
 			}
 
-			rawKey := strings.TrimSpace(ch.Key)
+			rawKey := strings.TrimSpace(string(ch.Key))
 			if rawKey == "" {
 				continue
 			}
