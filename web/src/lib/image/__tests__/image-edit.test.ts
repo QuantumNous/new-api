@@ -97,6 +97,13 @@ describe('clampCrop', () => {
       h: 1,
     })
   })
+
+  test('frame-only clamp keeps a small locked-ratio crop intact', () => {
+    const small = { x: 0.4875, y: 0, w: 0.025, h: 1 }
+    expect(clampCrop(small, 0)).toEqual(small)
+    // The default clamp still enforces the minimum for resize operations.
+    expect(clampCrop(small).w).toBeCloseTo(0.05, 6)
+  })
 })
 
 describe('rotateCrop', () => {

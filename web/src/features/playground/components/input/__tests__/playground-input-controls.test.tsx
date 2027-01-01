@@ -27,10 +27,6 @@ import {
 import type { GroupOption, ModelOption } from '../../../types'
 import { PlaygroundInputControls } from '../playground-input-controls'
 
-vi.mock('@/components/model-group-selector', () => ({
-  ModelGroupSelector: () => <div data-testid='model-selector' />,
-}))
-
 afterEach(() => {
   vi.unstubAllGlobals()
 })

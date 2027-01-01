@@ -373,11 +373,14 @@ export function ImageEditorDialog({
     if (drag.mode === 'move') {
       setEdit((current) => ({
         ...current,
-        crop: clampCrop({
-          ...drag.crop,
-          x: drag.crop.x + deltaX,
-          y: drag.crop.y + deltaY,
-        }),
+        crop: clampCrop(
+          {
+            ...drag.crop,
+            x: drag.crop.x + deltaX,
+            y: drag.crop.y + deltaY,
+          },
+          0
+        ),
       }))
       return
     }
@@ -419,9 +422,10 @@ export function ImageEditorDialog({
     else return
     event.preventDefault()
     if (event.altKey) {
-      // Alt resizes from the edge the arrow moves away from.
-      const handle: CropHandle =
-        deltaX !== 0 ? (deltaX > 0 ? 'e' : 'w') : deltaY > 0 ? 's' : 'n'
+      // Alt resizes from a fixed edge per axis, so the signed delta decides
+      // whether the crop grows or shrinks: east for horizontal keys, south
+      // for vertical keys. This keeps shrinking available from a full crop.
+      const handle: CropHandle = deltaX !== 0 ? 'e' : 's'
       const ratio = preview
         ? resolveAspect(aspect, preview.display.width, preview.display.height)
         : null
@@ -441,11 +445,14 @@ export function ImageEditorDialog({
     }
     setEdit((current) => ({
       ...current,
-      crop: clampCrop({
-        ...current.crop,
-        x: current.crop.x + deltaX,
-        y: current.crop.y + deltaY,
-      }),
+      crop: clampCrop(
+        {
+          ...current.crop,
+          x: current.crop.x + deltaX,
+          y: current.crop.y + deltaY,
+        },
+        0
+      ),
     }))
   }
 
@@ -509,7 +516,9 @@ export function ImageEditorDialog({
 
   const ready = status === 'ready'
   const busy = status === 'applying' || status === 'loading'
-  const crop = clampCrop(edit.crop)
+  // Frame-only clamp: a locked ratio may legitimately need a side below the
+  // minimum, and the overlay must match what `buildDrawPlan` renders.
+  const crop = clampCrop(edit.crop, 0)
 
   return (
     <Dialog

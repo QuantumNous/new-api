@@ -190,13 +190,17 @@ describe('ImageEditorDialog', () => {
       fireEvent.keyDown(overlay, { key: 'ArrowRight', shiftKey: true })
       expect(percent(cropBox().style.left)).toBeCloseTo(24, 3)
 
-      // Alt resizes from the edge the arrow moves away from.
+      // Alt resizes from a fixed edge per axis: east for horizontal keys,
+      // south for vertical keys, so the arrow direction decides grow/shrink.
       fireEvent.keyDown(overlay, { key: 'ArrowRight', altKey: true })
       expect(percent(cropBox().style.width)).toBeCloseTo(71, 3)
 
       fireEvent.keyDown(overlay, { key: 'ArrowUp', altKey: true })
-      expect(percent(cropBox().style.top)).toBeCloseTo(19, 3)
-      expect(percent(cropBox().style.height)).toBeCloseTo(71, 3)
+      expect(percent(cropBox().style.top)).toBeCloseTo(20, 3)
+      expect(percent(cropBox().style.height)).toBeCloseTo(69, 3)
+
+      fireEvent.keyDown(overlay, { key: 'ArrowDown', altKey: true })
+      expect(percent(cropBox().style.height)).toBeCloseTo(70, 3)
 
       fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
       expect(percent(cropBox().style.left)).toBeCloseTo(0, 3)
@@ -204,6 +208,35 @@ describe('ImageEditorDialog', () => {
       expect(canvas.context.drawImage).toHaveBeenCalled()
     } finally {
       restorePointer()
+      canvas.restore()
+    }
+  })
+
+  test('shrinks a full crop with Alt+Arrow from the fixed resize edge', async () => {
+    const canvas = stubCanvas()
+    stubImageBitmap(400, 200)
+    try {
+      render(
+        <ImageEditorDialog
+          file={pngFile(400, 200)}
+          onApply={vi.fn()}
+          onOpenChange={vi.fn()}
+          open
+        />
+      )
+      const overlay = await screen.findByRole('application')
+      expect(percent(cropBox().style.width)).toBeCloseTo(100, 3)
+      expect(percent(cropBox().style.height)).toBeCloseTo(100, 3)
+
+      fireEvent.keyDown(overlay, { key: 'ArrowLeft', altKey: true })
+      expect(percent(cropBox().style.width)).toBeCloseTo(99, 3)
+
+      fireEvent.keyDown(overlay, { key: 'ArrowUp', altKey: true })
+      expect(percent(cropBox().style.height)).toBeCloseTo(99, 3)
+
+      fireEvent.keyDown(overlay, { key: 'ArrowRight', altKey: true })
+      expect(percent(cropBox().style.width)).toBeCloseTo(100, 3)
+    } finally {
       canvas.restore()
     }
   })
