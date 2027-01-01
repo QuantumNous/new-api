@@ -24,6 +24,15 @@ import {
 } from '../layout'
 
 describe('model group selector layout', () => {
+  test('the scrollbar and selected model marker use the theme corners', () => {
+    expect(modelGroupSelectorLayoutClasses.modelList).toContain(
+      '[&::-webkit-scrollbar-thumb]:rounded-sm'
+    )
+    expect(modelGroupSelectorLayoutClasses.modelItem).toContain(
+      'before:rounded-xs'
+    )
+  })
+
   test('keeps group options at a fixed height and aligned to the top', () => {
     const groupScrollClasses =
       modelGroupSelectorLayoutClasses.groupScroll.split(' ')

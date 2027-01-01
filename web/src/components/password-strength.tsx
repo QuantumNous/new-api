@@ -231,12 +231,12 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         {STRENGTH_SEGMENTS.map((segment) => (
           <div
             key={segment}
-            className='bg-muted relative h-1.5 overflow-hidden rounded-full'
+            className='bg-muted relative h-1.5 overflow-hidden rounded-xs'
           >
             <motion.span
               aria-hidden='true'
               className={cn(
-                'absolute inset-0 origin-left rounded-full',
+                'absolute inset-0 origin-left rounded-xs',
                 tone.bar
               )}
               initial={false}

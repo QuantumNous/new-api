@@ -169,7 +169,7 @@ function ModelBadge(props: { model: PerfModelSummary }) {
   const model = props.model
 
   return (
-    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1'>
+    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1'>
       <span
         title={model.model_name}
         className='max-w-[10rem] truncate font-mono text-[11px]'

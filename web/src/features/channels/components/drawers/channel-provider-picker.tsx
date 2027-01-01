@@ -354,7 +354,7 @@ export function ChannelProviderPicker(props: ChannelProviderPickerProps) {
                           ? 'default'
                           : 'secondary'
                       }
-                      className='shrink-0 rounded-md px-1.5 py-0 text-[10px] font-normal'
+                      className='shrink-0 px-1.5 py-0 text-[10px] font-normal'
                     >
                       {option.id === currentProviderId && t('Current')}
                       {option.id !== currentProviderId &&

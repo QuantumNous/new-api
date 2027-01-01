@@ -239,7 +239,7 @@ For commercial licensing, please contact support@quantumnous.com
 
   &::-webkit-scrollbar-thumb {
     background-color: transparent;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
   }
 
   &:hover::-webkit-scrollbar-thumb {

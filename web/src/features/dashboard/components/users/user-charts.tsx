@@ -27,7 +27,6 @@ import { ErrorState } from '@/components/error-state'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { getUserQuotaDataByUsers } from '@/features/dashboard/api'
 import {
   TIME_GRANULARITY_OPTIONS,
@@ -71,12 +70,8 @@ interface UserChartsProps {
 
 export function UserCharts(props: UserChartsProps) {
   const { t, i18n } = useTranslation()
-  const { customization } = useThemeCustomization()
   const labelColor = useThemeColor('--foreground')
-  const cornerRadius = useThemeRadiusPx(
-    '--radius-md',
-    `${customization.preset}:${customization.radius}`
-  )
+  const cornerRadius = useThemeRadiusPx('--radius-md')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const userId = useAuthStore((state) => state.auth.user?.id)
   const { themeReady, resolvedTheme } = useChartTheme()

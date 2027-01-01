@@ -271,7 +271,7 @@ function SyncCell(props: SyncCellProps) {
   return (
     <TooltipProvider delay={100}>
       <Tooltip>
-        <TooltipTrigger className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'>
+        <TooltipTrigger className='inline-flex shrink-0 rounded-sm focus-visible:ring-2 focus-visible:outline-none'>
           <Badge
             variant='secondary'
             className={cn('gap-1.5', SYNC_BADGE_CLASS_NAME[state])}
@@ -400,7 +400,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                         {shouldConfigure && (
                           <Popover>
                             <PopoverTrigger
-                              className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
+                              className='inline-flex shrink-0 rounded-sm focus-visible:ring-2 focus-visible:outline-none'
                               aria-label={t('Configure NODE_NAME')}
                             >
                               <Badge
@@ -471,7 +471,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   <TooltipProvider delay={100}>
                     <Tooltip>
                       <TooltipTrigger
-                        className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
+                        className='inline-flex shrink-0 rounded-sm focus-visible:ring-2 focus-visible:outline-none'
                         aria-label={t('Node role')}
                       >
                         <Badge variant='outline'>{roleLabel(instance)}</Badge>

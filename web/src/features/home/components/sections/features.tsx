@@ -112,7 +112,7 @@ export function Features(_props: FeaturesProps) {
             (step, i) => (
               <div key={step} className='flex items-center gap-2'>
                 <div
-                  className={`flex size-6 items-center justify-center rounded-full text-[10px] font-bold ${
+                  className={`flex size-6 items-center justify-center rounded-sm text-[10px] font-bold ${
                     i === 1
                       ? 'border border-blue-500/30 bg-blue-500/20 text-blue-500'
                       : 'border-border/40 bg-muted text-muted-foreground border'
