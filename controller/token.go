@@ -304,6 +304,10 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
+	if token.AllowIps != nil && len(*token.AllowIps) > model.MaxTokenAllowIpsBytes {
+		common.ApiErrorT(c, "Token IP whitelist must not exceed {{max}} bytes", map[string]any{"max": model.MaxTokenAllowIpsBytes})
+		return
+	}
 	if len(token.Name) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
 		return
@@ -409,6 +413,10 @@ func UpdateToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
+	if statusOnly == "" && token.AllowIps != nil && len(*token.AllowIps) > model.MaxTokenAllowIpsBytes {
+		common.ApiErrorT(c, "Token IP whitelist must not exceed {{max}} bytes", map[string]any{"max": model.MaxTokenAllowIpsBytes})
+		return
+	}
 	params := tokenAuditParams(c)
 	if token.Id > 0 {
 		params["id"] = token.Id

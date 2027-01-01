@@ -30,9 +30,10 @@ import (
 )
 
 type tokenAPIResponse struct {
-	Success bool            `json:"success"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
+	Success    bool            `json:"success"`
+	Message    string          `json:"message"`
+	MessageKey string          `json:"message_key"`
+	Data       json.RawMessage `json:"data"`
 }
 
 type tokenPageResponse struct {
@@ -189,6 +190,35 @@ func seedToken(t *testing.T, db *gorm.DB, userID int, name string, rawKey string
 	return token
 }
 
+func manyTokenAllowIps() string {
+	var builder strings.Builder
+	for i := range 27 {
+		if i > 0 {
+			builder.WriteByte('\n')
+		}
+		fmt.Fprintf(&builder, "198.51.100.%d", i+1)
+	}
+	return builder.String()
+}
+
+func tokenAllowIpsBody(tokenID int, allowIps string) map[string]any {
+	body := map[string]any{
+		"name":                 "allow-ips-limit",
+		"expired_time":         -1,
+		"remain_quota":         100,
+		"unlimited_quota":      true,
+		"model_limits_enabled": false,
+		"model_limits":         "",
+		"group":                "default",
+		"cross_group_retry":    false,
+		"allow_ips":            allowIps,
+	}
+	if tokenID != 0 {
+		body["id"] = tokenID
+	}
+	return body
+}
+
 func newAuthenticatedContext(t *testing.T, method string, target string, body any, userID int) (*gin.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 
@@ -281,26 +311,26 @@ func getTokenKeyColumnType(t *testing.T, db *gorm.DB, dialect string) string {
 	}
 }
 
-func getTokenAutoGroupsColumnType(t *testing.T, db *gorm.DB, dialect string) string {
+func getTokenColumnType(t *testing.T, db *gorm.DB, dialect string, columnName string) string {
 	t.Helper()
 
 	switch dialect {
 	case "sqlite":
-		return getSQLiteColumnType(t, db, "tokens", "auto_groups")
+		return getSQLiteColumnType(t, db, "tokens", columnName)
 	case "mysql":
 		var columnType string
 		if err := db.Raw(`SELECT DATA_TYPE FROM information_schema.columns
 			WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
-			"tokens", "auto_groups").Scan(&columnType).Error; err != nil {
-			t.Fatalf("failed to inspect mysql token auto_groups column: %v", err)
+			"tokens", columnName).Scan(&columnType).Error; err != nil {
+			t.Fatalf("failed to inspect mysql token %s column: %v", columnName, err)
 		}
 		return strings.ToLower(columnType)
 	case "postgres":
 		var dataType string
 		if err := db.Raw(`SELECT data_type FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
-			"tokens", "auto_groups").Scan(&dataType).Error; err != nil {
-			t.Fatalf("failed to inspect postgres token auto_groups column: %v", err)
+			"tokens", columnName).Scan(&dataType).Error; err != nil {
+			t.Fatalf("failed to inspect postgres token %s column: %v", columnName, err)
 		}
 		return strings.ToLower(dataType)
 	default:
@@ -353,8 +383,11 @@ func runTokenMigrationCompatibilityTest(t *testing.T, db *gorm.DB, dialect strin
 	if !db.Migrator().HasColumn(&model.Token{}, "auto_groups") {
 		t.Fatal("expected migration to add auto_groups column")
 	}
-	if got := getTokenAutoGroupsColumnType(t, db, dialect); got != "text" {
+	if got := getTokenColumnType(t, db, dialect, "auto_groups"); got != "text" {
 		t.Fatalf("expected migrated auto_groups column type text, got %q", got)
+	}
+	if got := getTokenColumnType(t, db, dialect, "allow_ips"); got != "text" {
+		t.Fatalf("expected migrated allow_ips column type text, got %q", got)
 	}
 
 	var migratedToken model.Token
@@ -370,6 +403,8 @@ func runTokenMigrationCompatibilityTest(t *testing.T, db *gorm.DB, dialect strin
 	if migratedToken.AutoGroups != "" {
 		t.Fatalf("expected legacy token to inherit global Auto groups, got %q", migratedToken.AutoGroups)
 	}
+	require.NotNil(t, migratedToken.AllowIps)
+	assert.Equal(t, "", *migratedToken.AllowIps)
 	require.True(t, db.Migrator().HasColumn(&model.Token{}, "allow_user_quota_query"))
 	assert.False(t, migratedToken.AllowUserQuotaQuery, "tokens created before the upgrade keep user quota queries off")
 
@@ -385,7 +420,7 @@ func runTokenMigrationCompatibilityTest(t *testing.T, db *gorm.DB, dialect strin
 		UnlimitedQuota:     true,
 		ModelLimitsEnabled: false,
 		ModelLimits:        "",
-		AllowIps:           common.GetPointer(""),
+		AllowIps:           common.GetPointer(manyTokenAllowIps()),
 		UsedQuota:          0,
 		Group:              "default",
 		CrossGroupRetry:    false,
@@ -401,6 +436,9 @@ func runTokenMigrationCompatibilityTest(t *testing.T, db *gorm.DB, dialect strin
 	if fetched.Key != longKey {
 		t.Fatalf("expected long token key %q, got %q", longKey, fetched.Key)
 	}
+	require.NotNil(t, fetched.AllowIps)
+	assert.Equal(t, manyTokenAllowIps(), *fetched.AllowIps)
+	assert.Greater(t, len(*fetched.AllowIps), 191)
 }
 
 func TestTokenAutoMigrateUsesVarchar128KeyColumn(t *testing.T) {
@@ -641,7 +679,125 @@ func TestTokenAllowUserQuotaQueryOnCreateAndUpdate(t *testing.T) {
 	}
 }
 
+func TestTokenAllowIpsByteLimit(t *testing.T) {
+	manyIPs := manyTokenAllowIps()
+	require.Greater(t, len(manyIPs), 191)
+	atLimit := []struct {
+		name  string
+		value string
+	}{
+		{name: "single byte", value: strings.Repeat("1", model.MaxTokenAllowIpsBytes)},
+		{name: "multi byte", value: strings.Repeat("界", model.MaxTokenAllowIpsBytes/3)},
+	}
+	overLimit := []struct {
+		name  string
+		value string
+	}{
+		{name: "single byte", value: strings.Repeat("1", model.MaxTokenAllowIpsBytes+1)},
+		{name: "multi byte", value: strings.Repeat("界", model.MaxTokenAllowIpsBytes/3+1)},
+	}
+	wantMessage := fmt.Sprintf("Token IP whitelist must not exceed %d bytes", model.MaxTokenAllowIpsBytes)
+
+	t.Run("create accepts a whitelist above 191 characters", func(t *testing.T) {
+		db := setupTokenControllerTestDB(t)
+		ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", tokenAllowIpsBody(0, manyIPs), 1)
+		AddToken(ctx)
+
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var saved model.Token
+		require.NoError(t, db.Where("name = ?", "allow-ips-limit").First(&saved).Error)
+		require.NotNil(t, saved.AllowIps)
+		assert.Equal(t, manyIPs, *saved.AllowIps)
+	})
+
+	for _, tc := range atLimit {
+		t.Run("create accepts "+tc.name+" at the byte limit", func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", tokenAllowIpsBody(0, tc.value), 1)
+			AddToken(ctx)
+
+			response := decodeAPIResponse(t, recorder)
+			require.True(t, response.Success, response.Message)
+			var saved model.Token
+			require.NoError(t, db.Where("name = ?", "allow-ips-limit").First(&saved).Error)
+			require.NotNil(t, saved.AllowIps)
+			assert.Equal(t, tc.value, *saved.AllowIps)
+		})
+	}
+
+	for _, tc := range overLimit {
+		t.Run("create rejects "+tc.name+" above the byte limit", func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", tokenAllowIpsBody(0, tc.value), 1)
+			AddToken(ctx)
+
+			response := decodeAPIResponse(t, recorder)
+			assert.False(t, response.Success)
+			assert.Equal(t, wantMessage, response.Message)
+			assert.Equal(t, "Token IP whitelist must not exceed {{max}} bytes", response.MessageKey)
+			var count int64
+			require.NoError(t, db.Model(&model.Token{}).Count(&count).Error)
+			assert.Zero(t, count, "a rejected create must not write a token")
+		})
+	}
+
+	for _, tc := range atLimit {
+		t.Run("update accepts "+tc.name+" at the byte limit", func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			token := seedToken(t, db, 1, "editable-token", "allowipsupdatekey1234")
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", tokenAllowIpsBody(token.Id, tc.value), 1)
+			UpdateToken(ctx)
+
+			response := decodeAPIResponse(t, recorder)
+			require.True(t, response.Success, response.Message)
+			var saved model.Token
+			require.NoError(t, db.First(&saved, token.Id).Error)
+			require.NotNil(t, saved.AllowIps)
+			assert.Equal(t, tc.value, *saved.AllowIps)
+		})
+	}
+
+	for _, tc := range overLimit {
+		t.Run("update rejects "+tc.name+" above the byte limit and keeps the stored value", func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			token := seedToken(t, db, 1, "editable-token", "allowipsrejectkey1234")
+			require.NoError(t, db.Model(token).Update("allow_ips", manyIPs).Error)
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/", tokenAllowIpsBody(token.Id, tc.value), 1)
+			UpdateToken(ctx)
+
+			response := decodeAPIResponse(t, recorder)
+			assert.False(t, response.Success)
+			assert.Equal(t, wantMessage, response.Message)
+			assert.Equal(t, "Token IP whitelist must not exceed {{max}} bytes", response.MessageKey)
+			var saved model.Token
+			require.NoError(t, db.First(&saved, token.Id).Error)
+			require.NotNil(t, saved.AllowIps)
+			assert.Equal(t, manyIPs, *saved.AllowIps)
+		})
+	}
+
+	t.Run("status-only update ignores the whitelist limit", func(t *testing.T) {
+		db := setupTokenControllerTestDB(t)
+		token := seedToken(t, db, 1, "editable-token", "allowipsstatuskey1234")
+		require.NoError(t, db.Model(token).Update("allow_ips", manyIPs).Error)
+		body := tokenAllowIpsBody(token.Id, overLimit[0].value)
+		body["status"] = common.TokenStatusDisabled
+		ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/?status_only=true", body, 1)
+		UpdateToken(ctx)
+
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var saved model.Token
+		require.NoError(t, db.First(&saved, token.Id).Error)
+		assert.Equal(t, common.TokenStatusDisabled, saved.Status)
+		require.NotNil(t, saved.AllowIps)
+		assert.Equal(t, manyIPs, *saved.AllowIps)
+	})
+}
+
 func TestGetTokenUsageFollowsTheUserQuotaSwitchAndIPWhitelist(t *testing.T) {
+	longAllowIps := manyTokenAllowIps() + "\n2001:db8::/32"
 	for _, tc := range []struct {
 		name          string
 		allow         bool
@@ -655,6 +811,9 @@ func TestGetTokenUsageFollowsTheUserQuotaSwitchAndIPWhitelist(t *testing.T) {
 		{name: "switch on without IP whitelist", allow: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
 		{name: "switch on with matching IP whitelist", allow: true, allowIps: "198.51.100.1\n203.0.113.0/24", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
 		{name: "expired key with the switch on", allow: true, expired: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
+		{name: "long whitelist allows a listed IPv4 address", allow: true, allowIps: longAllowIps, remoteAddr: "198.51.100.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
+		{name: "long whitelist allows an IPv6 CIDR match", allow: true, allowIps: longAllowIps, remoteAddr: "[2001:db8::1]:4321", wantStatus: http.StatusOK, wantUserQuota: true},
+		{name: "long whitelist rejects an unlisted address", allow: true, allowIps: longAllowIps, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "switch on from an IP outside the whitelist", allow: true, allowIps: "198.51.100.1", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "switch off from an IP outside the whitelist", allowIps: "198.51.100.1", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "unresolved client IP with a whitelist", allow: true, allowIps: "203.0.113.0/24", remoteAddr: "unresolved", wantStatus: http.StatusForbidden},
