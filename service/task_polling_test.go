@@ -727,9 +727,7 @@ func TestPollingTasksWithoutChannel(t *testing.T) {
 	const initialUserQuota, initialTokenQuota, taskQuota = 10_000, 6_000, 2_500
 	const upstreamTaskID = "upstream_without_channel"
 
-	adaptor := &batchPollingAdaptor{}
 	previousFactory := GetTaskAdaptorFunc
-	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
 	previousMemoryCache := common.MemoryCacheEnabled
 	t.Cleanup(func() {
 		GetTaskAdaptorFunc = previousFactory
@@ -738,16 +736,17 @@ func TestPollingTasksWithoutChannel(t *testing.T) {
 
 	for _, tc := range []struct {
 		name       string
-		batch      bool
+		adaptor    TaskPollingAdaptor
 		deleted    bool
 		wantStatus model.TaskStatus
 		wantRefund int
 		wantLogs   int64
 	}{
-		{"video task of a deleted channel", false, true, model.TaskStatusFailure, taskQuota, 1},
-		{"batch task of a deleted channel", true, true, model.TaskStatusFailure, taskQuota, 1},
-		{"video task of a channel the cache does not know yet", false, false, model.TaskStatusInProgress, 0, 0},
-		{"batch task of a channel the cache does not know yet", true, false, model.TaskStatusInProgress, 0, 0},
+		{"video task of a deleted channel", &taskPollingFetchAdaptor{}, true, model.TaskStatusFailure, taskQuota, 1},
+		{"batch task of a deleted channel", &batchPollingAdaptor{}, true, model.TaskStatusFailure, taskQuota, 1},
+		{"task of a deleted channel and a disabled plugin", nil, true, model.TaskStatusFailure, taskQuota, 1},
+		{"video task of a channel the cache does not know yet", &taskPollingFetchAdaptor{}, false, model.TaskStatusInProgress, 0, 0},
+		{"batch task of a channel the cache does not know yet", &batchPollingAdaptor{}, false, model.TaskStatusInProgress, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -757,6 +756,7 @@ func TestPollingTasksWithoutChannel(t *testing.T) {
 				seedChannel(t, channelID)
 			}
 			common.MemoryCacheEnabled = !tc.deleted
+			GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return tc.adaptor }
 			task := makeTask(userID, channelID, taskQuota, tokenID, BillingSourceWallet, 0)
 			task.PrivateData.UpstreamTaskID = upstreamTaskID
 			require.NoError(t, model.DB.Create(task).Error)
@@ -764,13 +764,8 @@ func TestPollingTasksWithoutChannel(t *testing.T) {
 			// Both passes read the task before either of them ends it.
 			stale := *task
 			for _, polled := range []*model.Task{task, &stale} {
-				taskChannelM := map[int][]string{channelID: {upstreamTaskID}}
-				taskM := map[string]*model.Task{upstreamTaskID: polled}
-				if tc.batch {
-					require.NoError(t, UpdateBatchTasks(context.Background(), adaptor, taskChannelM, taskM))
-				} else {
-					require.NoError(t, UpdateVideoTasks(context.Background(), task.Platform, taskChannelM, taskM))
-				}
+				DispatchPlatformUpdate(context.Background(), task.Platform,
+					map[int][]string{channelID: {upstreamTaskID}}, map[string]*model.Task{upstreamTaskID: polled})
 			}
 
 			var reloaded model.Task

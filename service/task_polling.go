@@ -280,7 +280,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	ch, err := model.CacheGetChannel(channelId)
 	if err != nil {
 		common.SysLog(common.LogText("CacheGetChannel: %v", err))
-		err = failTasksOfDeletedChannel(ctx, adaptor, channelId, taskIds, taskM)
+		err = failTasksOfDeletedChannel(ctx, channelId, taskIds, taskM)
 		if err != nil {
 			common.SysLog(common.LogText("UpdateSunoTask error: %v", err))
 		}
@@ -484,16 +484,16 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	if len(taskIds) == 0 {
 		return nil
 	}
-	adaptor := GetTaskAdaptorFunc(platform)
-	if adaptor == nil {
-		return fmt.Errorf("video adaptor not found")
-	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		if errUpdate := failTasksOfDeletedChannel(ctx, adaptor, channelId, taskIds, taskM); errUpdate != nil {
+		if errUpdate := failTasksOfDeletedChannel(ctx, channelId, taskIds, taskM); errUpdate != nil {
 			common.SysLog(common.LogText("UpdateVideoTask error: %v", errUpdate))
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
+	}
+	adaptor := GetTaskAdaptorFunc(platform)
+	if adaptor == nil {
+		return fmt.Errorf("video adaptor not found")
 	}
 	info := &relaycommon.RelayInfo{}
 	info.ChannelMeta = &relaycommon.ChannelMeta{
@@ -681,7 +681,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 // finalizeTerminalTask 终态统一收尾（状态 CAS 赢家调用，恰好一次）：采样 + 结算 + 失败兜底退款。
 func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	perfmetrics.RecordTaskResult(task, taskResult)
-	billingSettled := settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
+	billingSettled := adaptor != nil && settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
 	if task.Status == model.TaskStatusFailure && !billingSettled && task.Quota != 0 {
 		RefundTaskQuota(ctx, task, task.FailReason)
 	}
@@ -692,7 +692,9 @@ func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task 
 // no database row. A channel lookup also fails when the database does not
 // answer or the channel cache is behind. The tasks then stay for the next
 // polling pass, because the upstream still works on them.
-func failTasksOfDeletedChannel(ctx context.Context, adaptor TaskPollingAdaptor, channelId int, upstreamIDs []string, taskM map[string]*model.Task) error {
+// It passes no adaptor: there is no upstream result to settle, and the plugin
+// of the tasks can be disabled too.
+func failTasksOfDeletedChannel(ctx context.Context, channelId int, upstreamIDs []string, taskM map[string]*model.Task) error {
 	if _, err := model.GetChannelById(channelId, false); !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -700,7 +702,7 @@ func failTasksOfDeletedChannel(ctx context.Context, adaptor TaskPollingAdaptor, 
 	for _, upstreamID := range upstreamIDs {
 		tasks = append(tasks, taskM[upstreamID])
 	}
-	return failTasksFromPoll(ctx, adaptor, tasks, "Failed to get the channel information. Please contact the administrator")
+	return failTasksFromPoll(ctx, nil, tasks, "Failed to get the channel information. Please contact the administrator")
 }
 
 func redactVideoResponseBody(body []byte) []byte {
