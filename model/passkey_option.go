@@ -97,13 +97,16 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 	passkeyOptionMutex.Lock()
 	defer passkeyOptionMutex.Unlock()
 	values = maps.Clone(values)
-	for key, value := range values {
-		if err := validateOptionValue(key, value); err != nil {
-			return nil, err
-		}
+	hasRatios, err := prepareOptionBatch(values)
+	if err != nil {
+		return nil, err
+	}
+	if hasRatios {
+		ratioOptionMutex.Lock()
+		defer ratioOptionMutex.Unlock()
 	}
 	var change *PasskeyDomainChange
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		settings, serverAddress, err := lockPasskeyDomainSettings(tx)
 		if err != nil {
 			return err
@@ -232,7 +235,7 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 				return err
 			}
 		}
-		return nil
+		return syncRatioAliases(tx, values)
 	})
 	if errors.Is(err, errPasskeyDomainPreview) {
 		return change, nil
