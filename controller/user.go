@@ -588,6 +588,7 @@ func generateDefaultSidebarConfig(userRole int) string {
 	defaultConfig["console"] = map[string]any{
 		"enabled":    true,
 		"detail":     true,
+		"video":      true,
 		"token":      true,
 		"log":        true,
 		"midjourney": true,

@@ -1,0 +1,68 @@
+name: Pinniq Video Image
+
+on:
+  push:
+    branches: [codex/video-studio]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    if: github.repository == 'jalsmida321/new-api-pinniq'
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Build and check the embedded version
+        shell: bash
+        run: |
+          version="video-${GITHUB_SHA:0:12}"
+          image="ghcr.io/${GITHUB_REPOSITORY}:${version}-${ARCH}"
+          echo "$version" > VERSION
+          docker build --platform "linux/$ARCH" --tag "$image" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          docker run --rm --network none "$image" --version | grep -Fx "$version"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "ARCHIVE=pinniq-${version}-${ARCH}" >> "$GITHUB_ENV"
+          echo "Linux $ARCH: \`$image\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save offline image
+        shell: bash
+        run: |
+          docker save "$IMAGE" | gzip -1 > "$ARCHIVE.tar.gz"
+          sha256sum "$ARCHIVE.tar.gz" > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}.tar.gz
+            SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Push versioned image to GitHub Packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"

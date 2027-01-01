@@ -88,6 +88,11 @@ export function SidebarModulesCard() {
           description: t('System data statistics'),
         },
         {
+          key: 'video',
+          title: t('Video creation'),
+          description: t('Generate and manage videos'),
+        },
+        {
           key: 'token',
           title: t('Token Management'),
           description: t('API token management'),
