@@ -52,6 +52,7 @@ func requestOpenAI2Zhipu(request dto.GeneralOpenAIRequest) *dto.GeneralOpenAIReq
 		ToolChoice:      request.ToolChoice,
 		THINKING:        request.THINKING,
 		ReasoningEffort: request.ReasoningEffort,
+		ResponseFormat:  request.ResponseFormat,
 	}
 	if request.MaxTokens != nil || request.MaxCompletionTokens != nil {
 		maxTokens := request.GetMaxTokens()
