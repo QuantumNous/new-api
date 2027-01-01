@@ -615,6 +615,20 @@ func (Task *Task) Update() error {
 	return err
 }
 
+// SettlementToken resolves the original payer even if the token was soft
+// deleted while the task was running. This does not restore access.
+func (t *Task) SettlementToken() (*SettlementToken, error) {
+	id := t.PrivateData.TokenId
+	if id == 0 {
+		return nil, nil
+	}
+	var token Token
+	if err := DB.Unscoped().Select("Key").Where("user_id = ?", t.UserId).First(&token, id).Error; err != nil {
+		return nil, err
+	}
+	return &SettlementToken{ID: id, Key: token.Key}, nil
+}
+
 func (t *Task) UpdateQuota() error {
 	return DB.Model(t).Update("quota", t.Quota).Error
 }

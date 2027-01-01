@@ -948,6 +948,115 @@ func TestRefundMidjourneyQuotaUsesLegacyChannelFallbackWithoutTokenAdjustment(t 
 // RefundTaskQuota tests
 // ===========================================================================
 
+func TestTaskSettlementTokenWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		actual                  int
+		transient, subscription bool
+	}{
+		{name: "refund"},
+		{name: "difference", actual: 10},
+		{name: "additional charge", actual: 70},
+		{name: "subscription refund", subscription: true},
+		{name: "transient failure", actual: 10, transient: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const id, reserved = 1, 50
+			seedUser(t, id, 950)
+			seedToken(t, id, id, "task-settlement", 950)
+			seedChannel(t, id)
+			seedChargedAccounting(t, id, id, id, reserved, 1)
+			task := makeTask(id, id, reserved, id, BillingSourceWallet, 0)
+			if tc.subscription {
+				seedSubscription(t, id, id, 1000, reserved)
+				task.PrivateData.BillingSource = BillingSourceSubscription
+				task.PrivateData.SubscriptionId = id
+			}
+			require.NoError(t, model.DB.Create(task).Error)
+			failSettlementTokenWrites(t, tc.transient)
+			if tc.actual == 0 {
+				assert.False(t, RefundTaskQuota(t.Context(), task, "failed"))
+			} else {
+				RecalculateTaskQuota(t.Context(), task, tc.actual, common.NewMessage("adjustment"))
+			}
+
+			want := reserved
+			if tc.transient {
+				want = tc.actual
+				require.EqualValues(t, 1, countLogs(t))
+				log := getLastLog(t)
+				require.NotNil(t, log)
+				assert.Equal(t, model.LogTypeRefund, log.Type)
+				assert.Equal(t, reserved-want, log.Quota)
+			} else {
+				assert.Zero(t, countLogs(t))
+			}
+			if tc.subscription {
+				assert.EqualValues(t, reserved, getSubscriptionUsed(t, id))
+			}
+			assert.Equal(t, want, task.Quota)
+			assert.Equal(t, want, getTaskQuota(t, task.ID))
+			assert.Equal(t, 1000-want, getUserQuota(t, id))
+			assert.Equal(t, 1000-want, getTokenRemainQuota(t, id))
+			assert.Equal(t, want, getTokenUsedQuota(t, id))
+			used, calls := getUserUsageAccounting(t, id)
+			assert.Equal(t, want, used)
+			assert.Equal(t, 1, calls)
+			assert.EqualValues(t, want, getChannelUsedQuota(t, id))
+		})
+	}
+}
+
+func TestTaskSettlementCommitUnknown(t *testing.T) {
+	truncate(t)
+	const id = 1
+	seedUser(t, id, 950)
+	seedToken(t, id, id, "task-commit", 950)
+	seedChannel(t, id)
+	seedChargedAccounting(t, id, id, id, 50, 1)
+	task := makeTask(id, id, 50, id, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	hookSettlementCommit(t, nil, loseSettlementAcknowledgement)
+	assert.False(t, RefundTaskQuota(t.Context(), task, "failed"))
+	// Both writes reached the database. Never replay an ambiguous commit.
+	assert.Equal(t, 1000, getUserQuota(t, id))
+	assert.Equal(t, 1000, getTokenRemainQuota(t, id))
+	assert.Equal(t, 50, getTaskQuota(t, task.ID))
+	assert.Zero(t, countLogs(t))
+}
+
+func TestTaskSettlementOriginalToken(t *testing.T) {
+	truncate(t)
+	const id = 1
+	seedUser(t, id, 950)
+	seedToken(t, id, id, "original-payer", 950)
+	seedToken(t, 2, 2, "another-user", 800)
+	seedChannel(t, id)
+	seedChargedAccounting(t, id, id, id, 50, 1)
+	task := makeTask(id, id, 50, id, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+	require.NoError(t, model.DeleteTokenById(id, id))
+
+	// A mismatched reference must never degrade to a wallet-only refund.
+	task.PrivateData.TokenId = 2
+	require.False(t, RefundTaskQuota(t.Context(), task, "failed"))
+	assert.Equal(t, 950, getUserQuota(t, id))
+	assert.Equal(t, 800, getTokenRemainQuota(t, 2))
+	assert.Zero(t, countLogs(t))
+
+	task.PrivateData.TokenId = id
+	require.True(t, RefundTaskQuota(t.Context(), task, "failed"))
+	assert.Equal(t, 1000, getUserQuota(t, id))
+	var deleted model.Token
+	require.NoError(t, model.DB.Unscoped().First(&deleted, id).Error)
+	assert.True(t, deleted.DeletedAt.Valid)
+	assert.Equal(t, 1000, deleted.RemainQuota)
+	assert.Zero(t, deleted.UsedQuota)
+	assert.EqualValues(t, 1, countLogs(t))
+}
+
 func TestRefundTaskQuota_Wallet(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
