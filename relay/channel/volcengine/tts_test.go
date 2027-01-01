@@ -17,6 +17,11 @@ import (
 func TestSpeechDisconnectRetriesOnlyBeforeAudio(t *testing.T) {
 	for _, tt := range []struct{ name, audio string }{{"before audio", ""}, {"after audio", "first-chunk"}} {
 		t.Run(tt.name, func(t *testing.T) {
+			message, err := NewMessage(MsgTypeAudioOnlyServer, MsgTypeFlagNoSeq)
+			require.NoError(t, err)
+			message.Payload = []byte(tt.audio)
+			frame, err := message.Marshal()
+			require.NoError(t, err)
 			upgrader := websocket.Upgrader{}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := upgrader.Upgrade(w, r, nil)
@@ -29,11 +34,6 @@ func TestSpeechDisconnectRetriesOnlyBeforeAudio(t *testing.T) {
 				if tt.audio == "" {
 					return
 				}
-				message, err := NewMessage(MsgTypeAudioOnlyServer, MsgTypeFlagNoSeq)
-				assert.NoError(t, err)
-				message.Payload = []byte(tt.audio)
-				frame, err := message.Marshal()
-				assert.NoError(t, err)
 				assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, frame))
 			}))
 			defer upstream.Close()
