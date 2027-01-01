@@ -41,6 +41,7 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { ChannelSelectorDialog } from '../models/channel-selector-dialog'
 import { adjustSyncPrice } from '../models/upstream-price-adjustment'
 import { SyncPriceCell } from '../models/upstream-price-cells'
 import { UpstreamRatioSync } from '../models/upstream-ratio-sync'
@@ -118,6 +119,29 @@ afterEach(() => {
 })
 
 describe('pricing synchronization', () => {
+  it('keeps the panel radius when switching from the source picker to the comparison table', () => {
+    const { rerender } = render(
+      <ChannelSelectorDialog
+        open
+        onOpenChange={vi.fn()}
+        channels={[]}
+        selectedChannelIds={[]}
+        onSelectedChannelIdsChange={vi.fn()}
+        channelEndpoints={{}}
+        onChannelEndpointsChange={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    )
+    expect(
+      screen.getByRole('table').closest('.overflow-hidden.border')
+    ).toHaveClass('rounded-xl')
+
+    rerender(<TableFixture prices={prices} />)
+    expect(
+      screen.getByRole('table').closest('.overflow-hidden.border')
+    ).toHaveClass('rounded-xl')
+  })
+
   it('shows every dollar price inline, including explicit zero cache and audio prices', () => {
     render(<TableFixture prices={prices} />)
     expect(screen.queryAllByText('Model ratio')).toHaveLength(0)
