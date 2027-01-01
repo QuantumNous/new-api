@@ -76,6 +76,7 @@ type Log struct {
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
+	ResponseId        string `json:"response_id,omitempty" gorm:"type:varchar(128);index:idx_logs_response_id;default:''"`
 	Other             string `json:"other"`
 }
 
@@ -151,6 +152,31 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
+}
+
+// GetConsumeLogByGenerationId returns the user's latest consume log whose response id (the "id"
+// the client got in the response body) or, failing that, request id equals id. Each lookup filters
+// by the id column alone so its own index is used; user and type are checked on the few rows found.
+func GetConsumeLogByGenerationId(userId int, id string) (*Log, error) {
+	for _, column := range []string{"response_id", "request_id"} {
+		var logs []*Log
+		if err := LOG_DB.Model(&Log{}).Where(column+" = ?", id).Limit(common.MaxRecentItems).Find(&logs).Error; err != nil {
+			return nil, err
+		}
+		var found *Log
+		for _, log := range logs {
+			if log.UserId != userId || log.Type != LogTypeConsume {
+				continue
+			}
+			if found == nil || log.CreatedAt > found.CreatedAt || (log.CreatedAt == found.CreatedAt && log.Id > found.Id) {
+				found = log
+			}
+		}
+		if found != nil {
+			return found, nil
+		}
+	}
+	return nil, nil
 }
 
 func RecordLog(userId int, logType int, content *common.Message) {
@@ -390,6 +416,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		}(),
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
+		ResponseId:        c.GetString(common.ResponseIdKey),
 		Other:             otherStr,
 	}
 	err := createLog(log)
