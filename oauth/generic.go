@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -195,6 +196,29 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 	}, nil
 }
 
+// genericOAuthUsername accepts a provider field path with an optional
+// |@emailLocalPart suffix. Keep the transform local to the username mapping.
+func genericOAuthUsername(body, field string) string {
+	path, useLocalPart := strings.CutSuffix(field, "|@emailLocalPart")
+	value := gjson.Get(body, path)
+	if !useLocalPart {
+		return value.String()
+	}
+	if value.Type != gjson.String {
+		return ""
+	}
+	email := model.NormalizeEmail(value.String())
+	local, _, ok := strings.Cut(email, "@")
+	if !ok || len(local) > model.UserNameMaxLength {
+		return ""
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email {
+		return ""
+	}
+	return local
+}
+
 func (p *GenericOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAuthUser, error) {
 	logger.LogDebug(ctx, "[OAuth-Generic-%s] GetUserInfo: fetching user info from %s", p.config.Slug, p.config.UserInfoEndpoint)
 
@@ -235,7 +259,7 @@ func (p *GenericOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToke
 
 	// Extract fields using gjson (supports JSONPath-like syntax)
 	userId := gjson.Get(bodyStr, p.config.UserIdField).String()
-	username := gjson.Get(bodyStr, p.config.UsernameField).String()
+	username := genericOAuthUsername(bodyStr, p.config.UsernameField)
 	displayName := gjson.Get(bodyStr, p.config.DisplayNameField).String()
 	email := gjson.Get(bodyStr, p.config.EmailField).String()
 
