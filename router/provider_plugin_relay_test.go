@@ -2455,6 +2455,98 @@ export function convertStreamEvent() { return {}; }`)
 	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
 }
 
+// A retry on another channel sends what the client sent and what that channel
+// configures, nothing the failed channel's attempt left behind.
+func TestRetryOnAnotherChannelStartsFromTheClientRequest(t *testing.T) {
+	previous := common.RetryTimes
+	common.RetryTimes = 1
+	t.Cleanup(func() { common.RetryTimes = previous })
+	formType, form := multipartRequest(t, map[string]string{"model": relayTestModel, "prompt": "a cat"},
+		formFile{field: "image", filename: "cat.png", contentType: "image/png", content: []byte("png-bytes")})
+	const image = `{"created":1730000000,"data":[{"b64_json":"aW1n"}]}`
+	const audio = "ID3-audio-bytes"
+	for name, tc := range map[string]struct {
+		path, contentType, body string
+		failedType              int
+		failedKey               string
+		configure               func(failed, next *model.Channel)
+		errorType, reply        string
+		replyType               string
+		check                   func(t *testing.T, request capturedRequest)
+	}{
+		"headers of a param override": {
+			path: "/v1/chat/completions", contentType: "application/json", body: relayTestBody, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			configure: func(failed, next *model.Channel) {
+				failed.HeaderOverride = common.GetPointer(`{"User-Agent":"failed-agent"}`)
+				failed.ParamOverride = common.GetPointer(`{"temperature":0.5}`)
+				next.HeaderOverride = common.GetPointer(`{"X-Next":"1"}`)
+			},
+			reply: chatReply, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) {
+				assert.NotEqual(t, "failed-agent", request.Header.Get("User-Agent"))
+				assert.Equal(t, "1", request.Header.Get("X-Next"), "the channel's own header override")
+			},
+		},
+		"stream flag of an event-stream error": {
+			path: "/v1/chat/completions", contentType: "application/json", body: relayTestBody, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			errorType: "text/event-stream", reply: chatReply, replyType: "application/json",
+		},
+		"stream flag of a speech adaptor": {
+			path: "/v1/audio/speech", contentType: "application/json", body: `{"model":"` + relayTestModel + `","input":"hi","voice":"alloy"}`, failedType: constant.ChannelTypeVolcEngine, failedKey: "app|token",
+			reply: audio, replyType: "audio/mpeg",
+		},
+		"request path of an image adaptor": {
+			path: "/v1/images/generations", contentType: "application/json", body: `{"model":"` + relayTestModel + `","prompt":"a cat"}`, failedType: constant.ChannelTypeReplicate, failedKey: "sk-failed",
+			reply: image, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) { assert.Equal(t, "/v1/images/generations", request.URL) },
+		},
+		"boundary of a rebuilt form": {
+			path: "/v1/images/edits", contentType: formType, body: form, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			configure: func(_, next *model.Channel) { next.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true}) },
+			reply:     image, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) {
+				assert.Equal(t, formType, request.Header.Get("Content-Type"))
+				assert.Equal(t, form, request.Body)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness := newRelayHarness(t)
+			harness.upstream.respond = func(w http.ResponseWriter, attempt int, _ capturedRequest) {
+				if attempt == 1 {
+					w.Header().Set(common.RequestIdKey, "req-failed")
+					w.Header().Set("Content-Type", tc.errorType)
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"error":{"message":"busy"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", tc.replyType)
+				_, _ = io.WriteString(w, tc.reply)
+			}
+			failed, next := harness.newChannel(tc.failedType, tc.failedKey), harness.newChannel(constant.ChannelTypeOpenAI, "sk-next")
+			failed.Priority = common.GetPointer(int64(10))
+			if tc.configure != nil {
+				tc.configure(failed, next)
+			}
+			harness.install(t, failed)
+			require.NoError(t, next.Insert())
+			model.InitChannelCache()
+
+			outcome := harness.send(t, tc.path, tc.contentType, tc.body)
+
+			requests := harness.upstream.captured()
+			require.Len(t, requests, 2)
+			assert.Equal(t, http.StatusOK, outcome.status, outcome.body)
+			assert.Equal(t, tc.reply, outcome.body)
+			assert.NotZero(t, outcome.log.Id)
+			assert.Empty(t, outcome.log.UpstreamRequestId, "the next upstream returned no request ID")
+			if tc.check != nil {
+				tc.check(t, requests[1])
+			}
+		})
+	}
+}
+
 func TestConvertingProviderRoutesBypassPassThroughAndGlobalUpgrade(t *testing.T) {
 	harness := newRelayHarness(t)
 	registerRelayPlugin(t, `export const meta = {

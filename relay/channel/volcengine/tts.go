@@ -197,6 +197,13 @@ func generateRequestID() string {
 }
 
 func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest VolcengineTTSRequest, info *relaycommon.RelayInfo, encoding string) (usage any, err *types.NewAPIError) {
+	defer func() {
+		// The client already has audio: a retry would append another channel's
+		// reply to it.
+		if err != nil && c.Writer.Written() {
+			types.ErrOptionWithSkipRetry()(err)
+		}
+	}()
 	_, token, parseErr := parseVolcengineAuth(info.ApiKey)
 	if parseErr != nil {
 		return nil, types.NewErrorWithStatusCode(
