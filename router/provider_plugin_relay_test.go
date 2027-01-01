@@ -1056,6 +1056,9 @@ func TestConverterFailureIsRefunded(t *testing.T) {
 }
 
 func TestConcurrentRejectionsRefreshOnce(t *testing.T) {
+	// Six concurrent requests from one user are the subject of this test; the
+	// per-user concurrency cap (default 5) would reject the sixth otherwise.
+	t.Setenv("USER_MAX_CONCURRENCY", "0")
 	harness := newRelayHarness(t)
 	registerRotatingPlugin(t, "relay-concurrent", "")
 	var refreshes atomic.Int32
