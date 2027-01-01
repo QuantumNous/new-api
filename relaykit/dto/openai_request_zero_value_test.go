@@ -339,3 +339,35 @@ func TestImageRequestPreserveGPTImage26Fields(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(raw), string(encoded))
 }
+
+func TestGeneralOpenAIRequestPreservePromptLogprobs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"value", `{"model":"served-model","prompt_logprobs":5}`},
+		{"explicit zero", `{"model":"served-model","prompt_logprobs":0}`},
+		{"explicit null", `{"model":"served-model","prompt_logprobs":null}`},
+		{"omitted", `{"model":"served-model"}`},
+		{"stream options", `{"model":"served-model","stream":true,"stream_options":{"include_usage":true,"continuous_usage_stats":true}}`},
+		{"stream options explicit false", `{"model":"served-model","stream":true,"stream_options":{"continuous_usage_stats":false}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req GeneralOpenAIRequest
+			require.NoError(t, kitutil.Unmarshal([]byte(tc.raw), &req))
+			encoded, err := kitutil.Marshal(req)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.raw, string(encoded))
+		})
+	}
+}
+
+func TestOpenAITextResponsePreservePromptLogprobs(t *testing.T) {
+	raw := `{"id":"chatcmpl-1","model":"served-model","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop","prompt_logprobs":[{"token":"hi"}]}],"prompt_logprobs":[{"token":"top"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	var resp OpenAITextResponse
+	require.NoError(t, kitutil.Unmarshal([]byte(raw), &resp))
+	encoded, err := kitutil.Marshal(resp)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"prompt_logprobs":[{"token":"hi"}]`)
+	assert.Contains(t, string(encoded), `"prompt_logprobs":[{"token":"top"}]`)
+}
