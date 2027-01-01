@@ -225,11 +225,28 @@ export function ModelMutateDrawer(props: {
   const isSubmitting = save.isPending
   const handleFillEndpointTemplate = (key: string) => {
     const template = ENDPOINT_TEMPLATES[key]
-    if (template) {
-      form.setValue('endpoints', JSON.stringify({ [key]: template }, null, 2), {
-        shouldDirty: true,
-      })
+    if (!template) return
+    // Merge into the existing endpoints instead of replacing them, so
+    // endpoints configured before loading a template are preserved.
+    let merged: Record<string, unknown> = {}
+    const raw = form.getValues('endpoints')
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          merged = parsed
+        }
+      } catch {
+        // Existing content is not valid JSON yet; fall back to the template only
+      }
     }
+    form.setValue(
+      'endpoints',
+      JSON.stringify({ ...merged, [key]: template }, null, 2),
+      {
+        shouldDirty: true,
+      }
+    )
   }
   const metadataDirty = form.formState.isDirty
   const close = (open: boolean) => {

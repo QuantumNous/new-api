@@ -164,10 +164,23 @@ export function JsonEditor({
 
   const handleFillTemplate = () => {
     if (!template) return
-    const templateJson = JSON.stringify(template, null, 2)
-    setJsonValue(templateJson)
-    onChange(templateJson)
-    parseJsonToRows(templateJson)
+    // Merge the template into the existing JSON instead of replacing it, so
+    // rows configured before loading a template are preserved.
+    let merged: Record<string, unknown> = {}
+    try {
+      if (jsonValue.trim()) {
+        const parsed = JSON.parse(jsonValue)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          merged = parsed
+        }
+      }
+    } catch {
+      // Existing content is not valid JSON yet; fall back to the template only
+    }
+    const mergedJson = JSON.stringify({ ...merged, ...template }, null, 2)
+    setJsonValue(mergedJson)
+    onChange(mergedJson)
+    parseJsonToRows(mergedJson)
   }
 
   const toggleMode = () => {
