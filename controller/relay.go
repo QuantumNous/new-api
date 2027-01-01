@@ -862,10 +862,19 @@ func executeTaskSubmissionWith(
 	} else {
 		policy.AddEvent(service.PolicyEvent{Decision: service.PolicyDecision{Action: "stop", Reason: "task_failed", Source: "upstream"}})
 	}
+	setTaskResponseID(c, task)
 	service.LogTaskConsumption(c, relayInfo, task)
 	diagnostics.complete(task, result.Quota)
 
 	return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil
+}
+
+// setTaskResponseID stores the id a Responses client will receive for the task, because
+// the consume log is written before the response that carries the id.
+func setTaskResponseID(c *gin.Context, task *model.Task) {
+	if common.GetContextKeyBool(c, constant.ContextKeyCostDeferred) {
+		c.Set(common.ResponseIdKey, relay.PluginResponseID(task.TaskID))
+	}
 }
 
 func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {

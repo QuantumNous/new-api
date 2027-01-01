@@ -375,9 +375,14 @@ type PluginResponsesMachine struct {
 	background       bool
 }
 
+// PluginResponseID returns the Responses id under which a task is presented to the client.
+func PluginResponseID(taskID string) string {
+	return "resp_" + strings.TrimPrefix(taskID, "task_")
+}
+
 func NewPluginResponsesMachine(taskID, model string, createdAt int64, limits PluginProtocolLimits) *PluginResponsesMachine {
 	taskID = strings.TrimSpace(taskID)
-	responseID := "resp_" + strings.TrimPrefix(taskID, "task_")
+	responseID := PluginResponseID(taskID)
 	return &PluginResponsesMachine{
 		taskID:     taskID,
 		responseID: responseID,

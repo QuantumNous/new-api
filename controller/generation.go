@@ -55,8 +55,16 @@ func GetGeneration(c *gin.Context) {
 		// a task is charged again when it completes, in logs that carry its task id
 		charged, ok, err := model.GetTaskChargedQuota(log.UserId, taskId, log.CreatedAt)
 		if err != nil {
+			// The submission quota alone may not be what the task was charged.
 			common.SysError(common.LogText("failed to get the task charge: %s", err.Error()))
-		} else if ok {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": types.OpenAIError{
+				Message: i18n.T(c, i18n.MsgDatabaseError),
+				Type:    "server_error",
+				Code:    "database_error",
+			}})
+			return
+		}
+		if ok {
 			quota = charged
 		}
 	}

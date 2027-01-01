@@ -184,12 +184,21 @@ func GetConsumeLogByGenerationId(userId int, id string) (*Log, error) {
 // GetTaskChargedQuota returns what a task has been charged so far: its submission
 // consume log plus the settlement adjustments, minus refunds. Settlement and refund
 // logs carry the task id in "other", not the request id. ok is false when no log of
-// the task is found.
-func GetTaskChargedQuota(userId int, taskId string, since int64) (quota int, ok bool, err error) {
+// the task is found. submittedAt is the time of the submission log; the task is stored,
+// and may complete, before that log is written, so the search starts at the task's creation.
+func GetTaskChargedQuota(userId int, taskId string, submittedAt int64) (quota int, ok bool, err error) {
 	// No ESCAPE clause: ClickHouse has none. A "_" in the id matches itself or one more
 	// character, which the quotes around the id keep harmless; "%" and "\\" are refused.
 	if taskId == "" || strings.ContainsAny(taskId, `%\\`) {
 		return 0, false, nil
+	}
+	since := submittedAt
+	task, exists, err := GetByTaskId(userId, taskId)
+	if err != nil {
+		return 0, false, err
+	}
+	if exists && task.CreatedAt > 0 && task.CreatedAt < since {
+		since = task.CreatedAt
 	}
 	pattern := `%"task_id":"` + taskId + `"%`
 	var logs []*Log
