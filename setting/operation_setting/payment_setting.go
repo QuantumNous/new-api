@@ -19,9 +19,10 @@ type PaymentSetting struct {
 	ComplianceConfirmedIP  string `json:"compliance_confirmed_ip"`
 
 	// 易支付签名方式：MD5 使用 EpayKey；RSA 使用商户私钥签名请求、平台公钥验证回调。
-	EpaySignType           string `json:"epay_sign_type"`
-	EpayMerchantPrivateKey string `json:"epay_merchant_private_key"`
-	EpayPlatformPublicKey  string `json:"epay_platform_public_key"`
+	EpaySignType                 string `json:"epay_sign_type"`
+	EpayMerchantPrivateKey       string `json:"epay_merchant_private_key"`
+	EpayPlatformPublicKey        string `json:"epay_platform_public_key"`
+	EpaySkipCreateResponseVerify bool   `json:"epay_skip_create_response_verify"`
 }
 
 const CurrentComplianceTermsVersion = "v1"

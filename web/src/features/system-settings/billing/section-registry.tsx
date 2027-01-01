@@ -142,6 +142,9 @@ const BILLING_SECTIONS = [
             settings['payment_setting.epay_merchant_private_key'],
           EpayPlatformPublicKey:
             settings['payment_setting.epay_platform_public_key'],
+          EpaySkipCreateResponseVerify:
+            settings['payment_setting.epay_skip_create_response_verify'] ??
+            false,
           Price: settings.Price,
           MinTopUp: settings.MinTopUp,
           CustomCallbackAddress: settings.CustomCallbackAddress,

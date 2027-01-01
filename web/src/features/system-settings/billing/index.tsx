@@ -72,6 +72,7 @@ const defaultBillingSettings: BillingSettings = {
   'payment_setting.epay_sign_type': 'MD5',
   'payment_setting.epay_merchant_private_key': '',
   'payment_setting.epay_platform_public_key': '',
+  'payment_setting.epay_skip_create_response_verify': false,
   'payment_setting.compliance_confirmed': false,
   'payment_setting.compliance_terms_version': '',
   'payment_setting.compliance_confirmed_at': 0,

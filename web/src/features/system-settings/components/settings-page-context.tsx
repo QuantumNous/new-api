@@ -28,6 +28,12 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 
 type SettingsPageContextValue = {
   actionsContainer: HTMLDivElement | null
@@ -104,6 +110,7 @@ type SettingsPageFormActionsProps = {
   onReset?: () => void
   isSaving?: boolean
   isSaveDisabled?: boolean
+  saveDisabledReason?: string
   isResetDisabled?: boolean
   saveLabel?: string
   savingLabel?: string
@@ -132,16 +139,40 @@ export function SettingsPageFormActions(props: SettingsPageFormActionsProps) {
           <span>{t(props.resetLabel ?? 'Reset')}</span>
         </Button>
       )}
-      <Button
-        ref={props.saveButtonRef}
-        type='button'
-        size='sm'
-        onClick={props.onSave}
-        disabled={props.isSaving || props.isSaveDisabled}
-      >
-        <Save data-icon='inline-start' />
-        <span>{t(saveLabel)}</span>
-      </Button>
+      {props.isSaveDisabled && props.saveDisabledReason ? (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className='inline-flex'>
+                  <Button
+                    ref={props.saveButtonRef}
+                    type='button'
+                    size='sm'
+                    onClick={props.onSave}
+                    disabled
+                  >
+                    <Save data-icon='inline-start' />
+                    <span>{t(saveLabel)}</span>
+                  </Button>
+                </span>
+              }
+            />
+            <TooltipContent>{t(props.saveDisabledReason)}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : (
+        <Button
+          ref={props.saveButtonRef}
+          type='button'
+          size='sm'
+          onClick={props.onSave}
+          disabled={props.isSaving || props.isSaveDisabled}
+        >
+          <Save data-icon='inline-start' />
+          <span>{t(saveLabel)}</span>
+        </Button>
+      )}
     </SettingsPageActionsPortal>
   )
 }
