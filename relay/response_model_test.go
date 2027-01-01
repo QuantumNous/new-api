@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/common_handler"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -262,4 +263,74 @@ func TestResponseModelDoesNotRecordSynthesizedModel(t *testing.T) {
 	})
 	require.Nil(t, apiErr)
 	assert.Nil(t, info.ResponseModel)
+}
+
+func TestResponseModelFromHeader(t *testing.T) {
+	t.Run("header priority and trim", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "transcribe",
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "group/transcribe", IsModelMapped: true},
+		}
+		header := make(http.Header)
+		header.Set("X-Model", "fallback-model")
+		header.Set("X-Magpie-Model", "  cohere/cohere-transcribe-2.0  ")
+		info.ObserveResponseModelFromHeader(header)
+		require.NotNil(t, info.ResponseModel)
+		assert.Equal(t, &relaycommon.ResponseModel{
+			RequestedModel: "transcribe",
+			UpstreamModel:  "group/transcribe",
+			ReturnedModel:  "cohere/cohere-transcribe-2.0",
+		}, info.ResponseModel)
+		assert.True(t, info.ResponseModel.Mismatch())
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		other := service.GenerateAudioOtherInfo(c, info, &dto.Usage{}, 1, 1, 1, 1, 1, 0, 1)
+		assert.Equal(t, *info.ResponseModel, other.Snapshot()["response_model"])
+	})
+
+	t.Run("fallback headers and invalid values skipped", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{OriginModelName: "requested"}
+		header := make(http.Header)
+		header.Set("X-Magpie-Model", strings.Repeat("a", 300))
+		header.Set("X-Upstream-Model", "vendor/requested")
+		info.ObserveResponseModelFromHeader(header)
+		require.NotNil(t, info.ResponseModel)
+		assert.Equal(t, "vendor/requested", info.ResponseModel.ReturnedModel)
+		assert.False(t, info.ResponseModel.Mismatch())
+
+		// Matching body preserves provider-qualified header; mismatching body supersedes it.
+		info.ObserveResponseModel("requested")
+		assert.Equal(t, "vendor/requested", info.ResponseModel.ReturnedModel)
+		info.ObserveResponseModel("other")
+		assert.Equal(t, "other", info.ResponseModel.ReturnedModel)
+		assert.True(t, info.ResponseModel.Mismatch())
+	})
+}
+
+func TestResponseModelRerankHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/rerank", nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "rerank",
+		RelayMode:       relayconstant.RelayModeRerank,
+		StartTime:       time.Now(),
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "group/rerank", IsModelMapped: true},
+	}
+	body := `{"id":"rk_1","model":"BAAI/bge-reranker-v2-m3","results":[{"index":0,"relevance_score":0.95}],"usage":{"total_tokens":12}}`
+	usage, apiErr := common_handler.RerankHandler(c, info, &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	require.NotNil(t, info.ResponseModel)
+	assert.Equal(t, &relaycommon.ResponseModel{
+		RequestedModel: "rerank",
+		UpstreamModel:  "group/rerank",
+		ReturnedModel:  "BAAI/bge-reranker-v2-m3",
+	}, info.ResponseModel)
+	other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, 1)
+	assert.Equal(t, *info.ResponseModel, other.Snapshot()["response_model"])
 }

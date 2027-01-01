@@ -1,6 +1,9 @@
 package common
 
-import "strings"
+import (
+	"net/http"
+	"strings"
+)
 
 // ResponseModel records upstream declarations before response conversion. It is
 // diagnostic only: it must never change routing, pricing, or downstream output.
@@ -56,4 +59,35 @@ func (info *RelayInfo) ObserveResponseModel(model string) {
 		return
 	}
 	observation.ReturnedModel = model
+}
+
+const maxResponseModelHeaderLen = 256
+
+// upstreamResponseModelHeaders lists HTTP response headers that upstream
+// gateways and routers use to declare the concrete model that answered a
+// request, especially for endpoints whose response bodies carry no model field
+// (such as /v1/audio/transcriptions, /v1/audio/speech, or images).
+var upstreamResponseModelHeaders = []string{
+	"X-Magpie-Model",
+	"X-Upstream-Model",
+	"X-Model-Id",
+	"X-Model",
+}
+
+// ObserveResponseModelFromHeader inspects upstream HTTP response headers for
+// a declared model name. Later body-level observations still take precedence
+// when they report a mismatch, while provider-qualified or header-only
+// declarations (e.g. audio transcriptions) are retained.
+func (info *RelayInfo) ObserveResponseModelFromHeader(header http.Header) {
+	if info == nil || len(header) == 0 {
+		return
+	}
+	for _, key := range upstreamResponseModelHeaders {
+		model := strings.TrimSpace(header.Get(key))
+		if model == "" || len(model) > maxResponseModelHeaderLen || strings.ContainsAny(model, "\r\n") {
+			continue
+		}
+		info.ObserveResponseModel(model)
+		return
+	}
 }
