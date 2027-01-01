@@ -75,7 +75,7 @@ function renderLobeIconFallback(
 ): ReactNode {
   return (
     <div
-      className='bg-muted text-muted-foreground flex items-center justify-center rounded-full text-xs font-medium'
+      className='bg-muted text-muted-foreground flex items-center justify-center rounded-sm text-xs font-medium'
       style={{ width: size, height: size }}
     >
       {name.charAt(0).toUpperCase() || '?'}

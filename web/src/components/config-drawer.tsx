@@ -385,12 +385,12 @@ const RADIUS_OPTIONS: {
   // CSS border-radius value used to render the visual preview corner.
   preview: string
 }[] = [
-  { value: 'default', label: 'Auto', preview: '1rem' },
+  { value: 'default', label: 'Auto', preview: 'var(--radius-auto)' },
   { value: 'none', label: '0', preview: '0' },
-  { value: 'sm', label: '0.3', preview: '0.3rem' },
-  { value: 'md', label: '0.5', preview: '0.5rem' },
-  { value: 'lg', label: '0.75', preview: '0.75rem' },
-  { value: 'xl', label: '1.0', preview: '1rem' },
+  { value: 'sm', label: '0.3', preview: 'var(--theme-radius-sm)' },
+  { value: 'md', label: '0.5', preview: 'var(--theme-radius-md)' },
+  { value: 'lg', label: '0.75', preview: 'var(--theme-radius-lg)' },
+  { value: 'xl', label: '1.0', preview: 'var(--theme-radius-xl)' },
 ]
 
 function RadiusConfig() {
@@ -462,7 +462,7 @@ function ScalePreview(props: { rows: number; rowGap: string }) {
         (width) => (
           <span
             key={width}
-            className='bg-foreground/60 block h-[2px] rounded-full'
+            className='bg-foreground/60 block h-[2px] rounded-xs'
             style={{ width: `${width}%` }}
           />
         )
@@ -687,8 +687,8 @@ function ContentLayoutPreview(props: { centered: boolean }) {
           props.centered ? 'mx-auto w-1/2' : 'w-full'
         )}
       >
-        <span className='bg-foreground/60 block h-[2px] w-full rounded-full' />
-        <span className='bg-foreground/60 block h-[2px] w-3/4 rounded-full' />
+        <span className='bg-foreground/60 block h-[2px] w-full rounded-xs' />
+        <span className='bg-foreground/60 block h-[2px] w-3/4 rounded-xs' />
       </div>
     </div>
   )

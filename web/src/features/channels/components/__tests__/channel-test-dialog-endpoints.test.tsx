@@ -117,6 +117,19 @@ test('a plugin channel offers only the endpoints its plugin relays', async () =>
   ])
 })
 
+test('the channel models table uses the shared panel radius', async () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channel(1)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  expect(
+    await screen.findByRole('region', { name: 'Channel models' })
+  ).toHaveClass('rounded-xl')
+})
+
 test('a built-in channel offers every endpoint', async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>

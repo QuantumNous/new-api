@@ -23,7 +23,6 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { DEFAULT_TIME_GRANULARITY } from '@/features/dashboard/constants'
 import {
@@ -55,15 +54,11 @@ export function ModelCharts(props: {
   preferences: DashboardChartPreferences
 }) {
   const { t, i18n } = useTranslation()
-  const { customization } = useThemeCustomization()
   const labelColor = useThemeColor('--foreground')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const admin = (user?.role ?? 0) >= ROLE.ADMIN
-  const radius = useThemeRadiusPx(
-    '--radius-md',
-    `${customization.preset}:${customization.radius}`
-  )
+  const radius = useThemeRadiusPx('--radius-md')
   const [metric, setMetric] = useState<AnalyticsMetric>('requests')
   const granularity = props.filters.time_granularity ?? DEFAULT_TIME_GRANULARITY
   const range = useMemo(

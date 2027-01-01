@@ -73,7 +73,7 @@ export function PluginModelList(props: PluginModelListProps) {
             <Badge
               key={model}
               variant='secondary'
-              className='h-auto max-w-full rounded-md font-mono font-normal break-all whitespace-normal'
+              className='h-auto max-w-full font-mono font-normal break-all whitespace-normal'
             >
               {model}
             </Badge>
@@ -101,7 +101,7 @@ export function PluginModelList(props: PluginModelListProps) {
                 <Badge
                   key={model}
                   variant='secondary'
-                  className='h-auto max-w-full rounded-md font-mono font-normal break-all whitespace-normal'
+                  className='h-auto max-w-full font-mono font-normal break-all whitespace-normal'
                 >
                   {model}
                 </Badge>
