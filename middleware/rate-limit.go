@@ -280,6 +280,11 @@ func userRedisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, key
 	}
 }
 
+// RequestEstimateRateLimit is independent of the paid request budget.
+func RequestEstimateRateLimit() gin.HandlerFunc {
+	return userRateLimitFactory(max(1, common.GetEnvOrDefault("REQUEST_ESTIMATE_RATE_LIMIT", 60)), 60, "estimate")
+}
+
 // SearchRateLimit returns a per-user rate limiter for search endpoints.
 // Configurable via SEARCH_RATE_LIMIT_ENABLE / SEARCH_RATE_LIMIT / SEARCH_RATE_LIMIT_DURATION.
 func SearchRateLimit() func(c *gin.Context) {

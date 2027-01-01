@@ -23,6 +23,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const requestEstimatePath = "/v1/requests/estimate"
+
 type pluginDispatchStateKey struct{}
 
 type pluginDispatchState struct {
@@ -330,6 +332,11 @@ func (b *pluginGenerationBuilder) validatePlugin(plugin *jsplugin.LoadedPlugin, 
 func (b *pluginGenerationBuilder) routeAnsweredByHost(route jsplugin.Route) bool {
 	for _, staticRoute := range b.staticRoutes {
 		if route.Method != staticRoute.Method {
+			continue
+		}
+		// Gin handles the exact estimate path and its slash redirect before
+		// NoRoute. Keep other values of existing plugin parameters reachable.
+		if staticRoute.Method == http.MethodPost && staticRoute.Path == requestEstimatePath && strings.ContainsAny(route.Path, ":*") {
 			continue
 		}
 		_, offersToPlugins := pluginHandoffRoutes[staticRoute.Method+" "+staticRoute.Path]

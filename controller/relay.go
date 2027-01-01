@@ -585,6 +585,24 @@ func executeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (*t
 
 type taskSubmitAttempt func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *taskdto.TaskError)
 
+// prepareTaskIngress runs the request transformations shared by the first
+// submission attempt and a quote. Only live callers record failures.
+func prepareTaskIngress(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bool, *types.NewAPIError) {
+	var format types.RelayFormat = types.RelayFormatTask
+	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
+		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && (pinned.Protocol == string(types.RelayFormatOpenAIResponses) || pinned.Protocol == pluginruntime.ProtocolOpenAIImage) {
+			format = types.RelayFormat(pinned.Protocol)
+		}
+	}
+	ingressModel := relayInfo.OriginModelName
+	if ingressModel == "" {
+		ingressModel = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	}
+	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SubmitIngress(c, format, ingressModel)
+	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	return changed, ingressErr
+}
+
 func executeTaskSubmissionWith(
 	c *gin.Context,
 	relayInfo *relaycommon.RelayInfo,
@@ -615,18 +633,7 @@ func executeTaskSubmissionWith(
 	// submission is validated, priced or reserved; a changed body is decoded
 	// again.
 	stage = "request_plugins"
-	var format types.RelayFormat = types.RelayFormatTask
-	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
-		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && (pinned.Protocol == string(types.RelayFormatOpenAIResponses) || pinned.Protocol == pluginruntime.ProtocolOpenAIImage) {
-			format = types.RelayFormat(pinned.Protocol)
-		}
-	}
-	ingressModel := relayInfo.OriginModelName
-	if ingressModel == "" {
-		ingressModel = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
-	}
-	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SubmitIngress(c, format, ingressModel)
-	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	changed, ingressErr := prepareTaskIngress(c, relayInfo)
 	if ingressErr != nil {
 		// The submission reached no channel and reserved nothing; its error
 		// log shows what the plugins did.

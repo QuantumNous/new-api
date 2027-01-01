@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -47,8 +48,25 @@ func (a *TaskAdaptor) parseTaskCredential(channelType int, key string) (*pluginr
 // is about to expire and keeps the credential for the submit request.
 func (a *TaskAdaptor) useFreshSubmitCredential(c *gin.Context, info *relaycommon.RelayInfo) error {
 	credential, err := a.parseTaskCredential(info.ChannelType, info.ApiKey)
-	if err != nil || credential == nil {
+	if err != nil {
 		return err
+	}
+	if credential == nil {
+		if a.estimating && info.ChannelType != constant.ChannelTypeNewAPI && !staticTaskAuth(a.plugin.Meta.Auth) {
+			entry, ok := lookupAuth(info.ApiKey, info.ChannelSetting.Proxy)
+			if !ok {
+				return errors.New("task pricing requires an upstream credential exchange")
+			}
+			a.estimateAuth = &estimateAuth{key: info.ApiKey, proxy: info.ChannelSetting.Proxy, entry: entry}
+		}
+		return nil
+	}
+	if a.estimating {
+		// Never refresh the credential or disable a key during estimation.
+		if credential.NeedsLogin || credential.ExpiresWithin(time.Now(), service.PluginCredentialRequestMargin) {
+			return errors.New("task pricing requires a fresh plugin credential")
+		}
+		return nil
 	}
 	if credential.NeedsLogin {
 		// Only a login restores the key, even after an administrator enabled

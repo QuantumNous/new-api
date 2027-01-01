@@ -250,12 +250,24 @@ func ApplyOriginTaskAffinity(c *gin.Context, info *relaycommon.RelayInfo) *dto.T
 	return ApplyChannelPin(c, info)
 }
 
-// RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：
-// 刷新渠道元数据 → 确定 platform/adaptor → 验证请求 →
-// 估算计费(EstimateBilling) → 计算价格 → 预扣费（重试时补足差额）→
-// 构建/发送/解析上游请求 → 提交后计费调整(AdjustBillingOnSubmit)。
-// 共享控制器编排负责未落库退款、最终额度预留、落库和结算。
-func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
+// EstimateTaskQuota returns the selected attempt's nominal reservation. The
+// caller prepares the same route, channel, origin tasks and ingress as a submit.
+func EstimateTaskQuota(c *gin.Context, info *relaycommon.RelayInfo) (int, *dto.TaskError) {
+	common.SetContextKey(c, constant.ContextKeyRequestEstimate, true)
+	if _, taskErr := prepareTaskAttempt(c, info); taskErr != nil {
+		return 0, taskErr
+	}
+	return info.PriceData.Quota, nil
+}
+
+type taskAttempt struct {
+	platform constant.TaskPlatform
+	adaptor  channel.TaskAdaptor
+}
+
+// prepareTaskAttempt shares the submission's validation, model mapping and
+// pricing through the last step before the billing session reserves quota.
+func prepareTaskAttempt(c *gin.Context, info *relaycommon.RelayInfo) (*taskAttempt, *dto.TaskError) {
 	info.InitChannelMeta(c)
 
 	// The attempt's late request plugins see the client body before it is
@@ -414,6 +426,21 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		noteTaskQuotaClamp(info, clamp)
 	}
 
+	return &taskAttempt{platform: platform, adaptor: adaptor}, nil
+}
+
+// RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：
+// 刷新渠道元数据 → 确定 platform/adaptor → 验证请求 →
+// 估算计费(EstimateBilling) → 计算价格 → 预扣费（重试时补足差额）→
+// 构建/发送/解析上游请求 → 提交后计费调整(AdjustBillingOnSubmit)。
+// 共享控制器编排负责未落库退款、最终额度预留、落库和结算。
+func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
+	attempt, taskErr := prepareTaskAttempt(c, info)
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	adaptor := attempt.adaptor
+
 	// 7. 预扣费：首次尝试创建计费会话；重试时会话已存在，换到更贵的渠道要在
 	//    发起上游请求前补足预扣，余额不足就不发请求。
 	// Only the internal channel probe sets IsChannelTest. It evaluates the
@@ -509,7 +536,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		UpstreamTaskID: parsed.UpstreamTaskID,
 		TaskData:       parsed.TaskData,
 		ClientResponse: parsed.ClientResponse,
-		Platform:       platform,
+		Platform:       attempt.platform,
 		Quota:          finalQuota,
 		Immediate:      parsed.Immediate,
 		PluginState:    parsed.PluginState,

@@ -2732,6 +2732,11 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 // plugin router does, each pinned to its candidates, for caller 7.
 func sharedTaskPluginRouteRouter(t *testing.T, plugins ...*jsplugin.LoadedPlugin) *gin.Engine {
 	t.Helper()
+	return sharedTaskPluginRouteRouterForMode(t, false, plugins...)
+}
+
+func sharedTaskPluginRouteRouterForMode(t *testing.T, estimate bool, plugins ...*jsplugin.LoadedPlugin) *gin.Engine {
+	t.Helper()
 	registry := jsplugin.NewRegistry()
 	require.NoError(t, registry.ReplaceOverrides(plugins))
 	generation := registry.Generation()
@@ -2740,6 +2745,7 @@ func sharedTaskPluginRouteRouter(t *testing.T, plugins ...*jsplugin.LoadedPlugin
 		router.Handle(group.Method, group.GinPath, func(c *gin.Context) {
 			c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Generation: generation, Plugin: group.Bindings[0].Plugin, Route: group.Bindings[0].Route, Candidates: group.Bindings})
 			c.Set("id", 7)
+			common.SetContextKey(c, constant.ContextKeyRequestEstimate, estimate)
 			c.Next()
 		}, PrepareTaskPluginRoute(), func(c *gin.Context) {
 			pinned := c.MustGet(jsplugin.ContextKeyPinnedRoute).(jsplugin.PinnedRoute)
@@ -2896,6 +2902,42 @@ func TestPrepareTaskPluginRouteAnswersSharedQueriesByTaskOwner(t *testing.T) {
 		assert.JSONEq(t, missing.Body.String(), recorder.Body.String(), testCase.path)
 		assert.NotContains(t, recorder.Body.String(), "task_beta")
 		assert.NotContains(t, recorder.Body.String(), "task_foreign")
+	}
+}
+
+func TestPrepareTaskPluginEstimateSharedSubmitFallback(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_alpha", UserId: 7, Platform: "share-alpha", Status: model.TaskStatusSuccess})
+	insertTaskPluginRouteTask(t, &model.Task{TaskID: "task_foreign", UserId: 8, Platform: "share-alpha", Status: model.TaskStatusSuccess})
+	const queryRoute = `[{method:"POST",path:"/probe/v1/fetch",type:"dynamic",decode:"fetchJobs",render:"jobStatus"}]`
+	query := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-alpha", `["probe-model"]`, queryRoute, ""))
+	collect := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-alpha", `["probe-model"]`,
+		strings.Replace(queryRoute, `type:"dynamic"`, `type:"dynamic",missing:"collect"`, 1), ""))
+	submit := compileTaskRoutePlugin(t, sharedRouteTestPluginSource("share-beta", `["probe-model"]`,
+		`[{method:"POST",path:"/probe/v1/fetch",type:"submit",decode:"createJob",render:"jobStatus"}]`, ""))
+	for _, tc := range []struct {
+		name, body string
+		query      *jsplugin.LoadedPlugin
+		liveStatus int
+	}{
+		{"missing task falls back to submit", `{"model":"probe-model","ids":["missing"]}`, query, http.StatusAccepted},
+		{"another user's task counts as missing", `{"model":"probe-model","ids":["task_foreign"]}`, query, http.StatusAccepted},
+		{"owned task is a query", `{"model":"probe-model","ids":["task_alpha"]}`, query, http.StatusOK},
+		{"collect never falls back", `{"model":"probe-model","ids":["missing"]}`, collect, http.StatusNotFound},
+		{"no accepted submit", `{"model":"probe-model","ids":["missing"],"reject":"share-beta"}`, query, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := performSharedRouteRequest(sharedTaskPluginRouteRouter(t, tc.query, submit), http.MethodPost, "/probe/v1/fetch", tc.body)
+			require.Equal(t, tc.liveStatus, live.Code, live.Body.String())
+			estimate := performSharedRouteRequest(sharedTaskPluginRouteRouterForMode(t, true, tc.query, submit), http.MethodPost, "/probe/v1/fetch", tc.body)
+			if live.Code == http.StatusAccepted {
+				require.Equal(t, live.Code, estimate.Code)
+				assert.JSONEq(t, live.Body.String(), estimate.Body.String())
+				return
+			}
+			assert.Equal(t, http.StatusUnprocessableEntity, estimate.Code)
+			assert.Empty(t, estimate.Body.String())
+		})
 	}
 }
 

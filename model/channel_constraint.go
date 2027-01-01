@@ -98,25 +98,25 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		if !constant.IsAdvancedCustomChannel(ch.Type) {
 			return true
 		}
-		config := ch.GetOtherSettings().AdvancedCustom
+		config := ch.RoutingOtherSettings(filter.SettingsPreview).AdvancedCustom
 		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
 	case dto.FilterTaskPluginIdentity:
 		if filter.TaskPluginKey == "" {
-			return ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter.RequestPath, modelName)
+			return ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter, modelName)
 		}
 		if ch.Type == constant.ChannelTypeTaskPlugin || ch.Type == constant.ChannelTypeNewAPI {
 			// A New API channel serves every plugin it is extended with; the
 			// pinned plugin or any shared-model candidate may execute there.
-			setting := ch.GetSetting()
+			setting := ch.RoutingSetting(filter.SettingsPreview)
 			return setting.BindsTaskPlugin(filter.TaskPluginKey) || slices.ContainsFunc(filter.TaskPluginKeys, setting.BindsTaskPlugin)
 		}
 		return slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
 	case dto.FilterTaskPluginEndpoint:
 		pluginChannel := slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
 		if ch.Type == constant.ChannelTypeTaskPlugin || ch.Type == constant.ChannelTypeNewAPI {
-			pluginChannel = slices.ContainsFunc(filter.TaskPluginKeys, ch.GetSetting().BindsTaskPlugin)
+			pluginChannel = slices.ContainsFunc(filter.TaskPluginKeys, ch.RoutingSetting(filter.SettingsPreview).BindsTaskPlugin)
 		}
-		relayChannel := ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter.RequestPath, modelName)
+		relayChannel := ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter, modelName)
 		if filter.TaskPluginRelayOnly {
 			return relayChannel && !pluginChannel
 		}
@@ -125,7 +125,7 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		// plugins cannot execute this endpoint unless their relay routes do.
 		return relayChannel || pluginChannel
 	case dto.FilterResponsesWebSocket:
-		if !ch.GetSetting().ResponsesWebSocketEnabled {
+		if !ch.RoutingSetting(filter.SettingsPreview).ResponsesWebSocketEnabled {
 			return false
 		}
 		switch ch.Type {
@@ -134,12 +134,12 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		case constant.ChannelTypeAdvancedCustom:
 			// The session forwards native Responses events without protocol
 			// conversion, so only a converter-free /v1/responses route qualifies.
-			route, ok := ch.GetOtherSettings().AdvancedCustom.MatchPathForModel("/v1/responses", modelName)
+			route, ok := ch.RoutingOtherSettings(filter.SettingsPreview).AdvancedCustom.MatchPathForModel("/v1/responses", modelName)
 			return ok && route.IsNative()
 		case constant.ChannelTypeTaskPlugin:
 			// The same rule on the relay routes of the channel's plugin.
-			plugin, ok := jsplugin.DefaultRegistry.Get(ch.GetSetting().TaskPluginKey)
-			return ok && plugin.Meta.ChannelServesResponsesWebSocket(ch.GetOtherSettings().PluginRoutes, modelName)
+			plugin, ok := jsplugin.DefaultRegistry.Get(ch.RoutingSetting(filter.SettingsPreview).TaskPluginKey)
+			return ok && plugin.Meta.ChannelServesResponsesWebSocket(ch.RoutingOtherSettings(filter.SettingsPreview).PluginRoutes, modelName)
 		default:
 			return false
 		}
@@ -151,14 +151,15 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 // providerChannelServes reports a task plugin channel whose plugin relays
 // requestPath for modelName through its relay routes, as an Advanced Custom
 // channel with those routes would.
-func providerChannelServes(ch *Channel, requestPath, modelName string) bool {
+func providerChannelServes(ch *Channel, filter dto.ChannelFilter, modelName string) bool {
+	requestPath := filter.RequestPath
 	if ch.Type != constant.ChannelTypeTaskPlugin || requestPath == "" {
 		return false
 	}
-	plugin, ok := jsplugin.DefaultRegistry.Get(ch.GetSetting().TaskPluginKey)
+	plugin, ok := jsplugin.DefaultRegistry.Get(ch.RoutingSetting(filter.SettingsPreview).TaskPluginKey)
 	if !ok || !plugin.Meta.HasProviderPart() {
 		return false
 	}
-	_, ok = plugin.Meta.ChannelRelayRoute(ch.GetOtherSettings().PluginRoutes, requestPath, modelName)
+	_, ok = plugin.Meta.ChannelRelayRoute(ch.RoutingOtherSettings(filter.SettingsPreview).PluginRoutes, requestPath, modelName)
 	return ok
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -217,6 +218,16 @@ func (channel *Channel) GetKeys() []string {
 }
 
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
+	return channel.nextEnabledKey(true)
+}
+
+// PeekNextEnabledKey applies the same disabled-key checks and locking as a
+// relay attempt, without moving or persisting its polling position.
+func (channel *Channel) PeekNextEnabledKey() (string, int, *types.NewAPIError) {
+	return channel.nextEnabledKey(false)
+}
+
+func (channel *Channel) nextEnabledKey(advance bool) (string, int, *types.NewAPIError) {
 	// If not in multi-key mode, return the original key string directly.
 	if !channel.ChannelInfo.IsMultiKey {
 		return channel.Key, 0, nil
@@ -271,16 +282,6 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		if err != nil {
 			return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
-		defer func() {
-			if common.DebugEnabled {
-				logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, channel.ChannelInfo.MultiKeyPollingIndex)
-			}
-			if !common.MemoryCacheEnabled {
-				_ = channel.SaveChannelInfo()
-			} else {
-				// CacheUpdateChannel(channel)
-			}
-		}()
 		// Start from the saved polling index and look for the next enabled key
 		start := channelInfo.MultiKeyPollingIndex
 		if start < 0 || start >= len(keys) {
@@ -289,8 +290,15 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		for i := range keys {
 			idx := (start + i) % len(keys)
 			if getStatus(idx) == common.ChannelStatusEnabled {
-				// update polling index for next call (point to the next position)
-				channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
+				if advance {
+					channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
+					if common.DebugEnabled {
+						logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, channel.ChannelInfo.MultiKeyPollingIndex)
+					}
+					if !common.MemoryCacheEnabled {
+						_ = channel.SaveChannelInfo()
+					}
+				}
 				return keys[idx], idx, nil
 			}
 		}
@@ -1175,13 +1183,30 @@ func (channel *Channel) ValidateSettings() error {
 	return nil
 }
 
+// A quote can read the same cached settings that a relay is clearing.
+// Synchronize only the raw fields, never JSON decoding or database I/O.
+var channelSettingsMu sync.RWMutex
+
 func (channel *Channel) GetSetting() dto.ChannelSettings {
+	return channel.RoutingSetting(nil)
+}
+
+// RoutingSetting lets estimates use relay defaults without repairing the channel.
+func (channel *Channel) RoutingSetting(preview appdto.ChannelSettingsPreview) dto.ChannelSettings {
+	channelSettingsMu.RLock()
+	raw := channel.Setting
+	channelSettingsMu.RUnlock()
 	setting := dto.ChannelSettings{}
-	if channel.Setting != nil && *channel.Setting != "" {
-		err := common.Unmarshal([]byte(*channel.Setting), &setting)
-		if err != nil {
+	if state := preview[channel.Id]; !state.SettingCleared && raw != nil && *raw != "" {
+		err := common.Unmarshal([]byte(*raw), &setting)
+		if err != nil && preview != nil {
+			state.SettingCleared = true
+			preview[channel.Id] = state
+		} else if err != nil {
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
+			channelSettingsMu.Lock()
 			channel.Setting = nil // 清空设置以避免后续错误
+			channelSettingsMu.Unlock()
 			// Only the cleared column is written: the rest of this copy, its key
 			// included, may be older than the stored channel.
 			_ = DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("setting", nil).Error
@@ -1200,14 +1225,27 @@ func (channel *Channel) SetSetting(setting dto.ChannelSettings) {
 }
 
 func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
+	return channel.RoutingOtherSettings(nil)
+}
+
+// RoutingOtherSettings applies channel presets even when repair is disabled.
+func (channel *Channel) RoutingOtherSettings(preview appdto.ChannelSettingsPreview) dto.ChannelOtherSettings {
+	channelSettingsMu.RLock()
+	raw := channel.OtherSettings
+	channelSettingsMu.RUnlock()
 	setting := dto.ChannelOtherSettings{}
-	if channel.OtherSettings != "" {
-		err := common.UnmarshalJsonStr(channel.OtherSettings, &setting)
-		if err != nil {
+	if state := preview[channel.Id]; !state.OtherSettingsCleared && raw != "" {
+		err := common.UnmarshalJsonStr(raw, &setting)
+		if err != nil && preview != nil {
+			state.OtherSettingsCleared = true
+			preview[channel.Id] = state
+		} else if err != nil {
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
+			channelSettingsMu.Lock()
 			channel.OtherSettings = "{}" // 清空设置以避免后续错误
+			channelSettingsMu.Unlock()
 			// Only the cleared column is written, as in GetSetting.
-			_ = DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("settings", channel.OtherSettings).Error
+			_ = DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("settings", "{}").Error
 		}
 	}
 	if preset := common.GetAdvancedCustomPreset(channel.Type); preset != nil {

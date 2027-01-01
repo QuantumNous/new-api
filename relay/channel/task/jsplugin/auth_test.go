@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	vertexcore "github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,7 +52,9 @@ func TestOAuth2JWTContextDoesNotExposeServiceAccountKey(t *testing.T) {
 	pluginAuthCache = sync.Map{}
 	original := acquireAccessToken
 	t.Cleanup(func() { acquireAccessToken = original; pluginAuthCache = sync.Map{} })
+	exchanges := 0
 	acquireAccessToken = func(_ vertexcore.Credentials, _ string) (string, error) {
+		exchanges++
 		return "access-token", nil
 	}
 	credentials, err := common.Marshal(vertexcore.Credentials{ProjectID: "project", ClientEmail: "a@example.com", PrivateKey: "secret"})
@@ -59,7 +63,12 @@ func TestOAuth2JWTContextDoesNotExposeServiceAccountKey(t *testing.T) {
 export const meta = {apiVersion:1,key:"oauth-probe",name:"OAuth",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task",auth:{type:"oauth2_jwt"}};
 export function buildSubmitRequest(ctx) {
   if (ctx.apiKey !== undefined) throw new Error("raw key exposed");
+  if (ctx.auth.projectId !== "project") throw new Error("wrong project");
   return {url:ctx.baseUrl+"/submit",headers:{Authorization:ctx.authHeader}};
+}
+export function extractUsage(ctx) {
+  if (ctx.apiKey !== undefined || ctx.authHeader !== "Bearer access-token" || ctx.auth.projectId !== "project") throw new Error("wrong credentials");
+  return {units: 3};
 }
 export function parseSubmitResponse(){return {taskId:"1"}}
 export function buildQueryRequest(){return {url:"https://example.com"}}
@@ -73,10 +82,112 @@ export function parseTaskResult(){return {status:"SUCCESS"}}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 	c.Set("task_request", relaycommon.TaskSubmitReq{Prompt: "p"})
+	common.SetContextKey(c, constant.ContextKeyRequestEstimate, true)
+	require.NotNil(t, adaptor.ValidateRequestAndSetAction(c, info))
+	assert.Zero(t, exchanges)
+	common.SetContextKey(c, constant.ContextKeyRequestEstimate, false)
 	require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 	req := httptest.NewRequest(http.MethodPost, "https://provider.example/submit", nil)
 	require.NoError(t, adaptor.BuildRequestHeader(c, req, info))
 	assert.Equal(t, "Bearer access-token", req.Header.Get("Authorization"))
+	require.Equal(t, 1, exchanges)
+
+	common.SetContextKey(c, constant.ContextKeyRequestEstimate, true)
+	quote := New(plugin)
+	quote.Init(info)
+	require.Nil(t, quote.ValidateRequestAndSetAction(c, info))
+	// Expiry or replacement in the shared cache between the build and usage
+	// hooks must not cause an exchange or change an in-flight quote.
+	cacheKey := string(credentials) + "\x00"
+	expired := cachedAuth{header: "Bearer expired", projectID: "old", expiresAt: time.Now().Add(-time.Second)}
+	pluginAuthCache.Store(cacheKey, expired)
+	ratios, err := quote.EstimateBillingValidated(c, info)
+	require.NoError(t, err)
+	assert.Equal(t, 3.0, ratios["units"])
+	assert.Equal(t, 1, exchanges)
+
+	cold := New(plugin)
+	cold.Init(info)
+	taskErr := cold.ValidateRequestAndSetAction(c, info)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, "task request cannot be estimated", taskErr.Message)
+	stored, _ := pluginAuthCache.Load(cacheKey)
+	assert.Equal(t, expired, stored)
+
+	// A quote cannot borrow another proxy's token or another service account's.
+	pluginAuthCache.Store(cacheKey, cachedAuth{header: "Bearer access-token", projectID: "project", expiresAt: time.Now().Add(time.Minute)})
+	info.ChannelSetting.Proxy = "https://proxy.example"
+	other := New(plugin)
+	other.Init(info)
+	require.NotNil(t, other.ValidateRequestAndSetAction(c, info))
+	info.ChannelSetting.Proxy = ""
+	info.ApiKey = strings.Replace(info.ApiKey, "a@example.com", "b@example.com", 1)
+	require.NotNil(t, other.ValidateRequestAndSetAction(c, info))
+	assert.Equal(t, 1, exchanges)
+}
+
+func TestTaskEstimateKeepsCredentialsAndBlocksDriverFetch(t *testing.T) {
+	useCredentialTestDB(t, &model.Channel{})
+	upstream := newTaskUpstream(t)
+	const key = "estimate-credential"
+	source := strings.ReplaceAll(credentialTaskPlugin, "%KEY%", key)
+	source = strings.Replace(source, "export const meta = {", `export const meta = {
+  channelConfig: {type:"object",properties:{project:{type:"string",title:"Project"}}},`, 1)
+	source = strings.Replace(source, "export function buildSubmitRequest(ctx) {", `export function buildSubmitRequest(ctx) {
+  if (ctx.requestBody.requiresProject && ctx.config.project !== "test") throw new Error("missing project");
+  if (ctx.requestBody.lookup) {
+    try { utils.fetch({url:ctx.baseUrl + "/lookup"}); } catch (e) {}
+  }`, 1)
+	plugin, err := pluginruntime.DefaultRegistry.Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pluginruntime.DefaultRegistry.Unregister(key) })
+	login, err := pluginruntime.Credential{Plugin: key, NeedsLogin: true}.Line()
+	require.NoError(t, err)
+	fresh := taskCredentialLine(t, key, "access", "account", 0)
+	expiring := taskCredentialLine(t, key, "access", "account", time.Now().Add(time.Second).Unix())
+	for _, tc := range []struct {
+		name, line, settings string
+		lookup, ok           bool
+	}{
+		{"usable", fresh, "", false, true},
+		{"refresh required", expiring, "", false, false},
+		{"login required", login, "", false, false},
+		{"caught fetch error", fresh, "", true, false},
+		{"valid project", fresh, `{"plugin_config":{"project":"test"}}`, false, true},
+		{"cleared partial project", fresh, `{"plugin_config":{"project":"test"},"allow_speed":2}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := insertCredentialChannel(t, key, upstream.URL, tc.line, false)
+			info := credentialTaskInfo(upstream.URL, tc.line, constant.ChannelTypeTaskPlugin)
+			info.ChannelId = stored.Id
+			adaptor := New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Set("task_request", map[string]any{"prompt": "test", "lookup": tc.lookup, "requiresProject": tc.settings != ""})
+			common.SetContextKey(c, constant.ContextKeyRequestEstimate, true)
+			if tc.settings != "" {
+				require.NoError(t, model.DB.Model(stored).Update("settings", tc.settings).Error)
+				stored.OtherSettings = tc.settings
+				info.ChannelOtherSettings = stored.RoutingOtherSettings(service.ChannelSettingsPreview(c))
+			}
+			taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+			if tc.ok {
+				require.Nil(t, taskErr)
+			} else {
+				require.NotNil(t, taskErr)
+				assert.Equal(t, "plugin_request_invalid", taskErr.Code)
+			}
+			got, err := model.GetChannelById(stored.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.line, got.Key)
+			assert.Equal(t, stored.OtherSettings, got.OtherSettings)
+			assert.Equal(t, common.ChannelStatusEnabled, got.Status)
+		})
+	}
+	upstream.mu.Lock()
+	defer upstream.mu.Unlock()
+	assert.Empty(t, upstream.requests)
 }
 
 func TestUpstreamContextsUseGatewayBearerOnNewAPIChannels(t *testing.T) {
@@ -138,6 +249,15 @@ export function buildContentRequest(ctx){return {url:ctx.baseUrl+"/content/"+ctx
 				assert.Equal(t, tc.wantAuthHeader, ctx["authHeader"], name)
 				assert.Equal(t, tc.wantAPIKey, ctx["apiKey"], name)
 				assert.Equal(t, tc.wantAuthHeader, ctx["auth"].(map[string]any)["authHeader"], name)
+			}
+
+			if tc.channelType == constant.ChannelTypeNewAPI {
+				quote := New(plugin)
+				quote.Init(info)
+				common.SetContextKey(c, constant.ContextKeyRequestEstimate, true)
+				c.Set("task_request", relaycommon.TaskSubmitReq{Prompt: "p"})
+				require.Nil(t, quote.ValidateRequestAndSetAction(c, info))
+				assert.Equal(t, tc.wantAuthHeader, quote.submitContext(c, info)["authHeader"])
 			}
 
 			content, err := adaptor.BuildContentRequest(t.Context(), task, "video", channel.TaskArtifactClientRequest{Method: http.MethodGet})

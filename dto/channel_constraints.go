@@ -42,6 +42,16 @@ const (
 	FilterResponsesWebSocket ChannelFilterKind = "responses_websocket"
 )
 
+// ChannelSettingsPreview mirrors the invalid columns a relay would clear as
+// it reads a channel. One estimate shares this map across channel copies by ID.
+// Normal requests leave it nil and keep the existing repair behavior.
+type ChannelSettingsPreview map[int]ChannelSettingsFallback
+
+type ChannelSettingsFallback struct {
+	SettingCleared       bool
+	OtherSettingsCleared bool
+}
+
 type ChannelFilter struct {
 	Kind                   ChannelFilterKind
 	RequestPath            string
@@ -51,11 +61,13 @@ type ChannelFilter struct {
 	// TaskPluginRelayOnly excludes endpoint candidates after an ordinary relay
 	// channel wins selection, so retries keep using the same protocol handler.
 	TaskPluginRelayOnly bool
+	SettingsPreview     ChannelSettingsPreview
 }
 
 type ChannelConstraints struct {
-	Pins    []ChannelPin
-	Filters []ChannelFilter
+	Pins            []ChannelPin
+	Filters         []ChannelFilter
+	SettingsPreview ChannelSettingsPreview
 }
 
 func (cc *ChannelConstraints) AddPin(p ChannelPin) {

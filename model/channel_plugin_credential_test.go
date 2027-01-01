@@ -227,7 +227,7 @@ export const meta = {apiVersion: 1, key: "%KEY%", name: "Toggles", version: "1.0
 	} {
 		channel, err := GetChannelById(tc.id, true)
 		require.NoError(t, err)
-		assert.Equal(t, tc.wantServes, providerChannelServes(channel, tc.path, "m"), "%s %s", channel.Name, tc.path)
+		assert.Equal(t, tc.wantServes, providerChannelServes(channel, dto.ChannelFilter{RequestPath: tc.path}, "m"), "%s %s", channel.Name, tc.path)
 	}
 	for _, memoryCache := range []bool{false, true} {
 		common.MemoryCacheEnabled = memoryCache

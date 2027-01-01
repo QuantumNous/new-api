@@ -1,6 +1,7 @@
 package billingexpr
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
 )
+
+var ErrHeaderUnavailable = errors.New("billing header unavailable")
 
 // RunExpr compiles (with cache) and executes an expression string.
 // The environment exposes:
@@ -56,6 +59,7 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		RequestRules: append([]RequestRuleTrace(nil), requestRules...),
 	}
 	headers := normalizeHeaders(request.Headers)
+	var unavailableHeader bool
 	imageCount := 1
 	if usedVars["image_count"] {
 		if request.ImageCount != nil {
@@ -112,7 +116,12 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 			return 1
 		},
 		"header": func(key string) string {
-			return headers[strings.ToLower(strings.TrimSpace(key))]
+			key = strings.ToLower(strings.TrimSpace(key))
+			if request.HeaderAvailable != nil && !request.HeaderAvailable(key) {
+				unavailableHeader = true
+				return ""
+			}
+			return headers[key]
 		},
 		"param": func(path string) any {
 			path = strings.TrimSpace(path)
@@ -151,6 +160,9 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 	}
 
 	out, err := expr.Run(prog, env)
+	if unavailableHeader {
+		return 0, trace, ErrHeaderUnavailable
+	}
 	if err != nil {
 		return 0, trace, fmt.Errorf("expr run error: %w", err)
 	}

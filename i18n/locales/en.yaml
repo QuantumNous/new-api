@@ -1,6 +1,9 @@
 # English translations
 
 # Errors returned to AI clients
+estimate.invalid_request: "Invalid estimate request"
+estimate.unsupported: "This request does not support cost estimation"
+estimate.pricing_failed: "Unable to calculate the request price"
 common.database_error: "Database error, please contact the administrator"
 auth.user_banned: "User has been banned"
 token.get_info_failed: "Failed to get token info, please try again later"

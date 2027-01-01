@@ -317,12 +317,23 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			}
 		}
 		if len(queries) > 0 {
+			// A shared path can fall back to a submit when no plugin owns
+			// the query. Only that case needs an ownership lookup for a quote.
+			estimate := common.GetContextKeyBool(c, constant.ContextKeyRequestEstimate)
+			if estimate && (collectQuery || len(accepted) == 0) {
+				c.AbortWithStatus(http.StatusUnprocessableEntity)
+				return
+			}
 			query, err := selectTaskPluginQuery(common.GetContextKeyInt(c, constant.ContextKeyUserId), queries, len(eligible) > 1, collectQuery)
 			if err != nil {
 				abortTaskPluginRouteError(c, http.StatusInternalServerError)
 				return
 			}
 			if query != nil {
+				if estimate {
+					c.AbortWithStatus(http.StatusUnprocessableEntity)
+					return
+				}
 				pinned.Plugin, pinned.Route = query.binding.Plugin, query.binding.Route
 				requestContext.Params = pluginruntime.RouteParams(c.Params, pinned.Route)
 				c.Set(pluginruntime.ContextKeyPinnedRoute, pinned)
@@ -568,7 +579,11 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 			return
 		}
 
-		filter := dto.ChannelFilter{Kind: dto.FilterTaskPluginEndpoint, RequestPath: c.Request.URL.Path}
+		filter := dto.ChannelFilter{
+			Kind:            dto.FilterTaskPluginEndpoint,
+			RequestPath:     c.Request.URL.Path,
+			SettingsPreview: service.ChannelSettingsPreview(c),
+		}
 		for _, candidate := range endpoint.Candidates {
 			filter.TaskPluginKeys = append(filter.TaskPluginKeys, candidate.Plugin.Meta.Key)
 			filter.TaskPluginChannelTypes = append(filter.TaskPluginChannelTypes, candidate.Plugin.Meta.ChannelTypes...)
@@ -576,7 +591,11 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 		constraints := service.GetChannelConstraints(c)
 		filterIndex := len(constraints.Filters)
 		constraints.AddFilter(filter)
-		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRequestPath, RequestPath: c.Request.URL.Path})
+		constraints.AddFilter(dto.ChannelFilter{
+			Kind:            dto.FilterRequestPath,
+			RequestPath:     c.Request.URL.Path,
+			SettingsPreview: filter.SettingsPreview,
+		})
 		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 		channel, _, selectErr := service.SelectChannelForRequest(c, request.Model, &service.RetryParam{
 			Ctx: c, ModelName: request.Model, TokenGroup: group,

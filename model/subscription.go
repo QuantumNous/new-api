@@ -1291,6 +1291,44 @@ func (r *SubscriptionPreConsumeRecord) BeforeUpdate(tx *gorm.DB) error {
 	return nil
 }
 
+// The first due reset is enough to determine whether a depleted plan can
+// cover a reservation. Only pre-consumption advances and saves the schedule.
+func (sub *UserSubscription) resetSchedule(plan *SubscriptionPlan) (time.Time, int64) {
+	baseUnix := sub.LastResetTime
+	if baseUnix <= 0 {
+		baseUnix = sub.StartTime
+	}
+	base := time.Unix(baseUnix, 0)
+	return base, calcNextResetTime(base, plan, sub.EndTime)
+}
+
+// CanCoverSubscriptionMinimum projects the one-unit hold on active plans
+// without locking rows, advancing resets or writing pre-consumption records.
+func CanCoverSubscriptionMinimum(userId int) (bool, error) {
+	now := GetDBTimestamp()
+	var subs []UserSubscription
+	if err := DB.Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
+		Order("end_time asc, id asc").Find(&subs).Error; err != nil {
+		return false, err
+	}
+	for _, sub := range subs {
+		if sub.AmountTotal <= 0 || sub.AmountUsed < sub.AmountTotal {
+			return true, nil
+		}
+		if sub.NextResetTime > now {
+			continue
+		}
+		plan, err := GetSubscriptionPlanById(sub.PlanId)
+		if err != nil {
+			return false, err
+		}
+		if _, next := sub.resetSchedule(plan); next > 0 && next <= now {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, plan *SubscriptionPlan, now int64) error {
 	if tx == nil || sub == nil || plan == nil {
 		return errors.New("invalid reset args")
@@ -1301,12 +1339,7 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 	if NormalizeResetPeriod(plan.QuotaResetPeriod) == SubscriptionResetNever {
 		return nil
 	}
-	baseUnix := sub.LastResetTime
-	if baseUnix <= 0 {
-		baseUnix = sub.StartTime
-	}
-	base := time.Unix(baseUnix, 0)
-	next := calcNextResetTime(base, plan, sub.EndTime)
+	base, next := sub.resetSchedule(plan)
 	advanced := false
 	for next > 0 && next <= now {
 		advanced = true

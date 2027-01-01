@@ -2,6 +2,9 @@
 # 中文（繁體）翻譯檔案
 
 # Errors returned to AI clients
+estimate.invalid_request: "無效的試算請求"
+estimate.unsupported: "此請求不支援費用試算"
+estimate.pricing_failed: "無法計算請求費用"
 common.database_error: "資料庫出錯，請聯繫管理員"
 auth.user_banned: "使用者已被封禁"
 token.get_info_failed: "獲取令牌資訊失敗，請稍後重試"

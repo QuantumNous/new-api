@@ -1142,6 +1142,65 @@ func TestStageFetchTargets(t *testing.T) {
 	}
 }
 
+func TestEstimateRequestPluginIsolation(t *testing.T) {
+	server, received := newService(t)
+	setupPlugins(t, `[
+		{"id":"local","name":"Local","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"ingress":[{"type":"json.patch","ops":[{"op":"replace","path":"/n","value":3}]}]}}},
+		{"id":"remote","name":"Remote","plugin":"rp-net","enabled":true,"config":{"url":"`+server.URL+`"}},
+		{"id":"optional","name":"Optional","plugin":"rp-fallback","enabled":true,"config":{"url":"`+server.URL+`"}}
+	]`)
+	registerNetPlugin(t)
+	// An optional hook catches the fetch error and asks to continue. An
+	// estimate must still fail because the hook needed network access.
+	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {
+	  apiVersion:1, key:"rp-fallback", name:"Fallback", version:"1.0.0", author:{name:"Test"}, optional:true,
+	  configSchema:{type:"object", properties:{url:{type:"string", title:"URL", format:"url"}}}
+	};
+	export function egress(ctx) {
+	  try { utils.fetch({url:ctx.config.url}); } catch (_) {}
+	  return {action:"continue"};
+	}`, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+	for _, estimate := range []bool{false, true} {
+		c := newContext(`{"model":"gpt","n":1}`, "default")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		c.Request.URL.Path = "/v1/images/generations"
+		common.SetContextKey(c, constant.ContextKeyRequestEstimate, estimate)
+		_, _, apiErr := Ingress(c, types.RelayFormatOpenAIImage)
+		require.Nil(t, apiErr)
+		body := storedBody(t, c)
+		assert.JSONEq(t, `{"model":"gpt","n":3}`, string(body))
+		info := newInfo("optional")
+		info.RelayFormat = types.RelayFormatOpenAIImage
+		apiErr = Egress(c, info, body)
+		if estimate {
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeRequestPluginFailed, apiErr.GetErrorCode())
+			assert.Empty(t, received)
+		} else {
+			require.Nil(t, apiErr)
+			assert.Equal(t, http.MethodGet, receive(t, received).Method)
+		}
+	}
+
+	c := newContext(`{"model":"veo","n":1}`, "default")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	c.Request.URL.Path = "/v1/videos"
+	common.SetContextKey(c, constant.ContextKeyRequestEstimate, true)
+	writer := c.Writer
+	_, _, _, apiErr := SubmitIngress(c, types.RelayFormatTask, "veo")
+	require.Nil(t, apiErr)
+	task := newInfo("remote")
+	task.RelayFormat, task.OriginModelName = types.RelayFormatTask, "veo"
+	_, apiErr = TaskAttempt(c, task)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeRequestPluginFailed, apiErr.GetErrorCode())
+	assert.Empty(t, received, "a channel's late ingress must not send the request body")
+	assert.Same(t, writer, c.Writer, "a quote must not capture responses for report hooks")
+}
+
 // reportContext is a finished request's context as the relay leaves it, and
 // the recorder of what the client received.
 func reportContext(t *testing.T, body string, started time.Time) (*gin.Context, *httptest.ResponseRecorder) {

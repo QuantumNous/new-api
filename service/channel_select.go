@@ -28,6 +28,20 @@ func GetChannelConstraints(c *gin.Context) *dto.ChannelConstraints {
 	return constraints
 }
 
+// ChannelSettingsPreview is shared by initial routing, pin checks and setup.
+// In particular, a type error can leave the first decode partially populated
+// while subsequent reads of the same column should see the cleared value.
+func ChannelSettingsPreview(c *gin.Context) dto.ChannelSettingsPreview {
+	if c == nil || !common.GetContextKeyBool(c, constant.ContextKeyRequestEstimate) {
+		return nil
+	}
+	constraints := GetChannelConstraints(c)
+	if constraints.SettingsPreview == nil {
+		constraints.SettingsPreview = make(dto.ChannelSettingsPreview)
+	}
+	return constraints.SettingsPreview
+}
+
 func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	if c == nil {
 		return
@@ -35,6 +49,7 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	channelTypes, pluginKeys := pinnedTaskPluginIdentities(c, pluginKey)
 	filter := dto.ChannelFilter{
 		Kind:                   dto.FilterTaskPluginIdentity,
+		SettingsPreview:        ChannelSettingsPreview(c),
 		TaskPluginKey:          pluginKey,
 		TaskPluginChannelTypes: channelTypes,
 		TaskPluginKeys:         pluginKeys,

@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,7 +26,9 @@ import (
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -52,6 +55,14 @@ func (s *imageReservation) ReserveBeforeSubmit(quota int) error { return s.Reser
 
 func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 	service.InitHttpClient()
+	saveBillingConfig(t)
+	savedPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2":0.04,"flux":0.04,"imagen-4.0-generate-001":0.04}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{}`,
+		"group_ratio_setting.group_ratio": `{"default":1}`,
+	}))
 	previous := common.GetDiskCacheConfig()
 	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
 	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
@@ -82,6 +93,7 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 		{name: "oversized vendor count rejected", body: `{"model":"flux","prompt":"cat","batch_size":129}`, status: http.StatusBadRequest,
 			channelType: constant.ChannelTypeSiliconFlow, model: "flux", member: "batch_size"},
 		{name: "legacy channel quantity override", body: `{"model":"gpt-image-2","n":1}`, override: 4, count: 4},
+		{name: "decreased override retains the initial reservation", body: `{"model":"gpt-image-2","n":4}`, override: 1, count: 1},
 		{name: "expression channel quantity override", body: `{"model":"gpt-image-2","n":1}`, override: 4, count: 4, tiered: true},
 		{name: "pass-through quantity", body: `{"model":"gpt-image-2","n":2,"parameters":{}}`, count: 2, passThrough: true},
 		{name: "large pass-through file", body: `{"model":"gpt-image-2","image":"` + strings.Repeat("A", 1<<20) + `","n":2}`, count: 2, passThrough: true},
@@ -132,7 +144,29 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 				require.NoError(t, err)
 				c.Set(common.KeyBodyStorage, storage)
 			}
-			reservation := &imageReservation{held: 20000, limit: 500000}
+			if tc.tiered {
+				saveBillingConfig(t)
+				require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+					"billing_setting.billing_mode": `{"gpt-image-2":"tiered_expr"}`,
+					"billing_setting.billing_expr": `{"gpt-image-2":"tier(\"image\", fixed(0.04)) * image_count"}`,
+				}))
+			}
+			estimate := &relaycommon.RelayInfo{Request: request, OriginModelName: model, RelayMode: relayconstant.RelayModeImagesGenerations,
+				RelayFormat: types.RelayFormatOpenAIImage, RequestURLPath: c.Request.URL.Path, UsingGroup: "default", UserGroup: "default",
+			}
+			quota, estimateErr := EstimateImageQuota(c, estimate)
+			require.Empty(t, received, "pricing must not send the upstream request")
+			assert.Nil(t, estimate.Billing)
+			if tc.status == http.StatusBadRequest {
+				require.NotNil(t, estimateErr)
+				assert.Equal(t, http.StatusBadRequest, estimateErr.StatusCode)
+			} else {
+				require.Nil(t, estimateErr)
+				assert.Equal(t, tc.count, estimate.ImageRequestCount)
+			}
+			initial, err := request.ImageCount(false)
+			require.NoError(t, err)
+			reservation := &imageReservation{held: initial * 20000, limit: 500000}
 			if tc.insufficient {
 				reservation.limit = reservation.held
 			}
@@ -171,6 +205,9 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 			}
 			assert.Equal(t, tc.count*20000, info.PriceData.QuotaToPreConsume)
 			assert.GreaterOrEqual(t, reservation.held, info.PriceData.QuotaToPreConsume)
+			if !tc.retryReset {
+				assert.Equal(t, reservation.held, quota, "estimate must cover the first attempt's actual reservation")
+			}
 			assert.Nil(t, info.BillingImageCount)
 			if tc.tiered {
 				assert.Equal(t, tc.body, string(info.BillingRequestInput.Body))
@@ -178,6 +215,45 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEstimateImageDoesNotUploadReplicateEdit(t *testing.T) {
+	service.InitHttpClient()
+	savedPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"flux":0.04}`))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected upload to %s", r.URL.Path)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(upstream.Close)
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("model", "flux"))
+	require.NoError(t, writer.WriteField("prompt", "edit"))
+	file, err := writer.CreateFormFile("image", "input.png")
+	require.NoError(t, err)
+	_, err = io.WriteString(file, "fixture")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+	c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeReplicate)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "flux")
+	request, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesEdits)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{Request: request, OriginModelName: "flux", RelayMode: relayconstant.RelayModeImagesEdits,
+		RelayFormat: types.RelayFormatOpenAIImage, RequestURLPath: c.Request.URL.Path, UsingGroup: "default",
+	}
+	quota, apiErr := EstimateImageQuota(c, info)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Zero(t, quota)
+	assert.Nil(t, info.Billing)
 }
 
 func TestConvertedImageBillingUsesDeliveredPayloads(t *testing.T) {

@@ -71,6 +71,7 @@ var mediaPlaceholder = regexp.MustCompile(`\[media:\d+\]`)
 // requests. A request runs its stages one after another; a Plan is not safe
 // for concurrent use.
 type Plan struct {
+	estimate  bool
 	instances []request_plugin_setting.Instance
 	// plugins maps a plugin key to its loaded plugin, nil when it is missing,
 	// disabled or has no request processing part.
@@ -394,7 +395,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			outcome.Steps = append(outcome.Steps, step)
 			// The host cannot tell whether skipping the instance is safe;
 			// an optional plugin says it is.
-			if !plugin.Meta.Optional {
+			if !plugin.Meta.Optional || errors.Is(err, errEstimateFetch) {
 				entry.Rejected = &relaycommon.RequestPluginRejected{Code: string(types.ErrorCodeRequestPluginFailed)}
 				outcome.Record = append(outcome.Record, entry)
 				outcome.Failed = &Failure{Instance: instance.ID, Class: class, Detail: step.Detail, tooLarge: errors.Is(err, common.ErrRequestBodyTooLarge)}
@@ -437,6 +438,8 @@ type change struct {
 	record    relaycommon.RequestPluginRecord
 }
 
+var errEstimateFetch = errors.New("request plugin needs a remote call to estimate")
+
 // runInstance calls one instance on body and checks its effects. The error
 // class names the failure for the audit.
 func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect) (change, string, error) {
@@ -456,7 +459,10 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		request.Media = append(request.Media, entry)
 	}
 	hookCtx := ctx
-	if call.Stage == StageIngress || call.Stage == StageEgress {
+	var fetched func() bool
+	if p.estimate {
+		hookCtx, fetched = service.WithoutPluginFetch(ctx)
+	} else if call.Stage == StageIngress || call.Stage == StageEgress {
 		// They may reach the instance's own service, such as a moderation API.
 		hookCtx = jsplugin.WithFetcher(ctx, service.RequestPluginFetcher(plugin, instance.Config))
 	}
@@ -478,6 +484,11 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		Media:         attachments,
 		MediaReadHash: instance.MediaReadHash,
 	}, request)
+	// Even a plugin which caught the fetch failure might return different
+	// pricing inputs with network access. Never quote its fallback.
+	if fetched != nil && fetched() {
+		return change{}, jsplugin.TransformErrorFailed, errEstimateFetch
+	}
 	if err != nil {
 		class := jsplugin.TransformErrorFailed
 		var transformErr *jsplugin.TransformError

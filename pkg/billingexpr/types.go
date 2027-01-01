@@ -8,9 +8,12 @@ import (
 )
 
 type RequestInput struct {
-	Headers map[string]string
-	Body    []byte
-	Usage   map[string]any
+	// HeaderAvailable lets a preview reject a price when an expression reads
+	// a header it cannot reproduce. Actual requests have no such restriction.
+	HeaderAvailable func(string) bool `json:"-"`
+	Headers         map[string]string
+	Body            []byte
+	Usage           map[string]any
 	// ImageCount is a validated billing quantity, separate from the frozen
 	// request's n. Settlement can replace it with the actual returned count.
 	ImageCount *int

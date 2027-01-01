@@ -197,3 +197,31 @@ func TestModelRateLimitCountsConfiguredGroupsSeparately(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestEstimateHasIndependentUserLimit(t *testing.T) {
+	t.Setenv("REQUEST_ESTIMATE_RATE_LIMIT", "1")
+	previous := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = previous })
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			id := 7200000 + int(modelRateLimitTestUsers.Add(1))
+			generate := memoryRateLimitHandler(strconv.Itoa(id), 60, 1, 1)
+			if backend == "redis" {
+				useRateLimitMiniRedis(t)
+				generate = redisRateLimitHandler(strconv.Itoa(id), 60, 0, 1)
+			}
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("id", id) })
+			router.GET("/estimate", RequestEstimateRateLimit())
+			router.GET("/generate", generate)
+			assert.Equal(t, 200, performRateLimitRequest(router, "/estimate", "192.0.2.1:1234").Code)
+			limited := performRateLimitRequest(router, "/estimate", "192.0.2.2:1234")
+			assert.Equal(t, 429, limited.Code)
+			assert.Equal(t, "60", limited.Header().Get("Retry-After"))
+			assert.Equal(t, 200, performRateLimitRequest(router, "/generate", "192.0.2.1:1234").Code)
+			id = 7200000 + int(modelRateLimitTestUsers.Add(1))
+			assert.Equal(t, 200, performRateLimitRequest(router, "/estimate", "192.0.2.1:1234").Code)
+		})
+	}
+}

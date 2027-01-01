@@ -464,23 +464,34 @@ func TestSharedTaskBillingExpressionSelectionAndFrozenSettlement(t *testing.T) {
 			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 				billing_setting.PluginBillingExprOption: string(rawVariants), "billing_setting.billing_mode": string(modes), "billing_setting.billing_expr": string(expressions),
 			}))
-			c, info := newTaskSubmitContext(t, tc.model, tc.mapping)
-			c.Set("group", "default")
-			c.Set("task_plugin_key", tc.plugin)
-			info.UserGroup = "default"
-			info.UsingGroup = "default"
-			info.OriginModelName = tc.model
 			plugin, ok := registry.Generation().Get(tc.plugin)
 			require.True(t, ok)
-			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+			newAttempt := func() (*gin.Context, *relaycommon.RelayInfo) {
+				c, info := newTaskSubmitContext(t, tc.model, tc.mapping)
+				c.Set("group", "default")
+				c.Set("task_plugin_key", tc.plugin)
+				info.UserGroup = "default"
+				info.UsingGroup = "default"
+				info.OriginModelName = tc.model
+				c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+				return c, info
+			}
+			quoteCtx, quoteInfo := newAttempt()
+			quoted, quoteErr := EstimateTaskQuota(quoteCtx, quoteInfo)
+			assert.Nil(t, quoteInfo.Billing)
+			c, info := newAttempt()
 			_, taskErr := RelayTaskSubmit(c, info)
 			require.NotNil(t, taskErr) // This fixture stops at reservation, before upstream submission.
 			if tc.wantPriceError {
 				assert.Equal(t, "model_price_error", taskErr.Code)
+				require.NotNil(t, quoteErr)
+				assert.Equal(t, taskErr.Code, quoteErr.Code)
 				assert.Nil(t, info.TieredBillingSnapshot)
 				return
 			}
+			require.Nil(t, quoteErr)
 			require.NotNil(t, info.TieredBillingSnapshot, "submission error: %+v", taskErr)
+			assert.Equal(t, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup, quoted)
 			assert.Equal(t, tc.wantExpr, info.TieredBillingSnapshot.ExprString)
 			assert.NotEqual(t, "model_price_error", taskErr.Code)
 			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: `{}`, "billing_setting.billing_expr": `{}`}))

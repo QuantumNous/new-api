@@ -325,6 +325,165 @@
         ]
       }
     },
+    "/v1/requests/estimate": {
+      "post": {
+        "summary": "试算图片、视频和任务请求的预扣额度",
+        "description": "使用外层 Bearer 令牌和当前渠道配置，按正式请求首次尝试的计费规则试算。返回该次尝试在余额优化前的预计最高预扣额度。试算不扣费、不提交任务，也不锁定渠道或价格。模型计价为零且仍需从订阅预扣时，预计暂扣 1 个额度，零费用结算时退还。试算不保证账户余额充足。重试、配置变动和实际用量都可能改变费用。\n\n支持 POST /v1/images/generations、/v1/images/edits、/v1/videos、/v1/video/generations、/v1/tasks/{key} 和已注册的插件提交路由。若计算预扣额度需要向供应商上传文件、发起插件网络请求或刷新凭据，试算不返回报价。试算不执行任务预扣后的出口检查，报价成功不保证正式提交会通过检查。使用 OAuth 的任务插件只能复用当前实例中与凭据和代理匹配的有效令牌，试算不会获取新令牌。暂不支持聊天、查询和视频 remix。\n\n独立按用户限流，默认每分钟 60 次，可通过 REQUEST_ESTIMATE_RATE_LIMIT 设置。",
+        "operationId": "estimateRequestCost",
+        "tags": [
+          "图片生成",
+          "视频生成"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "method",
+                  "path"
+                ],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "POST",
+                      "PUT",
+                      "PATCH"
+                    ],
+                    "description": "目标接口注册的提交方法。"
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "站内请求路径，可带查询参数，不能包含域名或认证密钥。POST 路径末尾的 :predictLongRunning 也可写为 %3ApredictLongRunning。"
+                  },
+                  "headers": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "目标请求头，值为字符串数组。请提供与正式请求一致的业务请求头。Content-Type 默认为 application/json。认证信息、Cookie 和来源地址不会转发。任务请求解码时，未指定的 User-Agent 和 Accept-Encoding 沿用外层请求的值。若计价、渠道亲和或参数覆盖规则依赖这两个头，请显式提供相应的值。用 [\"\"] 表示明确的空字符串，空数组或 null 视为未提供值。Content-Length 按目标正文的字节数重新计算。规则依赖该头时，请仅为未压缩、非分块的定长请求显式提供。"
+                  },
+                  "body": {
+                    "description": "原请求的 JSON 值，与 body_base64 二选一。格式由目标接口校验，原生插件可接受数组和 +json 媒体类型。需要精确保留原始字节时请使用 body_base64。"
+                  },
+                  "body_base64": {
+                    "type": "string",
+                    "format": "byte",
+                    "description": "未压缩的原请求体的标准 Base64 编码。解码后的大小上限与正式请求相同，由 MAX_REQUEST_BODY_MB 控制。表单需在 headers 中声明原 Content-Type，multipart/form-data 还须包含对应的 boundary。"
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "body"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "body_base64"
+                    ]
+                  }
+                ]
+              },
+              "example": {
+                "method": "POST",
+                "path": "/v1/videos",
+                "body": {
+                  "model": "happywan",
+                  "prompt": "一只红色风筝",
+                  "seconds": 5
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "试算成功，示例金额仅供说明。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "quota",
+                    "amount",
+                    "currency",
+                    "model",
+                    "group"
+                  ],
+                  "properties": {
+                    "quota": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "预计预扣额度，单位为系统内部额度。"
+                    },
+                    "amount": {
+                      "type": "string",
+                      "description": "按系统每美元额度换算的十进制金额。"
+                    },
+                    "currency": {
+                      "type": "string",
+                      "enum": [
+                        "USD"
+                      ]
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "请求模型。"
+                    },
+                    "group": {
+                      "type": "string",
+                      "description": "本次试算使用的分组。"
+                    }
+                  }
+                },
+                "example": {
+                  "quota": 30000,
+                  "amount": "0.06",
+                  "currency": "USD",
+                  "model": "happywan",
+                  "group": "default"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数错误或无法完成计价。"
+          },
+          "401": {
+            "description": "令牌无效或过期。"
+          },
+          "403": {
+            "description": "用户、IP、分组或模型无访问权限。"
+          },
+          "413": {
+            "description": "目标请求体超过正式请求大小上限，或外层请求解压后超过该上限的标准 Base64 编码长度加 64 KiB。"
+          },
+          "415": {
+            "description": "不支持的请求格式。"
+          },
+          "422": {
+            "description": "暂不支持此操作，或计价、渠道亲和、参数覆盖依赖无法还原的请求头。任务解码需要完整的请求头，目标请求显式携带压缩、分块传输或来源地址等无法还原的头时，试算也会返回 422，不提供额度。若 Redis 中已有渠道亲和绑定，试算需要 Redis 7.2 或更高版本，并需要执行 CLIENT NO-TOUCH 的权限。无法安全读取绑定时返回 422，不使用备用渠道报价。"
+          },
+          "429": {
+            "description": "超过试算频率限制。"
+          },
+          "503": {
+            "description": "没有可用渠道或服务暂时不可用。"
+          }
+        }
+      }
+    },
     "/v1/images/generations": {
       "post": {
         "summary": "生成图像(qwen-image)",

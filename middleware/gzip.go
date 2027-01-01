@@ -23,17 +23,34 @@ func (rc *readCloser) Close() error {
 	return nil
 }
 
+func RequestBodyLimitBytes() int64 {
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 32
+	}
+	return int64(maxMB) << 20
+}
+
 func DecompressRequestMiddleware() gin.HandlerFunc {
+	return decompressRequest(false)
+}
+
+// DecompressEstimateEnvelope allows Base64 expansion and 64 KiB for the
+// envelope. Its decoded target is still subject to RequestBodyLimitBytes.
+func DecompressEstimateEnvelope() gin.HandlerFunc {
+	return decompressRequest(true)
+}
+
+func decompressRequest(estimateEnvelope bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Body == nil || c.Request.Method == http.MethodGet {
 			c.Next()
 			return
 		}
-		maxMB := constant.MaxRequestBodyMB
-		if maxMB <= 0 {
-			maxMB = 32
+		maxBytes := RequestBodyLimitBytes()
+		if estimateEnvelope {
+			maxBytes = 4*((maxBytes+2)/3) + (64 << 10)
 		}
-		maxBytes := int64(maxMB) << 20
 
 		origBody := c.Request.Body
 		wrapMaxBytes := func(body io.ReadCloser) io.ReadCloser {

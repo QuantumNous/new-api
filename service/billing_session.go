@@ -421,6 +421,46 @@ func (s *BillingSession) syncRelayInfo() {
 // NewBillingSession 工厂 — 根据计费偏好创建会话并处理回退
 // ---------------------------------------------------------------------------
 
+const subscriptionMinimumQuota = 1
+
+// EstimatePreConsumeQuota applies the subscription minimum only when a
+// zero-priced request would open a billing session. Positive prices already
+// include the full nominal reservation, before any wallet trust bypass.
+func EstimatePreConsumeQuota(info *relaycommon.RelayInfo, quota int) (int, error) {
+	if quota != 0 || info.PriceData.FreeModel {
+		return quota, nil
+	}
+	switch common.NormalizeBillingPreference(info.UserSetting.BillingPreference) {
+	case "wallet_only":
+		return 0, nil
+	case "wallet_first":
+		if info.UserQuota > 0 {
+			return 0, nil
+		}
+		return subscriptionMinimumQuota, nil
+	case "subscription_only":
+		return subscriptionMinimumQuota, nil
+	}
+
+	// Use the same clocks as NewBillingSession. The availability and
+	// overflow checks use application time, but pre-consumption uses DB time.
+	active, err := model.HasActiveUserSubscription(info.UserId)
+	if err != nil || !active {
+		return 0, err
+	}
+	covered, err := model.CanCoverSubscriptionMinimum(info.UserId)
+	if err != nil {
+		return 0, err
+	}
+	if !covered {
+		overflow, err := model.UserActiveSubscriptionsAllowWalletOverflow(info.UserId)
+		if err != nil || overflow {
+			return 0, err
+		}
+	}
+	return subscriptionMinimumQuota, nil
+}
+
 // NewBillingSession 根据用户计费偏好创建 BillingSession，处理 subscription_first / wallet_first 的回退。
 func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int) (*BillingSession, *types.NewAPIError) {
 	if relayInfo == nil {
@@ -463,7 +503,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	trySubscription := func() (*BillingSession, *types.NewAPIError) {
 		subConsume := int64(preConsumedQuota)
 		if subConsume <= 0 {
-			subConsume = 1
+			subConsume = subscriptionMinimumQuota
 		}
 		session := &BillingSession{
 			relayInfo: relayInfo,

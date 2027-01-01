@@ -55,6 +55,18 @@ func PluginOfChannel(channel *model.Channel) (*jsplugin.LoadedPlugin, bool) {
 	return jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
 }
 
+// WithoutPluginFetch blocks network calls while estimating a request. Check the
+// returned function after the hook, even if the plugin caught the fetch error
+// and returned a fallback that could change the price.
+func WithoutPluginFetch(ctx context.Context) (context.Context, func() bool) {
+	var attempted atomic.Bool
+	ctx = jsplugin.WithFetcher(ctx, func(context.Context, jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+		attempted.Store(true)
+		return jsplugin.FetchResponse{}, errors.New("plugin fetch unavailable during estimation")
+	})
+	return ctx, attempted.Load
+}
+
 // PluginFetcher returns the utils.fetch of a plugin's hooks on a channel: the
 // base URL host and the plugin's allowedHosts only, through the channel proxy,
 // with a redirect returned to the plugin as it is. setting decides TLS

@@ -6,16 +6,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
+	"github.com/samber/hot"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -259,6 +267,157 @@ func TestGetPreferredChannelByAffinity_RequestHeaderKeySource(t *testing.T) {
 	require.Equal(t, "request_header", meta.KeySourceType)
 	require.Equal(t, "X-Affinity-Key", meta.KeySourceKey)
 	require.Equal(t, buildChannelAffinityKeyHint(affinityValue), meta.KeyHint)
+
+	// An estimate clears only the current binding for subsequent selections.
+	otherKey := buildChannelAffinityCacheKeySuffix(rule, "gpt-4", "default", affinityValue)
+	require.NoError(t, cache.SetWithTTL(otherKey, 9529, time.Minute))
+	t.Cleanup(func() { _, _ = cache.DeleteMany([]string{otherKey}) })
+	common.SetContextKey(ctx, constant.ContextKeyRequestEstimate, true)
+	assert.False(t, ClearCurrentChannelAffinityCache(ctx))
+	id, found := GetPreferredChannelByAffinity(ctx, "gpt-4", "default")
+	require.True(t, found)
+	assert.Equal(t, 9529, id)
+	_, found = GetPreferredChannelByAffinity(ctx, "gpt-5", "default")
+	assert.False(t, found)
+	stored, found, err := cache.Get(cacheKeySuffix)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, 9528, stored)
+}
+
+func TestChannelAffinityEstimateRedisReadIsolation(t *testing.T) {
+	setting := operation_setting.GetChannelAffinitySetting()
+	saved, previousCache := *setting, getChannelAffinityCache()
+	t.Cleanup(func() {
+		*setting = saved
+		channelAffinityCache = previousCache
+	})
+	rule := operation_setting.ChannelAffinityRule{
+		Name: "image", ModelRegex: []string{"^image$"}, SessionMode: "strict",
+		KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Session"}},
+	}
+	setting.Enabled = true
+	setting.Rules = []operation_setting.ChannelAffinityRule{rule}
+
+	for _, tc := range []struct{ name, rejection string }{
+		{"supported", ""},
+		{"older server", "ERR unknown subcommand 'NO-TOUCH'"},
+		{"restricted user", "NOPERM command not allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			// miniredis does not implement CLIENT NO-TOUCH or LRU.
+			// Track reads that would promote the binding, per connection.
+			var protected sync.Map
+			var promotions atomic.Int32
+			s.Server().SetPreHook(func(peer *server.Peer, cmd string, args ...string) bool {
+				if cmd == "CLIENT" && len(args) == 2 && strings.EqualFold(args[0], "NO-TOUCH") {
+					if tc.rejection != "" {
+						peer.WriteError(tc.rejection)
+						return true
+					}
+					if strings.EqualFold(args[1], "ON") {
+						protected.Store(peer, true)
+					} else {
+						protected.Delete(peer)
+					}
+					peer.WriteOK()
+					return true
+				}
+				if _, ok := protected.Load(peer); cmd == "GET" && !ok {
+					promotions.Add(1)
+				}
+				return false
+			})
+			client := redis.NewClient(&redis.Options{Addr: s.Addr(), DB: 3, PoolSize: 1})
+			t.Cleanup(func() { require.NoError(t, client.Close()) })
+			cache := cachex.NewPeekableHybridCache(cachex.HybridCacheConfig[cachex.TimedValue[int]]{
+				Namespace: channelAffinityCacheNamespace, Redis: client,
+				RedisCodec: cachex.TimedCodec[int]{ValueCodec: cachex.IntCodec{}},
+			})
+			t.Cleanup(func() { require.NoError(t, cache.Close()) })
+			channelAffinityCache = cache
+			key := buildChannelAffinityCacheKeySuffix(rule, "image", "default", "A")
+			require.NoError(t, cache.SetWithTTL(key, 21, time.Minute))
+			lookup := func(estimate bool, wantID, status int) {
+				t.Helper()
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+				c.Request.Header.Set("X-Session", "A")
+				common.SetContextKey(c, constant.ContextKeyRequestEstimate, estimate)
+				id, found := GetPreferredChannelByAffinity(c, "image", "default")
+				assert.Equal(t, status, w.Code)
+				assert.Equal(t, wantID, id)
+				assert.Equal(t, wantID != 0, found)
+			}
+			if tc.rejection == "" {
+				lookup(true, 21, http.StatusOK)
+			} else {
+				lookup(true, 0, http.StatusUnprocessableEntity)
+			}
+			assert.Zero(t, promotions.Load())
+			assert.Equal(t, time.Minute, s.DB(3).TTL(cache.FullKey(key)))
+			lookup(false, 21, http.StatusOK)
+			assert.EqualValues(t, 1, promotions.Load())
+			s.FastForward(time.Minute)
+			lookup(true, 0, http.StatusOK)
+		})
+	}
+}
+
+func TestChannelAffinityEstimatePreservesLRUAndChecksExpiry(t *testing.T) {
+	rule := operation_setting.ChannelAffinityRule{
+		Name:        "image-session",
+		ModelRegex:  []string{"^image$"},
+		SessionMode: "strict",
+		KeySources:  []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Client-Trace"}},
+	}
+	setting := operation_setting.GetChannelAffinitySetting()
+	previous, previousCache := *setting, getChannelAffinityCache()
+	t.Cleanup(func() {
+		*setting = previous
+		channelAffinityCache = previousCache
+	})
+	setting.Enabled = true
+	setting.Rules = []operation_setting.ChannelAffinityRule{rule}
+	channelAffinityCache = cachex.NewPeekableHybridCache(cachex.HybridCacheConfig[cachex.TimedValue[int]]{
+		Namespace: channelAffinityCacheNamespace,
+		Memory: func() *hot.HotCache[string, cachex.TimedValue[int]] {
+			return hot.NewHotCache[string, cachex.TimedValue[int]](hot.LRU, 2).Build()
+		},
+	})
+	bind := func(session string, id int, ttl time.Duration) {
+		t.Helper()
+		key := buildChannelAffinityCacheKeySuffix(rule, "image", "default", session)
+		require.NoError(t, channelAffinityCache.SetWithTTL(key, id, ttl))
+	}
+	lookup := func(session string, estimate bool) (int, bool) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		c.Request.Header.Set("X-Client-Trace", session)
+		common.SetContextKey(c, constant.ContextKeyRequestEstimate, estimate)
+		return GetPreferredChannelByAffinity(c, "image", "default")
+	}
+	for _, estimate := range []bool{true, false} {
+		require.NoError(t, channelAffinityCache.Purge())
+		bind("A", 1, time.Minute)
+		bind("B", 2, time.Minute)
+		id, found := lookup("A", estimate)
+		require.True(t, found)
+		require.Equal(t, 1, id)
+		bind("C", 3, time.Minute)
+		// Only a real request for A should evict B when C arrives.
+		_, found = lookup("B", false)
+		assert.Equal(t, estimate, found, "estimate=%t", estimate)
+		_, found = lookup("A", false)
+		assert.Equal(t, !estimate, found, "estimate=%t", estimate)
+	}
+
+	// The expired binding is still present until hot's next cleanup.
+	bind("C", 4, -time.Nanosecond)
+	_, found := lookup("C", true)
+	assert.False(t, found)
 }
 
 func TestClearCurrentChannelAffinityCache(t *testing.T) {
@@ -280,6 +439,9 @@ func TestClearCurrentChannelAffinityCache(t *testing.T) {
 	})
 	require.True(t, ShouldSkipRetryAfterChannelAffinityFailure(ctx))
 
+	common.SetContextKey(ctx, constant.ContextKeyRequestEstimate, true)
+	assert.False(t, ClearCurrentChannelAffinityCache(ctx))
+	common.SetContextKey(ctx, constant.ContextKeyRequestEstimate, false)
 	deleted := ClearCurrentChannelAffinityCache(ctx)
 	require.True(t, deleted)
 	_, found, err := cache.Get(cacheKeySuffix)
@@ -466,7 +628,14 @@ func TestSessionRulesInheritOrOverrideGlobalDefault(t *testing.T) {
 				transformed, applied := ApplyChannelAffinityOverrideTemplate(ctx, nil)
 				assert.True(t, applied, "session behavior does not disable request transforms")
 				assert.EqualValues(t, 0, transformed["temperature"])
-				if expected == "off" {
+				if expected != "off" {
+					common.SetContextKey(ctx, constant.ContextKeyRequestEstimate, true)
+					RecordChannelAffinity(ctx, 9)
+					cached, found, err := cache.Get(cacheKey)
+					require.NoError(t, err)
+					require.True(t, found)
+					assert.Equal(t, 1, cached, "estimates must not replace an existing binding")
+				} else {
 					ctx.Set("channel_id", 9)
 					RecordChannelAffinity(ctx, 9)
 					cached, found, err := cache.Get(cacheKey)

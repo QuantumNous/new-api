@@ -32,6 +32,7 @@ import (
 	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -414,6 +415,123 @@ func TestPluginStaticRouteConflictsAreExcluded(t *testing.T) {
 			}
 			assert.NotEqual(t, "plugin", recorder.Body.String())
 			assert.Equal(t, []jsplugin.SkippedRoute{{PluginKey: "static-conflict", Route: plugin.Meta.Routes[0], Reason: "host_route"}}, registry.Generation().SkippedRoutes())
+		})
+	}
+}
+
+func TestRequestEstimatePreservesPluginRoutes(t *testing.T) {
+	outer := newOuterPluginTestEngine()
+	SetRelayRouter(outer)
+	registry := jsplugin.NewRegistry()
+	builder := newPluginGenerationBuilder(outer.Routes(), nil, testPluginRouteHandlers(
+		func(c *gin.Context, _ *jsplugin.RoutingGeneration, binding jsplugin.RouteBinding) {
+			c.String(http.StatusOK, binding.Plugin.Meta.Key)
+		},
+	))
+	require.NoError(t, registry.SetGenerationPreparer(builder.prepare))
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+
+	const estimate = "/v1/requests/estimate"
+	for _, tc := range []struct {
+		pattern, path string
+		skipped       bool
+	}{
+		{"/v1/requests/:operation", "/v1/requests/translate", false},
+		{"/v1/requests/:operation/", "/v1/requests/translate/", false},
+		{"/v1/requests/*rest", "/v1/requests/translate/job", false},
+		{estimate, estimate, true},
+		{estimate + "/", estimate + "/", true},
+		{"/v1/chat/:operation", "/v1/chat/translate", true},
+	} {
+		t.Run(strings.TrimPrefix(tc.pattern, "/"), func(t *testing.T) {
+			plugin := compileRouterPlugin(t, "jobs", "1.0.0", fmt.Sprintf(`[{method:"POST", path:%q, type:"submit"}]`, tc.pattern))
+			require.NoError(t, registry.ReplaceOverrides([]*jsplugin.LoadedPlugin{plugin}))
+			require.Empty(t, registry.RoutingErrors())
+			assert.Equal(t, http.StatusUnauthorized, performPluginRequest(outer, http.MethodPost, estimate).Code)
+			assert.Equal(t, http.StatusTemporaryRedirect, performPluginRequest(outer, http.MethodPost, estimate+"/").Code)
+			assert.Equal(t, "jobs", performPluginRequest(outer, http.MethodPost, "/jobs"+tc.path).Body.String())
+			if tc.skipped {
+				assert.Equal(t, []jsplugin.SkippedRoute{{PluginKey: "jobs", Route: plugin.Meta.Routes[0], Reason: "host_route"}}, registry.Generation().SkippedRoutes())
+				return
+			}
+			assert.Empty(t, registry.Generation().SkippedRoutes())
+			assert.Equal(t, "jobs", performPluginRequest(outer, http.MethodPost, tc.path).Body.String())
+		})
+	}
+}
+
+func TestRequestEstimateNativeModelPaths(t *testing.T) {
+	h := newEstimateHarness(t)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"route-art":0.02}`))
+	registry := jsplugin.NewRegistry()
+	jsplugin.DefaultRegistry, defaultPluginDispatcher.registry = registry, registry
+	engine := gin.New()
+	SetRelayRouter(engine)
+	engine.NoRoute(SetPluginRouter(engine))
+	registerRelayPlugin(t, `
+export const meta = {apiVersion:1,key:"vendor",name:"Test",version:"1.0.0",author:{name:"Test"},models:["route-art"],fetchMode:"per_task",
+  routes:["POST","PUT","PATCH"].map(method => ({method,path:"/v1beta/models/:model",type:"submit",decode:"job",render:"show"}))
+    .concat(["PUT","PATCH"].map(method => ({method,path:"/v1/images/:operation",type:"submit",decode:"job",render:"show"})))};
+export const native = {
+  job(ctx){return {kind:"submit",model:(ctx.params.model || "route-art").split(":")[0],requestBody:ctx.body.value};},
+  show(){return {ok:true};}
+};
+export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+"/submit",body:ctx.requestBody};}
+export function parseSubmitResponse(){return {taskId:"mock-job"};}
+export function buildQueryRequest(ctx){return {url:ctx.baseUrl+"/query"};}
+export function parseTaskResult(){return {status:"SUCCESS"};}`)
+	ch := h.pluginChannel("vendor", "secret")
+	ch.Models = "route-art"
+	h.install(t, ch)
+
+	const base = "/v1beta/models/route-art"
+	const body = `{"prompt":"kite"}`
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"PUT", base, 200},
+		{"PATCH", base, 200},
+		{"PUT", "/v1/images/generations", 200},
+		{"PATCH", "/v1/images/edits", 200},
+		{"POST", base + ":predictLongRunning", 200},
+		{"POST", base + "%3ApredictLongRunning", 200},
+		{"POST", "/vendor" + base + "%3apredictLongRunning", 200},
+		{"POST", base, 422},
+		{"POST", base + "%3AgenerateContent", 400},
+		{"POST", base + "%3Aextra%3ApredictLongRunning", 400},
+		{"POST", base + "%253ApredictLongRunning", 422},
+		{"POST", "/v1beta/models%2Froute-art%3ApredictLongRunning", 400},
+		{"POST", "/v1beta/%2e%2e/route-art%3ApredictLongRunning", 400},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			data, err := common.Marshal(gin.H{"method": tc.method, "path": tc.path, "body": common.RawMessage(body)})
+			require.NoError(t, err)
+			hits := len(h.upstream.captured())
+			quote := h.post(t, requestEstimatePath, string(data))
+			require.Equal(t, tc.status, quote.status, quote.body)
+			assert.Zero(t, quote.quota)
+			require.Len(t, h.upstream.captured(), hits)
+			if tc.status != http.StatusOK {
+				return
+			}
+			var result controller.RequestEstimate
+			require.NoError(t, common.UnmarshalJsonStr(quote.body, &result))
+			assert.Equal(t, 10000, result.Quota)
+			before, err := model.GetTokenById(h.tokenID)
+			require.NoError(t, err)
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+relayTestToken)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			h.waitIdle(t)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Len(t, h.upstream.captured(), hits+1)
+			after, err := model.GetTokenById(h.tokenID)
+			require.NoError(t, err)
+			assert.Equal(t, result.Quota, before.RemainQuota-after.RemainQuota)
 		})
 	}
 }

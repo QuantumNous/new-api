@@ -533,6 +533,16 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 }
 
 func TokenAuth() func(c *gin.Context) {
+	return tokenAuth(model.ValidateUserToken)
+}
+
+// EstimateTokenAuth keeps the relay's user, IP, group and pin checks. Merely
+// asking for a price must not mark an expired or depleted key in the database.
+func EstimateTokenAuth() gin.HandlerFunc {
+	return tokenAuth(model.ValidateEstimateToken)
+}
+
+func tokenAuth(validate func(string) (*model.Token, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
@@ -599,7 +609,7 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
-		token, err := model.ValidateUserToken(key)
+		token, err := validate(key)
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {

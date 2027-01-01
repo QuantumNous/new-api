@@ -27,6 +27,7 @@ const (
 	paramOverrideContextRequestHeaders = "request_headers"
 	paramOverrideContextHeaderOverride = "header_override"
 	paramOverrideContextAuditRecorder  = "__param_override_audit_recorder"
+	paramOverrideContextHeaderCheck    = "__param_override_header_check"
 )
 
 var errSourceHeaderNotFound = errors.New("source header does not exist")
@@ -208,12 +209,20 @@ func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, 
 	}
 
 	overrideCtx := BuildParamOverrideContext(info)
+	var headers *overrideHeaderCheck
+	if input := info.BillingRequestInput; input != nil && input.HeaderAvailable != nil {
+		headers = &overrideHeaderCheck{available: input.HeaderAvailable}
+		overrideCtx[paramOverrideContextHeaderCheck] = headers
+	}
 	var recorder *paramOverrideAuditRecorder
 	if shouldEnableParamOverrideAudit(paramOverride) {
 		recorder = &paramOverrideAuditRecorder{}
 		overrideCtx[paramOverrideContextAuditRecorder] = recorder
 	}
 	result, err := ApplyParamOverride(jsonData, paramOverride, overrideCtx)
+	if headers != nil && headers.unavailable {
+		return nil, &ParamOverrideReturnError{StatusCode: http.StatusUnprocessableEntity, Message: "cannot estimate header-dependent override", SkipRetry: true}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -649,7 +658,7 @@ func tryParseOperations(paramOverride map[string]any) ([]ParamOperation, bool) {
 	return operations, true
 }
 
-func checkConditions(doc *ojson.Doc, contextJSON string, conditions []ConditionOperation, logic string) (bool, error) {
+func checkConditions(doc *ojson.Doc, contextJSON overrideConditionContext, conditions []ConditionOperation, logic string) (bool, error) {
 	if len(conditions) == 0 {
 		return true, nil // 没有条件，直接通过
 	}
@@ -668,12 +677,16 @@ func checkConditions(doc *ojson.Doc, contextJSON string, conditions []ConditionO
 	return lo.SomeBy(results, func(item bool) bool { return item }), nil
 }
 
-func checkSingleCondition(doc *ojson.Doc, contextJSON string, condition *ConditionOperation) (bool, error) {
+func checkSingleCondition(doc *ojson.Doc, contextJSON overrideConditionContext, condition *ConditionOperation) (bool, error) {
 	// 处理负数索引
 	path := processNegativeIndex(doc, condition.Path)
 	value := doc.Get(path)
-	if !value.Exists() && contextJSON != "" {
-		value = ojson.Get(contextJSON, condition.Path)
+	if !value.Exists() && contextJSON.raw != "" {
+		if check := contextJSON.headers; check != nil && !check.canReadPath(condition.Path) {
+			check.unavailable = true
+			return false, errors.New("unavailable request header")
+		}
+		value = ojson.Get(contextJSON.raw, condition.Path)
 	}
 	if !value.Exists() {
 		if condition.PassMissingKey {
@@ -1207,15 +1220,46 @@ func ensureContextMap(conditionContext map[string]any) map[string]any {
 	return make(map[string]any)
 }
 
-func marshalContextJSON(context map[string]any) (string, error) {
-	if context == nil || len(context) == 0 {
-		return "", nil
+// Only estimates install this check. Inspect actual reads, after testing the
+// request body and any header overrides supplied by the channel.
+type overrideHeaderCheck struct {
+	available   func(string) bool
+	unavailable bool
+}
+
+func (h *overrideHeaderCheck) canReadPath(path string) bool {
+	// Pipes and modifiers can select headers indirectly. For a simple
+	// wildcard, use the same matcher as the actual condition to check
+	// whether the root could select the request header map at all.
+	root, key, _ := strings.Cut(path, ".")
+	if strings.ContainsAny(root, `|\@{[`) {
+		return false
+	}
+	if strings.ContainsAny(root, "*?") {
+		return !ojson.Get(`{"request_headers":true}`, root).Exists()
+	}
+	if root != paramOverrideContextRequestHeaders {
+		return true
+	}
+	return key != "" && !strings.ContainsAny(key, `.*?|\@{[`) && h.available(normalizeHeaderContextKey(key))
+}
+
+type overrideConditionContext struct {
+	raw     string
+	headers *overrideHeaderCheck
+}
+
+func marshalContextJSON(context map[string]any) (overrideConditionContext, error) {
+	if len(context) == 0 {
+		return overrideConditionContext{}, nil
+	}
+	headers, _ := context[paramOverrideContextHeaderCheck].(*overrideHeaderCheck)
+	if headers != nil {
+		context = maps.Clone(context)
+		delete(context, paramOverrideContextHeaderCheck)
 	}
 	ctxBytes, err := common.Marshal(context)
-	if err != nil {
-		return "", err
-	}
-	return string(ctxBytes), nil
+	return overrideConditionContext{raw: string(ctxBytes), headers: headers}, err
 }
 
 func setHeaderOverrideInContext(context map[string]any, headerName string, value any, keepOrigin bool) error {
@@ -1648,6 +1692,12 @@ func getHeaderValueFromContext(context map[string]any, headerName string) (strin
 		return "", false
 	}
 	for _, key := range []string{paramOverrideContextHeaderOverride, paramOverrideContextRequestHeaders} {
+		if key == paramOverrideContextRequestHeaders {
+			if check, _ := context[paramOverrideContextHeaderCheck].(*overrideHeaderCheck); check != nil && !check.available(headerName) {
+				check.unavailable = true
+				return "", false
+			}
+		}
 		source := ensureMapKeyInContext(context, key)
 		raw, ok := source[headerName]
 		if !ok {
@@ -1949,7 +1999,7 @@ type pruneObjectsOptions struct {
 
 // pruneObjects 在原 Doc 上删除 path（为空时为整个请求体）下满足条件的对象，
 // 其余内容保持原样。
-func pruneObjects(doc *ojson.Doc, path, contextJSON string, value any) error {
+func pruneObjects(doc *ojson.Doc, path string, contextJSON overrideConditionContext, value any) error {
 	options, err := parsePruneObjectsOptions(value)
 	if err != nil {
 		return err
@@ -2116,7 +2166,7 @@ type prunedObject struct {
 // collectPrunedObjects 遍历 node：数组逐个检查元素，对象满足条件时（根节点除外）
 // 整个删除，recursive 时继续检查对象的成员。要删除的路径按文档顺序追加到
 // pruned，返回值表示 node 本身是否要删除。
-func collectPrunedObjects(node ojson.Result, path string, options pruneObjectsOptions, contextJSON string, isRoot bool, pruned *[]prunedObject) (bool, error) {
+func collectPrunedObjects(node ojson.Result, path string, options pruneObjectsOptions, contextJSON overrideConditionContext, isRoot bool, pruned *[]prunedObject) (bool, error) {
 	prefix := ""
 	if path != "" {
 		prefix = path + "."
