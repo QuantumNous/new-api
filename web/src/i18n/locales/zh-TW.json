@@ -7947,6 +7947,11 @@
     "Free crop": "自由裁剪",
     "The edited image is still larger than the size limit.": "編輯後的圖片仍超過大小限制。",
     "Failed to edit the image": "編輯圖片失敗",
-    "Failed to load this image": "無法載入此圖片"
+    "Failed to load this image": "無法載入此圖片",
+    "This browser cannot decode images": "此瀏覽器無法解碼圖片",
+    "2D canvas is not available": "2D 畫布不可用",
+    "Failed to encode image": "圖片編碼失敗",
+    "Failed to read image": "圖片讀取失敗",
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "方向鍵移動裁剪區域。按住 Alt 調整大小，按住 Shift 使用更大的步長。"
   }
 }

@@ -138,6 +138,31 @@ describe('rotateEdit / flipEdit', () => {
     expect(flipped.crop.x).toBeCloseTo(0.75)
     expect(flipEdit(flipped, 'h')).toEqual(start)
   })
+
+  test('a quarter turn swaps the flip axes and a half turn keeps them', () => {
+    const flippedH: ImageEdit = { ...IDENTITY_EDIT, flipH: true }
+    const quarter = rotateEdit(flippedH, 90)
+    expect(quarter.flipH).toBe(false)
+    expect(quarter.flipV).toBe(true)
+
+    const threeQuarter = rotateEdit(flippedH, 270)
+    expect(threeQuarter.flipH).toBe(false)
+    expect(threeQuarter.flipV).toBe(true)
+
+    const half = rotateEdit(flippedH, 180)
+    expect(half.flipH).toBe(true)
+    expect(half.flipV).toBe(false)
+  })
+
+  test('rotating a flipped image moves the same source corner', () => {
+    // 400x200: flipH puts the source top-left at (400, 0); a clockwise quarter
+    // turn must move that corner to (200, 400) in the 200x400 display space.
+    const edit = rotateEdit({ ...IDENTITY_EDIT, flipH: true }, 90)
+    const plan = buildDrawPlan(400, 200, edit)
+    expect(plan.outputWidth).toBe(200)
+    expect(plan.outputHeight).toBe(400)
+    expectPoint(mapPoint(plan, { x: 0, y: 0 }), { x: 200, y: 400 })
+  })
 })
 
 describe('getDisplaySize / getOutputSize', () => {
@@ -379,6 +404,17 @@ describe('resizeCrop', () => {
     )
     expect((crop.w * 1600) / (crop.h * 900)).toBeCloseTo(1, 4)
   })
+
+  test('locked aspect keeps the ratio when the crop reaches the minimum size', () => {
+    // 1:1 crop on a 1600x900 image; the south handle is dragged far past the
+    // minimum, which must grow both sides together instead of turning 16:9.
+    const start = { x: 0.21875, y: 0, w: 0.5625, h: 1 }
+    const crop = resizeCrop(start, 's', 0, -10, 1, 1600, 900)
+    expect(crop.w).toBeCloseTo(0.05, 6)
+    expect(crop.h).toBeCloseTo(0.0888889, 5)
+    expect((crop.w * 1600) / (crop.h * 900)).toBeCloseTo(1, 4)
+    expect(crop.y + crop.h).toBeLessThanOrEqual(1)
+  })
 })
 
 describe('fitCropToAspect', () => {
@@ -395,6 +431,15 @@ describe('fitCropToAspect', () => {
     const start = { x: 0, y: 0, w: 0.5, h: 0.5 }
     expect(fitCropToAspect(start, 0, 1000, 1000)).toEqual(start)
     expect(fitCropToAspect(start, 1, 0, 0)).toEqual(start)
+  })
+
+  test('keeps the ratio when the minimum size cannot fit inside the frame', () => {
+    // A 1:1 crop of a 4000x100 panorama needs w = 0.025 at full height, which
+    // is below MIN_CROP_SIZE: the minimum is relaxed, not the ratio.
+    const crop = fitCropToAspect({ x: 0, y: 0, w: 1, h: 1 }, 1, 4000, 100)
+    expect(crop.h).toBeCloseTo(1, 6)
+    expect(crop.w).toBeCloseTo(0.025, 6)
+    expect((crop.w * 4000) / (crop.h * 100)).toBeCloseTo(1, 4)
   })
 })
 

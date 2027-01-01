@@ -27,14 +27,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import {
   Select,
   SelectContent,
@@ -53,6 +47,7 @@ import {
   clampCrop,
   decodeImage,
   fitCropToAspect,
+  isImageError,
   flipEdit,
   getDisplaySize,
   getOutputSize,
@@ -66,6 +61,7 @@ import {
   type CropHandle,
   type DecodedImage,
   type ImageEdit,
+  type ImageErrorCode,
 } from '@/lib/image'
 import { cn } from '@/lib/utils'
 
@@ -140,6 +136,17 @@ const HANDLES: { id: CropHandle; className: string }[] = [
 
 const DOWNSCALE_STEPS = [MAX_OUTPUT_EDGE, 1536, 1024, 768]
 
+type EditorError = ImageErrorCode | 'unknown'
+
+/** i18n keys for every failure the rasterizer can report. */
+const IMAGE_ERROR_KEYS: Record<EditorError, string> = {
+  unsupported: 'This browser cannot decode images',
+  canvas: '2D canvas is not available',
+  encode: 'Failed to encode image',
+  read: 'Failed to read image',
+  unknown: 'Failed to load this image',
+}
+
 function extensionForMime(mimeType: string): string {
   if (mimeType === 'image/png') return 'png'
   if (mimeType === 'image/webp') return 'webp'
@@ -199,7 +206,7 @@ export function ImageEditorDialog({
   const dragRef = useRef<DragState | null>(null)
 
   const [status, setStatus] = useState<EditorStatus>('loading')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<EditorError | null>(null)
   const [edit, setEdit] = useState<ImageEdit>(IDENTITY_EDIT)
   const [aspect, setAspect] = useState<AspectPresetId>('free')
   const [dimensions, setDimensions] = useState<{
@@ -231,7 +238,7 @@ export function ImageEditorDialog({
       .catch((cause: unknown) => {
         if (cancelled) return
         setStatus('error')
-        setError(cause instanceof Error ? cause.message : null)
+        setError(isImageError(cause) ? cause.code : 'unknown')
       })
 
     return () => {
@@ -411,6 +418,27 @@ export function ImageEditorDialog({
     else if (event.key === 'ArrowDown') deltaY = step
     else return
     event.preventDefault()
+    if (event.altKey) {
+      // Alt resizes from the edge the arrow moves away from.
+      const handle: CropHandle =
+        deltaX !== 0 ? (deltaX > 0 ? 'e' : 'w') : deltaY > 0 ? 's' : 'n'
+      const ratio = preview
+        ? resolveAspect(aspect, preview.display.width, preview.display.height)
+        : null
+      setEdit((current) => ({
+        ...current,
+        crop: resizeCrop(
+          current.crop,
+          handle,
+          deltaX,
+          deltaY,
+          ratio,
+          preview?.display.width ?? 1,
+          preview?.display.height ?? 1
+        ),
+      }))
+      return
+    }
     setEdit((current) => ({
       ...current,
       crop: clampCrop({
@@ -452,7 +480,9 @@ export function ImageEditorDialog({
       onOpenChange(false)
     } catch (cause) {
       onError?.(
-        cause instanceof Error ? cause.message : t('Failed to edit the image')
+        isImageError(cause)
+          ? t(IMAGE_ERROR_KEYS[cause.code])
+          : t('Failed to edit the image')
       )
       setStatus('ready')
     }
@@ -483,173 +513,17 @@ export function ImageEditorDialog({
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (status === 'applying') return
-        onOpenChange(next)
-      }}
-    >
-      <DialogContent
-        className='sm:max-w-3xl'
-        showCloseButton={status !== 'applying'}
-      >
-        <DialogHeader>
-          <DialogTitle>{t('Edit image')}</DialogTitle>
-          <DialogDescription>
-            {outputSize
-              ? t('Output size: {{width}} × {{height}}', {
-                  width: outputSize.width,
-                  height: outputSize.height,
-                })
-              : t('Rotate, flip or crop the image before sending it.')}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className='bg-muted/40 relative flex min-h-64 items-center justify-center overflow-hidden rounded-lg border'>
-          {status === 'loading' && (
-            <Loader2Icon
-              aria-hidden
-              className='text-muted-foreground size-6 animate-spin'
-            />
-          )}
-          {status === 'error' && (
-            <p className='text-destructive px-4 text-sm'>
-              {error ?? t('Failed to load this image')}
-            </p>
-          )}
-          <div
-            className={cn(
-              'relative overflow-hidden',
-              status === 'loading' || status === 'error' ? 'hidden' : ''
-            )}
-            style={{
-              width: preview?.cssWidth,
-              height: preview?.cssHeight,
-            }}
-          >
-            <canvas className='block' ref={canvasRef} />
-            {preview && (
-              <div
-                aria-label={t('Crop area')}
-                className='absolute inset-0 touch-none outline-none select-none'
-                onKeyDown={handleCropKeyDown}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
-                role='application'
-                tabIndex={0}
-              >
-                <div
-                  className='absolute cursor-move border border-white/90'
-                  data-crop='true'
-                  style={{
-                    left: `${crop.x * 100}%`,
-                    top: `${crop.y * 100}%`,
-                    width: `${crop.w * 100}%`,
-                    height: `${crop.h * 100}%`,
-                    boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)',
-                  }}
-                >
-                  {HANDLES.map((handle) => (
-                    <div
-                      aria-hidden
-                      className={cn(
-                        'bg-background border-primary absolute size-3 rounded-sm border',
-                        handle.className
-                      )}
-                      data-handle={handle.id}
-                      key={handle.id}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className='flex flex-wrap items-center gap-2'>
-          <Button
-            aria-label={t('Rotate left')}
-            disabled={!ready}
-            onClick={() => handleRotate(270)}
-            size='sm'
-            type='button'
-            variant='outline'
-          >
-            <RotateCcwIcon />
-            {t('Rotate left')}
-          </Button>
-          <Button
-            aria-label={t('Rotate right')}
-            disabled={!ready}
-            onClick={() => handleRotate(90)}
-            size='sm'
-            type='button'
-            variant='outline'
-          >
-            <RotateCwIcon />
-            {t('Rotate right')}
-          </Button>
-          <Button
-            aria-label={t('Flip horizontal')}
-            disabled={!ready}
-            onClick={() => setEdit((current) => flipEdit(current, 'h'))}
-            size='sm'
-            type='button'
-            variant='outline'
-          >
-            <FlipHorizontal2Icon />
-            {t('Flip horizontal')}
-          </Button>
-          <Button
-            aria-label={t('Flip vertical')}
-            disabled={!ready}
-            onClick={() => setEdit((current) => flipEdit(current, 'v'))}
-            size='sm'
-            type='button'
-            variant='outline'
-          >
-            <FlipVertical2Icon />
-            {t('Flip vertical')}
-          </Button>
-          <Select
-            items={aspectItems}
-            onValueChange={(value) => {
-              if (value) handleAspectChange(value as AspectPresetId)
-            }}
-            value={aspect}
-          >
-            <SelectTrigger
-              aria-label={t('Aspect ratio')}
-              className='min-w-24'
-              disabled={!ready}
-              size='sm'
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {aspectItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            aria-label={t('Reset')}
-            disabled={!ready}
-            onClick={handleReset}
-            size='sm'
-            type='button'
-            variant='ghost'
-          >
-            <Undo2Icon />
-            {t('Reset')}
-          </Button>
-        </div>
-
-        <div className='flex items-center justify-end gap-2'>
+      contentClassName='sm:max-w-3xl'
+      description={
+        outputSize
+          ? t('Output size: {{width}} × {{height}}', {
+              width: outputSize.width,
+              height: outputSize.height,
+            })
+          : t('Rotate, flip or crop the image before sending it.')
+      }
+      footer={
+        <>
           <Button
             disabled={status === 'applying'}
             onClick={() => onOpenChange(false)}
@@ -664,8 +538,165 @@ export function ImageEditorDialog({
             ) : null}
             {status === 'applying' ? t('Applying...') : t('Apply')}
           </Button>
+        </>
+      }
+      onOpenChange={(next) => {
+        if (status === 'applying') return
+        onOpenChange(next)
+      }}
+      open={open}
+      showCloseButton={status !== 'applying'}
+      title={t('Edit image')}
+    >
+      <div className='bg-muted/40 relative flex min-h-64 items-center justify-center overflow-hidden rounded-lg border'>
+        {status === 'loading' && (
+          <Loader2Icon
+            aria-hidden
+            className='text-muted-foreground size-6 animate-spin'
+          />
+        )}
+        {status === 'error' && (
+          <p className='text-destructive px-4 text-sm'>
+            {t(IMAGE_ERROR_KEYS[error ?? 'unknown'])}
+          </p>
+        )}
+        <div
+          className={cn(
+            'relative overflow-hidden',
+            status === 'loading' || status === 'error' ? 'hidden' : ''
+          )}
+          style={{
+            width: preview?.cssWidth,
+            height: preview?.cssHeight,
+          }}
+        >
+          <canvas className='block' ref={canvasRef} />
+          {preview && (
+            <div
+              aria-label={t('Crop area')}
+              className='absolute inset-0 touch-none outline-none select-none'
+              onKeyDown={handleCropKeyDown}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              role='application'
+              tabIndex={0}
+            >
+              <div
+                className='absolute cursor-move border border-white/90'
+                data-crop='true'
+                style={{
+                  left: `${crop.x * 100}%`,
+                  top: `${crop.y * 100}%`,
+                  width: `${crop.w * 100}%`,
+                  height: `${crop.h * 100}%`,
+                  boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)',
+                }}
+              >
+                {HANDLES.map((handle) => (
+                  <div
+                    aria-hidden
+                    className={cn(
+                      'bg-background border-primary absolute size-3 rounded-sm border',
+                      handle.className
+                    )}
+                    data-handle={handle.id}
+                    key={handle.id}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      </DialogContent>
+      </div>
+
+      <div className='flex flex-wrap items-center gap-2'>
+        <Button
+          aria-label={t('Rotate left')}
+          disabled={!ready}
+          onClick={() => handleRotate(270)}
+          size='sm'
+          type='button'
+          variant='outline'
+        >
+          <RotateCcwIcon />
+          {t('Rotate left')}
+        </Button>
+        <Button
+          aria-label={t('Rotate right')}
+          disabled={!ready}
+          onClick={() => handleRotate(90)}
+          size='sm'
+          type='button'
+          variant='outline'
+        >
+          <RotateCwIcon />
+          {t('Rotate right')}
+        </Button>
+        <Button
+          aria-label={t('Flip horizontal')}
+          disabled={!ready}
+          onClick={() => setEdit((current) => flipEdit(current, 'h'))}
+          size='sm'
+          type='button'
+          variant='outline'
+        >
+          <FlipHorizontal2Icon />
+          {t('Flip horizontal')}
+        </Button>
+        <Button
+          aria-label={t('Flip vertical')}
+          disabled={!ready}
+          onClick={() => setEdit((current) => flipEdit(current, 'v'))}
+          size='sm'
+          type='button'
+          variant='outline'
+        >
+          <FlipVertical2Icon />
+          {t('Flip vertical')}
+        </Button>
+        <Select
+          items={aspectItems}
+          onValueChange={(value) => {
+            if (value) handleAspectChange(value as AspectPresetId)
+          }}
+          value={aspect}
+        >
+          <SelectTrigger
+            aria-label={t('Aspect ratio')}
+            className='min-w-24'
+            disabled={!ready}
+            size='sm'
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {aspectItems.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          aria-label={t('Reset')}
+          disabled={!ready}
+          onClick={handleReset}
+          size='sm'
+          type='button'
+          variant='ghost'
+        >
+          <Undo2Icon />
+          {t('Reset')}
+        </Button>
+      </div>
+
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.'
+        )}
+      </p>
     </Dialog>
   )
 }

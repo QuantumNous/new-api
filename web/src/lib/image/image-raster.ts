@@ -54,6 +54,26 @@ export type RenderedImage = {
   height: number
 }
 
+export type ImageErrorCode = 'unsupported' | 'canvas' | 'encode' | 'read'
+
+/**
+ * Failure with a stable, translatable code. Callers map `code` to a localized
+ * message instead of showing the English `message` to users.
+ */
+export class ImageError extends Error {
+  readonly code: ImageErrorCode
+
+  constructor(code: ImageErrorCode, message: string) {
+    super(message)
+    this.name = 'ImageError'
+    this.code = code
+  }
+}
+
+export function isImageError(error: unknown): error is ImageError {
+  return error instanceof ImageError
+}
+
 type AnyCanvas = OffscreenCanvas | HTMLCanvasElement
 type AnyContext2D = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
 
@@ -87,7 +107,7 @@ function canvasToBlob(
     canvas.toBlob(
       (blob) => {
         if (blob) resolve(blob)
-        else reject(new Error('Failed to encode image'))
+        else reject(new ImageError('encode', 'Failed to encode image'))
       },
       type,
       quality
@@ -105,7 +125,9 @@ function blobToDataUrl(blob: Blob): Promise<string> {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result))
     reader.onerror = () =>
-      reject(reader.error ?? new Error('Failed to read image'))
+      reject(
+        new ImageError('read', reader.error?.message || 'Failed to read image')
+      )
     reader.readAsDataURL(blob)
   })
 }
@@ -119,33 +141,39 @@ export async function decodeImage(
   maxEdge = MAX_EDIT_EDGE
 ): Promise<DecodedImage> {
   if (typeof createImageBitmap !== 'function') {
-    throw new Error('This browser cannot decode images')
+    throw new ImageError('unsupported', 'This browser cannot decode images')
   }
   const dimensions = await readImageDimensions(blob)
+  // Unknown container (AVIF/HEIC/...): read the natural size without
+  // rasterizing anything, so small images are never upscaled to `maxEdge`.
+  const natural = dimensions ?? (await probeNaturalSize(blob))
   const options: ImageBitmapOptions = {
     imageOrientation: 'from-image',
     resizeQuality: 'high',
   }
-
-  let targetWidth: number | undefined
-  let targetHeight: number | undefined
-  if (dimensions) {
-    if (Math.max(dimensions.width, dimensions.height) > maxEdge) {
-      if (dimensions.width >= dimensions.height) targetWidth = maxEdge
-      else targetHeight = maxEdge
-    }
-  } else {
-    // Unknown container (AVIF/HEIC/...): probe the aspect ratio cheaply.
-    const aspect = await probeAspect(blob)
-    if (aspect) {
-      if (aspect.width >= aspect.height) targetWidth = maxEdge
-      else targetHeight = maxEdge
-    }
+  const capped =
+    natural !== null && Math.max(natural.width, natural.height) > maxEdge
+  if (capped) {
+    if (natural.width >= natural.height) options.resizeWidth = maxEdge
+    else options.resizeHeight = maxEdge
   }
-  if (targetWidth !== undefined) options.resizeWidth = targetWidth
-  if (targetHeight !== undefined) options.resizeHeight = targetHeight
 
-  const bitmap = await createImageBitmap(blob, options)
+  let bitmap = await createImageBitmap(blob, options)
+  if (capped && Math.max(bitmap.width, bitmap.height) > maxEdge) {
+    // The probe cannot always tell which axis is displayed longest (EXIF or
+    // container rotation in an unknown format), so retry on the actual axis.
+    const width = bitmap.width
+    const height = bitmap.height
+    bitmap.close()
+    const retry: ImageBitmapOptions = {
+      imageOrientation: 'from-image',
+      resizeQuality: 'high',
+    }
+    if (width >= height) retry.resizeWidth = maxEdge
+    else retry.resizeHeight = maxEdge
+    bitmap = await createImageBitmap(blob, retry)
+  }
+
   return {
     bitmap,
     width: bitmap.width,
@@ -154,21 +182,88 @@ export async function decodeImage(
   }
 }
 
-async function probeAspect(
-  blob: Blob
-): Promise<{ width: number; height: number } | null> {
+type NaturalSize = { width: number; height: number }
+
+type ImageDecoderTrack = {
+  codedWidth: number
+  codedHeight: number
+}
+
+type ImageDecoderLike = {
+  tracks: {
+    ready: Promise<void>
+    selectedTrack: ImageDecoderTrack | null
+  }
+  close: () => void
+}
+
+type ImageDecoderCtor = new (init: {
+  data: ArrayBuffer
+  type: string
+}) => ImageDecoderLike
+
+/**
+ * Natural pixel size of a blob the header parser does not understand.
+ *
+ * WebCodecs `ImageDecoder` reports the coded size without rasterizing pixels;
+ * a detached `<img>` reports the intrinsic (orientation-aware) size. Neither
+ * allocates a scaled bitmap, so nothing is upscaled. Returns `null` when no
+ * probe is available.
+ */
+async function probeNaturalSize(blob: Blob): Promise<NaturalSize | null> {
+  return (await probeWithImageDecoder(blob)) ?? (await probeWithImage(blob))
+}
+
+async function probeWithImageDecoder(blob: Blob): Promise<NaturalSize | null> {
+  const ctor = (
+    globalThis as typeof globalThis & { ImageDecoder?: ImageDecoderCtor }
+  ).ImageDecoder
+  if (typeof ctor !== 'function') return null
   try {
-    const probe = await createImageBitmap(blob, {
-      imageOrientation: 'from-image',
-      resizeWidth: 64,
-      resizeQuality: 'low',
-    })
-    const aspect = { width: probe.width, height: probe.height }
-    probe.close()
-    return aspect
+    const decoder = new ctor({
+      data: await blob.arrayBuffer(),
+      type: blob.type,
+    }) as unknown as ImageDecoderLike
+    try {
+      await decoder.tracks.ready
+      const track = decoder.tracks.selectedTrack
+      if (track && track.codedWidth > 0 && track.codedHeight > 0) {
+        return { width: track.codedWidth, height: track.codedHeight }
+      }
+      return null
+    } finally {
+      decoder.close()
+    }
   } catch {
     return null
   }
+}
+
+function probeWithImage(blob: Blob): Promise<NaturalSize | null> {
+  if (
+    typeof Image === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return Promise.resolve(null)
+  }
+  return new Promise<NaturalSize | null>((resolve) => {
+    const url = URL.createObjectURL(blob)
+    const image = new Image()
+    const finish = (size: NaturalSize | null) => {
+      image.onload = null
+      image.onerror = null
+      URL.revokeObjectURL(url)
+      resolve(size)
+    }
+    image.onload = () => {
+      const width = image.naturalWidth
+      const height = image.naturalHeight
+      finish(width > 0 && height > 0 ? { width, height } : null)
+    }
+    image.onerror = () => finish(null)
+    image.src = url
+  })
 }
 
 export type RenderOptions = {
@@ -193,7 +288,7 @@ export async function renderEditedImage(
   const context = getContext2D(canvas)
   if (!context) {
     releaseCanvas(canvas)
-    throw new Error('2D canvas is not available')
+    throw new ImageError('canvas', '2D canvas is not available')
   }
 
   context.save()

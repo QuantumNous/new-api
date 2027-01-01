@@ -124,17 +124,34 @@ function createAttachment(file: File): PromptInputFile {
 /** Best-effort inline thumbnail so chips never decode the full-size image. */
 function scheduleThumbnail(
   attachment: PromptInputFile,
-  onReady: (id: string, previewUrl: string) => void
+  onReady: (previewUrl: string) => void
 ): void {
-  const { file, id } = attachment
+  const { file } = attachment
   if (!file || !file.type.startsWith('image/')) return
   void createThumbnailDataUrl(file)
     .then((previewUrl) => {
-      if (previewUrl) onReady(id, previewUrl)
+      if (previewUrl) onReady(previewUrl)
     })
     .catch(() => {
       // Thumbnails are best-effort; the placeholder stays on failure.
     })
+}
+
+/**
+ * Apply a thumbnail only while the attachment still holds the same blob URL.
+ * `replace` keeps the attachment id, so a late thumbnail from the previous
+ * file would otherwise overwrite the replacement's preview.
+ */
+function applyThumbnail(
+  files: PromptInputFile[],
+  target: PromptInputFile,
+  previewUrl: string
+): PromptInputFile[] {
+  return files.map((item) =>
+    item.id === target.id && item.url === target.url
+      ? { ...item, previewUrl }
+      : item
+  )
 }
 
 /**
@@ -255,10 +272,8 @@ export function PromptInputProvider({
     const additions = incoming.map(createAttachment)
     setAttachements((prev) => [...prev, ...additions])
     for (const addition of additions) {
-      scheduleThumbnail(addition, (id, previewUrl) => {
-        setAttachements((prev) =>
-          prev.map((item) => (item.id === id ? { ...item, previewUrl } : item))
-        )
+      scheduleThumbnail(addition, (previewUrl) => {
+        setAttachements((prev) => applyThumbnail(prev, addition, previewUrl))
       })
     }
   }, [])
@@ -268,12 +283,8 @@ export function PromptInputProvider({
     setAttachements((prev) =>
       prev.map((item) => (item.id === id ? next : item))
     )
-    scheduleThumbnail(next, (attachmentId, previewUrl) => {
-      setAttachements((prev) =>
-        prev.map((item) =>
-          item.id === attachmentId ? { ...item, previewUrl } : item
-        )
-      )
+    scheduleThumbnail(next, (previewUrl) => {
+      setAttachements((prev) => applyThumbnail(prev, next, previewUrl))
     })
   }, [])
 
@@ -385,6 +396,8 @@ export function PromptInputAttachment({
 
   const handleEditKeyDown: KeyboardEventHandler<HTMLDivElement> = (event) => {
     if (!editable) return
+    // The nested remove button bubbles its own Enter/Space keydown here.
+    if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
       onEdit?.(data)
@@ -652,12 +665,8 @@ export const PromptInput = ({
       const additions = capped.map(createAttachment)
       setItems((prev) => [...prev, ...additions])
       for (const addition of additions) {
-        scheduleThumbnail(addition, (id, previewUrl) => {
-          setItems((prev) =>
-            prev.map((item) =>
-              item.id === id ? { ...item, previewUrl } : item
-            )
-          )
+        scheduleThumbnail(addition, (previewUrl) => {
+          setItems((prev) => applyThumbnail(prev, addition, previewUrl))
         })
       }
     },
@@ -675,12 +684,8 @@ export const PromptInput = ({
   const replaceLocal = useCallback((id: string, file: File) => {
     const next: PromptInputFile = { ...createAttachment(file), id }
     setItems((prev) => prev.map((item) => (item.id === id ? next : item)))
-    scheduleThumbnail(next, (attachmentId, previewUrl) => {
-      setItems((prev) =>
-        prev.map((item) =>
-          item.id === attachmentId ? { ...item, previewUrl } : item
-        )
-      )
+    scheduleThumbnail(next, (previewUrl) => {
+      setItems((prev) => applyThumbnail(prev, next, previewUrl))
     })
   }, [])
 

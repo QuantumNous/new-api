@@ -7947,6 +7947,11 @@
     "Free crop": "Free crop",
     "The edited image is still larger than the size limit.": "The edited image is still larger than the size limit.",
     "Failed to edit the image": "Failed to edit the image",
-    "Failed to load this image": "Failed to load this image"
+    "Failed to load this image": "Failed to load this image",
+    "This browser cannot decode images": "This browser cannot decode images",
+    "2D canvas is not available": "2D canvas is not available",
+    "Failed to encode image": "Failed to encode image",
+    "Failed to read image": "Failed to read image",
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps."
   }
 }

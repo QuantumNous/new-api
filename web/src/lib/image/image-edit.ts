@@ -87,26 +87,40 @@ export function clampCrop(crop: ImageCrop, minSize = MIN_CROP_SIZE): ImageCrop {
   return { x, y, w, h }
 }
 
+/**
+ * Clamp a crop into the frame without forcing the minimum size. A locked
+ * ratio may legitimately need a side below `MIN_CROP_SIZE` (for example a 1:1
+ * crop on a 4000 x 100 panorama), so geometry that consumes an existing crop
+ * must not enlarge it.
+ */
+function frameCrop(crop: ImageCrop): ImageCrop {
+  const w = clamp(finite(crop.w, 1), 0, 1)
+  const h = clamp(finite(crop.h, 1), 0, 1)
+  const x = clamp(finite(crop.x, 0), 0, 1 - w)
+  const y = clamp(finite(crop.y, 0), 0, 1 - h)
+  return { x, y, w, h }
+}
+
 /** Re-express a crop rect after the display space rotates clockwise. */
 export function rotateCrop(crop: ImageCrop, delta: 90 | 180 | 270): ImageCrop {
-  const c = clampCrop(crop)
+  const c = frameCrop(crop)
   if (delta === 90) {
-    return clampCrop({ x: 1 - (c.y + c.h), y: c.x, w: c.h, h: c.w })
+    return frameCrop({ x: 1 - (c.y + c.h), y: c.x, w: c.h, h: c.w })
   }
   if (delta === 180) {
-    return clampCrop({
+    return frameCrop({
       x: 1 - (c.x + c.w),
       y: 1 - (c.y + c.h),
       w: c.w,
       h: c.h,
     })
   }
-  return clampCrop({ x: c.y, y: 1 - (c.x + c.w), w: c.h, h: c.w })
+  return frameCrop({ x: c.y, y: 1 - (c.x + c.w), w: c.h, h: c.w })
 }
 
 /** Mirror the crop rect so the same content stays selected after a flip. */
 export function mirrorCrop(crop: ImageCrop, axis: 'h' | 'v'): ImageCrop {
-  const c = clampCrop(crop)
+  const c = frameCrop(crop)
   if (axis === 'h') {
     return { x: 1 - (c.x + c.w), y: c.y, w: c.w, h: c.h }
   }
@@ -115,9 +129,14 @@ export function mirrorCrop(crop: ImageCrop, axis: 'h' | 'v'): ImageCrop {
 
 export function rotateEdit(edit: ImageEdit, delta: 90 | 180 | 270): ImageEdit {
   const rotation = (((edit.rotation + delta) % 360) + 360) % 360
+  // Flips live in display space: a quarter turn swaps the horizontal and
+  // vertical axes, so the flags swap with it. A half turn keeps both.
+  const quarterTurn = delta === 90 || delta === 270
   return {
     ...edit,
     rotation: rotation as ImageRotation,
+    flipH: quarterTurn ? edit.flipV : edit.flipH,
+    flipV: quarterTurn ? edit.flipH : edit.flipV,
     crop: rotateCrop(edit.crop, delta),
   }
 }
@@ -150,7 +169,7 @@ export function getOutputSize(
   maxEdge?: number
 ): { width: number; height: number } {
   const display = getDisplaySize(sourceWidth, sourceHeight, edit.rotation)
-  const crop = clampCrop(edit.crop)
+  const crop = frameCrop(edit.crop)
   const rawWidth = Math.max(1, crop.w * display.width)
   const rawHeight = Math.max(1, crop.h * display.height)
   const limit = maxEdge && maxEdge > 0 ? maxEdge : Number.POSITIVE_INFINITY
@@ -190,7 +209,7 @@ export function buildDrawPlan(
   maxEdge?: number
 ): DrawPlan {
   const display = getDisplaySize(sourceWidth, sourceHeight, edit.rotation)
-  const crop = clampCrop(edit.crop)
+  const crop = frameCrop(edit.crop)
   const output = getOutputSize(sourceWidth, sourceHeight, edit, maxEdge)
   const cropPxWidth = Math.max(1e-6, crop.w * display.width)
   const cropPxHeight = Math.max(1e-6, crop.h * display.height)
@@ -269,7 +288,7 @@ export function applyDrawPlan(target: TransformTarget, plan: DrawPlan): void {
 }
 
 export function isIdentityEdit(edit: ImageEdit): boolean {
-  const crop = clampCrop(edit.crop)
+  const crop = frameCrop(edit.crop)
   return (
     edit.rotation === 0 &&
     !edit.flipH &&
@@ -339,39 +358,28 @@ export function resizeCrop(
     width = height * ratio
   }
 
-  if (movesLeft) left = right - width
-  else right = left + width
-  if (movesTop) top = bottom - height
-  else bottom = top + height
-
+  // Enforce the minimum size on both axes without changing the locked ratio.
+  // When the ratio cannot satisfy the minimum inside the frame, relax it.
+  if (width < MIN_CROP_SIZE || height < MIN_CROP_SIZE) {
+    const grow = Math.max(MIN_CROP_SIZE / width, MIN_CROP_SIZE / height)
+    width *= grow
+    height *= grow
+  }
   if (width > 1 || height > 1) {
     const shrink = Math.min(1 / width, 1 / height)
     width *= shrink
     height *= shrink
-    if (movesLeft) left = right - width
-    else right = left + width
-    if (movesTop) top = bottom - height
-    else bottom = top + height
   }
 
-  if (left < 0) {
-    left = 0
-    right = width
-  }
-  if (top < 0) {
-    top = 0
-    bottom = height
-  }
-  if (right > 1) {
-    right = 1
-    left = 1 - width
-  }
-  if (bottom > 1) {
-    bottom = 1
-    top = 1 - height
-  }
+  if (movesLeft) left = right - width
+  if (movesTop) top = bottom - height
 
-  return clampCrop({ x: left, y: top, w: right - left, h: bottom - top })
+  return {
+    x: clamp(left, 0, 1 - width),
+    y: clamp(top, 0, 1 - height),
+    w: width,
+    h: height,
+  }
 }
 
 /** Fit the current crop to `aspect` (pixel ratio), keeping its center. */
@@ -400,14 +408,26 @@ export function fitCropToAspect(
   } else {
     nextHeight = pxWidth / aspect / displayHeight
   }
+  // Enforce the minimum size on both axes while keeping the ratio; relax the
+  // minimum when the ratio cannot fit inside the frame.
+  if (nextWidth < MIN_CROP_SIZE || nextHeight < MIN_CROP_SIZE) {
+    const grow = Math.max(MIN_CROP_SIZE / nextWidth, MIN_CROP_SIZE / nextHeight)
+    nextWidth *= grow
+    nextHeight *= grow
+  }
+  if (nextWidth > 1 || nextHeight > 1) {
+    const shrink = Math.min(1 / nextWidth, 1 / nextHeight)
+    nextWidth *= shrink
+    nextHeight *= shrink
+  }
   const centerX = base.x + base.w / 2
   const centerY = base.y + base.h / 2
-  return clampCrop({
-    x: centerX - nextWidth / 2,
-    y: centerY - nextHeight / 2,
+  return {
+    x: clamp(centerX - nextWidth / 2, 0, 1 - nextWidth),
+    y: clamp(centerY - nextHeight / 2, 0, 1 - nextHeight),
     w: nextWidth,
     h: nextHeight,
-  })
+  }
 }
 
 export type AspectPresetId =
