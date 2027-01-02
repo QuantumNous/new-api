@@ -2,8 +2,10 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -13,7 +15,29 @@ type UserOAuthBinding struct {
 	UserId         int       `json:"user_id" gorm:"not null;uniqueIndex:ux_user_provider"`                                    // User ID - one binding per user per provider
 	ProviderId     int       `json:"provider_id" gorm:"not null;uniqueIndex:ux_user_provider;uniqueIndex:ux_provider_userid"` // Custom OAuth provider ID
 	ProviderUserId string    `json:"provider_user_id" gorm:"type:varchar(256);not null;uniqueIndex:ux_provider_userid"`       // User ID from OAuth provider - one OAuth account per provider
+	ProviderEmail  string    `json:"-" gorm:"type:varchar(254)"`                                                              // Display only; never used to identify or link accounts.
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+// OAuthDisplayEmail discards unusable profile data without rejecting a valid subject.
+func OAuthDisplayEmail(email string) string {
+	email = strings.TrimSpace(email)
+	if len(email) > 254 || common.Validate.Var(email, "required,email") != nil {
+		return ""
+	}
+	return email
+}
+
+// RefreshOAuthBindingEmail never creates a binding or changes its owner. A user
+// may have unlinked or replaced the subject while completing a login challenge.
+func RefreshOAuthBindingEmail(userID, providerID int, subject, email string) {
+	err := DB.Model(&UserOAuthBinding{}).
+		Where("user_id = ? AND provider_id = ? AND provider_user_id = ?", userID, providerID, subject).
+		Where("provider_email IS NULL OR provider_email <> ?", email).
+		Update("provider_email", email).Error
+	if err != nil {
+		common.SysError(common.LogText("Failed to refresh OAuth binding email for user %d, provider %d", userID, providerID))
+	}
 }
 
 func (UserOAuthBinding) TableName() string {
@@ -125,8 +149,9 @@ func UpdateUserOAuthBinding(userId, providerId int, newProviderUserId string) er
 		})
 	}
 
-	// Update existing binding
-	return DB.Model(&binding).Update("provider_user_id", newProviderUserId).Error
+	// An ID-only rebind must not retain the previous subject's email.
+	return DB.Model(&binding).Where("provider_user_id <> ?", newProviderUserId).
+		Updates(map[string]any{"provider_user_id": newProviderUserId, "provider_email": ""}).Error
 }
 
 // DeleteUserOAuthBinding deletes an OAuth binding

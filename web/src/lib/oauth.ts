@@ -28,6 +28,7 @@ export interface CustomOAuthBinding {
   provider_slug: string
   provider_icon: string
   provider_user_id: string
+  provider_email?: string
 }
 
 export function indexCustomOAuthBindings(
