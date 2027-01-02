@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -323,4 +325,68 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 			assert.Equal(t, wantHealth, events[1].Health, "the logged health matches the disable decision")
 		})
 	}
+}
+
+func TestSkipRetryOnClientCancel(t *testing.T) {
+	enableDisableForTest := func(t *testing.T, codes ...int) {
+		t.Helper()
+		prevEnabled := common.AutomaticDisableChannelEnabled
+		prevRanges := operation_setting.AutomaticDisableStatusCodeRanges
+		common.AutomaticDisableChannelEnabled = true
+		ranges := make([]operation_setting.StatusCodeRange, 0, len(codes))
+		for _, code := range codes {
+			ranges = append(ranges, operation_setting.StatusCodeRange{Start: code, End: code})
+		}
+		operation_setting.AutomaticDisableStatusCodeRanges = ranges
+		t.Cleanup(func() {
+			common.AutomaticDisableChannelEnabled = prevEnabled
+			operation_setting.AutomaticDisableStatusCodeRanges = prevRanges
+		})
+	}
+	readFailed := func() *types.NewAPIError {
+		return types.NewOpenAIError(context.Canceled, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	t.Run("cancelled caller stops retry and channel disable", func(t *testing.T) {
+		enableDisableForTest(t, http.StatusInternalServerError)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx, cancel := context.WithCancel(context.Background())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+		cancel()
+
+		// Baseline: the same upstream failure disables the channel when unmarked.
+		assert.True(t, ShouldDisableChannel(readFailed()))
+
+		err := SkipRetryOnClientCancel(c, readFailed())
+
+		require.NotNil(t, err)
+		assert.True(t, types.IsSkipRetryError(err))
+		assert.Equal(t, PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}, DecideRelayRetry(c, err, 1))
+		assert.False(t, ShouldDisableChannel(err))
+	})
+
+	t.Run("live caller keeps the upstream error retryable", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+		err := SkipRetryOnClientCancel(c, readFailed())
+
+		require.NotNil(t, err)
+		assert.False(t, types.IsSkipRetryError(err))
+		assert.Equal(t, "retry", DecideRelayRetry(c, err, 1).Action)
+	})
+
+	t.Run("completed upstream rejection keeps channel health when the caller left", func(t *testing.T) {
+		enableDisableForTest(t, http.StatusUnauthorized)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx, cancel := context.WithCancel(context.Background())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+		cancel()
+
+		rejected := types.NewOpenAIError(errors.New("invalid api key"), types.ErrorCodeBadResponseStatusCode, http.StatusUnauthorized)
+		err := SkipRetryOnClientCancel(c, rejected)
+
+		require.NotNil(t, err)
+		assert.False(t, types.IsSkipRetryError(err))
+		assert.True(t, ShouldDisableChannel(err))
+	})
 }

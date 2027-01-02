@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -54,6 +55,29 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}
 	}
 	return PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}
+}
+
+// SkipRetryOnClientCancel marks a relay failure non-retryable once the caller
+// has gone away. The cancelled caller context also cancels the upstream body
+// read, and that read error otherwise looks like an upstream 500: the next
+// attempt would run for nobody and the channel could be disabled for it.
+func SkipRetryOnClientCancel(c *gin.Context, err *types.NewAPIError) *types.NewAPIError {
+	if err == nil || c == nil || c.Request == nil {
+		return err
+	}
+	ctxErr := c.Request.Context().Err()
+	if ctxErr == nil {
+		return err
+	}
+	// Only a failure caused by the disconnect skips retry. A complete upstream
+	// rejection that arrived while the caller was leaving keeps its normal
+	// channel-health handling.
+	code := err.GetErrorCode()
+	transportFailure := code == types.ErrorCodeDoRequestFailed || code == types.ErrorCodeReadResponseBodyFailed
+	if !errors.Is(err, ctxErr) && !transportFailure {
+		return err
+	}
+	return types.NewError(err, code, types.ErrOptionWithSkipRetry())
 }
 
 func ShouldRetryRelayError(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
