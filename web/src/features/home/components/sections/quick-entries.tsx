@@ -24,7 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 
-import { useDocsUrl } from '../../hooks'
+import { isExternalDocsUrl, useDocsUrl } from '../../hooks/use-docs-url'
 
 type InternalTarget = '/pricing' | '/rankings' | '/dashboard'
 
@@ -79,7 +79,7 @@ export function QuickEntries() {
       title: t('Docs'),
       caption: t('Read deployment, configuration and API guides'),
       href: docsUrl,
-      external: docsUrl.startsWith('http'),
+      external: isExternalDocsUrl(docsUrl),
     })
   }
 

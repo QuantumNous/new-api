@@ -7984,6 +7984,14 @@
     "Watermark": "Filigrane",
     "Add a watermark to the generated image": "Ajouter un filigrane à l'image générée",
     "No image models are available in this group. Please switch groups.": "Aucun modèle de génération d'images n'est disponible dans ce groupe. Veuillez changer de groupe.",
-    "Image links expire after a while. Regenerate to view the image again.": "Les liens des images expirent au bout d'un certain temps. Régénérez pour revoir l'image."
+    "Image links expire after a while. Regenerate to view the image again.": "Les liens des images expirent au bout d'un certain temps. Régénérez pour revoir l'image.",
+    "Image sizes": "Tailles d'image",
+    "Supported image sizes": "Tailles d'image prises en charge",
+    "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.": "Tailles \"<width>x<height>\" séparées par des virgules proposées dans le sélecteur de taille d'image du Playground. Laissez vide pour utiliser les préréglages intégrés.",
+    "Changes the image sizes offered by the Playground image size picker.": "Modifie les tailles d'image proposées par le sélecteur de taille d'image du Playground.",
+    "Image sizes must be a valid JSON array of \"<width>x<height>\" strings": "Les tailles d'image doivent être un tableau JSON valide de chaînes \"<width>x<height>\"",
+    "Image sizes must only contain \"<width>x<height>\" strings": "Les tailles d'image ne doivent contenir que des chaînes \"<width>x<height>\"",
+    "Invalid image size: expected \"<width>x<height>\"": "Taille d'image invalide : format attendu \"<width>x<height>\"",
+    "Image sizes must not exceed 64 entries": "Les tailles d'image ne doivent pas dépasser 64 entrées"
   }
 }

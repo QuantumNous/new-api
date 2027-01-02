@@ -7984,6 +7984,14 @@
     "Watermark": "Водяной знак",
     "Add a watermark to the generated image": "Добавить водяной знак на созданное изображение",
     "No image models are available in this group. Please switch groups.": "В этой группе нет доступных моделей генерации изображений. Переключите группу.",
-    "Image links expire after a while. Regenerate to view the image again.": "Ссылки на изображения истекают. Сгенерируйте заново, чтобы увидеть изображение."
+    "Image links expire after a while. Regenerate to view the image again.": "Ссылки на изображения истекают. Сгенерируйте заново, чтобы увидеть изображение.",
+    "Image sizes": "Размеры изображений",
+    "Supported image sizes": "Поддерживаемые размеры изображений",
+    "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.": "Размеры в формате \"<width>x<height>\" через запятую, которые предлагаются в выборе размера изображения в Playground. Оставьте пустым, чтобы использовать встроенные предустановки.",
+    "Changes the image sizes offered by the Playground image size picker.": "Изменяет размеры изображений, предлагаемые в выборе размера изображения в Playground.",
+    "Image sizes must be a valid JSON array of \"<width>x<height>\" strings": "Размеры изображений должны быть корректным JSON-массивом строк \"<width>x<height>\"",
+    "Image sizes must only contain \"<width>x<height>\" strings": "Размеры изображений должны содержать только строки формата \"<width>x<height>\"",
+    "Invalid image size: expected \"<width>x<height>\"": "Недопустимый размер изображения: ожидается формат \"<width>x<height>\"",
+    "Image sizes must not exceed 64 entries": "Количество размеров изображений не должно превышать 64"
   }
 }

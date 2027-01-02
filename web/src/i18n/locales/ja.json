@@ -7984,6 +7984,14 @@
     "Watermark": "ウォーターマーク",
     "Add a watermark to the generated image": "生成画像にウォーターマークを追加",
     "No image models are available in this group. Please switch groups.": "このグループには利用可能な画像生成モデルがありません。グループを切り替えてください。",
-    "Image links expire after a while. Regenerate to view the image again.": "画像リンクは一定時間で期限切れになります。再生成して表示してください。"
+    "Image links expire after a while. Regenerate to view the image again.": "画像リンクは一定時間で期限切れになります。再生成して表示してください。",
+    "Image sizes": "画像サイズ",
+    "Supported image sizes": "サポートされる画像サイズ",
+    "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.": "Playground の画像サイズ選択で表示する \"<width>x<height>\" 形式のサイズをカンマ区切りで入力します。空欄の場合は組み込みのプリセットを使用します。",
+    "Changes the image sizes offered by the Playground image size picker.": "Playground の画像サイズ選択で表示される画像サイズを変更します。",
+    "Image sizes must be a valid JSON array of \"<width>x<height>\" strings": "画像サイズは \"<width>x<height>\" 形式の文字列の有効な JSON 配列である必要があります",
+    "Image sizes must only contain \"<width>x<height>\" strings": "画像サイズには \"<width>x<height>\" 形式の文字列のみを含めてください",
+    "Invalid image size: expected \"<width>x<height>\"": "画像サイズが無効です。\"<width>x<height>\" 形式で指定してください",
+    "Image sizes must not exceed 64 entries": "画像サイズは 64 件以内にしてください"
   }
 }

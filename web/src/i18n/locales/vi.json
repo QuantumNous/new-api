@@ -7984,6 +7984,14 @@
     "Watermark": "Hình mờ",
     "Add a watermark to the generated image": "Thêm hình mờ vào ảnh được tạo",
     "No image models are available in this group. Please switch groups.": "Nhóm này không có mô hình tạo ảnh khả dụng. Vui lòng chuyển nhóm.",
-    "Image links expire after a while. Regenerate to view the image again.": "Liên kết ảnh sẽ hết hạn sau một thời gian. Hãy tạo lại để xem ảnh."
+    "Image links expire after a while. Regenerate to view the image again.": "Liên kết ảnh sẽ hết hạn sau một thời gian. Hãy tạo lại để xem ảnh.",
+    "Image sizes": "Kích thước ảnh",
+    "Supported image sizes": "Kích thước ảnh được hỗ trợ",
+    "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.": "Các kích thước \"<width>x<height>\" cách nhau bằng dấu phẩy được hiển thị trong trình chọn kích thước ảnh của Playground. Để trống để dùng các giá trị mặc định có sẵn.",
+    "Changes the image sizes offered by the Playground image size picker.": "Thay đổi kích thước ảnh được hiển thị trong trình chọn kích thước ảnh của Playground.",
+    "Image sizes must be a valid JSON array of \"<width>x<height>\" strings": "Kích thước ảnh phải là một mảng JSON hợp lệ gồm các chuỗi \"<width>x<height>\"",
+    "Image sizes must only contain \"<width>x<height>\" strings": "Kích thước ảnh chỉ được chứa các chuỗi \"<width>x<height>\"",
+    "Invalid image size: expected \"<width>x<height>\"": "Kích thước ảnh không hợp lệ: cần định dạng \"<width>x<height>\"",
+    "Image sizes must not exceed 64 entries": "Kích thước ảnh không được vượt quá 64 mục"
   }
 }

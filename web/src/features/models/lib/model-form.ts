@@ -28,21 +28,32 @@ import { parseModelTags as parseTagsFromUtils } from './model-utils'
 /**
  * Model form validation schema
  */
-export const modelFormSchema = z.object({
-  id: z.number().optional(),
-  model_name: z.string().min(1, 'Model name is required'),
-  description: z.string().default(''),
-  icon: z.string().default(''),
-  tags: z.array(z.string()).default([]),
-  vendor_id: z.number(),
-  endpoints: z.string().default(''),
-  image_sizes: z.string().default(''),
-  name_rule: z.number().min(0).max(3).default(0),
-  status: z.boolean().default(true),
-  sync_official: z.boolean().default(true),
-  enable_groups: z.array(z.string()).default([]),
-  quota_types: z.array(z.number()).default([]),
-})
+export const modelFormSchema = z
+  .object({
+    id: z.number().optional(),
+    model_name: z.string().min(1, 'Model name is required'),
+    description: z.string().default(''),
+    icon: z.string().default(''),
+    tags: z.array(z.string()).default([]),
+    vendor_id: z.number(),
+    endpoints: z.string().default(''),
+    image_sizes: z.string().default(''),
+    name_rule: z.number().min(0).max(3).default(0),
+    status: z.boolean().default(true),
+    sync_official: z.boolean().default(true),
+    enable_groups: z.array(z.string()).default([]),
+    quota_types: z.array(z.number()).default([]),
+  })
+  .superRefine((values, ctx) => {
+    const message = validateImageSizes(values.image_sizes)
+    if (message) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['image_sizes'],
+        message,
+      })
+    }
+  })
 
 export type ModelFormValues = z.infer<typeof modelFormSchema>
 
@@ -162,45 +173,121 @@ export function validateEndpoints(endpoints: string): boolean {
 // Image sizes (model metadata consumed by /api/pricing)
 // ============================================================================
 
+export const MAX_IMAGE_SIZES = 64
+
+const IMAGE_SIZE_PATTERN = /^[1-9]\d{0,4}x[1-9]\d{0,4}$/
+
+/**
+ * Validation messages mirrored from the backend `ValidateModelImageSizes`
+ * contract. They double as i18n keys (FormMessage translates error messages).
+ */
+export const IMAGE_SIZES_ERROR_MESSAGES = {
+  invalidJSON:
+    'Image sizes must be a valid JSON array of "<width>x<height>" strings',
+  nonString: 'Image sizes must only contain "<width>x<height>" strings',
+  invalidEntry: 'Invalid image size: expected "<width>x<height>"',
+  tooMany: 'Image sizes must not exceed 64 entries',
+} as const
+
 /**
  * Parse the image size field, which accepts either the stored JSON array
  * or a comma/whitespace separated list typed in the form.
+ *
+ * Normalizes every entry to `trim().toLowerCase()` and de-duplicates while
+ * keeping the first occurrence. Throws an Error (whose message is an i18n key)
+ * when the raw `[` prefix is not valid JSON, when JSON items are not strings,
+ * or when an entry does not match the `<width>x<height>` contract.
  */
 export function parseImageSizes(raw: string): string[] {
   const text = raw.trim()
   if (text === '') return []
 
+  let entries: string[]
   if (text.startsWith('[')) {
+    let parsed: unknown
     try {
-      const parsed: unknown = JSON.parse(text)
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter((item): item is string => typeof item === 'string')
-          .map((item) => item.trim())
-          .filter(Boolean)
-      }
+      parsed = JSON.parse(text)
     } catch {
-      // Fall through to the plain list parser.
+      throw new Error(IMAGE_SIZES_ERROR_MESSAGES.invalidJSON)
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error(IMAGE_SIZES_ERROR_MESSAGES.invalidJSON)
+    }
+    entries = parsed.map((item) => {
+      if (typeof item !== 'string') {
+        throw new Error(IMAGE_SIZES_ERROR_MESSAGES.nonString)
+      }
+      const size = item.trim().toLowerCase()
+      if (!IMAGE_SIZE_PATTERN.test(size)) {
+        throw new Error(IMAGE_SIZES_ERROR_MESSAGES.invalidEntry)
+      }
+      return size
+    })
+  } else {
+    entries = text
+      .split(/[,\s]+/)
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean)
+    for (const size of entries) {
+      if (!IMAGE_SIZE_PATTERN.test(size)) {
+        throw new Error(IMAGE_SIZES_ERROR_MESSAGES.invalidEntry)
+      }
     }
   }
 
-  return text
-    .split(/[,\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
+  const seen = new Set<string>()
+  const sizes: string[] = []
+  for (const size of entries) {
+    if (seen.has(size)) continue
+    seen.add(size)
+    sizes.push(size)
+  }
+  return sizes
 }
 
 /**
- * Render the stored JSON array as an editable comma separated list.
+ * Validate the image size form input, returning an i18n error message or null.
+ */
+export function validateImageSizes(raw: string): string | null {
+  let sizes: string[]
+  try {
+    sizes = parseImageSizes(raw)
+  } catch (error) {
+    return error instanceof Error
+      ? error.message
+      : IMAGE_SIZES_ERROR_MESSAGES.invalidEntry
+  }
+  if (sizes.length > MAX_IMAGE_SIZES) {
+    return IMAGE_SIZES_ERROR_MESSAGES.tooMany
+  }
+  return null
+}
+
+/**
+ * Render the stored JSON array as an editable comma separated list, always in
+ * lower case. Invalid stored values fall back to the raw text so the editor
+ * surfaces them instead of silently dropping data.
  */
 export function formatImageSizesForInput(raw: string): string {
-  return parseImageSizes(raw).join(', ')
+  try {
+    return parseImageSizes(raw).join(', ')
+  } catch {
+    return raw.trim()
+  }
 }
 
 /**
- * Store the form text as the JSON array the backend validates.
+ * Store the form text as the normalized JSON array the backend validates
+ * (lower case, de-duplicated, first occurrence order) or an empty string.
+ * Invalid input falls back to the trimmed raw text so server-side validation
+ * can still reject it instead of silently discarding the user's input.
  */
 export function serializeImageSizes(input: string): string {
-  const sizes = parseImageSizes(input)
+  let sizes: string[]
+  try {
+    sizes = parseImageSizes(input)
+  } catch {
+    return input.trim()
+  }
   return sizes.length > 0 ? JSON.stringify(sizes) : ''
 }

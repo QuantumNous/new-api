@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-import { useDocsUrl } from '../hooks'
+import { isExternalDocsUrl, useDocsUrl } from '../hooks/use-docs-url'
 
 interface DocsButtonProps {
   className?: string
@@ -32,7 +32,7 @@ interface DocsButtonProps {
 export function DocsButton(props: DocsButtonProps) {
   const { t } = useTranslation()
   const docsUrl = useDocsUrl()
-  const isExternal = docsUrl.startsWith('http')
+  const isExternal = isExternalDocsUrl(docsUrl)
 
   return (
     <Button

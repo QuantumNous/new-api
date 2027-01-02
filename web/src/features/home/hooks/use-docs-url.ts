@@ -18,9 +18,44 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useStatus } from '@/hooks/use-status'
 
-const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
+export const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
+
+function hasUnsafeCharacters(value: string): boolean {
+  if (/\s/.test(value)) return true
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+/**
+ * Only absolute `http://` / `https://` URLs are treated as external links.
+ * Everything else (`javascript:`, protocol-relative `//host`, values with
+ * whitespace, ...) must never render as `<a target="_blank">`.
+ */
+export function isExternalDocsUrl(raw: string): boolean {
+  const value = raw.trim()
+  if (value === '' || hasUnsafeCharacters(value)) return false
+  return /^https?:\/\/\S+$/i.test(value)
+}
+
+/**
+ * Normalize the configured docs link into a safe external URL or an internal
+ * rooted route. Invalid or empty values fall back to the built-in docs site.
+ */
+export function normalizeDocsUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_DOCS_URL
+  const value = raw.trim()
+  if (value === '' || hasUnsafeCharacters(value)) {
+    return DEFAULT_DOCS_URL
+  }
+  if (isExternalDocsUrl(value)) return value
+  if (value.startsWith('/') && !value.startsWith('//')) return value
+  return DEFAULT_DOCS_URL
+}
 
 export function useDocsUrl(): string {
   const { status } = useStatus()
-  return (status?.docs_link as string | undefined) || DEFAULT_DOCS_URL
+  return normalizeDocsUrl(status?.docs_link)
 }

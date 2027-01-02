@@ -7984,6 +7984,14 @@
     "Watermark": "浮水印",
     "Add a watermark to the generated image": "為生成的圖像加上浮水印",
     "No image models are available in this group. Please switch groups.": "目前分組沒有可用的圖像生成模型，請切換分組。",
-    "Image links expire after a while. Regenerate to view the image again.": "圖像連結會過期，請重新生成以再次查看。"
+    "Image links expire after a while. Regenerate to view the image again.": "圖像連結會過期，請重新生成以再次查看。",
+    "Image sizes": "圖片尺寸",
+    "Supported image sizes": "支援的圖片尺寸",
+    "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.": "以逗號分隔的 \"<width>x<height>\" 尺寸，供 Playground 圖片尺寸選擇器使用。留空以使用內建預設。",
+    "Changes the image sizes offered by the Playground image size picker.": "變更 Playground 圖片尺寸選擇器提供的圖片尺寸。",
+    "Image sizes must be a valid JSON array of \"<width>x<height>\" strings": "圖片尺寸必須是 \"<width>x<height>\" 字串的合法 JSON 陣列",
+    "Image sizes must only contain \"<width>x<height>\" strings": "圖片尺寸只能包含 \"<width>x<height>\" 格式的字串",
+    "Invalid image size: expected \"<width>x<height>\"": "圖片尺寸無效：應為 \"<width>x<height>\" 格式",
+    "Image sizes must not exceed 64 entries": "圖片尺寸不得超過 64 項"
   }
 }

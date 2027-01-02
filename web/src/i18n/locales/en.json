@@ -7984,6 +7984,14 @@
     "Watermark": "Watermark",
     "Add a watermark to the generated image": "Add a watermark to the generated image",
     "No image models are available in this group. Please switch groups.": "No image models are available in this group. Please switch groups.",
-    "Image links expire after a while. Regenerate to view the image again.": "Image links expire after a while. Regenerate to view the image again."
+    "Image links expire after a while. Regenerate to view the image again.": "Image links expire after a while. Regenerate to view the image again.",
+    "Image sizes": "Image sizes",
+    "Supported image sizes": "Supported image sizes",
+    "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.": "Comma separated \"<width>x<height>\" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.",
+    "Changes the image sizes offered by the Playground image size picker.": "Changes the image sizes offered by the Playground image size picker.",
+    "Image sizes must be a valid JSON array of \"<width>x<height>\" strings": "Image sizes must be a valid JSON array of \"<width>x<height>\" strings",
+    "Image sizes must only contain \"<width>x<height>\" strings": "Image sizes must only contain \"<width>x<height>\" strings",
+    "Invalid image size: expected \"<width>x<height>\"": "Invalid image size: expected \"<width>x<height>\"",
+    "Image sizes must not exceed 64 entries": "Image sizes must not exceed 64 entries"
   }
 }
