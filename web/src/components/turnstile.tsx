@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 
 declare global {
   interface Window {
@@ -45,22 +46,47 @@ export function Turnstile({
 }: TurnstileProps) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement | null>(null)
+  const verify = useEffectEvent(onVerify)
+  const expire = useEffectEvent(() => onExpire?.())
+  const [failedSiteKey, setFailedSiteKey] = useState<string | null>(null)
+  const failed = failedSiteKey === siteKey
 
   useEffect(() => {
-    if (!siteKey) return
+    if (!siteKey || failed) return
+    let active = true
+    let timeout: number | undefined
     let widgetId: string | undefined
     let script: HTMLScriptElement | null = null
+    const stopWaiting = () => {
+      window.clearTimeout(timeout)
+      script?.removeEventListener('load', render)
+      script?.removeEventListener('error', render)
+      script?.removeEventListener('turnstile-timeout', render)
+    }
     const render = () => {
-      if (!ref.current || !window.turnstile) return
+      stopWaiting()
+      if (!active || !ref.current) return
+      if (!window.turnstile) {
+        // A failed tag cannot fire load again. Retry must insert a new one.
+        script?.remove()
+        setFailedSiteKey(siteKey)
+        return
+      }
+      const invalidate = () => {
+        if (active) expire()
+      }
       try {
         widgetId = window.turnstile.render(ref.current, {
           sitekey: siteKey,
-          callback: (token: string) => onVerify(token),
-          'error-callback': () => onExpire?.(),
-          'expired-callback': () => onExpire?.(),
+          callback: (token: string) => {
+            if (active) verify(token)
+          },
+          'error-callback': invalidate,
+          'expired-callback': invalidate,
         })
       } catch {
-        /* empty */
+        active = false
+        setFailedSiteKey(siteKey)
       }
     }
 
@@ -76,15 +102,22 @@ export function Turnstile({
           'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
         script.async = true
         script.defer = true
-        document.head.appendChild(script)
       }
-      script.addEventListener('load', render, { once: true })
+      script.addEventListener('load', render)
+      script.addEventListener('error', render)
+      // All widgets waiting on this tag must settle before a retry replaces it.
+      script.addEventListener('turnstile-timeout', render)
+      timeout = window.setTimeout(() => {
+        script?.dispatchEvent(new Event('turnstile-timeout'))
+      }, 15_000)
+      if (!script.isConnected) document.head.appendChild(script)
     }
     return () => {
-      script?.removeEventListener('load', render)
+      active = false
+      stopWaiting()
       if (widgetId) window.turnstile?.remove(widgetId)
     }
-  }, [siteKey, onVerify, onExpire])
+  }, [siteKey, failed])
 
   if (!siteKey) {
     return (
@@ -92,6 +125,25 @@ export function Turnstile({
         <AlertDescription>
           {t('Turnstile is enabled but site key is empty.')}
         </AlertDescription>
+      </Alert>
+    )
+  }
+
+  if (failed) {
+    return (
+      <Alert variant='destructive'>
+        <AlertDescription>
+          {t('Verification failed. Please try again.')}
+        </AlertDescription>
+        <Button
+          type='button'
+          variant='outline'
+          size='sm'
+          className='mt-1 justify-self-start'
+          onClick={() => setFailedSiteKey(null)}
+        >
+          {t('Retry')}
+        </Button>
       </Alert>
     )
   }
