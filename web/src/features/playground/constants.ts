@@ -80,6 +80,15 @@ export const IMAGE_SIZE_OPTIONS = [
   '1140x1472',
 ] as const
 
+// 常用比例 → 上游尺寸预设；选项值仍然是 IMAGE_SIZE_OPTIONS 里的 size
+export const IMAGE_ASPECT_RATIO_OPTIONS = [
+  { id: '1:1', sizes: ['1024x1024', '1328x1328'] },
+  { id: '16:9', sizes: ['1664x928'] },
+  { id: '9:16', sizes: ['928x1664'] },
+  { id: '4:3', sizes: ['1472x1140'] },
+  { id: '3:4', sizes: ['1140x1472'] },
+] as const
+
 export const MIN_IMAGE_COUNT = 1
 export const MAX_IMAGE_COUNT = 6
 

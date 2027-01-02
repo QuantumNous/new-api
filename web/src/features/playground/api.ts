@@ -58,13 +58,28 @@ export async function sendImageGeneration(
 }
 
 /**
- * Get model -> supported endpoint types map from the pricing feed.
- * Returns an empty map when the payload is missing or malformed, so callers
- * can degrade to "no filtering".
+ * Per-model capabilities published by the pricing feed.
+ *
+ * `endpointTypes` drives chat/image model filtering; `imageSizes` lists the
+ * concrete "<width>x<height>" outputs a model accepts, so the playground can
+ * build its size picker from model metadata instead of a global preset list.
+ * Any failure degrades to empty maps so callers keep their built-in defaults.
  */
-export async function getModelEndpointTypes(): Promise<
-  Record<string, string[]>
-> {
+export type PlaygroundModelCapabilities = {
+  endpointTypes: Record<string, string[]>
+  imageSizes: Record<string, string[]>
+}
+
+function toStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string')
+}
+
+export async function getPlaygroundModelCapabilities(): Promise<PlaygroundModelCapabilities> {
+  const capabilities: PlaygroundModelCapabilities = {
+    endpointTypes: {},
+    imageSizes: {},
+  }
   const res = await api.get(API_ENDPOINTS.PRICING, {
     skipErrorHandler: true,
   })
@@ -73,26 +88,26 @@ export async function getModelEndpointTypes(): Promise<
     data?: Array<{
       model_name?: string
       supported_endpoint_types?: string[]
+      image_sizes?: string[]
     }>
   }
 
   if (!payload?.success || !Array.isArray(payload.data)) {
-    return {}
+    return capabilities
   }
 
-  const endpointTypes: Record<string, string[]> = {}
   for (const model of payload.data) {
     if (typeof model?.model_name !== 'string') continue
-    endpointTypes[model.model_name] = Array.isArray(
+    capabilities.endpointTypes[model.model_name] = toStringList(
       model.supported_endpoint_types
     )
-      ? model.supported_endpoint_types.filter(
-          (type): type is string => typeof type === 'string'
-        )
-      : []
+    const imageSizes = toStringList(model.image_sizes)
+    if (imageSizes.length > 0) {
+      capabilities.imageSizes[model.model_name] = imageSizes
+    }
   }
 
-  return endpointTypes
+  return capabilities
 }
 
 /**

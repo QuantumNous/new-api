@@ -41,7 +41,7 @@ import { useTranslation } from 'react-i18next'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { getModelEndpointTypes, getUserGroups, getUserModels } from '../api'
+import { getUserGroups, getUserModels } from '../api'
 import {
   filterModelsByMode,
   getGroupFallback,
@@ -49,14 +49,13 @@ import {
   getOptionLoadErrorMessage,
   shouldClearModelForGroup,
 } from '../lib'
+import { useModelCapabilities } from './use-model-capabilities'
 import type {
   GroupOption,
   ModelOption,
   PlaygroundConfig,
   PlaygroundMode,
 } from '../types'
-
-const MODEL_ENDPOINTS_STALE_TIME_MS = 5 * 60 * 1000
 
 type UsePlaygroundOptionsParams = {
   currentGroup: string
@@ -82,17 +81,7 @@ export function usePlaygroundOptions({
 
   // Endpoint capability map used to split chat vs image models.
   // Failures degrade to `undefined` so filtering turns itself off.
-  const { data: endpointTypes } = useQuery({
-    queryKey: ['playground-model-endpoints'],
-    queryFn: async () => {
-      try {
-        return await getModelEndpointTypes()
-      } catch {
-        return undefined
-      }
-    },
-    staleTime: MODEL_ENDPOINTS_STALE_TIME_MS,
-  })
+  const endpointTypes = useModelCapabilities()?.endpointTypes
 
   const {
     data: modelsData,

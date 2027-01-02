@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   DEFAULT_CONFIG,
+  IMAGE_ASPECT_RATIO_OPTIONS,
   MAX_IMAGE_COUNT,
   MIN_IMAGE_COUNT,
 } from '../../constants'
@@ -54,4 +55,97 @@ export function normalizeImageCountValue(value: string | number): number {
     MAX_IMAGE_COUNT,
     Math.max(MIN_IMAGE_COUNT, Math.trunc(parsed))
   )
+}
+
+export type ImageAspectRatioOption = {
+  id: string
+  sizes: readonly string[]
+}
+
+const IMAGE_SIZE_PATTERN = /^([1-9]\d{0,4})x([1-9]\d{0,4})$/
+
+const DEFAULT_ASPECT_RATIO_OPTIONS: readonly ImageAspectRatioOption[] =
+  IMAGE_ASPECT_RATIO_OPTIONS.map((option) => ({
+    id: option.id,
+    sizes: [...option.sizes],
+  }))
+
+function greatestCommonDivisor(left: number, right: number): number {
+  let a = left
+  let b = right
+  while (b !== 0) {
+    const rest = a % b
+    a = b
+    b = rest
+  }
+  return a
+}
+
+/**
+ * Parse a "<width>x<height>" output size. Returns null for values that are
+ * not a concrete size (for example "auto"), so callers can skip them.
+ */
+export function parseImageSize(
+  size: string
+): { width: number; height: number } | null {
+  const match = IMAGE_SIZE_PATTERN.exec(size.trim().toLowerCase())
+  if (!match) return null
+  return { width: Number(match[1]), height: Number(match[2]) }
+}
+
+/**
+ * Aspect-ratio chip a size belongs to. Built-in presets keep their published
+ * ratio (their pixel values are rounded), other sizes fall back to the exact
+ * reduced ratio, and unparseable sizes get no chip.
+ */
+export function getAspectRatioForSize(size: string): string | null {
+  const option = IMAGE_ASPECT_RATIO_OPTIONS.find((candidate) =>
+    (candidate.sizes as readonly string[]).includes(size)
+  )
+  if (option) return option.id
+
+  const parsed = parseImageSize(size)
+  if (!parsed) return null
+  const divisor = greatestCommonDivisor(parsed.width, parsed.height)
+  return `${parsed.width / divisor}:${parsed.height / divisor}`
+}
+
+/**
+ * Ratio chips for an arbitrary size list (for example the sizes published by
+ * the pricing feed for one model): one chip per distinct ratio, in first-seen
+ * order, each listing the sizes it can select.
+ */
+export function getImageAspectRatioOptions(
+  sizes: readonly string[]
+): ImageAspectRatioOption[] {
+  const grouped = new Map<string, string[]>()
+  for (const size of sizes) {
+    const ratio = getAspectRatioForSize(size)
+    if (!ratio) continue
+    const bucket = grouped.get(ratio)
+    if (bucket) {
+      bucket.push(size)
+      continue
+    }
+    grouped.set(ratio, [size])
+  }
+  return Array.from(grouped, ([id, groupedSizes]) => ({
+    id,
+    sizes: groupedSizes,
+  }))
+}
+
+/**
+ * Size preset a ratio chip should select. The current size is kept when it
+ * already has the requested ratio, so picking 1:1 keeps the 1328x1328 square.
+ */
+export function resolveSizeForAspectRatio(
+  ratioId: string,
+  currentSize: string,
+  options: readonly ImageAspectRatioOption[] = DEFAULT_ASPECT_RATIO_OPTIONS
+): string {
+  const option = options.find((candidate) => candidate.id === ratioId)
+  if (!option || option.sizes.length === 0) return currentSize
+
+  return option.sizes.includes(currentSize) ? currentSize : option.sizes[0]
 }

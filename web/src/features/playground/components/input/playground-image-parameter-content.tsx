@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
@@ -36,9 +37,12 @@ import {
   MIN_IMAGE_COUNT,
 } from '../../constants'
 import {
+  getAspectRatioForSize,
+  getImageAspectRatioOptions,
   normalizeImageCountValue,
   normalizeParameterNumberValue,
   PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS,
+  resolveSizeForAspectRatio,
 } from '../../lib'
 import type { PlaygroundConfig } from '../../types'
 
@@ -50,6 +54,8 @@ type PlaygroundImageParameterContentProps = {
     key: K,
     value: PlaygroundConfig[K]
   ) => void
+  /** Sizes published for the active model; built-in presets when absent. */
+  sizeOptions?: readonly string[]
 }
 
 const CARD_CLASS =
@@ -57,18 +63,34 @@ const CARD_CLASS =
 const LABEL_CLASS = 'truncate text-sm leading-5 font-medium'
 const DESCRIPTION_CLASS = 'text-muted-foreground text-xs leading-4'
 
-const IMAGE_SIZE_ITEMS = IMAGE_SIZE_OPTIONS.map((size) => ({
-  label: size,
-  value: size,
-}))
-
 export function PlaygroundImageParameterContent({
   compact = false,
   config,
   disabled,
   onConfigChange,
+  sizeOptions,
 }: PlaygroundImageParameterContentProps) {
   const { t } = useTranslation()
+  const sizes = sizeOptions?.length ? sizeOptions : IMAGE_SIZE_OPTIONS
+  const activeRatio = getAspectRatioForSize(config.size)
+
+  const sizeItems = useMemo(
+    () =>
+      sizes.map((size) => {
+        const ratio = getAspectRatioForSize(size)
+        return { label: ratio ? `${size} · ${ratio}` : size, value: size }
+      }),
+    [sizes]
+  )
+  const ratioOptions = useMemo(() => getImageAspectRatioOptions(sizes), [sizes])
+
+  // A model only accepts the sizes it publishes: move a stored size that it
+  // does not offer to its first entry instead of sending an invalid value.
+  useEffect(() => {
+    if (!sizeOptions?.length) return
+    if (sizeOptions.includes(config.size)) return
+    onConfigChange('size', sizeOptions[0])
+  }, [sizeOptions, config.size, onConfigChange])
 
   return (
     <div
@@ -95,8 +117,40 @@ export function PlaygroundImageParameterContent({
             {t('Output resolution of the generated image')}
           </p>
         </div>
+        <div
+          aria-label={t('Aspect ratio')}
+          className='flex flex-wrap gap-1.5'
+          role='group'
+        >
+          {ratioOptions.map((option) => {
+            const isActive = option.id === activeRatio
+            return (
+              <button
+                aria-pressed={isActive}
+                className={cn(
+                  'h-7 min-w-12 rounded-md border px-2 text-xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50',
+                  isActive
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'
+                )}
+                disabled={disabled}
+                key={option.id}
+                onClick={() =>
+                  onConfigChange(
+                    'size',
+                    resolveSizeForAspectRatio(option.id, config.size, ratioOptions)
+                  )
+                }
+                title={option.sizes.join(' / ')}
+                type='button'
+              >
+                {option.id}
+              </button>
+            )
+          })}
+        </div>
         <Select
-          items={IMAGE_SIZE_ITEMS}
+          items={sizeItems}
           value={config.size}
           onValueChange={(value) => {
             if (typeof value === 'string') {
@@ -112,7 +166,7 @@ export function PlaygroundImageParameterContent({
             <SelectValue />
           </SelectTrigger>
           <SelectContent alignItemWithTrigger={false}>
-            {IMAGE_SIZE_ITEMS.map((item) => (
+            {sizeItems.map((item) => (
               <SelectItem key={item.value} value={item.value}>
                 {item.label}
               </SelectItem>
