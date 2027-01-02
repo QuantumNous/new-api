@@ -176,6 +176,28 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestGetByTaskIdOwnerLookup(t *testing.T) {
+	truncateTables(t)
+	insertTask(t, &Task{UserId: 8, TaskID: "shared"})
+	first := &Task{UserId: 7, TaskID: "shared"}
+	insertTask(t, first)
+	insertTask(t, &Task{UserId: 7, TaskID: "shared"})
+
+	got, found, err := GetByTaskId(7, "shared")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, first.ID, got.ID)
+
+	// A lookup on user_id alone can visit every task owned by a busy user.
+	var plan []struct{ Detail string }
+	require.NoError(t, DB.Raw(
+		"EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE user_id = ? AND task_id = ? ORDER BY id LIMIT 1",
+		7, "shared",
+	).Scan(&plan).Error)
+	require.NotEmpty(t, plan)
+	assert.Contains(t, plan[0].Detail, "user_id=? AND task_id=?")
+}
+
 func TestGetTaskForProtocolObservationScopesOwnerAndPlatform(t *testing.T) {
 	truncateTables(t)
 	task := &Task{
