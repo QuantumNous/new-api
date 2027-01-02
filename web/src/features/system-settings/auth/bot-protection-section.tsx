@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
@@ -32,6 +32,14 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 
 import {
@@ -44,6 +52,9 @@ import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const botProtectionSchema = z.object({
+  BotProtectionProvider: z.string().optional(),
+  CapEndpoint: z.string().optional(),
+  CapSecretKey: z.string().optional(),
   TurnstileCheckEnabled: z.boolean(),
   TurnstileSiteKey: z.string().optional(),
   TurnstileSecretKey: z.string().optional(),
@@ -70,23 +81,47 @@ export function BotProtectionSection({
     form.reset(defaultValues)
   }, [defaultValues, form])
 
+  const cap =
+    useWatch({ control: form.control, name: 'BotProtectionProvider' }) === 'cap'
   const onSubmit = async (data: BotProtectionFormValues) => {
-    const updates = Object.entries(data).filter(
-      ([key, value]) =>
-        value !== defaultValues[key as keyof BotProtectionFormValues]
-    )
-    const turnstileEnableUpdate = updates.find(
-      ([key, value]) => key === 'TurnstileCheckEnabled' && value === true
-    )
-    const orderedUpdates = turnstileEnableUpdate
-      ? [
-          ...updates.filter(([key]) => key !== 'TurnstileCheckEnabled'),
-          turnstileEnableUpdate,
-        ]
-      : updates
-
-    for (const [key, value] of orderedUpdates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
+    const provider = data.BotProtectionProvider ?? 'turnstile'
+    const save = (key: string, value: string | boolean) =>
+      updateOption.mutateAsync({ key, value })
+    if (provider === 'cap') {
+      const endpoint = data.CapEndpoint?.trim() ?? ''
+      const secret = data.CapSecretKey?.trim()
+      if (
+        endpoint !== (defaultValues.CapEndpoint ?? '') ||
+        secret ||
+        (data.TurnstileCheckEnabled && !endpoint)
+      ) {
+        if (!endpoint.startsWith('https://') || !secret) {
+          form.setError(
+            !endpoint.startsWith('https://') ? 'CapEndpoint' : 'CapSecretKey',
+            {
+              message: t(
+                'Enter the HTTPS Cap endpoint including the site key and its secret.'
+              ),
+            }
+          )
+          return
+        }
+        await save('CapConfigSecret', JSON.stringify({ endpoint, secret }))
+        form.resetField('CapSecretKey', { defaultValue: '' })
+      }
+    } else {
+      for (const key of ['TurnstileSiteKey', 'TurnstileSecretKey'] as const) {
+        if (data[key] !== defaultValues[key]) await save(key, data[key] ?? '')
+      }
+    }
+    if (!data.TurnstileCheckEnabled && defaultValues.TurnstileCheckEnabled) {
+      await save('TurnstileCheckEnabled', false)
+    }
+    if (provider !== (defaultValues.BotProtectionProvider ?? 'turnstile')) {
+      await save('BotProtectionProvider', provider)
+    }
+    if (data.TurnstileCheckEnabled && !defaultValues.TurnstileCheckEnabled) {
+      await save('TurnstileCheckEnabled', true)
     }
   }
 
@@ -100,15 +135,52 @@ export function BotProtectionSection({
           />
           <FormField
             control={form.control}
+            name='BotProtectionProvider'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Provider')}</FormLabel>
+                <Select
+                  items={[
+                    { value: 'turnstile', label: 'Cloudflare Turnstile' },
+                    { value: 'cap', label: 'Cap' },
+                  ]}
+                  value={field.value ?? 'turnstile'}
+                  onValueChange={field.onChange}
+                >
+                  <FormControl>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value='turnstile'>
+                        Cloudflare Turnstile
+                      </SelectItem>
+                      <SelectItem value='cap'>Cap</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
             name='TurnstileCheckEnabled'
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
-                  <FormLabel>{t('Enable Turnstile')}</FormLabel>
+                  <FormLabel>
+                    {cap ? t('Enable Cap') : t('Enable Turnstile')}
+                  </FormLabel>
                   <FormDescription>
-                    {t(
-                      'Protect login and registration with Cloudflare Turnstile'
-                    )}
+                    {cap
+                      ? t(
+                          'Enter the HTTPS Cap endpoint including the site key and its secret.'
+                        )
+                      : t(
+                          'Protect login and registration with Cloudflare Turnstile'
+                        )}
                   </FormDescription>
                 </SettingsSwitchContent>
                 <FormControl>
@@ -121,42 +193,86 @@ export function BotProtectionSection({
             )}
           />
 
-          <FormField
-            control={form.control}
-            name='TurnstileSiteKey'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Site Key')}</FormLabel>
-                <FormControl>
-                  <Input
-                    placeholder={t('Your Turnstile site key')}
-                    autoComplete='off'
-                    {...field}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+          {cap ? (
+            <>
+              <FormField
+                control={form.control}
+                name='CapEndpoint'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Cap endpoint')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='url'
+                        placeholder='https://cap.example.com/site-key/'
+                        autoComplete='off'
+                        {...field}
+                        value={field.value ?? ''}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='CapSecretKey'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Secret Key')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='password'
+                        autoComplete='new-password'
+                        {...field}
+                        value={field.value ?? ''}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </>
+          ) : (
+            <>
+              <FormField
+                control={form.control}
+                name='TurnstileSiteKey'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Site Key')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder={t('Your Turnstile site key')}
+                        autoComplete='off'
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
 
-          <FormField
-            control={form.control}
-            name='TurnstileSecretKey'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Secret Key')}</FormLabel>
-                <FormControl>
-                  <Input
-                    type='password'
-                    placeholder={t('Your Turnstile secret key')}
-                    autoComplete='new-password'
-                    {...field}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+              <FormField
+                control={form.control}
+                name='TurnstileSecretKey'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Secret Key')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='password'
+                        placeholder={t('Your Turnstile secret key')}
+                        autoComplete='new-password'
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </>
+          )}
         </SettingsForm>
       </Form>
     </SettingsSection>

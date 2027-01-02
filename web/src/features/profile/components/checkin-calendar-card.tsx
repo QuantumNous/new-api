@@ -25,7 +25,7 @@ import {
   ChevronUp,
   Sparkles,
 } from 'lucide-react'
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -52,12 +52,14 @@ import type { CheckinRecord } from '../types'
 
 interface CheckinCalendarCardProps {
   checkinEnabled: boolean
+  cap?: boolean
   turnstileEnabled: boolean
   turnstileSiteKey: string
 }
 
 export function CheckinCalendarCard({
   checkinEnabled,
+  cap,
   turnstileEnabled,
   turnstileSiteKey,
 }: CheckinCalendarCardProps) {
@@ -69,8 +71,11 @@ export function CheckinCalendarCard({
   const [checkinLoading, setCheckinLoading] = useState(false)
   const [turnstileModalVisible, setTurnstileModalVisible] = useState(false)
   const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
-  const [initialLoaded, setInitialLoaded] = useState(false)
-  const [collapsed, setCollapsed] = useState<boolean>(false)
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null)
+  const [todayString] = useState(() => {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  })
 
   const currentMonthStr = useMemo(() => {
     const y = currentMonth.getFullYear()
@@ -115,29 +120,18 @@ export function CheckinCalendarCard({
     )
   }, [checkinData?.stats?.records])
 
-  const todayString = useMemo(() => {
-    const d = new Date()
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  }, [])
-
   const checkedToday = checkinData?.stats?.checked_in_today === true
   const todayAward = checkinRecordsMap[todayString]
-
-  useEffect(() => {
-    if (initialLoaded) return
-    if (isLoading) return
-    if (!checkinData) return
-    setCollapsed(checkedToday)
-    setInitialLoaded(true)
-  }, [checkinData, checkedToday, initialLoaded, isLoading])
+  const collapsed =
+    manualCollapsed ?? (!isLoading && Boolean(checkinData) && checkedToday)
 
   const shouldTriggerTurnstile = useCallback(
     (message?: string) => {
       if (!turnstileEnabled) return false
       if (typeof message !== 'string') return true
-      return message.includes('Turnstile')
+      return message.includes(cap ? 'Cap' : 'Turnstile')
     },
-    [turnstileEnabled]
+    [cap, turnstileEnabled]
   )
 
   const doCheckin = useCallback(
@@ -154,7 +148,11 @@ export function CheckinCalendarCard({
         } else {
           if (!token && shouldTriggerTurnstile(res.message)) {
             if (!turnstileSiteKey) {
-              toast.error(t('Turnstile is enabled but site key is empty.'))
+              toast.error(
+                cap
+                  ? t('Cap verification failed. Please try again.')
+                  : t('Turnstile is enabled but site key is empty.')
+              )
               return
             }
             setTurnstileModalVisible(true)
@@ -171,8 +169,19 @@ export function CheckinCalendarCard({
         setCheckinLoading(false)
       }
     },
-    [refetch, shouldTriggerTurnstile, t, turnstileSiteKey]
+    [cap, refetch, shouldTriggerTurnstile, t, turnstileSiteKey]
   )
+
+  const handleTurnstileVerify = useCallback(
+    (token: string) => {
+      void doCheckin(token)
+    },
+    [doCheckin]
+  )
+
+  const handleTurnstileExpire = useCallback(() => {
+    setTurnstileWidgetKey((v) => v + 1)
+  }, [])
 
   const handlePrevMonth = () => {
     setCurrentMonth(
@@ -212,7 +221,10 @@ export function CheckinCalendarCard({
     const remaining = 7 - (days.length % 7)
     if (remaining < 7) {
       for (let i = 1; i <= remaining; i++) {
-        days.push({ date: new Date(year, month + 1, i), isCurrentMonth: false })
+        days.push({
+          date: new Date(year, month + 1, i),
+          isCurrentMonth: false,
+        })
       }
     }
 
@@ -272,13 +284,10 @@ export function CheckinCalendarCard({
         <div className='flex justify-center py-4'>
           <Turnstile
             key={turnstileWidgetKey}
+            cap={cap}
             siteKey={turnstileSiteKey}
-            onVerify={(token) => {
-              doCheckin(token)
-            }}
-            onExpire={() => {
-              setTurnstileWidgetKey((v) => v + 1)
-            }}
+            onVerify={handleTurnstileVerify}
+            onExpire={handleTurnstileExpire}
           />
         </div>
       </Dialog>
@@ -290,7 +299,7 @@ export function CheckinCalendarCard({
             <button
               type='button'
               className='flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left whitespace-normal outline-none'
-              onClick={() => setCollapsed((v) => !v)}
+              onClick={() => setManualCollapsed(!collapsed)}
             >
               <IconBadge tone='neutral' size='lg' className='sm:size-11'>
                 <CalendarDays
@@ -325,7 +334,9 @@ export function CheckinCalendarCard({
               </div>
             </button>
             <Button
-              onClick={() => doCheckin()}
+              onClick={() =>
+                turnstileEnabled ? setTurnstileModalVisible(true) : doCheckin()
+              }
               disabled={checkinLoading || checkedToday}
               size='sm'
               className='w-full shrink-0 sm:w-auto'
