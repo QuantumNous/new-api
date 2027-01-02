@@ -410,8 +410,7 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 		return err
 	}
 
-	incomingPath := incomingRequestPath(c, info)
-	route, ok := config.MatchPathForModel(incomingPath, info.OriginModelName)
+	route, ok := MatchRoute(c, info)
 	if ok {
 		route.Converter = strings.TrimSpace(route.Converter)
 		if route.Converter == "" {
@@ -422,7 +421,12 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 		a.resolved = true
 		return nil
 	}
-	return fmt.Errorf("advanced custom channel does not support request path %s for model %s", incomingPath, info.OriginModelName)
+	return fmt.Errorf("advanced custom channel does not support request path %s for model %s", incomingRequestPath(c, info), info.OriginModelName)
+}
+
+// MatchRoute selects the host converter route for both estimation and forwarding.
+func MatchRoute(c *gin.Context, info *relaycommon.RelayInfo) (dto.AdvancedCustomRoute, bool) {
+	return info.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(incomingRequestPath(c, info), info.OriginModelName)
 }
 
 func incomingRequestPath(c *gin.Context, info *relaycommon.RelayInfo) string {

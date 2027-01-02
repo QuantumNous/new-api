@@ -23,6 +23,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func chatUsesResponses(info *relaycommon.RelayInfo) bool {
+	return info.RelayMode == relayconstant.RelayModeChatCompletions &&
+		!info.RouteDisablesPassThrough &&
+		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName)
+}
+
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -75,10 +81,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	adaptor.Init(info)
 
 	usePassThrough := info.UsePassThroughBody()
-	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
-		!usePassThrough &&
-		!info.RouteDisablesPassThrough &&
-		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
+	if !usePassThrough && chatUsesResponses(info) {
 		applySystemPromptIfNeeded(c, info, request)
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
