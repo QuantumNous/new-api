@@ -271,6 +271,10 @@ export interface TopupRecord {
   create_time: number
   /** Completion timestamp */
   complete_time?: number
+  /** Posted wallet quota and conversion unit at settlement, absent on legacy orders. */
+  quota_before?: number | null
+  quota_after?: number | null
+  quota_per_unit?: number | null
   /** Payment status */
   status: TopupStatus
 }

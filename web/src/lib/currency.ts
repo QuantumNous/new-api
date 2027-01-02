@@ -40,7 +40,7 @@ For commercial licensing, please contact support@quantumnous.com
  * - `formatCurrencyFromUSD()`: Use for quota/balance display (stored as USD, converted for display)
  * - `formatBillingCurrencyFromUSD()`: Use for billing/pricing displays (never shows tokens)
  * - `formatLocalCurrencyAmount()`: Use for payment amounts already in local currency
- * - `formatQuotaWithCurrency()`: Use for raw quota values (converts to USD first)
+ * - `formatQuotaWithCurrency()`: Use for raw quota values (keeps tokens exact in token mode)
  *
  * ## Example Scenario
  *
@@ -68,7 +68,7 @@ For commercial licensing, please contact support@quantumnous.com
  * | Billing history Amount | USD (from DB) | `formatCurrencyFromUSD()` | Historical USD needs conversion |
  * | Billing history Payment | Local currency | `formatNumber()` | Just show number, no symbol |
  * | Model pricing | USD | `formatBillingCurrencyFromUSD()` | Never show as tokens |
- * | Raw quota from API | Tokens | `formatQuotaWithCurrency()` | Convert tokens → USD → display |
+ * | Raw quota from API | Tokens | `formatQuotaWithCurrency()` | Convert through USD only for currency display |
  *
  * ## Critical Rules
  *
@@ -519,7 +519,15 @@ export function formatQuotaWithCurrency(
 ): string {
   if (quota == null || Number.isNaN(quota)) return '-'
 
-  const { config } = getCurrencyDisplay()
+  const { config, meta } = getCurrencyDisplay()
+  // A round trip through USD can change a large integer balance by one token.
+  if (meta.kind === 'tokens') {
+    return formatCurrencyValue(
+      quota,
+      { ...mergeOptions(options), digitsLarge: 0 },
+      meta
+    )
+  }
   const amountUSD = quota / config.quotaPerUnit
   return formatCurrencyFromUSD(amountUSD, options)
 }

@@ -34,6 +34,11 @@ type TopUp struct {
 	CreateTime      int64    `json:"create_time"`
 	CompleteTime    int64    `json:"complete_time"`
 	Status          string   `json:"status"`
+	// Posted wallet balances at settlement, exposed only by order history.
+	// Legacy orders and subscription payments have no wallet credit snapshot.
+	QuotaBefore  *int     `json:"-" gorm:"type:bigint"`
+	QuotaAfter   *int     `json:"-" gorm:"type:bigint"`
+	QuotaPerUnit *float64 `json:"-"`
 }
 
 const (
@@ -190,6 +195,26 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 	return ErrTopUpQuotaLimitExceeded
 }
 
+// The caller locks the pending order. The conditional UPDATE holds the wallet
+// row until commit, so the read reflects this credit, not a later transaction.
+func (topUp *TopUp) settleWallet(tx *gorm.DB, credit int, updates map[string]any) error {
+	if err := creditTopUpQuota(tx, topUp.UserId, credit, updates); err != nil {
+		return err
+	}
+	var wallet User
+	if err := tx.Select("quota").First(&wallet, topUp.UserId).Error; err != nil {
+		return err
+	}
+	topUp.QuotaBefore = new(wallet.Quota - credit)
+	topUp.QuotaAfter = new(wallet.Quota)
+	if unit := common.QuotaPerUnit; unit > 0 && !math.IsInf(unit, 0) {
+		topUp.QuotaPerUnit = &unit
+	}
+	topUp.CompleteTime = common.GetTimestamp()
+	topUp.Status = common.TopUpStatusSuccess
+	return tx.Save(topUp).Error
+}
+
 func (topUp *TopUp) Update() error {
 	var err error
 	err = DB.Save(topUp).Error
@@ -293,12 +318,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if quotaErr != nil {
 			return quotaErr
 		}
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
-		}
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return topUp.settleWallet(tx, quotaToAdd, nil)
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
@@ -350,18 +370,11 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 			return ErrTopUpStatusInvalid
 		}
 
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		err = tx.Save(topUp).Error
-		if err != nil {
-			return err
-		}
-
 		quota, err = topUp.creditedQuota()
 		if err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
+		return topUp.settleWallet(tx, quota, map[string]any{
 			"stripe_customer": customerId,
 		})
 	})
@@ -582,15 +595,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return quotaErr
 		}
 
-		// 标记完成
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
-		}
-
-		// 增加用户额度（立即写库，保持一致性）
-		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+		if err := topUp.settleWallet(tx, quotaToAdd, nil); err != nil {
 			return err
 		}
 
@@ -636,13 +641,6 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return errors.New("invalid top-up order status")
 		}
 
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		err = tx.Save(topUp).Error
-		if err != nil {
-			return err
-		}
-
 		quota, err = topUp.creditedQuota()
 		if err != nil {
 			return err
@@ -666,7 +664,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quota, updateFields)
+		return topUp.settleWallet(tx, quota, updateFields)
 	})
 
 	if err != nil {
@@ -716,13 +714,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
-		}
-
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return topUp.settleWallet(tx, quotaToAdd, nil)
 	})
 
 	if err != nil {
@@ -774,13 +766,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return err
 		}
 
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
-			return err
-		}
-
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return topUp.settleWallet(tx, quotaToAdd, nil)
 	})
 
 	if err != nil {

@@ -58,6 +58,7 @@ import {
   getPaymentMethodName,
   formatTimestamp,
 } from '../../lib/billing'
+import type { TopupRecord } from '../../types'
 
 const historyAmountOptions = {
   digitsLarge: 2,
@@ -68,6 +69,56 @@ const historyAmountOptions = {
 interface BillingHistoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+}
+
+const balanceOptions = { digitsLarge: 6, digitsSmall: 6, abbreviate: false }
+
+function SettlementBalances({ record }: { record: TopupRecord }) {
+  const { t } = useTranslation()
+  if (record.status !== 'success' || record.amount <= 0) return null
+
+  const showTokens = getCurrencyDisplay().meta.kind === 'tokens'
+  const unit = record.quota_per_unit
+  const formatBalance = (quota: number | null | undefined) => {
+    if (quota == null || !Number.isSafeInteger(quota)) return t('Not recorded')
+    if (showTokens) return formatQuotaWithCurrency(quota, balanceOptions)
+    if (unit == null || !Number.isFinite(unit) || unit <= 0) {
+      return t('Not recorded')
+    }
+    return formatCurrencyFromUSD(quota / unit, balanceOptions)
+  }
+
+  const fields = [
+    {
+      label: t('Balance before top-up'),
+      value: formatBalance(record.quota_before),
+    },
+    {
+      label: t('Balance after top-up'),
+      value: formatBalance(record.quota_after),
+    },
+  ]
+  if (record.complete_time && record.complete_time > 0) {
+    fields.push({
+      label: t('Credited at'),
+      value: formatTimestamp(record.complete_time),
+    })
+  }
+  return (
+    <dl className='mt-3 flex flex-wrap gap-3 border-t pt-3 sm:gap-4'>
+      {fields.map(({ label, value }) => (
+        <div
+          key={label}
+          className='flex max-w-full flex-[1_1_7rem] flex-col gap-1'
+        >
+          <dt className='text-muted-foreground text-xs font-medium'>{label}</dt>
+          <dd className='text-sm font-semibold wrap-break-word tabular-nums'>
+            {value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 export function BillingHistoryDialog({
@@ -88,7 +139,7 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory()
+  } = useBillingHistory({ enabled: open })
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
@@ -279,6 +330,8 @@ export function BillingHistoryDialog({
                           </div>
                         </div>
                       </div>
+
+                      <SettlementBalances record={record} />
 
                       {/* Admin Actions */}
                       {isAdmin && record.status === 'pending' && (
