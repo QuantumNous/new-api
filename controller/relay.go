@@ -108,6 +108,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				helper.StreamErrorData(c, relayFormat, clientErr)
 				return
 			}
+			// Once speech has started, appending a JSON error would corrupt the audio.
+			if relayInfo != nil && relayInfo.RelayMode == relayconstant.RelayModeAudioSpeech && c.Writer.Written() {
+				return
+			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
 				c.Header("Content-Type", "application/json; charset=utf-8")
 			}
@@ -196,8 +200,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// Adaptors adjust these for their own upstream; every attempt starts from
+	// what the client sent.
+	clientStream, clientURLPath, clientContentType := relayInfo.IsStream, relayInfo.RequestURLPath, c.Request.Header.Get("Content-Type")
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		relayInfo.IsStream = clientStream
+		relayInfo.RequestURLPath = clientURLPath
+		if c.Request.Header.Get("Content-Type") != clientContentType {
+			c.Request.Header.Set("Content-Type", clientContentType)
+		}
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
@@ -652,8 +664,6 @@ func executeTaskSubmissionWith(
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
-		relayInfo.RuntimeHeadersOverride = nil
-		relayInfo.UseRuntimeHeadersOverride = false
 
 		stage = "select_channel"
 		if requestErr := c.Request.Context().Err(); requestErr != nil {

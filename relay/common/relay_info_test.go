@@ -348,6 +348,8 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	info.EnsureClaudeConvertInfo().Done = true
 	info.ClaudeToChatStreamState = claudeState
 	info.ChatToGeminiStreamState = geminiState
+	info.DisablePing = true
+	info.ParamOverrideAudit = []string{"attempt 1 override"}
 	info.LastError = types.NewError(assert.AnError, types.ErrorCodeBadResponseBody)
 	info.StreamStatus = NewStreamStatus()
 	info.StreamStatus.RecordError("attempt 1 soft error")
@@ -364,6 +366,8 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	assert.Zero(t, info.SendResponseCount)
 	assert.Nil(t, info.ClaudeToChatStreamState)
 	assert.Nil(t, info.ChatToGeminiStreamState)
+	assert.True(t, info.DisablePing, "native Gemini clients cannot parse pings, whichever channel answers")
+	assert.Empty(t, info.ParamOverrideAudit)
 
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.HasErrors())

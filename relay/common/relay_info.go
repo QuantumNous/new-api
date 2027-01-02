@@ -339,6 +339,11 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	}
 	info.ClaudeToChatStreamState = nil
 	info.ChatToGeminiStreamState = nil
+	// A param override replaces the channel's header override with its result.
+	// This channel starts from its own.
+	info.RuntimeHeadersOverride = nil
+	info.UseRuntimeHeadersOverride = false
+	info.ParamOverrideAudit = nil
 	info.RequestPluginHeaders = nil
 	info.RequestPluginRecord = info.RequestPluginRecord[:min(info.requestPluginIngressRecord, len(info.RequestPluginRecord))]
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)

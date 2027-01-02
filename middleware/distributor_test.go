@@ -195,6 +195,31 @@ func TestChannelMatchesExpectedTaskPluginRejectsUnindexedLegacyChannel(t *testin
 	assert.Contains(t, setupErr.Error(), "does not match")
 }
 
+func TestSetupContextForSelectedChannelReplacesOrganizationOnRetry(t *testing.T) {
+	first, second, empty := "org-first", "org-second", ""
+	for _, tt := range []struct {
+		name         string
+		organization *string
+		want         string
+	}{
+		{"unset", nil, ""},
+		{"empty", &empty, ""},
+		{"different", &second, "org-second"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+			require.Nil(t, SetupContextForSelectedChannel(c, &model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Key: "sk-first", OpenAIOrganization: &first}, "gpt-4o"))
+			require.Equal(t, "org-first", common.GetContextKeyString(c, constant.ContextKeyChannelOrganization))
+
+			require.Nil(t, SetupContextForSelectedChannel(c, &model.Channel{Id: 2, Type: constant.ChannelTypeOpenAI, Key: "sk-second", OpenAIOrganization: tt.organization}, "gpt-4o"))
+			assert.Equal(t, "sk-second", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+			assert.Equal(t, tt.want, common.GetContextKeyString(c, constant.ContextKeyChannelOrganization))
+		})
+	}
+}
+
 func TestSharedEndpointRebindsToSelectedLegacyProvider(t *testing.T) {
 	registry := jsplugin.NewRegistry()
 	_, err := registry.Register(distributorEndpointPluginSource("gemini-shared", constant.ChannelTypeGemini), jsplugin.Options{})

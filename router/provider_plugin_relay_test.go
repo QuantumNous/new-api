@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -27,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -38,6 +41,7 @@ import (
 	"github.com/MoeForge/moego/regexp"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -2453,6 +2457,165 @@ export function convertStreamEvent() { return {}; }`)
 	var stored model.Channel
 	require.NoError(t, model.DB.First(&stored, ch.Id).Error)
 	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+}
+
+// A retry on another channel sends what the client sent and what that channel
+// configures, nothing the failed channel's attempt left behind.
+func TestRetryOnAnotherChannelStartsFromTheClientRequest(t *testing.T) {
+	previous := common.RetryTimes
+	common.RetryTimes = 1
+	t.Cleanup(func() { common.RetryTimes = previous })
+	formType, form := multipartRequest(t, map[string]string{"model": relayTestModel, "prompt": "a cat"},
+		formFile{field: "image", filename: "cat.png", contentType: "image/png", content: []byte("png-bytes")})
+	const image = `{"created":1730000000,"data":[{"b64_json":"aW1n"}]}`
+	const audio = "ID3-audio-bytes"
+	for name, tc := range map[string]struct {
+		path, contentType, body string
+		failedType              int
+		failedKey               string
+		configure               func(failed, next *model.Channel)
+		errorType, reply        string
+		replyType               string
+		check                   func(t *testing.T, request capturedRequest)
+	}{
+		"headers of a param override": {
+			path: "/v1/chat/completions", contentType: "application/json", body: relayTestBody, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			configure: func(failed, next *model.Channel) {
+				failed.HeaderOverride = common.GetPointer(`{"User-Agent":"failed-agent"}`)
+				failed.ParamOverride = common.GetPointer(`{"temperature":0.5}`)
+				next.HeaderOverride = common.GetPointer(`{"X-Next":"1"}`)
+			},
+			reply: chatReply, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) {
+				assert.NotEqual(t, "failed-agent", request.Header.Get("User-Agent"))
+				assert.Equal(t, "1", request.Header.Get("X-Next"), "the channel's own header override")
+			},
+		},
+		"stream flag of an event-stream error": {
+			path: "/v1/chat/completions", contentType: "application/json", body: relayTestBody, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			errorType: "text/event-stream", reply: chatReply, replyType: "application/json",
+		},
+		"stream flag of a speech adaptor": {
+			path: "/v1/audio/speech", contentType: "application/json", body: `{"model":"` + relayTestModel + `","input":"hi","voice":"alloy"}`, failedType: constant.ChannelTypeVolcEngine, failedKey: "app|token",
+			reply: audio, replyType: "audio/mpeg",
+		},
+		"request path of an image adaptor": {
+			path: "/v1/images/generations", contentType: "application/json", body: `{"model":"` + relayTestModel + `","prompt":"a cat"}`, failedType: constant.ChannelTypeReplicate, failedKey: "sk-failed",
+			reply: image, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) { assert.Equal(t, "/v1/images/generations", request.URL) },
+		},
+		"boundary of a rebuilt form": {
+			path: "/v1/images/edits", contentType: formType, body: form, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			configure: func(_, next *model.Channel) { next.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true}) },
+			reply:     image, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) {
+				assert.Equal(t, formType, request.Header.Get("Content-Type"))
+				assert.Equal(t, form, request.Body)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness := newRelayHarness(t)
+			harness.upstream.respond = func(w http.ResponseWriter, attempt int, _ capturedRequest) {
+				if attempt == 1 {
+					w.Header().Set(common.RequestIdKey, "req-failed")
+					w.Header().Set("Content-Type", tc.errorType)
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"error":{"message":"busy"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", tc.replyType)
+				_, _ = io.WriteString(w, tc.reply)
+			}
+			failed, next := harness.newChannel(tc.failedType, tc.failedKey), harness.newChannel(constant.ChannelTypeOpenAI, "sk-next")
+			failed.Priority = common.GetPointer(int64(10))
+			if tc.configure != nil {
+				tc.configure(failed, next)
+			}
+			harness.install(t, failed)
+			require.NoError(t, next.Insert())
+			model.InitChannelCache()
+
+			outcome := harness.send(t, tc.path, tc.contentType, tc.body)
+
+			requests := harness.upstream.captured()
+			require.Len(t, requests, 2)
+			assert.Equal(t, http.StatusOK, outcome.status, outcome.body)
+			assert.Equal(t, tc.reply, outcome.body)
+			assert.NotZero(t, outcome.log.Id)
+			assert.Empty(t, outcome.log.UpstreamRequestId, "the next upstream returned no request ID")
+			if tc.check != nil {
+				tc.check(t, requests[1])
+			}
+		})
+	}
+}
+
+func TestSpeechDisconnectRetriesOnlyBeforeAudio(t *testing.T) {
+	for _, tt := range []struct {
+		name, audio string
+		retries     int
+		wantBody    string
+		wantBackup  int
+	}{
+		{"before audio", "", 1, "backup-audio", 1},
+		{"after audio", "first-chunk", 1, "first-chunk", 0},
+		{"before audio without retry", "", 0, "", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			previous := common.RetryTimes
+			common.RetryTimes = tt.retries
+			t.Cleanup(func() { common.RetryTimes = previous })
+			h := newRelayHarness(t)
+			message, err := volcengine.NewMessage(volcengine.MsgTypeAudioOnlyServer, volcengine.MsgTypeFlagNoSeq)
+			require.NoError(t, err)
+			message.Payload = []byte(tt.audio)
+			frame, err := message.Marshal()
+			require.NoError(t, err)
+			upgrader := websocket.Upgrader{}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer conn.Close() // Disconnect without a final frame.
+				_, _, err = conn.ReadMessage()
+				if assert.NoError(t, err) && tt.audio != "" {
+					assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, frame))
+				}
+			}))
+			defer upstream.Close()
+
+			// Only the default Volcengine URL selects WebSocket speech. Dial the local server instead.
+			oldDialer := websocket.DefaultDialer
+			websocket.DefaultDialer = &websocket.Dialer{NetDialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
+			}}
+			t.Cleanup(func() { websocket.DefaultDialer = oldDialer })
+			h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+				w.Header().Set("Content-Type", "audio/mpeg")
+				_, _ = io.WriteString(w, "backup-audio")
+			}
+			first := h.newChannel(constant.ChannelTypeVolcEngine, "app|token")
+			first.BaseURL = common.GetPointer(constant.GetChannelBaseURL(first.Type))
+			first.Priority = common.GetPointer(int64(10))
+			h.install(t, first)
+			require.NoError(t, h.newChannel(constant.ChannelTypeOpenAI, "sk-backup").Insert())
+			model.InitChannelCache()
+
+			out := h.post(t, "/v1/audio/speech", `{"model":"`+relayTestModel+`","input":"hi","voice":"alloy"}`)
+			assert.Len(t, h.upstream.captured(), tt.wantBackup)
+			if tt.wantBody == "" {
+				assert.Equal(t, http.StatusInternalServerError, out.status)
+				assert.Contains(t, out.header.Get("Content-Type"), "application/json")
+				assert.True(t, gjson.Get(out.body, "error.message").Exists(), out.body)
+				return
+			}
+			assert.Equal(t, http.StatusOK, out.status)
+			assert.Equal(t, "audio/mpeg", out.header.Get("Content-Type"))
+			assert.Equal(t, tt.wantBody, out.body)
+		})
+	}
 }
 
 func TestConvertingProviderRoutesBypassPassThroughAndGlobalUpgrade(t *testing.T) {
