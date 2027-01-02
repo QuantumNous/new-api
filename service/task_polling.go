@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
+	"gorm.io/gorm"
 )
 
 // TaskPollingAdaptor 定义轮询所需的最小适配器接口，避免 service -> relay 的循环依赖
@@ -198,15 +200,17 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		nullTaskIds := make([]int64, 0)
 		var nullTasks []*model.Task
 		for _, task := range tasks {
-			upstreamID := task.GetUpstreamTaskID()
-			if upstreamID == "" {
+			if task.GetUpstreamTaskID() == "" {
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
 				nullTasks = append(nullTasks, task)
 				continue
 			}
-			taskM[upstreamID] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], upstreamID)
+			// Channels can reuse upstream IDs. Key the polling pass by the local
+			// row and let the adaptor read the upstream ID from the task.
+			key := strconv.FormatInt(task.ID, 10)
+			taskM[key] = task
+			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], key)
 		}
 		if len(nullTaskIds) > 0 {
 			summary.NullTasksFailed += len(nullTaskIds)
@@ -279,22 +283,9 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	ch, err := model.CacheGetChannel(channelId)
 	if err != nil {
 		common.SysLog(common.LogText("CacheGetChannel: %v", err))
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		err = model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": "Failed to get the channel information. Please contact the administrator",
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
+		err = failTasksOfDeletedChannel(ctx, channelId, taskIds, taskM)
 		if err != nil {
 			common.SysLog(common.LogText("UpdateSunoTask error: %v", err))
-		} else {
-			reportFailedTasks(bulkFailedTasks(taskIds, taskM), "Failed to get the channel information. Please contact the administrator")
 		}
 		return err
 	}
@@ -304,8 +295,8 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		baseURL = constant.GetChannelBaseURL(ch.Type)
 	}
 	tasks := make([]*model.Task, 0, len(taskIds))
-	for _, upstreamID := range taskIds {
-		if task := taskM[upstreamID]; task != nil {
+	for _, key := range taskIds {
+		if task := taskM[key]; task != nil {
 			tasks = append(tasks, task)
 		}
 	}
@@ -498,22 +489,8 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		errUpdate := model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": "Failed to get the channel information. Please contact the administrator",
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
-		if errUpdate != nil {
+		if errUpdate := failTasksOfDeletedChannel(ctx, channelId, taskIds, taskM); errUpdate != nil {
 			common.SysLog(common.LogText("UpdateVideoTask error: %v", errUpdate))
-		} else {
-			reportFailedTasks(bulkFailedTasks(taskIds, taskM), "Failed to get the channel information. Please contact the administrator")
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
@@ -663,7 +640,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:
-		logger.LogJson(ctx, common.LogText("Task %s failed", taskId), task)
+		logger.LogJson(ctx, common.LogText("Task %s failed", task.GetUpstreamTaskID()), task)
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
 		if task.FinishTime == 0 {
@@ -707,20 +684,28 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 // finalizeTerminalTask 终态统一收尾（状态 CAS 赢家调用，恰好一次）：采样 + 结算 + 失败兜底退款。
 func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	perfmetrics.RecordTaskResult(task, taskResult)
-	billingSettled := settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
+	billingSettled := adaptor != nil && settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
 	if task.Status == model.TaskStatusFailure && !billingSettled && task.Quota != 0 {
 		RefundTaskQuota(ctx, task, task.FailReason)
 	}
 	reportFinalTask(task)
 }
 
-// bulkFailedTasks are the tasks of upstream ids a bulk update failed.
-func bulkFailedTasks(upstreamIDs []string, tasks map[string]*model.Task) []*model.Task {
-	failed := make([]*model.Task, 0, len(upstreamIDs))
-	for _, upstreamID := range upstreamIDs {
-		failed = append(failed, tasks[upstreamID])
+// failTasksOfDeletedChannel fails and refunds the tasks of a channel that has
+// no database row. A channel lookup also fails when the database does not
+// answer or the channel cache is behind. The tasks then stay for the next
+// polling pass, because the upstream still works on them.
+// It passes no adaptor: there is no upstream result to settle, and the plugin
+// of the tasks can be disabled too.
+func failTasksOfDeletedChannel(ctx context.Context, channelId int, taskIDs []string, taskM map[string]*model.Task) error {
+	if _, err := model.GetChannelById(channelId, false); !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
 	}
-	return failed
+	tasks := make([]*model.Task, 0, len(taskIDs))
+	for _, key := range taskIDs {
+		tasks = append(tasks, taskM[key])
+	}
+	return failTasksFromPoll(ctx, nil, tasks, "Failed to get the channel information. Please contact the administrator")
 }
 
 func redactVideoResponseBody(body []byte) []byte {
