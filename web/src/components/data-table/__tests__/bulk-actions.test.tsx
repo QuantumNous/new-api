@@ -93,14 +93,14 @@ describe('DataTableBulkActions selection counting', () => {
     render(<Harness data={treeData} initialSelection={{ 'channel:1': true }} />)
 
     const toolbar = screen.getByRole('toolbar')
-    expect(toolbar).toHaveAccessibleName(/1 selected channel/)
+    expect(toolbar).toHaveAccessibleName(/1 selected record/)
   })
 
   test('still shows the toolbar for a selected top-level row in a flat table', () => {
     render(<Harness data={flatData} initialSelection={{ 'channel:1': true }} />)
 
     const toolbar = screen.getByRole('toolbar')
-    expect(toolbar).toHaveAccessibleName(/1 selected channel/)
+    expect(toolbar).toHaveAccessibleName(/1 selected record/)
   })
 
   test('renders nothing when no row is selected', () => {
