@@ -253,6 +253,47 @@ type metadataSyncCandidate struct {
 	VendorToCreate string                `json:"vendor_to_create,omitempty"`
 }
 
+// normalizeUpstreamImageSizes converts the upstream image_sizes field into a
+// value accepted by ValidateModelImageSizes. Unsupported shapes degrade to an
+// empty value instead of failing the whole metadata catalog sync.
+func normalizeUpstreamImageSizes(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var value any
+	if err := common.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || trimmed == "null" {
+			return ""
+		}
+		var nested any
+		if err := common.UnmarshalJsonStr(trimmed, &nested); err != nil {
+			return ""
+		}
+		value = nested
+	}
+	items, ok := value.([]any)
+	if !ok || len(items) == 0 {
+		return ""
+	}
+	encoded, err := common.Marshal(items)
+	if err != nil || model.ValidateModelImageSizes(string(encoded)) != nil {
+		return ""
+	}
+	sizes := model.ParseModelImageSizes(string(encoded))
+	if len(sizes) == 0 {
+		return ""
+	}
+	canonical, err := common.Marshal(sizes)
+	if err != nil {
+		return ""
+	}
+	return string(canonical)
+}
+
 func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
 	resolved, valid := normalizeLocale(locale)
 	if !valid {
@@ -298,12 +339,7 @@ func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, ma
 				endpoints = string(item.Endpoints)
 			}
 		}
-		imageSizes := ""
-		if len(item.ImageSizes) > 0 && string(item.ImageSizes) != "null" {
-			if err := common.Unmarshal(item.ImageSizes, &imageSizes); err != nil {
-				imageSizes = string(item.ImageSizes)
-			}
-		}
+		imageSizes := normalizeUpstreamImageSizes(item.ImageSizes)
 		values := model.MetadataValues{Description: item.Description, Icon: item.Icon, Tags: item.Tags, Vendor: strings.TrimSpace(item.VendorName), Endpoints: endpoints, ImageSizes: imageSizes, NameRule: item.NameRule, Status: item.Status}
 		if err := model.ValidateMetadataValues(values); err != nil {
 			return source, nil, nil, fmt.Errorf("model %s: %w", item.ModelName, err)

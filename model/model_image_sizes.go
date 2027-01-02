@@ -48,19 +48,28 @@ func ValidateModelImageSizes(raw string) error {
 }
 
 // ParseModelImageSizes normalizes the stored JSON into pricing entries,
-// dropping malformed or duplicate values.
+// dropping malformed or duplicate values. Non-string entries are skipped so a
+// single bad value cannot hide every valid size for the model.
 func ParseModelImageSizes(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	var items []string
-	if err := common.UnmarshalJsonStr(raw, &items); err != nil {
+	var value any
+	if err := common.UnmarshalJsonStr(raw, &value); err != nil {
+		return nil
+	}
+	items, ok := value.([]any)
+	if !ok {
 		return nil
 	}
 	sizes := make([]string, 0, len(items))
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
-		size := strings.ToLower(strings.TrimSpace(item))
+		text, ok := item.(string)
+		if !ok {
+			continue
+		}
+		size := strings.ToLower(strings.TrimSpace(text))
 		if len(sizes) >= maxModelImageSizes || !imageSizePattern.MatchString(size) || seen[size] {
 			continue
 		}
