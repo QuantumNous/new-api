@@ -585,6 +585,57 @@ export function parseTaskResult() { return {}; }
 // The bind options carry what the channel form needs from a provider plugin:
 // its channel config schema, key hint, key check, balance hooks, relay paths
 // and whether it serves the Responses WebSocket.
+// The bind options must serialize a plugin's model catalog as a JSON array,
+// never null: plugins without a declared model list have a nil meta.Models
+// slice, and the web channel type/provider picker dereferences models.length,
+// so a null here crashes the channel edit drawer on close.
+func TestGetTaskPluginOptionsSerializesNilModelsAsEmptyArray(t *testing.T) {
+	setupTaskPluginControllerTest(t)
+	const head = `export const meta = {apiVersion: 1, key: %q, name: "Models", version: "1.0.0", author: {name: "Test"}, %s};`
+	register := func(key, metaExtra, exports string) {
+		_, err := jsplugin.DefaultRegistry.Register(fmt.Sprintf(head, key, metaExtra)+exports, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(key) })
+	}
+	// A provider plugin that declares no model catalog (nil meta.Models).
+	register("models-empty", `relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]`, "")
+	// A task plugin that declares one.
+	register("models-populated", `models: ["models-a", "models-b"], fetchMode: "per_task"`, `
+export function buildSubmitRequest() { return {}; }
+export function parseSubmitResponse() { return {}; }
+export function buildQueryRequest() { return {}; }
+export function parseTaskResult() { return {}; }
+`)
+
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(http.MethodGet, "/api/task_plugin_options", nil)
+
+	GetTaskPluginOptions(context)
+
+	var response struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			Key    string          `json:"key"`
+			Models json.RawMessage `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	found := 0
+	for _, option := range response.Data {
+		switch option.Key {
+		case "models-empty":
+			found++
+			assert.JSONEq(t, `[]`, string(option.Models), "nil meta.Models must serialize as [] so the web drawer does not crash on models.length")
+		case "models-populated":
+			found++
+			assert.JSONEq(t, `["models-a","models-b"]`, string(option.Models))
+		}
+	}
+	assert.Equal(t, 2, found)
+}
+
 func TestGetTaskPluginOptionsReportChannelCapabilities(t *testing.T) {
 	setupTaskPluginControllerTest(t)
 	const head = `export const meta = {apiVersion: 1, key: %q, name: "Caps", version: "1.0.0", author: {name: "Test"}, relay: %s%s};`
