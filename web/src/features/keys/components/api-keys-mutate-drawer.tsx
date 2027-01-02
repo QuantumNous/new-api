@@ -79,9 +79,15 @@ import {
   getApiKey,
   getTokenAutoGroups,
 } from '../api'
-import { DEFAULT_GROUP, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
+import {
+  API_KEY_VALIDATION,
+  DEFAULT_GROUP,
+  ERROR_MESSAGES,
+  SUCCESS_MESSAGES,
+} from '../constants'
 import {
   getApiKeyFormSchema,
+  type ApiKeyFormInput,
   type ApiKeyFormValues,
   getApiKeyFormDefaultValues,
   transformFormDataToPayload,
@@ -204,7 +210,7 @@ export function ApiKeysMutateDrawer({
     [t, maxAutoGroups]
   )
 
-  const form = useForm<ApiKeyFormValues>({
+  const form = useForm<ApiKeyFormInput, unknown, ApiKeyFormValues>({
     resolver: zodResolver(schema),
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
   })
@@ -310,7 +316,7 @@ export function ApiKeysMutateDrawer({
         }
       } else {
         // Create mode - handle batch creation
-        const count = data.tokenCount || 1
+        const count = data.tokenCount
         let successCount = 0
 
         for (let i = 0; i < count; i++) {
@@ -346,7 +352,7 @@ export function ApiKeysMutateDrawer({
     }
   }
 
-  const onInvalid: SubmitErrorHandler<ApiKeyFormValues> = () => {
+  const onInvalid: SubmitErrorHandler<ApiKeyFormInput> = () => {
     toast.error(t('Please fix the highlighted fields before saving'))
   }
 
@@ -587,13 +593,12 @@ export function ApiKeysMutateDrawer({
                         <Input
                           {...field}
                           type='number'
-                          min='1'
+                          inputMode='numeric'
+                          min={API_KEY_VALIDATION.TOKEN_COUNT_MIN}
+                          max={API_KEY_VALIDATION.TOKEN_COUNT_MAX}
+                          step={1}
                           placeholder={t('Number of keys to create')}
-                          onChange={(e) =>
-                            field.onChange(
-                              Number.parseInt(e.target.value, 10) || 1
-                            )
-                          }
+                          onChange={(e) => field.onChange(e.target.value)}
                         />
                       </FormControl>
                       <FormDescription>
