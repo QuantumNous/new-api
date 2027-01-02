@@ -75,6 +75,7 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		"c":           params.C,
 		"len":         params.Len,
 		"cr":          params.CR,
+		"cr_exp":      params.CRExp,
 		"cc":          params.CC,
 		"cc1h":        params.CC1h,
 		"cc12h":       params.CC12h,
@@ -83,6 +84,7 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		"img_o":       params.ImgO,
 		"ai":          params.AI,
 		"ao":          params.AO,
+		"r":           params.R,
 		"tier": func(name string, value float64) float64 {
 			trace.MatchedTier = name
 			trace.Cost = value

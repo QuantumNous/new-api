@@ -327,6 +327,9 @@ func (usage *BillingUsage) canonicalClaudeUsage() *Usage {
 	}
 	canonical.PromptTokensDetails.CachedTokens = claudeUsage.CacheReadInputTokens
 	canonical.PromptTokensDetails.CachedCreationTokens = claudeUsage.CacheCreationInputTokens
+	if claudeUsage.OutputTokensDetails != nil && claudeUsage.OutputTokensDetails.ThinkingTokens > 0 {
+		canonical.CompletionTokenDetails.ReasoningTokens = claudeUsage.OutputTokensDetails.ThinkingTokens
+	}
 	return canonical
 }
 

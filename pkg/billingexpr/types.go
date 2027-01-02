@@ -24,6 +24,7 @@ type TokenParams struct {
 	C     float64 // completion tokens (text) — auto-excludes sub-categories priced separately
 	Len   float64 // total input context length for tier conditions (non-Claude: raw prompt_tokens; Claude: text + cache read + cache creation)
 	CR    float64 // cache read (hit) tokens
+	CRExp float64 // explicit cache read tokens (cache_type == "ephemeral"), separated only when explicitly priced
 	CC    float64 // cache creation tokens (5-min TTL for Claude, 30-min TTL for OpenAI, generic for others)
 	CC1h  float64 // cache creation tokens — 1-hour TTL (Claude only)
 	CC12h float64 // cache creation tokens — 12-hour TTL (OpenAI only)
@@ -32,6 +33,7 @@ type TokenParams struct {
 	ImgO  float64 // image output tokens
 	AI    float64 // audio input tokens
 	AO    float64 // audio output tokens
+	R     float64 // reasoning / thinking output tokens, separated from C only when explicitly referenced
 }
 
 // RequestRuleTrace describes one request-dependent multiplier detected at compile time.
