@@ -526,7 +526,7 @@ func geminiLevelForEffort(model string, effort Effort) (string, error) {
 		if effort == EffortXHigh || effort == EffortMax {
 			return string(EffortXHigh), nil
 		}
-	case strings.HasPrefix(model, "gemini-3.1-pro"), model == "gemini-pro-latest":
+	case strings.HasPrefix(model, "gemini-3.1-pro"), model == "gemini-pro-latest", model == "gemini-3.8-flash":
 		if effort == EffortMinimal {
 			return string(EffortLow), nil
 		}
