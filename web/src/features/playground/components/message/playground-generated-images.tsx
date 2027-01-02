@@ -42,11 +42,15 @@ type ImageTileStatus = 'loading' | 'loaded' | 'expired'
 /**
  * One generated image tile.
  *
- * The tile owns the layout (`aspect-square` + `w-full` inside a `w-full` grid)
- * because generated images are remote URLs: until the bytes arrive the `<img>`
- * has no intrinsic size, and a content-sized grid would collapse the tile to a
- * few pixels — the image would look like it never rendered even though the
- * generation succeeded.
+ * The tile owns the layout (`w-full` inside a `w-full` grid) because generated
+ * images are remote URLs: until the bytes arrive the `<img>` has no intrinsic
+ * size, and a content-sized grid would collapse the tile to a few pixels — the
+ * image would look like it never rendered even though the generation succeeded.
+ *
+ * The placeholder is square, but once the image loads the tile adopts its real
+ * aspect ratio (`naturalWidth / naturalHeight`) so a 4:3 or 9:16 output shows
+ * as such in the conversation instead of being cropped to a square — the
+ * square box is only a loading skeleton.
  *
  * The bytes are fetched on render; when the link no longer resolves the tile
  * flips to the expired state and the message records the dead link so the next
@@ -66,16 +70,20 @@ function GeneratedImageTile({
     image.expired ? 'expired' : 'loading'
   )
   const isExpired = image.expired === true || status === 'expired'
+  // Null until the bytes arrive: the square box is only the loading placeholder.
+  const [aspectRatio, setAspectRatio] = useState<number | null>(null)
 
   return (
     <button
       aria-label={isExpired ? t('Expired') : t('Preview')}
       className={cn(
-        'group border-border bg-muted focus-visible:ring-ring relative aspect-square w-full overflow-hidden rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:outline-none',
+        'group border-border bg-muted focus-visible:ring-ring relative w-full overflow-hidden rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:outline-none',
+        aspectRatio === null && 'aspect-square',
         isExpired ? 'cursor-default' : 'cursor-zoom-in hover:shadow-md'
       )}
       disabled={isExpired}
       onClick={() => onPreview(image)}
+      style={aspectRatio === null ? undefined : { aspectRatio }}
       title={image.revisedPrompt}
       type='button'
     >
@@ -91,7 +99,13 @@ function GeneratedImageTile({
             setStatus('expired')
             onExpired?.(image.id)
           }}
-          onLoad={() => setStatus('loaded')}
+          onLoad={(event) => {
+            setStatus('loaded')
+            const { naturalHeight, naturalWidth } = event.currentTarget
+            if (naturalWidth > 0 && naturalHeight > 0) {
+              setAspectRatio(naturalWidth / naturalHeight)
+            }
+          }}
           src={image.url}
         />
       )}
@@ -122,7 +136,7 @@ export function PlaygroundGeneratedImages({
 
   return (
     <>
-      <div className='mb-2 grid w-full grid-cols-2 gap-2 sm:grid-cols-3'>
+      <div className='mb-2 grid w-full grid-cols-2 items-start gap-2 sm:grid-cols-3'>
         {images.map((image) => (
           <GeneratedImageTile
             image={image}

@@ -101,6 +101,28 @@ describe('PlaygroundGeneratedImages', () => {
     expect(tiles[1]).not.toBeDisabled()
   })
 
+  test('adopts the real aspect ratio once the image loads', () => {
+    render(<PlaygroundGeneratedImages images={images} />)
+
+    const [tile] = queryTiles()
+    const img = tile.querySelector('img') as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1472 })
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 1140 })
+    fireEvent.load(img)
+
+    // The square placeholder is dropped so a 4:3 output is not cropped.
+    expect(tile.className).not.toContain('aspect-square')
+    expect(Number.parseFloat(tile.style.aspectRatio)).toBeCloseTo(1472 / 1140, 5)
+  })
+
+  test('keeps the square placeholder while the image has not loaded', () => {
+    render(<PlaygroundGeneratedImages images={images} />)
+
+    const [tile] = queryTiles()
+    expect(tile.className).toContain('aspect-square')
+    expect(tile.style.aspectRatio).toBe('')
+  })
+
   test('renders a persisted expired link without requesting it again', () => {
     render(
       <PlaygroundGeneratedImages
