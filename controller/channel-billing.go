@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,9 +398,22 @@ func updateChannelOpenRouterBalance(channel *model.Channel) (float64, error) {
 	return balance, nil
 }
 
+func resolveMoonshotBalanceEndpoint(rawBaseURL string) (balanceURL string, isUSD bool) {
+	base := strings.TrimRight(strings.TrimSpace(rawBaseURL), "/")
+	if base == "" {
+		return "https://api.moonshot.cn/v1/users/me/balance", false
+	}
+	base = strings.TrimSuffix(base, "/v1")
+	parsed, err := url.Parse(base)
+	if err == nil && strings.EqualFold(parsed.Hostname(), "api.moonshot.ai") {
+		return base + "/v1/users/me/balance", true
+	}
+	return base + "/v1/users/me/balance", false
+}
+
 func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
-	url := "https://api.moonshot.cn/v1/users/me/balance"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	balanceURL, isUSD := resolveMoonshotBalanceEndpoint(channel.GetBaseURL())
+	body, err := GetResponseBody("GET", balanceURL, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -425,10 +439,29 @@ func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
 	if !response.Status || response.Code != 0 {
 		return 0, fmt.Errorf("failed to update moonshot balance, status: %v, code: %d, scode: %s", response.Status, response.Code, response.Scode)
 	}
-	availableBalanceCny := response.Data.AvailableBalance
-	availableBalanceUsd := decimal.NewFromFloat(availableBalanceCny).Div(decimal.NewFromFloat(operation_setting.Price)).InexactFloat64()
+	availableBalanceUsd, err := convertMoonshotBalanceToUSD(response.Data.AvailableBalance, isUSD, operation_setting.USDExchangeRate)
+	if err != nil {
+		return 0, err
+	}
 	channel.UpdateBalance(availableBalanceUsd)
 	return availableBalanceUsd, nil
+}
+
+func convertMoonshotBalanceToUSD(available float64, isUSD bool, cnyPrice float64) (float64, error) {
+	if math.IsNaN(available) || math.IsInf(available, 0) {
+		return 0, errors.New("moonshot balance must be finite")
+	}
+	if isUSD {
+		return available, nil
+	}
+	if math.IsNaN(cnyPrice) || math.IsInf(cnyPrice, 0) || cnyPrice <= 0 {
+		return 0, errors.New("CNY exchange rate must be finite and greater than zero")
+	}
+	converted := decimal.NewFromFloat(available).Div(decimal.NewFromFloat(cnyPrice)).InexactFloat64()
+	if math.IsNaN(converted) || math.IsInf(converted, 0) {
+		return 0, errors.New("converted moonshot USD balance must be finite")
+	}
+	return converted, nil
 }
 
 func updateChannelSub2APIBalance(channel *model.Channel) (float64, error) {
