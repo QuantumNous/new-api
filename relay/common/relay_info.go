@@ -608,6 +608,9 @@ func GenRelayInfoGemini(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
 	info.RelayFormat = types.RelayFormatGemini
 	info.ShouldIncludeUsage = false
+	// Google's Python and Go SDKs fail on an SSE comment, whichever channel
+	// answers.
+	info.DisablePing = true
 
 	return info
 }

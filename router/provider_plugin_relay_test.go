@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -2542,4 +2543,74 @@ export function convertStreamEvent() { return {}; }`)
 	assert.Equal(t, "upstream-model", gjson.Get(captured[3].Body, "saw_model_field").Str)
 	assert.Equal(t, "upstream-model", gjson.Get(captured[3].Body, "saw_req_model").Str)
 	assert.Equal(t, "hd", gjson.Get(captured[3].Body, "quality").Str)
+}
+
+// Google's Python and Go SDKs fail on an SSE comment, so the client decides
+// whether pings go out, not the channel that serves it.
+func TestStreamPingsFollowTheClientProtocol(t *testing.T) {
+	settings := operation_setting.GetGeneralSetting()
+	previousEnabled, previousSeconds := settings.PingIntervalEnabled, settings.PingIntervalSeconds
+	settings.PingIntervalEnabled, settings.PingIntervalSeconds = true, 1
+	t.Cleanup(func() { settings.PingIntervalEnabled, settings.PingIntervalSeconds = previousEnabled, previousSeconds })
+
+	const geminiEvent = `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`
+	const chatEvent = `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1730000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`
+	const geminiPath = "/v1beta/models/" + relayTestModel + ":streamGenerateContent?alt=sse"
+	const geminiBody = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	chatBody := strings.Replace(relayTestBody, `"max_tokens"`, `"stream":true,"max_tokens"`, 1)
+	for _, tc := range []struct {
+		name              string
+		channelType       int
+		path, body, event string
+		pings             bool
+	}{
+		{"Gemini client on a Gemini channel", constant.ChannelTypeGemini, geminiPath, geminiBody, geminiEvent, false},
+		{"Gemini client on a New API channel", constant.ChannelTypeNewAPI, geminiPath, geminiBody, geminiEvent, false},
+		{"Gemini client on an OpenAI channel", constant.ChannelTypeOpenAI, geminiPath, geminiBody, chatEvent + "\n\ndata: [DONE]", false},
+		{"chat client on a Gemini channel", constant.ChannelTypeGemini, "/v1/chat/completions", chatBody, geminiEvent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harness := newRelayHarness(t)
+			harness.install(t, harness.newChannel(tc.channelType, "sk-ping"))
+			pinged := make(chan struct{})
+			silence := 1300 * time.Millisecond
+			if tc.pings {
+				silence = 10 * time.Second // ends at the first ping
+			}
+			harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.(http.Flusher).Flush()
+				select {
+				case <-pinged:
+				case <-time.After(silence):
+				}
+				_, _ = io.WriteString(w, "data: "+tc.event+"\n\n")
+			}
+
+			request, err := http.NewRequest(http.MethodPost, harness.gateway.URL+tc.path, strings.NewReader(tc.body))
+			require.NoError(t, err)
+			request.Header.Set("Authorization", "Bearer "+relayTestToken)
+			request.Header.Set("Content-Type", "application/json")
+			response, err := http.DefaultClient.Do(request)
+			require.NoError(t, err)
+			defer response.Body.Close()
+			var body strings.Builder
+			pings := 0
+			lines := bufio.NewScanner(response.Body)
+			for lines.Scan() {
+				body.WriteString(lines.Text() + "\n")
+				if lines.Text() == ": PING" {
+					if pings++; pings == 1 {
+						close(pinged)
+					}
+				}
+			}
+			require.NoError(t, lines.Err())
+			harness.waitIdle(t)
+
+			require.Equal(t, http.StatusOK, response.StatusCode, body.String())
+			assert.Contains(t, body.String(), "hi")
+			assert.Equal(t, tc.pings, pings > 0, body.String())
+		})
+	}
 }
