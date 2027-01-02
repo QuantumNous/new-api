@@ -26,7 +26,16 @@ import { useTheme } from '@/context/theme-provider'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CTA, Features, Hero, HowItWorks, Stats } from './components'
+import {
+  CTA,
+  Developer,
+  Features,
+  Hero,
+  HomeBackdrop,
+  HowItWorks,
+  QuickEntries,
+  Stats,
+} from './components'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
@@ -122,12 +131,19 @@ export function Home() {
 
   return (
     <PublicLayout showMainContainer={false}>
-      <Hero isAuthenticated={isAuthenticated} />
-      <Stats />
-      <Features />
-      <HowItWorks />
-      <CTA isAuthenticated={isAuthenticated} />
-      <Footer />
+      {/* `isolate` keeps the backdrop's negative z-index above the layout
+          background but below the content; see `HomeBackdrop`. */}
+      <div className='relative isolate'>
+        <HomeBackdrop />
+        <Hero isAuthenticated={isAuthenticated} />
+        <QuickEntries />
+        <Features />
+        <Developer />
+        <Stats />
+        <HowItWorks />
+        <CTA isAuthenticated={isAuthenticated} />
+        <Footer />
+      </div>
     </PublicLayout>
   )
 }

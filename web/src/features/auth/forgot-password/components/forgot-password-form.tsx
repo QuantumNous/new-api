@@ -100,6 +100,9 @@ export function ForgotPasswordForm({
     }
   }
 
+  const inputClassName =
+    'bg-background/60 dark:bg-white/[0.04] h-11 rounded-lg px-3 text-sm'
+
   return (
     <Form {...form}>
       <form
@@ -114,7 +117,11 @@ export function ForgotPasswordForm({
             <FormItem>
               <FormLabel>{t('Email')}</FormLabel>
               <FormControl>
-                <Input placeholder={t('name@example.com')} {...field} />
+                <Input
+                  placeholder={t('name@example.com')}
+                  className={inputClassName}
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -123,7 +130,7 @@ export function ForgotPasswordForm({
 
         <Button
           type='submit'
-          className='mt-2'
+          className='mt-2 h-11 w-full justify-center gap-2 rounded-lg text-sm font-medium shadow-[0_16px_40px_-18px_color-mix(in_oklch,var(--primary)_90%,transparent)] transition-[filter] hover:brightness-110'
           disabled={isLoading || isActive || !turnstileReady}
         >
           {isActive

@@ -7952,6 +7952,14 @@
     "2D canvas is not available": "2D キャンバスを利用できません",
     "Failed to encode image": "画像のエンコードに失敗しました",
     "Failed to read image": "画像の読み込みに失敗しました",
-    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "矢印キーで切り抜きを移動します。Alt を押しながらでサイズ変更、Shift でより大きなステップになります。"
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "矢印キーで切り抜きを移動します。Alt を押しながらでサイズ変更、Shift でより大きなステップになります。",
+    "Browse models and compare pricing": "モデルを閲覧して料金を比較",
+    "See what models and providers are trending": "人気のモデルとプロバイダーを確認",
+    "Manage channels, tokens and usage in the console": "コンソールでチャネル、トークン、使用量を管理",
+    "Read deployment, configuration and API guides": "デプロイ、設定、API ガイドを読む",
+    "Upstream providers": "上流プロバイダー",
+    "Unified API endpoints": "統合 API エンドポイント",
+    "Gateway capabilities": "ゲートウェイ機能",
+    "Ready to simplify your AI integration?": "AI 統合をシンプルにしませんか？"
   }
 }

@@ -7952,6 +7952,14 @@
     "2D canvas is not available": "2D 画布不可用",
     "Failed to encode image": "图片编码失败",
     "Failed to read image": "图片读取失败",
-    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "方向键移动裁剪区域。按住 Alt 调整大小，按住 Shift 使用更大的步长。"
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "方向键移动裁剪区域。按住 Alt 调整大小，按住 Shift 使用更大的步长。",
+    "Browse models and compare pricing": "浏览可用模型并对比定价",
+    "See what models and providers are trending": "查看当前热门的模型与渠道",
+    "Manage channels, tokens and usage in the console": "在控制台管理渠道、令牌与用量",
+    "Read deployment, configuration and API guides": "阅读部署、配置与 API 文档",
+    "Upstream providers": "上游服务商",
+    "Unified API endpoints": "统一 API 入口",
+    "Gateway capabilities": "网关能力",
+    "Ready to simplify your AI integration?": "准备好简化你的 AI 接入了吗？"
   }
 }

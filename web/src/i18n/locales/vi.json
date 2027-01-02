@@ -7952,6 +7952,14 @@
     "2D canvas is not available": "Không có canvas 2D",
     "Failed to encode image": "Không thể mã hóa ảnh",
     "Failed to read image": "Không thể đọc ảnh",
-    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Phím mũi tên di chuyển vùng cắt. Giữ Alt để thay đổi kích thước và Shift để bước lớn hơn."
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Phím mũi tên di chuyển vùng cắt. Giữ Alt để thay đổi kích thước và Shift để bước lớn hơn.",
+    "Browse models and compare pricing": "Xem các mô hình và so sánh giá",
+    "See what models and providers are trending": "Xem các mô hình và nhà cung cấp đang thịnh hành",
+    "Manage channels, tokens and usage in the console": "Quản lý kênh, token và mức sử dụng trong bảng điều khiển",
+    "Read deployment, configuration and API guides": "Đọc hướng dẫn triển khai, cấu hình và API",
+    "Upstream providers": "Nhà cung cấp phía trên",
+    "Unified API endpoints": "Điểm cuối API hợp nhất",
+    "Gateway capabilities": "Tính năng cổng API",
+    "Ready to simplify your AI integration?": "Sẵn sàng đơn giản hóa tích hợp AI của bạn?"
   }
 }

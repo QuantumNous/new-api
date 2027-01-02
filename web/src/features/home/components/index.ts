@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 export { CTA } from './sections/cta'
+export { Developer } from './sections/developer'
 export { Features } from './sections/features'
+export { HomeBackdrop } from './home-backdrop'
 export { Hero } from './sections/hero'
 export { HowItWorks } from './sections/how-it-works'
+export { QuickEntries } from './sections/quick-entries'
 export { Stats } from './sections/stats'

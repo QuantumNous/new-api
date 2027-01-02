@@ -749,3 +749,275 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+
+/* Landing hero: animated flow lines inside the gateway diagram */
+.landing-flow-line {
+  stroke-dasharray: 4 10;
+  animation: landing-flow 2.6s linear infinite;
+}
+@keyframes landing-flow {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing-flow-line {
+    animation: none;
+  }
+}
+
+/* ── Landing night backdrop (dark mode only) ──────────────────────────────
+ * The shared dark canvas is a flat neutral charcoal (`--background`), which
+ * makes the landing page read as plain grey. The home page therefore paints
+ * its own night sky behind the content: an indigo wash derived from
+ * `--primary` (so colour presets still tint it), a horizon glow, a faint
+ * grid and a star field. Every rule is scoped to `.dark`, and the layers are
+ * decorative only (`aria-hidden`, `pointer-events: none`). Stop offsets are
+ * in `rem` so the wash is independent of the page height. */
+.home-night-sky {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      120rem 46rem at 50% -16rem,
+      color-mix(in oklch, var(--primary) 34%, transparent) 0%,
+      transparent 66%
+    ),
+    radial-gradient(
+      64rem 30rem at 78% -6rem,
+      color-mix(in oklch, var(--chart-3) 26%, transparent) 0%,
+      transparent 70%
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in oklch, var(--primary) 18%, oklch(0.14 0.02 264)) 0rem,
+      color-mix(in oklch, var(--primary) 9%, oklch(0.14 0.018 264)) 52rem,
+      color-mix(in oklch, var(--primary) 4%, oklch(0.14 0.014 264)) 100%
+    );
+}
+
+.home-night-field {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 56rem;
+  mask-image: radial-gradient(110% 100% at 50% 0%, #000 0%, transparent 74%);
+  -webkit-mask-image: radial-gradient(
+    110% 100% at 50% 0%,
+    #000 0%,
+    transparent 74%
+  );
+}
+
+.home-night-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in oklch, oklch(1 0 0) 7%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in oklch, oklch(1 0 0) 7%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 68px 68px;
+  background-position: center top;
+}
+
+.home-night-star {
+  position: absolute;
+  border-radius: 9999px;
+  background: oklch(1 0 0);
+  opacity: var(--star-opacity, 0.5);
+  animation: home-night-twinkle var(--star-duration, 5s) ease-in-out
+    var(--star-delay, 0s) infinite;
+}
+
+@keyframes home-night-twinkle {
+  0%,
+  100% {
+    opacity: var(--star-opacity, 0.5);
+  }
+  50% {
+    opacity: calc(var(--star-opacity, 0.5) * 0.3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-night-star {
+    animation: none;
+  }
+}
+
+
+/* ── Auth cosmos backdrop (sign-in / sign-up / recovery) ────────────────
+ * Same night-sky language as the landing page, recomposed around a single
+ * glowing crescent planet on the right and a soft orb on the left. Colours
+ * derive from `--primary` / `--chart-3`, so theme presets tint the scene.
+ * Light mode keeps a pale wash with the same geometry instead of the dark
+ * sky. Decorative only: no pointer events, no layout impact. */
+.auth-cosmos-sky {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      70rem 44rem at 84% -12rem,
+      color-mix(in oklch, var(--primary) 13%, transparent) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      52rem 36rem at 6% 106%,
+      color-mix(in oklch, var(--chart-3) 9%, transparent) 0%,
+      transparent 64%
+    ),
+    linear-gradient(
+      180deg,
+      oklch(0.99 0.003 250) 0%,
+      oklch(0.965 0.005 250) 100%
+    );
+}
+
+.dark .auth-cosmos-sky {
+  background:
+    radial-gradient(
+      76rem 50rem at 82% -16rem,
+      color-mix(in oklch, var(--primary) 30%, transparent) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      48rem 32rem at 2% 112%,
+      color-mix(in oklch, var(--chart-3) 18%, transparent) 0%,
+      transparent 62%
+    ),
+    linear-gradient(
+      180deg,
+      oklch(0.155 0.022 264) 0%,
+      oklch(0.105 0.016 265) 100%
+    );
+}
+
+/* The planet is a lit sphere, not a flat disc: the light source sits at the
+ * bottom-left limb (towards the card), so the radial gradient starts just
+ * outside that limb and fades smoothly into the shadowed interior; inset
+ * shadows carry the lit limb highlight and the terminator falloff, and the
+ * outer glow spills into the sky on the lit side. */
+.auth-cosmos-planet {
+  position: absolute;
+  top: -12vmin;
+  right: -4vmin;
+  width: 62vmin;
+  height: 62vmin;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at 0% 100%,
+    oklch(1 0 0) 0%,
+    oklch(0.965 0.009 250) 16%,
+    oklch(0.92 0.016 252) 34%,
+    oklch(0.87 0.022 254) 56%,
+    oklch(0.81 0.026 256) 84%
+  );
+  box-shadow:
+    inset 0.7vmin -0.7vmin 1.6vmin -0.2vmin oklch(1 0 0 / 0.95),
+    inset -1.6vmin 1.6vmin 5vmin 0 oklch(0.74 0.03 256 / 0.45),
+    0 0 20vmin 6vmin color-mix(in oklch, var(--primary) 8%, transparent);
+}
+
+.dark .auth-cosmos-planet {
+  background: radial-gradient(
+    circle at 0% 100%,
+    color-mix(in oklch, var(--primary) 26%, white) 0%,
+    color-mix(in oklch, var(--primary) 52%, oklch(0.2 0.04 266)) 15%,
+    oklch(0.3 0.055 266) 30%,
+    oklch(0.19 0.034 266) 52%,
+    oklch(0.11 0.018 265) 74%,
+    oklch(0.07 0.01 265) 92%
+  );
+  box-shadow:
+    inset 0.7vmin -0.7vmin 1.5vmin -0.2vmin
+      color-mix(in oklch, var(--primary) 34%, white),
+    inset 1.6vmin -1.6vmin 5vmin 0
+      color-mix(in oklch, var(--primary) 36%, transparent),
+    inset -2.4vmin 2.4vmin 7vmin 0 oklch(0.045 0.006 265 / 0.85),
+    -1.6vmin 1.6vmin 10vmin 2vmin
+      color-mix(in oklch, var(--primary) 30%, transparent),
+    0 0 26vmin 8vmin color-mix(in oklch, var(--primary) 13%, transparent);
+}
+
+/* Small moon: same light direction, own gradient and halo. */
+.auth-cosmos-orb {
+  position: absolute;
+  top: 17%;
+  left: 12%;
+  width: 6.5vmin;
+  height: 6.5vmin;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at 26% 74%,
+    oklch(1 0 0) 0%,
+    oklch(0.95 0.01 250) 24%,
+    oklch(0.88 0.018 252) 58%,
+    oklch(0.8 0.026 254) 100%
+  );
+  box-shadow:
+    inset 0.35vmin -0.35vmin 0.8vmin -0.1vmin oklch(1 0 0 / 0.9),
+    0 0 9vmin 3vmin color-mix(in oklch, var(--primary) 7%, transparent);
+}
+
+.dark .auth-cosmos-orb {
+  background: radial-gradient(
+    circle at 26% 74%,
+    color-mix(in oklch, var(--chart-3) 40%, white) 0%,
+    oklch(0.45 0.09 276) 24%,
+    oklch(0.25 0.05 272) 56%,
+    oklch(0.13 0.022 270) 100%
+  );
+  box-shadow:
+    inset 0.35vmin -0.35vmin 0.8vmin -0.1vmin
+      color-mix(in oklch, var(--chart-3) 45%, white),
+    0 0 10vmin 3.5vmin color-mix(in oklch, var(--chart-3) 16%, transparent),
+    0 0 22vmin 8vmin color-mix(in oklch, var(--primary) 8%, transparent);
+}
+
+.auth-cosmos-stars {
+  position: absolute;
+  inset: 0;
+}
+
+.auth-cosmos-star {
+  position: absolute;
+  border-radius: 9999px;
+  background: oklch(1 0 0);
+  opacity: var(--star-opacity, 0.5);
+  animation: auth-cosmos-twinkle var(--star-duration, 5s) ease-in-out
+    var(--star-delay, 0s) infinite;
+}
+
+@keyframes auth-cosmos-twinkle {
+  0%,
+  100% {
+    opacity: var(--star-opacity, 0.5);
+  }
+  50% {
+    opacity: calc(var(--star-opacity, 0.5) * 0.3);
+  }
+}
+
+@media (max-width: 640px) {
+  .auth-cosmos-planet {
+    top: -22vmin;
+    right: -26vmin;
+    width: 84vmin;
+    height: 84vmin;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-cosmos-star {
+    animation: none;
+  }
+}

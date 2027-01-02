@@ -16,4 +16,5 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export { useDocsUrl } from './use-docs-url'
 export { useHomePageContent } from './use-home-page-content'

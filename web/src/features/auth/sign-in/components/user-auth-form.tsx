@@ -295,13 +295,13 @@ export function UserAuthForm({
   const alternativeLoginMethods = (
     <>
       {passkeyLoginEnabled && (
-        <div className='mt-2 space-y-1'>
+        <div className='space-y-2'>
           <Button
             type='button'
             variant='outline'
             disabled={passkeyButtonDisabled}
             onClick={handlePasskeyLogin}
-            className='h-11 w-full justify-center gap-2 rounded-lg'
+            className='bg-background/60 h-11 w-full justify-center gap-2 rounded-lg text-sm font-medium dark:bg-white/[0.04]'
           >
             {isPasskeyLoading ? (
               <Loader2 className='h-4 w-4 animate-spin' />
@@ -335,6 +335,9 @@ export function UserAuthForm({
     </>
   )
 
+  const inputClassName =
+    'bg-background/60 dark:bg-white/[0.04] h-11 rounded-lg px-3 text-sm'
+
   return (
     <Form {...form}>
       <form
@@ -342,8 +345,6 @@ export function UserAuthForm({
         className={cn('grid gap-4', className)}
         {...props}
       >
-        {hasAlternativeLogin && alternativeLoginMethods}
-
         {passwordLoginEnabled && (
           <>
             {/* Username Field */}
@@ -356,6 +357,7 @@ export function UserAuthForm({
                   <FormControl>
                     <Input
                       placeholder={t('Enter your username or email')}
+                      className={inputClassName}
                       {...field}
                     />
                   </FormControl>
@@ -374,13 +376,14 @@ export function UserAuthForm({
                   <FormControl>
                     <PasswordInput
                       placeholder={t('Enter password')}
+                      inputClassName={`${inputClassName} pr-10`}
                       {...field}
                     />
                   </FormControl>
                   <FormMessage />
                   <Link
                     to='/forgot-password'
-                    className='text-muted-foreground absolute end-0 -top-0.5 z-10 text-sm font-medium hover:opacity-75'
+                    className='text-muted-foreground hover:text-primary absolute end-0 -top-0.5 z-10 text-xs font-medium transition-colors sm:text-sm'
                   >
                     {t('Forgot password?')}
                   </Link>
@@ -388,19 +391,9 @@ export function UserAuthForm({
               )}
             />
 
-            {/* Submit Button */}
-            <Button
-              type='submit'
-              className='mt-2 w-full justify-center gap-2'
-              disabled={isLoading}
-            >
-              {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
-              {t('Sign in')}
-            </Button>
-
             {/* Turnstile */}
             {isTurnstileEnabled && (
-              <div className='mt-2'>
+              <div>
                 <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
               </div>
             )}
@@ -411,10 +404,20 @@ export function UserAuthForm({
           status={status}
           checked={agreedToLegal}
           onCheckedChange={setAgreedToLegal}
-          className='mt-1'
         />
 
-        {!hasAlternativeLogin && alternativeLoginMethods}
+        {passwordLoginEnabled && (
+          <Button
+            type='submit'
+            className='h-11 w-full justify-center gap-2 rounded-lg text-sm font-medium shadow-[0_16px_40px_-18px_color-mix(in_oklch,var(--primary)_90%,transparent)] transition-[filter] hover:brightness-110'
+            disabled={isLoading}
+          >
+            {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
+            {t('Sign in')}
+          </Button>
+        )}
+
+        {hasAlternativeLogin && alternativeLoginMethods}
       </form>
 
       {hasWeChatLogin && (

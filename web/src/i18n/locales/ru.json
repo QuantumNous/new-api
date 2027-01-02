@@ -7952,6 +7952,14 @@
     "2D canvas is not available": "2D-холст недоступен",
     "Failed to encode image": "Не удалось закодировать изображение",
     "Failed to read image": "Не удалось прочитать изображение",
-    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Стрелки перемещают обрезку. Удерживайте Alt, чтобы изменить размер, и Shift для более крупного шага."
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Стрелки перемещают обрезку. Удерживайте Alt, чтобы изменить размер, и Shift для более крупного шага.",
+    "Browse models and compare pricing": "Просматривайте модели и сравнивайте цены",
+    "See what models and providers are trending": "Смотрите популярные модели и провайдеров",
+    "Manage channels, tokens and usage in the console": "Управляйте каналами, токенами и использованием в консоли",
+    "Read deployment, configuration and API guides": "Читайте руководства по развёртыванию, настройке и API",
+    "Upstream providers": "Внешние провайдеры",
+    "Unified API endpoints": "Единые точки доступа API",
+    "Gateway capabilities": "Возможности шлюза",
+    "Ready to simplify your AI integration?": "Готовы упростить интеграцию ИИ?"
   }
 }

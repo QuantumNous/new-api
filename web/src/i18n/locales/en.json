@@ -7952,6 +7952,14 @@
     "2D canvas is not available": "2D canvas is not available",
     "Failed to encode image": "Failed to encode image",
     "Failed to read image": "Failed to read image",
-    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps."
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.",
+    "Browse models and compare pricing": "Browse models and compare pricing",
+    "See what models and providers are trending": "See what models and providers are trending",
+    "Manage channels, tokens and usage in the console": "Manage channels, tokens and usage in the console",
+    "Read deployment, configuration and API guides": "Read deployment, configuration and API guides",
+    "Upstream providers": "Upstream providers",
+    "Unified API endpoints": "Unified API endpoints",
+    "Gateway capabilities": "Gateway capabilities",
+    "Ready to simplify your AI integration?": "Ready to simplify your AI integration?"
   }
 }

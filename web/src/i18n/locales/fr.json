@@ -7952,6 +7952,14 @@
     "2D canvas is not available": "Le canevas 2D n’est pas disponible",
     "Failed to encode image": "Échec de l’encodage de l’image",
     "Failed to read image": "Échec de la lecture de l’image",
-    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Les flèches déplacent le recadrage. Maintenez Alt pour le redimensionner et Maj pour des pas plus grands."
+    "Arrow keys move the crop. Hold Alt to resize it and Shift for larger steps.": "Les flèches déplacent le recadrage. Maintenez Alt pour le redimensionner et Maj pour des pas plus grands.",
+    "Browse models and compare pricing": "Parcourir les modèles et comparer les tarifs",
+    "See what models and providers are trending": "Découvrir les modèles et fournisseurs les plus utilisés",
+    "Manage channels, tokens and usage in the console": "Gérer les canaux, jetons et l’utilisation dans la console",
+    "Read deployment, configuration and API guides": "Lire les guides de déploiement, de configuration et d’API",
+    "Upstream providers": "Fournisseurs en amont",
+    "Unified API endpoints": "Points d’accès API unifiés",
+    "Gateway capabilities": "Capacités de la passerelle",
+    "Ready to simplify your AI integration?": "Prêt à simplifier votre intégration IA ?"
   }
 }
