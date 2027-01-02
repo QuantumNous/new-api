@@ -691,8 +691,11 @@ function renderModelDetails(target: PricingModel) {
     <QueryClientProvider client={client}>
       <ModelDetailsContent
         model={target}
-        groupRatio={{ default: 2 }}
-        usableGroup={{ default: { desc: '', ratio: 2 } }}
+        groupRatio={target.group_ratio ?? { default: 2 }}
+        usableGroup={{
+          default: { desc: '', ratio: 2 },
+          premium: { desc: '', ratio: 2 },
+        }}
         endpointMap={{}}
         autoGroups={[]}
         priceRate={1}
@@ -702,6 +705,47 @@ function renderModelDetails(target: PricingModel) {
     </QueryClientProvider>
   )
 }
+
+it.each([
+  [{ default: 0 }, '0x', '$0'],
+  [{ default: 0.5 }, '0.5x', '$0.11'],
+  [{}, '1x', '$0.22'],
+  [{ default: undefined }, '1x', '$0.22'],
+  [{ default: null }, '1x', '$0.22'],
+  [{ default: Number.NaN }, '1x', '$0.22'],
+  [{ default: Number.POSITIVE_INFINITY }, '1x', '$0.22'],
+] as const)(
+  'shows dynamic group pricing for %o as %s at %s',
+  (ratios, badge, price) => {
+    renderModelDetails({
+      ...model,
+      enable_groups: ['default', 'premium'],
+      group_ratio: { ...ratios, premium: 2 } as Record<string, number>,
+    })
+
+    expect(screen.getByText(badge)).toBeVisible()
+    expect(screen.getByRole('cell', { name: price })).toBeVisible()
+    expect(screen.getByText('2x')).toBeVisible()
+    expect(screen.getByRole('cell', { name: '$0.44' })).toBeVisible()
+    expect(screen.getByText('Base Price').closest('section')).toHaveTextContent(
+      '$0.22'
+    )
+  }
+)
+
+it('shows a zero ratio alongside zero prices in the static group table', () => {
+  renderModelDetails({
+    ...model,
+    billing_mode: undefined,
+    billing_expr: undefined,
+    billing_usage_schema: undefined,
+    group_ratio: { default: 0 },
+  })
+
+  const row = screen.getByRole('row', { name: /default/ })
+  expect(within(row).getByRole('cell', { name: '0x' })).toBeVisible()
+  expect(within(row).getAllByRole('cell', { name: '$0' })).toHaveLength(2)
+})
 
 it('fits the four performance metrics into two columns on narrow model overviews', () => {
   renderModelDetails(model)
