@@ -36,6 +36,7 @@ export const modelFormSchema = z.object({
   tags: z.array(z.string()).default([]),
   vendor_id: z.number(),
   endpoints: z.string().default(''),
+  image_sizes: z.string().default(''),
   name_rule: z.number().min(0).max(3).default(0),
   status: z.boolean().default(true),
   sync_official: z.boolean().default(true),
@@ -52,6 +53,7 @@ export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
   tags: [],
   vendor_id: 0,
   endpoints: '',
+  image_sizes: '',
   name_rule: 0,
   status: true,
   sync_official: true,
@@ -92,6 +94,7 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
     tags: parseTagsFromUtils(model.tags),
     vendor_id: model.vendor_id ?? 0,
     endpoints: model.endpoints || '',
+    image_sizes: formatImageSizesForInput(model.image_sizes || ''),
     name_rule: model.name_rule || 0,
     status: model.status === 1,
     sync_official: model.sync_official === 1,
@@ -114,6 +117,7 @@ export function transformFormDataToModelPayload(
     tags: formatTagsArray(formData.tags),
     vendor_id: formData.vendor_id,
     endpoints: formData.endpoints || '',
+    image_sizes: serializeImageSizes(formData.image_sizes),
     name_rule: formData.name_rule,
     status: formData.status ? 1 : 0,
     sync_official: formData.sync_official ? 1 : 0,
@@ -152,4 +156,51 @@ export function validateJSON(value: string): boolean {
  */
 export function validateEndpoints(endpoints: string): boolean {
   return validateJSON(endpoints)
+}
+
+// ============================================================================
+// Image sizes (model metadata consumed by /api/pricing)
+// ============================================================================
+
+/**
+ * Parse the image size field, which accepts either the stored JSON array
+ * or a comma/whitespace separated list typed in the form.
+ */
+export function parseImageSizes(raw: string): string[] {
+  const text = raw.trim()
+  if (text === '') return []
+
+  if (text.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      }
+    } catch {
+      // Fall through to the plain list parser.
+    }
+  }
+
+  return text
+    .split(/[,\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Render the stored JSON array as an editable comma separated list.
+ */
+export function formatImageSizesForInput(raw: string): string {
+  return parseImageSizes(raw).join(', ')
+}
+
+/**
+ * Store the form text as the JSON array the backend validates.
+ */
+export function serializeImageSizes(input: string): string {
+  const sizes = parseImageSizes(input)
+  return sizes.length > 0 ? JSON.stringify(sizes) : ''
 }

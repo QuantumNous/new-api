@@ -529,6 +529,37 @@ export function ModelMutateDrawer(props: {
                       />
                     </SideDrawerSection>
 
+                    {/* Image Sizes Configuration */}
+                    <SideDrawerSection>
+                      <h3 className='text-sm font-semibold'>
+                        {t('Image sizes')}
+                      </h3>
+
+                      <FormField
+                        control={form.control}
+                        name='image_sizes'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Supported image sizes')}</FormLabel>
+                            <FormControl>
+                              <Textarea
+                                className='min-h-16 font-mono text-xs'
+                                placeholder='1024x1024, 1536x1024, 1024x1536'
+                                value={field.value || ''}
+                                onChange={field.onChange}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Comma separated "<width>x<height>" sizes offered to the Playground image size picker. Leave empty to use the built-in presets.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </SideDrawerSection>
+
                     {/* Status & Sync */}
                     <SideDrawerSection>
                       <h3 className='text-sm font-semibold'>
