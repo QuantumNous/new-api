@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 )
 
 type MiniMaxImageRequest struct {
@@ -69,11 +70,9 @@ func oaiImage2MiniMaxImageRequest(request dto.ImageRequest) MiniMaxImageRequest 
 }
 
 func aspectRatioFromImageRequest(request dto.ImageRequest) string {
-	if raw, ok := request.Extra["aspect_ratio"]; ok {
-		var aspectRatio string
-		if err := common.Unmarshal(raw, &aspectRatio); err == nil && aspectRatio != "" {
-			return aspectRatio
-		}
+	// An explicit aspect_ratio wins over the ratio derived from size.
+	if aspectRatio := lo.FromPtrOr(request.AspectRatio, ""); aspectRatio != "" {
+		return aspectRatio
 	}
 
 	switch request.Size {
