@@ -529,6 +529,7 @@ func TestTokenNameValidation(t *testing.T) {
 		{"null", map[string]any{"name": nil}, "Token name cannot be empty"},
 		{"empty", map[string]any{"name": ""}, "Token name cannot be empty"},
 		{"whitespace", map[string]any{"name": " \t\n\u3000"}, "Token name cannot be empty"},
+		{"only invisible characters", map[string]any{"name": " \u200b\ufeff\u0085"}, "Token name cannot be empty"},
 		{"over 50 bytes", map[string]any{"name": strings.Repeat("名", 17)}, "Token name is too long"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -565,7 +566,8 @@ func TestUnnamedTokenCanBeDisabledAndRenamed(t *testing.T) {
 	assert.Equal(t, common.TokenStatusDisabled, token.Status)
 	assert.Empty(t, token.Name)
 
-	name := strings.Repeat("a", 50)
+	// Preserve the emoji joiner at the 50-byte limit.
+	name := "👩‍💻" + strings.Repeat("a", 39)
 	ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/",
 		map[string]any{"id": token.Id, "name": name, "expired_time": -1, "unlimited_quota": true}, 1)
 	UpdateToken(ctx)

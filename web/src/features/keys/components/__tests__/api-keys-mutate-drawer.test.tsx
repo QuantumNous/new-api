@@ -205,20 +205,27 @@ afterEach(() => {
   }
 })
 
-test('rejects a whitespace-only name before submitting a batch', async () => {
-  const createdPayloads: Array<Record<string, unknown>> = []
-  installApiFixtures(createdPayloads)
-  await renderCreateDrawer()
+test.each([
+  ['spaces', ' 　'],
+  ['U+0085', '\u0085'],
+  ['zero-width characters', '\u200b\ufeff'],
+])(
+  'rejects a name containing only %s before submitting a batch',
+  async (_, value) => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
 
-  const name = getControlByLabel('Name')
-  changeInput(name, ' 　')
-  changeInput(getControlByLabel('Quantity'), '2')
-  fireEvent.click(findButton('Save changes', true))
+    const name = getControlByLabel('Name')
+    changeInput(name, value)
+    changeInput(getControlByLabel('Quantity'), '2')
+    fireEvent.click(findButton('Save changes', true))
 
-  expect(await screen.findByText('Please enter a name')).toBeVisible()
-  expect(name).toHaveAttribute('aria-invalid', 'true')
-  expect(createdPayloads).toHaveLength(0)
-})
+    expect(await screen.findByText('Please enter a name')).toBeVisible()
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(createdPayloads).toHaveLength(0)
+  }
+)
 
 describe('API keys mutate drawer Auto group integration', () => {
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {

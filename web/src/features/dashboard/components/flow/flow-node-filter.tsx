@@ -39,6 +39,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { FLOW_MASK_TEXT } from '@/features/dashboard/lib/flow'
 import type {
   FlowNodeFilter,
   FlowNodeFilterOption,
@@ -52,6 +53,7 @@ interface FlowNodeFilterControlProps {
   formatMetricValue: (value: number) => string
   options: FlowNodeFilterOption[]
   selectedNodes: FlowNodeFilter[]
+  maskSensitive: boolean
   onToggleNode: (filter: FlowNodeFilter) => void
   onRemoveNode: (filter: FlowNodeFilter) => void
   onClearNodes: () => void
@@ -91,7 +93,8 @@ export function FlowNodeFilterControl(props: FlowNodeFilterControlProps) {
     const option = optionLabels.get(flowNodeFilterKey(filter))
     return {
       ...filter,
-      label: option?.label ?? filter.id,
+      label:
+        option?.label ?? (props.maskSensitive ? FLOW_MASK_TEXT : filter.id),
     }
   })
   const selectedCount = selectedOptions.length
@@ -139,7 +142,7 @@ export function FlowNodeFilterControl(props: FlowNodeFilterControlProps) {
                   const stageLabel = t(props.stageLabels[group.stage])
                   return (
                     <CommandGroup key={group.stage} heading={stageLabel}>
-                      {group.options.map((option) => {
+                      {group.options.map((option, index) => {
                         const key = flowNodeFilterKey({
                           kind: option.kind,
                           id: option.value,
@@ -150,7 +153,13 @@ export function FlowNodeFilterControl(props: FlowNodeFilterControlProps) {
                         return (
                           <CommandItem
                             key={key}
-                            value={`${stageLabel} ${option.label} ${props.metricLabel} ${metricValueLabel}`}
+                            value={`${group.stage}-${index}`}
+                            keywords={[
+                              stageLabel,
+                              option.label,
+                              props.metricLabel,
+                              metricValueLabel,
+                            ]}
                             data-checked={selectedKeys.has(key)}
                             onSelect={() =>
                               props.onToggleNode({

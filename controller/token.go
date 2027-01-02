@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -296,13 +297,17 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+// Separators, controls and format characters alone leave the name blank.
+// Keep them intact inside names, including joiners in emoji.
+var tokenNameContent = regexp.MustCompile(`[^\p{Z}\p{Cc}\p{Cf}]`)
+
 func validateTokenName(c *gin.Context, name string) bool {
-	if strings.TrimSpace(name) == "" {
-		common.ApiErrorT(c, "Token name cannot be empty")
-		return false
-	}
 	if len(name) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
+		return false
+	}
+	if !tokenNameContent.MatchString(name) {
+		common.ApiErrorT(c, "Token name cannot be empty")
 		return false
 	}
 	return true

@@ -99,7 +99,7 @@ import { FlowNodeFilterControl } from './flow-node-filter'
 
 interface FlowChartsProps {
   filters?: DashboardFilters
-  // When false, sensitive node labels are masked in the rendered Sankey.
+  // When false, hide sensitive labels in the Sankey and its filters.
   sensitiveVisible?: boolean
 }
 
@@ -604,6 +604,7 @@ export function FlowCharts(props: FlowChartsProps) {
             formatMetricValue={formatNodeMetricValue}
             options={nodeFilterOptions}
             selectedNodes={selectedNodes}
+            maskSensitive={maskSensitive}
             onToggleNode={toggleFlowNodeFilter}
             onRemoveNode={removeFlowNodeFilter}
             onClearNodes={clearFlowNodeFilters}

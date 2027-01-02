@@ -36,6 +36,10 @@ describe('usage log token name', () => {
     expect(logTokenName({ token_id: 12, token_name: ' \t　' }, i18n.t)).toBe(
       'Unnamed token #12'
     )
+    expect(
+      logTokenName({ token_id: 12, token_name: '\u200b\ufeff' }, i18n.t)
+    ).toBe('Unnamed token #12')
+    expect(logTokenName({ token_id: 12, token_name: '👩‍💻' }, i18n.t)).toBe('👩‍💻')
   })
 
   test('translates the name the gateway wrote when the log has no token', async () => {

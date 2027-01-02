@@ -32,7 +32,7 @@ import type {
   UsageTotals,
   ProcessedFlowData,
 } from '@/features/dashboard/types'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, hasTokenName } from '@/lib/format'
 
 import { getDashboardChartColors } from './charts'
 import {
@@ -74,7 +74,7 @@ type FlowNodeRank = {
 
 type FlowPathContext = Pick<
   FlowBuildOptions,
-  'deletedTokenLabel' | 'unnamedTokenLabel'
+  'deletedTokenLabel' | 'unnamedTokenLabel' | 'maskSensitive'
 >
 
 type FlowGraphOptions = {
@@ -197,7 +197,7 @@ function tokenNode(row: FlowQuotaDataItem, ctx: FlowPathContext): FlowPathNode {
   let label = row.token_name
   if (label == null) {
     label = ctx.deletedTokenLabel?.(tokenID) ?? `token-${tokenID}`
-  } else if (!label.trim()) {
+  } else if (!hasTokenName(label)) {
     label = ctx.unnamedTokenLabel?.(tokenID) ?? `Unnamed token #${tokenID}`
   }
   return { id: `token:${tokenID}`, label, kind: 'token' }
@@ -663,7 +663,7 @@ function buildFlowHighlightSets(
 // Fully masks a label. Nodes stay distinct because the Sankey identifies them
 // by `key` (the node id), not by this display text, so identical masked labels
 // never merge.
-const FLOW_MASK_TEXT = '\u2022\u2022\u2022\u2022'
+export const FLOW_MASK_TEXT = '\u2022\u2022\u2022\u2022'
 
 function maskFlowLabel(label: string): string {
   if (label.length === 0) return label
@@ -813,7 +813,8 @@ function buildFlowGraph(
 function buildUserFilterOptions(
   rows: FlowQuotaDataItem[],
   metric: FlowMetric = 'quota',
-  palette?: readonly string[]
+  palette?: readonly string[],
+  options: Pick<FlowBuildOptions, 'maskSensitive' | 'selectedUsers'> = {}
 ): FlowFilterOptions['users'] {
   const users = new Map<
     string,
@@ -842,10 +843,23 @@ function buildUserFilterOptions(
     users.set(user.id, current)
   }
 
+  // MultiSelect falls back to the raw ID for selections outside this range.
+  if (options.maskSensitive) {
+    for (const id of options.selectedUsers ?? []) {
+      if (!users.has(id)) {
+        users.set(id, {
+          label: FLOW_MASK_TEXT,
+          value: 0,
+          color: colorAt(0, palette),
+        })
+      }
+    }
+  }
+
   return [...users.entries()]
     .map(([value, user]) => ({
       value,
-      label: user.label,
+      label: options.maskSensitive ? maskFlowLabel(user.label) : user.label,
       valueLabel: formatNumber(user.value),
       valueRaw: user.value,
       color: user.color,
@@ -906,7 +920,10 @@ function buildNodeFilterOptions(
       options.push({
         kind: rank.node.kind,
         value: rank.node.id,
-        label: rank.node.label,
+        label:
+          ctx.maskSensitive && SENSITIVE_FLOW_KINDS.has(rank.node.kind)
+            ? maskFlowLabel(rank.node.label)
+            : rank.node.label,
         valueLabel: formatNumber(rank.value),
         valueRaw: rank.value,
         color: colors.get(rank.node.id) ?? colorAt(0, palette),
@@ -983,7 +1000,7 @@ export function buildDashboardFlowData(
       }
     ),
     filterOptions: {
-      users: buildUserFilterOptions(rows, metric, palette),
+      users: buildUserFilterOptions(rows, metric, palette, options),
       nodes: buildNodeFilterOptions(
         userFilteredRows,
         metric,

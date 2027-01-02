@@ -50,7 +50,11 @@ import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatTimestampToDate,
+  hasTokenName,
+} from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -634,7 +638,8 @@ export function useCommonLogsColumns(
 
         const other = parseLogOther(log.other)
         const displayName = sensitiveVisible ? tokenName : '••••'
-        const showTokenId = sensitiveVisible && !log.token_name?.trim()
+        const showTokenId =
+          sensitiveVisible && log.token_id > 0 && !hasTokenName(log.token_name)
         let group = log.group
         if (!group) group = other?.group || ''
         const groupRatio = getGroupRatio(other)
