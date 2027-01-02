@@ -30,9 +30,28 @@ import { getMessageContent, updateCurrentVersionContent } from './message-utils'
 
 const BASE64_IMAGE_PREFIX = 'data:image/png;base64,'
 
+// Only links the browser can actually render/download; anything else (for
+// example `javascript:`) is dropped instead of being put into an `<img src>`.
+const ALLOWED_IMAGE_URL_PATTERN = /^(https?:\/\/|data:image\/)/i
+
+function isAllowedImageUrl(url: string): boolean {
+  return ALLOWED_IMAGE_URL_PATTERN.test(url)
+}
+
+/**
+ * Pick the URL to render: a safe `url` wins, otherwise a bare `b64_json` is
+ * wrapped into a data URL. Unusable values resolve to an empty string.
+ */
+function resolveImageUrl(rawUrl: string, rawBase64: string): string {
+  if (isAllowedImageUrl(rawUrl)) return rawUrl
+  if (rawBase64) return `${BASE64_IMAGE_PREFIX}${rawBase64}`
+  return ''
+}
+
 /**
  * Normalize the upstream image payload into renderable images.
- * `url` wins; a bare `b64_json` is wrapped into a data URL.
+ * Non-string fields from a malformed upstream payload are ignored instead of
+ * throwing.
  */
 export function getGeneratedImages(
   response: ImageGenerationResponse
@@ -41,13 +60,17 @@ export function getGeneratedImages(
   if (!Array.isArray(entries)) return []
 
   return entries.flatMap((entry) => {
-    const url = entry?.url?.trim()
-    const base64 = entry?.b64_json?.trim()
-    const resolvedUrl = url || (base64 ? `${BASE64_IMAGE_PREFIX}${base64}` : '')
+    const rawUrl = typeof entry?.url === 'string' ? entry.url.trim() : ''
+    const rawBase64 =
+      typeof entry?.b64_json === 'string' ? entry.b64_json.trim() : ''
+    const resolvedUrl = resolveImageUrl(rawUrl, rawBase64)
 
     if (!resolvedUrl) return []
 
-    const revisedPrompt = entry?.revised_prompt?.trim()
+    const revisedPrompt =
+      typeof entry?.revised_prompt === 'string'
+        ? entry.revised_prompt.trim()
+        : ''
 
     return [
       {
@@ -61,14 +84,21 @@ export function getGeneratedImages(
 
 /**
  * Complete an assistant message with generated images.
+ * `size` is the "<width>x<height>" actually sent, so the tiles can lay
+ * themselves out at the real aspect ratio before the bytes arrive.
  */
 export function applyImageGenerationResult(
   message: Message,
-  images: GeneratedImage[]
+  images: GeneratedImage[],
+  size?: string
 ): Message {
+  const generatedImages = size
+    ? images.map((image) => ({ ...image, size }))
+    : images
+
   return completeAssistantTiming({
     ...message,
-    generatedImages: images,
+    generatedImages,
     imageCount: images.length,
     status: MESSAGE_STATUS.COMPLETE,
     isReasoningStreaming: false,

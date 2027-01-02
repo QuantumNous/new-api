@@ -51,6 +51,7 @@ const MAX_PERSISTED_IMAGE_URL_CHARS = 2048
 const MIN_PREFIX_COLLAPSE_LENGTH = 2000
 const MIN_REPEATED_SECTION_COUNT = 3
 const SECTION_HEADING_LINE_PATTERN = /^#{2,6}\s+\d+\.\s+.+$/gm
+const MAX_SHRINK_ROUNDS = 20
 
 function getUserStorageKey(key: string): string | null {
   // Legacy data has no owner; never assign it to the next signed-in account.
@@ -70,18 +71,121 @@ function readStoredValue(baseKey: string): unknown | null {
   return JSON.parse(saved) as unknown
 }
 
+function estimateStoredMessagesSize(messages: unknown): number {
+  return JSON.stringify({
+    version: STORAGE_VERSION,
+    data: messages,
+  }).length
+}
+
+/**
+ * Shrink the text of a message by the given divisor (2 halves it).
+ * Returns the same object when nothing could be shortened.
+ */
+function shrinkMessageText(message: Message, divisor: number): Message {
+  let changed = false
+
+  const versions = message.versions.map((version) => {
+    const maxLength = Math.floor(version.content.length / divisor)
+    const content = truncateText(version.content, maxLength)
+    if (content === version.content) return version
+    changed = true
+    return { ...version, content }
+  })
+
+  let reasoning = message.reasoning
+  if (reasoning) {
+    const maxLength = Math.floor(reasoning.content.length / divisor)
+    const content = truncateText(reasoning.content, maxLength)
+    if (content !== reasoning.content) {
+      changed = true
+      reasoning = { ...reasoning, content }
+    }
+  }
+
+  if (!changed) return message
+  return reasoning
+    ? { ...message, versions, reasoning }
+    : { ...message, versions }
+}
+
+/**
+ * Fit a parsed message list into the localStorage byte budget while keeping
+ * the newest turns. Oversized payloads used to wipe the whole key; instead we
+ * drop the oldest messages first, then their generated image links, and only
+ * as a last resort shrink the text so the latest message still survives.
+ */
+function fitMessagesIntoStorageBudget(
+  messages: Message[],
+  maxBytes: number
+): Message[] {
+  let fitted = trimMessages(messages)
+
+  // 1. Drop the oldest messages while more than one remains.
+  while (fitted.length > 1 && estimateStoredMessagesSize(fitted) > maxBytes) {
+    fitted = fitted.slice(1)
+  }
+
+  if (estimateStoredMessagesSize(fitted) <= maxBytes) {
+    return fitted
+  }
+
+  // 2. Drop generated image links, oldest message first. They are remote
+  //    links only; the message keeps `imageCount` for the expiry hint.
+  for (let index = 0; index < fitted.length; index++) {
+    if (estimateStoredMessagesSize(fitted) <= maxBytes) break
+    const message = fitted[index]
+    if (!message?.generatedImages?.length) continue
+    const next = [...fitted]
+    next[index] = { ...message, generatedImages: [] }
+    fitted = next
+  }
+
+  if (estimateStoredMessagesSize(fitted) <= maxBytes) {
+    return fitted
+  }
+
+  // 3. Last resort: halve the text of every message until the payload fits.
+  for (let round = 0; round < MAX_SHRINK_ROUNDS; round++) {
+    const next = fitted.map((message) => shrinkMessageText(message, 2))
+    if (next.every((message, index) => message === fitted[index])) {
+      break
+    }
+    fitted = next
+    if (estimateStoredMessagesSize(fitted) <= maxBytes) break
+  }
+
+  return fitted
+}
+
 function readStoredMessagesValue(): unknown | null {
   const key = getUserStorageKey(STORAGE_KEYS.MESSAGES)
   if (!key) return null
   const saved = localStorage.getItem(key)
   if (!saved) return null
 
-  if (saved.length > MAX_STORED_MESSAGES_BYTES) {
+  const parsed = JSON.parse(saved) as unknown
+  if (saved.length <= MAX_STORED_MESSAGES_BYTES) {
+    return parsed
+  }
+
+  // Over-budget payload: trim the oldest data instead of removing the whole
+  // key, then persist the trimmed version so the next load is cheap.
+  const data = unwrapStoredValue(parsed)
+  if (!Array.isArray(data)) {
     localStorage.removeItem(key)
     return null
   }
 
-  return JSON.parse(saved) as unknown
+  const fitted = fitMessagesIntoStorageBudget(
+    data as Message[],
+    MAX_STORED_MESSAGES_BYTES
+  )
+  localStorage.setItem(
+    key,
+    JSON.stringify({ version: STORAGE_VERSION, data: fitted })
+  )
+  return fitted
 }
 
 function unwrapStoredValue(value: unknown): unknown {
@@ -149,8 +253,11 @@ function getMessageSize(message: Message): number {
     0
   )
   const reasoningSize = message.reasoning?.content.length ?? 0
+  const generatedImagesSize = message.generatedImages?.length
+    ? JSON.stringify(message.generatedImages).length
+    : 0
 
-  return versionsSize + reasoningSize
+  return versionsSize + reasoningSize + generatedImagesSize
 }
 
 function truncateText(text: string, maxLength: number): string {
@@ -426,7 +533,13 @@ export function saveMessages(messages: Message[]): void {
     const trimmed = trimMessages(messages)
     const persistable = trimmed.map(sanitizeMessageForSave)
     const parsed = messagesSchema.parse(persistable) as Message[]
-    writeStoredValue(STORAGE_KEYS.MESSAGES, parsed)
+    // Never write more than the reader accepts, otherwise the next load would
+    // have to trim (or, before this guard, drop the whole key).
+    const fitted = fitMessagesIntoStorageBudget(
+      parsed,
+      MAX_STORED_MESSAGES_BYTES
+    )
+    writeStoredValue(STORAGE_KEYS.MESSAGES, fitted)
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to save messages:', error)

@@ -35,6 +35,7 @@ import {
   updateLastAssistantMessage,
 } from '../lib'
 import type { Message, PlaygroundConfig } from '../types'
+import { useModelImageSizes } from './use-model-capabilities'
 
 interface UseImageHandlerOptions {
   config: PlaygroundConfig
@@ -55,6 +56,10 @@ export function useImageHandler({
   const [isRequesting, setIsRequesting] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
   const requestGenerationRef = useRef(0)
+  // Sizes published by the active model: the size sent is resolved against
+  // them so a stored size the model does not offer is never sent, even before
+  // the config-normalizing effect has flushed.
+  const imageSizes = useModelImageSizes(config.model)
 
   useEffect(
     () => () => {
@@ -108,7 +113,7 @@ export function useImageHandler({
         return
       }
 
-      const payload = buildImageGenerationPayload(prompt, config)
+      const payload = buildImageGenerationPayload(prompt, config, imageSizes)
 
       // Reserve the requested image slots so the pending skeletons render.
       onMessageUpdate((prev) => {
@@ -143,9 +148,7 @@ export function useImageHandler({
               message?: string
             }
             const serverMessage =
-              typeof payload?.message === 'string'
-                ? payload.message.trim()
-                : ''
+              typeof payload?.message === 'string' ? payload.message.trim() : ''
 
             if (!Array.isArray(payload?.data)) {
               handleImageError(
@@ -165,7 +168,7 @@ export function useImageHandler({
           onMessageUpdate((prev) => {
             if (generation !== requestGenerationRef.current) return prev
             return updateLastAssistantMessage(prev, (message) =>
-              applyImageGenerationResult(message, images)
+              applyImageGenerationResult(message, images, payload.size)
             )
           })
         } catch (error: unknown) {
@@ -186,7 +189,7 @@ export function useImageHandler({
         }
       })()
     },
-    [config, handleImageError, onMessageUpdate]
+    [config, handleImageError, imageSizes, onMessageUpdate]
   )
 
   // Stop generation

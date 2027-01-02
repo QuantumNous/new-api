@@ -32,6 +32,8 @@ export type PlaygroundMode = 'chat' | 'image'
 export interface GeneratedImage {
   id: string
   url: string
+  /** 请求时的输出尺寸 "WxH"；瓦片据此在图片下载完成前就按真实比例占位 */
+  size?: string
   revisedPrompt?: string
   /** 链接已失效（加载失败）：落盘后不再重复请求，瓦片直接显示过期态 */
   expired?: boolean
@@ -156,6 +158,8 @@ export interface PlaygroundConfig {
   frequency_penalty: number
   presence_penalty: number
   seed: number | null
+  /** Image-mode seed; kept separate so chat seed never leaks into image requests. */
+  image_seed: number | null
   stream: boolean
   mode: PlaygroundMode
   size: string

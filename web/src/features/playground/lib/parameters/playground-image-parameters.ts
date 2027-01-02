@@ -28,12 +28,16 @@ import type { PlaygroundConfig } from '../../types'
  * Count the image generation parameters that differ from their defaults.
  * Drives the badge on the parameter panel button.
  */
-export function getActiveImageParameterCount(config: PlaygroundConfig): number {
+export function getActiveImageParameterCount(
+  config: PlaygroundConfig,
+  defaultSize: string = DEFAULT_CONFIG.size
+): number {
   let count = 0
 
-  if (config.size !== DEFAULT_CONFIG.size) count += 1
+  if (normalizeImageSize(config.size) !== normalizeImageSize(defaultSize))
+    count += 1
   if (config.n !== DEFAULT_CONFIG.n) count += 1
-  if (config.seed !== null) count += 1
+  if (config.image_seed !== null) count += 1
   if (config.negative_prompt.trim() !== '') count += 1
   if (config.prompt_extend) count += 1
   if (config.watermark) count += 1
@@ -63,6 +67,10 @@ export type ImageAspectRatioOption = {
 }
 
 const IMAGE_SIZE_PATTERN = /^([1-9]\d{0,4})x([1-9]\d{0,4})$/
+
+function normalizeImageSize(size: string): string {
+  return size.trim().toLowerCase()
+}
 
 const DEFAULT_ASPECT_RATIO_OPTIONS: readonly ImageAspectRatioOption[] =
   IMAGE_ASPECT_RATIO_OPTIONS.map((option) => ({
@@ -99,8 +107,11 @@ export function parseImageSize(
  * reduced ratio, and unparseable sizes get no chip.
  */
 export function getAspectRatioForSize(size: string): string | null {
+  const normalizedSize = normalizeImageSize(size)
   const option = IMAGE_ASPECT_RATIO_OPTIONS.find((candidate) =>
-    (candidate.sizes as readonly string[]).includes(size)
+    (candidate.sizes as readonly string[]).some(
+      (candidateSize) => normalizeImageSize(candidateSize) === normalizedSize
+    )
   )
   if (option) return option.id
 
@@ -147,5 +158,29 @@ export function resolveSizeForAspectRatio(
   const option = options.find((candidate) => candidate.id === ratioId)
   if (!option || option.sizes.length === 0) return currentSize
 
-  return option.sizes.includes(currentSize) ? currentSize : option.sizes[0]
+  const normalizedCurrent = normalizeImageSize(currentSize)
+  return (
+    option.sizes.find(
+      (candidate) => normalizeImageSize(candidate) === normalizedCurrent
+    ) ?? option.sizes[0]
+  )
+}
+
+/**
+ * Size to actually send for a model. A model only accepts the sizes it
+ * publishes, so a stored size it does not offer falls back to its first entry
+ * instead of sending an invalid value. Without published sizes the stored
+ * value is kept and the built-in presets stay in charge.
+ */
+export function resolveImageSizeForModel(
+  size: string,
+  allowedSizes?: readonly string[]
+): string {
+  if (!allowedSizes?.length) return size
+  const normalizedSize = normalizeImageSize(size)
+  return (
+    allowedSizes.find(
+      (candidate) => normalizeImageSize(candidate) === normalizedSize
+    ) ?? allowedSizes[0]
+  )
 }

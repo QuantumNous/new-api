@@ -924,12 +924,18 @@ export const PromptInputBody = ({
   <div className={cn('contents', className)} {...props} />
 )
 
-export type PromptInputTextareaProps = ComponentProps<typeof InputGroupTextarea>
+export type PromptInputTextareaProps = ComponentProps<
+  typeof InputGroupTextarea
+> & {
+  /** Prevent Enter from submitting the form while leaving the draft editable. */
+  submitDisabled?: boolean
+}
 
 export const PromptInputTextarea = ({
   onChange,
   className,
   placeholder,
+  submitDisabled = false,
   ...props
 }: PromptInputTextareaProps) => {
   const { t } = useTranslation()
@@ -947,6 +953,7 @@ export const PromptInputTextarea = ({
         return
       }
       e.preventDefault()
+      if (submitDisabled) return
       e.currentTarget.form?.requestSubmit()
     }
 

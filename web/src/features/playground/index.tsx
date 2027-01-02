@@ -16,16 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useEffect } from 'react'
+
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundInput } from './components/input/playground-input'
 import { PLAYGROUND_MODES } from './constants'
 import {
   useChatHandler,
   useImageHandler,
+  useModelImageSizes,
   usePlaygroundConversation,
   usePlaygroundOptions,
   usePlaygroundState,
 } from './hooks'
+import { resolveImageSizeForModel } from './lib'
 
 export function Playground() {
   const {
@@ -42,6 +46,21 @@ export function Playground() {
     updateParameterEnabled,
     clearMessages,
   } = usePlaygroundState()
+
+  // Kept here (not inside the parameter panel) so an invalid stored size is
+  // normalized even while the panel is closed. Idempotent: once the size is
+  // one the model publishes, the resolved value equals the stored one.
+  const imageSizes = useModelImageSizes(config.model)
+
+  useEffect(() => {
+    if (config.mode !== PLAYGROUND_MODES.IMAGE) return
+    if (!imageSizes?.length) return
+
+    const resolvedSize = resolveImageSizeForModel(config.size, imageSizes)
+    if (resolvedSize === config.size) return
+
+    updateConfig('size', resolvedSize)
+  }, [config.mode, config.size, imageSizes, updateConfig])
 
   const {
     sendChat,

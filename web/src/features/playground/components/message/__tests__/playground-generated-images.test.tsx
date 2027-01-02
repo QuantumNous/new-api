@@ -39,6 +39,23 @@ function queryTiles() {
   )
 }
 
+function queryAllTiles() {
+  return [...document.querySelectorAll('button')].filter((button) =>
+    button.className.includes('cursor-zoom-in')
+  )
+}
+
+function setNaturalSize(img: HTMLImageElement, width: number, height: number) {
+  Object.defineProperty(img, 'naturalWidth', {
+    configurable: true,
+    value: width,
+  })
+  Object.defineProperty(img, 'naturalHeight', {
+    configurable: true,
+    value: height,
+  })
+}
+
 describe('PlaygroundGeneratedImages', () => {
   // Regression: the grid used to be content sized, so until the remote image
   // bytes arrived the tiles collapsed to a couple of pixels and the finished
@@ -106,8 +123,7 @@ describe('PlaygroundGeneratedImages', () => {
 
     const [tile] = queryTiles()
     const img = tile.querySelector('img') as HTMLImageElement
-    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1472 })
-    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 1140 })
+    setNaturalSize(img, 1472, 1140)
     fireEvent.load(img)
 
     // The square placeholder is dropped so a 4:3 output is not cropped.
@@ -121,6 +137,86 @@ describe('PlaygroundGeneratedImages', () => {
     const [tile] = queryTiles()
     expect(tile.className).toContain('aspect-square')
     expect(tile.style.aspectRatio).toBe('')
+  })
+
+  test('uses the requested size as the initial aspect ratio before load', () => {
+    render(
+      <PlaygroundGeneratedImages
+        images={[
+          {
+            id: 'img-sized',
+            url: 'https://example.com/wide.png',
+            size: '1664x928',
+          },
+        ]}
+      />
+    )
+
+    const [tile] = queryAllTiles()
+    expect(tile.className).not.toContain('aspect-square')
+    expect(Number.parseFloat(tile.style.aspectRatio)).toBeCloseTo(
+      1664 / 928,
+      5
+    )
+  })
+
+  test('ignores an unparseable requested size', () => {
+    render(
+      <PlaygroundGeneratedImages
+        images={[
+          { id: 'img-auto', url: 'https://example.com/auto.png', size: 'auto' },
+        ]}
+      />
+    )
+
+    const [tile] = queryTiles()
+    expect(tile.className).toContain('aspect-square')
+    expect(tile.style.aspectRatio).toBe('')
+  })
+
+  test('lets the loaded natural size override the requested size', () => {
+    render(
+      <PlaygroundGeneratedImages
+        images={[
+          {
+            id: 'img-sized',
+            url: 'https://example.com/wide.png',
+            size: '1664x928',
+          },
+        ]}
+      />
+    )
+
+    const [tile] = queryAllTiles()
+    const img = tile.querySelector('img') as HTMLImageElement
+    setNaturalSize(img, 1024, 1536)
+    fireEvent.load(img)
+
+    expect(Number.parseFloat(tile.style.aspectRatio)).toBeCloseTo(1024 / 1536, 5)
+  })
+
+  test('keeps the requested size when the loaded image reports no dimensions', () => {
+    render(
+      <PlaygroundGeneratedImages
+        images={[
+          {
+            id: 'img-sized',
+            url: 'https://example.com/wide.png',
+            size: '1664x928',
+          },
+        ]}
+      />
+    )
+
+    const [tile] = queryAllTiles()
+    const img = tile.querySelector('img') as HTMLImageElement
+    setNaturalSize(img, 0, 0)
+    fireEvent.load(img)
+
+    expect(Number.parseFloat(tile.style.aspectRatio)).toBeCloseTo(
+      1664 / 928,
+      5
+    )
   })
 
   test('renders a persisted expired link without requesting it again', () => {

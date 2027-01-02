@@ -23,6 +23,10 @@ import { useAuthStore } from '@/stores/auth-store'
 import { STORAGE_KEYS } from '../../../constants'
 import type { Message } from '../../../types'
 import {
+  MAX_STORED_MESSAGES_BYTES,
+  STORAGE_VERSION,
+} from '../storage-schema'
+import {
   clearPlaygroundData,
   loadConfig,
   loadMessages,
@@ -39,6 +43,36 @@ const messages: Message[] = [
     versions: [{ id: 'a-version', content: 'Account A private chat' }],
   },
 ]
+
+function signIn(userId = 1) {
+  useAuthStore.getState().auth.setUser({ id: userId, username: 'A', role: 1 })
+}
+
+function storedMessagesKey(userId = 1): string {
+  return `${STORAGE_KEYS.MESSAGES}:${userId}`
+}
+
+function textMessage(key: string, contentLength: number): Message {
+  return {
+    key,
+    from: 'user',
+    versions: [{ id: `${key}-v1`, content: 'x'.repeat(contentLength) }],
+  }
+}
+
+function imageMessage(key: string, imageCount: number): Message {
+  return {
+    key,
+    from: 'assistant',
+    versions: [{ id: `${key}-v1`, content: '' }],
+    status: 'complete',
+    imageCount,
+    generatedImages: Array.from({ length: imageCount }, (_, index) => ({
+      id: `${key}-img-${index}`,
+      url: `https://cdn.example.com/${'a'.repeat(1900)}-${index}.png`,
+    })),
+  }
+}
 
 beforeEach(() => {
   localStorage.clear()
@@ -121,6 +155,7 @@ test('persists remote generated image links and drops inline data URLs', () => {
         {
           id: 'remote',
           url: 'https://cdn.example.com/a.png',
+          size: '1664x928',
           revisedPrompt: 'a red fox',
         },
         { id: 'inline', url: 'data:image/png;base64,AAAA' },
@@ -131,11 +166,12 @@ test('persists remote generated image links and drops inline data URLs', () => {
 
   const restored = loadMessages()
   expect(restored).toHaveLength(1)
-  // 刷新后链接还在（浏览器重新下载），过期标记也保留
+  // 刷新后链接还在（浏览器重新下载），尺寸与过期标记也保留
   expect(restored?.[0].generatedImages).toEqual([
     {
       id: 'remote',
       url: 'https://cdn.example.com/a.png',
+      size: '1664x928',
       revisedPrompt: 'a red fox',
     },
     { id: 'dead', url: 'https://cdn.example.com/b.png', expired: true },
@@ -160,4 +196,66 @@ test('keeps imageCount when every generated image link is unusable inline', () =
   expect(restored?.[0].generatedImages).toEqual([])
   // imageCount 仍在 → 渲染时走“链接已过期”提示
   expect(restored?.[0].imageCount).toBe(1)
+})
+
+test('trims an oversized stored payload to the newest messages instead of dropping the key', () => {
+  signIn()
+  const oversized = Array.from({ length: 45 }, (_, index) =>
+    textMessage(`old-${index}`, 30_000)
+  )
+  const raw = JSON.stringify({ version: STORAGE_VERSION, data: oversized })
+  expect(raw.length).toBeGreaterThan(MAX_STORED_MESSAGES_BYTES)
+  localStorage.setItem(storedMessagesKey(), raw)
+
+  const restored = loadMessages()
+
+  // Regression: the whole key used to be removed, losing the conversation.
+  expect(restored).not.toBeNull()
+  expect(restored?.length).toBeGreaterThan(0)
+  expect(restored?.at(-1)?.key).toBe('old-44')
+  const persisted = localStorage.getItem(storedMessagesKey())
+  expect(persisted).not.toBeNull()
+  expect((persisted ?? '').length).toBeLessThanOrEqual(
+    MAX_STORED_MESSAGES_BYTES
+  )
+  expect(JSON.parse(persisted ?? '{}').data.at(-1).key).toBe('old-44')
+})
+
+test('counts generated image links toward the loaded content-size budget', () => {
+  signIn()
+  saveMessages([
+    // Small text but ~200 KB of generated image links.
+    imageMessage('with-images', 100),
+    {
+      key: 'newest',
+      from: 'user',
+      versions: [{ id: 'newest-v1', content: 'latest turn' }],
+    },
+  ])
+
+  const restored = loadMessages()
+
+  // The older message is over the per-load content budget once its image
+  // links are counted, so only the newest turn survives.
+  expect(restored?.map((message) => message.key)).toEqual(['newest'])
+})
+
+test('never writes more than the storage budget and keeps the newest messages', () => {
+  signIn()
+  const huge = Array.from({ length: 60 }, (_, index) =>
+    textMessage(`msg-${index}`, 30_000)
+  )
+
+  saveMessages(huge)
+
+  const persisted = localStorage.getItem(storedMessagesKey())
+  expect(persisted).not.toBeNull()
+  expect((persisted ?? '').length).toBeLessThanOrEqual(
+    MAX_STORED_MESSAGES_BYTES
+  )
+  const storedData = JSON.parse(persisted ?? '{}').data as Message[]
+  expect(storedData.length).toBeGreaterThan(0)
+  expect(storedData.length).toBeLessThan(huge.length)
+  expect(storedData.at(-1)?.key).toBe('msg-59')
+  expect(loadMessages()?.at(-1)?.key).toBe('msg-59')
 })

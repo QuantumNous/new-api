@@ -55,6 +55,7 @@ export const DEFAULT_CONFIG: PlaygroundConfig = {
   frequency_penalty: 0,
   presence_penalty: 0,
   seed: null,
+  image_seed: null,
   stream: true,
   mode: 'chat',
   size: '1024x1024',

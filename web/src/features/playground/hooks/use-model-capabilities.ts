@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 
+import { useAuthStore } from '@/stores/auth-store'
+
 import {
   getPlaygroundModelCapabilities,
   type PlaygroundModelCapabilities,
@@ -26,23 +28,40 @@ import {
 const MODEL_CAPABILITIES_STALE_TIME_MS = 5 * 60 * 1000
 
 /**
+ * Degraded capabilities: the feed failed, so callers must not filter by
+ * endpoint type and must keep their built-in image size presets.
+ */
+function createUnavailableCapabilities(): PlaygroundModelCapabilities {
+  return {
+    available: false,
+    endpointTypes: {},
+    imageSizes: {},
+  }
+}
+
+/**
  * Model capability feed shared by model filtering and the image size picker.
- * Failures degrade to `undefined`, so both callers fall back to their
- * built-in defaults.
+ * `undefined` only while the first request is pending; failures resolve to
+ * `available: false` instead of `undefined`, because a resolved `undefined`
+ * makes TanStack Query v5 reject the query with its own English toast and
+ * retries on every mount.
  */
 export function useModelCapabilities():
   | PlaygroundModelCapabilities
   | undefined {
+  const userId = useAuthStore((state) => state.auth.user?.id ?? null)
   const { data } = useQuery({
-    queryKey: ['playground-model-capabilities'],
+    queryKey: ['playground-model-capabilities', userId],
     queryFn: async () => {
       try {
         return await getPlaygroundModelCapabilities()
       } catch {
-        return undefined
+        return createUnavailableCapabilities()
       }
     },
     staleTime: MODEL_CAPABILITIES_STALE_TIME_MS,
+    retry: false,
+    meta: { errorToast: false },
   })
 
   return data

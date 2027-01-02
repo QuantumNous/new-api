@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import { DEFAULT_CONFIG, MESSAGE_STATUS } from '../../../constants'
-import type { Message, PlaygroundConfig } from '../../../types'
+import type {
+  ImageGenerationResponse,
+  Message,
+  PlaygroundConfig,
+} from '../../../types'
 import {
   getActiveImageParameterCount,
   normalizeImageCountValue,
@@ -81,6 +85,43 @@ describe('getGeneratedImages', () => {
     expect(getGeneratedImages({ data: [{}] })).toEqual([])
     expect(getGeneratedImages({ data: [{ url: '   ' }] })).toEqual([])
   })
+
+  test('ignores non-string fields instead of throwing', () => {
+    const malformed = {
+      data: [
+        { url: 42, b64_json: true, revised_prompt: { text: 'nope' } },
+        { b64_json: { nested: true } },
+      ],
+    } as unknown as ImageGenerationResponse
+
+    expect(() => getGeneratedImages(malformed)).not.toThrow()
+    expect(getGeneratedImages(malformed)).toEqual([])
+  })
+
+  test('drops URLs whose protocol is not http(s) or an image data URL', () => {
+    const images = getGeneratedImages({
+      data: [
+        { url: 'javascript:alert(1)' },
+        { url: 'file:///etc/passwd' },
+        { url: 'https://cdn.example.com/ok.png' },
+        { b64_json: 'AAAA' },
+      ],
+    })
+
+    expect(images.map((image) => image.url)).toEqual([
+      'https://cdn.example.com/ok.png',
+      'data:image/png;base64,AAAA',
+    ])
+  })
+
+  test('keeps the b64 suffix next to a dropped url', () => {
+    const images = getGeneratedImages({
+      data: [{ url: 'javascript:alert(1)', b64_json: 'BBBB' }],
+    })
+
+    expect(images).toHaveLength(1)
+    expect(images[0].url).toBe('data:image/png;base64,BBBB')
+  })
 })
 
 describe('getImageGenerationPrompt', () => {
@@ -126,6 +167,23 @@ describe('applyImageGenerationResult', () => {
     expect(result.isReasoningStreaming).toBe(false)
     expect(result.durationMs).toBeGreaterThanOrEqual(0)
   })
+
+  test('records the requested size on every image', () => {
+    const images = [
+      { id: 'i1', url: 'https://cdn.example.com/a.png' },
+      { id: 'i2', url: 'https://cdn.example.com/b.png' },
+    ]
+    const result = applyImageGenerationResult(
+      loadingAssistantMessage({ imageCount: 2 }),
+      images,
+      '1664x928'
+    )
+
+    expect(result.generatedImages).toEqual([
+      { id: 'i1', url: 'https://cdn.example.com/a.png', size: '1664x928' },
+      { id: 'i2', url: 'https://cdn.example.com/b.png', size: '1664x928' },
+    ])
+  })
 })
 
 describe('applyImageGenerationInterrupted', () => {
@@ -160,7 +218,7 @@ describe('buildImageGenerationPayload', () => {
       imageConfig({
         n: 3,
         size: '1328x1328',
-        seed: 42,
+        image_seed: 42,
         negative_prompt: '  blurry  ',
         prompt_extend: true,
         watermark: true,
@@ -180,6 +238,15 @@ describe('buildImageGenerationPayload', () => {
     })
   })
 
+  test('does not leak the chat seed into an image request', () => {
+    const payload = buildImageGenerationPayload(
+      'a red fox',
+      imageConfig({ seed: 42, image_seed: null })
+    )
+
+    expect(payload).not.toHaveProperty('seed')
+  })
+
   test('omits a blank negative prompt', () => {
     const payload = buildImageGenerationPayload(
       'a red fox',
@@ -187,6 +254,26 @@ describe('buildImageGenerationPayload', () => {
     )
 
     expect(payload).not.toHaveProperty('negative_prompt')
+  })
+
+  test('resolves the size against the sizes the model publishes', () => {
+    const payload = buildImageGenerationPayload(
+      'a red fox',
+      imageConfig({ size: '1664x928' }),
+      ['1536x1024', '1024x1024']
+    )
+
+    expect(payload.size).toBe('1536x1024')
+  })
+
+  test('keeps the stored size when it is one the model publishes', () => {
+    const payload = buildImageGenerationPayload(
+      'a red fox',
+      imageConfig({ size: '1024x1024' }),
+      ['1536x1024', '1024x1024']
+    )
+
+    expect(payload.size).toBe('1024x1024')
   })
 })
 
@@ -198,7 +285,7 @@ describe('image parameter helpers', () => {
         imageConfig({
           size: '1328x1328',
           n: 2,
-          seed: 7,
+          image_seed: 7,
           negative_prompt: 'blurry',
           prompt_extend: true,
           watermark: true,

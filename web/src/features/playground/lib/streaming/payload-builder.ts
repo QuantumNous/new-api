@@ -24,6 +24,7 @@ import type {
   ParameterEnabled,
 } from '../../types'
 import { formatMessageForAPI, isValidMessage } from '../message/message-utils'
+import { resolveImageSizeForModel } from '../parameters/playground-image-parameters'
 
 /**
  * Build API request payload from messages and config
@@ -76,21 +77,25 @@ export function buildChatCompletionPayload(
  * Build an image generation payload.
  * model/group/prompt/n/size are always sent; optional fields are only sent
  * when they carry a non-default value so upstream whitelists stay happy.
+ * When the model publishes its own sizes, the size is resolved against them
+ * so a stored size the model does not offer is never sent (for example before
+ * the config-normalizing effect has flushed).
  */
 export function buildImageGenerationPayload(
   prompt: string,
-  config: PlaygroundConfig
+  config: PlaygroundConfig,
+  allowedSizes?: readonly string[]
 ): ImageGenerationRequest {
   const payload: ImageGenerationRequest = {
     model: config.model,
     group: config.group,
     prompt,
     n: config.n,
-    size: config.size,
+    size: resolveImageSizeForModel(config.size, allowedSizes),
   }
 
-  if (config.seed !== null) {
-    payload.seed = config.seed
+  if (config.image_seed !== null) {
+    payload.seed = config.image_seed
   }
 
   const negativePrompt = config.negative_prompt.trim()

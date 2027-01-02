@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -94,6 +94,7 @@ export function PlaygroundInput({
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
+  const lastSubmittedTextRef = useRef('')
   const isImageMode = config.mode === PLAYGROUND_MODES.IMAGE
   const showImageModelHint =
     isImageMode && !isModelLoading && models.length === 0
@@ -109,8 +110,18 @@ export function PlaygroundInput({
 
     if (submittableText === null) return
 
+    lastSubmittedTextRef.current = submittableText
     onSubmit(submittableText, images)
     setText('')
+  }
+
+  const handleStop = () => {
+    // Do not overwrite a newer draft the user typed while the image request
+    // was in flight.
+    if (text === '' && lastSubmittedTextRef.current) {
+      setText(lastSubmittedTextRef.current)
+    }
+    onStop?.()
   }
 
   return (
@@ -146,8 +157,9 @@ export function PlaygroundInput({
           autoCapitalize='off'
           spellCheck={false}
           className='min-h-20 px-5 pt-4 pb-3 leading-7 md:min-h-24 md:text-base'
-          disabled={disabled}
+          disabled={disabled && !isImageMode}
           onChange={(event) => setText(event.target.value)}
+          submitDisabled={Boolean(disabled)}
           placeholder={
             isImageMode
               ? t('Describe the image you want to generate')
@@ -168,7 +180,7 @@ export function PlaygroundInput({
             modelValue={modelValue}
             onGroupChange={onGroupChange}
             onModelChange={onModelChange}
-            onStop={onStop}
+            onStop={handleStop}
             text={text}
             tools={
               <PlaygroundInputTools

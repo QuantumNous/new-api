@@ -44,7 +44,8 @@ import {
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 
-import { PLAYGROUND_MODES } from '../../constants'
+import { DEFAULT_CONFIG, PLAYGROUND_MODES } from '../../constants'
+import { useModelImageSizes } from '../../hooks/use-model-capabilities'
 import { getActiveImageParameterCount } from '../../lib/parameters/playground-image-parameters'
 import {
   getParameterControlValueText,
@@ -54,7 +55,6 @@ import {
   type PlaygroundParameterKey,
 } from '../../lib/parameters/playground-parameters'
 import type { ParameterEnabled, PlaygroundConfig } from '../../types'
-import { useModelImageSizes } from '../../hooks/use-model-capabilities'
 import { PlaygroundImageParameterContent } from './playground-image-parameter-content'
 
 type PlaygroundParameterPanelProps = {
@@ -206,7 +206,10 @@ export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
   // Sizes published by /api/pricing for the active model (undefined → presets).
   const modelImageSizes = useModelImageSizes(props.config.model)
   const activeCount = isImageMode
-    ? getActiveImageParameterCount(props.config)
+    ? getActiveImageParameterCount(
+        props.config,
+        modelImageSizes?.[0] ?? DEFAULT_CONFIG.size
+      )
     : PLAYGROUND_PARAMETER_CONTROLS.filter(
         (control) => props.parameterEnabled[control.key]
       ).length

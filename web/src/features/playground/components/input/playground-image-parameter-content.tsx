@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
@@ -84,13 +84,9 @@ export function PlaygroundImageParameterContent({
   )
   const ratioOptions = useMemo(() => getImageAspectRatioOptions(sizes), [sizes])
 
-  // A model only accepts the sizes it publishes: move a stored size that it
-  // does not offer to its first entry instead of sending an invalid value.
-  useEffect(() => {
-    if (!sizeOptions?.length) return
-    if (sizeOptions.includes(config.size)) return
-    onConfigChange('size', sizeOptions[0])
-  }, [sizeOptions, config.size, onConfigChange])
+  // Normalizing a stored size that the model does not publish lives in the
+  // always-mounted Playground root: this panel is only rendered while open,
+  // so an effect here would leave an invalid size behind on the first send.
 
   return (
     <div
@@ -138,7 +134,11 @@ export function PlaygroundImageParameterContent({
                 onClick={() =>
                   onConfigChange(
                     'size',
-                    resolveSizeForAspectRatio(option.id, config.size, ratioOptions)
+                    resolveSizeForAspectRatio(
+                      option.id,
+                      config.size,
+                      ratioOptions
+                    )
                   )
                 }
                 title={option.sizes.join(' / ')}
@@ -217,7 +217,9 @@ export function PlaygroundImageParameterContent({
               className='h-5 max-w-24 shrink-0 px-1.5 font-mono text-[11px]'
               variant='outline'
             >
-              {config.seed === null ? t('Not set') : String(config.seed)}
+              {config.image_seed === null
+                ? t('Not set')
+                : String(config.image_seed)}
             </Badge>
           </div>
           <p className={DESCRIPTION_CLASS}>
@@ -232,13 +234,13 @@ export function PlaygroundImageParameterContent({
           min={0}
           onChange={(event) =>
             onConfigChange(
-              'seed',
+              'image_seed',
               normalizeParameterNumberValue('seed', event.target.value)
             )
           }
           step={1}
           type='number'
-          value={config.seed ?? ''}
+          value={config.image_seed ?? ''}
         />
       </div>
 

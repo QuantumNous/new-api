@@ -19,13 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import {
+  DEFAULT_CONFIG,
   IMAGE_ASPECT_RATIO_OPTIONS,
   IMAGE_SIZE_OPTIONS,
 } from '../../../constants'
 import {
+  getActiveImageParameterCount,
   getAspectRatioForSize,
   getImageAspectRatioOptions,
   parseImageSize,
+  resolveImageSizeForModel,
   resolveSizeForAspectRatio,
 } from '../playground-image-parameters'
 
@@ -37,6 +40,11 @@ describe('getAspectRatioForSize', () => {
     expect(getAspectRatioForSize('928x1664')).toBe('9:16')
     expect(getAspectRatioForSize('1472x1140')).toBe('4:3')
     expect(getAspectRatioForSize('1140x1472')).toBe('3:4')
+  })
+
+  test('normalizes casing and whitespace before matching a preset', () => {
+    expect(getAspectRatioForSize(' 1664X928 ')).toBe('16:9')
+    expect(getAspectRatioForSize('1024X1024')).toBe('1:1')
   })
 
   test('derives the exact ratio for sizes outside the preset list', () => {
@@ -145,5 +153,47 @@ describe('resolveSizeForAspectRatio', () => {
       expect(ratio).not.toBeNull()
       expect(resolveSizeForAspectRatio(ratio as string, '0x0')).not.toBe('0x0')
     }
+  })
+})
+
+describe('resolveImageSizeForModel', () => {
+  const allowedSizes = ['1536x1024', '1024x1536', '1024x1024'] as const
+
+  test('keeps a size the model publishes', () => {
+    expect(resolveImageSizeForModel('1024x1536', allowedSizes)).toBe(
+      '1024x1536'
+    )
+    expect(resolveImageSizeForModel('1024X1536', allowedSizes)).toBe(
+      '1024x1536'
+    )
+  })
+
+  test('falls back to the first published size for an unsupported size', () => {
+    expect(resolveImageSizeForModel('1664x928', allowedSizes)).toBe('1536x1024')
+  })
+
+  test('keeps the stored size when the model publishes no sizes', () => {
+    expect(resolveImageSizeForModel('1664x928', undefined)).toBe('1664x928')
+    expect(resolveImageSizeForModel('1664x928', [])).toBe('1664x928')
+  })
+})
+
+describe('getActiveImageParameterCount', () => {
+  test('does not count a normalized model-default size as changed', () => {
+    expect(
+      getActiveImageParameterCount(
+        { ...DEFAULT_CONFIG, size: '1536x1024' },
+        '1536x1024'
+      )
+    ).toBe(0)
+  })
+
+  test('counts an explicit image seed but ignores the chat seed', () => {
+    expect(
+      getActiveImageParameterCount({ ...DEFAULT_CONFIG, seed: 42 })
+    ).toBe(0)
+    expect(
+      getActiveImageParameterCount({ ...DEFAULT_CONFIG, image_seed: 42 })
+    ).toBe(1)
   })
 })

@@ -17,24 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -49,13 +31,13 @@ import {
   getOptionLoadErrorMessage,
   shouldClearModelForGroup,
 } from '../lib'
-import { useModelCapabilities } from './use-model-capabilities'
 import type {
   GroupOption,
   ModelOption,
   PlaygroundConfig,
   PlaygroundMode,
 } from '../types'
+import { useModelCapabilities } from './use-model-capabilities'
 
 type UsePlaygroundOptionsParams = {
   currentGroup: string
@@ -79,9 +61,10 @@ export function usePlaygroundOptions({
 }: UsePlaygroundOptionsParams) {
   const { t } = useTranslation()
 
-  // Endpoint capability map used to split chat vs image models.
-  // Failures degrade to `undefined` so filtering turns itself off.
-  const endpointTypes = useModelCapabilities()?.endpointTypes
+  // Capability feed used to split chat vs image models and to publish image
+  // sizes. `undefined` while loading keeps every model; `available: false`
+  // degrades to a local image-name heuristic instead of filtering to zero.
+  const capabilities = useModelCapabilities()
 
   const {
     data: modelsData,
@@ -131,11 +114,7 @@ export function usePlaygroundOptions({
   useEffect(() => {
     if (!modelsData) return
 
-    const modeModels = filterModelsByMode(
-      modelsData,
-      endpointTypes,
-      currentMode
-    )
+    const modeModels = filterModelsByMode(modelsData, capabilities, currentMode)
     setModels(modeModels)
     const fallback = getModelFallback(modeModels, currentModel)
 
@@ -149,7 +128,7 @@ export function usePlaygroundOptions({
     }
   }, [
     modelsData,
-    endpointTypes,
+    capabilities,
     currentMode,
     currentModel,
     setModels,

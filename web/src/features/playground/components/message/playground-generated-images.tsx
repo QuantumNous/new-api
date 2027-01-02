@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 
+import { parseImageSize } from '../../lib'
 import type { GeneratedImage } from '../../types'
 
 type PlaygroundGeneratedImagesProps = {
@@ -39,6 +40,13 @@ type PlaygroundGeneratedImagesProps = {
 
 type ImageTileStatus = 'loading' | 'loaded' | 'expired'
 
+function getInitialAspectRatio(image: GeneratedImage): number | null {
+  if (!image.size) return null
+  const parsed = parseImageSize(image.size)
+  if (!parsed) return null
+  return parsed.width / parsed.height
+}
+
 /**
  * One generated image tile.
  *
@@ -47,10 +55,10 @@ type ImageTileStatus = 'loading' | 'loaded' | 'expired'
  * size, and a content-sized grid would collapse the tile to a few pixels — the
  * image would look like it never rendered even though the generation succeeded.
  *
- * The placeholder is square, but once the image loads the tile adopts its real
- * aspect ratio (`naturalWidth / naturalHeight`) so a 4:3 or 9:16 output shows
- * as such in the conversation instead of being cropped to a square — the
- * square box is only a loading skeleton.
+ * The tile adopts the requested size's aspect ratio immediately when the
+ * request recorded one, and otherwise falls back to a square placeholder until
+ * the bytes arrive; once loaded it uses the real `naturalWidth / naturalHeight`
+ * so a 4:3 or 9:16 output shows as such in the conversation.
  *
  * The bytes are fetched on render; when the link no longer resolves the tile
  * flips to the expired state and the message records the dead link so the next
@@ -70,8 +78,10 @@ function GeneratedImageTile({
     image.expired ? 'expired' : 'loading'
   )
   const isExpired = image.expired === true || status === 'expired'
-  // Null until the bytes arrive: the square box is only the loading placeholder.
-  const [aspectRatio, setAspectRatio] = useState<number | null>(null)
+  // Falls back to null (square placeholder) when the request size is unknown.
+  const [aspectRatio, setAspectRatio] = useState<number | null>(() =>
+    getInitialAspectRatio(image)
+  )
 
   return (
     <button
@@ -160,6 +170,7 @@ export function PlaygroundGeneratedImages({
               <img
                 alt={previewImage.revisedPrompt ?? t('Generated image')}
                 className='bg-muted max-h-[70vh] w-full rounded-lg object-contain'
+                onError={() => setPreviewImage(null)}
                 src={previewImage.url}
               />
               <DialogFooter>

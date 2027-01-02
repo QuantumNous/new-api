@@ -63,11 +63,22 @@ export async function sendImageGeneration(
  * `endpointTypes` drives chat/image model filtering; `imageSizes` lists the
  * concrete "<width>x<height>" outputs a model accepts, so the playground can
  * build its size picker from model metadata instead of a global preset list.
- * Any failure degrades to empty maps so callers keep their built-in defaults.
+ * `available` records whether the feed actually answered: when it did not,
+ * callers fall back to local heuristics (and `endpointTypes` stays empty so
+ * nothing is filtered by capability).
  */
 export type PlaygroundModelCapabilities = {
+  available: boolean
   endpointTypes: Record<string, string[]>
   imageSizes: Record<string, string[]>
+}
+
+function createUnavailableCapabilities(): PlaygroundModelCapabilities {
+  return {
+    available: false,
+    endpointTypes: {},
+    imageSizes: {},
+  }
 }
 
 function toStringList(value: unknown): string[] {
@@ -76,10 +87,6 @@ function toStringList(value: unknown): string[] {
 }
 
 export async function getPlaygroundModelCapabilities(): Promise<PlaygroundModelCapabilities> {
-  const capabilities: PlaygroundModelCapabilities = {
-    endpointTypes: {},
-    imageSizes: {},
-  }
   const res = await api.get(API_ENDPOINTS.PRICING, {
     skipErrorHandler: true,
   })
@@ -92,8 +99,16 @@ export async function getPlaygroundModelCapabilities(): Promise<PlaygroundModelC
     }>
   }
 
+  // A malformed/unsuccessful answer is not proof that no model is capable:
+  // mark the feed unavailable so callers degrade instead of filtering to zero.
   if (!payload?.success || !Array.isArray(payload.data)) {
-    return capabilities
+    return createUnavailableCapabilities()
+  }
+
+  const capabilities: PlaygroundModelCapabilities = {
+    available: true,
+    endpointTypes: {},
+    imageSizes: {},
   }
 
   for (const model of payload.data) {

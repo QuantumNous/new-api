@@ -92,6 +92,16 @@ describe('PlaygroundImageParameterContent aspect ratio control', () => {
   })
 })
 
+describe('PlaygroundImageParameterContent seed control', () => {
+  test('edits only the image seed', () => {
+    const { onConfigChange } = renderPanel()
+
+    fireEvent.change(screen.getByLabelText('Seed'), { target: { value: '7' } })
+
+    expect(onConfigChange).toHaveBeenCalledWith('image_seed', 7)
+  })
+})
+
 describe('PlaygroundImageParameterContent model-published sizes', () => {
   const modelSizes = ['1536x1024', '1024x1536', '1024x1024'] as const
 
@@ -110,10 +120,13 @@ describe('PlaygroundImageParameterContent model-published sizes', () => {
     expect(onConfigChange).toHaveBeenCalledWith('size', '1536x1024')
   })
 
-  test('moves an unsupported stored size to the first model size', () => {
+  test('does not rewrite an unsupported stored size on its own', () => {
+    // Normalizing the stored size against the model list lives in the
+    // always-mounted Playground root, so this panel (only rendered while the
+    // parameter panel is open) must not fire a config update merely by mounting.
     const { onConfigChange } = renderPanel({ size: '1664x928' }, modelSizes)
 
-    expect(onConfigChange).toHaveBeenCalledWith('size', '1536x1024')
+    expect(onConfigChange).not.toHaveBeenCalled()
   })
 
   test('keeps the stored size when the model publishes it', () => {

@@ -33,6 +33,7 @@ export const playgroundConfigSchema = z.object({
   frequency_penalty: z.number().optional(),
   presence_penalty: z.number().optional(),
   seed: z.number().nullable().optional(),
+  image_seed: z.number().nullable().optional(),
   stream: z.boolean().optional(),
   mode: z.enum(['chat', 'image']).optional(),
   size: z.string().optional(),
@@ -80,6 +81,7 @@ const reasoningSchema = z.object({
 const generatedImageSchema = z.object({
   id: z.string(),
   url: z.string(),
+  size: z.string().optional(),
   revisedPrompt: z.string().optional(),
   expired: z.boolean().optional(),
 })
