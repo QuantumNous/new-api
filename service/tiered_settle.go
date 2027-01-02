@@ -51,34 +51,19 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 
 	img := float64(usage.PromptTokensDetails.ImageTokens)
 	imgCR := float64(0)
-	if usedVars["img_cr"] && !isClaudeUsageSemantic {
-		details := usage.PromptTokensDetails.CachedTokensDetails
-		if details != nil && details.ImageTokens != nil {
-			cachedImage := *details.ImageTokens
-			cached := usage.PromptTokensDetails.CachedTokens
-			image := usage.PromptTokensDetails.ImageTokens
-			valid := cachedImage >= 0 && cached >= cachedImage && image >= cachedImage &&
-				cached <= usage.PromptTokens && image <= usage.PromptTokens-(cached-cachedImage)
-			if valid {
-				remaining := cached - cachedImage
-				for _, count := range []*int{details.TextTokens, details.AudioTokens} {
-					if count == nil {
-						continue
-					}
-					if *count < 0 || *count > remaining {
-						valid = false
-						break
-					}
-					remaining -= *count
-				}
-			}
-			if valid {
-				imgCR = float64(cachedImage)
-				cr -= imgCR
-				img -= imgCR
-			} else {
-				common.SysError(common.LogText("invalid image cache token breakdown; using aggregate cache billing"))
-			}
+	separateImageAndCache := usedVars["img"] && usedVars["cr"]
+	if !isClaudeUsageSemantic && (separateImageAndCache || usedVars["img_cr"]) {
+		overlap, exact := imageCacheOverlap(usage)
+		if usedVars["img_cr"] && exact {
+			imgCR = float64(overlap)
+			cr -= imgCR
+			img -= imgCR
+		} else if separateImageAndCache {
+			// The cache price already covers the overlapping image tokens.
+			img -= float64(overlap)
+		}
+		if details := usage.PromptTokensDetails.CachedTokensDetails; !exact && details != nil && details.ImageTokens != nil {
+			common.SysError(common.LogText("invalid image cache token breakdown; using aggregate cache billing"))
 		}
 	}
 	ai := float64(usage.PromptTokensDetails.AudioTokens)
@@ -134,9 +119,6 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 			p -= cc1h
 		}
 		if usedVars["img"] {
-			if usedVars["cr"] && imgCR == 0 {
-				img = float64(imageTokensAfterCacheRead(usage))
-			}
 			p -= img
 		}
 		if usedVars["img_cr"] {

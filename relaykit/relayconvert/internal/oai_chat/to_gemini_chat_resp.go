@@ -60,16 +60,7 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 	geminiResponse := &dto.GeminiChatResponse{
 		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
 		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:        openAIResponse.PromptTokens,
-			CandidatesTokenCount:    openAIResponse.CompletionTokens,
-			TotalTokenCount:         totalTokens,
-			CachedContentTokenCount: geminiCachedContentTokenCount(&openAIResponse.Usage),
-			BillingUsage:            openAIBillingUsageFromUsage(&openAIResponse.Usage),
-		},
-	}
-	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(&openAIResponse.Usage); ok {
-		geminiResponse.UsageMetadata = metadata
+		UsageMetadata:    geminiUsageFromOpenAI(&openAIResponse.Usage, totalTokens),
 	}
 
 	for _, choice := range openAIResponse.Choices {
@@ -146,30 +137,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 		return nil
 	}
 
-	estimatePromptTokens := 0
-	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
-	}
-	geminiResponse := &dto.GeminiChatResponse{
-		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
-		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:     estimatePromptTokens,
-			CandidatesTokenCount: 0, // 流式响应中可能没有完整的 usage 信息
-			TotalTokenCount:      estimatePromptTokens,
-		},
-	}
-
-	if openAIResponse.Usage != nil {
-		geminiResponse.UsageMetadata.PromptTokenCount = openAIResponse.Usage.PromptTokens
-		geminiResponse.UsageMetadata.CandidatesTokenCount = openAIResponse.Usage.CompletionTokens
-		geminiResponse.UsageMetadata.TotalTokenCount = openAIResponse.Usage.TotalTokens
-		geminiResponse.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(openAIResponse.Usage)
-		geminiResponse.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(openAIResponse.Usage)
-		if metadata, ok := geminiBillingMetadataFromOpenAIUsage(openAIResponse.Usage); ok {
-			geminiResponse.UsageMetadata = metadata
-		}
-	}
+	geminiResponse := newGeminiStreamResponse(make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)), openAIResponse.Usage, info)
 
 	for _, choice := range openAIResponse.Choices {
 		candidate := dto.GeminiChatCandidate{
@@ -513,14 +481,7 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 	if usage == nil {
 		return response
 	}
-	response.UsageMetadata.PromptTokenCount = usage.PromptTokens
-	response.UsageMetadata.CandidatesTokenCount = usage.CompletionTokens
-	response.UsageMetadata.TotalTokenCount = usage.TotalTokens
-	response.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(usage)
-	response.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(usage)
-	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(usage); ok {
-		response.UsageMetadata = metadata
-	}
+	response.UsageMetadata = geminiUsageFromOpenAI(usage, usage.TotalTokens)
 	return response
 }
 
@@ -565,33 +526,24 @@ func geminiFinishReason(finishReason string) string {
 	}
 }
 
-func geminiBillingMetadataFromOpenAIUsage(usage *dto.Usage) (dto.GeminiUsageMetadata, bool) {
-	if usage == nil || usage.BillingUsage == nil || usage.BillingUsage.GeminiUsageMetadata == nil {
-		return dto.GeminiUsageMetadata{}, false
+func geminiUsageFromOpenAI(usage *dto.Usage, total int) dto.GeminiUsageMetadata {
+	billing := dto.CloneBillingUsage(usage.BillingUsage)
+	if billing != nil && billing.GeminiUsageMetadata != nil &&
+		(billing.Source == dto.BillingUsageSourceGeminiChat || billing.Semantic == dto.BillingUsageSemanticGemini) {
+		// Restore the native usage and keep an independent snapshot for the next hop.
+		metadata := *billing.GeminiUsageMetadata
+		metadata.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
+		return metadata
 	}
-	if usage.BillingUsage.Source != dto.BillingUsageSourceGeminiChat && usage.BillingUsage.Semantic != dto.BillingUsageSemanticGemini {
-		return dto.GeminiUsageMetadata{}, false
+	if billing == nil {
+		billing = dto.NewOpenAIChatBillingUsage(usage)
 	}
-	billingUsage := dto.CloneBillingUsage(usage.BillingUsage)
-	if billingUsage == nil || billingUsage.GeminiUsageMetadata == nil {
-		return dto.GeminiUsageMetadata{}, false
+	metadata := dto.GeminiUsageMetadata{
+		PromptTokenCount:     usage.PromptTokens,
+		CandidatesTokenCount: usage.CompletionTokens,
+		TotalTokenCount:      total,
+		BillingUsage:         billing,
 	}
-	metadata := *billingUsage.GeminiUsageMetadata
-	// Restore the sidecar marker on the restored native payload so the next
-	// hop keeps settling on the original dialect (including Estimated).
-	metadata.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
-	return metadata, true
-}
-
-func openAIBillingUsageFromUsage(usage *dto.Usage) *dto.BillingUsage {
-	if usage == nil {
-		return nil
-	}
-	// An existing sidecar snapshots the original provider usage; carry it
-	// across this bridge unchanged regardless of its dialect. Only synthesize
-	// an OpenAI snapshot when no sidecar exists yet.
-	if existingBillingUsage := dto.CloneBillingUsage(usage.BillingUsage); existingBillingUsage != nil {
-		return existingBillingUsage
-	}
-	return dto.NewOpenAIChatBillingUsage(usage)
+	metadata.SetPromptUsage(usage)
+	return metadata
 }

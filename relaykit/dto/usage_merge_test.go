@@ -77,7 +77,7 @@ func TestGeminiModalityKeysSettleConsistentlyAndDuplicateEntriesSum(t *testing.T
 	// replaces the earlier value.
 	mergedDetails := mergeGeminiTokenDetails(
 		[]GeminiPromptTokensDetails{{Modality: "AUDIO", TokenCount: 10}},
-		[]GeminiPromptTokensDetails{{Modality: "audio", TokenCount: 15}},
+		[]GeminiPromptTokensDetails{{Modality: "audio", TokenCount: 15}}, false,
 	)
 	assert.Equal(t, []GeminiPromptTokensDetails{{Modality: "audio", TokenCount: 15}}, mergedDetails)
 
@@ -99,6 +99,30 @@ func TestGeminiModalityKeysSettleConsistentlyAndDuplicateEntriesSum(t *testing.T
 	require.True(t, ok)
 	assert.Equal(t, 25, decodedUsage.PromptTokensDetails.AudioTokens)
 	assert.Equal(t, 25, streamUsage.PromptTokensDetails.AudioTokens)
+}
+
+func TestGeminiCacheDetailsPreserveExplicitZero(t *testing.T) {
+	frame := &GeminiUsageMetadata{
+		PromptTokenCount: 1000, CachedContentTokenCount: 600,
+		CacheTokensDetails: []GeminiPromptTokensDetails{{"IMAGE", 100}, {"image", 200}, {"TEXT", 300}},
+	}
+	merged := MergeGeminiUsageMetadataNonZero(frame, frame)
+	frame.CacheTokensDetails[0].TokenCount = 1
+	hits := merged.InputTokenDetails(1000).CachedTokensDetails
+	require.NotNil(t, hits)
+	assert.Equal(t, kitutil.GetPointer(300), hits.ImageTokens)
+
+	merged = MergeGeminiUsageMetadataNonZero(merged, &GeminiUsageMetadata{
+		CacheTokensDetails: []GeminiPromptTokensDetails{{"IMAGE", 0}},
+	})
+	details := merged.InputTokenDetails(1000).CachedTokensDetails
+	require.NotNil(t, details)
+	assert.Equal(t, kitutil.GetPointer(0), details.ImageTokens)
+	assert.Equal(t, kitutil.GetPointer(300), details.TextTokens)
+	assert.Nil(t, details.AudioTokens)
+
+	merged.CacheTokensDetails = []GeminiPromptTokensDetails{{"IMAGE", 500}, {"TEXT", 200}}
+	assert.Nil(t, merged.InputTokenDetails(1000).CachedTokensDetails, "modalities exceed total cache reads")
 }
 
 func TestMergeGeminiUsageMetadataStreamDetailsAreCumulativeSnapshots(t *testing.T) {

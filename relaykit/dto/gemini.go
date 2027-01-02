@@ -611,6 +611,7 @@ type GeminiUsageMetadata struct {
 	TotalTokenCount            int                         `json:"totalTokenCount"`
 	ThoughtsTokenCount         int                         `json:"thoughtsTokenCount"`
 	CachedContentTokenCount    int                         `json:"cachedContentTokenCount"`
+	CacheTokensDetails         []GeminiPromptTokensDetails `json:"cacheTokensDetails,omitempty"`
 	PromptTokensDetails        []GeminiPromptTokensDetails `json:"promptTokensDetails"`
 	ToolUsePromptTokensDetails []GeminiPromptTokensDetails `json:"toolUsePromptTokensDetails"`
 	CandidatesTokensDetails    []GeminiPromptTokensDetails `json:"candidatesTokensDetails"`
@@ -620,6 +621,67 @@ type GeminiUsageMetadata struct {
 type GeminiPromptTokensDetails struct {
 	Modality   string `json:"modality"`
 	TokenCount int    `json:"tokenCount"`
+}
+
+// cachedTokenDetails preserves a reported zero and leaves absent modalities unset.
+func (m *GeminiUsageMetadata) cachedTokenDetails() *CachedTokenDetails {
+	if len(m.CacheTokensDetails) == 0 {
+		return nil
+	}
+	var details CachedTokenDetails
+	var text, image, audio int
+	remaining := m.CachedContentTokenCount
+	for _, part := range m.CacheTokensDetails {
+		// Bound the sum before adding repeated entries for a modality.
+		if part.TokenCount < 0 || part.TokenCount > remaining {
+			return nil
+		}
+		remaining -= part.TokenCount
+		switch normalizeGeminiModality(part.Modality) {
+		case "TEXT":
+			text += part.TokenCount
+			details.TextTokens = &text
+		case "IMAGE":
+			image += part.TokenCount
+			details.ImageTokens = &image
+		case "AUDIO":
+			audio += part.TokenCount
+			details.AudioTokens = &audio
+		}
+	}
+	return &details
+}
+
+// SetPromptUsage maps Chat and Responses input details to Gemini modality counts.
+func (m *GeminiUsageMetadata) SetPromptUsage(usage *Usage) {
+	input := usage.PromptTokensDetails
+	if usage.InputTokensDetails != nil {
+		input = *usage.InputTokensDetails
+		mergeInputTokenDetails(&input, usage.PromptTokensDetails)
+	}
+	m.CachedContentTokenCount = input.CachedTokens
+	m.PromptTokensDetails = nil
+	m.CacheTokensDetails = nil
+	cached := input.CachedTokensDetails
+	if cached == nil {
+		cached = &CachedTokenDetails{}
+	}
+	for _, part := range []struct {
+		modality string
+		total    int
+		hits     *int
+	}{
+		{"TEXT", input.TextTokens, cached.TextTokens},
+		{"IMAGE", input.ImageTokens, cached.ImageTokens},
+		{"AUDIO", input.AudioTokens, cached.AudioTokens},
+	} {
+		if part.total > 0 {
+			m.PromptTokensDetails = append(m.PromptTokensDetails, GeminiPromptTokensDetails{part.modality, part.total})
+		}
+		if part.hits != nil {
+			m.CacheTokensDetails = append(m.CacheTokensDetails, GeminiPromptTokensDetails{part.modality, *part.hits})
+		}
+	}
 }
 
 // Imagen related structs

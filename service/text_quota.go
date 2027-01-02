@@ -91,15 +91,35 @@ func cacheWriteTokensTotal(summary textQuotaSummary) int {
 	return summary.CacheCreationTokens
 }
 
-// imageTokensAfterCacheRead bounds the separate image charge when both counts
-// are part of the prompt. The cache may contain text, so remove only the
-// overlap forced by the prompt total. Keep inconsistent upstream counts as-is.
-func imageTokensAfterCacheRead(usage *dto.Usage) int {
-	cached, images := usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.ImageTokens
-	if cached <= 0 || cached > usage.PromptTokens || images > usage.PromptTokens {
-		return images
+// imageCacheOverlap returns cached image tokens and whether the upstream
+// reported a valid split. Without it only the overlap forced by the prompt
+// total is known. An inferred overlap never gets a separate img_cr price.
+func imageCacheOverlap(usage *dto.Usage) (int, bool) {
+	d := usage.PromptTokensDetails
+	cached, images := d.CachedTokens, d.ImageTokens
+	if cached < 0 || images < 0 || cached > usage.PromptTokens || images > usage.PromptTokens {
+		return 0, false
 	}
-	return min(images, usage.PromptTokens-cached)
+	minimum := max(0, images-(usage.PromptTokens-cached))
+	details := d.CachedTokensDetails
+	if details == nil || details.ImageTokens == nil {
+		return minimum, false
+	}
+	reported := *details.ImageTokens
+	if reported < minimum || reported > min(images, cached) {
+		return minimum, false
+	}
+	remaining := cached - reported
+	for _, count := range []*int{details.TextTokens, details.AudioTokens} {
+		if count == nil {
+			continue
+		}
+		if *count < 0 || *count > remaining {
+			return minimum, false
+		}
+		remaining -= *count
+	}
+	return reported, true
 }
 
 func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) bool {
@@ -346,7 +366,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		if summary.ImageTokens != 0 {
 			images := summary.ImageTokens
 			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
-				images = imageTokensAfterCacheRead(usage)
+				overlap, _ := imageCacheOverlap(usage)
+				images -= overlap
 			}
 			dImageTokens := decimal.NewFromInt(int64(images))
 			baseTokens = baseTokens.Sub(dImageTokens)

@@ -12,6 +12,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGeminiImageCacheUsage(t *testing.T) {
+	var frame dto.GeminiUsageMetadata
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+		"promptTokenCount":1000,"cachedContentTokenCount":600,
+		"promptTokensDetails":[{"modality":"IMAGE","tokenCount":500}],
+		"cacheTokensDetails":[{"modality":"IMAGE","tokenCount":300},{"modality":"TEXT","tokenCount":300}]
+	}`), &frame))
+	merged := dto.MergeGeminiUsageMetadataNonZero(&frame, &frame)
+	merged = dto.MergeGeminiUsageMetadataNonZero(merged, &dto.GeminiUsageMetadata{CandidatesTokenCount: 100})
+	chat := UsageFromGeminiMetadata(merged, 0)
+	billed, ok := chat.BillingUsage.CanonicalUsage()
+	require.True(t, ok)
+	for _, usage := range []*dto.Usage{chat, billed} {
+		details := usage.PromptTokensDetails
+		assert.Equal(t, 1000, usage.PromptTokens)
+		assert.Equal(t, 500, details.ImageTokens)
+		assert.Zero(t, details.TextTokens, "missing text detail must not count all input as text")
+		assert.Equal(t, 600, details.CachedTokens)
+		require.NotNil(t, details.CachedTokensDetails)
+		assert.Equal(t, kitutil.GetPointer(300), details.CachedTokensDetails.ImageTokens)
+		assert.Equal(t, kitutil.GetPointer(300), details.CachedTokensDetails.TextTokens)
+		assert.Nil(t, details.CachedTokensDetails.AudioTokens)
+	}
+
+	// A bridge may drop the private billing snapshot. The public usage must still round-trip.
+	chat.BillingUsage = nil
+	response := ResponseOpenAI2Gemini(&dto.OpenAITextResponse{Usage: *chat}, nil)
+	response.UsageMetadata.BillingUsage = nil
+	back := UsageFromGeminiMetadata(&response.UsageMetadata, 0)
+	assert.Equal(t, chat.PromptTokensDetails, back.PromptTokensDetails)
+}
+
 func TestLookupBuiltinResponseConverters(t *testing.T) {
 	tests := []struct {
 		lookupID       string

@@ -254,9 +254,13 @@ func MergeGeminiUsageMetadataNonZero(current *GeminiUsageMetadata, incoming *Gem
 	if incoming.CachedContentTokenCount > 0 {
 		merged.CachedContentTokenCount = incoming.CachedContentTokenCount
 	}
-	merged.PromptTokensDetails = mergeGeminiTokenDetails(merged.PromptTokensDetails, incoming.PromptTokensDetails)
-	merged.ToolUsePromptTokensDetails = mergeGeminiTokenDetails(merged.ToolUsePromptTokensDetails, incoming.ToolUsePromptTokensDetails)
-	merged.CandidatesTokensDetails = mergeGeminiTokenDetails(merged.CandidatesTokensDetails, incoming.CandidatesTokensDetails)
+	// Cache details report zero explicitly when a modality had no hits.
+	if len(incoming.CacheTokensDetails) > 0 {
+		merged.CacheTokensDetails = mergeGeminiTokenDetails(merged.CacheTokensDetails, incoming.CacheTokensDetails, true)
+	}
+	merged.PromptTokensDetails = mergeGeminiTokenDetails(merged.PromptTokensDetails, incoming.PromptTokensDetails, false)
+	merged.ToolUsePromptTokensDetails = mergeGeminiTokenDetails(merged.ToolUsePromptTokensDetails, incoming.ToolUsePromptTokensDetails, false)
+	merged.CandidatesTokensDetails = mergeGeminiTokenDetails(merged.CandidatesTokensDetails, incoming.CandidatesTokensDetails, false)
 	if incoming.BillingUsage != nil {
 		merged.BillingUsage = MergeBillingUsageNonZero(merged.BillingUsage, incoming.BillingUsage)
 	}
@@ -275,10 +279,10 @@ func normalizeGeminiModality(modality string) string {
 // modality the incoming frame reports replaces all earlier entries for it,
 // and a modality it omits keeps its earlier value. Duplicate entries inside
 // one snapshot are kept as-is; settlement sums them.
-func mergeGeminiTokenDetails(current []GeminiPromptTokensDetails, incoming []GeminiPromptTokensDetails) []GeminiPromptTokensDetails {
+func mergeGeminiTokenDetails(current []GeminiPromptTokensDetails, incoming []GeminiPromptTokensDetails, keepZero bool) []GeminiPromptTokensDetails {
 	reported := make(map[string]bool, len(incoming))
 	for _, detail := range incoming {
-		if detail.TokenCount > 0 {
+		if keepZero || detail.TokenCount > 0 {
 			reported[normalizeGeminiModality(detail.Modality)] = true
 		}
 	}
@@ -289,7 +293,7 @@ func mergeGeminiTokenDetails(current []GeminiPromptTokensDetails, incoming []Gem
 		}
 	}
 	for _, detail := range incoming {
-		if detail.TokenCount > 0 {
+		if keepZero || detail.TokenCount > 0 {
 			merged = append(merged, detail)
 		}
 	}
