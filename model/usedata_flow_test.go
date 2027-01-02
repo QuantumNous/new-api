@@ -281,14 +281,12 @@ func checkDashboardQuotaTotals(t *testing.T) {
 	rootRows, err := GetFlowQuotaData(900, 2000, "", 0, common.RoleRootUser)
 	require.NoError(t, err)
 	require.Len(t, rootRows, 3)
-	// Token 11 was soft-deleted, so its name is intentionally left empty for the
-	// frontend to render a localized "deleted (id)" label instead.
+	// Token 11 was soft-deleted, so the API omits its name.
 	require.Equal(t, FlowQuotaData{
 		UserID:              1,
 		Username:            "alice",
 		NodeName:            "node-a",
 		TokenID:             11,
-		TokenName:           "",
 		UseGroup:            "vip",
 		ChannelID:           1,
 		ChannelName:         "east",
@@ -301,13 +299,13 @@ func checkDashboardQuotaTotals(t *testing.T) {
 	}, *rootRows[0])
 	// A token that still exists resolves to its current name.
 	require.Equal(t, 22, rootRows[1].TokenID)
-	require.Equal(t, "backup", rootRows[1].TokenName)
+	require.Equal(t, common.GetPointer("backup"), rootRows[1].TokenName)
 
 	adminRows, err := GetFlowQuotaData(900, 2000, "alice", 0, common.RoleAdminUser)
 	require.NoError(t, err)
 	require.Len(t, adminRows, 2)
 	require.Equal(t, 0, adminRows[0].TokenID)
-	require.Empty(t, adminRows[0].TokenName)
+	require.Nil(t, adminRows[0].TokenName)
 	require.Empty(t, adminRows[0].NodeName)
 	require.Equal(t, "alice", adminRows[0].Username)
 	require.Equal(t, "vip", adminRows[0].UseGroup)
@@ -322,11 +320,28 @@ func checkDashboardQuotaTotals(t *testing.T) {
 	require.Empty(t, selfRows[0].Username)
 	require.Equal(t, 0, selfRows[0].ChannelID)
 	require.Empty(t, selfRows[0].ChannelName)
-	require.Empty(t, selfRows[0].TokenName)
+	require.Nil(t, selfRows[0].TokenName)
 	require.Equal(t, "vip", selfRows[0].UseGroup)
 	require.Equal(t, 175, selfRows[0].Quota)
 	assert.Equal(t, int64(23), selfRows[0].CacheReadTokens)
 	assert.Equal(t, int64(7), selfRows[0].CacheCreationTokens)
+
+	// A blank name must survive JSON encoding. Only a missing token omits the field.
+	require.NoError(t, DB.Create(&Token{Id: 33, UserId: 1, Key: "legacy", Name: ""}).Error)
+	seedFlowQuotaData(t, QuotaData{
+		UserID: 1, TokenID: 33, UseGroup: "vip", ModelName: "gpt-a", CreatedAt: 1300, Quota: 10, Count: 1,
+	})
+	rows, err := GetFlowQuotaData(900, 2000, "", 1, common.RoleCommonUser)
+	require.NoError(t, err)
+	data, err := common.Marshal(rows)
+	require.NoError(t, err)
+	var items []map[string]any
+	require.NoError(t, common.Unmarshal(data, &items))
+	require.Len(t, items, 2)
+	assert.EqualValues(t, 11, items[0]["token_id"])
+	assert.NotContains(t, items[0], "token_name")
+	assert.EqualValues(t, 33, items[1]["token_id"])
+	assert.Equal(t, "", items[1]["token_name"])
 }
 
 func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {

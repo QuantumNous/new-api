@@ -192,6 +192,33 @@ it.each([false, true])(
   }
 )
 
+it('shows the token ID on an unnamed log card and in its full details', async () => {
+  const user = userEvent.setup()
+  renderLogs({ logs: [{ ...log, token_name: '', token_id: 1234 }] })
+  const button = screen.getByRole('button', {
+    name: 'Token: Unnamed token #1234',
+  })
+  const label = within(button).getByText('Unnamed token #1234')
+  expect(label).toBeVisible()
+  expect(label).toHaveClass('whitespace-normal', '[overflow-wrap:anywhere]')
+  expect(label).not.toHaveClass('truncate')
+  expect(label.closest('[data-slot="status-badge"]')).toHaveClass('h-auto')
+
+  await user.click(screen.getByTitle('Click to view full details'))
+  const details = await screen.findByRole('dialog')
+  expect(within(details).getByText('Unnamed token #1234')).toBeVisible()
+})
+
+it('keeps the historical token ID hidden in details when sensitive data is hidden', async () => {
+  const user = userEvent.setup()
+  renderLogs({ logs: [{ ...log, token_name: '', token_id: 1234 }] })
+  await user.click(screen.getByRole('button', { name: 'Hide sensitive data' }))
+  expect(screen.queryByText(/#1234/)).not.toBeInTheDocument()
+  await user.click(screen.getByTitle('Click to view full details'))
+  const details = await screen.findByRole('dialog')
+  expect(within(details).queryByText(/#1234/)).not.toBeInTheDocument()
+})
+
 it('hides sensitive names and disables full-text inspection when privacy is enabled', async () => {
   const user = userEvent.setup()
   renderLogs()

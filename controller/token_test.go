@@ -519,6 +519,64 @@ func TestGetTokenMasksKeyInResponse(t *testing.T) {
 	}
 }
 
+func TestTokenNameValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fields  map[string]any
+		message string
+	}{
+		{"missing", map[string]any{}, "Token name cannot be empty"},
+		{"null", map[string]any{"name": nil}, "Token name cannot be empty"},
+		{"empty", map[string]any{"name": ""}, "Token name cannot be empty"},
+		{"whitespace", map[string]any{"name": " \t\n\u3000"}, "Token name cannot be empty"},
+		{"only invisible characters", map[string]any{"name": " \u200b\ufeff\u0085"}, "Token name cannot be empty"},
+		{"over 50 bytes", map[string]any{"name": strings.Repeat("名", 17)}, "Token name is too long"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			owned := seedToken(t, db, 1, "original", "test-key")
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", tc.fields, 1)
+			AddToken(ctx)
+			response := decodeAPIResponse(t, recorder)
+			assert.False(t, response.Success)
+			assert.Equal(t, tc.message, response.Message)
+
+			tc.fields["id"] = owned.Id
+			ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/", tc.fields, 1)
+			UpdateToken(ctx)
+			response = decodeAPIResponse(t, recorder)
+			assert.False(t, response.Success)
+			assert.Equal(t, tc.message, response.Message)
+
+			var names []string
+			require.NoError(t, db.Model(&model.Token{}).Pluck("name", &names).Error)
+			assert.Equal(t, []string{"original"}, names)
+		})
+	}
+}
+
+func TestUnnamedTokenCanBeDisabledAndRenamed(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	token := seedToken(t, db, 1, "", "legacy-key")
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/?status_only=true",
+		map[string]any{"id": token.Id, "status": common.TokenStatusDisabled}, 1)
+	UpdateToken(ctx)
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	require.NoError(t, db.First(token).Error)
+	assert.Equal(t, common.TokenStatusDisabled, token.Status)
+	assert.Empty(t, token.Name)
+
+	// Preserve the emoji joiner at the 50-byte limit.
+	name := "👩‍💻" + strings.Repeat("a", 39)
+	ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/",
+		map[string]any{"id": token.Id, "name": name, "expired_time": -1, "unlimited_quota": true}, 1)
+	UpdateToken(ctx)
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	require.NoError(t, db.First(token).Error)
+	assert.Equal(t, name, token.Name)
+	assert.Equal(t, common.TokenStatusDisabled, token.Status)
+}
+
 func TestUpdateTokenMasksKeyInResponse(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
 	token := seedToken(t, db, 1, "editable-token", "yzab1234cdef5678")
@@ -736,7 +794,9 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				db, _ := newAuditTestDatabase(t, database.name, dsn)
 				model.DB = db
 				common.SetDatabaseTypes(database.typ, database.typ)
-				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}, &model.Option{}))
+				// The legacy PAT audit case needs the same transition window as a fresh installation.
+				require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 				// Initialize production column quoting as well as the existing audit table.
 				require.NoError(t, model.InitLogDB())
 				if separateLog {
@@ -802,6 +862,8 @@ func verifyAPITokenAudit(t *testing.T) {
 	}{
 		{name: "create", method: "POST", path: "/", body: `{"name":"created","expired_time":-1,"unlimited_quota":true}`, action: "token.create", success: true},
 		{name: "invalid create", method: "POST", path: "/", body: `{"name":"attempt","remain_quota":-1}`, action: "token.create", params: `{"name":"attempt"}`},
+		{name: "blank name", method: "POST", path: "/", body: `{"name":" \t "}`, action: "token.create", params: `{}`},
+		{name: "missing update name", method: "PUT", path: "/", body: `{"id":$id}`, action: "token.update", params: `{"id":$id}`},
 		{name: "malformed body", method: "POST", path: "/", body: `{"key":"raw-body-secret"`, action: "token.create", params: `{}`},
 		{name: "validation error exceeds audit buffer", method: "POST", path: "/", body: `{"remain_quota":` + strings.Repeat("9", 64*1024) + `}`, action: "token.create", params: `{}`},
 		{name: "create storage failure", method: "POST", path: "/", body: `{"name":"attempt","unlimited_quota":true}`, action: "token.create", params: `{"name":"attempt"}`, failWrite: true},

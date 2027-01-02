@@ -19,9 +19,29 @@ For commercial licensing, please contact support@quantumnous.com
 import { createInstance } from 'i18next'
 import { describe, expect, test } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
+
 import { logTokenName } from '../format'
 
 describe('usage log token name', () => {
+  test('identifies blank historical names by token ID and leaves tokenless logs empty', async () => {
+    const i18n = createInstance()
+    await i18n.init({ lng: 'zh', resources: { zh } })
+
+    expect(logTokenName({ token_id: 1234, token_name: '' }, i18n.t)).toBe(
+      '未命名令牌 #1234'
+    )
+    expect(logTokenName({ token_id: 0, token_name: '' }, i18n.t)).toBe('')
+    await i18n.changeLanguage('en')
+    expect(logTokenName({ token_id: 12, token_name: ' \t　' }, i18n.t)).toBe(
+      'Unnamed token #12'
+    )
+    expect(
+      logTokenName({ token_id: 12, token_name: '\u200b\ufeff' }, i18n.t)
+    ).toBe('Unnamed token #12')
+    expect(logTokenName({ token_id: 12, token_name: '👩‍💻' }, i18n.t)).toBe('👩‍💻')
+  })
+
   test('translates the name the gateway wrote when the log has no token', async () => {
     const i18n = createInstance()
     await i18n.init({

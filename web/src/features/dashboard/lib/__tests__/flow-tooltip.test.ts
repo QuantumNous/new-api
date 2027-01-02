@@ -89,6 +89,64 @@ describe('flow sankey tooltip', () => {
   })
 })
 
+test('distinguishes unnamed, deleted and tokenless traffic in the flow and its filters', () => {
+  const result = buildDashboardFlowData(
+    [
+      { ...row, token_id: 11, token_name: '' },
+      { ...row, token_id: 12, token_name: ' 　\u200b' },
+      { ...row, token_id: 13, token_name: undefined },
+      { ...row, token_id: 0, token_name: undefined },
+    ],
+    'quota',
+    {
+      deletedTokenLabel: (id) => `Deleted (${id})`,
+      unnamedTokenLabel: (id) => `未命名令牌 #${id}`,
+    }
+  )
+  for (const [id, label] of [
+    ['token:11', '未命名令牌 #11'],
+    ['token:12', '未命名令牌 #12'],
+    ['token:13', 'Deleted (13)'],
+    ['token:unknown', 'Unknown Token'],
+  ]) {
+    expect(result.flow.nodes).toContainEqual(
+      expect.objectContaining({ id, label })
+    )
+    expect(result.filterOptions.nodes).toContainEqual(
+      expect.objectContaining({ value: id, label })
+    )
+  }
+})
+
+test('hiding sensitive data masks token IDs in the flow and filters without losing the selection', () => {
+  const data = [
+    { ...row, token_name: '' },
+    { ...row, token_id: 12, token_name: 'private' },
+  ]
+  const result = buildDashboardFlowData(data, 'quota', {
+    role: 'root',
+    maskSensitive: true,
+    selectedUsers: ['user:1', 'user:2'],
+    selectedNodes: [{ kind: 'token', id: 'token:11' }],
+  })
+  expect(result.summary.quota).toBe(100)
+  expect(result.flow.nodes.find((node) => node.id === 'token:11')?.label).toBe(
+    '••••'
+  )
+  expect(
+    result.filterOptions.nodes
+      .filter((node) => node.kind === 'token')
+      .map((node) => node.label)
+  ).toEqual(['••••', '••••'])
+  expect(result.filterOptions.users.map((user) => user.label)).toEqual([
+    '••••',
+    '••••',
+  ])
+  expect(
+    result.filterOptions.nodes.find((node) => node.kind === 'model')?.label
+  ).toBe(row.model_name)
+})
+
 test('shows cache reads and writes on the selected paths, omitting zero-width connections', () => {
   const data = [
     {

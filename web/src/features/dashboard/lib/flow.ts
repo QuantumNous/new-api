@@ -32,7 +32,7 @@ import type {
   UsageTotals,
   ProcessedFlowData,
 } from '@/features/dashboard/types'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, hasTokenName } from '@/lib/format'
 
 import { getDashboardChartColors } from './charts'
 import {
@@ -72,9 +72,10 @@ type FlowNodeRank = {
   value: number
 }
 
-type FlowPathContext = {
-  deletedTokenLabel?: (tokenId: number) => string
-}
+type FlowPathContext = Pick<
+  FlowBuildOptions,
+  'deletedTokenLabel' | 'unnamedTokenLabel' | 'maskSensitive'
+>
 
 type FlowGraphOptions = {
   topNodeLimit?: number
@@ -185,17 +186,21 @@ function nodeNameNode(row: FlowQuotaDataItem): FlowPathNode {
 
 function tokenNode(row: FlowQuotaDataItem, ctx: FlowPathContext): FlowPathNode {
   const tokenID = numberValue(row.token_id)
-  return {
-    id:
-      tokenID > 0 ? `token:${tokenID}` : `token:${row.token_name || 'unknown'}`,
-    label: row.token_name || deletedTokenLabel(tokenID, ctx),
-    kind: 'token',
+  if (tokenID <= 0) {
+    return {
+      id: `token:${row.token_name || 'unknown'}`,
+      label: row.token_name || 'Unknown Token',
+      kind: 'token',
+    }
   }
-}
 
-function deletedTokenLabel(tokenID: number, ctx: FlowPathContext): string {
-  if (tokenID <= 0) return 'Unknown Token'
-  return ctx.deletedTokenLabel?.(tokenID) ?? `token-${tokenID}`
+  let label = row.token_name
+  if (label == null) {
+    label = ctx.deletedTokenLabel?.(tokenID) ?? `token-${tokenID}`
+  } else if (!hasTokenName(label)) {
+    label = ctx.unnamedTokenLabel?.(tokenID) ?? `Unnamed token #${tokenID}`
+  }
+  return { id: `token:${tokenID}`, label, kind: 'token' }
 }
 
 function groupNode(row: FlowQuotaDataItem): FlowPathNode {
@@ -665,6 +670,16 @@ function maskFlowLabel(label: string): string {
   return FLOW_MASK_TEXT
 }
 
+export function flowFilterLabel(
+  kind: FlowNodeKind,
+  label: string,
+  maskSensitive = false
+): string {
+  return maskSensitive && SENSITIVE_FLOW_KINDS.has(kind)
+    ? maskFlowLabel(label)
+    : label
+}
+
 // Masks sensitive node/link labels in place. Node identity (`id`) is untouched,
 // so links, highlighting, and layout stay exactly the same; only the rendered
 // text changes.
@@ -808,7 +823,8 @@ function buildFlowGraph(
 function buildUserFilterOptions(
   rows: FlowQuotaDataItem[],
   metric: FlowMetric = 'quota',
-  palette?: readonly string[]
+  palette?: readonly string[],
+  options: Pick<FlowBuildOptions, 'maskSensitive' | 'selectedUsers'> = {}
 ): FlowFilterOptions['users'] {
   const users = new Map<
     string,
@@ -837,10 +853,23 @@ function buildUserFilterOptions(
     users.set(user.id, current)
   }
 
+  // MultiSelect falls back to the raw ID for selections outside this range.
+  if (options.maskSensitive) {
+    for (const id of options.selectedUsers ?? []) {
+      if (!users.has(id)) {
+        users.set(id, {
+          label: FLOW_MASK_TEXT,
+          value: 0,
+          color: colorAt(0, palette),
+        })
+      }
+    }
+  }
+
   return [...users.entries()]
     .map(([value, user]) => ({
       value,
-      label: user.label,
+      label: flowFilterLabel('user', user.label, options.maskSensitive),
       valueLabel: formatNumber(user.value),
       valueRaw: user.value,
       color: user.color,
@@ -901,7 +930,11 @@ function buildNodeFilterOptions(
       options.push({
         kind: rank.node.kind,
         value: rank.node.id,
-        label: rank.node.label,
+        label: flowFilterLabel(
+          rank.node.kind,
+          rank.node.label,
+          ctx.maskSensitive
+        ),
         valueLabel: formatNumber(rank.value),
         valueRaw: rank.value,
         color: colors.get(rank.node.id) ?? colorAt(0, palette),
@@ -947,9 +980,7 @@ export function buildDashboardFlowData(
 ): ProcessedFlowData {
   const role = options.role ?? DEFAULT_FLOW_ROLE
   const palette = options.colorPalette
-  const ctx = {
-    deletedTokenLabel: options.deletedTokenLabel,
-  }
+  const ctx: FlowPathContext = options
   const stages = resolveVisibleStages(role, options.visibleStages)
   const userFilteredRows = filterRows(rows, options)
   const filteredRows = filterRowsByNodes(
@@ -980,7 +1011,7 @@ export function buildDashboardFlowData(
       }
     ),
     filterOptions: {
-      users: buildUserFilterOptions(rows, metric, palette),
+      users: buildUserFilterOptions(rows, metric, palette, options),
       nodes: buildNodeFilterOptions(
         userFilteredRows,
         metric,

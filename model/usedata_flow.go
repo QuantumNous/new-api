@@ -8,22 +8,22 @@ import (
 )
 
 type FlowQuotaData struct {
-	UserID              int    `json:"user_id,omitempty" gorm:"column:user_id"`
-	Username            string `json:"username,omitempty" gorm:"column:username"`
-	NodeName            string `json:"node_name,omitempty" gorm:"column:node_name"`
-	TokenID             int    `json:"token_id,omitempty" gorm:"column:token_id"`
-	TokenName           string `json:"token_name,omitempty" gorm:"-"`
-	UseGroup            string `json:"use_group" gorm:"column:use_group"`
-	ChannelID           int    `json:"channel_id,omitempty" gorm:"column:channel_id"`
-	ChannelName         string `json:"channel_name,omitempty" gorm:"-"`
-	ModelName           string `json:"model_name" gorm:"column:model_name"`
-	TokenUsed           int    `json:"token_used" gorm:"column:token_used"`
-	CacheReadTokens     int64  `json:"cache_read_tokens"`
-	CacheCreationTokens int64  `json:"cache_creation_tokens"`
-	InputTokens         int64  `json:"input_tokens"`
-	CacheRateReadTokens int64  `json:"cache_rate_read_tokens"`
-	Count               int    `json:"count" gorm:"column:count"`
-	Quota               int    `json:"quota" gorm:"column:quota"`
+	UserID              int     `json:"user_id,omitempty" gorm:"column:user_id"`
+	Username            string  `json:"username,omitempty" gorm:"column:username"`
+	NodeName            string  `json:"node_name,omitempty" gorm:"column:node_name"`
+	TokenID             int     `json:"token_id,omitempty" gorm:"column:token_id"`
+	TokenName           *string `json:"token_name,omitempty" gorm:"-"`
+	UseGroup            string  `json:"use_group" gorm:"column:use_group"`
+	ChannelID           int     `json:"channel_id,omitempty" gorm:"column:channel_id"`
+	ChannelName         string  `json:"channel_name,omitempty" gorm:"-"`
+	ModelName           string  `json:"model_name" gorm:"column:model_name"`
+	TokenUsed           int     `json:"token_used" gorm:"column:token_used"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	InputTokens         int64   `json:"input_tokens"`
+	CacheRateReadTokens int64   `json:"cache_rate_read_tokens"`
+	Count               int     `json:"count" gorm:"column:count"`
+	Quota               int     `json:"quota" gorm:"column:quota"`
 }
 
 func GetFlowQuotaData(startTime int64, endTime int64, username string, userID int, role int) ([]*FlowQuotaData, error) {
@@ -119,16 +119,13 @@ func fillFlowTokenNames(rows []*FlowQuotaData) error {
 	if err := DB.Model(&Token{}).Select("id, name").Where("id IN ?", tokenIDs).Find(&tokens).Error; err != nil {
 		return err
 	}
-	tokenNameByID := make(map[int]string, len(tokens))
-	for _, token := range tokens {
-		tokenNameByID[token.Id] = token.Name
+	// Omit the name for deleted tokens, but send "" for an existing unnamed token.
+	tokenNameByID := make(map[int]*string, len(tokens))
+	for i := range tokens {
+		tokenNameByID[tokens[i].Id] = &tokens[i].Name
 	}
-	// Deleted tokens are intentionally not resolved here: leave TokenName empty
-	// so the frontend can render a localized "deleted (id)" label instead.
 	for _, row := range rows {
-		if name := tokenNameByID[row.TokenID]; name != "" {
-			row.TokenName = name
-		}
+		row.TokenName = tokenNameByID[row.TokenID]
 	}
 	return nil
 }

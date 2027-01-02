@@ -258,6 +258,22 @@ export function formatLogQuota(quota: number): string {
   })
 }
 
+/** Match the server's name rule without stripping joiners from valid names. */
+export function hasTokenName(name: string | undefined): boolean {
+  return !!name && /[^\p{Z}\p{Cc}\p{Cf}]/u.test(name)
+}
+
+/** Keep the stored name intact. The fallback is only for display. */
+export function formatTokenName(
+  name: string,
+  id: number,
+  t: (key: string, options: { id: number }) => string
+): string {
+  return id > 0 && !hasTokenName(name)
+    ? t('Unnamed token #{{id}}', { id })
+    : name
+}
+
 /**
  * Format tokens count with K/M suffixes
  */

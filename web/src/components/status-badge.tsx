@@ -121,6 +121,8 @@ export interface StatusBadgeProps extends Omit<
   'children'
 > {
   label?: string
+  /** Let the label wrap and the badge grow instead of truncating the text. */
+  wrapLabel?: boolean
   children?: React.ReactNode
   icon?: LucideIcon
   pulse?: boolean
@@ -137,6 +139,7 @@ export interface StatusBadgeProps extends Omit<
 
 export function StatusBadge({
   label,
+  wrapLabel = false,
   children,
   icon: Icon,
   variant,
@@ -170,7 +173,14 @@ export function StatusBadge({
   const content =
     children ??
     (label ? (
-      <span className='min-w-0 truncate leading-normal'>{label}</span>
+      <span
+        className={cn(
+          'min-w-0 leading-normal',
+          wrapLabel ? 'whitespace-normal [overflow-wrap:anywhere]' : 'truncate'
+        )}
+      >
+        {label}
+      </span>
     ) : null)
 
   const isBadge = type === 'badge'
@@ -193,7 +203,8 @@ export function StatusBadge({
         pulse && 'animate-pulse',
         copyable &&
           'cursor-copy hover:brightness-95 active:scale-95 dark:hover:brightness-110',
-        className
+        className,
+        wrapLabel && 'h-auto'
       )}
       onClick={handleClick}
       title={title}

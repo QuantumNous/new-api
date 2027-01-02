@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -296,6 +297,22 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+// Separators, controls and format characters alone leave the name blank.
+// Keep them intact inside names, including joiners in emoji.
+var tokenNameContent = regexp.MustCompile(`[^\p{Z}\p{Cc}\p{Cf}]`)
+
+func validateTokenName(c *gin.Context, name string) bool {
+	if len(name) > 50 {
+		common.ApiErrorT(c, "Token name is too long")
+		return false
+	}
+	if !tokenNameContent.MatchString(name) {
+		common.ApiErrorT(c, "Token name cannot be empty")
+		return false
+	}
+	return true
+}
+
 func AddToken(c *gin.Context) {
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -304,8 +321,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
-	if len(token.Name) > 50 {
-		common.ApiErrorT(c, "Token name is too long")
+	if !validateTokenName(c, token.Name) {
 		return
 	}
 	params := tokenAuditParams(c)
@@ -413,8 +429,7 @@ func UpdateToken(c *gin.Context) {
 	if token.Id > 0 {
 		params["id"] = token.Id
 	}
-	if len(token.Name) > 50 {
-		common.ApiErrorT(c, "Token name is too long")
+	if statusOnly == "" && !validateTokenName(c, token.Name) {
 		return
 	}
 	if !token.UnlimitedQuota {

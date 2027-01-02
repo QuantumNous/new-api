@@ -61,6 +61,7 @@ export interface FlowQuotaDataItem extends Omit<QuotaDataItem, 'created_at'> {
   node_name?: string
   use_group?: string
   token_id?: number
+  // For positive IDs an omitted name means deleted, while "" means unnamed.
   token_name?: string
   channel_id?: number
   channel_name?: string
@@ -100,13 +101,13 @@ export interface FlowBuildOptions {
   visibleStages?: FlowNodeKind[]
   topNodeLimit?: number
   overflowMode?: FlowOverflowMode
-  // When true, sensitive node labels (users, tokens, nodes, groups, channels)
-  // are partially masked in the rendered graph while keeping node identity so
-  // the Sankey shape stays intact.
+  // Mask sensitive labels in the graph and filters while keeping node IDs
+  // stable for layout and selection.
   maskSensitive?: boolean
   // Resolves the label for a token whose record no longer exists (deleted).
   // Lets the caller inject a localized string such as "Deleted (123)".
   deletedTokenLabel?: (tokenId: number) => string
+  unnamedTokenLabel?: (tokenId: number) => string
   otherNodeLabel?: (kind: FlowNodeKind) => string
 }
 

@@ -33,6 +33,7 @@ import {
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
+import { UsageLogsProvider } from '../usage-logs-provider'
 
 vi.mock('@lobehub/icons', () => ({}))
 vi.hoisted(() => {
@@ -74,20 +75,22 @@ function DetailPreview(props: {
   other: LogOtherData
   isAdmin: boolean
   type?: number
+  token?: Pick<UsageLog, 'token_id' | 'token_name'>
 }) {
   const table = createTable({
     state: {},
     onStateChange: vi.fn(),
     renderFallbackValue: null,
-    data: [makeLog(props.other, props.type)],
+    data: [{ ...makeLog(props.other, props.type), ...props.token }],
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
   })
+  const columnId = props.token ? 'token_name' : 'content'
   const cell = table
     .getRowModel()
     .rows[0].getAllCells()
-    .find((item) => item.column.id === 'content')
-  if (!cell) throw new Error('The log must have a content column')
+    .find((item) => item.column.id === columnId)
+  if (!cell) throw new Error(`The log must have a ${columnId} column`)
   return flexRender(cell.column.columnDef.cell, cell.getContext())
 }
 const plugin = {
@@ -130,6 +133,34 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
   )
   return screen.getByRole('button', { name: /./ })
 }
+
+test('the desktop token column shows a localized ID for an unnamed historical token', async () => {
+  i18n.addResourceBundle('zh', 'translation', zh.translation)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <UsageLogsProvider>
+          <DetailPreview
+            other={{}}
+            isAdmin
+            token={{ token_id: 1234, token_name: '' }}
+          />
+        </UsageLogsProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  const label = screen.getByText('Unnamed token #1234')
+  expect(label).toBeVisible()
+  expect(label).not.toHaveClass('truncate')
+  expect(label.closest('[data-slot="status-badge"]')).toHaveClass(
+    'h-auto',
+    'tabular-nums'
+  )
+  await act(async () => {
+    await i18n.changeLanguage('zh')
+  })
+  expect(screen.getByText('未命名令牌 #1234')).toBeVisible()
+})
 
 test('channel test details distinguish a quote from a balance deduction', async () => {
   fireEvent.click(renderPreview({ model_price: 0.6, is_channel_test: true }))

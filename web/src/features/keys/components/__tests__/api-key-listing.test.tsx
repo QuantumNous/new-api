@@ -53,6 +53,7 @@ import {
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
+import { ApiKeysDeleteDialog } from '../api-keys-delete-dialog'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
@@ -298,6 +299,7 @@ function KeysPage() {
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
+      <ApiKeysDeleteDialog />
       <Toaster />
     </ApiKeysProvider>
   )
@@ -349,9 +351,35 @@ async function renderKeysPage(
       </QueryClientProvider>
     </I18nextProvider>
   )
-  await screen.findByText(currentKey.name)
+  await screen.findByText(`sk-${currentKey.key}`)
   return { post, put }
 }
+
+it.each([
+  { mobile: false, name: '' },
+  { mobile: true, name: ' 　' },
+])(
+  'identifies an unnamed API key by ID on mobile=$mobile',
+  async ({ mobile, name }) => {
+    const matchMedia = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: mobile && query.includes('max-width'),
+    }))
+    await renderKeysPage(1, { name })
+    expect(await screen.findByText('Unnamed token #7')).toBeVisible()
+  }
+)
+
+it('identifies an unnamed key in the delete confirmation without fetching its secret', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage(1, { name: '' })
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(within(dialog).getByText('Unnamed token #7')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+})
 
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
   await renderKeysPage()
