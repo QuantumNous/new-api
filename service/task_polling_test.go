@@ -779,6 +779,55 @@ func TestPollingTasksWithoutChannel(t *testing.T) {
 	}
 }
 
+func TestPollingSameUpstreamIDOnDifferentChannels(t *testing.T) {
+	previousFactory, previousLimit, previousCache := GetTaskAdaptorFunc, constant.TaskQueryLimit, common.MemoryCacheEnabled
+	constant.TaskQueryLimit, common.MemoryCacheEnabled = 100, false
+	t.Cleanup(func() {
+		GetTaskAdaptorFunc, constant.TaskQueryLimit, common.MemoryCacheEnabled = previousFactory, previousLimit, previousCache
+	})
+	for _, mode := range []string{"batch", "video"} {
+		t.Run(mode, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, 1, 7_000)
+			require.NoError(t, model.DB.Create(&model.User{Id: 2, Username: "user2", AffCode: "aff2", Quota: 9_000, Status: common.UserStatusEnabled}).Error)
+			seedTaskPollingChannel(t, 202, true)
+			deleted := makeTask(1, 101, 3_000, 0, BillingSourceWallet, 0)
+			active := makeTask(2, 202, 1_000, 0, BillingSourceWallet, 0)
+			deleted.TaskID, active.TaskID = "deleted-channel-task", "active-channel-task"
+			for _, task := range []*model.Task{deleted, active} {
+				task.Platform = "kling"
+				task.SubmitTime = time.Now().Unix()
+				task.PrivateData.UpstreamTaskID = "shared-id"
+				require.NoError(t, model.DB.Create(task).Error)
+			}
+
+			batch := &batchPollingAdaptor{}
+			video := &taskPollingFetchAdaptor{}
+			GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+				if mode == "batch" {
+					return batch
+				}
+				return video
+			}
+			require.Equal(t, 2, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+			require.NoError(t, model.DB.First(deleted, deleted.ID).Error)
+			require.NoError(t, model.DB.First(active, active.ID).Error)
+			assert.EqualValues(t, model.TaskStatusFailure, deleted.Status)
+			assert.Zero(t, deleted.Quota)
+			assert.Equal(t, 10_000, getUserQuota(t, 1))
+			assert.EqualValues(t, model.TaskStatusInProgress, active.Status)
+			assert.Equal(t, 1_000, active.Quota)
+			assert.Equal(t, 9_000, getUserQuota(t, 2))
+			assert.EqualValues(t, 1, countLogs(t))
+			if mode == "batch" {
+				assert.Equal(t, []string{"shared-id"}, batch.batchIDs)
+			} else {
+				assert.Equal(t, []string{"shared-id"}, video.fetchedTaskIDs())
+			}
+		})
+	}
+}
+
 func TestRunTaskPollingOnceDoesNotRefundHistoricalFailedTask(t *testing.T) {
 	truncate(t)
 

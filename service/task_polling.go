@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -199,15 +200,17 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		nullTaskIds := make([]int64, 0)
 		var nullTasks []*model.Task
 		for _, task := range tasks {
-			upstreamID := task.GetUpstreamTaskID()
-			if upstreamID == "" {
+			if task.GetUpstreamTaskID() == "" {
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
 				nullTasks = append(nullTasks, task)
 				continue
 			}
-			taskM[upstreamID] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], upstreamID)
+			// Channels can reuse upstream IDs. Key the polling pass by the local
+			// row and let the adaptor read the upstream ID from the task.
+			key := strconv.FormatInt(task.ID, 10)
+			taskM[key] = task
+			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], key)
 		}
 		if len(nullTaskIds) > 0 {
 			summary.NullTasksFailed += len(nullTaskIds)
@@ -292,8 +295,8 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		baseURL = constant.GetChannelBaseURL(ch.Type)
 	}
 	tasks := make([]*model.Task, 0, len(taskIds))
-	for _, upstreamID := range taskIds {
-		if task := taskM[upstreamID]; task != nil {
+	for _, key := range taskIds {
+		if task := taskM[key]; task != nil {
 			tasks = append(tasks, task)
 		}
 	}
@@ -637,7 +640,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:
-		logger.LogJson(ctx, common.LogText("Task %s failed", taskId), task)
+		logger.LogJson(ctx, common.LogText("Task %s failed", task.GetUpstreamTaskID()), task)
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
 		if task.FinishTime == 0 {
@@ -694,13 +697,13 @@ func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task 
 // polling pass, because the upstream still works on them.
 // It passes no adaptor: there is no upstream result to settle, and the plugin
 // of the tasks can be disabled too.
-func failTasksOfDeletedChannel(ctx context.Context, channelId int, upstreamIDs []string, taskM map[string]*model.Task) error {
+func failTasksOfDeletedChannel(ctx context.Context, channelId int, taskIDs []string, taskM map[string]*model.Task) error {
 	if _, err := model.GetChannelById(channelId, false); !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	tasks := make([]*model.Task, 0, len(upstreamIDs))
-	for _, upstreamID := range upstreamIDs {
-		tasks = append(tasks, taskM[upstreamID])
+	tasks := make([]*model.Task, 0, len(taskIDs))
+	for _, key := range taskIDs {
+		tasks = append(tasks, taskM[key])
 	}
 	return failTasksFromPoll(ctx, nil, tasks, "Failed to get the channel information. Please contact the administrator")
 }
