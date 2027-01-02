@@ -32,6 +32,8 @@ const WAN_MODELS = {
   "wanx2.1-i2v-plus": { kind: "image", resolutions: ["720P"], defaultResolution: "720P", durations: [5] },
   "wanx2.1-i2v-turbo": { kind: "image", resolutions: ["480P", "720P"], defaultResolution: "720P", durations: [3, 4, 5] },
 };
+// Prime prices input and output seconds separately and adds 4K and HDR output.
+WAN_MODELS["happywan-prime"] = { ...WAN_MODELS.happywan, resolutions: [...WAN_MODELS.happywan.resolutions, "4K"], inputPriced: true };
 
 // HTTP contracts (SDK synchronous calls can also wrap polling):
 // https://help.aliyun.com/zh/model-studio/text-to-image-v2-api-reference
@@ -194,7 +196,7 @@ const QWEN_IMAGE3_USAGE_SCHEMA = {
 
 // Wan video usage facts. The resolution options follow the model's
 // capability table so pricing lists only the tiers the model offers.
-function wanVideoUsageSchema(resolutions, audio) {
+function wanVideoUsageSchema(resolutions, audio, inputPriced) {
   const resolutionLabels = {};
   for (const resolution of resolutions) resolutionLabels[resolution] = { en: resolution, zh: resolution };
   const schema = {
@@ -219,6 +221,25 @@ function wanVideoUsageSchema(resolutions, audio) {
       description: { en: "Whether audio is generated", zh: "是否生成音频" },
     };
   }
+  // seconds stays reported as input + output for expressions saved before the split.
+  if (inputPriced) {
+    delete schema.seconds;
+    schema.input_seconds = {
+      type: "number",
+      unit: "second",
+      description: { en: "Input video unit price", zh: "输入视频单价" },
+    };
+    schema.output_seconds = {
+      type: "number",
+      unit: "second",
+      description: { en: "Output video unit price", zh: "输出视频单价" },
+    };
+    schema.dynamic_range = {
+      enum: ["sdr", "hdr"],
+      enumLabels: { sdr: { en: "SDR", zh: "SDR" }, hdr: { en: "HDR", zh: "HDR" } },
+      description: { en: "Output video dynamic range", zh: "输出视频动态范围" },
+    };
+  }
   return schema;
 }
 
@@ -236,10 +257,11 @@ function wanVideoUsageProfiles() {
     const key = modelKey(model);
     const resolutions = WAN_MODELS[key].resolutions;
     const audio = WAN_AUDIO_VIDEO_MODELS.includes(key);
-    const shape = resolutions.join("/") + (audio ? "+audio" : "");
+    const inputPriced = WAN_MODELS[key].inputPriced;
+    const shape = resolutions.join("/") + (audio ? "+audio" : "") + (inputPriced ? "+input" : "");
     let profile = profiles.find((entry) => entry.shape === shape);
     if (!profile) {
-      profile = { shape: shape, models: [], schema: wanVideoUsageSchema(resolutions, audio) };
+      profile = { shape: shape, models: [], schema: wanVideoUsageSchema(resolutions, audio, inputPriced) };
       profiles.push(profile);
     }
     profile.models.push(model);
@@ -264,6 +286,7 @@ export const meta = {
     "wan3.0-video",
     "wan3.0-video-prime",
     "happywan",
+    "happywan-prime",
     "wan2.7-t2v",
     "wan2.7-t2v-2026-04-25",
     "wan2.7-t2v-2026-06-12",
@@ -914,6 +937,7 @@ function normalizeRequest(value) {
 function normalizeResolution(value) {
   let resolution = trimmed(value).toUpperCase();
   if (!resolution) return "";
+  if (resolution === "4K" || resolution === "2160") return "4K";
   if (!resolution.endsWith("P")) resolution += "P";
   return resolution;
 }
@@ -985,6 +1009,7 @@ function convert(ctx) {
   if (profile.kind === "size" || profile.kind === "t2v" || profile.kind === "all") {
     const ratios = ["16:9", "9:16", "1:1", "4:3", "3:4"];
     if (profile.kind === "all") ratios.push("21:9", "adaptive");
+    if (resolution === "4K") ratios.push("UHD", "DCI");
     if (!ratios.includes(ratio)) throw new Error(upstreamModel + " ratio must be one of " + ratios.join(", "));
   }
   if (profile.kind === "size") {
@@ -1077,6 +1102,7 @@ function resolutionRatio(body) {
     "wan3.0-video": { "480P": 1, "720P": 2, "1080P": 4 },
     "wan3.0-video-prime": { "480P": 1, "720P": 2, "1080P": 4 },
     happywan: { "480P": 1, "720P": 2, "1080P": 4 },
+    "happywan-prime": { "480P": 1, "720P": 2, "1080P": 4, "4K": 3.3 / 0.45 },
     "wan2.6-i2v": { "720P": 1, "1080P": 1 / 0.6 },
     "wan2.5-t2v-preview": { "480P": 1, "720P": 2, "1080P": 1 / 0.3 },
     "wan2.2-t2v-plus": { "480P": 1, "1080P": 5 },
@@ -1427,6 +1453,11 @@ export function extractUsage(ctx) {
   }
   const resolution = body.parameters.size ? videoSize(body.parameters.size).resolution : body.parameters.resolution;
   const facts = { seconds: seconds, resolution: resolution };
+  if (modelProfile(body.model).inputPriced) {
+    facts.input_seconds = 0;
+    facts.output_seconds = seconds;
+    facts.dynamic_range = body.parameters.dynamic_range === "hdr" ? "hdr" : "sdr";
+  }
   if (WAN_AUDIO_VIDEO_MODELS.includes(modelKey(body.model))) facts.audio = body.parameters.audio !== false;
   return facts;
 }
@@ -1451,6 +1482,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
   const usage = (body && body.usage) || {};
   const facts = {};
   const model = modelKey(task && (task.upstreamModel || task.model));
+  const profile = WAN_MODELS[model] || {};
   if ((WAN_MODELS[model] || {}).kind === "all" || (!model && usage.input_video_duration != null)) {
     const inputSeconds = usage.input_video_duration;
     const outputSeconds = usage.output_video_duration ?? usage.duration;
@@ -1461,6 +1493,10 @@ export function extractUsageOnComplete(task, taskResult, body) {
       if (typeof inputSeconds !== "number" || !Number.isFinite(inputSeconds) || inputSeconds < 0) facts.seconds = inputSeconds;
       else if (typeof outputSeconds !== "number" || !Number.isFinite(outputSeconds) || outputSeconds < 0) facts.seconds = outputSeconds;
       else facts.seconds = inputSeconds + outputSeconds;
+      if (profile.inputPriced) {
+        facts.input_seconds = inputSeconds;
+        facts.output_seconds = outputSeconds;
+      }
     }
   } else {
     const seconds = usage.duration ?? usage.output_video_duration ?? output.duration ?? output.duration_seconds;
@@ -1469,6 +1505,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
   const resolution = usage.SR ?? output.resolution;
   if (resolution != null) facts.resolution = normalizeResolution(resolution);
   if (WAN_AUDIO_VIDEO_MODELS.includes(model) && typeof usage.audio === "boolean") facts.audio = usage.audio;
+  if (profile.inputPriced && usage.dynamic_range != null) facts.dynamic_range = usage.dynamic_range;
   return facts;
 }
 

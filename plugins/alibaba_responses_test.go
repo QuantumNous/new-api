@@ -84,6 +84,9 @@ func TestAlibabaResponsesProtocol(t *testing.T) {
 				assert.Equal(t, plugin.Meta.UsageSchema["seconds"], schema["seconds"], name)
 				assert.Equal(t, []string{"720P", "1080P"}, schema["resolution"].Enum, name)
 				assert.Equal(t, "boolean", schema["audio"].Type, name)
+			case name == "happywan-prime":
+				assert.ElementsMatch(t, []string{"input_seconds", "output_seconds", "resolution", "dynamic_range"}, keysOf(schema), name)
+				assert.Equal(t, []string{"sdr", "hdr"}, schema["dynamic_range"].Enum, name)
 			default:
 				assert.ElementsMatch(t, []string{"seconds", "resolution"}, keysOf(schema), name)
 				assert.Equal(t, plugin.Meta.UsageSchema["seconds"], schema["seconds"], name)
@@ -380,6 +383,7 @@ func TestAlibabaWanModelCapabilities(t *testing.T) {
 		{"wan3.0-video", map[string]any{"prompt": "a cat"}, "1080P", []string{"480P", "720P", "1080P"}, "", "adaptive", "video-generation", 5},
 		{"wan3.0-video-prime", map[string]any{"prompt": "a cat"}, "1080P", []string{"480P", "720P", "1080P"}, "", "adaptive", "video-generation", 5},
 		{"happywan", map[string]any{"prompt": "a cat"}, "1080P", []string{"480P", "720P", "1080P"}, "", "adaptive", "video-generation", 5},
+		{"happywan-prime", map[string]any{"prompt": "a cat"}, "1080P", []string{"480P", "720P", "1080P", "4K"}, "", "adaptive", "video-generation", 5},
 		{"wan2.7-t2v", map[string]any{"prompt": "a cat"}, "1080P", []string{"720P", "1080P"}, "", "16:9", "video-generation", 5},
 		{"wan2.7-t2v-2026-04-25", map[string]any{"prompt": "a cat"}, "1080P", []string{"720P", "1080P"}, "", "16:9", "video-generation", 5},
 		{"wan2.7-t2v-2026-06-12", map[string]any{"prompt": "a cat"}, "1080P", []string{"720P", "1080P"}, "", "16:9", "video-generation", 5},
@@ -416,6 +420,10 @@ func TestAlibabaWanModelCapabilities(t *testing.T) {
 			wantFacts := map[string]any{"seconds": tc.seconds, "resolution": tc.resolution}
 			if tc.model == "wan2.6-i2v-flash" {
 				wantFacts["audio"] = true // priced separately for silent output; defaults to audio
+			}
+			if tc.model == "happywan-prime" {
+				assert.NotContains(t, schema, "seconds")
+				wantFacts["input_seconds"], wantFacts["output_seconds"], wantFacts["dynamic_range"] = float64(0), tc.seconds, "sdr"
 			}
 			assert.Equal(t, wantFacts, facts)
 			assert.Equal(t, tc.input, body["input"])
@@ -465,6 +473,7 @@ func TestAlibabaWanCompatibilityParameters(t *testing.T) {
 		request    map[string]any
 		parameters map[string]any
 	}{
+		{"HappyWan prime 4K HDR", "happywan-prime", map[string]any{"resolution": "4k", "ratio": "DCI", "metadata": map[string]any{"parameters": map[string]any{"dynamic_range": "hdr"}}}, map[string]any{"resolution": "4K", "ratio": "DCI", "dynamic_range": "hdr"}},
 		{"legacy dimensions retain vertical ratio", "wan2.7-t2v", map[string]any{"size": "720*1280"}, map[string]any{"resolution": "720P", "ratio": "9:16"}},
 		{"OpenAI dimension separator", "wan3.0-video", map[string]any{"size": "1080x1920"}, map[string]any{"resolution": "1080P", "ratio": "9:16"}},
 		{"legacy four thirds", "wan2.7-t2v", map[string]any{"size": "1088*832"}, map[string]any{"resolution": "720P", "ratio": "4:3"}},
@@ -688,6 +697,7 @@ func TestAlibabaWanCompletionFactsAndArtifacts(t *testing.T) {
 		{"Wan3 input plus output", "wan3.0-video", map[string]any{"input_video_duration": 4.25, "output_video_duration": 6.5, "duration": 6.5, "SR": 720}, map[string]any{"seconds": 10.75, "resolution": "720P"}},
 		{"Wan3 without reference video", "wan3.0-video-prime", map[string]any{"input_video_duration": 0, "output_video_duration": 8, "SR": 1080}, map[string]any{"seconds": float64(8), "resolution": "1080P"}},
 		{"HappyWan input plus output", "happywan", map[string]any{"input_video_duration": 4.0, "output_video_duration": 8.0, "duration": 12.0, "SR": 720}, map[string]any{"seconds": float64(12), "resolution": "720P"}},
+		{"HappyWan prime splits input and output", "happywan-prime", map[string]any{"input_video_duration": 4.0, "output_video_duration": 8.0, "duration": 12.0, "SR": 2160, "dynamic_range": "hdr"}, map[string]any{"seconds": float64(12), "input_seconds": float64(4), "output_seconds": float64(8), "resolution": "4K", "dynamic_range": "hdr"}},
 		{"Wan3 missing input duration preserves reserved seconds", "wan3.0-video", map[string]any{"output_video_duration": 6, "SR": 720}, map[string]any{"resolution": "720P"}},
 		{"2.7 continuation uses total duration", "wan2.7-i2v", map[string]any{"duration": 15, "output_video_duration": 12, "SR": 1080}, map[string]any{"seconds": float64(15), "resolution": "1080P"}},
 		{"flash silent output settles as silent", "wan2.6-i2v-flash", map[string]any{"duration": 5, "SR": 720, "audio": false}, map[string]any{"seconds": float64(5), "resolution": "720P", "audio": false}},
