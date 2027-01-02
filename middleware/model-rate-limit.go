@@ -2,10 +2,12 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,60 +24,168 @@ import (
 const (
 	ModelRequestRateLimitCountMark        = "MRRL"
 	ModelRequestRateLimitSuccessCountMark = "MRRLS"
-	modelRateLimitTimeFormat              = "2006-01-02T15:04:05.000Z"
+	// The Redis success limit keeps two sorted sets per subject, both replacing
+	// the list once kept under ModelRequestRateLimitSuccessCountMark, which is
+	// left to expire: successes inside the window, and holds of requests that
+	// are still running.
+	modelRequestRateLimitSuccessSetMark = "MRRLSZ"
+	modelRequestRateLimitHoldSetMark    = "MRRLSH"
+	// A hold is dropped once it is older than this, or than the window or the
+	// relay timeout if either is longer. Only a request whose instance died
+	// without resolving its hold should ever reach it.
+	redisSuccessStaleHoldMinSeconds = 60 * 60
+	redisSuccessStaleHoldMaxSeconds = 30 * 24 * 60 * 60
 )
 
-// 检查Redis中的请求限制
-func checkRedisRateLimit(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (bool, error) {
-	// 如果maxCount为0，表示不限制
-	if maxCount == 0 {
-		return true, nil
-	}
+// Members of both sets are per-request reservation ids. Scores are Unix
+// milliseconds read from the Redis server clock, so every instance judges time
+// by the same clock and order of arrival does not matter. A request is admitted
+// while its successes in the window plus its running holds stay below the
+// maximum, which is what the memory limiter counts.
+//
+// redisSuccessReserveScript drops successes older than the window and holds
+// older than the stale-hold bound, then admits the request and adds its hold in
+// the same step. An id that already holds a slot returns its admission again,
+// so a retried EVAL does not take a second slot or count against its own hold.
+// KEYS: successes, holds. ARGV: max count, window in seconds, reservation id,
+// success-set expiry in seconds, stale-hold bound in seconds.
+const redisSuccessReserveScript = `
+if redis.replicate_commands then redis.replicate_commands() end
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - tonumber(ARGV[2]) * 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now - tonumber(ARGV[5]) * 1000)
+local admitted = 1
+if not redis.call('ZSCORE', KEYS[2], ARGV[3]) then
+  if redis.call('ZCARD', KEYS[1]) + redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[1]) then
+    admitted = 0
+  else
+    redis.call('ZADD', KEYS[2], now, ARGV[3])
+  end
+end
+redis.call('EXPIRE', KEYS[1], ARGV[4])
+redis.call('EXPIRE', KEYS[2], ARGV[5])
+return admitted
+`
 
-	// 获取当前计数
-	length, err := rdb.LLen(ctx, key).Result()
-	if err != nil {
-		return false, err
-	}
+// redisSuccessCompleteScript resolves a hold. A success is recorded at its
+// first completion time, as the memory limiter does, even if the request ran
+// longer than the window; a failure only drops the hold. A retried completion
+// passes how long ago the request finished: the success is dated that much
+// earlier, and if it is already outside the window only the hold is dropped.
+// Both outcomes are safe to repeat. KEYS: successes, holds. ARGV: reservation
+// id, "1" for success, success-set expiry in seconds, completion age in
+// milliseconds, window in seconds.
+const redisSuccessCompleteScript = `
+if redis.replicate_commands then redis.replicate_commands() end
+redis.call('ZREM', KEYS[2], ARGV[1])
+local age = tonumber(ARGV[4])
+if ARGV[2] == '1' and age < tonumber(ARGV[5]) * 1000 then
+  local t = redis.call('TIME')
+  redis.call('ZADD', KEYS[1], 'NX', tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) - age, ARGV[1])
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+return 1
+`
 
-	// 如果未达到限制，允许请求
-	if length < int64(maxCount) {
-		return true, nil
-	}
-
-	// 检查时间窗口
-	oldTimeStr, _ := rdb.LIndex(ctx, key, -1).Result()
-	oldTime, err := time.Parse(modelRateLimitTimeFormat, oldTimeStr)
-	if err != nil {
-		return false, err
-	}
-
-	nowTimeStr := time.Now().UTC().Format(modelRateLimitTimeFormat)
-	nowTime, err := time.Parse(modelRateLimitTimeFormat, nowTimeStr)
-	if err != nil {
-		return false, err
-	}
-	// 如果在时间窗口内已达到限制，拒绝请求
-	subTime := nowTime.Sub(oldTime).Seconds()
-	if int64(subTime) < duration {
-		rdb.Expire(ctx, key, time.Duration(setting.ModelRequestRateLimitDurationMinutes)*time.Minute)
-		return false, nil
-	}
-
-	return true, nil
+func redisSuccessExpirySeconds() int64 {
+	return int64(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute / time.Second)
 }
 
-// 记录Redis请求
-func recordRedisRequest(ctx context.Context, rdb *redis.Client, key string, maxCount int) {
-	// 如果maxCount为0，不记录请求
+func redisSuccessStaleHoldSeconds(duration int64) int64 {
+	bound := max(duration, int64(common.RelayTimeout), redisSuccessStaleHoldMinSeconds)
+	return min(bound, redisSuccessStaleHoldMaxSeconds)
+}
+
+// redisSuccessLimitKeys returns the success and hold sets of a subject.
+func redisSuccessLimitKeys(subject string) []string {
+	return []string{
+		fmt.Sprintf("rateLimit:%s:%s", modelRequestRateLimitSuccessSetMark, subject),
+		fmt.Sprintf("rateLimit:%s:%s", modelRequestRateLimitHoldSetMark, subject),
+	}
+}
+
+// reserveRedisSuccessSlot admits a request when fewer than maxCount successes
+// in the window and running requests remain. It returns the reservation id to
+// pass to completeRedisSuccessSlot, or "" when maxCount is 0 (no limit).
+func reserveRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []string, maxCount int, duration int64) (string, bool, error) {
+	// 如果maxCount为0，表示不限制
 	if maxCount == 0 {
-		return
+		return "", true, nil
 	}
 
-	now := time.Now().UTC().Format(modelRateLimitTimeFormat)
-	rdb.LPush(ctx, key, now)
-	rdb.LTrim(ctx, key, 0, int64(maxCount-1))
-	rdb.Expire(ctx, key, time.Duration(setting.ModelRequestRateLimitDurationMinutes)*time.Minute)
+	id := common.GetUUID()
+	allowed, err := rdb.Eval(ctx, redisSuccessReserveScript, keys,
+		maxCount, duration, id, redisSuccessExpirySeconds(), redisSuccessStaleHoldSeconds(duration)).Int()
+	if err != nil {
+		// Redis may have added the hold before the reply was lost. The id is
+		// this request's own, so dropping it cannot touch another hold.
+		completeRedisSuccessSlot(ctx, rdb, keys, id, false, duration)
+		return "", false, err
+	}
+	if allowed == 0 {
+		return "", false, nil
+	}
+	return id, true, nil
+}
+
+// Completions that Redis did not apply are retried in the background, with
+// backoff, until one is applied or the hold would have been dropped anyway.
+// Completion is idempotent, so a retry that repeats an applied one is safe.
+const (
+	redisCompletionRetryLimit   = 1000
+	redisCompletionRetryFirst   = time.Second
+	redisCompletionRetryLongest = 30 * time.Second
+)
+
+var redisCompletionRetries atomic.Int64
+
+// completeRedisSuccessSlot resolves the hold taken at admission and, if the
+// request succeeded, records it as a success. If Redis does not apply it, it
+// is retried in the background so the hold does not wait for the stale-hold
+// bound once Redis is back.
+func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, keys []string, id string, success bool, duration int64) {
+	outcome := "0"
+	if success {
+		outcome = "1"
+	}
+	// time.Since reads the monotonic clock, so the age does not depend on
+	// this host's wall clock agreeing with Redis.
+	finished := time.Now()
+	resolve := func() error {
+		age := time.Since(finished).Milliseconds()
+		return rdb.Eval(ctx, redisSuccessCompleteScript, keys, id, outcome, redisSuccessExpirySeconds(), age, duration).Err()
+	}
+	err := resolve()
+	if err == nil {
+		return
+	}
+	describe := fmt.Sprintf("success limit reservation %s on %s (success=%t)", id, keys[1], success)
+	if redisCompletionRetries.Add(1) > redisCompletionRetryLimit {
+		redisCompletionRetries.Add(-1)
+		common.SysError(fmt.Sprintf("failed to resolve %s, retry queue full, the hold stays until it goes stale: %s", describe, err.Error()))
+		return
+	}
+	common.SysError(fmt.Sprintf("failed to resolve %s, retrying in the background: %s", describe, err.Error()))
+	giveUp := time.Now().Add(time.Duration(redisSuccessStaleHoldSeconds(duration)) * time.Second)
+	go func() {
+		defer redisCompletionRetries.Add(-1)
+		for wait := redisCompletionRetryFirst; ; wait = min(2*wait, redisCompletionRetryLongest) {
+			time.Sleep(wait)
+			if time.Now().After(giveUp) {
+				common.SysError(fmt.Sprintf("gave up resolving %s; the hold has gone stale", describe))
+				return
+			}
+			err := resolve()
+			if err == nil {
+				common.SysLog(fmt.Sprintf("resolved %s after a retry", describe))
+				return
+			}
+			if errors.Is(err, redis.ErrClosed) {
+				return
+			}
+		}
+	}()
 }
 
 // Redis限流处理器
@@ -84,25 +194,12 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		ctx := context.Background()
 		rdb := common.RDB
 
-		// 1. 检查成功请求数限制
-		successKey := fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject)
-		allowed, err := checkRedisRateLimit(ctx, rdb, successKey, successMaxCount, duration)
-		if err != nil {
-			fmt.Println(common.LogText("failed to check the successful request limit: %s", err.Error()))
-			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
-			return
-		}
-		if !allowed {
-			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
-			return
-		}
-
-		//2.检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器
+		// 1. 检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器
 		if totalMaxCount > 0 {
 			totalKey := fmt.Sprintf("rateLimit:%s", subject)
 			// 初始化
 			tb := limiter.New(ctx, rdb)
-			allowed, err = tb.Allow(
+			allowed, err := tb.Allow(
 				ctx,
 				totalKey,
 				limiter.WithCapacity(rateLimitCapacity(totalMaxCount, duration)),
@@ -122,13 +219,31 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			}
 		}
 
-		// 4. 处理请求
+		// 2. 检查成功请求数限制（在总请求数之后，与内存限流一致）
+		successKeys := redisSuccessLimitKeys(subject)
+		reservationID, allowed, err := reserveRedisSuccessSlot(ctx, rdb, successKeys, successMaxCount, duration)
+		if err != nil {
+			fmt.Println(common.LogText("failed to check the successful request limit: %s", err.Error()))
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
+			return
+		}
+		if !allowed {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
+			return
+		}
+		// The slot is released when the request fails or panics.
+		succeeded := false
+		if reservationID != "" {
+			defer func() {
+				completeRedisSuccessSlot(ctx, rdb, successKeys, reservationID, succeeded, duration)
+			}()
+		}
+
+		// 3. 处理请求
 		c.Next()
 
-		// 5. 如果请求成功，记录成功请求
-		if modelRequestSucceeded(c) {
-			recordRedisRequest(ctx, rdb, successKey, successMaxCount)
-		}
+		// 4. 如果请求成功，记录成功请求
+		succeeded = modelRequestSucceeded(c)
 	}
 }
 
