@@ -546,7 +546,7 @@ func geminiFunctionArguments(raw string) map[string]any {
 		return map[string]any{}
 	}
 	var args map[string]any
-	if err := kitutil.Unmarshal([]byte(raw), &args); err == nil && args != nil {
+	if err := kitutil.UnmarshalUseNumber([]byte(raw), &args); err == nil && args != nil {
 		return args
 	}
 	// Preserve historically accepted malformed/non-object input without
