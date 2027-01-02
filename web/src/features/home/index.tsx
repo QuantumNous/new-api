@@ -29,6 +29,10 @@ import { useAuthStore } from '@/stores/auth-store'
 import { CTA, Features, Hero, HowItWorks, Stats } from './components'
 import { useHomePageContent } from './hooks'
 
+// A custom home page posts this after registering its message listener so the
+// parent can resend preferences that were posted before it could listen.
+const CUSTOM_HOME_READY_MESSAGE = 'newapi:custom-home:ready'
+
 export function Home() {
   const { i18n, t } = useTranslation()
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -56,6 +60,20 @@ export function Home() {
     if (isUrl) {
       syncIframePreferences()
     }
+  }, [isUrl, syncIframePreferences])
+
+  useEffect(() => {
+    if (!isUrl) return
+
+    const handleMessage = (event: MessageEvent) => {
+      const contentWindow = iframeRef.current?.contentWindow
+      if (!contentWindow || event.source !== contentWindow) return
+      if (event.data !== CUSTOM_HOME_READY_MESSAGE) return
+      syncIframePreferences()
+    }
+
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
   }, [isUrl, syncIframePreferences])
 
   if (!isLoaded) {
