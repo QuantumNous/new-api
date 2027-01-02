@@ -1,17 +1,21 @@
 package relay
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -31,20 +35,40 @@ func requestTokenMeta(c *gin.Context, info *relaycommon.RelayInfo) (*types.Token
 		channelType = common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	}
 	switch channelType {
+	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi, constant.ChannelTypeAdvancedCustom, constant.ChannelTypeTaskPlugin:
+	default:
+		return req.GetTokenCountMeta(), nil
+	}
+	// Billing precedes the first attempt. Resolve its settings without resetting
+	// the original request, retry state or conversion history.
+	target := &relaycommon.RelayInfo{
+		OriginModelName: cmp.Or(info.OriginModelName, req.Model),
+		RelayMode:       info.RelayMode,
+		RequestURLPath:  info.RequestURLPath,
+	}
+	if info.GetChannelType() != 0 {
+		channel := *info.ChannelMeta
+		target.ChannelMeta = &channel
+	} else {
+		target.InitChannelMeta(c)
+	}
+	if target.UsePassThroughBody() || chatUsesResponses(target) {
+		return req.GetTokenCountMeta(), nil
+	}
+	switch channelType {
 	case constant.ChannelTypeGemini:
 		return req.GetGeminiTokenCountMeta()
+	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeTaskPlugin:
+		if channelType == constant.ChannelTypeTaskPlugin && target.ApiType != constant.APITypeProviderPlugin {
+			return req.GetTokenCountMeta(), nil
+		}
+		route, matched := advancedcustom.MatchRoute(c, target)
+		if matched && strings.TrimSpace(route.Converter) == relayconvert.ConverterOpenAIChatToGeminiContent {
+			return req.GetGeminiTokenCountMeta()
+		}
 	case constant.ChannelTypeVertexAi:
-		// Billing runs before channel initialization. Resolve the Vertex protocol
-		// on a separate relay context without changing the request used for retries.
-		model := info.GetUpstreamModelName()
-		if model == "" {
-			model = info.OriginModelName
-		}
-		if model == "" {
-			model = req.Model
-		}
-		target := &relaycommon.RelayInfo{OriginModelName: model, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: model}}
-		if c != nil && c.GetString("model_mapping") != "" {
+		target.UpstreamModelName = cmp.Or(target.UpstreamModelName, target.OriginModelName)
+		if c != nil {
 			if err := helper.ModelMappedHelper(c, target, nil); err != nil {
 				return nil, err
 			}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ var videoMetadataKeys = map[string]string{
 
 // BuildGeminiMediaPart prefers inline file_data over file_id.
 // Only the upstream reads a remote file_id, even when its MIME type is unknown.
-func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.GeminiPart, error) {
+func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent, requestResolution *dto.MediaResolution) (dto.GeminiPart, error) {
 	file := part.GetFile()
 	if part.Type == dto.ContentTypeVideoUrl {
 		video := part.GetVideoUrl()
@@ -37,11 +36,7 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 		return dto.GeminiPart{}, fmt.Errorf("%w: file requires file_id or file_data", types.ErrInvalidMediaInput)
 	}
 
-	passed := strings.TrimSpace(file.FileData)
-	fromID := passed == ""
-	if fromID {
-		passed = strings.TrimSpace(file.FileId)
-	}
+	passed, mimeType, fromID := file.GeminiMediaSource(part.Type == dto.ContentTypeVideoUrl)
 	if passed == "" {
 		return dto.GeminiPart{}, fmt.Errorf("%w: file requires file_id or file_data", types.ErrInvalidMediaInput)
 	}
@@ -63,12 +58,6 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 	if err != nil {
 		return dto.GeminiPart{}, fmt.Errorf("%w: %v", types.ErrInvalidMediaInput, err)
 	}
-
-	mimeType := strings.TrimSpace(file.Format)
-	if mimeType == "" && (fromID || part.Type == dto.ContentTypeVideoUrl || strings.HasPrefix(passed, "data:")) {
-		mimeType = mimeTypeFromMediaRef(passed)
-	}
-	mimeType = strings.ToLower(mimeType)
 
 	// URL-valued file_data follows the same inline path as other file_data.
 	remote := fromID || (part.Type == dto.ContentTypeVideoUrl &&
@@ -95,7 +84,12 @@ func BuildGeminiMediaPart(ctx context.Context, part dto.MediaContent) (dto.Gemin
 		return dto.GeminiPart{}, fmt.Errorf("%w: video_metadata requires a video", types.ErrInvalidMediaInput)
 	}
 	result := dto.GeminiPart{VideoMetadata: metadata}
-	if level != "" {
+	if level != "" && requestResolution != nil {
+		if *requestResolution != "" && string(*requestResolution) != level {
+			return dto.GeminiPart{}, fmt.Errorf("%w: Gemini 2.x requires the same detail for all media in a request", types.ErrInvalidMediaInput)
+		}
+		*requestResolution = dto.MediaResolution(level)
+	} else if level != "" {
 		result.MediaResolution, err = kitutil.Marshal(map[string]string{"level": level})
 		if err != nil {
 			return dto.GeminiPart{}, err
@@ -115,63 +109,6 @@ func isGeminiFilesAPIURL(s string) bool {
 	}
 	u, err := url.Parse(s)
 	return err == nil && strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") && strings.Contains(u.Path, "/files/")
-}
-
-func mimeTypeFromMediaRef(ref string) string {
-	ref = strings.TrimSpace(ref)
-	if strings.HasPrefix(ref, "data:") {
-		header, _, ok := strings.Cut(ref, ";")
-		if !ok {
-			header, _, _ = strings.Cut(ref, ",")
-		}
-		if mime, ok := strings.CutPrefix(header, "data:"); ok {
-			return strings.ToLower(strings.TrimSpace(mime))
-		}
-		return ""
-	}
-	pathName := ref
-	if u, err := url.Parse(ref); err == nil {
-		pathName = u.Path
-	}
-	ext := strings.ToLower(path.Ext(pathName))
-	switch ext {
-	case ".webm":
-		return "video/webm"
-	case ".mp4":
-		return "video/mp4"
-	case ".mov":
-		return "video/mov"
-	case ".mpeg", ".mpg":
-		return "video/mpeg"
-	case ".avi":
-		return "video/avi"
-	case ".wmv":
-		return "video/wmv"
-	case ".flv":
-		return "video/flv"
-	case ".png":
-		return "image/png"
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".webp":
-		return "image/webp"
-	case ".gif":
-		return "image/gif"
-	case ".heic":
-		return "image/heic"
-	case ".heif":
-		return "image/heif"
-	case ".mp3":
-		return "audio/mp3"
-	case ".wav":
-		return "audio/wav"
-	case ".pdf":
-		return "application/pdf"
-	case ".txt":
-		return "text/plain"
-	default:
-		return ""
-	}
 }
 
 var videoOffset = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,9})?s$`)

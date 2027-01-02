@@ -382,3 +382,31 @@ func TestChatGeminiInvalidVideo(t *testing.T) {
 		assert.ErrorIs(t, err, types.ErrInvalidMediaInput, item)
 	}
 }
+
+func TestChatGeminiFilePathAndRequestResolution(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[
+ {"type":"file","file":{"file_id":"https://cdn.example.org/report.pdf?name=clip.mp4","detail":"low"}},
+ {"type":"file","file":{"file_id":"gs://bucket/movie.mp4","detail":"low"}}
+ ]}]}`, &req))
+	meta, err := req.GetGeminiTokenCountMeta()
+	require.NoError(t, err)
+	require.Len(t, meta.Files, 2)
+	assert.Equal(t, types.FileTypeFile, meta.Files[0].FileType)
+	assert.Equal(t, types.FileTypeVideo, meta.Files[1].FileType)
+	got, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
+	require.NoError(t, err)
+	assert.Equal(t, dto.MediaResolution("MEDIA_RESOLUTION_LOW"), got.GenerationConfig.MediaResolution)
+	require.Len(t, got.Contents, 1)
+	require.Len(t, got.Contents[0].Parts, 2)
+	assert.Equal(t, "application/pdf", got.Contents[0].Parts[0].FileData.MimeType)
+	for _, part := range got.Contents[0].Parts {
+		assert.Empty(t, part.MediaResolution)
+	}
+	req.Messages = append(req.Messages, dto.Message{Role: "user", Content: []any{map[string]any{"type": "file", "file": map[string]any{"file_id": "gs://bucket/other.mp4", "detail": "high"}}}})
+	_, err = OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
+	require.ErrorIs(t, err, types.ErrInvalidMediaInput)
+	req.Model = "gemini-3-flash-preview"
+	_, err = OpenAIChatRequestToGeminiGenerateContent(t.Context(), req, nil)
+	require.NoError(t, err)
+}

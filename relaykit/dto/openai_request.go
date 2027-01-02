@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -250,17 +252,22 @@ func (r *GeneralOpenAIRequest) tokenCountMeta(gemini bool) (*types.TokenCountMet
 			}
 			arrayContent := message.ContentWithRefusal()
 			for _, m := range arrayContent {
-				source := m.ToFileSource()
 				if gemini && m.Type == ContentTypeFile {
 					file := m.GetFile()
-					if file == nil || (source == nil && !IsRemoteMediaURI(file.FileId)) {
+					if file == nil {
+						continue
+					}
+					ref, mime, fromID := file.GeminiMediaSource(false)
+					var source types.FileSource
+					if !fromID {
+						source = types.NewFileSourceFromData(ref, mime)
+					} else if !IsRemoteMediaURI(ref) {
 						continue
 					}
 					// Conversion validates detail. Keep the level if MIME detection
 					// later identifies the file as an image.
 					level, _ := file.GeminiMediaResolution()
 					meta := &types.FileMeta{Source: source, FileType: types.FileTypeFile, Detail: level}
-					mime := strings.ToLower(file.Format)
 					switch {
 					case strings.HasPrefix(mime, "video/"):
 						meta.FileType = types.FileTypeVideo
@@ -268,13 +275,11 @@ func (r *GeneralOpenAIRequest) tokenCountMeta(gemini bool) (*types.TokenCountMet
 						meta.FileType = types.FileTypeAudio
 					case strings.HasPrefix(mime, "image/") && source != nil:
 						meta.FileType = types.FileTypeImage
-					case looksLikeVideoMediaPath(file.FileId):
-						meta.FileType = types.FileTypeVideo
 					}
 					fileMeta = append(fileMeta, meta)
 					continue
 				}
-				if source != nil {
+				if source := m.ToFileSource(); source != nil {
 					meta := &types.FileMeta{Source: source}
 					switch m.Type {
 					case ContentTypeImageURL:
@@ -908,14 +913,76 @@ func IsRemoteMediaURI(s string) bool {
 		strings.HasPrefix(s, "gs://")
 }
 
-func looksLikeVideoMediaPath(s string) bool {
-	lower := strings.ToLower(strings.TrimSpace(s))
-	for _, ext := range []string{".mp4", ".mov", ".mpeg", ".mpg", ".avi", ".wmv", ".flv", ".webm"} {
-		if strings.Contains(lower, ext) {
-			return true
-		}
+// GeminiMediaSource selects the reference before inferring its MIME type.
+// A remote file_id is read by Gemini and must never be fetched for estimation.
+func (f MessageFile) GeminiMediaSource(videoURL bool) (ref, mime string, fromID bool) {
+	ref = strings.TrimSpace(f.FileData)
+	if ref == "" {
+		ref = strings.TrimSpace(f.FileId)
+		fromID = true
 	}
-	return false
+	mime = strings.ToLower(strings.TrimSpace(f.Format))
+	if mime == "" && (fromID || videoURL || strings.HasPrefix(ref, "data:")) {
+		mime = mimeTypeFromMediaRef(ref)
+	}
+	return ref, mime, fromID
+}
+
+func mimeTypeFromMediaRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "data:") {
+		header, _, ok := strings.Cut(ref, ";")
+		if !ok {
+			header, _, _ = strings.Cut(ref, ",")
+		}
+		if mime, ok := strings.CutPrefix(header, "data:"); ok {
+			return strings.ToLower(strings.TrimSpace(mime))
+		}
+		return ""
+	}
+	u, err := url.Parse(ref)
+	if err != nil {
+		return ""
+	}
+	ext := strings.ToLower(path.Ext(u.Path))
+	switch ext {
+	case ".webm":
+		return "video/webm"
+	case ".mp4":
+		return "video/mp4"
+	case ".mov":
+		return "video/mov"
+	case ".mpeg", ".mpg":
+		return "video/mpeg"
+	case ".avi":
+		return "video/avi"
+	case ".wmv":
+		return "video/wmv"
+	case ".flv":
+		return "video/flv"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".heic":
+		return "image/heic"
+	case ".heif":
+		return "image/heif"
+	case ".mp3":
+		return "audio/mp3"
+	case ".wav":
+		return "audio/wav"
+	case ".pdf":
+		return "application/pdf"
+	case ".txt":
+		return "text/plain"
+	default:
+		return ""
+	}
 }
 
 func videoMetadataJSON(raw any) json.RawMessage {

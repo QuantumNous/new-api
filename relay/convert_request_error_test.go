@@ -18,10 +18,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -478,7 +480,11 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	t.Helper()
 	received := make(chan []byte, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/v1beta/models/"+endpoint, r.URL.RequestURI())
+		expected := endpoint
+		if endpoint == "/v1/chat/completions" {
+			expected = ojson.Get(input, "model").Str + ":generateContent"
+		}
+		assert.Equal(t, "/v1beta/models/"+expected, r.URL.RequestURI())
 		data, err := io.ReadAll(r.Body)
 		if assert.NoError(t, err) {
 			received <- data
@@ -491,10 +497,10 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	t.Cleanup(func() { common.CleanupBodyStorage(c) })
 	var format types.RelayFormat = types.RelayFormatGemini
-	path, mode := "/v1beta/models/"+endpoint, relayconstant.RelayModeGemini
+	path := "/v1beta/models/" + endpoint
 	model, _, _ := strings.Cut(endpoint, ":")
 	if endpoint == "/v1/chat/completions" {
-		path, format, mode = endpoint, types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions
+		path, format = endpoint, types.RelayFormatOpenAI
 		model = ojson.Get(input, "model").Str
 	}
 	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(input))
@@ -506,8 +512,11 @@ func captureGeminiRequest(t *testing.T, endpoint, input string, channelPass bool
 	req, err := helper.GetAndValidateRequest(c, format)
 	require.NoError(t, err)
 	req.SetModelName(model)
-	info := relaycommon.GenRelayInfoGemini(c, req)
-	if format == types.RelayFormatOpenAI {
+	var info *relaycommon.RelayInfo
+	if format == types.RelayFormatGemini {
+		info = relaycommon.GenRelayInfoGemini(c, req)
+	} else {
+		info = relaycommon.GenRelayInfoOpenAI(c, req)
 		meta, err := requestTokenMeta(c, info)
 		require.NoError(t, err)
 		tokens, err := service.CountRequestToken(c, meta, info)
@@ -807,7 +816,8 @@ func TestGeminiChatVideoForwarding(t *testing.T) {
 		got, _ := captureGeminiRequest(t, "/v1/chat/completions", remote, false)
 		part := ojson.GetBytes(got, "contents.0.parts.0")
 		assert.Equal(t, uri, part.Get("fileData.fileUri").Str)
-		assert.Equal(t, "MEDIA_RESOLUTION_LOW", part.Get("mediaResolution.level").Str)
+		assert.False(t, part.Get("mediaResolution").Exists())
+		assert.Equal(t, "MEDIA_RESOLUTION_LOW", ojson.GetBytes(got, "generationConfig.mediaResolution").Str)
 	}
 	body, apiErr := captureGeminiRequest(t, "/v1/chat/completions", strings.Replace(input, `"fps":4`, `"fps":0`, 1), false)
 	assert.Empty(t, body)
@@ -817,8 +827,9 @@ func TestGeminiChatVideoForwarding(t *testing.T) {
 
 func TestChatRemoteVideoEstimateUsesSelectedProtocol(t *testing.T) {
 	var req dto.GeneralOpenAIRequest
-	require.NoError(t, common.UnmarshalJsonStr(`{"model":"alias","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"https://example.invalid/movie.mp4","format":"video/mp4"}}]}]}`, &req))
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"alias","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"https://example.invalid/movie.mp4"}}]}]}`, &req))
 	info := &relaycommon.RelayInfo{OriginModelName: req.Model, Request: &req, RelayFormat: types.RelayFormatOpenAI, IsStream: true}
+	const path = "/v1/chat/completions"
 	for _, tc := range []struct {
 		channel int
 		mapping string
@@ -828,10 +839,25 @@ func TestChatRemoteVideoEstimateUsesSelectedProtocol(t *testing.T) {
 		{constant.ChannelTypeVertexAi, `{"alias":"claude-sonnet-4"}`, false},
 		{constant.ChannelTypeGemini, "", true},
 		{constant.ChannelTypeAnthropic, "", false},
+		{constant.ChannelTypeAdvancedCustom, "", true},
+		{constant.ChannelTypeTaskPlugin, "", true},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		common.SetContextKey(c, constant.ContextKeyChannelType, tc.channel)
 		c.Set("model_mapping", tc.mapping)
+		c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+		if tc.channel == constant.ChannelTypeAdvancedCustom || tc.channel == constant.ChannelTypeTaskPlugin {
+			route := dto.AdvancedCustomRoute{IncomingPath: path, Models: []string{"alias"}, Converter: relayconvert.ConverterOpenAIChatToGeminiContent}
+			config := &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}
+			if tc.channel == constant.ChannelTypeTaskPlugin {
+				route.Converter += "+plugin"
+				plugin := &jsplugin.LoadedPlugin{Meta: jsplugin.Meta{Relay: []dto.AdvancedCustomRoute{route}}}
+				common.SetContextKey(c, constant.ContextKeyProviderPlugin, jsplugin.PinnedPlugin{Plugin: plugin})
+				config = plugin.Meta.ChannelRelayConfig(nil, nil)
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+			}
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AdvancedCustom: config})
+		}
 		meta, err := requestTokenMeta(c, info)
 		require.NoError(t, err)
 		if !tc.video {
@@ -841,6 +867,12 @@ func TestChatRemoteVideoEstimateUsesSelectedProtocol(t *testing.T) {
 		require.Len(t, meta.Files, 1)
 		assert.Equal(t, types.FileTypeVideo, meta.Files[0].FileType)
 		assert.Nil(t, meta.Files[0].Source)
+		total, err := service.CountRequestToken(c, meta, info)
+		require.NoError(t, err)
+		meta.Files = nil
+		framing, err := service.CountRequestToken(c, meta, info)
+		require.NoError(t, err)
+		assert.Equal(t, 8192, total-framing)
 	}
 	assert.Equal(t, "alias", req.Model)
 	assert.Nil(t, info.ChannelMeta)
@@ -851,13 +883,24 @@ func TestGeminiChatFileImageResolutionEstimate(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	const dataURI = "data:image/png;base64," + pngData
 	for _, tc := range []struct {
-		detail string
-		tokens int
+		detail, data, format string
+		tokens               int
 	}{
-		{"low", 280}, {"medium", 560}, {"high", 1120}, {"auto", 1120}, {"", 1120},
+		{"low", pngData, "image/png", 280},
+		{"medium", pngData, "image/png", 560},
+		{"high", pngData, "image/png", 1120},
+		{"auto", pngData, "image/png", 1120},
+		{"", pngData, "image/png", 1120},
+		{"low", dataURI, "image/png", 280},
+		{"low", dataURI, "", 280},
 	} {
-		file := map[string]any{"format": "image/png", "file_data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}
+		file := map[string]any{"file_data": tc.data, "file_id": "gs://bucket/ignored.mp4"}
+		if tc.format != "" {
+			file["format"] = tc.format
+		}
 		if tc.detail != "" {
 			file["detail"] = tc.detail
 		}
@@ -873,5 +916,26 @@ func TestGeminiChatFileImageResolutionEstimate(t *testing.T) {
 		framing, err := service.CountRequestToken(c, meta, info)
 		require.NoError(t, err)
 		assert.Equal(t, tc.tokens, total-framing, "detail=%q", tc.detail)
+	}
+}
+
+func TestGeminiChatPassThroughSkipsMediaValidation(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"gs://bucket/clip.mp4","videoMetadata":{"fps":2}}}]}]}`, &req))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+	info := &relaycommon.RelayInfo{Request: &req, OriginModelName: req.Model}
+	settings := model_setting.GetGlobalSettings()
+	old := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = old })
+	settings.PassThroughRequestEnabled = false
+	_, err := requestTokenMeta(c, info)
+	require.ErrorIs(t, err, types.ErrInvalidMediaInput)
+	for _, global := range []bool{true, false} {
+		settings.PassThroughRequestEnabled = global
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: !global})
+		meta, err := requestTokenMeta(c, info)
+		require.NoError(t, err)
+		assert.Empty(t, meta.Files)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
 	"strings"
 
 	"context"
@@ -43,6 +44,10 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		upstreamModelName = modelName
 	}
 
+	var requestResolution *dto.MediaResolution
+	if strings.HasPrefix(strings.ToLower(path.Base(upstreamModelName)), "gemini-2.") {
+		requestResolution = &geminiRequest.GenerationConfig.MediaResolution
+	}
 	if opts.Gemini.SupportsImagineModel(upstreamModelName) {
 		geminiRequest.GenerationConfig.ResponseModalities = []string{
 			"TEXT",
@@ -329,7 +334,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					})
 				}
 			} else if part.Type == dto.ContentTypeFile || part.Type == dto.ContentTypeVideoUrl {
-				filePart, err := sharedgemini.BuildGeminiMediaPart(c, part)
+				filePart, err := sharedgemini.BuildGeminiMediaPart(c, part, requestResolution)
 				if err != nil {
 					return nil, err
 				}
