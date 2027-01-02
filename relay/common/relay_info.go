@@ -181,16 +181,18 @@ type RelayInfo struct {
 	SubscriptionPlanTitle string
 	// RequestId is used for idempotent pre-consume/refund
 	RequestId string
-	// SubscriptionAmountTotal / SubscriptionAmountUsedAfterPreConsume are used to compute remaining in logs.
-	SubscriptionAmountTotal               int64
-	SubscriptionAmountUsedAfterPreConsume int64
-	IsClaudeBetaQuery                     bool // /v1/messages?beta=true
-	IsChannelTest                         bool // channel test request
-	RetryIndex                            int
-	LastError                             *types.NewAPIError
-	RuntimeHeadersOverride                map[string]any
-	UseRuntimeHeadersOverride             bool
-	ParamOverrideAudit                    []string
+	// The initial usage is for threshold notifications. The latest usage is
+	// the balance observed when this request last changed the subscription.
+	SubscriptionAmountTotal      int64
+	SubscriptionAmountUsedBefore int64
+	SubscriptionAmountUsed       int64
+	IsClaudeBetaQuery            bool // /v1/messages?beta=true
+	IsChannelTest                bool // channel test request
+	RetryIndex                   int
+	LastError                    *types.NewAPIError
+	RuntimeHeadersOverride       map[string]any
+	UseRuntimeHeadersOverride    bool
+	ParamOverrideAudit           []string
 	// RequestPluginSteps is the audit of the request plugin runs, every
 	// stage and attempt in order.
 	RequestPluginSteps []RequestPluginStep

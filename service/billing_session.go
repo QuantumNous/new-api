@@ -100,7 +100,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		return err
 	}
 	if sub, ok := s.funding.(*SubscriptionFunding); ok {
-		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
+		recordSubscriptionChange(s.relayInfo, sub.settlement)
 	}
 	s.settled = true
 	return nil
@@ -321,7 +321,8 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 		funding.consumed += delta
 		return nil
 	case *SubscriptionFunding:
-		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, int64(delta)); err != nil {
+		change, err := model.PostConsumeSubscriptionQuota(funding.subscriptionId, int64(delta), nil)
+		if err != nil {
 			return types.NewErrorWithStatusCode(
 				errors.New(i18n.Translate(s.lang, i18n.MsgQuotaSubscriptionInsufficient, map[string]any{"Error": err.Error()})),
 				types.ErrorCodeInsufficientUserQuota,
@@ -330,6 +331,8 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 				types.ErrOptionWithNoRecordErrorLog(),
 			)
 		}
+		funding.AmountUsedAfter = change.AmountUsed
+		funding.AmountTotal = change.AmountTotal
 		return nil
 	default:
 		return types.NewError(fmt.Errorf("unsupported funding source: %s", s.funding.Source()), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
@@ -408,7 +411,8 @@ func (s *BillingSession) syncRelayInfo() {
 		info.SubscriptionPreConsumed = sub.preConsumed + int64(s.extraReserved)
 		info.SubscriptionPostDelta = 0
 		info.SubscriptionAmountTotal = sub.AmountTotal
-		info.SubscriptionAmountUsedAfterPreConsume = sub.AmountUsedAfter + int64(s.extraReserved)
+		info.SubscriptionAmountUsedBefore = sub.AmountUsedBefore
+		info.SubscriptionAmountUsed = sub.AmountUsedAfter
 		info.SubscriptionPlanId = sub.PlanId
 		info.SubscriptionPlanTitle = sub.PlanTitle
 	} else {

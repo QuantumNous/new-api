@@ -71,6 +71,12 @@ func settlementToken(info *relaycommon.RelayInfo) *model.SettlementToken {
 	return &model.SettlementToken{ID: info.TokenId, Key: info.TokenKey}
 }
 
+func recordSubscriptionChange(info *relaycommon.RelayInfo, change model.SubscriptionQuotaChange) {
+	info.SubscriptionPostDelta += change.AppliedDelta
+	info.SubscriptionAmountTotal = change.AmountTotal
+	info.SubscriptionAmountUsed = change.AmountUsed
+}
+
 // isEmptyGenerationFailure 只识别生成失败且没有实际产出的请求。
 // 禁止仅凭输出 Token 为 0 免扣费。Embedding、重排、审核等接口本来就可能只计输入，
 // Gemini 的生成和向量接口还共用同一个 RelayMode，必须按原始请求类型区分。
@@ -135,8 +141,7 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.
 
 // SettleBilling 执行调用方确定的最终扣款。不要在这里重新判断免扣费，
 // 否则扣款会和 settleUsageQuota 记录的用量、消费日志不一致。
-// 如果 RelayInfo 上有 BillingSession 则通过 session 结算，
-// 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
+// 无 BillingSession 的兼容路径也按已交付用量结算。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
 	if relayInfo.RealtimeCommitUnknown {
 		return model.ErrSettlementCommitUnknown
@@ -169,22 +174,27 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		if err := relayInfo.Billing.Settle(actualQuota); err != nil {
 			return err
 		}
-
-		// 发送额度通知（订阅计费使用订阅剩余额度）
-		if actualQuota != 0 {
-			if relayInfo.BillingSource == BillingSourceSubscription {
-				checkAndSendSubscriptionQuotaNotify(relayInfo)
-			} else {
-				checkAndSendQuotaNotify(relayInfo)
-			}
+	} else {
+		delta := actualQuota - relayInfo.FinalPreConsumedQuota
+		if delta == 0 {
+			return nil
 		}
-		return nil
+		if relayInfo.BillingSource != BillingSourceSubscription {
+			return PostConsumeQuota(relayInfo, delta, relayInfo.FinalPreConsumedQuota, true)
+		}
+		change, err := model.SettleSubscriptionQuota(relayInfo.SubscriptionId, int64(delta), settlementToken(relayInfo))
+		if err != nil {
+			return err
+		}
+		recordSubscriptionChange(relayInfo, change)
 	}
 
-	// 回退：无 BillingSession 时使用旧路径
-	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
-	if quotaDelta != 0 {
-		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+	if actualQuota != 0 {
+		if relayInfo.BillingSource == BillingSourceSubscription {
+			checkAndSendSubscriptionQuotaNotify(relayInfo)
+		} else {
+			checkAndSendQuotaNotify(relayInfo)
+		}
 	}
 	return nil
 }

@@ -46,7 +46,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 		{common.DatabaseTypePostgreSQL, "TEST_FIXED_POSTGRES_DSN", "TEST_FIXED_POSTGRES_LOG_DSN"},
 	} {
 		t.Run(string(dialect.name), func(t *testing.T) {
-			var driver gorm.Dialector = sqlite.Open(filepath.Join(t.TempDir(), "billing.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+			var driver gorm.Dialector = sqlite.Open(filepath.Join(t.TempDir(), "billing.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate")
 			if dialect.env != "" {
 				dsn := os.Getenv(dialect.env)
 				if dsn == "" {
@@ -95,6 +95,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db, logDB)
 			t.Run("settlement", runSettlementFailureCases)
+			t.Run("concurrent subscription settlement", testConcurrentSubscriptionSettlement)
 			t.Run("wallet cache refill during commit", testWalletCacheRefillDuringCommit)
 		})
 	}
@@ -446,7 +447,7 @@ func runSettlementFailureCases(t *testing.T) {
 	}{
 		{name: "wallet charge", actual: 15_000},
 		{name: "wallet refund", actual: 2_000},
-		{name: "capped subscription", actual: 15_000, subscription: true},
+		{name: "subscription overrun", actual: 15_000, subscription: true},
 		{name: "commit acknowledgement lost", actual: 15_000, lostCommit: true},
 		{name: "batch subscription acknowledgement lost", actual: 9_000, subscription: true, batch: true, lostCommit: true},
 		{name: "without session", actual: 15_000, noSession: true},
@@ -531,8 +532,8 @@ func runSettlementFailureCases(t *testing.T) {
 			assert.Equal(t, initial-tc.actual, getTokenRemainQuota(t, token.Id))
 			assert.Equal(t, tc.actual, getTokenUsedQuota(t, token.Id))
 			if tc.subscription {
-				assert.EqualValues(t, 12_000, getSubscriptionUsed(t, info.SubscriptionId))
-				assert.EqualValues(t, 7_000, info.SubscriptionPostDelta)
+				assert.EqualValues(t, tc.actual, getSubscriptionUsed(t, info.SubscriptionId))
+				assert.EqualValues(t, tc.actual-reserved, info.SubscriptionPostDelta)
 				assert.Equal(t, initial, getUserQuota(t, user.Id))
 			} else {
 				assert.Equal(t, initial-tc.actual, getUserQuota(t, user.Id))
