@@ -52,7 +52,9 @@ func requestOpenAI2Zhipu(request dto.GeneralOpenAIRequest) *dto.GeneralOpenAIReq
 		ToolChoice:      request.ToolChoice,
 		THINKING:        request.THINKING,
 		ReasoningEffort: request.ReasoningEffort,
-		ResponseFormat:  request.ResponseFormat,
+	}
+	if format := request.ResponseFormat; format != nil && (format.Type == "text" || format.Type == "json_object") {
+		out.ResponseFormat = &dto.ResponseFormat{Type: format.Type}
 	}
 	if request.MaxTokens != nil || request.MaxCompletionTokens != nil {
 		maxTokens := request.GetMaxTokens()

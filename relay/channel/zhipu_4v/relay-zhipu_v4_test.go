@@ -31,6 +31,24 @@ func TestRequestOpenAI2Zhipu(t *testing.T) {
 			request: dto.GeneralOpenAIRequest{Model: "glm-4-flash"},
 			absent:  []string{"response_format"},
 		},
+		{
+			name: "unsupported JSON schema keeps the old upstream request",
+			request: dto.GeneralOpenAIRequest{Model: "glm-5.3", ResponseFormat: &dto.ResponseFormat{
+				Type: "json_schema", JsonSchema: []byte(`{"name":"answer","schema":{"type":"object"}}`),
+			}},
+			absent: []string{"response_format"},
+		},
+		{
+			name:    "an empty format stays absent",
+			request: dto.GeneralOpenAIRequest{Model: "glm-5.3", ResponseFormat: &dto.ResponseFormat{}},
+			absent:  []string{"response_format"},
+		},
+		{
+			name: "a supported format forwards only its type",
+			request: dto.GeneralOpenAIRequest{Model: "glm-5.3", Stream: common.GetPointer(true),
+				ResponseFormat: &dto.ResponseFormat{Type: "json_object", JsonSchema: []byte(`{"name":"unused"}`)}},
+			want: map[string]any{"stream": true, "response_format": map[string]any{"type": "json_object"}},
+		},
 	}
 
 	for _, tt := range tests {
