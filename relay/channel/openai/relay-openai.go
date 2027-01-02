@@ -2,6 +2,7 @@ package openai
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -121,7 +122,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
+	replyStarted := false
+	var streamErr *types.NewAPIError
 	scanChatStream(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if !replyStarted && !info.Generation.HasOutput {
+			if streamErr = chatStreamError(data); streamErr != nil {
+				sr.Stop(streamErr)
+				return
+			}
+			// A Chat client ignores a frame without choices, such as an upstream
+			// keepalive, so another channel can still answer after it. Converters
+			// may open the reply on any frame.
+			replyStarted = info.RelayFormat != types.RelayFormatOpenAI || len(ojson.Get(data, "choices").Array()) > 0
+		}
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
@@ -140,6 +153,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 	})
+
+	if streamErr != nil {
+		return nil, streamErr
+	}
 
 	// 处理最后的响应
 	shouldSendLastResp := true
@@ -217,6 +234,30 @@ func scanChatStream(c *gin.Context, resp *http.Response, info *relaycommon.Relay
 		service.EstimateForwardedOutput(info, info.Generation.Usage, convertedText.String)
 	}
 	info.StreamStatus.RequireTerminal()
+}
+
+// chatStreamError returns the error an upstream sends as a stream frame after it
+// has answered 200.
+func chatStreamError(data string) *types.NewAPIError {
+	var frame chatStreamFrame
+	if err := common.UnmarshalJsonStr(data, &frame); err != nil {
+		return nil
+	}
+	switch frame.Error.(type) {
+	case map[string]any, string:
+	default:
+		return nil
+	}
+	detail := dto.GetOpenAIError(frame.Error)
+	if detail.Message == "" {
+		return nil
+	}
+	if detail.Code == nil || detail.Code == "" {
+		detail.Code = string(types.ErrorCodeBadResponse)
+	}
+	// As for Responses streams, the upstream's code and text are for the client
+	// and never decide a fee, a channel disable or a retry exclusion.
+	return types.NewOpenAIError(errors.New("upstream chat stream failed before output"), types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithClientDetail(*detail))
 }
 
 func observeChatFinishReason(info *relaycommon.RelayInfo, reason *string) {
