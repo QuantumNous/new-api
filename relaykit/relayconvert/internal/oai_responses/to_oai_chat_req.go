@@ -475,9 +475,16 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, index int
 			})
 		case "input_video":
 			onlyText = false
+			videoURL := responsesVideoPartToChatVideoURL(part)
+			videoObject, _ := videoURL.(map[string]any)
+			if url, _ := videoObject["url"].(string); url != "" {
+				// ParseContent recognizes object video URLs only on typed media parts.
+				chatParts = append(chatParts, dto.MediaContent{Type: dto.ContentTypeVideoUrl, VideoUrl: videoObject})
+				break
+			}
 			chatParts = append(chatParts, map[string]any{
 				"type":      dto.ContentTypeVideoUrl,
-				"video_url": responsesVideoPartToChatVideoURL(part),
+				"video_url": videoURL,
 			})
 		default:
 			onlyText = false
@@ -489,7 +496,18 @@ func (history *responsesChatHistory) convertParts(ctx context.Context, index int
 				return nil, oaicache.InvalidBreakpoint(fmt.Sprintf("input[%d].content[%d].prompt_cache_breakpoint", index, i), "Earlier media was omitted or reordered")
 			}
 			onlyText = false
-			chatParts[len(chatParts)-1].(map[string]any)["prompt_cache_breakpoint"] = mark
+			last := len(chatParts) - 1
+			switch block := chatParts[last].(type) {
+			case map[string]any:
+				block["prompt_cache_breakpoint"] = mark
+			case dto.MediaContent:
+				raw, err := kitutil.Marshal(mark)
+				if err != nil {
+					return nil, err
+				}
+				block.PromptCacheBreakpoint = raw
+				chatParts[last] = block
+			}
 		}
 	}
 
@@ -731,11 +749,6 @@ func responsesFilePartToChat(ctx context.Context, part map[string]any) (map[stri
 
 func responsesVideoPartToChatVideoURL(part map[string]any) any {
 	if videoURL, ok := part["video_url"]; ok {
-		if videoURLMap, ok := videoURL.(map[string]any); ok {
-			if url := kitutil.Interface2String(videoURLMap["url"]); url != "" {
-				return url
-			}
-		}
 		return videoURL
 	}
 	if url := kitutil.Interface2String(part["url"]); url != "" {

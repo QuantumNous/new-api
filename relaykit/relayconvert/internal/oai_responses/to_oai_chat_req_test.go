@@ -119,6 +119,16 @@ func TestResponsesRequestToChatCompletionsRequestCacheBreakpoints(t *testing.T) 
 			wantPath: "input[0].output[0].prompt_cache_breakpoint",
 		},
 		{
+			name:     "video breakpoint on a standard message",
+			request:  `{"input":[{"type":"message","role":"user","content":[{"type":"input_video","video_url":{"url":"https://example.test/v.mp4"},"prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			wantPath: "input[0].content[0].prompt_cache_breakpoint",
+		},
+		{
+			name:     "extension video breakpoint after an omitted file",
+			request:  `{"input":[{"type":"custom_message","role":"user","content":[{"type":"input_file"},{"type":"input_video","video_url":{"url":"https://example.test/v.mp4"},"prompt_cache_breakpoint":{"mode":"explicit"}}]}]}`,
+			wantPath: "input[0].content[1].prompt_cache_breakpoint",
+		},
+		{
 			name:     "custom tool output image block",
 			request:  `{"input":[{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"https://example.test/a.png","prompt_cache_breakpoint":{"ttl":"30m"}}]}]}`,
 			wantPath: "input[0].output[0].prompt_cache_breakpoint",
@@ -203,6 +213,7 @@ func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
 					{"type": "input_file", "file_id": "file_1", "filename": "a.txt"},
 					{"type": "input_audio", "input_audio": map[string]any{"data": "abc", "format": "wav"}},
 					{"type": "input_video", "video_url": map[string]any{"url": "https://example.test/v.mp4"}},
+					{"type": "input_video", "video_url": "https://example.test/second.mp4"},
 				},
 			},
 		}),
@@ -212,7 +223,7 @@ func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
 	require.Len(t, got.Messages, 1)
 	assert.Equal(t, "user", got.Messages[0].Role)
 	parts := got.Messages[0].ParseContent()
-	require.Len(t, parts, 5)
+	require.Len(t, parts, 6)
 	assert.Equal(t, dto.ContentTypeText, parts[0].Type)
 	assert.Equal(t, "look", parts[0].Text)
 	assert.Equal(t, dto.ContentTypeImageURL, parts[1].Type)
@@ -222,7 +233,70 @@ func TestResponsesRequestToChatCompletionsRequestMultimodalInput(t *testing.T) {
 	assert.Equal(t, dto.ContentTypeInputAudio, parts[3].Type)
 	assert.Equal(t, "wav", parts[3].GetInputAudio().Format)
 	assert.Equal(t, dto.ContentTypeVideoUrl, parts[4].Type)
-	assert.Equal(t, "https://example.test/v.mp4", parts[4].GetVideoUrl().Url)
+	assert.Equal(t, &dto.MessageVideoUrl{Url: "https://example.test/v.mp4"}, parts[4].GetVideoUrl())
+	assert.Equal(t, dto.ContentTypeVideoUrl, parts[5].Type)
+	assert.Equal(t, &dto.MessageVideoUrl{Url: "https://example.test/second.mp4"}, parts[5].GetVideoUrl())
+
+	content := ojson.GetBytes(mustRawMessage(t, got), "messages.0.content").Array()
+	require.Len(t, content, 6)
+	assert.JSONEq(t, `{"url":"https://example.test/v.mp4"}`, content[4].Get("video_url").Raw)
+	assert.JSONEq(t, `"https://example.test/second.mp4"`, content[5].Get("video_url").Raw)
+}
+
+func TestResponsesRequestToChatCompletionsRequestPreservesVideoURLShape(t *testing.T) {
+	const url = "https://example.test/v.mp4"
+	const otherURL = "https://example.test/other.mp4"
+	video := map[string]any{"url": url, "fps": 2}
+	for _, tc := range []struct {
+		name string
+		part map[string]any
+		want any
+	}{
+		{"object", map[string]any{"type": "input_video", "video_url": video}, video},
+		{"string", map[string]any{"type": "input_video", "video_url": url}, url},
+		{"top-level url fallback", map[string]any{"type": "input_video", "url": url}, url},
+		{"object takes precedence", map[string]any{"type": "input_video", "video_url": video, "url": otherURL}, video},
+		{"string takes precedence", map[string]any{"type": "input_video", "video_url": url, "url": otherURL}, url},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
+				Model: "gpt-test",
+				Input: mustRawMessage(t, []map[string]any{{
+					"role":    "user",
+					"content": []map[string]any{tc.part},
+				}}),
+			})
+			require.NoError(t, err)
+
+			encoded, err := kitutil.Marshal(got)
+			require.NoError(t, err)
+			videoURL := ojson.GetBytes(encoded, "messages.0.content.0.video_url")
+			assert.JSONEq(t, string(mustRawMessage(t, tc.want)), videoURL.Raw)
+
+			require.Len(t, got.Messages, 1)
+			parts := got.Messages[0].ParseContent()
+			require.Len(t, parts, 1)
+			assert.Equal(t, &dto.MessageVideoUrl{Url: url}, parts[0].GetVideoUrl())
+		})
+	}
+}
+
+func TestResponsesRequestToChatCompletionsRequestExtensionVideoBreakpoint(t *testing.T) {
+	const mark = `{"mode":"explicit","ttl":"12h"}`
+	const video = `{"url":"https://example.test/v.mp4","fps":2}`
+	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), nil, &dto.OpenAIResponsesRequest{
+		Model: "gpt-test",
+		Input: json.RawMessage(`[{"type":"custom_message","role":"user","content":[
+			{"type":"input_video","video_url":` + video + `,"prompt_cache_breakpoint":` + mark + `}
+		]}]`),
+	})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	parts := got.Messages[0].ParseContent()
+	require.Len(t, parts, 1)
+	assert.JSONEq(t, mark, string(parts[0].PromptCacheBreakpoint))
+	assert.JSONEq(t, `[{"type":"video_url","video_url":`+video+`,"prompt_cache_breakpoint":`+mark+`}]`,
+		string(mustRawMessage(t, got.Messages[0].Content)))
 }
 
 func TestResponsesRequestToChatCompletionsRequestAssistantTextAndFunctionCallCoexist(t *testing.T) {
