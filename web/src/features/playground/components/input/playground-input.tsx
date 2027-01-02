@@ -16,29 +16,40 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   PromptInput,
+  PromptInputAttachments,
   PromptInputFooter,
+  PromptInputHeader,
   PromptInputTextarea,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
 
-import { getSubmittableInputText } from '../../lib'
+import { PLAYGROUND_MODES } from '../../constants'
+import {
+  MAX_PLAYGROUND_IMAGE_BYTES,
+  MAX_PLAYGROUND_IMAGE_FILES,
+  getSubmittableInputText,
+  toMessageImages,
+} from '../../lib'
 import type {
   ModelOption,
   GroupOption,
   ParameterEnabled,
   PlaygroundConfig,
+  MessageImage,
 } from '../../types'
+import { PlaygroundAttachment } from './playground-attachment'
 import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
 
 interface PlaygroundInputProps {
   config: PlaygroundConfig
-  onSubmit: (text: string) => void
+  onSubmit: (text: string, images?: MessageImage[]) => void
   onStop?: () => void
   disabled?: boolean
   isGenerating?: boolean
@@ -83,31 +94,77 @@ export function PlaygroundInput({
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
+  const lastSubmittedTextRef = useRef('')
+  const isImageMode = config.mode === PLAYGROUND_MODES.IMAGE
+  const showImageModelHint =
+    isImageMode && !isModelLoading && models.length === 0
 
   const handleSubmit = (message: PromptInputMessage) => {
-    const submittableText = getSubmittableInputText(message, disabled)
+    // Image generation takes its prompt from the text only.
+    const images = isImageMode ? [] : toMessageImages(message.files)
+    const submittableText = getSubmittableInputText(
+      message,
+      disabled,
+      images.length > 0
+    )
 
-    if (!submittableText) return
-    onSubmit(submittableText)
+    if (submittableText === null) return
+
+    lastSubmittedTextRef.current = submittableText
+    onSubmit(submittableText, images)
     setText('')
+  }
+
+  const handleStop = () => {
+    // Do not overwrite a newer draft the user typed while the image request
+    // was in flight.
+    if (text === '' && lastSubmittedTextRef.current) {
+      setText(lastSubmittedTextRef.current)
+    }
+    onStop?.()
   }
 
   return (
     <div className='grid shrink-0 gap-4 px-1 md:pb-4'>
+      {showImageModelHint && (
+        <p className='text-muted-foreground px-1 text-xs'>
+          {t(
+            'No image models are available in this group. Please switch groups.'
+          )}
+        </p>
+      )}
       <PromptInput
+        accept='image/*'
         className='relative'
+        maxFiles={MAX_PLAYGROUND_IMAGE_FILES}
+        maxFileSize={MAX_PLAYGROUND_IMAGE_BYTES}
+        multiple
+        onError={(error) => toast.error(error.message)}
         groupClassName='bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
         onSubmit={handleSubmit}
       >
+        {!isImageMode && (
+          <PromptInputHeader className='px-3 pt-3 empty:hidden'>
+            <PromptInputAttachments>
+              {(attachment) => <PlaygroundAttachment data={attachment} />}
+            </PromptInputAttachments>
+          </PromptInputHeader>
+        )}
+
         <PromptInputTextarea
           autoComplete='off'
           autoCorrect='off'
           autoCapitalize='off'
           spellCheck={false}
           className='min-h-20 px-5 pt-4 pb-3 leading-7 md:min-h-24 md:text-base'
-          disabled={disabled}
+          disabled={disabled && !isImageMode}
           onChange={(event) => setText(event.target.value)}
-          placeholder={t('Ask anything')}
+          submitDisabled={Boolean(disabled)}
+          placeholder={
+            isImageMode
+              ? t('Describe the image you want to generate')
+              : t('Ask anything')
+          }
           value={text}
         />
 
@@ -118,11 +175,12 @@ export function PlaygroundInput({
             groupValue={groupValue}
             isGenerating={isGenerating}
             isModelLoading={isModelLoading}
+            mode={config.mode}
             models={models}
             modelValue={modelValue}
             onGroupChange={onGroupChange}
             onModelChange={onModelChange}
-            onStop={onStop}
+            onStop={handleStop}
             text={text}
             tools={
               <PlaygroundInputTools

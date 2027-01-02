@@ -44,6 +44,9 @@ import {
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 
+import { DEFAULT_CONFIG, PLAYGROUND_MODES } from '../../constants'
+import { useModelImageSizes } from '../../hooks/use-model-capabilities'
+import { getActiveImageParameterCount } from '../../lib/parameters/playground-image-parameters'
 import {
   getParameterControlValueText,
   normalizeParameterNumberValue,
@@ -52,6 +55,7 @@ import {
   type PlaygroundParameterKey,
 } from '../../lib/parameters/playground-parameters'
 import type { ParameterEnabled, PlaygroundConfig } from '../../types'
+import { PlaygroundImageParameterContent } from './playground-image-parameter-content'
 
 type PlaygroundParameterPanelProps = {
   config: PlaygroundConfig
@@ -198,9 +202,28 @@ function PlaygroundParameterContent({
 export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
-  const activeCount = PLAYGROUND_PARAMETER_CONTROLS.filter(
-    (control) => props.parameterEnabled[control.key]
-  ).length
+  const isImageMode = props.config.mode === PLAYGROUND_MODES.IMAGE
+  // Sizes published by /api/pricing for the active model (undefined → presets).
+  const modelImageSizes = useModelImageSizes(props.config.model)
+  const activeCount = isImageMode
+    ? getActiveImageParameterCount(
+        props.config,
+        modelImageSizes?.[0] ?? DEFAULT_CONFIG.size
+      )
+    : PLAYGROUND_PARAMETER_CONTROLS.filter(
+        (control) => props.parameterEnabled[control.key]
+      ).length
+
+  const renderContent = (compact: boolean) =>
+    isImageMode ? (
+      <PlaygroundImageParameterContent
+        {...props}
+        compact={compact}
+        sizeOptions={modelImageSizes}
+      />
+    ) : (
+      <PlaygroundParameterContent {...props} compact={compact} />
+    )
 
   const trigger = (
     <PromptInputButton
@@ -232,7 +255,7 @@ export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
           <SheetHeader>
             <SheetTitle>{t('Parameter settings')}</SheetTitle>
           </SheetHeader>
-          <PlaygroundParameterContent {...props} compact />
+          {renderContent(true)}
         </SheetContent>
       </Sheet>
     )
@@ -255,11 +278,13 @@ export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
       >
         <div className='space-y-1 px-1'>
           <div className='text-sm font-semibold'>{t('Parameter settings')}</div>
-          <div className='text-muted-foreground text-xs leading-4'>
-            {t('Only enabled parameters are sent with the request.')}
-          </div>
+          {!isImageMode && (
+            <div className='text-muted-foreground text-xs leading-4'>
+              {t('Only enabled parameters are sent with the request.')}
+            </div>
+          )}
         </div>
-        <PlaygroundParameterContent {...props} />
+        {renderContent(false)}
       </PopoverContent>
     </Popover>
   )

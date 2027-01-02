@@ -259,6 +259,9 @@ export function SignUpForm({
     )
   }
 
+  const inputClassName =
+    'bg-background/60 dark:bg-white/[0.04] h-11 rounded-lg px-3 text-sm'
+
   let verificationCodeAction: ReactNode = t('Send code')
   if (isActive) {
     verificationCodeAction = t('Resend ({{seconds}}s)', {
@@ -280,7 +283,11 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>{t('Username')}</FormLabel>
               <FormControl>
-                <Input placeholder={t('Enter your username')} {...field} />
+                <Input
+                  placeholder={t('Enter your username')}
+                  className={inputClassName}
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -298,6 +305,7 @@ export function SignUpForm({
                 <PasswordInput
                   placeholder={t('Enter password (8–128 characters)')}
                   autoComplete='new-password'
+                  inputClassName={`${inputClassName} pr-10`}
                   {...field}
                 />
               </FormControl>
@@ -321,6 +329,7 @@ export function SignUpForm({
                 <PasswordInput
                   placeholder={t('Confirm password')}
                   autoComplete='new-password'
+                  inputClassName={`${inputClassName} pr-10`}
                   {...field}
                 />
               </FormControl>
@@ -351,6 +360,7 @@ export function SignUpForm({
                     <Input
                       placeholder={t('name@example.com')}
                       type='email'
+                      className={inputClassName}
                       {...field}
                     />
                   </FormControl>
@@ -366,11 +376,13 @@ export function SignUpForm({
                   placeholder={t('Verification code')}
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value)}
+                  className={inputClassName}
                 />
               </div>
               <Button
                 variant='outline'
                 type='button'
+                className='bg-background/60 h-11 rounded-lg text-sm font-medium dark:bg-white/[0.04]'
                 disabled={
                   isLoading ||
                   isSendingCode ||
@@ -425,7 +437,7 @@ export function SignUpForm({
         {passwordRegisterEnabled && (
           <Button
             type='submit'
-            className='mt-2 w-full justify-center gap-2'
+            className='mt-2 h-11 w-full justify-center gap-2 rounded-lg text-sm font-medium shadow-[0_16px_40px_-18px_color-mix(in_oklch,var(--primary)_90%,transparent)] transition-[filter] hover:brightness-110'
             disabled={
               isLoading ||
               isSendingCode ||

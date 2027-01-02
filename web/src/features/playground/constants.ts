@@ -35,8 +35,10 @@ export const MESSAGE_STATUS = {
 // API endpoints
 export const API_ENDPOINTS = {
   CHAT_COMPLETIONS: '/pg/chat/completions',
+  IMAGE_GENERATIONS: '/pg/images/generations',
   USER_MODELS: '/api/user/models',
   USER_GROUPS: '/api/user/self/groups',
+  PRICING: '/api/pricing',
 } as const
 
 // Default group — uses 'default' as the safe fallback; auto-group is
@@ -53,8 +55,43 @@ export const DEFAULT_CONFIG: PlaygroundConfig = {
   frequency_penalty: 0,
   presence_penalty: 0,
   seed: null,
+  image_seed: null,
   stream: true,
+  mode: 'chat',
+  size: '1024x1024',
+  n: 1,
+  negative_prompt: '',
+  prompt_extend: false,
+  watermark: false,
 }
+
+// Playground modes
+export const PLAYGROUND_MODES = {
+  CHAT: 'chat',
+  IMAGE: 'image',
+} as const
+
+// Image generation options
+export const IMAGE_SIZE_OPTIONS = [
+  '1024x1024',
+  '1328x1328',
+  '1664x928',
+  '928x1664',
+  '1472x1140',
+  '1140x1472',
+] as const
+
+// 常用比例 → 上游尺寸预设；选项值仍然是 IMAGE_SIZE_OPTIONS 里的 size
+export const IMAGE_ASPECT_RATIO_OPTIONS = [
+  { id: '1:1', sizes: ['1024x1024', '1328x1328'] },
+  { id: '16:9', sizes: ['1664x928'] },
+  { id: '9:16', sizes: ['928x1664'] },
+  { id: '4:3', sizes: ['1472x1140'] },
+  { id: '3:4', sizes: ['1140x1472'] },
+] as const
+
+export const MIN_IMAGE_COUNT = 1
+export const MAX_IMAGE_COUNT = 6
 
 export const DEFAULT_PARAMETER_ENABLED: ParameterEnabled = {
   temperature: true,
@@ -80,6 +117,8 @@ export const ERROR_MESSAGES = {
   STREAM_START_ERROR: 'Error establishing connection',
   CONNECTION_CLOSED: 'Connection closed',
   INTERRUPTED: 'Generation was interrupted',
+  IMAGE_ENDPOINT_UNAVAILABLE:
+    'Image generation is unavailable on this server. Update the server and try again.',
 } as const
 
 // Message action button styles

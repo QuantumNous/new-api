@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 export * from './use-playground-state'
 export * from './use-stream-request'
 export * from './use-chat-handler'
+export * from './use-image-handler'
 export * from './use-message-action-guard'
 export * from './use-playground-conversation'
 export * from './use-playground-options'
+export * from './use-model-capabilities'

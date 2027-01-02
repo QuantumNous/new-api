@@ -37,23 +37,23 @@ export function ForgotPassword() {
     (status?.register_enabled ?? status?.data?.register_enabled ?? true)
   return (
     <AuthLayout>
-      <div className='w-full space-y-8'>
+      <div className='w-full space-y-6'>
         <div className='space-y-3'>
-          <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
+          <h2 className='text-left text-2xl font-semibold tracking-tight sm:text-[1.75rem]'>
             {t('Forgot password')}
           </h2>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <p className='text-muted-foreground text-left text-sm'>
             {passwordLoginEnabled
               ? t(
                   'Enter your registered email and we will send you a link to reset your password.'
                 )
               : t('Password login has been disabled by administrator')}
           </p>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <p className='text-muted-foreground text-left text-sm'>
             {showSignUp && t("Don't have an account?")}{' '}
             <Link
               to={showSignUp ? '/sign-up' : '/sign-in'}
-              className='hover:text-primary font-medium underline underline-offset-4'
+              className='text-primary font-medium underline underline-offset-4'
             >
               {showSignUp ? t('Sign up') : t('Sign in')}
             </Link>

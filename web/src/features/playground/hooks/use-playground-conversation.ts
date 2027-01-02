@@ -22,9 +22,10 @@ import {
   appendUserMessagePair,
   applyMessageEdit,
   createRegeneratedMessages,
+  markGeneratedImageExpired,
   removeMessageByKey,
 } from '../lib'
-import type { Message } from '../types'
+import type { Message, MessageImage } from '../types'
 
 type UsePlaygroundConversationOptions = {
   messages: Message[]
@@ -44,8 +45,8 @@ export function usePlaygroundConversation({
   )
 
   const handleSendMessage = useCallback(
-    (text: string) => {
-      const nextMessages = appendUserMessagePair(messages, text)
+    (text: string, images?: MessageImage[]) => {
+      const nextMessages = appendUserMessagePair(messages, text, images)
       updateMessages(nextMessages)
       sendChat(nextMessages)
     },
@@ -104,6 +105,16 @@ export function usePlaygroundConversation({
     [updateMessages]
   )
 
+  // 生成图链接失效：把该链接标记为已过期并随消息落盘，避免每次渲染都重试。
+  const handleGeneratedImageExpired = useCallback(
+    (message: Message, imageId: string) => {
+      updateMessages((previousMessages) =>
+        markGeneratedImageExpired(previousMessages, message.key, imageId)
+      )
+    },
+    [updateMessages]
+  )
+
   return {
     editingMessageKey,
     handleSendMessage,
@@ -112,5 +123,6 @@ export function usePlaygroundConversation({
     handleEditOpenChange,
     applyEdit,
     handleDeleteMessage,
+    handleGeneratedImageExpired,
   }
 }

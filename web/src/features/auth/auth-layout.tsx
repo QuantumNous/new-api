@@ -22,6 +22,8 @@ import { useTranslation } from 'react-i18next'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
+import { AuthBackdrop } from './components/auth-backdrop'
+
 type AuthLayoutProps = {
   children: React.ReactNode
 }
@@ -31,7 +33,9 @@ export function AuthLayout({ children }: AuthLayoutProps) {
   const { systemName, logo, loading } = useSystemConfig()
 
   return (
-    <div className='relative grid h-svh max-w-none'>
+    <div className='relative isolate grid min-h-svh max-w-none overflow-hidden'>
+      <AuthBackdrop />
+
       <Link
         to='/'
         className='absolute top-4 left-4 z-10 flex items-center gap-2 transition-opacity hover:opacity-80 sm:top-8 sm:left-8'
@@ -50,12 +54,15 @@ export function AuthLayout({ children }: AuthLayoutProps) {
         {loading ? (
           <Skeleton className='h-6 w-24' />
         ) : (
-          <h1 className='text-xl font-medium'>{systemName}</h1>
+          <h1 className='text-lg font-semibold tracking-tight'>{systemName}</h1>
         )}
       </Link>
-      <div className='container flex items-center pt-16 sm:pt-0'>
-        <div className='mx-auto flex w-full flex-col justify-center space-y-2 px-4 py-8 sm:w-[480px] sm:p-8'>
-          {children}
+
+      <div className='relative flex w-full items-center justify-center px-4 py-20 sm:py-24'>
+        <div className='w-full max-w-[440px]'>
+          <div className='border-border/70 bg-card/75 rounded-2xl border p-6 shadow-[0_24px_70px_-30px_rgba(2,6,23,0.45)] backdrop-blur-xl sm:p-8 dark:border-white/10 dark:bg-white/[0.045] dark:shadow-[0_30px_80px_-30px_rgba(0,0,0,0.85)]'>
+            {children}
+          </div>
         </div>
       </div>
     </div>

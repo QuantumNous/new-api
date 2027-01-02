@@ -23,6 +23,8 @@ import { API_ENDPOINTS } from './constants'
 import type {
   ChatCompletionRequest,
   ChatCompletionResponse,
+  ImageGenerationRequest,
+  ImageGenerationResponse,
   ModelOption,
   GroupOption,
 } from './types'
@@ -39,6 +41,88 @@ export async function sendChatCompletion(
     skipErrorHandler: true,
   } as Record<string, unknown>)
   return res.data
+}
+
+/**
+ * Send image generation request (non-streaming)
+ */
+export async function sendImageGeneration(
+  payload: ImageGenerationRequest,
+  signal?: AbortSignal
+): Promise<ImageGenerationResponse> {
+  const res = await api.post(API_ENDPOINTS.IMAGE_GENERATIONS, payload, {
+    signal,
+    skipErrorHandler: true,
+  } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Per-model capabilities published by the pricing feed.
+ *
+ * `endpointTypes` drives chat/image model filtering; `imageSizes` lists the
+ * concrete "<width>x<height>" outputs a model accepts, so the playground can
+ * build its size picker from model metadata instead of a global preset list.
+ * `available` records whether the feed actually answered: when it did not,
+ * callers fall back to local heuristics (and `endpointTypes` stays empty so
+ * nothing is filtered by capability).
+ */
+export type PlaygroundModelCapabilities = {
+  available: boolean
+  endpointTypes: Record<string, string[]>
+  imageSizes: Record<string, string[]>
+}
+
+function createUnavailableCapabilities(): PlaygroundModelCapabilities {
+  return {
+    available: false,
+    endpointTypes: {},
+    imageSizes: {},
+  }
+}
+
+function toStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string')
+}
+
+export async function getPlaygroundModelCapabilities(): Promise<PlaygroundModelCapabilities> {
+  const res = await api.get(API_ENDPOINTS.PRICING, {
+    skipErrorHandler: true,
+  })
+  const payload = res.data as {
+    success?: boolean
+    data?: Array<{
+      model_name?: string
+      supported_endpoint_types?: string[]
+      image_sizes?: string[]
+    }>
+  }
+
+  // A malformed/unsuccessful answer is not proof that no model is capable:
+  // mark the feed unavailable so callers degrade instead of filtering to zero.
+  if (!payload?.success || !Array.isArray(payload.data)) {
+    return createUnavailableCapabilities()
+  }
+
+  const capabilities: PlaygroundModelCapabilities = {
+    available: true,
+    endpointTypes: {},
+    imageSizes: {},
+  }
+
+  for (const model of payload.data) {
+    if (typeof model?.model_name !== 'string') continue
+    capabilities.endpointTypes[model.model_name] = toStringList(
+      model.supported_endpoint_types
+    )
+    const imageSizes = toStringList(model.image_sizes)
+    if (imageSizes.length > 0) {
+      capabilities.imageSizes[model.model_name] = imageSizes
+    }
+  }
+
+  return capabilities
 }
 
 /**

@@ -56,6 +56,7 @@ const FIELD_LABELS: Record<MetadataSyncField, string> = {
   tags: 'Tags',
   vendor: 'Vendor',
   endpoints: 'Custom endpoints',
+  image_sizes: 'Image sizes',
   name_rule: 'Match Type',
   status: 'Model square visibility',
 }
@@ -295,6 +296,11 @@ export function SyncWizardDialog(props: {
     if (field === 'endpoints') {
       return t(
         'Changes declared endpoint types and custom paths shown to users.'
+      )
+    }
+    if (field === 'image_sizes') {
+      return t(
+        'Changes the image sizes offered by the Playground image size picker.'
       )
     }
     return ''

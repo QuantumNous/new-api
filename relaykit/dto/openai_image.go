@@ -26,6 +26,9 @@ type ImageRequest struct {
 	Prompt            string          `json:"prompt" binding:"required"`
 	N                 *uint           `json:"n,omitempty"`
 	Size              string          `json:"size,omitempty"`
+	Seed              *int64          `json:"seed,omitempty"`
+	NegativePrompt    string          `json:"negative_prompt,omitempty"`
+	PromptExtend      *bool           `json:"prompt_extend,omitempty"`
 	Quality           string          `json:"quality,omitempty"`
 	ResponseFormat    string          `json:"response_format,omitempty"`
 	Style             json.RawMessage `json:"style,omitempty"`
@@ -189,6 +192,18 @@ func (i *ImageRequest) SetModelName(modelName string) {
 	if modelName != "" {
 		i.Model = modelName
 	}
+}
+
+// WithoutProviderFields returns a copy without image options that are not part
+// of the OpenAI Images API. Provider-specific adaptors read the typed fields
+// directly; the standard OpenAI channel must not forward unknown top-level
+// fields to an upstream that may reject them.
+func (i ImageRequest) WithoutProviderFields() ImageRequest {
+	i.Seed = nil
+	i.NegativePrompt = ""
+	i.PromptExtend = nil
+	i.Watermark = nil
+	return i
 }
 
 type ImageResponse struct {

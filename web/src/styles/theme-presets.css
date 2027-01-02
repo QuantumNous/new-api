@@ -455,6 +455,11 @@ For commercial licensing, please contact support@quantumnous.com
   [data-theme-preset]:not([data-theme-preset='default']):not(
     [data-theme-preset='anthropic']
   ):not([data-theme-preset='simple-large']) {
+  /* Dark mode only: tint the page canvas with the preset's primary so
+     picking a color also moves the background off the default navy. The
+     base is achromatic, so the result keeps the primary hue verbatim; the
+     surfaces below mix into this tinted canvas. */
+  --background: color-mix(in oklch, var(--primary) 12%, oklch(0.132 0 0));
   --card: color-mix(in oklch, var(--primary) 8%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 12%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 12%, var(--background));

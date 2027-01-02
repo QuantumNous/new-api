@@ -20,11 +20,15 @@ import { SendIcon, SquareIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { PromptInputButton } from '@/components/ai-elements/prompt-input'
+import {
+  PromptInputButton,
+  usePromptInputAttachments,
+} from '@/components/ai-elements/prompt-input'
 import { ModelGroupSelector } from '@/components/model-group-selector'
 
+import { PLAYGROUND_MODES } from '../../constants'
 import { getInputControlState } from '../../lib'
-import type { GroupOption, ModelOption } from '../../types'
+import type { GroupOption, ModelOption, PlaygroundMode } from '../../types'
 
 type PlaygroundInputControlsProps = {
   disabled?: boolean
@@ -32,6 +36,7 @@ type PlaygroundInputControlsProps = {
   groupValue: string
   isGenerating?: boolean
   isModelLoading?: boolean
+  mode?: PlaygroundMode
   models: ModelOption[]
   modelValue: string
   onGroupChange: (value: string) => void
@@ -47,6 +52,7 @@ export function PlaygroundInputControls({
   groupValue,
   isGenerating,
   isModelLoading = false,
+  mode = PLAYGROUND_MODES.CHAT,
   models,
   modelValue,
   onGroupChange,
@@ -56,10 +62,15 @@ export function PlaygroundInputControls({
   tools,
 }: PlaygroundInputControlsProps) {
   const { t } = useTranslation()
+  const attachments = usePromptInputAttachments()
+  const isImageMode = mode === PLAYGROUND_MODES.IMAGE
+  const submitLabel = t(isImageMode ? 'Generate' : 'Send')
   const { canSubmit, isSelectorDisabled, shouldShowStop } =
     getInputControlState({
       disabled,
       groups,
+      // Attachments are ignored by the image generation request.
+      hasAttachments: isImageMode ? false : attachments.files.length > 0,
       hasStopHandler: Boolean(onStop),
       isGenerating,
       isModelLoading,
@@ -98,8 +109,8 @@ export function PlaygroundInputControls({
         variant='default'
       >
         <SendIcon size={16} />
-        <span className='hidden sm:inline'>{t('Send')}</span>
-        <span className='sr-only sm:hidden'>{t('Send')}</span>
+        <span className='hidden sm:inline'>{submitLabel}</span>
+        <span className='sr-only sm:hidden'>{submitLabel}</span>
       </PromptInputButton>
     )
 

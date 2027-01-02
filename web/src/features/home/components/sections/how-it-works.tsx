@@ -16,74 +16,75 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Settings, Zap, BarChart3 } from 'lucide-react'
+import { BarChart3, Settings, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-
-import { AnimateInView } from '@/components/animate-in-view'
 
 export function HowItWorks() {
   const { t } = useTranslation()
 
   const steps = [
     {
-      num: '1',
+      num: '01',
       title: t('Configure'),
       desc: t(
         'Add your API keys, set up channels and configure access permissions'
       ),
-      icon: <Settings className='size-6' strokeWidth={1.5} />,
+      icon: Settings,
     },
     {
-      num: '2',
+      num: '02',
       title: t('Connect'),
       desc: t(
         'Connect through OpenAI, Claude, Gemini, and other compatible API routes'
       ),
-      icon: <Zap className='size-6' strokeWidth={1.5} />,
+      icon: Zap,
     },
     {
-      num: '3',
+      num: '03',
       title: t('Monitor'),
       desc: t('Track usage, costs and performance with real-time analytics'),
-      icon: <BarChart3 className='size-6' strokeWidth={1.5} />,
+      icon: BarChart3,
     },
   ]
 
   return (
-    <section className='border-border/40 relative z-10 border-t px-6 py-24 md:py-32'>
-      <div className='mx-auto max-w-6xl'>
-        <AnimateInView className='mb-16 text-center md:mb-20'>
-          <p className='text-muted-foreground mb-3 text-xs font-medium tracking-widest uppercase'>
+    <section className='border-border/70 border-t py-16 md:py-24'>
+      <div className='mx-auto w-full max-w-7xl px-6'>
+        <div className='mx-auto max-w-2xl text-center'>
+          <p className='text-muted-foreground text-xs font-semibold tracking-[0.18em] uppercase'>
             {t('How It Works')}
           </p>
-          <h2 className='text-2xl font-bold tracking-tight md:text-3xl'>
+          <h2 className='mt-3 text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl'>
             {t('Three steps to get started')}
           </h2>
-        </AnimateInView>
-
-        <div className='grid gap-8 md:grid-cols-3 md:gap-12'>
-          {steps.map((step, i) => (
-            <AnimateInView
-              key={step.num}
-              delay={i * 150}
-              animation='fade-up'
-              className='relative flex flex-col items-center text-center'
-            >
-              <div className='relative mb-6'>
-                <div className='text-muted-foreground border-border/50 bg-muted/30 flex size-16 items-center justify-center rounded-2xl border transition-colors'>
-                  {step.icon}
-                </div>
-                <div className='bg-foreground text-background absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-sm text-xs font-bold'>
-                  {step.num}
-                </div>
-              </div>
-              <h3 className='mb-2 text-base font-semibold'>{step.title}</h3>
-              <p className='text-muted-foreground max-w-[240px] text-sm leading-relaxed'>
-                {step.desc}
-              </p>
-            </AnimateInView>
-          ))}
         </div>
+
+        <ol className='mt-12 grid gap-4 md:grid-cols-3'>
+          {steps.map((step) => {
+            const Icon = step.icon
+            return (
+              <li
+                key={step.num}
+                className='border-border/70 bg-card hover:border-border rounded-xl border p-6 transition-colors'
+              >
+                <div className='flex items-center justify-between'>
+                  <div className='bg-muted text-foreground flex size-10 items-center justify-center rounded-lg'>
+                    <Icon className='size-5' strokeWidth={1.75} />
+                  </div>
+                  <span className='text-muted-foreground font-mono text-xs'>
+                    {step.num}
+                  </span>
+                </div>
+                <h3 className='mt-5 text-base font-semibold tracking-tight'>
+                  {step.title}
+                </h3>
+                <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
+                  {step.desc}
+                </p>
+              </li>
+            )
+          })}
+        </ol>
       </div>
     </section>
   )

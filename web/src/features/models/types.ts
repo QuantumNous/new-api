@@ -46,6 +46,7 @@ export interface Model {
   tags?: string
   vendor_id?: number
   endpoints?: string
+  image_sizes?: string
   supported_endpoints?: string[]
   status: number
   sync_official: number
@@ -173,6 +174,7 @@ export type MetadataSyncField =
   | 'tags'
   | 'vendor'
   | 'endpoints'
+  | 'image_sizes'
   | 'name_rule'
   | 'status'
 export type MetadataSyncValues = {
@@ -181,6 +183,7 @@ export type MetadataSyncValues = {
   tags: string
   vendor: string
   endpoints: string
+  image_sizes: string
   name_rule: number
   status: number
 }

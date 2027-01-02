@@ -16,14 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useEffect } from 'react'
+
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundInput } from './components/input/playground-input'
+import { PLAYGROUND_MODES } from './constants'
 import {
   useChatHandler,
+  useImageHandler,
+  useModelImageSizes,
   usePlaygroundConversation,
   usePlaygroundOptions,
   usePlaygroundState,
 } from './hooks'
+import { resolveImageSizeForModel } from './lib'
 
 export function Playground() {
   const {
@@ -41,11 +47,44 @@ export function Playground() {
     clearMessages,
   } = usePlaygroundState()
 
-  const { sendChat, stopGeneration, isGenerating } = useChatHandler({
+  // Kept here (not inside the parameter panel) so an invalid stored size is
+  // normalized even while the panel is closed. Idempotent: once the size is
+  // one the model publishes, the resolved value equals the stored one.
+  const imageSizes = useModelImageSizes(config.model)
+
+  useEffect(() => {
+    if (config.mode !== PLAYGROUND_MODES.IMAGE) return
+    if (!imageSizes?.length) return
+
+    const resolvedSize = resolveImageSizeForModel(config.size, imageSizes)
+    if (resolvedSize === config.size) return
+
+    updateConfig('size', resolvedSize)
+  }, [config.mode, config.size, imageSizes, updateConfig])
+
+  const {
+    sendChat,
+    stopGeneration: stopChatGeneration,
+    isGenerating: isChatGenerating,
+  } = useChatHandler({
     config,
     parameterEnabled,
     onMessageUpdate: updateMessages,
   })
+
+  const {
+    sendImage,
+    stopGeneration: stopImageGeneration,
+    isGenerating: isImageGenerating,
+  } = useImageHandler({
+    config,
+    onMessageUpdate: updateMessages,
+  })
+
+  const isImageMode = config.mode === PLAYGROUND_MODES.IMAGE
+  const send = isImageMode ? sendImage : sendChat
+  const stopGeneration = isImageMode ? stopImageGeneration : stopChatGeneration
+  const isGenerating = isImageMode ? isImageGenerating : isChatGenerating
 
   const {
     editingMessageKey,
@@ -55,10 +94,11 @@ export function Playground() {
     handleEditOpenChange,
     applyEdit,
     handleDeleteMessage,
+    handleGeneratedImageExpired,
   } = usePlaygroundConversation({
     messages,
     updateMessages,
-    sendChat,
+    sendChat: send,
   })
 
   const handleClearMessages = () => {
@@ -69,6 +109,7 @@ export function Playground() {
   const { isLoadingModels } = usePlaygroundOptions({
     currentGroup: config.group,
     currentModel: config.model,
+    currentMode: config.mode,
     setGroups,
     setModels,
     updateConfig,
@@ -84,7 +125,8 @@ export function Playground() {
           onRegenerateMessage={handleRegenerateMessage}
           onEditMessage={handleEditMessage}
           onDeleteMessage={handleDeleteMessage}
-          onSelectPrompt={handleSendMessage}
+          onGeneratedImageExpired={handleGeneratedImageExpired}
+          onSelectPrompt={isImageMode ? undefined : handleSendMessage}
           isGenerating={isGenerating}
           editingKey={editingMessageKey}
           onCancelEdit={handleEditOpenChange}
