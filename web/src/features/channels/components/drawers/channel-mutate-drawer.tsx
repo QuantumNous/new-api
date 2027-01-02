@@ -2858,11 +2858,7 @@ export function ChannelMutateDrawer({
                 <FormItem>
                   <FormLabel>{t('OpenAI Organization')}</FormLabel>
                   <FormControl>
-                    <Input
-                      placeholder={t('org-...')}
-                      autoComplete='off'
-                      {...field}
-                    />
+                    <Input placeholder={t('org-...')} {...field} />
                   </FormControl>
                   <FormDescription>
                     {sensitiveLocked

@@ -108,6 +108,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				helper.StreamErrorData(c, relayFormat, clientErr)
 				return
 			}
+			// Once speech has started, appending a JSON error would corrupt the audio.
+			if relayInfo != nil && relayInfo.RelayMode == relayconstant.RelayModeAudioSpeech && c.Writer.Written() {
+				return
+			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
 				c.Header("Content-Type", "application/json; charset=utf-8")
 			}
