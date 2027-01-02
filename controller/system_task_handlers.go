@@ -19,6 +19,7 @@ import (
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
+	service.RegisterSystemTaskHandler(channelScheduleHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
@@ -118,6 +119,27 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 		return
 	}
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+}
+
+// channelScheduleHandler evaluates each channel's daily enable window once a
+// minute and moves auto-disabled or enabled channels to match.
+type channelScheduleHandler struct{}
+
+func (channelScheduleHandler) Type() string { return model.SystemTaskTypeChannelSchedule }
+
+func (channelScheduleHandler) Enabled() bool { return true }
+
+func (channelScheduleHandler) Interval() time.Duration { return time.Minute }
+
+func (channelScheduleHandler) NewPayload() any { return nil }
+
+func (channelScheduleHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	applied, err := service.ApplyChannelSchedules(ctx)
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, map[string]int{"applied_count": applied}, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, map[string]int{"applied_count": applied}, nil)
 }
 
 // channelBalanceHandler runs an update of all balances, queued by an

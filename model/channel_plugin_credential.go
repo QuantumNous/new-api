@@ -25,6 +25,12 @@ const (
 	ChannelStatusReasonPluginNeedsLogin    = "Plugin credential needs a new login"
 )
 
+// IsLoginStatusReason reports whether reason is a disable reason that only a
+// successful plugin login may clear. Automatic recovery must leave it alone.
+func IsLoginStatusReason(reason string) bool {
+	return reason == ChannelStatusReasonPluginLoginRequired || reason == ChannelStatusReasonPluginNeedsLogin
+}
+
 // ErrChannelKeyChanged reports a channel key that changed while a locked
 // update waited, which only a write outside UpdateChannelLocked can do.
 var ErrChannelKeyChanged = errors.New("channel key changed during the credential update")

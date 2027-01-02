@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -432,6 +433,39 @@ func TestSelectChannelsForAutomaticTestPassiveRecoveryOnlyUsesAutoDisabled(t *te
 
 	require.Len(t, selected, 1)
 	require.Equal(t, 2, selected[0].Id)
+}
+
+func TestSelectChannelsForAutomaticTestPassiveRecoverySkipsOutsideSchedule(t *testing.T) {
+	now := time.Now().UTC()
+	outsideSettings, err := common.Marshal(dto.ChannelOtherSettings{
+		Schedule: &dto.ChannelSchedule{
+			EnableAt:  now.Add(2 * time.Hour).Format("15:04"),
+			DisableAt: now.Add(4 * time.Hour).Format("15:04"),
+			TimeZone:  "UTC",
+		},
+	})
+	require.NoError(t, err)
+	insideSettings, err := common.Marshal(dto.ChannelOtherSettings{
+		Schedule: &dto.ChannelSchedule{
+			EnableAt:  now.Add(-2 * time.Hour).Format("15:04"),
+			DisableAt: now.Add(2 * time.Hour).Format("15:04"),
+			TimeZone:  "UTC",
+		},
+	})
+	require.NoError(t, err)
+
+	channels := []*model.Channel{
+		{Id: 1, Status: common.ChannelStatusAutoDisabled},
+		{Id: 2, Status: common.ChannelStatusAutoDisabled, OtherSettings: string(outsideSettings)},
+		{Id: 3, Status: common.ChannelStatusAutoDisabled, OtherSettings: string(insideSettings)},
+		{Id: 4, Status: common.ChannelStatusManuallyDisabled, OtherSettings: string(insideSettings)},
+	}
+
+	selected := selectChannelsForAutomaticTest(channels, channelTestTaskPayload{Mode: operation_setting.ChannelTestModePassiveRecovery})
+
+	require.Len(t, selected, 2)
+	assert.Equal(t, 1, selected[0].Id)
+	assert.Equal(t, 3, selected[1].Id)
 }
 
 func TestSelectChannelsForAutomaticTestScheduledSkipsManualDisabled(t *testing.T) {

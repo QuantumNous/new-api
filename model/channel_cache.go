@@ -355,6 +355,41 @@ func CacheGetChannelInfo(id int) (*ChannelInfo, error) {
 	return &c.ChannelInfo, nil
 }
 
+// restoreChannelRoutingLocked re-adds a channel that was previously removed
+// from group2model2channels (when it was disabled) so enabled channels become
+// routable again immediately. Caller must hold channelSyncLock.
+func restoreChannelRoutingLocked(channelID int, cached *Channel) {
+	if cached == nil {
+		return
+	}
+	if group2model2channels == nil {
+		group2model2channels = make(map[string]map[string][]int)
+	}
+	for group := range strings.SplitSeq(cached.Group, ",") {
+		if group2model2channels[group] == nil {
+			group2model2channels[group] = make(map[string][]int)
+		}
+		for _, modelName := range cached.GetModels() {
+			ids := group2model2channels[group][modelName]
+			if slices.Contains(ids, channelID) {
+				continue
+			}
+			ids = append(ids, channelID)
+			slices.SortFunc(ids, func(a, b int) int {
+				var pa, pb int64
+				if ca, ok := channelsIDM[a]; ok {
+					pa = ca.GetPriority()
+				}
+				if cb, ok := channelsIDM[b]; ok {
+					pb = cb.GetPriority()
+				}
+				return cmp.Compare(pb, pa)
+			})
+			group2model2channels[group][modelName] = ids
+		}
+	}
+}
+
 func CacheUpdateChannelStatus(id int, status int) {
 	if !common.MemoryCacheEnabled {
 		return

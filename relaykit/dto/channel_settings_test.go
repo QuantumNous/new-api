@@ -752,3 +752,165 @@ func TestAdvancedCustomVideoRouteReportsOpenAIVideoEndpoint(t *testing.T) {
 	require.NoError(t, config.Validate())
 	assert.Equal(t, []types.EndpointType{types.EndpointTypeOpenAIVideo}, config.SupportedEndpointTypesForModel("seedance-1-pro"))
 }
+
+func TestChannelOtherSettingsValidateSchedule(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings *ChannelOtherSettings
+		wantErr  string
+	}{
+		{
+			name:     "nil settings",
+			settings: nil,
+		},
+		{
+			name:     "nil schedule",
+			settings: &ChannelOtherSettings{},
+		},
+		{
+			name: "empty timezone defaults to UTC",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00"},
+			},
+		},
+		{
+			name: "explicit UTC timezone",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "UTC"},
+			},
+		},
+		{
+			name: "positive fixed offset",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+08:00"},
+			},
+		},
+		{
+			name: "negative fixed offset overnight",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "22:00", DisableAt: "06:30", TimeZone: "-05:30"},
+			},
+		},
+		{
+			name: "zero offset accepted",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+00:00"},
+			},
+		},
+		{
+			name: "max positive offset accepted",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+23:59"},
+			},
+		},
+		{
+			name: "max negative offset accepted",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "-23:59"},
+			},
+		},
+		{
+			name: "offset hour 24 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+24:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "negative offset hour 24 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "-24:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "offset minute 60 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+08:60"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "negative offset minute 60 rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "-05:60"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "empty enable_at",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{DisableAt: "20:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "single-digit hour enable_at",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "8:00", DisableAt: "20:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "invalid minute disable_at",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:60"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "equal enable_at and disable_at",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "08:00"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "IANA timezone rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "Asia/Shanghai"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "offset without colon rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "+0800"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+		{
+			name: "Z timezone rejected",
+			settings: &ChannelOtherSettings{
+				Schedule: &ChannelSchedule{EnableAt: "08:00", DisableAt: "20:00", TimeZone: "Z"},
+			},
+			wantErr: "invalid channel schedule:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.settings.ValidateSchedule()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.NotContains(t, err.Error(), "%!w(")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	var decoded ChannelOtherSettings
+	raw := `{"schedule":{"enable_at":"08:00","disable_at":"20:00","timezone":"+08:00"}}`
+	require.NoError(t, json.Unmarshal([]byte(raw), &decoded))
+	require.NotNil(t, decoded.Schedule)
+	assert.Equal(t, "08:00", decoded.Schedule.EnableAt)
+	assert.Equal(t, "20:00", decoded.Schedule.DisableAt)
+	assert.Equal(t, "+08:00", decoded.Schedule.TimeZone)
+	require.NoError(t, decoded.ValidateSchedule())
+
+	encoded, err := json.Marshal(ChannelOtherSettings{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "schedule")
+}
