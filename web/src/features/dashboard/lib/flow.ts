@@ -663,11 +663,21 @@ function buildFlowHighlightSets(
 // Fully masks a label. Nodes stay distinct because the Sankey identifies them
 // by `key` (the node id), not by this display text, so identical masked labels
 // never merge.
-export const FLOW_MASK_TEXT = '\u2022\u2022\u2022\u2022'
+const FLOW_MASK_TEXT = '\u2022\u2022\u2022\u2022'
 
 function maskFlowLabel(label: string): string {
   if (label.length === 0) return label
   return FLOW_MASK_TEXT
+}
+
+export function flowFilterLabel(
+  kind: FlowNodeKind,
+  label: string,
+  maskSensitive = false
+): string {
+  return maskSensitive && SENSITIVE_FLOW_KINDS.has(kind)
+    ? maskFlowLabel(label)
+    : label
 }
 
 // Masks sensitive node/link labels in place. Node identity (`id`) is untouched,
@@ -859,7 +869,7 @@ function buildUserFilterOptions(
   return [...users.entries()]
     .map(([value, user]) => ({
       value,
-      label: options.maskSensitive ? maskFlowLabel(user.label) : user.label,
+      label: flowFilterLabel('user', user.label, options.maskSensitive),
       valueLabel: formatNumber(user.value),
       valueRaw: user.value,
       color: user.color,
@@ -920,10 +930,11 @@ function buildNodeFilterOptions(
       options.push({
         kind: rank.node.kind,
         value: rank.node.id,
-        label:
-          ctx.maskSensitive && SENSITIVE_FLOW_KINDS.has(rank.node.kind)
-            ? maskFlowLabel(rank.node.label)
-            : rank.node.label,
+        label: flowFilterLabel(
+          rank.node.kind,
+          rank.node.label,
+          ctx.maskSensitive
+        ),
         valueLabel: formatNumber(rank.value),
         valueRaw: rank.value,
         color: colors.get(rank.node.id) ?? colorAt(0, palette),

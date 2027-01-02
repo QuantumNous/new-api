@@ -26,7 +26,7 @@ function renderMaskedFilter() {
   const toggle = vi.fn()
   render(
     <FlowNodeFilterControl
-      stages={['token']}
+      stages={['token', 'model']}
       stageLabels={{
         token: 'Token',
         user: 'User',
@@ -46,7 +46,10 @@ function renderMaskedFilter() {
         valueLabel: '1',
         color: '#123456',
       }))}
-      selectedNodes={[{ kind: 'token', id: 'token:1234' }]}
+      selectedNodes={[
+        { kind: 'token', id: 'token:1234' },
+        { kind: 'model', id: 'model:public-model' },
+      ]}
       onToggleNode={toggle}
       onRemoveNode={vi.fn()}
       onClearNodes={vi.fn()}
@@ -55,10 +58,11 @@ function renderMaskedFilter() {
   return toggle
 }
 
-test('a selected token outside the current time range stays masked', () => {
+test('selections outside the current time range hide tokens but keep public model names', () => {
   renderMaskedFilter()
   expect(screen.queryByText(/1234/)).not.toBeInTheDocument()
   expect(screen.getByText('Token: ••••')).toBeVisible()
+  expect(screen.getByText(/public-model/)).toBeVisible()
 })
 
 test('the keyboard can select the second of two identical masked labels and counts', async () => {

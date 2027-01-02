@@ -39,7 +39,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { FLOW_MASK_TEXT } from '@/features/dashboard/lib/flow'
+import { flowFilterLabel } from '@/features/dashboard/lib/flow'
 import type {
   FlowNodeFilter,
   FlowNodeFilterOption,
@@ -94,7 +94,8 @@ export function FlowNodeFilterControl(props: FlowNodeFilterControlProps) {
     return {
       ...filter,
       label:
-        option?.label ?? (props.maskSensitive ? FLOW_MASK_TEXT : filter.id),
+        option?.label ??
+        flowFilterLabel(filter.kind, filter.id, props.maskSensitive),
     }
   })
   const selectedCount = selectedOptions.length
