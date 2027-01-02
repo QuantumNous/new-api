@@ -79,7 +79,10 @@ import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
 import { RequestPluginLogMarker } from '../request-plugin-record'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
-import { useUsageLogsContext } from '../usage-logs-provider'
+import {
+  useLogSensitiveVisible,
+  useUsageLogsContext,
+} from '../usage-logs-provider'
 
 interface DetailSegment {
   text: string
@@ -622,7 +625,7 @@ export function useCommonLogsColumns(
       accessorKey: 'token_name',
       header: t('Token'),
       cell: function TokenNameCell({ row }) {
-        const { sensitiveVisible } = useUsageLogsContext()
+        const sensitiveVisible = useLogSensitiveVisible()
         const log = row.original
         if (!isDisplayableLogType(log.type)) return null
 
@@ -631,6 +634,7 @@ export function useCommonLogsColumns(
 
         const other = parseLogOther(log.other)
         const displayName = sensitiveVisible ? tokenName : '••••'
+        const showTokenId = sensitiveVisible && !log.token_name?.trim()
         let group = log.group
         if (!group) group = other?.group || ''
         const groupRatio = getGroupRatio(other)
@@ -643,10 +647,15 @@ export function useCommonLogsColumns(
                   <StatusBadge
                     label={displayName}
                     icon={KeyRound}
-                    copyText={sensitiveVisible ? log.token_name : undefined}
+                    wrapLabel={showTokenId}
+                    copyable={sensitiveVisible}
+                    copyText={log.token_id === 0 ? log.token_name : undefined}
                     size='sm'
                     showDot={false}
-                    className='border-border/60 bg-muted/30 text-foreground h-6 max-w-full gap-1.5 overflow-hidden border px-2 py-0.5 [font-family:var(--font-body)]'
+                    className={cn(
+                      'border-border/60 bg-muted/30 text-foreground max-w-full overflow-hidden border py-0.5 [font-family:var(--font-body)]',
+                      showTokenId ? 'tabular-nums' : 'h-6 gap-1.5 px-2'
+                    )}
                   />
                 </TooltipTrigger>
                 {sensitiveVisible && tokenName.length > 16 && (

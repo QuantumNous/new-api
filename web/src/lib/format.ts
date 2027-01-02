@@ -258,6 +258,15 @@ export function formatLogQuota(quota: number): string {
   })
 }
 
+/** Keep the stored name intact. The fallback is only for display. */
+export function formatTokenName(
+  name: string,
+  id: number,
+  t: (key: string, options: { id: number }) => string
+): string {
+  return id > 0 && !name?.trim() ? t('Unnamed token #{{id}}', { id }) : name
+}
+
 /**
  * Format tokens count with K/M suffixes
  */

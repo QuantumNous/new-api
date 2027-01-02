@@ -296,6 +296,18 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+func validateTokenName(c *gin.Context, name string) bool {
+	if strings.TrimSpace(name) == "" {
+		common.ApiErrorT(c, "Token name cannot be empty")
+		return false
+	}
+	if len(name) > 50 {
+		common.ApiErrorT(c, "Token name is too long")
+		return false
+	}
+	return true
+}
+
 func AddToken(c *gin.Context) {
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -304,8 +316,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
-	if len(token.Name) > 50 {
-		common.ApiErrorT(c, "Token name is too long")
+	if !validateTokenName(c, token.Name) {
 		return
 	}
 	params := tokenAuditParams(c)
@@ -413,8 +424,7 @@ func UpdateToken(c *gin.Context) {
 	if token.Id > 0 {
 		params["id"] = token.Id
 	}
-	if len(token.Name) > 50 {
-		common.ApiErrorT(c, "Token name is too long")
+	if statusOnly == "" && !validateTokenName(c, token.Name) {
 		return
 	}
 	if !token.UnlimitedQuota {

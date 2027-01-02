@@ -76,7 +76,7 @@ func TestGetAllFlowQuotaDatesUsesAdminDimensions(t *testing.T) {
 	require.Equal(t, "bob", payload.Data[0].Username)
 	require.Equal(t, "vip", payload.Data[0].UseGroup)
 	require.Equal(t, "east", payload.Data[0].ChannelName)
-	require.Empty(t, payload.Data[0].TokenName)
+	require.Nil(t, payload.Data[0].TokenName)
 	require.Empty(t, payload.Data[0].NodeName)
 }
 
@@ -94,7 +94,7 @@ func TestGetAllFlowQuotaDatesUsesRootDimensions(t *testing.T) {
 	require.Len(t, payload.Data, 1)
 	require.Equal(t, "alice", payload.Data[0].Username)
 	require.Equal(t, "node-a", payload.Data[0].NodeName)
-	require.Equal(t, "primary", payload.Data[0].TokenName)
+	require.Equal(t, common.GetPointer("primary"), payload.Data[0].TokenName)
 	require.Equal(t, "default", payload.Data[0].UseGroup)
 	require.Equal(t, "east", payload.Data[0].ChannelName)
 }
@@ -112,7 +112,7 @@ func TestGetUserFlowQuotaDatesRestrictsToAuthenticatedUser(t *testing.T) {
 	payload := decodeFlowQuotaResponse(t, recorder)
 	require.Len(t, payload.Data, 1)
 	require.Empty(t, payload.Data[0].Username)
-	require.Equal(t, "primary", payload.Data[0].TokenName)
+	require.Equal(t, common.GetPointer("primary"), payload.Data[0].TokenName)
 	require.Equal(t, "default", payload.Data[0].UseGroup)
 	require.Empty(t, payload.Data[0].ChannelName)
 }

@@ -70,6 +70,7 @@ export function CommonLogMobileCard<TData>(props: {
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
+  const tokenName = logTokenName(log, t)
   const config = getLogTypeConfig(log.type, other)
   const group = log.group || other?.group || ''
   const groupRatio =
@@ -106,8 +107,8 @@ export function CommonLogMobileCard<TData>(props: {
     },
     token: {
       label: t('Token'),
-      value: logTokenName(log, t),
-      visible: displayable && props.cells.has('token_name') && !!log.token_name,
+      value: tokenName,
+      visible: displayable && props.cells.has('token_name') && !!tokenName,
       sensitive: true,
     },
     group: {
@@ -234,6 +235,7 @@ export function CommonLogMobileCard<TData>(props: {
               fieldContent = (
                 <StatusBadge
                   label={field.value}
+                  wrapLabel={!log.token_name?.trim()}
                   copyable={false}
                   icon={KeyRound}
                   className='border-border/60 bg-muted/30 text-foreground max-w-full border px-1.5 py-0.5 text-sm'

@@ -30,6 +30,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { formatTokenName } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { deleteApiKey } from '../api'
@@ -71,7 +72,9 @@ export function ApiKeysDeleteDialog() {
           <AlertDialogTitle>{t('Are you sure?')}</AlertDialogTitle>
           <AlertDialogDescription>
             {t('This will permanently delete API key')}{' '}
-            <span className='font-semibold'>{currentRow?.name}</span>
+            <span className='font-semibold'>
+              {currentRow && formatTokenName(currentRow.name, currentRow.id, t)}
+            </span>
             {t('. This action cannot be undone.')}
           </AlertDialogDescription>
         </AlertDialogHeader>

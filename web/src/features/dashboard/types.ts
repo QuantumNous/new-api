@@ -61,6 +61,7 @@ export interface FlowQuotaDataItem extends Omit<QuotaDataItem, 'created_at'> {
   node_name?: string
   use_group?: string
   token_id?: number
+  // For positive IDs an omitted name means deleted, while "" means unnamed.
   token_name?: string
   channel_id?: number
   channel_name?: string
@@ -107,6 +108,7 @@ export interface FlowBuildOptions {
   // Resolves the label for a token whose record no longer exists (deleted).
   // Lets the caller inject a localized string such as "Deleted (123)".
   deletedTokenLabel?: (tokenId: number) => string
+  unnamedTokenLabel?: (tokenId: number) => string
   otherNodeLabel?: (kind: FlowNodeKind) => string
 }
 

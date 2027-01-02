@@ -317,9 +317,9 @@ export function ApiKeysMutateDrawer({
           const result = await createApiKey({
             ...basePayload,
             name:
-              i === 0 && data.name
+              i === 0
                 ? data.name
-                : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
+                : `${data.name}-${Math.random().toString(36).slice(2, 8)}`,
           })
           if (result.success) {
             successCount++

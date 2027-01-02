@@ -72,9 +72,10 @@ type FlowNodeRank = {
   value: number
 }
 
-type FlowPathContext = {
-  deletedTokenLabel?: (tokenId: number) => string
-}
+type FlowPathContext = Pick<
+  FlowBuildOptions,
+  'deletedTokenLabel' | 'unnamedTokenLabel'
+>
 
 type FlowGraphOptions = {
   topNodeLimit?: number
@@ -185,17 +186,21 @@ function nodeNameNode(row: FlowQuotaDataItem): FlowPathNode {
 
 function tokenNode(row: FlowQuotaDataItem, ctx: FlowPathContext): FlowPathNode {
   const tokenID = numberValue(row.token_id)
-  return {
-    id:
-      tokenID > 0 ? `token:${tokenID}` : `token:${row.token_name || 'unknown'}`,
-    label: row.token_name || deletedTokenLabel(tokenID, ctx),
-    kind: 'token',
+  if (tokenID <= 0) {
+    return {
+      id: `token:${row.token_name || 'unknown'}`,
+      label: row.token_name || 'Unknown Token',
+      kind: 'token',
+    }
   }
-}
 
-function deletedTokenLabel(tokenID: number, ctx: FlowPathContext): string {
-  if (tokenID <= 0) return 'Unknown Token'
-  return ctx.deletedTokenLabel?.(tokenID) ?? `token-${tokenID}`
+  let label = row.token_name
+  if (label == null) {
+    label = ctx.deletedTokenLabel?.(tokenID) ?? `token-${tokenID}`
+  } else if (!label.trim()) {
+    label = ctx.unnamedTokenLabel?.(tokenID) ?? `Unnamed token #${tokenID}`
+  }
+  return { id: `token:${tokenID}`, label, kind: 'token' }
 }
 
 function groupNode(row: FlowQuotaDataItem): FlowPathNode {
@@ -947,9 +952,7 @@ export function buildDashboardFlowData(
 ): ProcessedFlowData {
   const role = options.role ?? DEFAULT_FLOW_ROLE
   const palette = options.colorPalette
-  const ctx = {
-    deletedTokenLabel: options.deletedTokenLabel,
-  }
+  const ctx: FlowPathContext = options
   const stages = resolveVisibleStages(role, options.visibleStages)
   const userFilteredRows = filterRows(rows, options)
   const filteredRows = filterRowsByNodes(

@@ -89,6 +89,35 @@ describe('flow sankey tooltip', () => {
   })
 })
 
+test('distinguishes unnamed, deleted and tokenless traffic in the flow and its filters', () => {
+  const result = buildDashboardFlowData(
+    [
+      { ...row, token_id: 11, token_name: '' },
+      { ...row, token_id: 12, token_name: ' 　' },
+      { ...row, token_id: 13, token_name: undefined },
+      { ...row, token_id: 0, token_name: undefined },
+    ],
+    'quota',
+    {
+      deletedTokenLabel: (id) => `Deleted (${id})`,
+      unnamedTokenLabel: (id) => `未命名令牌 #${id}`,
+    }
+  )
+  for (const [id, label] of [
+    ['token:11', '未命名令牌 #11'],
+    ['token:12', '未命名令牌 #12'],
+    ['token:13', 'Deleted (13)'],
+    ['token:unknown', 'Unknown Token'],
+  ]) {
+    expect(result.flow.nodes).toContainEqual(
+      expect.objectContaining({ id, label })
+    )
+    expect(result.filterOptions.nodes).toContainEqual(
+      expect.objectContaining({ value: id, label })
+    )
+  }
+})
+
 test('shows cache reads and writes on the selected paths, omitting zero-width connections', () => {
   const data = [
     {
