@@ -14,7 +14,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Playground relays a playground chat completion request on the signed-in
+// user's own quota instead of an API token.
 func Playground(c *gin.Context) {
+	playgroundRelay(c, types.RelayFormatOpenAI, func(c *gin.Context) {
+		Relay(c, types.RelayFormatOpenAI)
+	})
+}
+
+// PlaygroundImage relays a playground image generation request. The endpoint
+// shares /v1/images/generations with the relay API, so a task plugin may claim
+// the model: RelayTaskPluginEndpoint bridges a claimed request into the plugin
+// and keeps an unclaimed one on the ordinary image relay.
+func PlaygroundImage(c *gin.Context) {
+	playgroundRelay(c, types.RelayFormatOpenAIImage, func(c *gin.Context) {
+		RelayTaskPluginEndpoint(c, func(c *gin.Context) {
+			Relay(c, types.RelayFormatOpenAIImage)
+		})
+	})
+}
+
+func playgroundRelay(c *gin.Context, relayFormat types.RelayFormat, relay func(c *gin.Context)) {
 	var newAPIError *types.NewAPIError
 
 	defer func() {
@@ -31,7 +51,7 @@ func Playground(c *gin.Context) {
 		return
 	}
 
-	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, nil, nil)
+	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, nil, nil)
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		return
@@ -54,5 +74,5 @@ func Playground(c *gin.Context) {
 	}
 	_ = middleware.SetupContextForToken(c, tempToken)
 
-	Relay(c, types.RelayFormatOpenAI)
+	relay(c)
 }

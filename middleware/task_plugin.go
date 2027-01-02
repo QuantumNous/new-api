@@ -561,14 +561,14 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 			pinEndpoint(c)
 			return
 		}
-		endpoint, found := LookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, request.Model)
+		endpoint, found := LookupTaskPluginEndpoint(generation, c.Request.Method, common.NormalizeRelayPath(c.Request.URL.Path), request.Model)
 		if !found {
 			c.Set(contextKeyTaskPluginEndpointModel, *request)
 			c.Next()
 			return
 		}
 
-		filter := dto.ChannelFilter{Kind: dto.FilterTaskPluginEndpoint, RequestPath: c.Request.URL.Path}
+		filter := dto.ChannelFilter{Kind: dto.FilterTaskPluginEndpoint, RequestPath: common.NormalizeRelayPath(c.Request.URL.Path)}
 		for _, candidate := range endpoint.Candidates {
 			filter.TaskPluginKeys = append(filter.TaskPluginKeys, candidate.Plugin.Meta.Key)
 			filter.TaskPluginChannelTypes = append(filter.TaskPluginChannelTypes, candidate.Plugin.Meta.ChannelTypes...)
@@ -576,11 +576,11 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 		constraints := service.GetChannelConstraints(c)
 		filterIndex := len(constraints.Filters)
 		constraints.AddFilter(filter)
-		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRequestPath, RequestPath: c.Request.URL.Path})
+		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRequestPath, RequestPath: common.NormalizeRelayPath(c.Request.URL.Path)})
 		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 		channel, _, selectErr := service.SelectChannelForRequest(c, request.Model, &service.RetryParam{
 			Ctx: c, ModelName: request.Model, TokenGroup: group,
-			RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0),
+			RequestPath: common.NormalizeRelayPath(c.Request.URL.Path), Retry: common.GetPointer(0),
 		})
 		c.Set(contextKeyTaskPluginEndpointSelection, taskPluginEndpointSelection{
 			Generation: generation, Channel: channel, Model: request.Model,
@@ -643,7 +643,7 @@ func PinTaskPluginEndpoint() gin.HandlerFunc {
 
 		modelRequest, err := getModelFromRequest(c)
 		if err != nil {
-			if _, _, protocolPath := pluginruntime.LookupHostProtocolOperation(c.Request.Method, c.Request.URL.Path); protocolPath {
+			if _, _, protocolPath := pluginruntime.LookupHostProtocolOperation(c.Request.Method, common.NormalizeRelayPath(c.Request.URL.Path)); protocolPath {
 				abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 				return
 			}
@@ -656,7 +656,7 @@ func PinTaskPluginEndpoint() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		pinnedEndpoint, found := LookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, claimedModel)
+		pinnedEndpoint, found := LookupTaskPluginEndpoint(generation, c.Request.Method, common.NormalizeRelayPath(c.Request.URL.Path), claimedModel)
 		if !found {
 			c.Set(contextKeyTaskPluginEndpointModel, *modelRequest)
 			c.Next()
@@ -1083,7 +1083,7 @@ func pinTaskPluginFormModel(requestContext pluginruntime.RouteRequestContext, mo
 
 func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestContext, error) {
 	requestContext := pluginruntime.RouteRequestContext{
-		Path:    c.Request.URL.Path,
+		Path:    common.NormalizeRelayPath(c.Request.URL.Path),
 		Method:  c.Request.Method,
 		Params:  make(map[string]string, len(c.Params)),
 		Query:   make(map[string][]string),
@@ -1664,7 +1664,7 @@ func respondEarlyNativeAuthError(c *gin.Context, statusCode int) bool {
 	baseCtx := context.Background()
 	if c.Request != nil {
 		if c.Request.URL != nil && c.Request.URL.Path != "" {
-			path = c.Request.URL.Path
+			path = common.NormalizeRelayPath(c.Request.URL.Path)
 		}
 		method = c.Request.Method
 		baseCtx = c.Request.Context()
