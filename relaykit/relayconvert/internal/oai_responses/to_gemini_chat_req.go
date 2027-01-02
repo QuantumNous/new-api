@@ -126,6 +126,18 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 	modelID := strings.TrimPrefix(strings.ToLower(upstreamModelName), "models/")
 	toolMediaInFunctionResponse := !strings.HasPrefix(modelID, "gemini-1.") && !strings.HasPrefix(modelID, "gemini-2.")
 	callNames := make(map[string]string)
+	pendingCalls := make(map[string]struct{})
+	pendingAnonCalls := 0
+	var deferredUserTurns []dto.GeminiChatContent
+	hasPendingCalls := func() bool {
+		return len(pendingCalls) > 0 || pendingAnonCalls > 0
+	}
+	flushDeferredUserTurns := func() {
+		if len(deferredUserTurns) > 0 {
+			geminiRequest.Contents = append(geminiRequest.Contents, deferredUserTurns...)
+			deferredUserTurns = nil
+		}
+	}
 	for _, item := range inputItems {
 		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 		switch itemType {
@@ -137,31 +149,80 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 			sharedgemini.AttachFunctionCallThoughtSignature(opts, &part)
 			if callID != "" {
 				callNames[callID] = part.FunctionCall.FunctionName
+				pendingCalls[callID] = struct{}{}
+			} else {
+				pendingAnonCalls++
 			}
 			appendGeminiContentPart(geminiRequest, "model", part)
 		case ResponsesInputTypeFunctionCallOutput, ResponsesInputTypeCustomToolOutput:
-			part, media, err := responsesFunctionOutputItemToGeminiPart(c, item, callNames, toolMediaInFunctionResponse)
-			if err != nil {
-				return nil, err
+			callID := CallID(item)
+			if callID != "" {
+				delete(pendingCalls, callID)
+			} else if pendingAnonCalls > 0 {
+				pendingAnonCalls--
 			}
-			appendGeminiContentPart(geminiRequest, "user", part)
-			turn := &geminiRequest.Contents[len(geminiRequest.Contents)-1]
-			turn.Parts = append(turn.Parts, media...)
+			if canAcceptGeminiFunctionResponse(geminiRequest.Contents) {
+				part, media, err := responsesFunctionOutputItemToGeminiPart(c, item, callNames, toolMediaInFunctionResponse)
+				if err != nil {
+					return nil, err
+				}
+				appendGeminiContentPart(geminiRequest, "user", part)
+				turn := &geminiRequest.Contents[len(geminiRequest.Contents)-1]
+				turn.Parts = append(turn.Parts, media...)
+			} else {
+				fallbackParts := orphanedFunctionOutputToGeminiUserParts(c, item, callNames)
+				if len(fallbackParts) > 0 {
+					geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
+						Role:  "user",
+						Parts: fallbackParts,
+					})
+				}
+			}
+			if !hasPendingCalls() {
+				flushDeferredUserTurns()
+			}
 		default:
 			role := responsesGeminiRole(item)
-			parts, err := responsesInputContentToGeminiParts(c, item["content"])
-			if err != nil {
-				return nil, err
-			}
 			if role == "system" {
-				for _, part := range parts {
-					if part.Text != "" {
-						systemTexts = append(systemTexts, part.Text)
+				texts, err := responsesInstructionTexts(item["content"])
+				if err != nil {
+					return nil, err
+				}
+				if len(geminiRequest.Contents) == 0 {
+					systemTexts = append(systemTexts, texts...)
+					continue
+				}
+				textParts := make([]dto.GeminiPart, 0, len(texts))
+				for _, text := range texts {
+					textParts = append(textParts, dto.GeminiPart{Text: text})
+				}
+				if len(textParts) > 0 {
+					turn := dto.GeminiChatContent{Role: "user", Parts: textParts}
+					if hasPendingCalls() {
+						deferredUserTurns = append(deferredUserTurns, turn)
+					} else {
+						geminiRequest.Contents = append(geminiRequest.Contents, turn)
 					}
 				}
 				continue
 			}
+			parts, err := responsesInputContentToGeminiParts(c, item["content"])
+			if err != nil {
+				return nil, err
+			}
 			if len(parts) > 0 {
+				if role == "user" && hasPendingCalls() {
+					deferredUserTurns = append(deferredUserTurns, dto.GeminiChatContent{
+						Role:  "user",
+						Parts: parts,
+					})
+					continue
+				}
+				if role == "model" && hasPendingCalls() {
+					clear(pendingCalls)
+					pendingAnonCalls = 0
+					flushDeferredUserTurns()
+				}
 				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
 					Role:  role,
 					Parts: parts,
@@ -169,6 +230,7 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 			}
 		}
 	}
+	flushDeferredUserTurns()
 	geminiRequest.Contents = omitTrailingAssistantText(c, geminiRequest.Contents,
 		func(content dto.GeminiChatContent) bool { return content.Role == "user" },
 		func(content dto.GeminiChatContent) bool {
@@ -434,4 +496,76 @@ func responsesGeminiRole(item map[string]any) string {
 	default:
 		return "user"
 	}
+}
+
+func responsesInstructionTexts(content any) ([]string, error) {
+	contentParts, err := ContentParts(content)
+	if err != nil {
+		return nil, err
+	}
+	texts := make([]string, 0, len(contentParts))
+	for _, part := range contentParts {
+		switch strings.TrimSpace(kitutil.Interface2String(part["type"])) {
+		case "input_text", "output_text", "text":
+			if text := kitutil.Interface2String(part["text"]); text != "" {
+				texts = append(texts, text)
+			}
+		}
+	}
+	return texts, nil
+}
+
+func geminiContentHasFunctionCall(content dto.GeminiChatContent) bool {
+	return content.Role == "model" && slices.ContainsFunc(content.Parts, func(part dto.GeminiPart) bool {
+		return part.FunctionCall != nil
+	})
+}
+
+func geminiContentHasFunctionResponse(content dto.GeminiChatContent) bool {
+	return content.Role == "user" && slices.ContainsFunc(content.Parts, func(part dto.GeminiPart) bool {
+		return part.FunctionResponse != nil
+	})
+}
+
+func canAcceptGeminiFunctionResponse(contents []dto.GeminiChatContent) bool {
+	n := len(contents)
+	if n == 0 {
+		return false
+	}
+	if geminiContentHasFunctionCall(contents[n-1]) {
+		return true
+	}
+	return n >= 2 && geminiContentHasFunctionResponse(contents[n-1]) && geminiContentHasFunctionCall(contents[n-2])
+}
+
+func orphanedFunctionOutputToGeminiUserParts(c context.Context, item map[string]any, callNames map[string]string) []dto.GeminiPart {
+	callID := CallID(item)
+	name := strings.TrimSpace(kitutil.Interface2String(item["name"]))
+	if name == "" {
+		name = callNames[callID]
+	}
+	output, media := responsesToolOutputToGemini(c, item["output"], false)
+	payloadText := ""
+	if raw, ok := output["result"]; ok && len(output) == 1 {
+		if str, isStr := raw.(string); isStr {
+			payloadText = str
+		}
+	}
+	if payloadText == "" && output != nil && (len(output) > 0 || len(media) == 0) {
+		if encoded, err := kitutil.Marshal(output); err == nil {
+			payloadText = string(encoded)
+		}
+	}
+	prefix := "[Tool output]"
+	if name != "" {
+		prefix = fmt.Sprintf("[Tool output: %s]", name)
+	}
+	parts := make([]dto.GeminiPart, 0, 1+len(media))
+	if payloadText != "" {
+		parts = append(parts, dto.GeminiPart{Text: prefix + "\n" + payloadText})
+	} else if len(media) > 0 {
+		parts = append(parts, dto.GeminiPart{Text: prefix})
+	}
+	parts = append(parts, media...)
+	return parts
 }

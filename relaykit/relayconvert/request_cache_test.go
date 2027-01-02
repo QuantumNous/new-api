@@ -569,6 +569,39 @@ func TestClaudeToolCacheMediaFallback(t *testing.T) {
 	require.ErrorAs(t, err, &loss)
 }
 
+func TestGeminiPreservesMidConversationDeveloperInContents(t *testing.T) {
+	const history = `{"role":"system","content":"base system"},` +
+		`{"role":"developer","content":"leading developer rules"},` +
+		`{"role":"user","content":"turn 1"},` +
+		`{"role":"assistant","content":"reply 1"},` +
+		`{"role":"developer","content":"mid-conversation developer update"},` +
+		`{"role":"user","content":"turn 2"}`
+
+	for _, src := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		t.Run(string(src), func(t *testing.T) {
+			req := cacheHistory(t, src, history)
+			got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+			require.NoError(t, err)
+			out, ok := got.Value.(*dto.GeminiChatRequest)
+			require.True(t, ok)
+
+			require.NotNil(t, out.SystemInstructions)
+			require.Len(t, out.SystemInstructions.Parts, 1)
+			assert.Equal(t, "base system\nleading developer rules", out.SystemInstructions.Parts[0].Text)
+
+			require.Len(t, out.Contents, 4)
+			assert.Equal(t, "user", out.Contents[0].Role)
+			assert.Equal(t, "turn 1", out.Contents[0].Parts[0].Text)
+			assert.Equal(t, "model", out.Contents[1].Role)
+			assert.Equal(t, "reply 1", out.Contents[1].Parts[0].Text)
+			assert.Equal(t, "user", out.Contents[2].Role)
+			assert.Equal(t, "mid-conversation developer update", out.Contents[2].Parts[0].Text)
+			assert.Equal(t, "user", out.Contents[3].Role)
+			assert.Equal(t, "turn 2", out.Contents[3].Parts[0].Text)
+		})
+	}
+}
+
 func TestMessagesCacheToolOutputBoundaries(t *testing.T) {
 	const text = `{"type":"text","text":"before","cache_control":{"type":"ephemeral"}}`
 	const result = `{"type":"tool_result","tool_use_id":"a","content":"done"}`
@@ -801,4 +834,72 @@ func TestChatResponsesCacheTypedLoss(t *testing.T) {
 	req.Messages[0].Content = []dto.MediaContent{parts[1], parts[0]}
 	_, err = ConvertRequest(t.Context(), nil, types.RelayFormatOpenAIResponses, req)
 	require.ErrorContains(t, err, "prompt_cache_breakpoint")
+}
+
+func TestGeminiLateInstructionKeepsTextOnlyAndPreservesToolAdjacency(t *testing.T) {
+	t.Run("chat keeps markdown image literal in late developer text", func(t *testing.T) {
+		const msg = `before ![x](data:image/png;base64,aQ==) KEEP_THIS_TAIL`
+		req := cacheHistory(t, types.RelayFormatOpenAI,
+			`{"role":"system","content":"base"},`+
+				`{"role":"user","content":"turn 1"},`+
+				`{"role":"developer","content":"`+msg+`"}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 2)
+		require.Len(t, out.Contents[1].Parts, 1)
+		assert.Nil(t, out.Contents[1].Parts[0].InlineData)
+		assert.Equal(t, msg, out.Contents[1].Parts[0].Text)
+	})
+
+	t.Run("responses ignores media inside late developer instruction", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAIResponses,
+			`{"role":"system","content":"base"},`+
+				`{"role":"user","content":"turn 1"},`+
+				`{"role":"developer","content":[{"type":"input_text","text":"keep text"},{"type":"input_image","image_url":"`+unavailableImageURL+`"}]}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 2)
+		require.Len(t, out.Contents[1].Parts, 1)
+		assert.Nil(t, out.Contents[1].Parts[0].InlineData)
+		assert.Equal(t, "keep text", out.Contents[1].Parts[0].Text)
+	})
+
+	t.Run("chat defers developer between tool calls and outputs and degrades orphan tool", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAI,
+			`{"role":"user","content":"run"},`+
+				`{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"b","arguments":"{}"}}]},`+
+				`{"role":"tool","tool_call_id":"c1","content":"r1"},`+
+				`{"role":"developer","content":"late dev"},`+
+				`{"role":"tool","tool_call_id":"c2","content":"r2"},`+
+				`{"role":"tool","tool_call_id":"orphan","name":"create_thread","content":"orphaned"}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 5)
+		assert.Equal(t, "model", out.Contents[1].Role)
+		require.Len(t, out.Contents[2].Parts, 2)
+		assert.Equal(t, "a", out.Contents[2].Parts[0].FunctionResponse.Name)
+		assert.Equal(t, "b", out.Contents[2].Parts[1].FunctionResponse.Name)
+		assert.Equal(t, "late dev", out.Contents[3].Parts[0].Text)
+		assert.Nil(t, out.Contents[4].Parts[0].FunctionResponse)
+		assert.Contains(t, out.Contents[4].Parts[0].Text, "create_thread")
+	})
+
+	t.Run("chat assistant turn with empty tool_calls array flushes deferred developer turn", func(t *testing.T) {
+		req := cacheHistory(t, types.RelayFormatOpenAI,
+			`{"role":"user","content":"run"},`+
+				`{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"{}"}}]},`+
+				`{"role":"developer","content":"late dev"},`+
+				`{"role":"assistant","content":"moved on","tool_calls":[]}`)
+		got, err := ConvertRequest(t.Context(), &convmeta.Values{UpstreamModelName: "gemini-4-neon"}, types.RelayFormatGemini, req)
+		require.NoError(t, err)
+		out := got.Value.(*dto.GeminiChatRequest)
+		require.Len(t, out.Contents, 4)
+		assert.Equal(t, "user", out.Contents[2].Role)
+		assert.Equal(t, "late dev", out.Contents[2].Parts[0].Text)
+		assert.Equal(t, "model", out.Contents[3].Role)
+		assert.Equal(t, "moved on", out.Contents[3].Parts[0].Text)
+	})
 }
