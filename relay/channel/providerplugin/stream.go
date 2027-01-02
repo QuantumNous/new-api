@@ -66,6 +66,13 @@ type streamConverter struct {
 	idleClosed  bool
 }
 
+// convertedResponseBody identifies bytes produced by a provider hook,
+// rather than the vendor's native response. The marker belongs to the
+// response body, not the request, so it cannot leak to another relay attempt.
+type convertedResponseBody struct{ io.ReadCloser }
+
+func (convertedResponseBody) IsConvertedResponse() bool { return true }
+
 // newStreamConverter converts the stream of an upstream request whose
 // convertResponse would read state as ctx.state.
 func (a *Adaptor) newStreamConverter(c *gin.Context, info *relaycommon.RelayInfo, state json.RawMessage, upstream io.Closer, session *websocket.Conn) *streamConverter {
@@ -135,6 +142,7 @@ func (s *streamConverter) respond(c *gin.Context, header http.Header) (*http.Res
 		_ = s.Close()
 		return nil, fmt.Errorf("plugin %s convertStreamEvent ended without a body for a non-streaming request", s.adaptor.plugin.Meta.Key)
 	}
+	response.Body = convertedResponseBody{response.Body}
 	return response, nil
 }
 

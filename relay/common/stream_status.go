@@ -41,6 +41,9 @@ type StreamErrorEntry struct {
 }
 
 type StreamStatus struct {
+	// Admin-only metadata, independent of delivery errors and the upstream outcome.
+	ToolArgumentWarning string `json:"-"`
+
 	EndReason StreamEndReason
 	EndError  error
 	endOnce   sync.Once

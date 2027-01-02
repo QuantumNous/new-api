@@ -252,7 +252,7 @@ func (a *Adaptor) readStep(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 		StatusCode:    http.StatusOK,
 		Status:        http.StatusText(http.StatusOK),
 		Header:        header,
-		Body:          io.NopCloser(bytes.NewReader(converted.Body)),
+		Body:          convertedResponseBody{io.NopCloser(bytes.NewReader(converted.Body))},
 		ContentLength: int64(len(converted.Body)),
 	}}, nil
 }

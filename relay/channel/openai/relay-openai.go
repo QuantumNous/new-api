@@ -197,8 +197,9 @@ func scanChatStream(c *gin.Context, resp *http.Response, info *relaycommon.Relay
 	seen := make(map[string]struct{})
 	var names []string
 	var convertedText strings.Builder
+	diagnostics := newChatToolDiagnostics(info, resp.Body)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		frame := observeStreamChoices(info, data, seen, &names)
+		frame := observeStreamChoices(info, data, seen, &names, diagnostics)
 		// 转 Claude 和 Gemini 时，客户端的 RelayMode 不会走 Chat 的文本估算。
 		// 复用已解码的上游帧，避免改变给客户端补发的 usage。
 		if frame != nil && (info.RelayFormat == types.RelayFormatClaude || info.RelayFormat == types.RelayFormatGemini) {
@@ -217,6 +218,11 @@ func scanChatStream(c *gin.Context, resp *http.Response, info *relaycommon.Relay
 		service.EstimateForwardedOutput(info, info.Generation.Usage, convertedText.String)
 	}
 	info.StreamStatus.RequireTerminal()
+	ss := info.StreamStatus
+	if diagnostics != nil && ss != nil && ss.EndReason == relaycommon.StreamEndReasonDone &&
+		!ss.HasErrors() && ss.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+		ss.ToolArgumentWarning = diagnostics.warning()
+	}
 }
 
 func observeChatFinishReason(info *relaycommon.RelayInfo, reason *string) {
@@ -253,9 +259,12 @@ func ObserveChatStreamOutcome(info *relaycommon.RelayInfo, data string) *chatStr
 
 // observeStreamChoices keeps even partial usage frames. The final chunk may
 // contain only a finish reason, or omit counts reported earlier.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) *chatStreamFrame {
+func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string, diagnostics *chatToolDiagnostics) *chatStreamFrame {
 	streamResponse := ObserveChatStreamOutcome(info, data)
 	if streamResponse == nil {
+		if diagnostics != nil {
+			diagnostics.skipped = "skipped_invalid_frame"
+		}
 		return nil
 	}
 	if u := streamResponse.Usage; u != nil {
@@ -263,8 +272,14 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 	}
 	for _, choice := range streamResponse.Choices {
 		var calls []dto.ToolCallResponse
-		if len(choice.Delta.ToolCalls) == 0 || common.Unmarshal(choice.Delta.ToolCalls, &calls) != nil {
+		if len(choice.Delta.ToolCalls) > 0 && common.Unmarshal(choice.Delta.ToolCalls, &calls) != nil {
+			if diagnostics != nil {
+				diagnostics.skipped = "skipped_invalid_frame"
+			}
 			continue
+		}
+		if diagnostics != nil {
+			diagnostics.observe(choice.Index, calls, choice.FinishReason)
 		}
 		for i, tc := range calls {
 			name := strings.TrimSpace(tc.Function.Name)
