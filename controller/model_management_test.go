@@ -372,7 +372,7 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, `tier("base", p * 4 + c * 4)`, alias.Expression)
 			})
 
-			t.Run("same_price_cache_reads_preserve_overlapping_categories", func(t *testing.T) {
+			t.Run("same_price_cache_reads_match_ratio_billing", func(t *testing.T) {
 				for _, tc := range []struct {
 					field, term             string
 					ratio                   float64
@@ -380,7 +380,8 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 					cost, unpricedCacheCost float64
 				}{
 					{"CreateCacheRatio", "cc * 75", 1.25, dto.InputTokenDetails{CachedTokens: 800, CacheWriteTokens: 500}, 97500, 79500},
-					{"ImageRatio", "img * 120", 2, dto.InputTokenDetails{CachedTokens: 600, ImageTokens: 500}, 108000, 102000},
+					// The 600 cache hits leave at most 400 uncached image tokens.
+					{"ImageRatio", "img * 120", 2, dto.InputTokenDetails{CachedTokens: 600, ImageTokens: 500}, 96000, 102000},
 				} {
 					t.Run(tc.field, func(t *testing.T) {
 						converted, err := model.PreviewModelPricingConversion("overlapping-cache", model.PricingValues{"ModelRatio": 30.0, "CompletionRatio": 2.0, "CacheRatio": 1.0, tc.field: tc.ratio})
@@ -390,7 +391,7 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 						params := service.BuildTieredTokenParams(&usage, false, billingexpr.UsedVars(converted.Expression))
 						cost, _, err := billingexpr.RunExpr(converted.Expression, params)
 						require.NoError(t, err)
-						assert.Equal(t, tc.cost, cost, "preserve the existing overlapping-category charge")
+						assert.Equal(t, tc.cost, cost, "conversion must preserve the ratio charge")
 						unpriced := `tier("base", p * 60 + c * 120 + ` + tc.term + `)`
 						params = service.BuildTieredTokenParams(&usage, false, billingexpr.UsedVars(unpriced))
 						cost, _, err = billingexpr.RunExpr(unpriced, params)

@@ -1,6 +1,9 @@
 package dto
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const (
 	BillingUsageSourceClaudeMessages = "claude_messages"
@@ -132,21 +135,12 @@ func NewEstimatedGeminiChatBillingUsage(usage *Usage) *BillingUsage {
 		totalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 	metadata := &GeminiUsageMetadata{
-		PromptTokenCount:        usage.PromptTokens,
-		CandidatesTokenCount:    candidateTokens,
-		TotalTokenCount:         totalTokens,
-		ThoughtsTokenCount:      reasoningTokens,
-		CachedContentTokenCount: usage.PromptTokensDetails.CachedTokens,
+		PromptTokenCount:     usage.PromptTokens,
+		CandidatesTokenCount: candidateTokens,
+		TotalTokenCount:      totalTokens,
+		ThoughtsTokenCount:   reasoningTokens,
 	}
-	for _, detail := range []GeminiPromptTokensDetails{
-		{Modality: "TEXT", TokenCount: usage.PromptTokensDetails.TextTokens},
-		{Modality: "IMAGE", TokenCount: usage.PromptTokensDetails.ImageTokens},
-		{Modality: "AUDIO", TokenCount: usage.PromptTokensDetails.AudioTokens},
-	} {
-		if detail.TokenCount != 0 {
-			metadata.PromptTokensDetails = append(metadata.PromptTokensDetails, detail)
-		}
-	}
+	metadata.SetPromptUsage(usage)
 	for _, detail := range []GeminiPromptTokensDetails{
 		{Modality: "TEXT", TokenCount: usage.CompletionTokenDetails.TextTokens},
 		{Modality: "IMAGE", TokenCount: usage.CompletionTokenDetails.ImageTokens},
@@ -342,14 +336,7 @@ func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 		BillingUsage:     CloneBillingUsage(usage),
 	}
 	canonical.CompletionTokenDetails.ReasoningTokens = metadata.ThoughtsTokenCount
-	canonical.PromptTokensDetails.CachedTokens = metadata.CachedContentTokenCount
-
-	for _, detail := range metadata.PromptTokensDetails {
-		addGeminiInputTokenDetail(&canonical.PromptTokensDetails, detail)
-	}
-	for _, detail := range metadata.ToolUsePromptTokensDetails {
-		addGeminiInputTokenDetail(&canonical.PromptTokensDetails, detail)
-	}
+	canonical.PromptTokensDetails = metadata.InputTokenDetails(promptTokens)
 	for _, detail := range metadata.CandidatesTokensDetails {
 		switch normalizeGeminiModality(detail.Modality) {
 		case "IMAGE":
@@ -366,10 +353,26 @@ func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 	} else if canonical.CompletionTokens <= 0 {
 		canonical.CompletionTokens = max(canonical.TotalTokens-canonical.PromptTokens, 0)
 	}
-	if canonical.PromptTokens > 0 && canonical.PromptTokensDetails.TextTokens == 0 && canonical.PromptTokensDetails.AudioTokens == 0 {
-		canonical.PromptTokensDetails.TextTokens = canonical.PromptTokens
-	}
 	return canonical
+}
+
+// InputTokenDetails keeps the client response and the billing snapshot on
+// the same input breakdown, including when the stream reports only images.
+func (m *GeminiUsageMetadata) InputTokenDetails(promptTokens int) InputTokenDetails {
+	input := InputTokenDetails{
+		CachedTokens:        m.CachedContentTokenCount,
+		CachedTokensDetails: m.cachedTokenDetails(),
+	}
+	for _, detail := range m.PromptTokensDetails {
+		addGeminiInputTokenDetail(&input, detail)
+	}
+	for _, detail := range m.ToolUsePromptTokensDetails {
+		addGeminiInputTokenDetail(&input, detail)
+	}
+	if promptTokens > 0 && input.TextTokens == 0 && input.AudioTokens == 0 && input.ImageTokens == 0 {
+		input.TextTokens = promptTokens
+	}
+	return input
 }
 
 func addGeminiInputTokenDetail(details *InputTokenDetails, detail GeminiPromptTokensDetails) {
@@ -419,6 +422,7 @@ func cloneClaudeUsage(usage *ClaudeUsage) *ClaudeUsage {
 }
 
 func cloneGeminiUsageMetadata(metadata GeminiUsageMetadata) GeminiUsageMetadata {
+	metadata.CacheTokensDetails = slices.Clone(metadata.CacheTokensDetails)
 	metadata.PromptTokensDetails = append([]GeminiPromptTokensDetails{}, metadata.PromptTokensDetails...)
 	metadata.ToolUsePromptTokensDetails = append([]GeminiPromptTokensDetails{}, metadata.ToolUsePromptTokensDetails...)
 	metadata.CandidatesTokensDetails = append([]GeminiPromptTokensDetails{}, metadata.CandidatesTokensDetails...)
@@ -435,7 +439,7 @@ func HasGeminiUsageMetadataTokens(metadata *GeminiUsageMetadata) bool {
 		metadata.CandidatesTokenCount != 0 ||
 		metadata.TotalTokenCount != 0 ||
 		metadata.ThoughtsTokenCount != 0 ||
-		metadata.CachedContentTokenCount != 0 {
+		metadata.CachedContentTokenCount != 0 || len(metadata.CacheTokensDetails) > 0 {
 		return true
 	}
 	for _, detail := range metadata.PromptTokensDetails {

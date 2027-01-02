@@ -91,6 +91,37 @@ func cacheWriteTokensTotal(summary textQuotaSummary) int {
 	return summary.CacheCreationTokens
 }
 
+// imageCacheOverlap returns cached image tokens and whether the upstream
+// reported a valid split. Without it only the overlap forced by the prompt
+// total is known. An inferred overlap never gets a separate img_cr price.
+func imageCacheOverlap(usage *dto.Usage) (int, bool) {
+	d := usage.PromptTokensDetails
+	cached, images := d.CachedTokens, d.ImageTokens
+	if cached < 0 || images < 0 || cached > usage.PromptTokens || images > usage.PromptTokens {
+		return 0, false
+	}
+	minimum := max(0, images-(usage.PromptTokens-cached))
+	details := d.CachedTokensDetails
+	if details == nil || details.ImageTokens == nil {
+		return minimum, false
+	}
+	reported := *details.ImageTokens
+	if reported < minimum || reported > min(images, cached) {
+		return minimum, false
+	}
+	remaining := cached - reported
+	for _, count := range []*int{details.TextTokens, details.AudioTokens} {
+		if count == nil {
+			continue
+		}
+		if *count < 0 || *count > remaining {
+			return minimum, false
+		}
+		remaining -= *count
+	}
+	return reported, true
+}
+
 func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) bool {
 	if relayInfo == nil || usage == nil {
 		return false
@@ -284,7 +315,6 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
 	dCacheTokens := decimal.NewFromInt(int64(summary.CacheTokens))
-	dImageTokens := decimal.NewFromInt(int64(summary.ImageTokens))
 	dAudioTokens := decimal.NewFromInt(int64(summary.AudioTokens))
 	dCompletionTokens := decimal.NewFromInt(int64(summary.CompletionTokens))
 	dCachedCreationTokens := decimal.NewFromInt(int64(summary.CacheCreationTokens))
@@ -333,7 +363,13 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		}
 
 		var imageTokensWithRatio decimal.Decimal
-		if !dImageTokens.IsZero() {
+		if summary.ImageTokens != 0 {
+			images := summary.ImageTokens
+			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+				overlap, _ := imageCacheOverlap(usage)
+				images -= overlap
+			}
+			dImageTokens := decimal.NewFromInt(int64(images))
 			baseTokens = baseTokens.Sub(dImageTokens)
 			imageTokensWithRatio = dImageTokens.Mul(dImageRatio)
 		}
