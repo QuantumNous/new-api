@@ -28,15 +28,22 @@ const QQ_GROUP_URL = 'https://qm.qq.com/q/d0DlYLNfGK'
 
 interface TopupGroupCardProps {
   onOpenBilling?: () => void
+  /** When true, the online topup form is shown and this card is a support entry. */
+  onlineTopupEnabled?: boolean
 }
 
-export function TopupGroupCard({ onOpenBilling }: TopupGroupCardProps) {
+export function TopupGroupCard({
+  onOpenBilling,
+  onlineTopupEnabled = false,
+}: TopupGroupCardProps) {
   const { t } = useTranslation()
 
   return (
     <TitledCard
-      title={t('Add Funds')}
-      description={t('Online topup is not open yet')}
+      title={t(onlineTopupEnabled ? 'Join the QQ group' : 'Add Funds')}
+      description={
+        onlineTopupEnabled ? undefined : t('Online topup is not open yet')
+      }
       icon={<WalletCards className='h-4 w-4' />}
       iconTone='success'
       disableHoverEffect
@@ -55,11 +62,13 @@ export function TopupGroupCard({ onOpenBilling }: TopupGroupCardProps) {
       }
       contentClassName='space-y-4'
     >
-      <p className='text-muted-foreground text-sm leading-relaxed'>
-        {t(
-          'Online topup is not enabled. Join the QQ group and ask an administrator to top up your balance.'
-        )}
-      </p>
+      {!onlineTopupEnabled && (
+        <p className='text-muted-foreground text-sm leading-relaxed'>
+          {t(
+            'Online topup is not enabled. Join the QQ group and ask an administrator to top up your balance.'
+          )}
+        </p>
+      )}
 
       <a
         href={QQ_GROUP_URL}

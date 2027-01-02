@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { getSelf } from '@/lib/api'
@@ -32,13 +32,18 @@ import { redeemTopupCode } from '../api'
 
 export function useRedemption() {
   const [redeeming, setRedeeming] = useState(false)
+  // Synchronous in-flight guard: React state updates are async, so rapid
+  // double submits (e.g. pressing Enter twice) would otherwise fire twice.
+  const inFlightRef = useRef(false)
 
   const redeemCode = useCallback(async (code: string): Promise<boolean> => {
+    if (inFlightRef.current) return false
     if (!code || code.trim() === '') {
       toast.error(i18next.t('Please enter a redemption code'))
       return false
     }
 
+    inFlightRef.current = true
     try {
       setRedeeming(true)
       const response = await redeemTopupCode({ key: code })
@@ -60,6 +65,7 @@ export function useRedemption() {
       handleServerError(_error, i18next.t('Redemption failed'))
       return false
     } finally {
+      inFlightRef.current = false
       setRedeeming(false)
     }
   }, [])

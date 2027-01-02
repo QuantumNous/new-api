@@ -16,21 +16,46 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { useStatus } from '@/hooks/use-status'
+import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
+import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
+import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
+import { RechargeFormCard } from './components/recharge-form-card'
 import { RedeemCodeCard } from './components/redeem-code-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { TopupGroupCard } from './components/topup-group-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
-import { useTopupInfo, useAffiliate } from './hooks'
-import type { UserWalletData } from './types'
+import { DEFAULT_DISCOUNT_RATE, PAYMENT_TYPES } from './constants'
+import {
+  useTopupInfo,
+  usePayment,
+  useAffiliate,
+  useCreemPayment,
+  useWaffoPayment,
+  useWaffoPancakePayment,
+} from './hooks'
+import {
+  getDefaultPaymentType,
+  getMinTopupAmount,
+  getPaymentMinimum,
+  dispatchSelectedPayment,
+} from './lib'
+import type {
+  UserWalletData,
+  PaymentMethod,
+  PresetAmount,
+  CreemProduct,
+  WaffoPayMethod,
+} from './types'
 
 interface WalletProps {
   initialShowHistory?: boolean
@@ -40,17 +65,61 @@ export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
+  const [topupAmount, setTopupAmount] = useState(0)
+  const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<PaymentMethod>()
+  const [selectedWaffoMethodIndex, setSelectedWaffoMethodIndex] = useState<
+    number | null
+  >(null)
+  const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
+  const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
+  const [creemDialogOpen, setCreemDialogOpen] = useState(false)
+  const [selectedCreemProduct, setSelectedCreemProduct] =
+    useState<CreemProduct | null>(null)
   const [showSubscriptionPanel, setShowSubscriptionPanel] = useState(true)
 
-  const { topupInfo } = useTopupInfo()
+  const { status } = useStatus()
+  const { currency } = useSystemConfig()
+  const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
+
+  const hasOnlineTopup = useMemo(
+    () =>
+      Boolean(
+        topupInfo?.enable_online_topup ||
+        topupInfo?.enable_stripe_topup ||
+        topupInfo?.enable_creem_topup ||
+        topupInfo?.enable_waffo_topup ||
+        topupInfo?.enable_waffo_pancake_topup
+      ),
+    [topupInfo]
+  )
+
+  // Calculate effective exchange rate - when display type is USD, use rate of 1
+  const effectiveUsdExchangeRate = useMemo(() => {
+    return currency?.quotaDisplayType === 'USD'
+      ? 1
+      : currency?.usdExchangeRate || 1
+  }, [currency?.quotaDisplayType, currency?.usdExchangeRate])
+  const {
+    amount: paymentAmount,
+    calculating,
+    processing,
+    calculatePaymentAmount,
+    processPayment,
+  } = usePayment()
   const {
     affiliateLink,
     loading: affiliateLoading,
     transferQuota,
     transferring,
   } = useAffiliate()
+  const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
+  const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
+  const { processing: pancakeProcessing, processWaffoPancakePayment } =
+    useWaffoPancakePayment()
 
   // Fetch and refresh user data
   const fetchUser = useCallback(async () => {
@@ -85,6 +154,85 @@ export function Wallet(props: WalletProps) {
     }
   }, [props.initialShowHistory])
 
+  // Initialize topup amount only when online topup is actually available.
+  const topupAmountInitializedRef = useRef(false)
+  useEffect(() => {
+    if (topupInfo && hasOnlineTopup && !topupAmountInitializedRef.current) {
+      topupAmountInitializedRef.current = true
+      const minTopup = getMinTopupAmount(topupInfo)
+      setTopupAmount(minTopup)
+
+      // Calculate initial payment amount with default payment type
+      const defaultPaymentType = getDefaultPaymentType(topupInfo)
+      calculatePaymentAmount(minTopup, defaultPaymentType)
+    }
+  }, [topupInfo, hasOnlineTopup, calculatePaymentAmount])
+
+  // Get current payment type (selected or default)
+  function getCurrentPaymentType(amount: number) {
+    if (
+      selectedPaymentMethod &&
+      amount >= getPaymentMinimum(topupInfo, selectedPaymentMethod)
+    ) {
+      return selectedPaymentMethod.type
+    }
+    return getDefaultPaymentType(topupInfo, amount)
+  }
+
+  // Handle preset selection
+  const handleSelectPreset = (preset: PresetAmount) => {
+    setTopupAmount(preset.value)
+    setSelectedPreset(preset.value)
+    calculatePaymentAmount(preset.value, getCurrentPaymentType(preset.value))
+  }
+
+  // Handle topup amount change
+  const handleTopupAmountChange = (amount: number) => {
+    setTopupAmount(amount)
+    setSelectedPreset(null)
+    calculatePaymentAmount(amount, getCurrentPaymentType(amount))
+  }
+
+  // Handle payment method selection
+  const handlePaymentMethodSelect = async (
+    method: PaymentMethod,
+    waffoIndex: number | null = null
+  ) => {
+    if (topupAmount < getPaymentMinimum(topupInfo, method)) return
+    setSelectedPaymentMethod(method)
+    setSelectedWaffoMethodIndex(waffoIndex)
+    setPaymentLoading(waffoIndex === null ? method.type : `waffo-${waffoIndex}`)
+
+    try {
+      // Calculate payment amount and show confirmation dialog
+      const quote = await calculatePaymentAmount(topupAmount, method.type, true)
+      if (quote > 0) setConfirmDialogOpen(true)
+    } finally {
+      setPaymentLoading(null)
+    }
+  }
+
+  // Handle payment confirmation
+  const handlePaymentConfirm = async () => {
+    if (!selectedPaymentMethod) return
+
+    const success = await dispatchSelectedPayment(
+      selectedPaymentMethod,
+      topupAmount,
+      selectedWaffoMethodIndex,
+      {
+        regular: processPayment,
+        waffo: processWaffoPayment,
+        waffoPancake: processWaffoPancakePayment,
+      }
+    )
+
+    if (success) {
+      setConfirmDialogOpen(false)
+      await fetchUser()
+    }
+  }
+
   // Handle transfer
   const handleTransfer = async (amount: number) => {
     const success = await transferQuota(amount)
@@ -93,6 +241,35 @@ export function Wallet(props: WalletProps) {
     }
     return success
   }
+
+  // Handle Creem product selection
+  const handleCreemProductSelect = (product: CreemProduct) => {
+    setSelectedCreemProduct(product)
+    setCreemDialogOpen(true)
+  }
+
+  // Handle Creem payment confirmation
+  const handleCreemConfirm = async () => {
+    if (!selectedCreemProduct) return
+
+    const success = await processCreemPayment(selectedCreemProduct.productId)
+    if (success) {
+      setCreemDialogOpen(false)
+      setSelectedCreemProduct(null)
+      await fetchUser()
+    }
+  }
+
+  const handleWaffoMethodSelect = (method: WaffoPayMethod, index: number) =>
+    handlePaymentMethodSelect(
+      { name: method.name, type: PAYMENT_TYPES.WAFFO, icon: method.icon },
+      index
+    )
+
+  // Get discount rate for current topup amount
+  const getDiscountRate = useCallback(() => {
+    return topupInfo?.discount?.[topupAmount] || DEFAULT_DISCOUNT_RATE
+  }, [topupInfo, topupAmount])
 
   const handleSubscriptionAvailabilityChange = useCallback(
     (available: boolean) => {
@@ -117,9 +294,45 @@ export function Wallet(props: WalletProps) {
               }
             >
               <div id='wallet-add-funds' className='scroll-mt-4 space-y-4'>
+                {hasOnlineTopup && (
+                  <RechargeFormCard
+                    topupInfo={topupInfo}
+                    presetAmounts={presetAmounts}
+                    selectedPreset={selectedPreset}
+                    onSelectPreset={handleSelectPreset}
+                    topupAmount={topupAmount}
+                    onTopupAmountChange={handleTopupAmountChange}
+                    paymentAmount={paymentAmount}
+                    calculating={calculating}
+                    onPaymentMethodSelect={handlePaymentMethodSelect}
+                    paymentLoading={paymentLoading}
+                    showRedemption={false}
+                    topupLink={topupInfo?.topup_link}
+                    loading={topupLoading}
+                    priceRatio={(status?.price as number) || 1}
+                    usdExchangeRate={effectiveUsdExchangeRate}
+                    onOpenBilling={() => setBillingDialogOpen(true)}
+                    creemProducts={topupInfo?.creem_products}
+                    enableCreemTopup={topupInfo?.enable_creem_topup}
+                    onCreemProductSelect={handleCreemProductSelect}
+                    enableWaffoTopup={topupInfo?.enable_waffo_topup}
+                    waffoPayMethods={topupInfo?.waffo_pay_methods}
+                    onWaffoMethodSelect={handleWaffoMethodSelect}
+                    enableWaffoPancakeTopup={
+                      topupInfo?.enable_waffo_pancake_topup
+                    }
+                  />
+                )}
+
                 <TopupGroupCard
-                  onOpenBilling={() => setBillingDialogOpen(true)}
+                  onlineTopupEnabled={hasOnlineTopup}
+                  onOpenBilling={
+                    hasOnlineTopup
+                      ? undefined
+                      : () => setBillingDialogOpen(true)
+                  }
                 />
+
                 <RedeemCodeCard topupInfo={topupInfo} onRedeemed={fetchUser} />
               </div>
 
@@ -144,6 +357,19 @@ export function Wallet(props: WalletProps) {
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
+      <PaymentConfirmDialog
+        open={confirmDialogOpen}
+        onOpenChange={setConfirmDialogOpen}
+        onConfirm={handlePaymentConfirm}
+        topupAmount={topupAmount}
+        paymentAmount={paymentAmount}
+        paymentMethod={selectedPaymentMethod}
+        calculating={calculating}
+        processing={processing || waffoProcessing || pancakeProcessing}
+        discountRate={getDiscountRate()}
+        usdExchangeRate={effectiveUsdExchangeRate}
+      />
+
       <TransferDialog
         open={transferDialogOpen}
         onOpenChange={setTransferDialogOpen}
@@ -155,6 +381,14 @@ export function Wallet(props: WalletProps) {
       <BillingHistoryDialog
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
+      />
+
+      <CreemConfirmDialog
+        open={creemDialogOpen}
+        onOpenChange={setCreemDialogOpen}
+        onConfirm={handleCreemConfirm}
+        product={selectedCreemProduct}
+        processing={creemProcessing}
       />
     </>
   )

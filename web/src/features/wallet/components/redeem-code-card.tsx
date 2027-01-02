@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ExternalLink, Gift, Loader2 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -37,16 +37,28 @@ export function RedeemCodeCard({ topupInfo, onRedeemed }: RedeemCodeCardProps) {
   const { t } = useTranslation()
   const [code, setCode] = useState('')
   const { redeeming, redeemCode } = useRedemption()
+  // Guards against same-frame double submits before React re-renders `redeeming`.
+  const inFlightRef = useRef(false)
 
-  const redemptionEnabled = topupInfo?.enable_redemption !== false
+  const redemptionDisabled = topupInfo?.enable_redemption === false
+  // Only an explicit `true` enables the form: `null`/`undefined` means the
+  // topup info is still loading or failed to load.
+  const redemptionEnabled = topupInfo?.enable_redemption === true
   const topupLink = topupInfo?.topup_link
+  const submitDisabled = !redemptionEnabled || redeeming
 
   const handleRedeem = async () => {
-    if (!code) return
-    const success = await redeemCode(code)
-    if (success) {
-      setCode('')
-      await onRedeemed?.()
+    if (submitDisabled || inFlightRef.current) return
+    if (!code.trim()) return
+    inFlightRef.current = true
+    try {
+      const success = await redeemCode(code)
+      if (success) {
+        setCode('')
+        await onRedeemed?.()
+      }
+    } finally {
+      inFlightRef.current = false
     }
   }
 
@@ -58,15 +70,27 @@ export function RedeemCodeCard({ topupInfo, onRedeemed }: RedeemCodeCardProps) {
       iconTone='warning'
       disableHoverEffect
     >
-      {redemptionEnabled ? (
+      {redemptionDisabled ? (
+        <Alert>
+          <AlertDescription>
+            {t(
+              'Redemption codes are disabled until the administrator confirms compliance terms.'
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : (
         <div className='space-y-3'>
           <div className='grid grid-cols-[minmax(0,1fr)_auto] gap-2'>
             <Input
               id='redemption-code'
               value={code}
+              disabled={submitDisabled}
               onChange={(e) => setCode(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleRedeem()
+                if (e.key !== 'Enter') return
+                e.preventDefault()
+                if (submitDisabled || inFlightRef.current) return
+                void handleRedeem()
               }}
               placeholder={t('Enter your redemption code')}
               aria-label={t('Redemption Code')}
@@ -74,11 +98,13 @@ export function RedeemCodeCard({ topupInfo, onRedeemed }: RedeemCodeCardProps) {
             />
             <Button
               onClick={handleRedeem}
-              disabled={redeeming}
+              disabled={submitDisabled}
               variant='outline'
               className='h-9 px-4'
             >
-              {redeeming && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {(redeeming || !redemptionEnabled) && (
+                <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+              )}
               {t('Redeem')}
             </Button>
           </div>
@@ -97,14 +123,6 @@ export function RedeemCodeCard({ topupInfo, onRedeemed }: RedeemCodeCardProps) {
             </p>
           )}
         </div>
-      ) : (
-        <Alert>
-          <AlertDescription>
-            {t(
-              'Redemption codes are disabled until the administrator confirms compliance terms.'
-            )}
-          </AlertDescription>
-        </Alert>
       )}
     </TitledCard>
   )
