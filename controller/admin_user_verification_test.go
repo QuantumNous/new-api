@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -386,4 +387,78 @@ func TestAdminUserVerificationPolicy(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.AuthFlow{}).Count(&flows).Error)
 		assert.Zero(t, flows)
 	})
+}
+
+func TestUpdateUserValidatesGroup(t *testing.T) {
+	_, identity, target := setupAdminUserTest(t)
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2}`))
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+	})
+
+	for _, test := range []struct {
+		name         string
+		initialGroup string
+		body         func(id int) string
+		wantSuccess  bool
+		wantGroup    string
+	}{
+		{
+			name:         "rejects nonexistent group",
+			initialGroup: "default",
+			body: func(id int) string {
+				return fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":"defalut"}`, id)
+			},
+			wantSuccess: false,
+			wantGroup:   "default",
+		},
+		{
+			name:         "rejects auto pseudo group",
+			initialGroup: "default",
+			body: func(id int) string {
+				return fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":"auto"}`, id)
+			},
+			wantSuccess: false,
+			wantGroup:   "default",
+		},
+		{
+			name:         "preserves existing group when omitted",
+			initialGroup: "vip",
+			body: func(id int) string {
+				return fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed"}`, id)
+			},
+			wantSuccess: true,
+			wantGroup:   "vip",
+		},
+		{
+			name:         "preserves existing group when blank",
+			initialGroup: "vip",
+			body: func(id int) string {
+				return fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":"   "}`, id)
+			},
+			wantSuccess: true,
+			wantGroup:   "vip",
+		},
+		{
+			name:         "accepts trimmed configured group",
+			initialGroup: "default",
+			body: func(id int) string {
+				return fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":" vip "}`, id)
+			},
+			wantSuccess: true,
+			wantGroup:   "vip",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Model(target).Update("group", test.initialGroup).Error)
+			response := adminUserRequest(http.MethodPut, "/api/user/", test.body(target.Id), "", identity, common.RoleAdminUser, nil, UpdateUser)
+			var result securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, test.wantSuccess, result.Success, response.Body.String())
+			stored, err := model.GetUserById(target.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantGroup, stored.Group)
+		})
+	}
 }
