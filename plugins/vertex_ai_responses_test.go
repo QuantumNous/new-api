@@ -21,9 +21,13 @@ func TestVertexAIResponsesProtocol(t *testing.T) {
 	plugin, err := registry.RegisterFactory(source, jsplugin.Options{Key: "vertex-ai"})
 	require.NoError(t, err)
 
-	t.Run("claims every model", func(t *testing.T) {
+	t.Run("claims video models on responses and excludes decision models", func(t *testing.T) {
 		for _, model := range plugin.Meta.Models {
 			binding, found := registry.Generation().LookupEndpoint("POST", "/v1/responses", model)
+			if model == "gemini-decision-2" || model == "gemini-decision-1" {
+				assert.False(t, found, model)
+				continue
+			}
 			require.True(t, found, model)
 			assert.Same(t, plugin, binding.Plugin)
 			assert.Equal(t, "openai_responses", binding.Protocol)
@@ -513,6 +517,184 @@ func TestVertexAIOmniUsageAndVideoDecoder(t *testing.T) {
 	assert.Equal(t, "omni-alias", requestBody["model"])
 	assert.Equal(t, float64(3), requestBody["duration"])
 	assert.Equal(t, "360p", requestBody["resolution"])
+}
+
+func TestVertexAIDecisions(t *testing.T) {
+	plugin := loadVertexAIPlugin(t)
+	schema, _ := plugin.Meta.UsageForModel("gemini-decision-2")
+	assert.ElementsMatch(t, []string{"input_tokens"}, slices.Collect(maps.Keys(schema)))
+	schema1, _ := plugin.Meta.UsageForModel("gemini-decision-1")
+	assert.Equal(t, schema, schema1)
+
+	validRequest := func() map[string]any {
+		return map[string]any{
+			"model": "gemini-decision-2",
+			"input": "The blue mug I ordered on Monday arrived cracked on Wednesday.",
+			"questions": map[string]any{
+				"is_damaged": map[string]any{"type": "noul", "instructions": "Did the item arrive damaged?"},
+				"queue": map[string]any{
+					"type":         "choice",
+					"instructions": "Which support queue should handle this message?",
+					"criteria": map[string]any{
+						"billing":      "Payment or refund questions.",
+						"replacements": "Damaged or wrong items.",
+					},
+				},
+				"urgency": map[string]any{
+					"type":         "score",
+					"instructions": "How urgent is this ticket?",
+					"criteria":     []any{"Low", "Medium", "High"},
+				},
+			},
+		}
+	}
+
+	t.Run("native decode, vendor global URL, and new_api cascade", func(t *testing.T) {
+		body := validRequest()
+		body["model"] = "decision-alias"
+		intent, err := plugin.Engine.CallMember(t.Context(), "native", "decisions", map[string]any{
+			"body": map[string]any{"kind": "json", "value": body},
+		})
+		require.NoError(t, err)
+		decoded := decodePluginValue(t, intent)
+		assert.Equal(t, "submit", decoded["kind"])
+		assert.Equal(t, "decision-alias", decoded["model"])
+		assert.Equal(t, "decisions", decoded["action"])
+
+		vendorReq, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+			"requestBody":   body,
+			"model":         "decision-alias",
+			"upstreamModel": "gemini-decision-2",
+			"action":        "decisions",
+			"baseUrl":       "",
+			"authHeader":    "Bearer sa-token",
+			"auth":          map[string]any{"projectId": "prod-proj", "authHeader": "Bearer sa-token"},
+			"channelOther":  "us-central1",
+			"upstream":      map[string]any{"kind": "vendor"},
+		})
+		require.NoError(t, err)
+		sentVendor := decodePluginValue(t, vendorReq)
+		assert.Equal(t, "https://aiplatform.googleapis.com/v1beta1/projects/prod-proj/locations/global/decisions", sentVendor["url"])
+		assert.Equal(t, map[string]any{
+			"Authorization":       "Bearer sa-token",
+			"x-goog-user-project": "prod-proj",
+			"Content-Type":        "application/json",
+			"Accept":              "application/json",
+		}, sentVendor["headers"])
+		assert.Equal(t, "gemini-decision-2", sentVendor["body"].(map[string]any)["model"])
+
+		gatewayReq, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+			"requestBody":   body,
+			"model":         "decision-alias",
+			"upstreamModel": "gemini-decision-2",
+			"action":        "decisions",
+			"baseUrl":       "https://gateway.example",
+			"authHeader":    "Bearer gw-token",
+			"upstream":      map[string]any{"kind": "new_api"},
+		})
+		require.NoError(t, err)
+		sentGW := decodePluginValue(t, gatewayReq)
+		assert.Equal(t, "https://gateway.example/vertex-ai/v1beta/decisions", sentGW["url"])
+		assert.Equal(t, map[string]any{
+			"Authorization": "Bearer gw-token",
+			"Content-Type":  "application/json",
+			"Accept":        "application/json",
+		}, sentGW["headers"])
+	})
+
+	t.Run("request validation and media URI guard", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			mutate  func(map[string]any)
+			wantErr string
+		}{
+			{"unknown top-level field", func(b map[string]any) { b["stream"] = true }, "is not supported"},
+			{"empty questions", func(b map[string]any) { b["questions"] = map[string]any{} }, "between 1 and 1000"},
+			{"media in instructions", func(b map[string]any) {
+				b["questions"].(map[string]any)["is_damaged"].(map[string]any)["instructions"] = map[string]any{"type": "image", "data": "AA==", "mime_type": "image/png"}
+			}, ".type must be text"},
+			{"googleapis uri blocked", func(b map[string]any) {
+				b["input"] = map[string]any{"type": "document", "uri": "https://generativelanguage.googleapis.com:443/v1beta/files/x", "mime_type": "application/pdf"}
+			}, "Google internal APIs"},
+			{"gcs cloud alias blocked", func(b map[string]any) {
+				b["input"] = map[string]any{"type": "document", "uri": "https://storage.cloud.google.com/bucket/doc.pdf", "mime_type": "application/pdf"}
+			}, "Google internal APIs"},
+			{"userinfo uri blocked", func(b map[string]any) {
+				b["input"] = map[string]any{"type": "document", "uri": "https://u@storage.googleapis.com/bucket/doc.pdf", "mime_type": "application/pdf"}
+			}, "credentials or percent-encoding"},
+			{"percent-encoded host blocked", func(b map[string]any) {
+				b["input"] = map[string]any{"type": "document", "uri": "https://storage%2Egoogleapis.com/bucket/doc.pdf", "mime_type": "application/pdf"}
+			}, "credentials or percent-encoding"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := validRequest()
+				tc.mutate(body)
+				_, err := plugin.Engine.CallMember(t.Context(), "native", "decisions", map[string]any{
+					"body": map[string]any{"kind": "json", "value": body},
+				})
+				require.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	})
+
+	t.Run("reservation, immediate response, settlement, and error redaction", func(t *testing.T) {
+		body := validRequest()
+		textReserve, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+			"requestBody": body, "upstreamModel": "gemini-decision-2", "action": "decisions", "usagePurpose": "facts",
+		})
+		require.NoError(t, err)
+		reserved := int(decodePluginValue(t, textReserve)["input_tokens"].(float64))
+		assert.Greater(t, reserved, 500)
+		assert.Less(t, reserved, 5000)
+
+		mediaBody := validRequest()
+		mediaBody["input"] = []any{map[string]any{"type": "image", "data": "AA==", "mime_type": "image/png"}}
+		mediaReserve, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+			"requestBody": mediaBody, "upstreamModel": "gemini-decision-2", "action": "decisions", "usagePurpose": "facts",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, float64(262144), decodePluginValue(t, mediaReserve)["input_tokens"])
+
+		reply := map[string]any{
+			"answers": map[string]any{
+				"is_damaged": map[string]any{"type": "noul", "noul": 0.99, "confidence": 0.99},
+				"queue":      map[string]any{"type": "choice", "choice": "replacements", "confidence": 0.97},
+				"urgency":    map[string]any{"type": "score", "score": 0.43, "confidence": 0.49},
+			},
+			"usage": map[string]any{"total_input_tokens": 223, "total_output_tokens": 0, "total_tokens": 223},
+		}
+		parsed, err := plugin.Engine.Call(t.Context(), "parseSubmitResponse",
+			map[string]any{"requestBody": body, "upstreamModel": "gemini-decision-2", "action": "decisions", "publicTaskId": "task_1"},
+			map[string]any{"statusCode": 200, "body": reply},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "SUCCESS", decodePluginValue(t, parsed)["immediate"].(map[string]any)["status"])
+
+		settled, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete",
+			map[string]any{"upstreamModel": "gemini-decision-2", "action": "decisions"},
+			map[string]any{},
+			reply,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"input_tokens": float64(223)}, decodePluginValue(t, settled))
+
+		_, err = plugin.Engine.Call(t.Context(), "extractUsageOnComplete",
+			map[string]any{"upstreamModel": "gemini-decision-2", "action": "decisions"},
+			map[string]any{},
+			map[string]any{"answers": reply["answers"]},
+		)
+		require.ErrorContains(t, err, "token usage is missing")
+
+		artifacts, err := plugin.Engine.Call(t.Context(), "listArtifacts", map[string]any{"status": "SUCCESS", "data": reply})
+		require.NoError(t, err)
+		assert.Empty(t, artifacts)
+
+		errResp, err := plugin.Engine.CallMember(t.Context(), "native", "error", map[string]any{}, map[string]any{
+			"httpStatus": 429, "message": `{"error":{"message":"private prompt"}}`,
+		})
+		require.NoError(t, err)
+		assert.NotContains(t, decodePluginValue(t, errResp)["error"].(map[string]any)["message"], "private prompt")
+	})
 }
 
 func loadVertexAIPlugin(t *testing.T) *jsplugin.LoadedPlugin {
