@@ -95,6 +95,59 @@ func TestResponsesToClaudeStreamDoesNotRepeatBlocksFromDoneAndCompletedEvents(t 
 	assert.Empty(t, repeated)
 }
 
+func TestResponsesToClaudeStreamReturnsErrorForUpstreamErrorEnvelopes(t *testing.T) {
+	tests := []struct {
+		name        string
+		raw         string
+		wantMessage string
+	}{
+		{
+			name:        "top-level error object without type",
+			raw:         `{"error":{"type":"stream_error","code":500,"message":"The system is currently experiencing high demand and cannot process your request."}}`,
+			wantMessage: "The system is currently experiencing high demand and cannot process your request.",
+		},
+		{
+			name:        "top-level string error without type",
+			raw:         `{"error":"upstream gateway overloaded"}`,
+			wantMessage: "upstream gateway overloaded",
+		},
+		{
+			name:        "hybrid error type with nested error object",
+			raw:         `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+			wantMessage: "Overloaded",
+		},
+		{
+			name:        "done with failed status and nested response error",
+			raw:         `{"type":"response.done","response":{"id":"resp_fail","status":"failed","error":{"code":"server_error","message":"worker reset"}}}`,
+			wantMessage: "worker reset",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var event dto.ResponsesStreamResponse
+			require.NoError(t, kitutil.Unmarshal([]byte(tt.raw), &event))
+
+			state := NewResponsesToClaudeStreamState("", "")
+			converted, _, err := state.ConvertChunk(&event, 9)
+			require.Error(t, err)
+			assert.Empty(t, converted)
+			assert.Contains(t, err.Error(), tt.wantMessage)
+		})
+	}
+
+	t.Run("null error field on response.created emits message_start", func(t *testing.T) {
+		var event dto.ResponsesStreamResponse
+		require.NoError(t, kitutil.Unmarshal([]byte(`{"type":"response.created","error":null,"response":{"id":"resp_1","model":"gpt-test","error":null}}`), &event))
+
+		state := NewResponsesToClaudeStreamState("", "")
+		converted, _, err := state.ConvertChunk(&event, 9)
+		require.NoError(t, err)
+		require.Len(t, converted, 1)
+		assert.Equal(t, "message_start", converted[0].Type)
+	})
+}
+
 func responsesOfType(responses []*dto.ClaudeResponse, responseType string) []*dto.ClaudeResponse {
 	filtered := make([]*dto.ClaudeResponse, 0)
 	for _, response := range responses {

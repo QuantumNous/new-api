@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -439,6 +440,11 @@ func TestOaiResponsesToChatHandlersRejectErrorEvents(t *testing.T) {
 		{"empty standard", `{"type":"error"}`, types.ErrorCodeBadResponse, "responses stream error: error", ""},
 		{"nested error takes precedence", `{"type":"error","code":"server_error","message":"outer message","response":{"error":{"type":"invalid_request_error","code":"nested_error","message":"nested message"}}}`, "nested_error", "nested message", ""},
 		{"nested failed", `{"type":"response.failed","response":{"error":{"type":"server_error","code":"nested_error","message":"nested message"}}}`, "nested_error", "nested message", ""},
+		{"top-level error object", `{"error":{"type":"stream_error","code":"server_error","message":"The system is currently experiencing high demand"}}`, "server_error", "The system is currently experiencing high demand", ""},
+		{"top-level error numeric code", `{"error":{"type":"stream_error","code":500,"message":"upstream gateway 500"}}`, "500", "upstream gateway 500", ""},
+		{"top-level error type fallback", `{"error":{"type":"overloaded_error","message":"Overloaded"}}`, "overloaded_error", "Overloaded", ""},
+		{"hybrid type error with nested error object", `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded","param":"model"}}`, "overloaded_error", "Overloaded", "model"},
+		{"top-level string error", `{"error":"upstream stream failed"}`, "error", "upstream stream failed", ""},
 	}
 	for _, isStream := range []bool{false, true} {
 		for _, tc := range cases {
@@ -472,20 +478,104 @@ func TestOaiResponsesToChatHandlersRejectErrorEvents(t *testing.T) {
 
 func TestResponsesDiagnosticsDoNotDriveFailurePolicy(t *testing.T) {
 	const upstream = "private-upstream.example"
-	event := &dto.ResponsesStreamResponse{Type: "error", Code: string(types.ErrorCodeViolationFeeGrokCSAM), Message: service.CSAMViolationMarker, Param: upstream}
-	apiErr := service.NormalizeViolationFeeError(responsesStreamAPIError(event))
-	require.NotNil(t, apiErr)
-	assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
-	assert.False(t, service.HasCSAMViolationMarker(apiErr))
-	assert.False(t, types.IsSkipRetryError(apiErr))
-	client := apiErr.ForClient()
-	assert.Equal(t, event.Code, client.ToOpenAIError(upstream).Code)
-	assert.Equal(t, event.Message, client.ToClaudeError(upstream).Message)
-	assert.Empty(t, client.ToOpenAIError(upstream).Param)
-	event.Code = upstream
-	client = responsesStreamAPIError(event).ForClient()
+	events := []*dto.ResponsesStreamResponse{
+		{Type: "error", Code: string(types.ErrorCodeViolationFeeGrokCSAM), Message: service.CSAMViolationMarker, Param: upstream},
+		{Error: map[string]any{"code": string(types.ErrorCodeViolationFeeGrokCSAM), "message": service.CSAMViolationMarker, "param": upstream}},
+	}
+	for _, event := range events {
+		apiErr := service.NormalizeViolationFeeError(responsesStreamAPIError(event))
+		require.NotNil(t, apiErr)
+		assert.Equal(t, types.ErrorCodeBadResponse, apiErr.GetErrorCode())
+		assert.False(t, service.HasCSAMViolationMarker(apiErr))
+		assert.False(t, types.IsSkipRetryError(apiErr))
+		client := apiErr.ForClient()
+		assert.Equal(t, string(types.ErrorCodeViolationFeeGrokCSAM), client.ToOpenAIError(upstream).Code)
+		assert.Equal(t, service.CSAMViolationMarker, client.ToClaudeError(upstream).Message)
+		assert.Empty(t, client.ToOpenAIError(upstream).Param)
+	}
+	codeEvent := &dto.ResponsesStreamResponse{Type: "error", Code: upstream, Message: service.CSAMViolationMarker, Param: upstream}
+	client := responsesStreamAPIError(codeEvent).ForClient()
 	assert.NotEqual(t, upstream, client.ToOpenAIError(upstream).Code)
 	assert.NotEqual(t, upstream, client.ToClaudeError(upstream).Type)
+}
+
+func TestOaiResponsesToChatStreamHandlerFailsOnMalformedOrInterruptedStream(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const (
+		created = "data: " + `{"type":"response.created","response":{"id":"resp_1","model":"gpt-test"}}` + "\n\n"
+		hello   = "data: " + `{"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+		badJSON = "data: not-json\n\n"
+	)
+
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+		for _, kind := range []string{"malformed", "read_error"} {
+			makeBody := func(prefix string) io.Reader {
+				if kind == "malformed" {
+					return strings.NewReader(prefix + badJSON)
+				}
+				return io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(io.ErrUnexpectedEOF))
+			}
+
+			t.Run(string(format)+"/"+kind+"/before_created", func(t *testing.T) {
+				c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+				resp.Body = io.NopCloser(makeBody(""))
+				info.RelayFormat = format
+				usage, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.False(t, types.IsSkipRetryError(apiErr))
+				assert.Empty(t, recorder.Body.String())
+			})
+
+			t.Run(string(format)+"/"+kind+"/after_created_no_output", func(t *testing.T) {
+				c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+				resp.Body = io.NopCloser(makeBody(created))
+				info.RelayFormat = format
+				usage, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				got := recorder.Body.String()
+				if format == types.RelayFormatClaude {
+					assert.Contains(t, got, "event: message_start\n")
+					assert.NotContains(t, got, "event: message_delta\n")
+					assert.NotContains(t, got, "event: message_stop\n")
+				} else {
+					assert.Contains(t, got, `"role":"assistant"`)
+					assert.NotContains(t, got, `"finish_reason":"stop"`)
+					assert.NotContains(t, got, "data: [DONE]")
+				}
+			})
+
+			t.Run(string(format)+"/"+kind+"/after_partial_output", func(t *testing.T) {
+				c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+				resp.Body = io.NopCloser(makeBody(created + hello))
+				info.RelayFormat = format
+				info.SetEstimatePromptTokens(2)
+				usage, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Positive(t, usage.CompletionTokens)
+				got := recorder.Body.String()
+				assert.Contains(t, got, "hello")
+				assert.True(t, info.StreamStatus.ResponseFailed())
+				if format == types.RelayFormatClaude {
+					assert.Contains(t, got, "event: error\n")
+					assert.NotContains(t, got, "event: message_stop\n")
+					assert.NotContains(t, got, `"stop_reason":"end_turn"`)
+				} else {
+					assert.Contains(t, got, `"error":`)
+					assert.NotContains(t, got, "data: [DONE]")
+				}
+			})
+		}
+	}
 }
 
 func TestOaiResponsesToChatStreamHandlerStopsOnErrorAfterOutput(t *testing.T) {

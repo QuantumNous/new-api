@@ -399,12 +399,20 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 			return
 		}
 		code, errorType := event.Code, ""
+		if topErr := event.GetOpenAIError(); topErr != nil {
+			if topErr.Code != nil && topErr.Code != "" {
+				code = fmt.Sprint(topErr.Code)
+			}
+			errorType = topErr.Type
+		}
 		if event.Response != nil {
 			if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil {
-				if oaiErr.Code != nil {
+				if oaiErr.Code != nil && oaiErr.Code != "" {
 					code = fmt.Sprint(oaiErr.Code)
 				}
-				errorType = oaiErr.Type
+				if oaiErr.Type != "" {
+					errorType = oaiErr.Type
+				}
 			}
 		}
 		info.StreamStatus.MarkFailed(code, errorType, 0)

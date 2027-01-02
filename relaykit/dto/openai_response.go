@@ -664,6 +664,7 @@ const (
 type ResponsesStreamResponse struct {
 	Type            string                   `json:"type"`
 	Response        *OpenAIResponsesResponse `json:"response,omitempty"`
+	Error           any                      `json:"error,omitempty"`
 	Code            string                   `json:"code,omitempty"`
 	Message         string                   `json:"message,omitempty"`
 	Param           string                   `json:"param,omitempty"`
@@ -711,6 +712,21 @@ func (e *ResponsesStreamResponse) IsTerminal() bool {
 	return false
 }
 
+// GetOpenAIError extracts a non-empty top-level error object or string.
+func (e *ResponsesStreamResponse) GetOpenAIError() *types.OpenAIError {
+	if e == nil || e.Error == nil {
+		return nil
+	}
+	if text, ok := e.Error.(string); ok && strings.TrimSpace(text) == "" {
+		return nil
+	}
+	parsed := GetOpenAIError(e.Error)
+	if parsed == nil || (parsed.Type == "" && parsed.Message == "" && (parsed.Code == nil || parsed.Code == "") && parsed.Param == "") {
+		return nil
+	}
+	return parsed
+}
+
 // FailureType returns the non-success event that must stop conversion.
 // Cancellation must keep its distinct outcome and never replay pending tools.
 func (e *ResponsesStreamResponse) FailureType() string {
@@ -721,7 +737,36 @@ func (e *ResponsesStreamResponse) FailureType() string {
 	case "error", "response.error", "response.failed", ResponsesEventCancelled:
 		return kind
 	}
-	return e.Response.FailureType()
+	if kind := e.Response.FailureType(); kind != "" {
+		return kind
+	}
+	if e.GetOpenAIError() != nil {
+		return "error"
+	}
+	return ""
+}
+
+// ErrorMessage returns the most specific human-readable failure message
+// carried by the stream event.
+func (e *ResponsesStreamResponse) ErrorMessage() string {
+	if e == nil {
+		return ""
+	}
+	if e.Response != nil {
+		if nested := e.Response.GetOpenAIError(); nested != nil && strings.TrimSpace(nested.Message) != "" {
+			return strings.TrimSpace(nested.Message)
+		}
+	}
+	if top := e.GetOpenAIError(); top != nil && strings.TrimSpace(top.Message) != "" {
+		return strings.TrimSpace(top.Message)
+	}
+	if msg := strings.TrimSpace(e.Message); msg != "" {
+		return msg
+	}
+	if kind := e.FailureType(); kind != "" {
+		return kind
+	}
+	return e.Type
 }
 
 // FailureType maps a terminal response snapshot to its equivalent stream error.

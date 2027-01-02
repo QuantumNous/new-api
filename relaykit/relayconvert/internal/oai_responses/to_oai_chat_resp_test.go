@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -813,6 +814,57 @@ func TestResponsesStreamTerminalOutputPreservesInterleavedReasoningAndTextItems(
 		"thinking:**Clarifying environment task requirements**",
 		"text:What would you like me to build?",
 	}, deltas)
+}
+
+func TestResponsesStreamEventToChatChunksHandlesUpstreamErrorEnvelopes(t *testing.T) {
+	tests := []struct {
+		name        string
+		raw         string
+		wantMessage string
+	}{
+		{
+			name:        "top-level error object without type",
+			raw:         `{"error":{"type":"stream_error","code":500,"message":"The system is currently experiencing high demand and cannot process your request."}}`,
+			wantMessage: "The system is currently experiencing high demand and cannot process your request.",
+		},
+		{
+			name:        "top-level string error without type",
+			raw:         `{"error":"upstream gateway overloaded"}`,
+			wantMessage: "upstream gateway overloaded",
+		},
+		{
+			name:        "hybrid error type with nested error object",
+			raw:         `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+			wantMessage: "Overloaded",
+		},
+		{
+			name:        "done with failed status and nested response error",
+			raw:         `{"type":"response.done","response":{"id":"resp_fail","status":"failed","error":{"code":"server_error","message":"worker reset"}}}`,
+			wantMessage: "worker reset",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var event dto.ResponsesStreamResponse
+			require.NoError(t, kitutil.Unmarshal([]byte(tt.raw), &event))
+
+			chunks, err := ResponsesStreamEventToChatChunks(&event, newTestResponsesStreamState())
+			require.Error(t, err)
+			assert.Empty(t, chunks)
+			assert.Contains(t, err.Error(), tt.wantMessage)
+		})
+	}
+
+	t.Run("null error field on response.created emits start chunk", func(t *testing.T) {
+		var event dto.ResponsesStreamResponse
+		require.NoError(t, kitutil.Unmarshal([]byte(`{"type":"response.created","error":null,"response":{"id":"resp_1","model":"gpt-test","error":null}}`), &event))
+
+		chunks, err := ResponsesStreamEventToChatChunks(&event, newTestResponsesStreamState())
+		require.NoError(t, err)
+		require.Len(t, chunks, 1)
+		assert.Equal(t, "assistant", chunks[0].Choices[0].Delta.Role)
+	})
 }
 
 func bufferedOutputItemAdded(outputIndex int, itemID string, itemType string) dto.ResponsesStreamResponse {
