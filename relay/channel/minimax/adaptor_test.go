@@ -2,6 +2,7 @@ package minimax
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,40 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestConvertAudioRequestUsesUpstreamModelName(t *testing.T) {
+	t.Parallel()
+
+	c := gin.CreateTestContextOnly(httptest.NewRecorder(), gin.New())
+
+	adaptor := &Adaptor{}
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeAudioSpeech,
+		OriginModelName: "my-tts",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "speech-2.6-turbo",
+		},
+	}
+	request := dto.AudioRequest{
+		Model:          "my-tts",
+		Input:          "hello",
+		Voice:          "English_patient_man_v1",
+		ResponseFormat: "hex",
+	}
+
+	body, err := adaptor.ConvertAudioRequest(c, info, request)
+	require.NoError(t, err)
+	bodyBytes, err := io.ReadAll(body)
+	require.NoError(t, err)
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(bodyBytes, &payload))
+	assert.Equal(t, "speech-2.6-turbo", payload["model"])
+	assert.Equal(t, request.Input, payload["text"])
+}
 
 func TestGetRequestURLForImageGeneration(t *testing.T) {
 	t.Parallel()
