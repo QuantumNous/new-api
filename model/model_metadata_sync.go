@@ -41,7 +41,7 @@ func lockMetadataMutation(tx *gorm.DB) error {
 
 var ErrMetadataSyncConflict = errors.New("metadata changed; preview again before applying")
 
-var MetadataSyncFields = []string{"description", "icon", "tags", "vendor", "endpoints", "name_rule", "status"}
+var MetadataSyncFields = []string{"description", "icon", "tags", "vendor", "endpoints", "image_sizes", "name_rule", "status"}
 
 type MetadataValues struct {
 	Description string `json:"description"`
@@ -49,6 +49,7 @@ type MetadataValues struct {
 	Tags        string `json:"tags"`
 	Vendor      string `json:"vendor"`
 	Endpoints   string `json:"endpoints"`
+	ImageSizes  string `json:"image_sizes"`
 	NameRule    int    `json:"name_rule"`
 	Status      int    `json:"status"`
 }
@@ -103,7 +104,10 @@ func ValidateMetadataValues(values MetadataValues) error {
 	if values.Status != 0 && values.Status != 1 {
 		return errors.New("invalid catalog visibility")
 	}
-	return ValidateModelEndpoints(values.Endpoints)
+	if err := ValidateModelEndpoints(values.Endpoints); err != nil {
+		return err
+	}
+	return ValidateModelImageSizes(values.ImageSizes)
 }
 
 // ValidateModelEndpoints accepts the existing map form (custom paths) and
@@ -227,6 +231,8 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 					fields[field] = update.Values.Tags
 				case "endpoints":
 					fields[field] = update.Values.Endpoints
+				case "image_sizes":
+					fields[field] = update.Values.ImageSizes
 				case "name_rule":
 					fields[field] = update.Values.NameRule
 				case "status":

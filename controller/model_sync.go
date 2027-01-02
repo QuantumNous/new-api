@@ -62,6 +62,7 @@ type upstreamEnvelope[T any] struct {
 type upstreamModel struct {
 	Description string          `json:"description"`
 	Endpoints   json.RawMessage `json:"endpoints"`
+	ImageSizes  json.RawMessage `json:"image_sizes"`
 	Icon        string          `json:"icon"`
 	ModelName   string          `json:"model_name"`
 	NameRule    int             `json:"name_rule"`
@@ -297,7 +298,13 @@ func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, ma
 				endpoints = string(item.Endpoints)
 			}
 		}
-		values := model.MetadataValues{Description: item.Description, Icon: item.Icon, Tags: item.Tags, Vendor: strings.TrimSpace(item.VendorName), Endpoints: endpoints, NameRule: item.NameRule, Status: item.Status}
+		imageSizes := ""
+		if len(item.ImageSizes) > 0 && string(item.ImageSizes) != "null" {
+			if err := common.Unmarshal(item.ImageSizes, &imageSizes); err != nil {
+				imageSizes = string(item.ImageSizes)
+			}
+		}
+		values := model.MetadataValues{Description: item.Description, Icon: item.Icon, Tags: item.Tags, Vendor: strings.TrimSpace(item.VendorName), Endpoints: endpoints, ImageSizes: imageSizes, NameRule: item.NameRule, Status: item.Status}
 		if err := model.ValidateMetadataValues(values); err != nil {
 			return source, nil, nil, fmt.Errorf("model %s: %w", item.ModelName, err)
 		}
@@ -387,7 +394,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 		localValues := model.MetadataValues{}
 		if local != nil {
 			candidate.Kind = "update"
-			localValues = model.MetadataValues{Description: local.Description, Icon: local.Icon, Tags: local.Tags, Endpoints: local.Endpoints, NameRule: local.NameRule, Status: local.Status}
+			localValues = model.MetadataValues{Description: local.Description, Icon: local.Icon, Tags: local.Tags, Endpoints: local.Endpoints, ImageSizes: local.ImageSizes, NameRule: local.NameRule, Status: local.Status}
 			if localVendor != nil {
 				localValues.Vendor = localVendor.Name
 			}
