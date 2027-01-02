@@ -31,6 +31,12 @@ import {
 } from '@/stores/system-config-store'
 
 import { RechargeFormCard } from '../components/recharge-form-card'
+import { SubscriptionPlansCard } from '../components/subscription-plans-card'
+
+vi.mock(
+  '@/features/subscriptions/components/dialogs/subscription-purchase-dialog',
+  () => ({ SubscriptionPurchaseDialog: () => null })
+)
 
 const i18n = createInstance()
 
@@ -42,6 +48,96 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+})
+
+it.each([
+  [500000, 500000, 'active', '已用完', false],
+  [500001, 500000, 'active', '已用完', false],
+  [499999, 500000, 'active', '生效', true],
+  [0, 0, 'active', '生效', false],
+  [500000, 500000, 'expired', '已过期', false],
+  [500000, 500000, 'cancelled', '已取消', false],
+] as const)(
+  'shows %s/%s (%s) as %s',
+  async (used, total, status, label, showBar) => {
+    const now = Math.floor(Date.now() / 1000)
+    const record = {
+      subscription: {
+        id: 1,
+        plan_id: 1,
+        status,
+        amount_used: used,
+        amount_total: total,
+        end_time: status === 'expired' ? now - 60 : now + 86400,
+        next_reset_time: now + 3600,
+      },
+    }
+    vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === '/api/subscription/self'
+            ? {
+                subscriptions: status === 'active' ? [record] : [],
+                all_subscriptions: [record],
+              }
+            : [],
+      },
+    }))
+    render(
+      <I18nextProvider i18n={i18n}>
+        <SubscriptionPlansCard topupInfo={null} />
+      </I18nextProvider>
+    )
+    await screen.findByRole('combobox')
+    expect(screen.getByText(label)).toBeVisible()
+    expect(screen.queryAllByRole('progressbar')).toHaveLength(showBar ? 1 : 0)
+    if (label === '已用完') {
+      expect(screen.getByText('1 已用完')).toBeVisible()
+      expect(screen.queryByText('1 活跃')).not.toBeInTheDocument()
+      expect(screen.getByText(/下一次重置/)).toBeVisible()
+      expect(screen.getByText(/剩余 \$0$/)).toBeVisible()
+    }
+  }
+)
+
+it('stops counting a used-up subscription when it expires without a refresh', async ({
+  onTestFinished,
+}) => {
+  const endTime = Math.floor(Date.now() / 1000) + 60
+  const record = {
+    subscription: {
+      id: 1,
+      status: 'active',
+      amount_used: 500000,
+      amount_total: 500000,
+      end_time: endTime,
+    },
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/subscription/self'
+          ? { subscriptions: [record], all_subscriptions: [record] }
+          : [],
+    },
+  }))
+  const card = (userQuota: number) => (
+    <I18nextProvider i18n={i18n}>
+      <SubscriptionPlansCard topupInfo={null} userQuota={userQuota} />
+    </I18nextProvider>
+  )
+  const { rerender } = render(card(1))
+  expect(await screen.findByText('1 已用完')).toBeVisible()
+
+  const clock = vi.spyOn(Date, 'now').mockReturnValue((endTime + 1) * 1000)
+  onTestFinished(() => clock.mockRestore())
+  rerender(card(0))
+  expect(screen.getByText('已过期')).toBeVisible()
+  expect(screen.queryByText('1 已用完')).not.toBeInTheDocument()
+  expect(screen.getByText('1 已过期')).toBeVisible()
+  expect(screen.getByText('无生效')).toBeVisible()
 })
 
 it('translates billing history statuses and updates them when the language changes', async () => {

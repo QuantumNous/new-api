@@ -7510,6 +7510,7 @@
     "Used to authenticate with io.net deployment API": "用於 io.net 部署 API 鑒權",
     "Used to authenticate with the worker. Leave blank to keep the existing secret.": "用於與 Worker 進行身份驗證。留空以保留現有金鑰。",
     "Used to decide the payment flow. Built-in keys include stripe for Stripe and waffo_pancake for Waffo Pancake; other values are sent to Epay as the type parameter.": "用於決定點擊後走哪個支付流程。stripe 走 Stripe，waffo_pancake 走 Waffo Pancake；其他值會作為 Epay 的 type 參數提交。",
+    "Used up": "已用完",
     "Used when the channel has no API address.": "渠道未填寫 API 位址時使用。",
     "Used:": "已使用：",
     "User": "用戶",
