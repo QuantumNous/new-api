@@ -2522,6 +2522,33 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
 }
 
+type unwrapTestWriter struct {
+	gin.ResponseWriter
+}
+
+func (w *unwrapTestWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func TestHasReplyCheck(t *testing.T) {
+	assert.False(t, HasReplyCheck(nil))
+
+	setupReplyPlugins(t, `[{"id":"mask","name":"Mask","plugin":"rp-reply","enabled":true,"global":true,"config":{"words":["alpha"]}}]`)
+	c, _ := replyContext(t, "/v1beta/models/gemini:generateContent", types.RelayFormatGemini)
+	assert.False(t, HasReplyCheck(c))
+
+	finish := Reply(c, types.RelayFormatGemini, replyInfo(types.RelayFormatGemini, relayconstant.RelayModeGemini))
+	assert.True(t, HasReplyCheck(c))
+
+	mounted := c.Writer
+	c.Writer = &unwrapTestWriter{ResponseWriter: mounted}
+	assert.True(t, HasReplyCheck(c))
+
+	c.Writer = mounted
+	finish()
+	assert.False(t, HasReplyCheck(c))
+}
+
 // Keep the original writer when each matching built-in would just pass the
 // reply. In particular, a non-stream image must not wait for its final byte.
 func TestBuiltinReplySwitch(t *testing.T) {

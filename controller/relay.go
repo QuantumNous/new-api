@@ -103,9 +103,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			clientErr := newAPIError.ForClient()
 			clientErr.SetMessage(common.MessageWithRequestId(clientErr.Error(), requestId))
 			upstreamURLs := common.UpstreamAddresses(c)
-			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
-				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				helper.StreamErrorData(c, relayFormat, clientErr)
+			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() {
+				if strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+					helper.StreamErrorData(c, relayFormat, clientErr)
+				}
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
