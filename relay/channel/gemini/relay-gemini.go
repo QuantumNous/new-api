@@ -26,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTokens int) dto.Usage {
@@ -34,6 +35,24 @@ func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPro
 		return dto.Usage{}
 	}
 	return *usage
+}
+
+// patchGeminiPromptTokenCountFromTotal fills usageMetadata.promptTokenCount on
+// native responses whose reported input count is zero but whose total reveals
+// the input count, so native clients see the same input count that is billed.
+func patchGeminiPromptTokenCountFromTotal(data string, metadata *dto.GeminiUsageMetadata) string {
+	if metadata == nil || metadata.PromptTokenCount+metadata.ToolUsePromptTokenCount > 0 {
+		return data
+	}
+	promptTokens, fromTotal := metadata.InputTokenCount()
+	if !fromTotal || metadata.TotalTokenCount <= 0 {
+		return data
+	}
+	patched, err := sjson.Set(data, "usageMetadata.promptTokenCount", promptTokens)
+	if err != nil {
+		return data
+	}
+	return patched
 }
 
 func attachEstimatedGeminiBillingUsage(usage *dto.Usage) *dto.Usage {
@@ -685,7 +704,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		}
 		responseBody = claudeRespStr
 	case types.RelayFormatGemini:
-		break
+		responseBody = common.StringToByteSlice(patchGeminiPromptTokenCountFromTotal(string(responseBody), geminiResponse.GetUsageMetadata()))
 	}
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)

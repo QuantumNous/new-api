@@ -130,6 +130,76 @@ func TestCanonicalGeminiUsageClampsNegativeCompletionFromTotalMinusPrompt(t *tes
 	assert.Equal(t, 0, usage.CompletionTokens)
 }
 
+func TestGeminiInputTokenCount(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		metadata  *GeminiUsageMetadata
+		wantInput int
+		wantOK    bool
+	}{
+		{name: "nil metadata"},
+		{
+			name:      "reported prompt and tool use take precedence",
+			metadata:  &GeminiUsageMetadata{PromptTokenCount: 40, ToolUsePromptTokenCount: 6, CandidatesTokenCount: 10, TotalTokenCount: 56},
+			wantInput: 46,
+			wantOK:    true,
+		},
+		{
+			name:      "issue sample recovers 511 input tokens without thoughts",
+			metadata:  &GeminiUsageMetadata{PromptTokenCount: 0, CandidatesTokenCount: 1258, ThoughtsTokenCount: 178, TotalTokenCount: 1947},
+			wantInput: 511,
+			wantOK:    true,
+		},
+		{
+			name:      "non-positive remainder clamps to zero rather than unknown",
+			metadata:  &GeminiUsageMetadata{CandidatesTokenCount: 100, ThoughtsTokenCount: 10, TotalTokenCount: 110},
+			wantInput: 0,
+			wantOK:    true,
+		},
+		{
+			name:      "total below output components clamps to zero",
+			metadata:  &GeminiUsageMetadata{CandidatesTokenCount: 100, ThoughtsTokenCount: 10, TotalTokenCount: 50},
+			wantInput: 0,
+			wantOK:    true,
+		},
+		{
+			name:      "missing total is not derivable",
+			metadata:  &GeminiUsageMetadata{CandidatesTokenCount: 90, ThoughtsTokenCount: 10},
+			wantInput: 0,
+			wantOK:    false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := tc.metadata.InputTokenCount()
+			assert.Equal(t, tc.wantInput, got)
+			assert.Equal(t, tc.wantOK, ok)
+		})
+	}
+}
+
+func TestGeminiBillingUsageSettlesRecoveredInputTokens(t *testing.T) {
+	metadata := &GeminiUsageMetadata{
+		PromptTokenCount:     0,
+		CandidatesTokenCount: 1258,
+		ThoughtsTokenCount:   178,
+		TotalTokenCount:      1947,
+		CandidatesTokensDetails: []GeminiPromptTokensDetails{
+			{Modality: "IMAGE", TokenCount: 1120},
+		},
+	}
+	billing := NewGeminiChatBillingUsage(metadata)
+	require.NotNil(t, billing)
+
+	canonical, ok := billing.CanonicalUsage()
+	require.True(t, ok)
+	assert.Equal(t, 511, canonical.PromptTokens)
+	assert.Equal(t, 1436, canonical.CompletionTokens)
+	assert.Equal(t, 1947, canonical.TotalTokens)
+	assert.Equal(t, 178, canonical.CompletionTokenDetails.ReasoningTokens)
+	// Caller-owned metadata must not be mutated by the snapshot.
+	assert.Equal(t, 0, metadata.PromptTokenCount)
+}
+
 func TestCanonicalOpenAIUsageMergesInputTokenDetailsFieldwise(t *testing.T) {
 	usage, ok := NewOpenAIResponsesBillingUsage(&Usage{
 		PromptTokens: 10,
