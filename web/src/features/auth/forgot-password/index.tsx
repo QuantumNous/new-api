@@ -53,7 +53,7 @@ export function ForgotPassword() {
             {showSignUp && t("Don't have an account?")}{' '}
             <Link
               to={showSignUp ? '/sign-up' : '/sign-in'}
-              className='text-primary font-medium underline-offset-4 hover:underline'
+              className='text-primary font-medium underline underline-offset-4'
             >
               {showSignUp ? t('Sign up') : t('Sign in')}
             </Link>

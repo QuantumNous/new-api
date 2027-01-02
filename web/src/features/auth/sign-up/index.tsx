@@ -40,7 +40,7 @@ export function SignUp() {
             {t('Already have an account?')}{' '}
             <Link
               to='/sign-in'
-              className='text-primary font-medium underline-offset-4 hover:underline'
+              className='text-primary font-medium underline underline-offset-4'
             >
               {t('Sign in')}
             </Link>

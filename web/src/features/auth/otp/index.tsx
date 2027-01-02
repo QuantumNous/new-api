@@ -38,7 +38,7 @@ export function Otp() {
             {t('Session expired?')}{' '}
             <Link
               to='/sign-in'
-              className='text-primary font-medium underline-offset-4 hover:underline'
+              className='text-primary font-medium underline underline-offset-4'
             >
               {t('Re-login')}
             </Link>

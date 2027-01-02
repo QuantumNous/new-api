@@ -48,7 +48,7 @@ export function Hero(props: HeroProps) {
         <div className='grid items-center gap-12 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] xl:gap-10'>
           {/* Asymmetric copy column */}
           <div className='max-w-2xl'>
-            <p className='text-primary text-xs font-semibold tracking-[0.18em] uppercase'>
+            <p className='text-muted-foreground text-xs font-semibold tracking-[0.18em] uppercase'>
               {t('AI Application Infrastructure Foundation')}
             </p>
 

@@ -35,7 +35,7 @@ export function Developer() {
     <section className='border-border/70 bg-muted/30 border-t py-16 md:py-24'>
       <div className='mx-auto grid w-full max-w-7xl items-center gap-10 px-6 lg:grid-cols-2 lg:gap-16'>
         <div>
-          <p className='text-primary text-xs font-semibold tracking-[0.18em] uppercase'>
+          <p className='text-muted-foreground text-xs font-semibold tracking-[0.18em] uppercase'>
             {t('Developer Friendly')}
           </p>
           <h2 className='mt-3 text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl'>
