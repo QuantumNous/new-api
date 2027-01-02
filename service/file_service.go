@@ -539,7 +539,7 @@ func decodeImageConfig(data []byte) (image.Config, string, error) {
 		if w, h, ok := parseJPEGDimensions(data); ok {
 			return image.Config{Width: w, Height: h}, format, nil
 		}
-		return image.Config{}, "", fmt.Errorf("failed to decode JPEG image config: %w", err)
+		return image.Config{}, "", asMediaInputError(fmt.Errorf("failed to decode JPEG image config: %w", err))
 	}
 
 	reader.Seek(0, io.SeekStart)

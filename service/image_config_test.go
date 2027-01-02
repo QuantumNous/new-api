@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"testing"
 
+	"github.com/MoeForge/moego/base64"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,8 +42,9 @@ func mixedChromaJPEG(t *testing.T, width, height int) []byte {
 func TestImageConfigReadsJPEGSizeFromFrameHeader(t *testing.T) {
 	decoders := map[string]func([]byte) (image.Config, string, error){
 		"decodeImageConfig": decodeImageConfig,
-		"getImageConfig": func(data []byte) (image.Config, string, error) {
-			return getImageConfig(bytes.NewReader(data))
+		"DecodeBase64ImageData": func(data []byte) (image.Config, string, error) {
+			config, format, _, err := DecodeBase64ImageData(base64.StdEncoding.EncodeToString(data))
+			return config, format, err
 		},
 	}
 	mixed := mixedChromaJPEG(t, 470, 1024)
@@ -63,9 +65,10 @@ func TestImageConfigReadsJPEGSizeFromFrameHeader(t *testing.T) {
 		})
 
 		for input, data := range malformed {
-			t.Run(name+"/"+input+" keeps the JPEG error", func(t *testing.T) {
+			t.Run(name+"/"+input+" reports invalid JPEG input", func(t *testing.T) {
 				_, _, err := decode(data)
 				require.ErrorContains(t, err, "failed to decode JPEG image config")
+				assert.True(t, IsMediaInputError(err), "a broken JPEG is invalid client input, not a server error")
 			})
 		}
 	}
