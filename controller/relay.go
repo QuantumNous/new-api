@@ -198,6 +198,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.LastError = nil
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		if err := c.Request.Context().Err(); err != nil {
+			newAPIError = canceledRelayError(err, newAPIError)
+			break
+		}
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
@@ -247,6 +251,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 
+		// A canceled client request must not trigger retries or penalize the channel.
+		if err := c.Request.Context().Err(); err != nil {
+			newAPIError = canceledRelayError(err, newAPIError)
+			break
+		}
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 
@@ -309,6 +318,14 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		return true // 允许跨域
 	},
+}
+
+// Keep an upstream violation available to the deferred billing settlement.
+func canceledRelayError(cause error, attempt *types.NewAPIError) *types.NewAPIError {
+	if attempt != nil && (service.IsViolationFeeCode(attempt.GetErrorCode()) || service.HasCSAMViolationMarker(attempt)) {
+		return service.NormalizeViolationFeeError(attempt)
+	}
+	return types.NewErrorWithStatusCode(cause, types.ErrorCodeDoRequestFailed, http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {

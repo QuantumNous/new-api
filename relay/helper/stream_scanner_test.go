@@ -841,3 +841,26 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
 }
+
+// Exercise the ordering where the scanner finishes before the main select.
+func TestRecordScannerEndAfterCancellation(t *testing.T) {
+	for _, scanErr := range []error{context.Canceled, io.ErrUnexpectedEOF, nil} {
+		ctx, cancel := context.WithCancel(t.Context())
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+		status := relaycommon.NewStreamStatus()
+		cancel()
+		recordScannerEnd(c, status, scanErr)
+		status.MarkNoEvent("", 0)
+		require.Equal(t, relaycommon.StreamEndReasonClientGone, status.EndReason)
+		require.ErrorIs(t, status.EndError, context.Canceled)
+		require.False(t, status.EndedWithoutEvent())
+	}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	status := relaycommon.NewStreamStatus()
+	recordScannerEnd(c, status, io.ErrUnexpectedEOF)
+	require.Equal(t, relaycommon.StreamEndReasonScannerErr, status.EndReason)
+	require.ErrorIs(t, status.EndError, io.ErrUnexpectedEOF)
+}

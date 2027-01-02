@@ -172,6 +172,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var responseId = common.GetUUID()
 	var created = time.Now().Unix()
 	var toolCallIndex int
+	var delivered strings.Builder
 	start := helper.GenerateStartEmptyResponse(responseId, created, model, nil)
 	if data, err := common.Marshal(start); err == nil {
 		_ = helper.StringData(c, string(data))
@@ -185,6 +186,9 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 		var chunk ollamaChatStreamChunk
 		if err := common.Unmarshal([]byte(line), &chunk); err != nil {
+			if c.Request != nil && c.Request.Context().Err() != nil && delivered.Len() > 0 {
+				break // Cancellation can leave a partial NDJSON line.
+			}
 			logger.LogError(c, common.LogText("ollama stream json decode error: %s line=%s", err.Error(), line))
 			return usage, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
@@ -196,8 +200,14 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 		if !chunk.Done {
 			delta, _ := buildOllamaStreamDelta(&chunk, responseId, created, model, &toolCallIndex)
-			if data, err := common.Marshal(delta); err == nil {
-				_ = helper.StringData(c, string(data))
+			if helper.ObjectData(c, delta) == nil {
+				part := delta.Choices[0].Delta
+				delivered.WriteString(part.GetContentString())
+				delivered.WriteString(part.GetReasoningContent())
+				for _, call := range part.ToolCalls {
+					delivered.WriteString(call.Function.Name)
+					delivered.WriteString(call.Function.Arguments)
+				}
 			}
 			continue
 		}
@@ -233,6 +243,9 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// send [DONE]
 		helper.Done(c)
 		break
+	}
+	if c.Request != nil && c.Request.Context().Err() != nil && delivered.Len() > 0 && usage.TotalTokens == 0 {
+		return service.ResponseText2Usage(c, delivered.String(), model, info.GetEstimatePromptTokens()), nil
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {
 		logger.LogError(c, common.LogText("ollama stream scan error: %s", err.Error()))
