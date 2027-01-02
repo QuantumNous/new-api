@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -142,6 +143,46 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 			// The relay looks for a Gemini channel serving the model; there is none.
 			assert.Equal(t, http.StatusNotFound, recorder.Code)
 			assert.Contains(t, recorder.Body.String(), `"code":"model_not_found"`)
+		})
+	}
+}
+
+func TestFrontendBaseURLRedirectPreservesHost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	originalIsMasterNode := common.IsMasterNode
+	common.IsMasterNode = false
+	t.Cleanup(func() { common.IsMasterNode = originalIsMasterNode })
+	t.Setenv("FRONTEND_BASE_URL", "https://frontend.example.com/")
+
+	engine := gin.New()
+	SetRouter(engine, WebAssets{})
+
+	tests := []struct {
+		target       string
+		wantLocation string
+	}{
+		{"/console/token?page=2", "https://frontend.example.com/console/token?page=2"},
+		{"a.attacker.test://x/console/token?page=2", "https://frontend.example.com/console/token?page=2"},
+		{"a.attacker.test:@evil.test/console", "https://frontend.example.com/"},
+		{"//attacker.test/console", "https://frontend.example.com/attacker.test/console"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			parsedTarget, err := url.ParseRequestURI(tt.target)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.URL = parsedTarget
+			req.RequestURI = tt.target
+			recorder := httptest.NewRecorder()
+
+			engine.ServeHTTP(recorder, req)
+
+			require.Equal(t, http.StatusMovedPermanently, recorder.Code)
+			location := recorder.Header().Get("Location")
+			assert.Equal(t, tt.wantLocation, location)
+			parsedLocation, err := url.Parse(location)
+			require.NoError(t, err)
+			assert.Equal(t, "frontend.example.com", parsedLocation.Host)
 		})
 	}
 }

@@ -22,7 +22,7 @@ import (
 
 func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, stream bool) (int, error) {
 	if fileMeta == nil || fileMeta.Source == nil {
-		return 0, fmt.Errorf("image_url_is_nil")
+		return 0, asMediaInputError(errors.New("image_url_is_nil"))
 	}
 
 	img := tokenkit.Image{Detail: fileMeta.Detail}
@@ -38,7 +38,7 @@ func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, strea
 		return 0, err
 	}
 	if (config.Width == 0 || config.Height == 0) && format == "" {
-		return 0, fmt.Errorf("fail to decode image config: %s", fileMeta.GetIdentifier())
+		return 0, asMediaInputError(fmt.Errorf("fail to decode image config: %s", fileMeta.GetIdentifier()))
 	}
 	img.Width, img.Height = config.Width, config.Height
 	logger.LogDebug(c, "image token input: format=%s, width=%d, height=%d", format, img.Width, img.Height)
@@ -140,7 +140,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 			cachedData, err := LoadFileSource(c, file.Source, "token_counter")
 			if err != nil {
 				if shouldFetchFiles {
-					return 0, fmt.Errorf("error getting file type: %v", err)
+					return 0, fmt.Errorf("error getting file type: %w", err)
 				}
 				continue
 			}
@@ -153,7 +153,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 		case types.FileTypeImage:
 			token, err := getImageToken(c, file, model, info.IsStream)
 			if err != nil {
-				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
+				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %w", i, file.GetIdentifier(), err)
 			}
 			tkm += token
 		case types.FileTypeAudio:

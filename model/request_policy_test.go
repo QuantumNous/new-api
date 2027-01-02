@@ -92,6 +92,27 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			LoadOptionsFromDatabase()
 			assert.Equal(t, "strict", CurrentRequestPolicy().Affinity.SessionMode)
 			assert.Equal(t, rules, CurrentRequestPolicy().Options["channel_affinity_setting.rules"], "a global mode never rewrites rule fields")
+			t.Setenv("CHANNEL_TEST_FREQUENCY", "10")
+			t.Setenv("CHANNEL_TEST_ENABLED", "")
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{
+				"monitor_setting.channel_test_mode":         "auto_ban_only",
+				"monitor_setting.auto_test_channel_minutes": "5",
+			}))
+			assert.Equal(t, 10.0, operation_setting.GetMonitorSetting().ChannelRecoveryMinutes)
+			require.NoError(t, UpdateOption("monitor_setting.channel_recovery_minutes", "2"))
+			require.NoError(t, LoadOptionsFromDatabase())
+			effective := operation_setting.ResolveMonitorSetting()
+			assert.Equal(t, 2.0, effective.ChannelRecoveryMinutes)
+			assert.Equal(t, 10.0, effective.AutoTestChannelMinutes)
+			assert.Equal(t, "auto_ban_only", effective.ChannelTestMode)
+			assert.Equal(t, "5", CurrentRequestPolicy().Options["monitor_setting.auto_test_channel_minutes"])
+			assert.Equal(t, "2", CurrentRequestPolicy().Options["monitor_setting.channel_recovery_minutes"])
+			for _, invalid := range []string{"-1", "1.5", "NaN", "bad", "2147483648"} {
+				assert.Error(t, UpdateOption("monitor_setting.channel_recovery_minutes", invalid))
+			}
+			require.NoError(t, UpdateOption("monitor_setting.channel_recovery_minutes", "0"))
+			t.Setenv("CHANNEL_TEST_FREQUENCY", "")
+			assert.Equal(t, 5.0, operation_setting.GetMonitorSetting().ChannelRecoveryMinutes)
 			snapshot := CurrentRequestPolicy()
 			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"channel_affinity_setting.session_mode": "unknown"}))
 			assert.Same(t, snapshot, CurrentRequestPolicy())

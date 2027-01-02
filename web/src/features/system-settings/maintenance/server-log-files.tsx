@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -77,24 +78,19 @@ function formatBytes(bytes: number, decimals = 2): string {
 export function ServerLogFiles() {
   const { t } = useTranslation()
   const titleId = useId()
-  const [serverLogInfo, setServerLogInfo] = useState<ServerLogInfo | null>(null)
   const [serverLogCleanupMode, setServerLogCleanupMode] = useState('by_count')
   const [serverLogCleanupValue, setServerLogCleanupValue] = useState(10)
   const [serverLogCleanupLoading, setServerLogCleanupLoading] = useState(false)
 
-  const fetchServerLogInfo = useCallback(async () => {
-    try {
+  const { data: serverLogInfo = null, refetch: fetchServerLogInfo } = useQuery({
+    queryKey: ['server-log-files'],
+    queryFn: async (): Promise<ServerLogInfo | null> => {
       const res = await api.get('/api/performance/logs')
-      requireServerSuccess(res.data)
-      if (res.data.success) setServerLogInfo(res.data.data)
-    } catch (error) {
-      handleServerError(error)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchServerLogInfo()
-  }, [fetchServerLogInfo])
+      return requireServerSuccess(res.data).data ?? null
+    },
+    gcTime: 0,
+    retry: false,
+  })
 
   const cleanupServerLogFiles = async () => {
     if (
@@ -108,9 +104,9 @@ export function ServerLogFiles() {
 
     setServerLogCleanupLoading(true)
     try {
-      const res = await api.delete(
-        `/api/performance/logs?mode=${serverLogCleanupMode}&value=${serverLogCleanupValue}`
-      )
+      const res = await api.post('/api/performance/logs/clear', undefined, {
+        params: { mode: serverLogCleanupMode, value: serverLogCleanupValue },
+      })
       if (res.data.success) {
         const { deleted_count, freed_bytes } = res.data.data
         toast.success(

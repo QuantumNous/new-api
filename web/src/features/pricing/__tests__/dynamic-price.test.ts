@@ -154,12 +154,15 @@ describe('expression price summaries', () => {
     expect(free?.primaryEntries[0].value).toBe(0)
   })
   const timeExpression =
-    'weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) ? tier("peak", p * 3 + cr * 0.1 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)'
+    'weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) && !holiday("CN") ? tier("peak", p * 3 + cr * 0.1 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)'
 
   test.each([
     ['2026-09-07T09:00:00+08:00', 'peak', [3, 9]],
     ['2026-09-07T12:00:00+08:00', 'off_peak', [1.5, 4.5]],
     ['2026-09-12T09:00:00+08:00', 'off_peak', [1.5, 4.5]],
+    ['2027-01-01T10:00:00+08:00', 'off_peak', [1.5, 4.5]],
+    ['2027-01-04T10:00:00+08:00', 'peak', [3, 9]],
+    ['2027-01-31T10:00:00+08:00', 'off_peak', [1.5, 4.5]],
   ])(
     'adds current-period selection at %s without removing detail rows',
     (now, tier, prices) => {

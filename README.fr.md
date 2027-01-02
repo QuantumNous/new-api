@@ -231,6 +231,16 @@ En production, utilisez HTTPS et configurez le proxy inverse pour le streaming e
 
 Choisissez une version précise d'image dans les [versions publiées](https://github.com/QuantumNous/new-api/releases), lisez ses notes et sauvegardez avant toute mise à niveau. Le tag `latest` évolue avec les publications ; évaluez les migrations et la compatibilité de votre installation.
 
+**Si vous utilisez déjà Compose**, ajoutez `stop_grace_period: 3m` au service `new-api` dans votre fichier `docker-compose.yml`. Le téléchargement de la nouvelle image ne modifie pas ce fichier. Lors de la première mise à niveau, exécutez `docker compose up -d --timeout 180 new-api` pour laisser à l’ancien conteneur jusqu’à trois minutes pour terminer les requêtes en cours et enregistrer les mises à jour en attente dans la base de données.
+
+### Migration depuis l’application de bureau
+
+Les nouvelles versions ne proposent plus [New-API-App](https://github.com/QuantumNous/new-api/tree/v1.0.0/electron). Téléchargez [l’exécutable autonome](https://github.com/QuantumNous/new-api/releases) adapté à votre système, puis choisissez **Quit** dans le menu de l’application de bureau, dans la zone de notification.
+
+Si vous utilisez SQLite, recherchez le dossier `data` contenant `new-api.db` (sous `%APPDATA%` pour Windows). Copiez le dossier entier dans un emplacement permanent et conservez l’original comme sauvegarde. Laissez `SQL_DSN` non défini et indiquez dans `SQLITE_PATH` le chemin absolu de la copie de `new-api.db`.
+
+Pour un usage local, définissez `HOST=127.0.0.1`, lancez l’exécutable et ouvrez [http://127.0.0.1:3000](http://127.0.0.1:3000) dans votre navigateur.
+
 <a id="development"></a>
 
 ## Développement et extensions
@@ -265,7 +275,6 @@ Ouvrez [http://localhost:5173](http://localhost:5173) ; les requêtes API sont r
 | [relaykit/](./relaykit/README.md) | Module Go autonome pour les DTO et conversions de protocoles |
 | [plugins/tasks/](./plugins/tasks/) | Extensions de tâches JavaScript ; contrat et limites de l'hôte dans [Task Plugin API v1](./pluginkit/v1.md) |
 | `web/` | Console web ; voir les [conventions frontend](./web/AGENTS.md) |
-| [electron/](./electron/README.md) | Application de bureau et packaging |
 
 Lisez [AGENTS.md](./AGENTS.md) avant de contribuer. Exécutez les vérifications adaptées : `make test` pour les modules Go ; `bun check -b`, `bun run lint`, `bun run test` et `bun run build` dans `web/` pour le frontend. Une modification de RelayKit nécessite aussi `GOWORK=off go build ./...` depuis `relaykit/`.
 

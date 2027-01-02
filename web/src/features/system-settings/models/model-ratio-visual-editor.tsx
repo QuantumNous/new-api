@@ -72,6 +72,7 @@ import {
 } from './model-pricing-sheet'
 import {
   buildModelRow,
+  hasOnlyProviderPrices,
   isBasePricingUnset,
   type ModelRow,
 } from './model-pricing-snapshots'
@@ -170,6 +171,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
   const pricingConfig = useModelPricing(
     editData?.name ? [editData.name] : [],
     Boolean(editData?.name)
+  )
+  const pricingEntry = pricingConfig.data?.entries.find(
+    (entry) => entry.model_name === editData?.name
   )
   const pricingIssuesQuery = useModelPricingIssues()
   const [sorting, setSorting] = useState<SortingState>([])
@@ -340,7 +344,8 @@ const ModelRatioVisualEditorComponent = forwardRef<
         .filter(
           (row) =>
             filterMode !== 'unset' ||
-            (!row.isDraftDeleted && isBasePricingUnset(row.saved))
+            (!row.isDraftDeleted &&
+              (isBasePricingUnset(row.saved) || pricingIssues.has(row.name)))
         )
         .sort((a, b) => a.name.localeCompare(b.name))
     )
@@ -360,6 +365,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
       [TASK_PRICING_MODE_FILTER]: 0,
     }
     for (const model of models) {
+      if (hasOnlyProviderPrices(model)) {
+        counts[TASK_PRICING_MODE_FILTER] += 1
+        continue
+      }
       const mode =
         model.billingMode === 'per-request' ||
         model.billingMode === 'tiered_expr'
@@ -689,6 +698,15 @@ const ModelRatioVisualEditorComponent = forwardRef<
       setEditData(committed)
     }
 
+    if (
+      sourceData.providerPricesOnly &&
+      !sourceData.billingExpr &&
+      !sourceData.price &&
+      !sourceData.ratio
+    ) {
+      toast.error(t('Only model prices can be copied to other models.'))
+      return
+    }
     const targetNames = table
       .getFilteredSelectedRowModel()
       .rows.map((row) => row.original.name)
@@ -851,7 +869,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
           ) : (
             <DataTableView
               table={table}
-              containerClassName='min-h-0 flex-1 rounded-md'
+              containerClassName='min-h-0 flex-1'
               tableContainerClassName='h-full'
               tableClassName='min-w-[852px] table-fixed'
               tableHeaderClassName='[&_tr]:border-b-0'
@@ -911,16 +929,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
               editData={editData}
               scrollHeader={scrollHeader}
               onDirtyChange={setPanelDirty}
-              pluginVariants={
-                pricingConfig.data?.entries.find(
-                  (entry) => entry.model_name === editData?.name
-                )?.plugin_variants
-              }
-              usageSchema={
-                pricingConfig.data?.entries.find(
-                  (entry) => entry.model_name === editData?.name
-                )?.usage_schema
-              }
+              pricingEntry={pricingEntry}
+              pluginVariants={pricingEntry?.plugin_variants}
+              usageSchema={pricingEntry?.usage_schema}
               onSave={onSave}
               isSaving={isSaving}
               className='h-full min-h-0'
@@ -963,16 +974,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
           editData={editData}
           scrollHeader={scrollHeader}
           onDirtyChange={setPanelDirty}
-          pluginVariants={
-            pricingConfig.data?.entries.find(
-              (entry) => entry.model_name === editData?.name
-            )?.plugin_variants
-          }
-          usageSchema={
-            pricingConfig.data?.entries.find(
-              (entry) => entry.model_name === editData?.name
-            )?.usage_schema
-          }
+          pricingEntry={pricingEntry}
+          pluginVariants={pricingEntry?.plugin_variants}
+          usageSchema={pricingEntry?.usage_schema}
           onSave={onSave}
           isSaving={isSaving}
         />

@@ -61,6 +61,41 @@ func useSystemTaskMatrixDB(t *testing.T, dialect string) *gorm.DB {
 	return db
 }
 
+func TestPlannedSystemTaskDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSystemTaskMatrixDB(t, dialect)
+			const kind = SystemTaskTypeChannelTest
+			require.NoError(t, CreatePlannedSystemTask(kind, nil, nil))
+			first, err := GetActiveSystemTask(kind)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+			require.NoError(t, db.Model(first).Updates(map[string]any{
+				"status": SystemTaskStatusSucceeded, "active_key": nil,
+			}).Error)
+
+			// A second node finishes both checks after this node took its
+			// snapshot but before it enqueues a recovery-only run.
+			combined := SystemTask{TaskID: "combined", Type: kind, Status: SystemTaskStatusSucceeded, Result: `{"started_at":1300}`}
+			require.NoError(t, db.Create(&combined).Error)
+			stale := map[string]any{"recover": true, "last_inspection": 1000}
+			require.ErrorIs(t, CreatePlannedSystemTask(kind, stale, first), ErrSystemTaskPlanStale)
+			require.ErrorIs(t, CreatePlannedSystemTask(kind, stale, nil), ErrSystemTaskPlanStale)
+			latest, err := GetLatestSystemTask(kind)
+			require.NoError(t, err)
+			require.NotNil(t, latest)
+			assert.Equal(t, combined.ID, latest.ID)
+
+			fresh := map[string]any{"recover": true, "last_inspection": 1300}
+			require.NoError(t, CreatePlannedSystemTask(kind, fresh, latest))
+			active, err := GetActiveSystemTask(kind)
+			require.NoError(t, err)
+			require.NotNil(t, active)
+			assert.JSONEq(t, `{"recover":true,"last_inspection":1300}`, active.Payload)
+		})
+	}
+}
+
 func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -328,6 +363,47 @@ func TestExpireStaleSystemTaskLockFailsOldRunAndAllowsNewRun(t *testing.T) {
 	second, err := CreateSystemTask(SystemTaskTypeLogCleanup, nil, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, first.TaskID, second.TaskID)
+}
+
+// A running task with no lock row is failed so its type can be scheduled again; a locked or just-claimed one keeps running.
+func TestExpireStaleSystemTaskLocksFailsLocklessRunDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSystemTaskMatrixDB(t, dialect)
+			require.NoError(t, db.AutoMigrate(&SystemTaskLock{}))
+			t.Cleanup(func() {
+				require.NoError(t, db.Migrator().DropTable(&SystemTaskLock{}))
+			})
+			now := common.GetTimestamp()
+			stale := now - systemTaskLocklessGraceSeconds - 1
+			orphanType := SystemTaskTypeAsyncTaskPoll
+			require.NoError(t, db.Create(&[]SystemTask{
+				{TaskID: "orphan", Type: orphanType, Status: SystemTaskStatusRunning, ActiveKey: &orphanType, UpdatedAt: stale},
+				{TaskID: "locked", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, UpdatedAt: stale},
+				{TaskID: "claimed", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusRunning, UpdatedAt: now},
+			}).Error)
+			require.NoError(t, db.Create(&SystemTaskLock{Type: SystemTaskTypeChannelTest, TaskID: "locked", LockedUntil: now + 60}).Error)
+
+			require.NoError(t, ExpireStaleSystemTaskLocks(now))
+
+			orphan, err := GetSystemTaskByTaskID("orphan")
+			require.NoError(t, err)
+			require.NotNil(t, orphan)
+			assert.Equal(t, SystemTaskStatusFailed, orphan.Status)
+			assert.Equal(t, "task lease expired", orphan.Error)
+			assert.Nil(t, orphan.ActiveKey)
+
+			for _, taskID := range []string{"locked", "claimed"} {
+				kept, err := GetSystemTaskByTaskID(taskID)
+				require.NoError(t, err)
+				require.NotNil(t, kept)
+				assert.Equal(t, SystemTaskStatusRunning, kept.Status, taskID)
+			}
+
+			_, err = CreateSystemTask(orphanType, nil, nil)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestFindEarliestPendingSystemTasks(t *testing.T) {

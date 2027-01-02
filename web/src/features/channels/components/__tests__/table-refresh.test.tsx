@@ -24,15 +24,25 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 
 import type { Channel } from '../../types'
+import { ChannelsPrimaryButtons } from '../channels-primary-buttons'
 import { ChannelsProvider } from '../channels-provider'
 import { ChannelsTable } from '../channels-table'
 
@@ -85,14 +95,17 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderChannelsPage(searchGate: () => Promise<void>) {
+async function renderChannelsPage(
+  searchGate: () => Promise<void> = async () => {},
+  items: Channel[] = [channel('prod')]
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/channel/search') {
       await searchGate()
       return {
         data: {
           success: true,
-          data: { items: [channel('prod')], total: 1, type_counts: {} },
+          data: { items, total: items.length, type_counts: {} },
         },
       }
     }
@@ -109,6 +122,7 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
     path: 'channels/',
     component: () => (
       <ChannelsProvider>
+        <ChannelsPrimaryButtons />
         <ChannelsTable />
       </ChannelsProvider>
     ),
@@ -127,7 +141,7 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  expect((await screen.findAllByText('prod')).length).toBeGreaterThan(0)
+  await screen.findAllByText(items[0].tag || items[0].name)
   return get
 }
 
@@ -152,4 +166,207 @@ it('refetches the channel list with the current filters and marks Refresh busy w
   expect(refresh).toHaveAttribute('aria-busy', 'true')
   release()
   await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+})
+
+it('keeps the disabled reason and available key count visible on the card while the table retains its own controls', async () => {
+  const item = channel('prod')
+  item.status = 3
+  item.other_info = JSON.stringify({ status_reason: 'rate limit reached' })
+  item.channel_info = {
+    ...item.channel_info,
+    is_multi_key: true,
+    multi_key_size: 4,
+    multi_key_status_list: { '1': 2 },
+  }
+  const user = userEvent.setup()
+  await renderChannelsPage(undefined, [item])
+  const card = within(screen.getByRole('article'))
+  expect(card.getByRole('button', { name: 'Manage Keys 3/4' })).toBeVisible()
+  await user.click(card.getByRole('button', { name: 'Auto Disabled' }))
+  expect(await screen.findByText(/rate limit reached/)).toBeVisible()
+  await user.keyboard('{Escape}')
+  const update = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  await user.click(card.getByRole('button', { name: 'Enable' }))
+  expect(update).toHaveBeenCalledWith(
+    '/api/channel/3/status',
+    { status: 1 },
+    expect.anything()
+  )
+  await user.click(screen.getByRole('button', { name: 'Table view' }))
+  const table = within(await screen.findByRole('table'))
+  expect(table.getByText('Auto Disabled (3/4)')).toBeVisible()
+  expect(table.getByRole('button', { name: 'Enable' })).toBeEnabled()
+  expect(table.getByRole('button', { name: 'Edit' })).toBeEnabled()
+  expect(screen.queryByRole('article')).not.toBeInTheDocument()
+})
+
+it('shows enabled keys, lets users inspect all groups and models and masks the card through the toolbar', async () => {
+  const item = channel('prod')
+  item.group = 'default,vip,work'
+  item.models = 'gpt-4o, gpt-4.1'
+  item.channel_info = {
+    ...item.channel_info,
+    is_multi_key: true,
+    multi_key_size: 2,
+  }
+  const user = userEvent.setup()
+  await renderChannelsPage(undefined, [item])
+  const card = within(screen.getByRole('article'))
+  expect(card.getByText('2/2')).toBeVisible()
+  expect(
+    card.getByText('default').closest('[data-slot="status-badge"]')
+  ).toBeVisible()
+  expect(
+    card.getByText('Enabled').closest('[data-slot="status-badge"]')
+  ).toBeVisible()
+  expect(card.getByRole('button', { name: 'Edit' })).toBeVisible()
+  expect(card.getByRole('button', { name: 'Test Connection' })).toBeVisible()
+  expect(
+    card.getByRole('button', { name: 'Test Channel Connection' })
+  ).toBeEnabled()
+  expect(card.getByRole('button', { name: 'Disable' })).toBeEnabled()
+  expect(card.getByText('Used')).toBeVisible()
+  expect(card.getByText('Remaining')).toBeVisible()
+  expect(card.queryByText('work')).not.toBeInTheDocument()
+  await user.click(card.getByRole('button', { name: 'Show all groups' }))
+  expect(await screen.findByText('work')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await user.click(card.getByRole('button', { name: '2 models' }))
+  expect(await screen.findByText('gpt-4.1')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Hide' }))
+  expect(card.queryByText('prod')).not.toBeInTheDocument()
+  expect(card.queryByText('default')).not.toBeInTheDocument()
+  expect(card.queryByText('3')).not.toBeInTheDocument()
+  expect(card.getAllByText('••••').length).toBeGreaterThan(1)
+})
+
+it('distinguishes a sub-millisecond tag average from an untested tag', async () => {
+  localStorage.setItem('enable-tag-mode', 'true')
+  await renderChannelsPage(undefined, [
+    { ...channel('first'), tag: 'measured', response_time: 1 },
+    { ...channel('second'), id: 4, tag: 'measured' },
+    { ...channel('third'), id: 5, tag: 'measured' },
+    { ...channel('fourth'), id: 6, tag: 'untested' },
+  ])
+  expect(screen.getByText('<1ms')).toBeVisible()
+  expect(screen.getByText('Not tested')).toBeVisible()
+})
+
+it('expands a tag across the grid and preserves the tag actions and child selection', async () => {
+  localStorage.setItem('enable-tag-mode', 'true')
+  const user = userEvent.setup()
+  await renderChannelsPage(undefined, [
+    { ...channel('prod'), tag: 'primary' },
+    { ...channel('backup'), id: 4, tag: 'primary', status: 2 },
+  ])
+  const trigger = screen.getByRole('button', { name: 'primary' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.getByText('1 / 2 channels enabled')).toBeVisible()
+  expect(screen.queryByText('backup')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Edit Tag' })).toBeEnabled()
+  const routing = within(screen.getByRole('group', { name: 'Routing details' }))
+  expect(
+    routing.getByRole('button', { name: 'Increase Priority' })
+  ).toBeEnabled()
+  expect(routing.getByRole('button', { name: 'Increase Weight' })).toBeEnabled()
+  await user.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('backup')).toBeVisible()
+  await user.click(screen.getByRole('switch', { name: 'Batch Operations' }))
+  expect(screen.getAllByRole('checkbox', { name: 'Select row' })).toHaveLength(
+    2
+  )
+  await user.click(trigger)
+  expect(screen.queryByText('backup')).not.toBeInTheDocument()
+})
+
+it('shows the bulk toolbar when a phone user selects a card and lets them clear the selection', async () => {
+  const original = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...original(query),
+    matches: query === '(max-width: 640px)',
+  }))
+  const user = userEvent.setup()
+  await renderChannelsPage()
+  await user.click(screen.getByRole('button', { name: 'More actions' }))
+  await user.click(
+    await screen.findByRole('menuitemcheckbox', { name: 'Batch Operations' })
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('checkbox', { name: 'Select row' }))
+  const toolbar = await screen.findByRole('toolbar', { name: /Bulk actions/ })
+  expect(
+    within(toolbar).getByRole('button', { name: 'Disable selected channels' })
+  ).toBeVisible()
+  await user.click(
+    within(toolbar).getByRole('button', { name: 'Clear selection' })
+  )
+  expect(
+    screen.queryByRole('toolbar', { name: /Bulk actions/ })
+  ).not.toBeInTheDocument()
+})
+
+it('commits a typed priority once on Enter and discards a weight edit on Escape', async () => {
+  const save = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  await renderChannelsPage(undefined, [
+    { ...channel('prod'), priority: 42, weight: 5 },
+  ])
+  const card = within(screen.getByRole('article'))
+  await user.click(card.getByRole('button', { name: 'Priority 42' }))
+  const priority = card.getByRole('textbox', { name: 'Priority' })
+  await user.clear(priority)
+  await user.type(priority, '-4{Enter}')
+  expect(save).toHaveBeenCalledWith(
+    '/api/channel/',
+    { id: 3, priority: -4 },
+    expect.anything()
+  )
+  await user.click(card.getByRole('button', { name: 'Weight 5' }))
+  const weight = card.getByRole('textbox', { name: 'Weight' })
+  await user.clear(weight)
+  await user.type(weight, '10{Escape}')
+  expect(card.getByRole('button', { name: 'Weight 5' })).toBeVisible()
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it('updates key availability when switching interface languages and falls back for an invalid locale', async () => {
+  const item = channel('prod')
+  item.channel_info = {
+    ...item.channel_info,
+    is_multi_key: true,
+    multi_key_size: 1201,
+    multi_key_status_list: { '0': 2 },
+  }
+  await renderChannelsPage(undefined, [item])
+  try {
+    for (const language of [
+      'zhCN',
+      'zhTW',
+      'en',
+      'ja',
+      'fr',
+      'ru',
+      'vi',
+      'invalid_locale',
+    ]) {
+      await act(async () => {
+        await i18n.changeLanguage(language)
+      })
+      const locale = toIntlLocale(language)
+      const count = `${formatNumber(1200, locale)}/${formatNumber(1201, locale)}`
+      expect(
+        screen.getByRole('button', { name: `Manage Keys ${count}` }).textContent
+      ).toBe(count)
+    }
+  } finally {
+    await act(async () => {
+      await i18n.changeLanguage('en')
+    })
+  }
 })

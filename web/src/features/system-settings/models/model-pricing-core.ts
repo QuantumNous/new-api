@@ -68,6 +68,9 @@ export type LaneKey =
   | 'audioOutput'
 
 export type ModelRatioData = {
+  // A provider edit must not materialize a default, including a zero-price
+  // visual-editor placeholder or a built-in expression.
+  providerPricesOnly?: boolean
   pluginBillingExpr?: Record<string, string>
   name: string
   price?: string

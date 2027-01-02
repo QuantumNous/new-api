@@ -17,8 +17,8 @@ type FundingSource interface {
 	Source() string
 	// PreConsume 从该资金来源预扣 amount 额度
 	PreConsume(amount int) error
-	// Settle 根据差额调整资金来源（正数补扣，负数退还）
-	Settle(delta int) error
+	// Settle 在同一事务内调整资金来源和令牌（正数补扣，负数退还）
+	Settle(delta int, token *model.SettlementToken) error
 	// Refund 退还所有预扣费
 	Refund() error
 }
@@ -55,14 +55,8 @@ func (w *WalletFunding) PreConsume(amount int) error {
 	return nil
 }
 
-func (w *WalletFunding) Settle(delta int) error {
-	if delta == 0 {
-		return nil
-	}
-	if delta > 0 {
-		return model.DecreaseUserQuota(w.userId, delta, false)
-	}
-	return model.IncreaseUserQuota(w.userId, -delta, false)
+func (w *WalletFunding) Settle(delta int, token *model.SettlementToken) error {
+	return model.SettleWalletQuota(w.userId, delta, token)
 }
 
 func (w *WalletFunding) Refund() error {
@@ -85,12 +79,13 @@ type SubscriptionFunding struct {
 	amount         int64 // 预扣的订阅额度（subConsume）
 	subscriptionId int
 	preConsumed    int64
-	settledDelta   int64
+	settlement     model.SubscriptionQuotaChange
 	// 以下字段在 PreConsume 成功后填充，供 RelayInfo 同步使用
-	AmountTotal     int64
-	AmountUsedAfter int64
-	PlanId          int
-	PlanTitle       string
+	AmountTotal      int64
+	AmountUsedBefore int64
+	AmountUsedAfter  int64
+	PlanId           int
+	PlanTitle        string
 }
 
 func (s *SubscriptionFunding) Source() string { return BillingSourceSubscription }
@@ -104,6 +99,7 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	s.subscriptionId = res.UserSubscriptionId
 	s.preConsumed = res.PreConsumed
 	s.AmountTotal = res.AmountTotal
+	s.AmountUsedBefore = res.AmountUsedBefore
 	s.AmountUsedAfter = res.AmountUsedAfter
 	// 获取订阅计划信息
 	if planInfo, err := model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId); err == nil && planInfo != nil {
@@ -113,16 +109,12 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	return nil
 }
 
-func (s *SubscriptionFunding) Settle(delta int) error {
-	if delta == 0 {
-		s.settledDelta = 0
-		return nil
-	}
-	applied, err := model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
+func (s *SubscriptionFunding) Settle(delta int, token *model.SettlementToken) error {
+	change, err := model.SettleSubscriptionQuota(s.subscriptionId, int64(delta), token)
 	if err != nil {
 		return err
 	}
-	s.settledDelta = applied
+	s.settlement = change
 	return nil
 }
 

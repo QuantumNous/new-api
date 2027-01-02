@@ -129,9 +129,10 @@ func GetOptions(c *gin.Context) {
 		Value: buildCompletionRatioMetaValue(optionValues),
 	})
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    options,
+		"success":         true,
+		"message":         "",
+		"data":            options,
+		"channel_monitor": operation_setting.ResolveMonitorSetting(),
 	})
 }
 

@@ -16,12 +16,80 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/jinzhu/copier"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestResponsesTokenCountMetaNoCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{"plain", `"hello"`},
+		{"escaped", `"a\nb\u4e2d"`},
+		{"empty", `[]`},
+		{"null", `null`},
+		{"mixed", `[{"role":"user","content":[
+            {"type":"input_text","text":"question"},
+            {"type":"input_image","image_url":"data:image/png;base64,AQID"},
+            {"type":"input_file","file_url":{"url":"https://example.com/report.pdf"}},
+            {"type":"input_image","image_url":{"url":"https://example.com/pic.png"}},
+            {"type":"input_file","file_url":"data:application/pdf;base64,AA=="}]},
+            {"role":"assistant","content":[{"type":"output_text","text":"answer"},{"type":"refusal","refusal":"no"}]}]`},
+		{"tools", `[{"type":"function_call","name":"lookup","arguments":"{\"a\":1}"},
+            {"type":"function_call_output","output":"done"},
+            {"type":"custom_tool_call","name":"edit","input":"patch"},
+            {"type":"custom_tool_call_output","output":[{"type":"input_text","text":"result"}]},
+            {"type":"local_shell_call_output","output":"ok"}]`},
+		{"unrecognized parts", `[{"content":[null,42,{"type":"input_text","text":false},{"type":"input_image","image_url":false}]}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limit := uint(17)
+			request := &dto.OpenAIResponsesRequest{Input: []byte(tc.input), MaxOutputTokens: &limit}
+			owned := request.GetTokenCountMeta()
+			parsed := request.ParseInput()
+			borrowed := request.GetTokenCountMetaNoCopy()
+			require.Equal(t, owned, borrowed)
+			assert.Equal(t, tc.input, string(request.Input))
+
+			attempt, err := common.DeepCopy(request)
+			require.NoError(t, err)
+			clear(attempt.Input)
+			assert.Equal(t, owned, borrowed)
+			assert.Equal(t, owned, request.GetTokenCountMetaNoCopy())
+
+			// After the last use of the borrowed metadata, only the two
+			// owning APIs must survive the caller reusing the input bytes.
+			clear(request.Input)
+			retry := &dto.OpenAIResponsesRequest{Input: []byte(tc.input), MaxOutputTokens: &limit}
+			assert.Equal(t, retry.GetTokenCountMeta(), owned)
+			assert.Equal(t, retry.ParseInput(), parsed)
+		})
+	}
+}
+
+func BenchmarkResponsesTokenCountMeta(b *testing.B) {
+	request := &dto.OpenAIResponsesRequest{Input: []byte(`[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", 16<<20) + `"}]}]`)}
+	for _, tc := range []struct {
+		name string
+		read func() *types.TokenCountMeta
+	}{
+		{"owned", request.GetTokenCountMeta},
+		{"borrowed", request.GetTokenCountMetaNoCopy},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(request.Input)))
+			for b.Loop() {
+				_ = tc.read()
+			}
+		})
+	}
+}
 
 func TestRequestDeepCopyResponses(t *testing.T) {
 	t.Run("nil source", func(t *testing.T) {

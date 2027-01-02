@@ -249,13 +249,7 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 		if selected >= 0 {
 			continue
 		}
-		if channel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeNewAPI {
-			if setting.BindsTaskPlugin(candidate.Meta.Key) {
-				selected = index
-			}
-			continue
-		}
-		if slices.Contains(candidate.Meta.ChannelTypes, channel.Type) {
+		if model.ChannelServesTaskPlugin(channel.Type, setting, candidate) {
 			selected = index
 		}
 	}
@@ -502,10 +496,11 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/") || strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
 		// Gemini API 路径处理: /v1beta/models/gemini-2.0-flash:generateContent
 		relayMode := relayconstant.RelayModeGemini
-		modelName := extractModelNameFromGeminiPath(c.Request.URL.Path)
-		if modelName != "" {
-			modelRequest.Model = modelName
+		_, modelName, _, ok := common.ParseGeminiModelActionURL(c.Request.URL)
+		if !ok {
+			return nil, false, errors.New("invalid Gemini model path")
 		}
+		modelRequest.Model = modelName
 		c.Set("relay_mode", relayMode)
 	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
 		req, err := getModelFromRequest(c)
@@ -523,7 +518,15 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = "text-moderation-stable"
 		}
 	}
-	if strings.HasSuffix(c.Request.URL.Path, "embeddings") {
+	if strings.HasPrefix(c.Request.URL.Path, "/v1/engines/") {
+		engineModel, ok := common.ParseEngineEmbeddingsModelURL(c.Request.URL)
+		if !ok {
+			return nil, false, errors.New("invalid engine model path")
+		}
+		if modelRequest.Model == "" {
+			modelRequest.Model = engineModel
+		}
+	} else if strings.HasSuffix(c.Request.URL.Path, "embeddings") {
 		if modelRequest.Model == "" {
 			modelRequest.Model = c.Param("model")
 		}
@@ -673,6 +676,9 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		}
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+	// An upstream that returns no request ID must not be logged with the
+	// previous channel's.
+	c.Set(common.UpstreamRequestIdKey, "")
 	common.SetContextKey(c, constant.ContextKeyChannelName, channel.Name)
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
@@ -708,9 +714,13 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, paramOverride)
 	common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, headerOverride)
-	if nil != channel.OpenAIOrganization && *channel.OpenAIOrganization != "" {
-		common.SetContextKey(c, constant.ContextKeyChannelOrganization, *channel.OpenAIOrganization)
+	// Always overwrite: retries reuse this context, and the previous channel's
+	// organization must not be sent with this channel's key.
+	organization := ""
+	if channel.OpenAIOrganization != nil {
+		organization = *channel.OpenAIOrganization
 	}
+	common.SetContextKey(c, constant.ContextKeyChannelOrganization, organization)
 	common.SetContextKey(c, constant.ContextKeyChannelAutoBan, channel.GetAutoBan())
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
@@ -752,32 +762,4 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		c.Set("bot_id", channel.Other)
 	}
 	return nil
-}
-
-// extractModelNameFromGeminiPath 从 Gemini API URL 路径中提取模型名
-// 输入格式: /v1beta/models/gemini-2.0-flash:generateContent
-// 输出: gemini-2.0-flash
-func extractModelNameFromGeminiPath(path string) string {
-	// 查找 "/models/" 的位置
-	modelsPrefix := "/models/"
-	modelsIndex := strings.Index(path, modelsPrefix)
-	if modelsIndex == -1 {
-		return ""
-	}
-
-	// 从 "/models/" 之后开始提取
-	startIndex := modelsIndex + len(modelsPrefix)
-	if startIndex >= len(path) {
-		return ""
-	}
-
-	// 查找 ":" 的位置，模型名在 ":" 之前
-	colonIndex := strings.Index(path[startIndex:], ":")
-	if colonIndex == -1 {
-		// 如果没有找到 ":"，返回从 "/models/" 到路径结尾的部分
-		return path[startIndex:]
-	}
-
-	// 返回模型名部分
-	return path[startIndex : startIndex+colonIndex]
 }

@@ -96,7 +96,7 @@ export function ModelPricingPanel(props: {
         {
           model_name: entry.model_name,
           expected_version: entry.version,
-          pricing: draft ? pricingFromDraft(draft) : {},
+          pricing: draft ? pricingFromDraft(draft, entry.configured) : {},
           reset,
         },
       ])
@@ -137,6 +137,12 @@ export function ModelPricingPanel(props: {
       : USD_PRICING_CURRENCY
   const current = pricingRow(entry.model_name, entry.effective)
   const currentLanes = createInitialLaneState(current)
+  const hasActiveTasks = entry.plugin_variants?.some(
+    (v) => v.channel_ids?.length
+  )
+  const priceOrigin = Object.keys(entry.configured).length
+    ? t('Stored configuration with effective defaults')
+    : t('Using built-in or default pricing')
   const details = buildPreviewRows(
     current,
     current.billingMode ?? 'per-token',
@@ -165,6 +171,7 @@ export function ModelPricingPanel(props: {
         editData={editData}
         usageSchema={entry.usage_schema}
         pluginVariants={entry.plugin_variants}
+        pricingEntry={entry}
         onDirtyChange={props.onDirtyChange}
         onSave={() => persist()}
         isSaving={save.isPending}
@@ -174,9 +181,7 @@ export function ModelPricingPanel(props: {
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='min-w-0 flex-1 break-words'>
                 <p className='text-muted-foreground text-xs'>
-                  {Object.keys(entry.configured).length
-                    ? t('Stored configuration with effective defaults')
-                    : t('Using built-in or default pricing')}
+                  {hasActiveTasks ? t('Task pricing') : priceOrigin}
                 </p>
               </div>
               <Button
@@ -188,48 +193,50 @@ export function ModelPricingPanel(props: {
                 {t('Restore default pricing')}
               </Button>
             </div>
-            <section
-              aria-label={t('Current Billing')}
-              className='space-y-3 border-b pb-3'
-            >
-              <h3 className='text-muted-foreground text-xs'>
-                {!effectivePricing.billing_usage_schema &&
-                entry.plugin_variants?.length ? (
-                  <>{t('Default price')} · </>
-                ) : null}
-                {t('Current Billing')}
-              </h3>
-              <div className='max-w-xs'>
-                <ModelPriceCell
-                  model={effectivePricing}
-                  options={{ tokenUnit: 'M' }}
-                  showExpression={false}
-                />
-              </div>
-              {isDynamicPricingModel(effectivePricing) ? (
-                <DynamicPricingBreakdown
-                  modelName={effectivePricing.model_name}
-                  compact
-                  billingExpr={effectivePricing.billing_expr}
-                  usageSchema={effectivePricing.billing_usage_schema}
-                />
-              ) : (
-                effectivePricing.quota_type === 0 &&
-                Number.isFinite(effectivePricing.model_ratio) && (
-                  <dl className='grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3'>
-                    {details.map((row) => (
-                      <div key={row.key}>
-                        <dt className='text-muted-foreground'>{row.label}</dt>
-                        <dd className='mt-1 font-mono tabular-nums'>
-                          {row.value}
-                          {row.unit !== 'none' && ' / 1M'}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                )
-              )}
-            </section>
+            {!hasActiveTasks && (
+              <section
+                aria-label={t('Current Billing')}
+                className='space-y-3 border-b pb-3'
+              >
+                <h3 className='text-muted-foreground text-xs'>
+                  {!effectivePricing.billing_usage_schema &&
+                  entry.plugin_variants?.length ? (
+                    <>{t('Default price')} · </>
+                  ) : null}
+                  {t('Current Billing')}
+                </h3>
+                <div className='max-w-xs'>
+                  <ModelPriceCell
+                    model={effectivePricing}
+                    options={{ tokenUnit: 'M' }}
+                    showExpression={false}
+                  />
+                </div>
+                {isDynamicPricingModel(effectivePricing) ? (
+                  <DynamicPricingBreakdown
+                    modelName={effectivePricing.model_name}
+                    compact
+                    billingExpr={effectivePricing.billing_expr}
+                    usageSchema={effectivePricing.billing_usage_schema}
+                  />
+                ) : (
+                  effectivePricing.quota_type === 0 &&
+                  Number.isFinite(effectivePricing.model_ratio) && (
+                    <dl className='grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3'>
+                      {details.map((row) => (
+                        <div key={row.key}>
+                          <dt className='text-muted-foreground'>{row.label}</dt>
+                          <dd className='mt-1 font-mono tabular-nums'>
+                            {row.value}
+                            {row.unit !== 'none' && ' / 1M'}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )
+                )}
+              </section>
+            )}
             {save.isError && (
               <div>
                 <p role='alert' className='text-destructive mb-2 text-sm'>

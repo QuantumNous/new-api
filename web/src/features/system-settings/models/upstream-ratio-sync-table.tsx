@@ -211,7 +211,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
     content = (
       <DataTableView
         table={table}
-        containerClassName='min-h-0 flex-1 rounded-md'
+        containerClassName='min-h-0 flex-1'
         tableContainerClassName='h-full min-h-0'
         tableHeaderClassName='[background-color:var(--table-header)]'
         tableBodyClassName='[&>tr]:h-14'

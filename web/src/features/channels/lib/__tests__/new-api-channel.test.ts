@@ -21,6 +21,7 @@ import { describe, expect, test } from 'vitest'
 import type { TaskPluginOption } from '../../api'
 import {
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_OPENCODE,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_OPTIONS,
@@ -151,6 +152,20 @@ describe.each([
       models: 'deepseek-v4-flash-vision-exp',
       key: 'EMPTY',
     })
+  })
+})
+
+describe('OpenCode channel', () => {
+  test('can be selected, discovers served models, and uses the OpenCode icon', () => {
+    expect(CHANNEL_TYPE_OPTIONS).toContainEqual({
+      value: CHANNEL_TYPE_OPENCODE,
+      label: 'OpenCode',
+    })
+    expect(MODEL_FETCHABLE_TYPES.has(CHANNEL_TYPE_OPENCODE)).toBe(true)
+    expect(getChannelTypeIcon(CHANNEL_TYPE_OPENCODE)).toBe('OpenCode')
+    expect(getChannelTypeConfig(CHANNEL_TYPE_OPENCODE).icon).toBe('OpenCode')
+    expect(getChannelTypeConfig(CHANNEL_TYPE_OPENCODE).name).toBe('OpenCode')
+    expect(getKeyPromptForType(CHANNEL_TYPE_OPENCODE)).toBe('OpenCode API Key')
   })
 })
 

@@ -43,9 +43,12 @@ type (
 	LoginField             = pluginkit.LoginField
 	LoginStep              = pluginkit.LoginStep
 	MediaInfo              = pluginkit.MediaInfo
+	MediaReader            = pluginkit.MediaReader
 	MediaSource            = pluginkit.MediaSource
 	MediaText              = pluginkit.MediaText
 	Meta                   = pluginkit.Meta
+	OIDCVerifier           = pluginkit.OIDCVerifier
+	OIDCVerifyRequest      = pluginkit.OIDCVerifyRequest
 	Options                = pluginkit.Options
 	ParamOverrideFunc      = pluginkit.ParamOverrideFunc
 	PrepareInput           = pluginkit.PrepareInput
@@ -101,6 +104,7 @@ const (
 	CapabilityDurationAuto   = pluginkit.CapabilityDurationAuto
 	CapabilityJSONClone      = pluginkit.CapabilityJSONClone
 	CapabilityJSONOrder      = pluginkit.CapabilityJSONOrder
+	CapabilityMediaRead      = pluginkit.CapabilityMediaRead
 	CapabilitySubmitSSEDelta = pluginkit.CapabilitySubmitSSEDelta
 	CredentialType           = pluginkit.CredentialType
 	DefaultCallTimeout       = pluginkit.DefaultCallTimeout
@@ -180,4 +184,5 @@ var (
 	ValidateServiceURL          = pluginkit.ValidateServiceURL
 	ValidateV1Meta              = pluginkit.ValidateV1Meta
 	WithFetcher                 = pluginkit.WithFetcher
+	WithOIDCVerifier            = pluginkit.WithOIDCVerifier
 )

@@ -114,6 +114,8 @@ type Engine struct {
 	now     func() time.Time
 	log     func(string)
 	module  *moejs.Module
+	// Set once at plugin load for plugins declaring media-read@1.
+	mediaReadHash string
 	// Fixed per-engine overrides from Options; 0 follows Host defaults.
 	concurrency int
 	maxParked   int
@@ -456,6 +458,7 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 	}
 	call.runtime, call.hook = instance.runtime, hook.Name()
 	call.fetcher, _ = ctx.Value(fetcherContextKey{}).(Fetcher)
+	call.oidcVerifier, _ = ctx.Value(oidcVerifierContextKey{}).(OIDCVerifier)
 	call.transform, _ = ctx.Value(transformContextKey{}).(*TransformContext)
 	instance.call = call
 	reusable := true
@@ -463,7 +466,9 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
 		instance.call = nil
-		if reusable {
+		// A module global may retain even a short media string. Never lend
+		// a runtime that read raw media to a later request or instance.
+		if reusable && call.mediaReadBytes == 0 {
 			// An idle pooled runtime must not keep this call's request
 			// data alive.
 			instance.runtime.ReleaseCallData()

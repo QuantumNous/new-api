@@ -60,13 +60,10 @@ func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIErro
 }
 
 func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	var err *types.NewAPIError
-	if strings.Contains(c.Request.URL.Path, "embed") {
-		err = relay.GeminiEmbeddingHandler(c, info)
-	} else {
-		err = relay.GeminiHelper(c, info)
+	if info.IsNativeGeminiEmbedding() {
+		return relay.GeminiEmbeddingHandler(c, info)
 	}
-	return err
+	return relay.GeminiHelper(c, info)
 }
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
@@ -103,11 +100,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			clientErr := newAPIError.ForClient()
+			clientErr.SetMessage(common.MessageWithRequestId(clientErr.Error(), requestId))
 			upstreamURLs := common.UpstreamAddresses(c)
 			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				helper.StreamErrorData(c, relayFormat, newAPIError)
+				helper.StreamErrorData(c, relayFormat, clientErr)
+				return
+			}
+			// Once speech has started, appending a JSON error would corrupt the audio.
+			if relayInfo != nil && relayInfo.RelayMode == relayconstant.RelayModeAudioSpeech && c.Writer.Written() {
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
@@ -115,15 +117,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
-				helper.WssError(c, ws, newAPIError.ToOpenAIError(upstreamURLs...))
+				helper.WssError(c, ws, clientErr.ToOpenAIError(upstreamURLs...))
 			case types.RelayFormatClaude:
-				c.JSON(newAPIError.StatusCode, gin.H{
+				c.JSON(clientErr.StatusCode, gin.H{
 					"type":  "error",
-					"error": newAPIError.ToClaudeError(upstreamURLs...),
+					"error": clientErr.ToClaudeError(upstreamURLs...),
 				})
 			default:
-				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": newAPIError.ToOpenAIError(upstreamURLs...),
+				c.JSON(clientErr.StatusCode, gin.H{
+					"error": clientErr.ToOpenAIError(upstreamURLs...),
 				})
 			}
 		}
@@ -198,8 +200,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// Adaptors adjust these for their own upstream; every attempt starts from
+	// what the client sent.
+	clientStream, clientURLPath, clientContentType := relayInfo.IsStream, relayInfo.RequestURLPath, c.Request.Header.Get("Content-Type")
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		relayInfo.IsStream = clientStream
+		relayInfo.RequestURLPath = clientURLPath
+		if c.Request.Header.Get("Content-Type") != clientContentType {
+			c.Request.Header.Set("Content-Type", clientContentType)
+		}
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
@@ -287,10 +297,16 @@ func CountClaudeTokens(c *gin.Context) {
 	info := relaycommon.GenRelayInfoClaude(c, request)
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
+		statusCode := http.StatusInternalServerError
+		errType := "api_error"
+		if service.IsMediaInputError(err) {
+			statusCode = http.StatusBadRequest
+			errType = "invalid_request_error"
+		}
+		c.JSON(statusCode, gin.H{
 			"type": "error",
 			"error": gin.H{
-				"type":    "api_error",
+				"type":    errType,
 				"message": common.MessageWithRequestId(common.PublicError(err).Error(), c.GetString(common.RequestIdKey)),
 			},
 		})
@@ -648,8 +664,6 @@ func executeTaskSubmissionWith(
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
-		relayInfo.RuntimeHeadersOverride = nil
-		relayInfo.UseRuntimeHeadersOverride = false
 
 		stage = "select_channel"
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
@@ -953,12 +967,30 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 	c.JSON(public.StatusCode, &public)
 }
 
-// taskSubmissionAPIError adapts a task error for the shared relay error paths.
-// TaskError.Error is nil for many local rejections, so fall back to the message.
+// taskSubmissionAPIError 将任务提交错误适配为共享 Relay 错误类型。
+// 若底层已携带 NewAPIError，直接保留其错误码、来源与重试/日志标记；
+// 其余本机拒绝保留为 ErrorTypeNewAPIError，避免被误归因为上游响应；
+// 传输层失败保留 ErrorCodeDoRequestFailed，其余上游失败走 ErrorCodeBadResponseStatusCode。
 func taskSubmissionAPIError(taskErr *taskdto.TaskError) *types.NewAPIError {
+	if taskErr == nil {
+		return nil
+	}
+	if apiErr, ok := errors.AsType[*types.NewAPIError](taskErr.Error); ok && apiErr != nil {
+		return apiErr
+	}
 	err := taskErr.Error
 	if err == nil {
 		err = errors.New(taskErr.Message)
+	}
+	if taskErr.LocalError {
+		code := types.ErrorCode(taskErr.Code)
+		if code == "" {
+			code = types.ErrorCodeInvalidRequest
+		}
+		return types.NewErrorWithStatusCode(err, code, taskErr.StatusCode)
+	}
+	if taskErr.Code == string(types.ErrorCodeDoRequestFailed) {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, taskErr.StatusCode)
 	}
 	return types.NewOpenAIError(err, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
 }
@@ -968,6 +1000,12 @@ func taskSubmissionAPIError(taskErr *taskdto.TaskError) *types.NewAPIError {
 func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int) service.PolicyDecision {
 	stop := service.PolicyDecision{Action: "stop", Source: "system"}
 	retry := service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"}
+	skipRetry := false
+	if taskErr != nil {
+		if apiErr, ok := errors.AsType[*types.NewAPIError](taskErr.Error); ok && !types.IsChannelError(apiErr) && types.IsSkipRetryError(apiErr) {
+			skipRetry = true
+		}
+	}
 	switch {
 	case taskErr == nil:
 		stop.Reason = "request_completed"
@@ -975,6 +1013,12 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int)
 		stop.Reason = "task_accepted"
 	case requestplugin.Stopped(taskErr):
 		stop.Reason, stop.Source = "local_rejection", "plugin"
+	case skipRetry:
+		if taskErr.LocalError {
+			stop.Reason = "local_rejection"
+		} else {
+			stop.Reason = "non_retryable_error"
+		}
 	case service.ShouldSkipRetryAfterChannelAffinityFailure(c):
 		stop.Reason, stop.Source = "strict_session", "session_rule"
 		if source := service.RequestPolicy(c).SessionModeSource; source != "" {

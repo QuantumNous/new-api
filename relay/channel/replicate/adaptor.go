@@ -96,9 +96,13 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	if modelName == "" {
 		modelName = ModelFlux11Pro
 	}
+	encodedModel, ok := common.EncodeModelPath(modelName)
+	if !ok {
+		return nil, errors.New("invalid upstream model name")
+	}
 	info.UpstreamModelName = modelName
 
-	info.RequestURLPath = fmt.Sprintf("/v1/models/%s/predictions", modelName)
+	info.RequestURLPath = fmt.Sprintf("/v1/models/%s/predictions", encodedModel)
 
 	inputPayload := make(map[string]any)
 	inputPayload["prompt"] = request.Prompt

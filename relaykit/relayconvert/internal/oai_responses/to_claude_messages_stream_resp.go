@@ -88,6 +88,14 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 	}
 
 	s.applyResponseMetadata(event.Response)
+	if event.IsFailure() {
+		s.done = true
+		message := strings.TrimSpace(event.Message)
+		if message == "" {
+			message = event.Type
+		}
+		return nil, s.Usage, fmt.Errorf("responses stream error: %s", message)
+	}
 	switch event.Type {
 	case responsesEventCreated:
 		return s.ensureMessageStart(estimatedInputTokens), s.Usage, nil
@@ -161,12 +169,6 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 	case responsesEventCompleted, responsesEventDone, responsesEventIncomplete:
 		responses, err := s.finish(event.Response, estimatedInputTokens)
 		return responses, s.Usage, err
-	case responsesEventFailed, responsesEventError:
-		message := strings.TrimSpace(event.Message)
-		if message == "" {
-			message = event.Type
-		}
-		return nil, s.Usage, fmt.Errorf("responses stream error: %s", message)
 	default:
 		return nil, s.Usage, nil
 	}

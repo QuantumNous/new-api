@@ -64,6 +64,7 @@ func init() {
 func StartSystemMonitor() {
 	go func() {
 		usage := newContainerUsage()
+		var hostCPU hostCPUUsage
 		var detector overloadDetector
 		for {
 			config := GetPerformanceMonitorConfig()
@@ -74,7 +75,7 @@ func StartSystemMonitor() {
 				continue
 			}
 
-			status := collectSystemStatus(usage)
+			status := collectSystemStatus(usage, &hostCPU)
 			detector.mark(&status, config)
 			latestSystemStatus.Store(status)
 
@@ -111,7 +112,33 @@ func exceedsThreshold(usage float64, threshold int) bool {
 	return threshold > 0 && int(usage) > threshold
 }
 
-func collectSystemStatus(usage *containerUsage) SystemStatus {
+// hostCPUUsage 记录上一次的宿主机 CPU 时间，用来计算区间内的使用率。
+// 不用 gopsutil 的 cpu.Percent：它把 iowait 算成占用，磁盘卡顿时 CPU 空闲也会被判成过载。
+type hostCPUUsage struct {
+	last    cpu.TimesStat
+	sampled bool
+}
+
+// update 返回距上次采样的 CPU 使用率（百分比）。iowait 是等磁盘时的空闲，不算占用；
+// steal 是被宿主机抢走的时间，本机用不上，仍算占用。首次采样只建立基线，ok=false。
+// Linux 的 user、nice 已包含 guest，不重复累加。
+func (u *hostCPUUsage) update(times cpu.TimesStat) (float64, bool) {
+	last, sampled := u.last, u.sampled
+	u.last, u.sampled = times, true
+	if !sampled {
+		return 0, false
+	}
+	busy := (times.User - last.User) + (times.Nice - last.Nice) + (times.System - last.System) +
+		(times.Irq - last.Irq) + (times.Softirq - last.Softirq) + (times.Steal - last.Steal)
+	// 内核的 iowait 计数可能小幅回退，按 0 处理。
+	idle := max(0, times.Idle-last.Idle) + max(0, times.Iowait-last.Iowait)
+	if busy <= 0 {
+		return 0, true
+	}
+	return busy / (busy + idle) * 100, true
+}
+
+func collectSystemStatus(usage *containerUsage, hostCPU *hostCPUUsage) SystemStatus {
 	now := time.Now()
 	status := SystemStatus{SampledAt: now}
 
@@ -119,8 +146,8 @@ func collectSystemStatus(usage *containerUsage) SystemStatus {
 	// 保持对未限制资源或被挂载为宿主 cgroup 的环境的兼容。
 	if saturation, ok := usage.cpuSaturation(now); ok {
 		status.CPUUsage = saturation
-	} else if percents, err := cpu.Percent(0, false); err == nil && len(percents) > 0 {
-		status.CPUUsage = percents[0]
+	} else if times, err := cpu.Times(false); err == nil && len(times) > 0 {
+		status.CPUUsage, _ = hostCPU.update(times[0])
 	}
 	if containerMemory, ok := usage.memoryUsage(); ok {
 		status.MemoryUsage = containerMemory

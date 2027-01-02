@@ -53,16 +53,12 @@ func PreviewModelPricing(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	preview, err := model.PreviewModelPricing(request.ModelName, request.Pricing)
+	preview, err := model.PreviewModelPricingEntry(request.ModelName, request.Pricing)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, model.ModelPricingDescription{
-		Effective:      preview,
-		CacheWriteMode: model.ResolveCacheWriteMode(request.ModelName, request.Pricing),
-		BillingDetails: model.ResolveLegacyBillingDetails(request.ModelName, preview, request.Pricing),
-	})
+	common.ApiSuccess(c, preview)
 }
 
 func UpdateModelPricingConfig(c *gin.Context) {

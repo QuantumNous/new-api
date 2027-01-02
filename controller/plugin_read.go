@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/providerplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -182,13 +183,21 @@ func pluginReadScope(pinned jsplugin.PinnedRoute, params map[string]string, grou
 			channelModels[name] = true
 		}
 		eligible := make(map[string]bool)
-		relay := dto.AdvancedCustomConfig{Routes: plugin.Meta.ChannelRelayRoutes(other.PluginRoutes)}
 		for _, ability := range abilities[channel.Id] {
 			if !slices.Contains(channelGroups, ability.Group) || !channelModels[ability.Model] {
 				continue
 			}
 			eligible[ability.Group] = true
-			if route.Source != "models" || !policy.allows(ability.Model) {
+			if route.Source != "models" {
+				continue
+			}
+			priced := policy.acceptUnsetPrice || helper.HasModelBillingConfig(ability.Model)
+			served, declared, known := model.ResolveTaskPluginModel(pinned.Generation, ability.Model, plugin.Meta.Models)
+			relay := dto.AdvancedCustomConfig{Routes: jsplugin.ModelRelayRoutes(plugin.Meta, other.PluginRoutes, ability.Model, declared)}
+			if task, _ := jsplugin.TaskModelBinding(plugin.Meta, declared); known && task && !policy.acceptUnsetPrice {
+				priced = (priced && len(relay.Routes) > 0) || model.ProviderTaskPriced(plugin, served, declared)
+			}
+			if !policy.allows(ability.Model, priced) {
 				continue
 			}
 			_, chat := relay.MatchPathForModel("/v1/chat/completions", ability.Model)

@@ -140,7 +140,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
       <span
         aria-hidden
         className={cn(
-          'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
+          'flex w-1 shrink-0 flex-col overflow-hidden rounded-xs',
           !showFirstToken && barColorMap[totalTimeVariant]
         )}
       >

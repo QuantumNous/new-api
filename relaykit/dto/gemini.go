@@ -20,6 +20,7 @@ type GeminiChatRequest struct {
 	ToolConfig         *ToolConfig                `json:"toolConfig,omitempty"`
 	SystemInstructions *GeminiChatContent         `json:"systemInstruction,omitempty"`
 	CachedContent      string                     `json:"cachedContent,omitempty"`
+	CacheControl       *GeminiCacheControl        `json:"cacheControl,omitempty"`
 	ContinuationToken  json.RawMessage            `json:"continuationToken,omitempty"`
 }
 
@@ -28,8 +29,9 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	type Alias GeminiChatRequest
 	var aux struct {
 		Alias
-		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
-		ContinuationTokenSnake json.RawMessage    `json:"continuation_token,omitempty"`
+		SystemInstructionSnake *GeminiChatContent  `json:"system_instruction,omitempty"`
+		CacheControlSnake      *GeminiCacheControl `json:"cache_control,omitempty"`
+		ContinuationTokenSnake json.RawMessage     `json:"continuation_token,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -41,11 +43,18 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	if aux.SystemInstructionSnake != nil {
 		r.SystemInstructions = aux.SystemInstructionSnake
 	}
+	if aux.CacheControlSnake != nil {
+		r.CacheControl = aux.CacheControlSnake
+	}
 	if aux.ContinuationTokenSnake != nil {
 		r.ContinuationToken = aux.ContinuationTokenSnake
 	}
 
 	return nil
+}
+
+type GeminiCacheControl struct {
+	Mode string `json:"mode"`
 }
 
 type ToolConfig struct {

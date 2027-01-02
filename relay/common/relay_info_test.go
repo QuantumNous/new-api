@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -344,8 +345,11 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	require.NoError(t, err)
 
 	info.SendResponseCount = 3
+	info.EnsureClaudeConvertInfo().Done = true
 	info.ClaudeToChatStreamState = claudeState
 	info.ChatToGeminiStreamState = geminiState
+	info.DisablePing = true
+	info.ParamOverrideAudit = []string{"attempt 1 override"}
 	info.LastError = types.NewError(assert.AnError, types.ErrorCodeBadResponseBody)
 	info.StreamStatus = NewStreamStatus()
 	info.StreamStatus.RecordError("attempt 1 soft error")
@@ -362,6 +366,8 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 	assert.Zero(t, info.SendResponseCount)
 	assert.Nil(t, info.ClaudeToChatStreamState)
 	assert.Nil(t, info.ChatToGeminiStreamState)
+	assert.True(t, info.DisablePing, "native Gemini clients cannot parse pings, whichever channel answers")
+	assert.Empty(t, info.ParamOverrideAudit)
 
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.HasErrors())
@@ -397,4 +403,192 @@ func TestInitChannelMetaResetsPerAttemptStreamStateAndPreservesRequestState(t *t
 
 func ptr[T any](value T) *T {
 	return &value
+}
+
+func TestClaudePromptCacheKeyOverride(t *testing.T) {
+	const rule = "context:claude_prompt_cache_key"
+	run := func(user int, header, metadata, key string, target types.RelayFormat, enabled bool, existing string) string {
+		t.Helper()
+		raw, err := common.Marshal(map[string]any{
+			"model": "gpt-5.4", "messages": []any{map[string]any{"role": "user", "content": "hello"}},
+			"metadata": map[string]any{"user_id": metadata}, "prompt_cache_key": key,
+		})
+		require.NoError(t, err)
+		var req dto.ClaudeRequest
+		require.NoError(t, common.Unmarshal(raw, &req))
+		info := &RelayInfo{
+			ChannelMeta: &ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: req.Model},
+			RelayFormat: types.RelayFormatClaude, Request: &req, UserId: user,
+			RequestHeaders: map[string]string{"X-Claude-Code-Session-Id": header},
+		}
+		if enabled {
+			info.ParamOverride = map[string]any{"operations": []any{map[string]any{
+				"mode": "sync_fields", "from": rule, "to": "json:prompt_cache_key",
+			}}}
+		}
+		request, err := common.DeepCopy(&req)
+		require.NoError(t, err)
+		converted, err := relayconvert.ConvertRequest(t.Context(), info, target, request)
+		require.NoError(t, err)
+		AppendRequestConversionFromRequest(info, converted.Value)
+		if existing != "" {
+			converted.Value.(*dto.GeneralOpenAIRequest).PromptCacheKey = existing
+		}
+		body, err := common.Marshal(converted.Value)
+		require.NoError(t, err)
+		out, err := ApplyParamOverrideWithRelayInfo(body, info)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, common.Unmarshal(out, &fields))
+		got, _ := fields["prompt_cache_key"].(string)
+		if got == "" {
+			assert.NotContains(t, fields, "prompt_cache_key")
+		}
+		assert.NotContains(t, fields, "prompt_cache_options")
+		assert.NotContains(t, fields, "cache_control")
+		assert.Empty(t, GetEffectiveHeaderOverride(info))
+		return got
+	}
+	const chat, responses types.RelayFormat = types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses
+	const session = `{"account_uuid":"a","session_id":"s-1"}`
+	got := run(37, "", "client@example.test", "", chat, true, "")
+	require.Regexp(t, "^[a-f0-9]{64}$", got)
+	assert.Equal(t, got, run(37, "", "client@example.test", "", responses, true, ""))
+	assert.NotEqual(t, got, run(38, "", "client@example.test", "", chat, true, ""))
+	assert.NotEqual(t, got, run(37, "", "another-client", "", chat, true, ""))
+	nested := run(37, "", session, "", responses, true, "")
+	require.NotEmpty(t, nested)
+	assert.Equal(t, nested, run(37, "s-1", "unrelated", "", chat, true, ""))
+	assert.NotEqual(t, nested, run(37, "s-2", session, "", chat, true, ""))
+	assert.Equal(t, "explicit", run(37, "s-2", session, "explicit", responses, true, ""))
+	assert.Equal(t, "outbound", run(37, "s-2", session, "explicit", chat, true, "outbound"))
+	assert.Empty(t, run(37, "s-2", session, "", chat, false, ""))
+	assert.Empty(t, run(37, "s-2", session, "explicit", types.RelayFormatClaude, true, ""))
+	for _, missing := range []string{"", "  ", `{"session_id":`, `{"session_id":""}`, `{"account_uuid":"a"}`} {
+		assert.Empty(t, run(37, "", missing, "", chat, true, ""))
+	}
+}
+
+func TestClaudePromptCacheRuleCannotReadArbitraryContextOrWriteHeaders(t *testing.T) {
+	for _, spec := range [][2]string{
+		{"context:user_id", "json:prompt_cache_key"},
+		{"context:claude_prompt_cache_key", "header:session_id"},
+		{"json:prompt_cache_key", "context:claude_prompt_cache_key"},
+	} {
+		_, err := ApplyParamOverride([]byte(`{}`), map[string]any{"operations": []any{
+			map[string]any{"mode": "sync_fields", "from": spec[0], "to": spec[1]},
+		}}, map[string]any{"user_id": 37})
+		require.Error(t, err)
+	}
+}
+
+func TestGenBaseRelayInfoRequestURLPathHasNoAuthority(t *testing.T) {
+	tests := []struct {
+		target string
+		want   string
+	}{
+		{"/v1/chat/completions?a=1&b=%2F", "/v1/chat/completions?a=1&b=%2F"},
+		{"/v1/chat/completions?", "/v1/chat/completions?"},
+		{"http://localhost/v1/chat/completions?a=1", "/v1/chat/completions?a=1"},
+		{"http://localhost/pg/chat/completions?a=1", "/v1/chat/completions?a=1"},
+		{"/%70g/chat/completions?a=1&b=%2F", "/v1/chat/completions?a=1&b=%2F"},
+		{"a.attacker.test://x/v1/chat/completions", "/v1/chat/completions"},
+		{"a.attacker.test:/v1/chat/completions", "/v1/chat/completions"},
+		{"a.attacker.test:@evil.test/v1/chat/completions", "/"},
+		{"//attacker.test/v1/chat/completions", "/attacker.test/v1/chat/completions"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			target, err := url.ParseRequestURI(tt.target)
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/", nil)
+			c.Request.URL = target
+
+			assert.Equal(t, tt.want, genBaseRelayInfo(c, nil).RequestURLPath)
+		})
+	}
+
+	t.Run("opaque_double_slash_and_nil_url", func(t *testing.T) {
+		assert.Equal(t, "/", common.RequestRelativeURL(nil))
+		assert.Equal(t, "/", common.RequestRelativeURL(&url.URL{Scheme: "a", Opaque: "//attacker.test/v1/chat/completions"}))
+		assert.Equal(t, "/v1/chat/completions", common.RequestRelativeURL(&url.URL{Scheme: "https", Host: "attacker.test", Path: "/v1/chat/completions", Fragment: "frag"}))
+	})
+}
+
+func TestGetFullRequestURLPreservesBaseHost(t *testing.T) {
+	tests := []struct {
+		name        string
+		baseURL     string
+		requestURL  string
+		channelType int
+		wantURL     string
+		wantHost    string
+	}{
+		{
+			name:        "standard_openai_path",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "/v1/chat/completions?stream=true",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com/v1/chat/completions?stream=true",
+			wantHost:    "api.openai.com",
+		},
+		{
+			name:        "non_leading_slash_scheme_cannot_hijack_host",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "a.attacker.test://x/v1/chat/completions",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com/a.attacker.test://x/v1/chat/completions",
+			wantHost:    "api.openai.com",
+		},
+		{
+			name:        "non_leading_slash_userinfo_cannot_hijack_host",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "@attacker.test/v1/chat/completions",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com/@attacker.test/v1/chat/completions",
+			wantHost:    "api.openai.com",
+		},
+		{
+			name:        "cloudflare_openai_strips_v1_prefix",
+			baseURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai",
+			requestURL:  "/v1/chat/completions",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai/chat/completions",
+			wantHost:    "gateway.ai.cloudflare.com",
+		},
+		{
+			name:        "cloudflare_openai_keeps_non_segment_v1beta_prefix",
+			baseURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai",
+			requestURL:  "/v1beta/models/gemini:generateContent",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://gateway.ai.cloudflare.com/v1/acct/gw/openai/v1beta/models/gemini:generateContent",
+			wantHost:    "gateway.ai.cloudflare.com",
+		},
+		{
+			name:        "cloudflare_openai_strips_v1_before_query_and_keeps_slash",
+			baseURL:     "https://gateway.ai.cloudflare.com",
+			requestURL:  "/v1?x=1",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://gateway.ai.cloudflare.com/?x=1",
+			wantHost:    "gateway.ai.cloudflare.com",
+		},
+		{
+			name:        "empty_request_path",
+			baseURL:     "https://api.openai.com",
+			requestURL:  "",
+			channelType: constant.ChannelTypeOpenAI,
+			wantURL:     "https://api.openai.com",
+			wantHost:    "api.openai.com",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GetFullRequestURL(tt.baseURL, tt.requestURL, tt.channelType)
+			assert.Equal(t, tt.wantURL, got)
+			parsed, err := url.Parse(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantHost, parsed.Host)
+		})
+	}
 }

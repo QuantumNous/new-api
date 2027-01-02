@@ -101,7 +101,9 @@ type ResponseStreamState struct {
 
 	specs              []ResponseConverterSpec
 	stepStates         []any
+	upstreamFailed     bool
 	usage              *dto.Usage
+	geminiUsage        *dto.Usage // Responses counters for display only, independent of the Chat stream's usage events.
 	diagnostics        []types.ConversionDiagnostic
 	pendingDiagnostics []types.ConversionDiagnostic
 	seenDiagnostics    map[conversionDiagnosticKey]struct{}
@@ -351,9 +353,19 @@ func ConvertStreamResponseChunk(c context.Context, info convmeta.Meta, state *Re
 
 	values, usage, err := executeResponseStreamSteps(c, info, state, []any{response}, 0)
 	if err != nil {
+		if from == types.RelayFormatOpenAIResponses {
+			event, _ := asOAIResponsesStreamResponse(response)
+			state.upstreamFailed = event.IsFailure()
+		}
 		return nil, err
 	}
 	state.rememberUsage(usage)
+	if state.Converter == ConverterOpenAIResponsesToGemini {
+		event, _ := asOAIResponsesStreamResponse(response)
+		if event != nil && event.Response != nil && event.Response.Usage != nil {
+			state.rememberGeminiUsage(event.Response.Usage)
+		}
+	}
 	return responseStreamResults(state, values, usage, state.takeDiagnostics(len(values) > 0)), nil
 }
 
@@ -364,7 +376,9 @@ func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *Respon
 	if info == nil && state.fallbackInfo != nil {
 		info = state.fallbackInfo
 	}
-	if state.From == state.To {
+	// A later step (e.g. Chat to Gemini) may still have pending tools.
+	// Never flush those as successful output after upstream failure.
+	if state.From == state.To || state.upstreamFailed {
 		return nil, nil
 	}
 
@@ -424,6 +438,12 @@ func (s *ResponseStreamState) Usage() *dto.Usage {
 func (s *ResponseStreamState) SetUsage(usage *dto.Usage) {
 	if s == nil || usage == nil {
 		return
+	}
+	// A stream with only an early input count can still need the host's
+	// completion estimate. Keep the existing usage event and its wire shape.
+	if s.geminiUsage != nil {
+		usage = dto.MergeUsageNonZero(nil, usage)
+		dto.MergeUsageNonZero(usage, s.geminiUsage)
 	}
 	s.usage = usage
 	for _, state := range s.stepStates {
@@ -549,6 +569,12 @@ func executeStatelessStreamResponseSpec(c context.Context, info convmeta.Meta, f
 	var usage *dto.Usage
 	resultSteps := make([]ResponseStep, 0, len(steps))
 	for _, step := range steps {
+		// Skip downstream converters for suppressed events. Preserve the
+		// concrete result type (including nil slices) of a completed route.
+		if isNilResponse(current) {
+			current = nil
+			break
+		}
 		if step.ConvertStream == nil {
 			return nil, fmt.Errorf("response converter %q has no stream implementation", step.ID)
 		}
@@ -586,6 +612,11 @@ func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFo
 	for i, step := range steps {
 		if step.NewStreamState != nil {
 			stepStates[i] = step.NewStreamState(options)
+			if gemini, ok := stepStates[i].(*oaichat.ChatToGeminiStreamState); ok {
+				// Claude owns the tool block boundaries. Its Chat step validates
+				// them and emits tool_calls only for a confirmed invocation.
+				gemini.RequireToolFinish = from == types.RelayFormatClaude
+			}
 		}
 		resultSteps = append(resultSteps, ResponseStep{
 			Converter: step.ID,
@@ -613,12 +644,13 @@ func executeResponseStreamSteps(c context.Context, info convmeta.Meta, state *Re
 		for _, value := range current {
 			prepareResponseStreamInfo(info, spec)
 			stepValues, stepUsage, err := executeResponseStreamStep(c, info, spec, state.stepStates[i], value)
-			if err != nil {
-				return nil, nil, err
-			}
+			// A failed terminal event can still carry the provider's final usage.
 			if stepUsage != nil {
 				usage = stepUsage
 				state.rememberUsage(stepUsage)
+			}
+			if err != nil {
+				return nil, usage, err
 			}
 			next = append(next, stepValues...)
 		}
@@ -703,12 +735,46 @@ func (s *ResponseStreamState) takeDiagnostics(hasOutput bool) []types.Conversion
 	return diagnostics
 }
 
+// Responses can report input before the terminal event. Feeding these snapshots
+// to the intermediate Chat converter would change when it emits a usage chunk.
+func (s *ResponseStreamState) rememberGeminiUsage(src *dto.Usage) {
+	s.geminiUsage = dto.MergeUsageNonZero(s.geminiUsage, &dto.Usage{
+		PromptTokens:     src.InputTokens,
+		CompletionTokens: src.OutputTokens,
+		TotalTokens:      src.TotalTokens,
+	})
+	if src.InputTokensDetails != nil {
+		s.geminiUsage.PromptTokensDetails.CachedTokens = src.InputTokensDetails.CachedTokens
+	}
+	if src.OutputTokensDetails != nil {
+		s.geminiUsage.CompletionTokenDetails.ReasoningTokens = src.OutputTokensDetails.ReasoningTokens
+	}
+}
+
+// Responses includes reasoning in output_tokens. Gemini counts it separately.
+func applyGeminiFinishUsage(chunk *dto.GeminiChatResponse, u *dto.Usage) {
+	if len(chunk.Candidates) == 0 || chunk.Candidates[0].FinishReason == nil {
+		return
+	}
+	m := &chunk.UsageMetadata
+	if u.PromptTokens > 0 {
+		m.PromptTokenCount = u.PromptTokens
+	}
+	m.ThoughtsTokenCount = min(u.CompletionTokens, max(0, u.CompletionTokenDetails.ReasoningTokens))
+	m.CandidatesTokenCount = u.CompletionTokens - m.ThoughtsTokenCount
+	m.CachedContentTokenCount = u.PromptTokensDetails.CachedTokens
+	m.TotalTokenCount = max(u.TotalTokens, m.PromptTokenCount+u.CompletionTokens)
+}
+
 func responseStreamResults(state *ResponseStreamState, values []any, usage *dto.Usage, diagnostics []types.ConversionDiagnostic) []ResponseResult {
 	if state == nil || len(values) == 0 {
 		return nil
 	}
 	results := make([]ResponseResult, 0, len(values))
 	for index, value := range values {
+		if chunk, ok := value.(*dto.GeminiChatResponse); ok && state.geminiUsage != nil {
+			applyGeminiFinishUsage(chunk, state.geminiUsage)
+		}
 		var resultDiagnostics []types.ConversionDiagnostic
 		if index == 0 {
 			resultDiagnostics = append(resultDiagnostics, diagnostics...)
@@ -986,7 +1052,7 @@ func convertOAIResponsesStreamResponseToOAIChat(_ context.Context, _ convmeta.Me
 	}
 	chunks, err := ResponsesStreamEventToChatChunks(responsesResponse, streamState)
 	if err != nil {
-		return nil, nil, err
+		return nil, streamState.Usage, err
 	}
 	return streamValuesFromAny(chunks), streamState.Usage, nil
 }

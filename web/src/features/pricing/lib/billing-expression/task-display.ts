@@ -45,6 +45,9 @@ function taskDisplayCondition(
   if (node.kind === 'literal' && typeof node.value === 'boolean') {
     return node.value
   }
+  if (node.kind === 'call' && node.name === 'holiday') {
+    return context.source.slice(node.start, node.end)
+  }
   if (node.kind === 'unary' && node.operator === '!') {
     const value = taskDisplayCondition(node.operand, context)
     if (value === null) return null

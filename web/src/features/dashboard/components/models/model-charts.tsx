@@ -16,154 +16,154 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { VChart } from '@visactor/react-vchart'
-import { PieChart as PieChartIcon } from 'lucide-react'
-import { useEffect, useMemo, useState, useRef } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge } from '@/components/ui/icon-badge'
-import { useThemeCustomization } from '@/context/theme-customization-provider'
-import { useTheme } from '@/context/theme-provider'
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { Skeleton } from '@/components/ui/skeleton'
+import { getUserQuotaDates } from '@/features/dashboard/api'
+import { DEFAULT_TIME_GRANULARITY } from '@/features/dashboard/constants'
 import {
-  DEFAULT_TIME_GRANULARITY,
-  MODEL_ANALYTICS_CHART_OPTIONS,
-} from '@/features/dashboard/constants'
-import { processChartData } from '@/features/dashboard/lib'
+  buildQueryParams,
+  dashboardTimeRange,
+  getDefaultDays,
+  processChartData,
+} from '@/features/dashboard/lib'
+import { aggregateUsage } from '@/features/dashboard/lib/charts'
 import type {
-  ModelAnalyticsChartTab,
-  QuotaDataItem,
+  AnalyticsMetric,
+  DashboardChartPreferences,
+  DashboardFilters,
 } from '@/features/dashboard/types'
+import { toIntlLocale } from '@/i18n/languages'
+import { ROLE } from '@/lib/roles'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import { useThemeColor } from '@/lib/theme-color'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
-import type { TimeGranularity } from '@/lib/time'
-import { VCHART_OPTION } from '@/lib/vchart'
+import { useAuthStore } from '@/stores/auth-store'
 
-let themeManagerPromise: Promise<
-  (typeof import('@visactor/vchart'))['ThemeManager']
-> | null = null
+import { CacheRateCharts } from '../ui/cache-rate-charts'
+import { UsageBreakdown } from '../ui/usage-breakdown'
+import { ConsumptionDistributionChart } from './consumption-distribution-chart'
+import { LogStatCards } from './log-stat-cards'
 
-type ChartSpecKey = 'spec_model_line' | 'spec_pie' | 'spec_rank_bar'
-
-const CHART_SPEC_KEYS: Record<ModelAnalyticsChartTab, ChartSpecKey> = {
-  trend: 'spec_model_line',
-  proportion: 'spec_pie',
-  top: 'spec_rank_bar',
-}
-
-interface ModelChartsProps {
-  data: QuotaDataItem[]
-  loading?: boolean
-  timeGranularity?: TimeGranularity
-  defaultChartTab?: ModelAnalyticsChartTab
-}
-
-export function ModelCharts(props: ModelChartsProps) {
-  const { t } = useTranslation()
-  const { resolvedTheme } = useTheme()
-  const { customization } = useThemeCustomization()
-  const chartRadius = useThemeRadiusPx(
-    '--radius-md',
-    `${customization.preset}:${customization.radius}`
+export function ModelCharts(props: {
+  filters: DashboardFilters
+  preferences: DashboardChartPreferences
+}) {
+  const { t, i18n } = useTranslation()
+  const labelColor = useThemeColor('--foreground')
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((state) => state.auth.user)
+  const admin = (user?.role ?? 0) >= ROLE.ADMIN
+  const radius = useThemeRadiusPx('--radius-md')
+  const [metric, setMetric] = useState<AnalyticsMetric>('requests')
+  const granularity = props.filters.time_granularity ?? DEFAULT_TIME_GRANULARITY
+  const range = useMemo(
+    () => dashboardTimeRange(getDefaultDays(granularity), props.filters),
+    [granularity, props.filters]
   )
-  const [activeTab, setActiveTab] = useState<ModelAnalyticsChartTab>(
-    props.defaultChartTab ?? 'trend'
-  )
-  const [themeReady, setThemeReady] = useState(false)
-  const themeManagerRef = useRef<
-    (typeof import('@visactor/vchart'))['ThemeManager'] | null
-  >(null)
-  const timeGranularity = props.timeGranularity ?? DEFAULT_TIME_GRANULARITY
-
-  useEffect(() => {
-    if (props.defaultChartTab) setActiveTab(props.defaultChartTab)
-  }, [props.defaultChartTab])
-
-  useEffect(() => {
-    const updateTheme = async () => {
-      setThemeReady(false)
-
-      if (!themeManagerPromise) {
-        themeManagerPromise = import('@visactor/vchart').then(
-          (m) => m.ThemeManager
+  const username = admin ? props.filters.username : undefined
+  const query = useQuery({
+    queryKey: ['dashboard', 'models', user?.id, admin, username, range],
+    queryFn: async () =>
+      requireServerSuccess(
+        await getUserQuotaDates(
+          buildQueryParams(range, { time_granularity: granularity, username }),
+          admin
         )
-      }
-
-      const ThemeManager = await themeManagerPromise
-      themeManagerRef.current = ThemeManager
-      ThemeManager.setCurrentTheme(resolvedTheme === 'dark' ? 'dark' : 'light')
-      setThemeReady(true)
-    }
-
-    updateTheme()
-  }, [resolvedTheme])
-
-  const chartData = useMemo(
-    () =>
-      processChartData(
-        props.loading ? [] : props.data,
-        timeGranularity,
+      ).data,
+    staleTime: 60_000,
+  })
+  const charts = useMemo(() => {
+    if (metric === 'cacheRate') {
+      return aggregateUsage(
+        query.data ?? [],
+        'model_name',
+        granularity,
+        metric,
         t,
-        chartRadius
-      ),
-    [props.data, props.loading, timeGranularity, t, chartRadius]
-  )
+        range
+      )
+    }
+    return processChartData(query.data ?? [], granularity, t, radius, {
+      range,
+      metric,
+      locale,
+      labelColor,
+    })
+  }, [query.data, granularity, t, radius, range, metric, locale, labelColor])
 
-  const spec = chartData[CHART_SPEC_KEYS[activeTab]]
-  const specType = typeof spec?.type === 'string' ? spec.type : activeTab
-  const chartKey = [
-    activeTab,
-    specType,
-    props.loading ? 'loading' : 'ready',
-    props.data.length,
-    resolvedTheme,
-    customization.preset,
-  ].join('-')
-
+  if (query.isLoading) {
+    return (
+      <Skeleton
+        aria-busy
+        className='h-96 w-full rounded-[min(1.5rem,var(--radius)*2.5)]'
+      />
+    )
+  }
+  if (query.isError) {
+    return (
+      <ErrorState
+        title={t('Failed to query statistics')}
+        description={query.error.message}
+        onRetry={() => void query.refetch()}
+      />
+    )
+  }
+  const scope = admin ? username || t('All users') : t('Personal')
+  let chart
+  if ('timeline' in charts) {
+    chart = <CacheRateCharts data={charts} dimension='model' limit={10} />
+  } else if (metric !== 'cacheRate' && charts.totals[metric] > 0) {
+    chart = (
+      <ConsumptionDistributionChart
+        key={
+          props.preferences.modelAnalyticsChart +
+          props.preferences.consumptionDistributionChart
+        }
+        charts={charts}
+        preferences={props.preferences}
+        metric={metric}
+      />
+    )
+  } else {
+    chart = (
+      <EmptyState
+        bordered
+        className='min-h-32 rounded-[min(1.5rem,var(--radius)*2.5)] p-4'
+        title={t('No data available')}
+        description={
+          metric === 'cacheRead' || metric === 'cacheWrite'
+            ? t(
+                'Cache usage is recorded only after the upgrade; historical data is not backfilled.'
+              )
+            : undefined
+        }
+      />
+    )
+  }
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='flex w-full flex-col gap-1.5 border-b px-3 py-2 sm:gap-3 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
-        <div className='flex items-center gap-2'>
-          <IconBadge tone='chart-4' size='sm'>
-            <PieChartIcon />
-          </IconBadge>
-          <div className='text-sm font-semibold'>
-            {t('Model Call Analytics')}
-          </div>
-          <span className='text-muted-foreground text-xs'>
-            {t('Total:')} {chartData.totalCountDisplay}
-          </span>
-        </div>
-
-        <div className='bg-muted/60 inline-flex h-7 w-full overflow-x-auto rounded-lg border p-0.5 sm:h-8 sm:w-auto'>
-          {MODEL_ANALYTICS_CHART_OPTIONS.map((tab) => (
-            <button
-              key={tab.value}
-              type='button'
-              onClick={() => setActiveTab(tab.value)}
-              className={`shrink-0 rounded-md px-3 text-xs font-medium transition-colors ${
-                activeTab === tab.value
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t(tab.labelKey)}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-        {themeReady && spec && (
-          <VChart
-            key={chartKey}
-            spec={{
-              ...spec,
-              theme: resolvedTheme === 'dark' ? 'dark' : 'light',
-              background: 'transparent',
-            }}
-            option={VCHART_OPTION}
-          />
-        )}
-      </div>
+    <div className='space-y-3'>
+      <LogStatCards
+        totals={charts.totals}
+        range={range}
+        scope={scope}
+        granularity={granularity}
+        metric={metric}
+        onMetricChange={setMetric}
+      />
+      {chart}
+      {charts.rows.length > 0 && (
+        <UsageBreakdown
+          dimension='model'
+          rows={charts.rows}
+          totals={charts.totals}
+          metric={metric}
+        />
+      )}
     </div>
   )
 }

@@ -51,6 +51,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
 import {
   formatLatency,
+  formatSummaryTtft,
   formatThroughput,
   formatUptimePct,
   getSuccessRateTextClass,
@@ -140,6 +141,11 @@ function DynamicPriceEntryLabel(props: { entry: DynamicPriceEntry }) {
 
 function UnconfiguredTaskPricingNotice(props: { model: PricingModel }) {
   const { t, i18n } = useTranslation()
+  if (props.model.price_unavailable) {
+    return (
+      <p className='text-muted-foreground text-sm'>{t('No available price')}</p>
+    )
+  }
   const numberFields = getTaskNumberFields(props.model.billing_usage_schema)
   const enumFields = getTaskEnumFields(props.model.billing_usage_schema)
 
@@ -285,7 +291,7 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
   const avgLatency = summary?.avg_latency_ms ?? 0
 
   return (
-    <div className='bg-muted/20 grid overflow-hidden rounded-lg border sm:grid-cols-3 sm:divide-x'>
+    <div className='bg-muted/20 grid grid-cols-2 overflow-hidden rounded-lg border sm:grid-cols-4 sm:divide-x'>
       <OverviewMetric
         icon={Timer}
         label='TPS'
@@ -295,6 +301,11 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
         icon={Timer}
         label={t('Average latency')}
         value={formatLatency(avgLatency)}
+      />
+      <OverviewMetric
+        icon={Timer}
+        label={t('Average TTFT')}
+        value={formatSummaryTtft(summary?.avg_ttft_ms)}
       />
       <OverviewMetric
         icon={HeartPulse}
@@ -1016,6 +1027,7 @@ const ORDINARY_PRICING_TAB = '__model__'
 
 function GroupPricingSection(props: GroupPricingSectionProps) {
   const { t } = useTranslation()
+  if (props.model.price_unavailable) return null
   const variants = props.model.billing_plugin_variants
   if (!variants?.length) {
     return <ProviderGroupPricingSection {...props} />

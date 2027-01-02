@@ -118,6 +118,26 @@ func TestRegistryDecodesAndValidatesUsageSchema(t *testing.T) {
 			expectedError: "unit must be second, count, token, or credit",
 		},
 		{
+			name:          "track duration limit does not relax counts",
+			declaration:   `{type: "number", unit: "count", maxSeconds: 43200}`,
+			expectedError: "maxSeconds requires a number field with second unit",
+		},
+		{
+			name:          "zero duration limit",
+			declaration:   `{type: "number", unit: "second", maxSeconds: 0}`,
+			expectedError: "maxSeconds must be positive",
+		},
+		{
+			name:          "fractional duration limit",
+			declaration:   `{type: "number", unit: "second", maxSeconds: 1.5}`,
+			expectedError: "maxSeconds must be an integer",
+		},
+		{
+			name:          "duration limit exceeds aggregate bound",
+			declaration:   `{type: "number", unit: "second", maxSeconds: 5529601}`,
+			expectedError: "maxSeconds must be between",
+		},
+		{
 			name:          "boolean cannot mix unit",
 			declaration:   `{type: "boolean", unit: "second"}`,
 			expectedError: "cannot combine boolean with unit",
@@ -315,6 +335,16 @@ func TestRegistryValidatesUsageExamples(t *testing.T) {
 			require.ErrorContains(t, err, testCase.expectedError)
 		})
 	}
+
+	t.Run("long recording examples respect their field limit", func(t *testing.T) {
+		schema := `usageSchema: {seconds: {type:"number", unit:"second", maxSeconds:43200}},`
+		_, err := CompilePlugin(routingTestPluginSource("speech", 0, `["model"]`,
+			schema+`usageExamples:[{label:"12h", facts:{seconds:43200}}],`, ""), Options{})
+		require.NoError(t, err)
+		_, err = CompilePlugin(routingTestPluginSource("speech", 0, `["model"]`,
+			schema+`usageExamples:[{label:"too long", facts:{seconds:43201}}],`, ""), Options{})
+		require.ErrorContains(t, err, "exceeds the host limit")
+	})
 
 	t.Run("accepts a complete token example vector", func(t *testing.T) {
 		plugin, err := CompilePlugin(
@@ -831,6 +861,9 @@ func TestScopeManifestField(t *testing.T) {
 	}{
 		"models and channel types":   {manifest: `, scope: {models: ["gpt-4o", "claude"], channelTypes: [1, 14]}`, exports: ingress, scope: &TransformScope{Models: []string{"gpt-4o", "claude"}, ChannelTypes: []int{1, 14}}},
 		"models alone":               {manifest: `, scope: {models: ["gpt-4o"]}`, exports: ingress, scope: &TransformScope{Models: []string{"gpt-4o"}}},
+		"mixed model rules":          {manifest: `, scope: {models: ["claude", "re:^gpt-", "re:(?i)^vendor/[a-z]{2,4}$"]}`, exports: ingress, scope: &TransformScope{Models: []string{"claude", "re:^gpt-", "re:(?i)^vendor/[a-z]{2,4}$"}}},
+		"empty expression":           {manifest: `, scope: {models: ["re:"]}`, exports: ingress, message: "scope.models has an invalid model regex"},
+		"invalid expression":         {manifest: `, scope: {models: ["claude", "re:["], channelTypes: [1]}`, exports: ingress, message: "scope.models has an invalid model regex"},
 		"channel types alone":        {manifest: `, scope: {channelTypes: [3]}`, exports: ingress, scope: &TransformScope{ChannelTypes: []int{3}}},
 		"not declared":               {exports: ingress},
 		"every request":              {manifest: `, scope: {}`, exports: ingress, message: "plugin meta scope must list at least one model or channel type"},

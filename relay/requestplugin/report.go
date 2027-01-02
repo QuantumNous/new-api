@@ -323,6 +323,7 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 
 // newReportError is the error a client received, as the record shows it.
 func newReportError(format types.RelayFormat, apiErr *types.NewAPIError, upstreamURLs []string) *reportError {
+	apiErr = apiErr.ForClient()
 	reported := &reportError{Status: apiErr.StatusCode, Code: apiErr.GetErrorCode()}
 	if format == types.RelayFormatClaude {
 		claudeErr := apiErr.ToClaudeError(upstreamURLs...)
@@ -348,7 +349,7 @@ func (job *reportJob) run() {
 	} else {
 		record.RequestPlugins = relaycommon.CapRequestPluginRecord(record.RequestPlugins)
 	}
-	if job.body != nil && gjson.ValidBytes(job.body) {
+	if job.body != nil && common.Valid(job.body) {
 		view, media := scanMedia(job.body)
 		record.Request.Body = view
 		for index, item := range media {

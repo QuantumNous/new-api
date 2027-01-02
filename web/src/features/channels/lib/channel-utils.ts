@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { formatCurrencyFromUSD, formatQuotaWithCurrency } from '@/lib/currency'
-import { formatTimestampToDate } from '@/lib/format'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
 import {
   CHANNEL_STATUS_CONFIG,
@@ -56,6 +56,7 @@ export function getChannelTypeIcon(type: number): string {
     60: 'NewAPI', // New API
     62: 'Vllm', // vLLM
     63: 'SGLang', // SGLang
+    64: 'OpenCode', // OpenCode
     3: 'Azure', // Azure
 
     // Anthropic
@@ -161,6 +162,18 @@ export function isChannelEnabled(channel: Channel): boolean {
  */
 export function isMultiKeyChannel(channel: Channel): boolean {
   return channel.channel_info?.is_multi_key || false
+}
+
+export function getMultiKeyAvailability(
+  channel: Channel,
+  locale: Intl.LocalesArgument
+): string | null {
+  const total = channel.channel_info?.multi_key_size ?? 0
+  if (!isMultiKeyChannel(channel) || total <= 0) return null
+  const disabled = Object.keys(
+    channel.channel_info.multi_key_status_list ?? {}
+  ).length
+  return `${formatNumber(Math.max(0, total - disabled), locale)}/${formatNumber(total, locale)}`
 }
 
 // ============================================================================

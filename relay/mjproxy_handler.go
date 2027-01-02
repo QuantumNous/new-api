@@ -226,9 +226,9 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			Description: "quota_not_enough",
 		}
 	}
-	requestURL := getMjRequestPath(c.Request.URL.String())
+	requestURL := getMjRequestPath(common.RequestRelativeURL(c.Request.URL))
 	baseURL := c.GetString("base_url")
-	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
+	fullRequestURL := common.JoinBaseURLAndRequestPath(baseURL, requestURL)
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, info.UsingGroup)
 	mjResp, _, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
 	accepted := service.RecordMidjourneyPolicyResponse(c, mjResp, err)
@@ -326,8 +326,8 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 	c.Set("channel_id", originTask.ChannelId)
 	c.Request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", channel.Key))
 
-	requestURL := getMjRequestPath(c.Request.URL.String())
-	fullRequestURL := fmt.Sprintf("%s%s", channel.GetBaseURL(), requestURL)
+	requestURL := getMjRequestPath(common.RequestRelativeURL(c.Request.URL))
+	fullRequestURL := common.JoinBaseURLAndRequestPath(channel.GetBaseURL(), requestURL)
 	midjResponseWithStatus, _, err := service.DoMidjourneyHttpRequest(c, time.Second*30, fullRequestURL)
 	if err != nil {
 		return &midjResponseWithStatus.Response
@@ -517,13 +517,13 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	}
 
 	//baseURL := common.ChannelBaseURLs[channelType]
-	requestURL := getMjRequestPath(c.Request.URL.String())
+	requestURL := getMjRequestPath(common.RequestRelativeURL(c.Request.URL))
 
 	baseURL := c.GetString("base_url")
 
 	//midjRequest.NotifyHook = "http://127.0.0.1:3000/mj/notify"
 
-	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
+	fullRequestURL := common.JoinBaseURLAndRequestPath(baseURL, requestURL)
 
 	modelName := service.CovertMjpActionToModelName(midjRequest.Action)
 
@@ -700,14 +700,15 @@ type taskChangeParams struct {
 	Index  int
 }
 
-func getMjRequestPath(path string) string {
-	requestURL := path
-	if strings.Contains(requestURL, "/mj-") {
-		urls := strings.Split(requestURL, "/mj/")
-		if len(urls) < 2 {
-			return requestURL
+func getMjRequestPath(rawTarget string) string {
+	path, query, hasQuery := strings.Cut(rawTarget, "?")
+	if strings.Contains(path, "/mj-") {
+		if _, after, ok := strings.Cut(path, "/mj/"); ok {
+			path = "/mj/" + after
 		}
-		requestURL = "/mj/" + urls[1]
 	}
-	return requestURL
+	if hasQuery {
+		return path + "?" + query
+	}
+	return path
 }

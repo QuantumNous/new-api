@@ -33,6 +33,8 @@ interface TimestampCellProps {
   format?: 'relative' | 'absolute'
   locale?: string
   justNowLabel: string
+  /** Use a domain-specific relative label while retaining the exact time tooltip. */
+  relativeText?: string
   className?: string
 }
 
@@ -56,12 +58,14 @@ export function TimestampCell(props: TimestampCellProps) {
 
   const now = props.now ?? Date.now()
   const isJustNow = timestampMs <= now && now - timestampMs < 60_000
-  const relativeTime = isJustNow
-    ? props.justNowLabel
-    : formatTimestampRelative(props.timestamp, 'seconds', props.locale)
-  const [relativePrefix, relativeNumber, relativeSuffix] = relativeTime.split(
-    /(\p{Number}+(?:[.,\u00a0\u202f]\p{Number}+)*)/u
-  )
+  const relativeTime =
+    props.relativeText ??
+    (isJustNow
+      ? props.justNowLabel
+      : formatTimestampRelative(props.timestamp, 'seconds', props.locale))
+  const [relativePrefix, relativeNumber, relativeSuffix] = props.relativeText
+    ? [props.relativeText]
+    : relativeTime.split(/(\p{Number}+(?:[.,\u00a0\u202f]\p{Number}+)*)/u)
 
   return (
     <Tooltip>

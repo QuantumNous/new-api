@@ -31,6 +31,7 @@ import {
   createServerError,
   getServerErrorMessageKey,
 } from '@/lib/server-error-message'
+import { resolveThemeRadiusPx } from '@/lib/theme-radius'
 
 // ============================================================================
 // Telegram Bind Dialog Component
@@ -131,6 +132,8 @@ export function TelegramBindDialog({
     script.src = 'https://telegram.org/js/telegram-widget.js?22'
     script.setAttribute('data-telegram-login', botName.replace(/^@/, ''))
     script.setAttribute('data-size', 'large')
+    const radius = resolveThemeRadiusPx('--radius-lg')
+    if (radius != null) script.dataset.radius = String(Math.round(radius))
     script.setAttribute('data-auth-url', callbackUrl)
     script.setAttribute('data-request-access', 'write')
     container.appendChild(script)

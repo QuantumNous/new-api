@@ -188,10 +188,11 @@ func (c *ClaudeMessage) ParseContent() ([]ClaudeMediaMessage, error) {
 }
 
 type Tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema"`
-	Strict      *bool           `json:"strict,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"input_schema"`
+	Strict       *bool           `json:"strict,omitempty"`
+	CacheControl json.RawMessage `json:"cache_control,omitempty"`
 }
 
 type InputSchema struct {
@@ -251,6 +252,9 @@ type ClaudeRequest struct {
 	Thinking          *Thinking       `json:"thinking,omitempty"`
 	McpServers        json.RawMessage `json:"mcp_servers,omitempty"`
 	Metadata          json.RawMessage `json:"metadata,omitempty"`
+	// Input-only hint for an opt-in OpenAI conversion. Native Messages
+	// requests must never acquire this extension on re-encoding.
+	PromptCacheKey *string `json:"-"`
 	// vLLM Messages extension; forwarded verbatim when present.
 	ChatTemplateKwargs json.RawMessage `json:"chat_template_kwargs,omitempty"`
 	// Speed specifies the Claude inference speed mode.
@@ -268,12 +272,19 @@ func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 	type requestFields ClaudeRequest
 	var fields struct {
 		requestFields
-		Tools json.RawMessage `json:"tools,omitempty"`
+		Tools          json.RawMessage `json:"tools,omitempty"`
+		PromptCacheKey json.RawMessage `json:"prompt_cache_key,omitempty"`
 	}
 	if err := kitutil.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 	*c = ClaudeRequest(fields.requestFields)
+	if kitutil.GetJsonType(fields.PromptCacheKey) == "string" {
+		var key string
+		if err := kitutil.Unmarshal(fields.PromptCacheKey, &key); err == nil {
+			c.PromptCacheKey = &key
+		}
+	}
 	if len(fields.Tools) > 0 && kitutil.GetJsonType(fields.Tools) != "null" {
 		c.Tools = fields.Tools
 	}

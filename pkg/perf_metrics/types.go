@@ -29,6 +29,7 @@ type QueryParams struct {
 
 // Summary is the request-weighted aggregate over every bucket in the window.
 type Summary struct {
+	AvgTtftMs    *int64  `json:"avg_ttft_ms,omitempty"`
 	AvgLatencyMs int64   `json:"avg_latency_ms"`
 	SuccessRate  float64 `json:"success_rate"`
 	AvgTps       float64 `json:"avg_tps"`
@@ -67,6 +68,7 @@ type SuccessRatePoint struct {
 }
 
 type ModelSummary struct {
+	AvgTtftMs           *int64             `json:"avg_ttft_ms,omitempty"`
 	ModelName           string             `json:"model_name"`
 	AvgLatencyMs        int64              `json:"avg_latency_ms"`
 	SuccessRate         float64            `json:"success_rate"`
@@ -99,6 +101,16 @@ type counters struct {
 	ttftCount      int64
 	outputTokens   int64
 	generationMs   int64
+}
+
+func (c *counters) merge(other counters) {
+	c.requestCount += other.requestCount
+	c.successCount += other.successCount
+	c.totalLatencyMs += other.totalLatencyMs
+	c.ttftSumMs += other.ttftSumMs
+	c.ttftCount += other.ttftCount
+	c.outputTokens += other.outputTokens
+	c.generationMs += other.generationMs
 }
 
 type atomicBucket struct {

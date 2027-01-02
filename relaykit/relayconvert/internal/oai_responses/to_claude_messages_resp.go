@@ -52,10 +52,7 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 			}
 		case responsesOutputTypeFunctionCall, responsesOutputTypeCustomToolCall:
 			sawToolCall = true
-			callID := strings.TrimSpace(output.CallId)
-			if callID == "" {
-				callID = strings.TrimSpace(output.ID)
-			}
+			callID := responsesToolCallID(output.CallId, output.ID)
 			claudeResponse.Content = append(claudeResponse.Content, dto.ClaudeMediaMessage{
 				Type:  "tool_use",
 				Id:    callID,
@@ -76,7 +73,7 @@ func responsesArgumentsToClaudeInput(arguments string) map[string]any {
 	if strings.TrimSpace(arguments) == "" {
 		return input
 	}
-	if err := kitutil.Unmarshal([]byte(arguments), &input); err == nil && input != nil {
+	if err := kitutil.UnmarshalUseNumber([]byte(arguments), &input); err == nil && input != nil {
 		return input
 	}
 	return map[string]any{"input": arguments}

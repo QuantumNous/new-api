@@ -181,6 +181,7 @@ beforeEach(() => {
         data: {
           success: true,
           data: {
+            17: 'https://dashscope.aliyuncs.com',
             22: 'https://fastgpt.server.example/api/openapi',
             24: 'https://gemini.server.example',
             43: 'https://deepseek.server.example',
@@ -324,6 +325,76 @@ test.each([
     expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
   }
 )
+
+test.each([
+  {
+    type: 17,
+    setting: '',
+    endpoint: 'https://ap-southeast-1.maas.qwencloudapi.com',
+  },
+  {
+    type: 61,
+    setting: '{"task_plugin_key":"alibaba"}',
+    endpoint: 'https://dashscope.aliyuncs.com',
+  },
+])(
+  'Alibaba channel type $type preserves a custom address and saves the selected Base URL',
+  async ({ type, setting, endpoint }) => {
+    pluginOptions = [
+      {
+        key: 'alibaba',
+        name: 'Alibaba Bailian',
+        models: ['custom-model'],
+        channelTypes: [17],
+      },
+    ]
+    editingChannel = { ...editingChannel, type, setting }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const address = await screen.findByRole('combobox', { name: /^Base URL/ })
+    expect(address).toHaveValue('https://saved.example')
+    await user.click(address)
+    expect(address).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('option', { name: /dashscope\.aliyuncs\.com/ })
+    ).toBeVisible()
+    expect(screen.getByRole('option', { name: /QwenCloud/ })).toBeVisible()
+    if (type === 17) {
+      await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    } else {
+      await user.click(
+        screen.getByRole('option', { name: /dashscope\.aliyuncs\.com/ })
+      )
+    }
+    expect(address).toHaveAttribute('aria-expanded', 'false')
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0]?.[1]).toMatchObject({ type, base_url: endpoint })
+  }
+)
+
+test('a custom Alibaba endpoint stays editable after selecting a preset', async () => {
+  editingChannel.type = 17
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  const address = await screen.findByRole('combobox', { name: 'Base URL' })
+  await user.click(address)
+  await user.click(screen.getByRole('option', { name: /QwenCloud/ }))
+  await user.clear(address)
+  await user.type(address, 'https://custom.example/proxy/')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    base_url: 'https://custom.example/proxy',
+  })
+})
 
 test('an unavailable default URL endpoint keeps the fallback placeholder and allows saving a custom address', async () => {
   const onInternalServerError = vi.fn()
@@ -3358,6 +3429,57 @@ test('a login plugin saves without a key, then logs in on the new channel', asyn
   ).not.toBeInTheDocument()
   await waitFor(() =>
     expect(dialog.contains(document.activeElement)).toBe(true)
+  )
+})
+
+test('a login plugin without static models saves with empty models, clears stale plugin models on switch, and opens login', async () => {
+  const dynamicLoginPlugin: TaskPluginOption = {
+    ...loginPlugin,
+    key: 'acct-dynamic',
+    name: 'Dynamic Account Plugin',
+    models: [],
+  }
+  pluginOptions = [...plugins, loginPlugin, dynamicLoginPlugin]
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel') {
+      return { data: { success: true, message: '', data: { ids: [88] } } }
+    }
+    if (url === '/api/channel/88/plugin_login') return redirectStart
+    throw new Error(`Unexpected POST ${url}`)
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  // Pick a plugin with static models first, then switch to one without models;
+  // the previous plugin's auto-filled models must not carry over.
+  await user.click(
+    await screen.findByRole('option', { name: /^Account Plugin Plugin/ })
+  )
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(
+    await screen.findByRole('option', {
+      name: /^Dynamic Account Plugin Plugin/,
+    })
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Save and log in' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in to Dynamic Account Plugin',
+  })
+  expect(dialog).toBeVisible()
+  expect(post).toHaveBeenNthCalledWith(
+    1,
+    '/api/channel',
+    expect.objectContaining({
+      mode: 'single',
+      channel: expect.objectContaining({ type: 61, key: null, models: null }),
+    }),
+    expect.anything()
+  )
+  expect(post).toHaveBeenNthCalledWith(
+    2,
+    '/api/channel/88/plugin_login',
+    { key_index: null },
+    expect.anything()
   )
 })
 

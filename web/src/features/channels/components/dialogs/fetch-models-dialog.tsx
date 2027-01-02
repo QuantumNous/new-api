@@ -23,6 +23,8 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -198,28 +200,19 @@ export function FetchModelsDialog({
   let dialogBody: ReactNode
   if (!activeChannel && !customFetcher) {
     dialogBody = (
-      <div className='text-muted-foreground py-8 text-center'>
-        {t('No channel selected')}
-      </div>
+      <EmptyState title={t('No channel selected')} className='min-h-40' />
     )
   } else if (isFetching) {
-    dialogBody = (
-      <div className='flex items-center justify-center py-12'>
-        <Loader2 className='text-muted-foreground h-8 w-8 animate-spin' />
-      </div>
-    )
+    dialogBody = <LoadingState size='lg' className='min-h-40' />
   } else if (fetchedModels.length === 0 && !hasUnlistedModels) {
     dialogBody = (
-      <div className='text-muted-foreground py-8 text-center'>
-        <p>{t('No models fetched yet.')}</p>
-        <Button
-          className='mt-4'
-          onClick={handleFetchModels}
-          disabled={isFetching}
-        >
-          {t('Fetch Models')}
-        </Button>
-      </div>
+      <EmptyState
+        className='min-h-40'
+        title={t('No models fetched yet.')}
+        action={
+          <Button onClick={handleFetchModels}>{t('Fetch Models')}</Button>
+        }
+      />
     )
   } else {
     dialogBody = (

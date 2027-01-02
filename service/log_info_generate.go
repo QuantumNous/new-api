@@ -133,6 +133,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
+	if relayInfo.EmptyFailure && !relayInfo.IsStream {
+		other.SetPublic("empty_failure", true)
+	}
 	appendStreamStatus(relayInfo, other)
 	return other
 }
@@ -173,12 +176,11 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	emptyFailure := ss.EndedWithoutEvent()
+	emptyFailure := relayInfo.EmptyFailure || ss.EndedWithoutEvent()
 	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || emptyFailure {
 		status = "error"
 	}
 	if emptyFailure {
-		// Charged on a channel that bills streams without output.
 		other.SetPublic("empty_failure", true)
 	}
 	streamInfo := map[string]any{
@@ -206,51 +208,48 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) 
 	if relayInfo == nil || other == nil {
 		return
 	}
-	// billing_source: "wallet" or "subscription"
-	if relayInfo.BillingSource != "" {
-		other.SetPublic("billing_source", relayInfo.BillingSource)
-	}
 	if relayInfo.UserSetting.BillingPreference != "" {
 		other.SetPublic("billing_preference", relayInfo.UserSetting.BillingPreference)
 	}
-	if relayInfo.BillingSource == "subscription" {
-		if relayInfo.SubscriptionId != 0 {
-			other.SetPublic("subscription_id", relayInfo.SubscriptionId)
-		}
-		if relayInfo.SubscriptionPreConsumed > 0 {
-			other.SetPublic("subscription_pre_consumed", relayInfo.SubscriptionPreConsumed)
-		}
-		// post_delta: settlement delta applied after actual usage is known (can be negative for refund)
-		if relayInfo.SubscriptionPostDelta != 0 {
-			other.SetPublic("subscription_post_delta", relayInfo.SubscriptionPostDelta)
-		}
+	if relayInfo.BillingSource == BillingSourceSubscription {
 		if relayInfo.SubscriptionPlanId != 0 {
 			other.SetPublic("subscription_plan_id", relayInfo.SubscriptionPlanId)
 		}
 		if relayInfo.SubscriptionPlanTitle != "" {
 			other.SetPublic("subscription_plan_title", relayInfo.SubscriptionPlanTitle)
 		}
-		// Compute "this request" subscription consumed + remaining
-		consumed := relayInfo.SubscriptionPreConsumed + relayInfo.SubscriptionPostDelta
-		usedFinal := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
-		if consumed < 0 {
-			consumed = 0
-		}
-		if usedFinal < 0 {
-			usedFinal = 0
-		}
-		if relayInfo.SubscriptionAmountTotal > 0 {
-			remain := max(relayInfo.SubscriptionAmountTotal-usedFinal, 0)
-			other.SetPublic("subscription_total", relayInfo.SubscriptionAmountTotal)
-			other.SetPublic("subscription_used", usedFinal)
-			other.SetPublic("subscription_remain", remain)
-		}
-		if consumed > 0 {
-			other.SetPublic("subscription_consumed", consumed)
-		}
-		// Wallet quota is not deducted when billed from subscription.
-		other.SetPublic("wallet_quota_deducted", 0)
+		appendSubscriptionCharge(other, relayInfo.SubscriptionId, relayInfo.SubscriptionPreConsumed, model.SubscriptionQuotaChange{
+			AppliedDelta: relayInfo.SubscriptionPostDelta,
+			AmountUsed:   relayInfo.SubscriptionAmountUsed,
+			AmountTotal:  relayInfo.SubscriptionAmountTotal,
+		})
+	} else if relayInfo.BillingSource != "" {
+		other.SetPublic("billing_source", relayInfo.BillingSource)
 	}
+}
+
+// A negative remaining balance records the overrun. The charge belongs to
+// this log entry, while the balance includes other requests on the same plan.
+func appendSubscriptionCharge(other *model.LogOther, id int, reserved int64, change model.SubscriptionQuotaChange) {
+	other.SetPublic("billing_source", BillingSourceSubscription)
+	if id != 0 {
+		other.SetPublic("subscription_id", id)
+	}
+	if reserved > 0 {
+		other.SetPublic("subscription_pre_consumed", reserved)
+	}
+	if change.AppliedDelta != 0 {
+		other.SetPublic("subscription_post_delta", change.AppliedDelta)
+	}
+	if consumed := reserved + change.AppliedDelta; consumed > 0 {
+		other.SetPublic("subscription_consumed", consumed)
+	}
+	if change.AmountTotal > 0 {
+		other.SetPublic("subscription_total", change.AmountTotal)
+		other.SetPublic("subscription_used", change.AmountUsed)
+		other.SetPublic("subscription_remain", change.AmountTotal-change.AmountUsed)
+	}
+	other.SetPublic("wallet_quota_deducted", 0)
 }
 
 func appendRequestConversionChain(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {

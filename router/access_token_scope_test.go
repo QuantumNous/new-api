@@ -238,3 +238,136 @@ func TestAccessTokenVerificationScopesAreAllListed(t *testing.T) {
 		assert.True(t, listed, "verification scope %s has no access token rule", scope)
 	}
 }
+
+func TestDashboardPOSTAliases(t *testing.T) {
+	engine := newAccessTokenScopeTestEngine(t)
+	handlers := make(map[string]string)
+	for _, route := range engine.Routes() {
+		handlers[route.Method+" "+route.Path] = route.Handler
+	}
+	samplePath := strings.NewReplacer(
+		":id", "42", ":provider_id", "7", ":sid", "session", ":binding_type", "email",
+		":node_name", "node-a", ":key", "example", ":version", "1.0.0",
+	)
+	for _, tc := range []struct{ original, postPath string }{
+		{"DELETE /api/user/sessions/:sid", "/api/user/sessions/:sid/revoke"},
+		{"DELETE /api/user/self", "/api/user/self/close"},
+		{"PATCH /api/user/access_tokens/:id", "/api/user/access_tokens/:id/update"},
+		{"DELETE /api/user/access_tokens/:id", "/api/user/access_tokens/:id/delete"},
+		{"DELETE /api/user/access_tokens/legacy", "/api/user/access_tokens/legacy/revoke"},
+		{"DELETE /api/user/passkey", "/api/user/passkey/remove"},
+		{"DELETE /api/user/oauth/bindings/:provider_id", "/api/user/oauth/bindings/:provider_id/unbind"},
+		{"DELETE /api/user/:id/oauth/bindings/:provider_id", "/api/user/:id/oauth/bindings/:provider_id/unbind"},
+		{"DELETE /api/user/:id/bindings/:binding_type", "/api/user/:id/bindings/:binding_type/clear"},
+		{"DELETE /api/user/:id", "/api/user/:id/delete"},
+		{"DELETE /api/user/:id/reset_passkey", "/api/user/:id/reset_passkey"},
+		{"DELETE /api/user/:id/2fa", "/api/user/:id/2fa/disable"},
+		{"PATCH /api/subscription/admin/plans/:id", "/api/subscription/admin/plans/:id/status"},
+		{"DELETE /api/subscription/admin/user_subscriptions/:id", "/api/subscription/admin/user_subscriptions/:id/delete"},
+		{"PATCH /api/option/request_policy", "/api/option/request_policy"},
+		{"PATCH /api/option/model_pricing", "/api/option/model_pricing"},
+		{"DELETE /api/option/channel_affinity_cache", "/api/option/channel_affinity_cache/clear"},
+		{"DELETE /api/custom-oauth-provider/:id", "/api/custom-oauth-provider/:id/delete"},
+		{"DELETE /api/performance/disk_cache", "/api/performance/disk_cache/clear"},
+		{"DELETE /api/performance/logs", "/api/performance/logs/clear"},
+		{"DELETE /api/plugin/task/:key/versions/:version", "/api/plugin/task/:key/versions/:version/delete"},
+		{"DELETE /api/token/:id", "/api/token/:id/delete"},
+		{"DELETE /api/redemption/invalid", "/api/redemption/invalid/clear"},
+		{"DELETE /api/redemption/:id", "/api/redemption/:id/delete"},
+		{"DELETE /api/system-task/history", "/api/system-task/history/clear"},
+		{"DELETE /api/system-info/stale-instances", "/api/system-info/stale-instances/clear"},
+		{"DELETE /api/system-info/instances/:node_name", "/api/system-info/instances/:node_name/delete"},
+		{"DELETE /api/prefill_group/:id", "/api/prefill_group/:id/delete"},
+		{"DELETE /api/vendors/:id", "/api/vendors/:id/delete"},
+		{"DELETE /api/models/:id", "/api/models/:id/delete"},
+		{"DELETE /api/deployments/:id", "/api/deployments/:id/delete"},
+		{"DELETE /api/channel/disabled", "/api/channel/disabled/clear"},
+		{"DELETE /api/channel/:id", "/api/channel/:id/actions/delete"},
+		{"DELETE /api/channel/ollama/delete", "/api/channel/ollama/delete"},
+	} {
+		t.Run(tc.original, func(t *testing.T) {
+			post := "POST " + tc.postPath
+			require.NotEmpty(t, handlers[tc.original])
+			require.Equal(t, handlers[tc.original], handlers[post])
+			originalRule, ok := middleware.AccessTokenRouteRule(tc.original)
+			require.True(t, ok)
+			postRule, ok := middleware.AccessTokenRouteRule(post)
+			require.True(t, ok)
+			assert.Equal(t, originalRule, postRule)
+
+			for _, request := range []string{tc.original, post} {
+				method, path, _ := strings.Cut(request, " ")
+				req := httptest.NewRequest(method, samplePath.Replace(path), nil)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.Header.Set("Origin", "https://other.example")
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				assert.Equal(t, http.StatusUnauthorized, rec.Code, request)
+			}
+		})
+	}
+}
+
+func TestDashboardPOSTAuthorizationAndAudit(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.Option{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	user := model.User{Username: "post-user", AffCode: "post", Role: common.RoleRootUser, Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&user).Error)
+	raw := model.AccessTokenPrefix + strings.Repeat("a", 43)
+	token := model.UserAccessToken{Name: "dashboard", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+	require.NoError(t, token.SetScopes([]string{"api_key:write", "account_security:write", "ops:write", "option:write"}))
+	require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+
+	for _, tc := range []struct{ path, code string }{
+		{"/api/models/42/delete", "ACCESS_TOKEN_SCOPE_DENIED"},
+		{"/api/channel/42/actions/delete", "ACCESS_TOKEN_SCOPE_DENIED"},
+		{"/api/user/access_tokens/1/update", "AUTH_SESSION_REQUIRED"},
+		{"/api/user/access_tokens/1/delete", "AUTH_SESSION_REQUIRED"},
+		{"/api/user/self/close", "SECURITY_PROOF_REQUIRED"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, tc.path)
+		assert.Contains(t, rec.Body.String(), tc.code)
+	}
+
+	// A stale pricing change has the same conflict contract over both methods.
+	const stale = `{"changes":[{"model_name":"example","expected_version":"outdated","pricing":{}}]}`
+	for _, method := range []string{http.MethodPatch, http.MethodPost} {
+		req := httptest.NewRequest(method, "/api/option/model_pricing", strings.NewReader(stale))
+		req.Header.Set("Authorization", "Bearer "+raw)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusConflict, rec.Code, method)
+		assert.JSONEq(t, `{"success":false,"message":"model pricing changed; reload before saving: example"}`, rec.Body.String())
+	}
+
+	key := model.Token{UserId: user.Id, Name: "test", Key: "dashboard-test-key"}
+	require.NoError(t, model.DB.Create(&key).Error)
+	for _, tc := range []struct {
+		path, action string
+		success      bool
+	}{
+		{"/api/token/" + strconv.Itoa(key.Id) + "/delete", "token.delete", true},
+		{"/api/performance/logs/clear?mode=invalid", "performance.clear_logs", false},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, tc.path)
+		var entries []model.AuditLog
+		require.NoError(t, model.LOG_DB.Where("action = ?", tc.action).Find(&entries).Error)
+		require.Len(t, entries, 1)
+		assert.Equal(t, http.MethodPost, entries[0].Method)
+		assert.Equal(t, tc.success, entries[0].Success)
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", key.Id).Count(&count).Error)
+	assert.Zero(t, count)
+}

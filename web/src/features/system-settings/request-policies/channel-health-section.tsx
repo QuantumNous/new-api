@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   Form,
   FormControl,
@@ -44,6 +45,8 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
@@ -58,6 +61,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
+import { useSystemOptions } from '../hooks/use-system-options'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import type { HealthSettings } from './defaults'
 import { useSavePolicy } from './use-save-policy'
@@ -77,7 +81,8 @@ type ChannelTestMode = (typeof channelTestModes)[number]
 const MAX_CHANNEL_TEST_CONCURRENCY = 32
 
 const createChannelHealthSchema = (
-  t: (key: string, options?: Record<string, unknown>) => string
+  t: (key: string, options?: Record<string, unknown>) => string,
+  locale?: string
 ) =>
   z
     .object({
@@ -92,6 +97,16 @@ const createChannelHealthSchema = (
           .number()
           .int()
           .min(1, t('Interval must be at least 1 minute')),
+        channel_recovery_minutes: z.coerce
+          .number()
+          .int(t('Enter a non-negative integer'))
+          .min(0, t('Enter a non-negative integer'))
+          .max(
+            2147483647,
+            t('Enter a number no greater than {{max}}', {
+              max: formatNumber(2147483647, locale),
+            })
+          ),
         channel_test_concurrency: z.coerce
           .number()
           .int(t('Enter a positive integer'))
@@ -130,18 +145,6 @@ function normalizeLineEndings(value: string) {
   return value.replaceAll('\r\n', '\n')
 }
 
-type NormalizedChannelHealthValues = {
-  ChannelDisableThreshold: string
-  AutomaticDisableChannelEnabled: boolean
-  AutomaticEnableChannelEnabled: boolean
-  AutomaticDisableKeywords: string
-  AutomaticDisableStatusCodes: string
-  'monitor_setting.auto_test_channel_enabled': boolean
-  'monitor_setting.auto_test_channel_minutes': number
-  'monitor_setting.channel_test_concurrency': number
-  'monitor_setting.channel_test_mode': ChannelTestMode
-}
-
 function normalizeChannelTestMode(value?: string): ChannelTestMode {
   if (value === 'auto_ban_only' || value === 'passive_recovery') {
     return value
@@ -164,6 +167,8 @@ const buildFormDefaults = (
       defaults['monitor_setting.auto_test_channel_enabled'],
     auto_test_channel_minutes:
       defaults['monitor_setting.auto_test_channel_minutes'],
+    channel_recovery_minutes:
+      defaults['monitor_setting.channel_recovery_minutes'],
     channel_test_concurrency:
       defaults['monitor_setting.channel_test_concurrency'],
     channel_test_mode: normalizeChannelTestMode(
@@ -174,7 +179,7 @@ const buildFormDefaults = (
 
 const normalizeDefaults = (
   defaults: ChannelHealthSectionProps['defaultValues']
-): NormalizedChannelHealthValues => ({
+): HealthSettings => ({
   ChannelDisableThreshold: (defaults.ChannelDisableThreshold ?? '').trim(),
   AutomaticDisableChannelEnabled: defaults.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: defaults.AutomaticEnableChannelEnabled,
@@ -188,6 +193,8 @@ const normalizeDefaults = (
     defaults['monitor_setting.auto_test_channel_enabled'],
   'monitor_setting.auto_test_channel_minutes':
     defaults['monitor_setting.auto_test_channel_minutes'],
+  'monitor_setting.channel_recovery_minutes':
+    defaults['monitor_setting.channel_recovery_minutes'],
   'monitor_setting.channel_test_concurrency':
     defaults['monitor_setting.channel_test_concurrency'],
   'monitor_setting.channel_test_mode': normalizeChannelTestMode(
@@ -197,7 +204,7 @@ const normalizeDefaults = (
 
 const normalizeFormValues = (
   values: ChannelHealthFormValues
-): NormalizedChannelHealthValues => ({
+): HealthSettings => ({
   ChannelDisableThreshold: values.ChannelDisableThreshold.trim(),
   AutomaticDisableChannelEnabled: values.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: values.AutomaticEnableChannelEnabled,
@@ -211,6 +218,8 @@ const normalizeFormValues = (
     values.monitor_setting.auto_test_channel_enabled,
   'monitor_setting.auto_test_channel_minutes':
     values.monitor_setting.auto_test_channel_minutes,
+  'monitor_setting.channel_recovery_minutes':
+    values.monitor_setting.channel_recovery_minutes,
   'monitor_setting.channel_test_concurrency':
     values.monitor_setting.channel_test_concurrency,
   'monitor_setting.channel_test_mode': values.monitor_setting.channel_test_mode,
@@ -219,12 +228,17 @@ const normalizeFormValues = (
 export function ChannelHealthSection({
   defaultValues,
 }: ChannelHealthSectionProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  // SettingsPage owns the query. The form edits stored values, never the
+  // environment overrides returned alongside them.
+  const monitor = useSystemOptions(false).data?.channel_monitor
+  const overrides = [
+    ...new Set([monitor?.interval_by, monitor?.enabled_by].filter(Boolean)),
+  ]
   const updateOption = useSavePolicy()
-  const channelHealthSchema = createChannelHealthSchema(t)
-  const baselineRef = useRef<NormalizedChannelHealthValues>(
-    normalizeDefaults(defaultValues)
-  )
+  const channelHealthSchema = createChannelHealthSchema(t, locale)
+  const baselineRef = useRef<HealthSettings>(normalizeDefaults(defaultValues))
 
   const formDefaults = useMemo(
     () => buildFormDefaults(defaultValues),
@@ -245,8 +259,25 @@ export function ChannelHealthSection({
     baselineRef.current = normalizeDefaults(defaultValues)
   }, [defaultValues])
 
+  const scheduledEnabled = monitor?.enabled_by
+    ? monitor.auto_test_channel_enabled
+    : form.watch('monitor_setting.auto_test_channel_enabled')
+  const modes = [
+    { value: 'scheduled_all', label: t('Actively check all channels') },
+    {
+      value: 'auto_ban_only',
+      label: t('Actively check auto-disable-enabled channels'),
+    },
+    {
+      value: 'passive_recovery',
+      label: t('Check channels awaiting recovery only'),
+    },
+  ]
   const autoDisableStatusCodes = form.watch('AutomaticDisableStatusCodes')
   const channelTestMode = form.watch('monitor_setting.channel_test_mode')
+  const passiveWithOwnInterval =
+    channelTestMode === 'passive_recovery' &&
+    Number(form.watch('monitor_setting.channel_recovery_minutes')) > 0
   let channelTestModeDescription: string
   switch (channelTestMode) {
     case 'auto_ban_only':
@@ -272,7 +303,7 @@ export function ChannelHealthSection({
   const onSubmit = async (values: ChannelHealthFormValues) => {
     const normalized = normalizeFormValues(values)
     const updates = (
-      Object.keys(normalized) as Array<keyof NormalizedChannelHealthValues>
+      Object.keys(normalized) as Array<keyof HealthSettings>
     ).filter((key) => normalized[key] !== baselineRef.current[key])
 
     if (updates.length === 0) {
@@ -293,7 +324,71 @@ export function ChannelHealthSection({
   return (
     <SettingsSection title={t('Channel health')}>
       <div className='text-muted-foreground space-y-1 text-sm'>
-        <p>{t('Source: global settings. Changes take effect after saving.')}</p>
+        {monitor && (
+          <div className='space-y-1 wrap-anywhere'>
+            <p className='text-foreground font-medium'>
+              {t('Effective on this node')} {monitor.node_name}
+            </p>
+            {monitor.auto_test_channel_enabled ? (
+              <p>
+                {
+                  modes.find((mode) => mode.value === monitor.channel_test_mode)
+                    ?.label
+                }
+                {monitor.channel_test_mode !== 'passive_recovery' && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    {t('Active checks every {{minutes}} min', {
+                      minutes: formatNumber(
+                        monitor.auto_test_channel_minutes,
+                        locale
+                      ),
+                    })}
+                  </>
+                )}
+                {' · '}
+                {t('Recovery checks every {{minutes}} min', {
+                  minutes: formatNumber(
+                    monitor.channel_recovery_minutes,
+                    locale
+                  ),
+                })}
+                {' · '}
+                {t('Channel test concurrency')}{' '}
+                {formatNumber(monitor.channel_test_concurrency, locale)}
+              </p>
+            ) : (
+              <p>{t('Scheduled checks are off')}</p>
+            )}
+          </div>
+        )}
+        {monitor && overrides.length > 0 && (
+          <Alert className='my-3 wrap-anywhere'>
+            <AlertTitle>{t('Legacy environment overrides')}</AlertTitle>
+            <AlertDescription>
+              {t(
+                'The form shows saved settings. Remove {{variables}} from each node after saving and restart the service.',
+                { variables: overrides.join(', ') }
+              )}
+              {monitor.interval_by && (
+                <div>
+                  {monitor.interval_by} ={' '}
+                  {formatNumber(monitor.auto_test_channel_minutes, locale)}
+                </div>
+              )}
+              {monitor.enabled_by && (
+                <div>
+                  {t('Scheduled channel tests')} ·{' '}
+                  {monitor.auto_test_channel_enabled
+                    ? t('Enabled')
+                    : t('Disabled')}{' '}
+                  ({monitor.enabled_by})
+                </div>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
         <p>
           {form.watch('AutomaticDisableChannelEnabled')
             ? t(
@@ -303,14 +398,13 @@ export function ChannelHealthSection({
                 'With these settings, automatic disabling is off for all channels.'
               )}
         </p>
-        {form.watch('AutomaticEnableChannelEnabled') &&
-          !form.watch('monitor_setting.auto_test_channel_enabled') && (
-            <p>
-              {t(
-                'Scheduled recovery is off. Bulk channel tests can still re-enable automatically disabled channels.'
-              )}
-            </p>
-          )}
+        {form.watch('AutomaticEnableChannelEnabled') && !scheduledEnabled && (
+          <p>
+            {t(
+              'Scheduled recovery is off. Bulk channel tests can still re-enable automatically disabled channels.'
+            )}
+          </p>
+        )}
       </div>
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
@@ -351,52 +445,35 @@ export function ChannelHealthSection({
                 <SettingsControlChildren
                   role='group'
                   aria-label={t('Scheduled test options')}
-                  className='grid gap-x-5 gap-y-4 lg:grid-cols-2'
+                  className='grid grid-cols-1 gap-x-5 gap-y-4 lg:grid-cols-2'
                 >
                   <FormField
                     control={form.control}
                     name='monitor_setting.channel_test_mode'
                     render={({ field }) => (
-                      <FormItem>
+                      <FormItem className='min-w-0 grid-cols-1 lg:col-span-2'>
                         <FormLabel>{t('Channel test mode')}</FormLabel>
                         <Select
-                          items={[
-                            {
-                              value: 'scheduled_all',
-                              label: t('Actively check all channels'),
-                            },
-                            {
-                              value: 'auto_ban_only',
-                              label: t(
-                                'Actively check auto-disable-enabled channels'
-                              ),
-                            },
-                            {
-                              value: 'passive_recovery',
-                              label: t('Check channels awaiting recovery only'),
-                            },
-                          ]}
+                          items={modes}
                           value={field.value}
                           onValueChange={field.onChange}
                         >
                           <FormControl>
-                            <SelectTrigger className='w-full'>
+                            <SelectTrigger className='min-h-8 w-full min-w-0 py-1 whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none'>
                               <SelectValue />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent alignItemWithTrigger={false}>
                             <SelectGroup>
-                              <SelectItem value='scheduled_all'>
-                                {t('Actively check all channels')}
-                              </SelectItem>
-                              <SelectItem value='auto_ban_only'>
-                                {t(
-                                  'Actively check auto-disable-enabled channels'
-                                )}
-                              </SelectItem>
-                              <SelectItem value='passive_recovery'>
-                                {t('Check channels awaiting recovery only')}
-                              </SelectItem>
+                              {modes.map((mode) => (
+                                <SelectItem
+                                  key={mode.value}
+                                  value={mode.value}
+                                  className='*:data-[slot=select-item-text]:min-w-0 *:data-[slot=select-item-text]:whitespace-normal'
+                                >
+                                  {mode.label}
+                                </SelectItem>
+                              ))}
                             </SelectGroup>
                           </SelectContent>
                         </Select>
@@ -419,15 +496,40 @@ export function ChannelHealthSection({
                             type='number'
                             min={1}
                             step={1}
+                            disabled={passiveWithOwnInterval}
                             {...safeNumberFieldProps(field)}
                           />
                         </FormControl>
                         <FormDescription>
-                          {channelTestMode === 'passive_recovery'
-                            ? t(
-                                'How frequently the system checks auto-disabled channels for recovery'
-                              )
-                            : t('Time between scheduled channel checks')}
+                          {t(
+                            'Intervals start when a check begins. Overlapping checks wait for the current run to finish.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='monitor_setting.channel_recovery_minutes'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Recovery interval (minutes)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={0}
+                            step={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Recheck automatically disabled channels separately. Set to 0 to follow the effective test interval.'
+                          )}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
@@ -533,7 +635,7 @@ export function ChannelHealthSection({
                     </FormControl>
                     <FormDescription>
                       {t(
-                        'Scheduled or bulk health checks can disable a channel when this duration is exceeded, if both global and channel auto-disable are enabled.'
+                        'With auto-disable on, a slow check can disable eligible channels and prevent recovery even if the request succeeds.'
                       )}
                     </FormDescription>
                     <FormMessage />

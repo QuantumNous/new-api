@@ -19,9 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 export {
   cleanFilters,
   buildQueryParams,
-  getSavedGranularity,
-  saveGranularity,
+  getSavedUserGranularity,
+  saveUserGranularity,
   getDefaultDays,
+  granularityForRangeDays,
   getSavedChartPreferences,
   saveChartPreferences,
   buildDefaultDashboardFilters,
@@ -40,5 +41,5 @@ export {
   flowSankeyDatumValue,
   getFlowStages,
 } from './flow'
-export { safeDivide, calculateDashboardStats } from './stats'
+export { dashboardTimeRange } from './stats'
 export { getPreviewText } from './text'

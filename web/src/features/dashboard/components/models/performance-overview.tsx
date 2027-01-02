@@ -16,77 +16,74 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
-import { Gauge, HeartPulse, Timer } from 'lucide-react'
-import { useMemo } from 'react'
+import { Gauge, HeartPulse, Timer, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
+import { useDashboardPerformance } from '@/features/dashboard/hooks/use-dashboard-config'
+import { PerformanceRefreshNotice } from '@/features/performance-metrics/components/performance-refresh-notice'
 import {
   formatLatency,
+  formatSummaryTtft,
   formatThroughput,
   formatUptimePct,
   getSuccessRateDotClass,
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import type { PerfModelSummary } from '@/features/performance-metrics/types'
-import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
-
-const PERFORMANCE_WINDOW_HOURS = 24
-const TOP_MODEL_LIMIT = 6
 
 export function PerformanceOverview() {
   const { t } = useTranslation()
-  const metricsQuery = useQuery({
-    queryKey: ['dashboard-perf-metrics-summary', PERFORMANCE_WINDOW_HOURS],
-    queryFn: async () =>
-      requireServerSuccess(
-        await getDashboardPerfMetricsSummary(PERFORMANCE_WINDOW_HOURS)
-      ),
-    staleTime: 60 * 1000,
-    retry: false,
-  })
-
-  const models = useMemo(
-    () => metricsQuery.data?.data.models ?? [],
-    [metricsQuery.data]
-  )
-  const summary = metricsQuery.data?.data.summary
-  const topModels = useMemo(() => models.slice(0, TOP_MODEL_LIMIT), [models])
+  const { query: metricsQuery, summary, topModels } = useDashboardPerformance()
   const loading = metricsQuery.isLoading
-  const hasData = models.length > 0
-
-  if (!loading && !hasData) {
+  const hasData = topModels.length > 0
+  if (metricsQuery.isLoadingError) {
     return (
-      <div className='text-muted-foreground overflow-hidden rounded-lg border px-4 py-3 text-center text-xs'>
+      <ErrorState
+        className='min-h-36'
+        title={t('Failed to query statistics')}
+        onRetry={() => void metricsQuery.refetch()}
+      />
+    )
+  }
+
+  if (!loading && !hasData && !metricsQuery.isRefetchError) {
+    return (
+      <div className='text-muted-foreground overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border px-4 py-3 text-center text-xs'>
         {t('No performance data available')}
       </div>
     )
   }
 
   return (
-    <div className='overflow-hidden rounded-lg border'>
+    <div className='overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border'>
+      {metricsQuery.isRefetchError && (
+        <PerformanceRefreshNotice onRetry={() => void metricsQuery.refetch()} />
+      )}
       <div className='flex flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-2.5 sm:px-5 sm:py-3'>
         {/* Title */}
-        <div className='flex items-center gap-1.5'>
+        <div className='flex flex-wrap items-center gap-1.5'>
           <IconBadge tone='success' size='xs'>
             <HeartPulse />
           </IconBadge>
           <span className='text-xs font-semibold whitespace-nowrap'>
             {t('Performance health')}
           </span>
+          <span className='text-muted-foreground text-xs'>
+            {t('Site-wide · last 24 hours')}
+          </span>
         </div>
 
         {/* Separator */}
         <div className='bg-border hidden h-4 w-px sm:block' />
 
-        {/* 3 KPI inline metrics */}
+        {/* Performance metrics */}
         {loading ? (
           <div className='flex flex-wrap items-center gap-x-5 gap-y-2'>
-            {['success', 'latency', 'throughput'].map((key) => (
+            {['success', 'latency', 'ttft', 'throughput'].map((key) => (
               <div key={key} className='flex items-center gap-1.5'>
                 <Skeleton className='h-3 w-14' />
                 <Skeleton className='h-4 w-16' />
@@ -109,6 +106,12 @@ export function PerformanceOverview() {
               label={t('Average latency')}
               value={formatLatency(summary?.avg_latency_ms ?? 0)}
               tone='warning'
+            />
+            <InlineMetric
+              icon={Zap}
+              label={t('Average TTFT')}
+              value={formatSummaryTtft(summary?.avg_ttft_ms)}
+              tone='chart-4'
             />
             <InlineMetric
               icon={Gauge}
@@ -166,8 +169,11 @@ function ModelBadge(props: { model: PerfModelSummary }) {
   const model = props.model
 
   return (
-    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1'>
-      <span className='max-w-[10rem] truncate font-mono text-[11px]'>
+    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1'>
+      <span
+        title={model.model_name}
+        className='max-w-[10rem] truncate font-mono text-[11px]'
+      >
         {model.model_name}
       </span>
       <span

@@ -23,7 +23,13 @@ import (
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
 	if info.Request != nil && constant.CountToken {
-		meta = info.Request.GetTokenCountMeta()
+		if request, ok := info.Request.(*dto.OpenAIResponsesRequest); ok {
+			// Channel attempts edit clones. The original input stays read-only
+			// through token estimation and request-scoped media cache cleanup.
+			meta = request.GetTokenCountMetaNoCopy()
+		} else {
+			meta = info.Request.GetTokenCountMeta()
+		}
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
 		switch request := info.Request.(type) {
@@ -40,6 +46,9 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 
 	tokens, err := service.EstimateRequestToken(c, meta, info)
 	if err != nil {
+		if service.IsMediaInputError(err) {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
+		}
 		return types.NewError(err, types.ErrorCodeCountTokenFailed)
 	}
 	info.SetEstimatePromptTokens(tokens)
@@ -69,14 +78,8 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 	return apiErr
 }
 
-// WaiveEmptyStreamFailure turns a stream the upstream ended without a single
-// event into a failed attempt when the channel does not charge such failures,
-// so the reserved quota is refunded and the attempt is logged as an error.
-// The error carries what the upstream sent instead, if anything. With the
-// switch off the stream settles on the estimate as before. When the handler
-// already ended the client's stream with its own final chunk, another
-// channel's answer would arrive after that end, so the attempt is not
-// retried.
+// WaiveEmptyStreamFailure 只保留上游一条 SSE 事件都未发送时原有的报错和重试逻辑。
+// 收到过事件但无输出的请求仍须正常响应，由 service.settleUsageQuota 判断是否免扣费。
 func WaiveEmptyStreamFailure(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if !info.ChannelSetting.NoChargeEmptyFailure || !info.StreamStatus.EndedWithoutEvent() {
 		return nil

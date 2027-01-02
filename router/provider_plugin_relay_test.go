@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -27,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -38,6 +41,7 @@ import (
 	"github.com/MoeForge/moego/regexp"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -2302,4 +2306,403 @@ export function ingress(ctx, req) {
 	var task model.Midjourney
 	require.NoError(t, model.DB.Order("id DESC").First(&task).Error)
 	assert.Equal(t, "mail [email] a cat", task.Prompt)
+}
+
+func TestHeaderlessSSEStreamConversionAndNDJSONFallback(t *testing.T) {
+	harness := newRelayHarness(t)
+	registerRelayPlugin(t, `export const meta = {
+  apiVersion: 1, key: "relay-headerless-sse", name: "Headerless", version: "1.0.0", author: {name: "Test"},
+  relay: [{incoming_path: "/v1/responses", upstream_path: "/v1/responses", converter: "plugin"}],
+};
+export function convertRequest(ctx, req) {
+  return {body: Object.assign({}, req.body, {stream: true}), stream: true, state: {clientStream: req.stream, items: []}};
+}
+export function convertResponse() { return {body: {}}; }
+export function convertStreamEvent(ctx, input) {
+  if (input.done) {
+    if (ctx.state.clientStream) return {};
+    if (ctx.state.completed) return {body: ctx.state.completed};
+    return {error: {status: 502, message: "missing terminal event"}};
+  }
+  if (input.data.startsWith("{")) {
+    const parsed = JSON.parse(input.data);
+    if (parsed.ndjson) {
+      return {body: {id: "resp_nd", object: "response", status: "completed", model: "gpt-4o-mini", output: [{type: "message", role: "assistant", content: [{type: "output_text", text: parsed.ndjson}]}], usage: {input_tokens: 4, output_tokens: 2, total_tokens: 6}}};
+    }
+  }
+  // Multi-line SSE data joined with "\n" proves SSE framing ran despite missing Content-Type.
+  const payload = JSON.parse(input.data.replace(/\n/g, ""));
+  if (ctx.state.clientStream) {
+    return {events: [{event: input.event || payload.type, data: payload}]};
+  }
+  const items = ctx.state.items.slice();
+  if (payload.type === "response.output_item.done") {
+    items.push(payload.item);
+    return {state: Object.assign({}, ctx.state, {items})};
+  }
+  if (payload.type === "response.completed") {
+    const resp = Object.assign({}, payload.response, {output: items});
+    return {body: resp, state: Object.assign({}, ctx.state, {completed: resp})};
+  }
+  return {};
+}`)
+	harness.install(t, harness.pluginChannel("relay-headerless-sse", "sk-static"))
+
+	// Upstream omits Content-Type completely and sends CRLF + comments + multi-line data.
+	headerlessSSE := ": keepalive\r\n\r\n" +
+		"event: response.output_item.done\r\n" +
+		"data: {\"type\":\"response.output_item.done\",\r\n" +
+		"data: \"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}}\r\n\r\n" +
+		"event: response.completed\r\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-4o-mini\",\"output\":[],\"usage\":{\"input_tokens\":17,\"output_tokens\":6,\"total_tokens\":23}}}\r\n\r\n"
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header()["Content-Type"] = nil
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, headerlessSSE)
+	}
+
+	// Non-streaming client receives aggregated Responses JSON with exact usage.
+	nonStream := harness.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"hi","stream":false}`)
+	require.Equal(t, http.StatusOK, nonStream.status, nonStream.body)
+	assert.Equal(t, "hello", gjson.Get(nonStream.body, "output.0.content.0.text").Str)
+	assert.Equal(t, int64(17), gjson.Get(nonStream.body, "usage.input_tokens").Int())
+	assert.Equal(t, int64(6), gjson.Get(nonStream.body, "usage.output_tokens").Int())
+	assert.Equal(t, 17, nonStream.log.PromptTokens)
+	assert.Equal(t, 6, nonStream.log.CompletionTokens)
+
+	// Streaming client receives SSE events cleanly with usage recorded.
+	streamed := harness.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"hi","stream":true}`)
+	require.Equal(t, http.StatusOK, streamed.status, streamed.body)
+	assert.Contains(t, streamed.body, "response.completed")
+	assert.Equal(t, 17, streamed.log.PromptTokens)
+	assert.Equal(t, 6, streamed.log.CompletionTokens)
+
+	// Headerless NDJSON (first line starts with "{") still works in line-delimited mode.
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header()["Content-Type"] = nil
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "{\"ndjson\":\"ok\"}\n")
+	}
+	ndjson := harness.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"hi","stream":false}`)
+	require.Equal(t, http.StatusOK, ndjson.status, ndjson.body)
+	assert.Equal(t, "ok", gjson.Get(ndjson.body, "output.0.content.0.text").Str)
+}
+
+func TestConvertRequestClientErrorReturns4xxWithoutRetryOrBan(t *testing.T) {
+	harness := newRelayHarness(t)
+	registerRelayPlugin(t, `export const meta = {
+  apiVersion: 1, key: "relay-req-err", name: "ReqErr", version: "1.0.0", author: {name: "Test"},
+  relay: [
+    {incoming_path: "/v1/responses", upstream_path: "/v1/responses", converter: "plugin"},
+    {incoming_path: "/v1/messages", upstream_path: "/v1/responses", converter: "claude_messages_to_openai_responses+plugin"},
+  ],
+};
+export function convertRequest(ctx, req) {
+  if (req.body.previous_response_id) {
+    return {error: {status: 400, type: "invalid_request_error", code: "unsupported_parameter", message: "previous_response_id is not supported"}};
+  }
+  if (ctx.path === "/v1/messages") {
+    const firstText = req.body.input && req.body.input[0] && req.body.input[0].content;
+    if (typeof firstText === "string" && firstText.includes("csam-marker")) {
+      return {error: {status: 400, message: "Failed check: SAFETY_CHECK_TYPE violation marker"}};
+    }
+    return {error: {status: 400, message: "claude request rejected without explicit type or code"}};
+  }
+  return {body: req.body};
+}
+export function convertResponse(ctx, resp) { return {body: resp.body}; }
+export function convertStreamEvent() { return {}; }`)
+
+	// Enable violation-fee deductions and register a second eligible channel
+	// to prove a local convertRequest rejection neither charges a violation fee
+	// nor fails over to another channel.
+	prevGrok := model_setting.GetGrokSettings().ViolationDeductionEnabled
+	model_setting.GetGrokSettings().ViolationDeductionEnabled = true
+	t.Cleanup(func() { model_setting.GetGrokSettings().ViolationDeductionEnabled = prevGrok })
+
+	ch := harness.pluginChannel("relay-req-err", "sk-static")
+	ch.AutoBan = common.GetPointer(1)
+	ch.Priority = common.GetPointer(int64(10))
+	harness.install(t, ch)
+
+	fallback := harness.newChannel(constant.ChannelTypeOpenAI, "sk-fallback")
+	fallback.Models = relayTestModel
+	fallback.Priority = common.GetPointer(int64(1))
+	require.NoError(t, fallback.Insert())
+	model.InitChannelCache()
+
+	// 1. Responses rejection preserves type/code/message, skips retry, does not ban or bill.
+	outcome := harness.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"hi","previous_response_id":"resp_old"}`)
+	assert.Equal(t, http.StatusBadRequest, outcome.status, outcome.body)
+	assert.Contains(t, gjson.Get(outcome.body, "error.message").Str, "previous_response_id is not supported")
+	assert.Equal(t, "invalid_request_error", gjson.Get(outcome.body, "error.type").Str)
+	assert.Equal(t, "unsupported_parameter", gjson.Get(outcome.body, "error.code").Str)
+	assert.Empty(t, harness.upstream.captured(), "rejected request must not hit upstream or fail over")
+	assert.Zero(t, outcome.quota)
+
+	// 2. Claude message-only rejection renders a valid error.type (never "<nil>")
+	// and never triggers violation-fee deduction even when the message matches a violation marker.
+	claudePlain := harness.post(t, "/v1/messages", `{"model":"`+relayTestModel+`","max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`)
+	assert.Equal(t, http.StatusBadRequest, claudePlain.status, claudePlain.body)
+	assert.Equal(t, "invalid_request_error", gjson.Get(claudePlain.body, "error.type").Str)
+	assert.Contains(t, gjson.Get(claudePlain.body, "error.message").Str, "claude request rejected without explicit type or code")
+	assert.Zero(t, claudePlain.quota)
+
+	claudeMarker := harness.post(t, "/v1/messages", `{"model":"`+relayTestModel+`","max_tokens":32,"messages":[{"role":"user","content":"csam-marker"}]}`)
+	assert.Equal(t, http.StatusBadRequest, claudeMarker.status, claudeMarker.body)
+	assert.Equal(t, "invalid_request_error", gjson.Get(claudeMarker.body, "error.type").Str)
+	assert.Zero(t, claudeMarker.quota, "local convertRequest rejection must never incur a violation fee")
+	assert.Empty(t, harness.upstream.captured())
+
+	var stored model.Channel
+	require.NoError(t, model.DB.First(&stored, ch.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+}
+
+// A retry on another channel sends what the client sent and what that channel
+// configures, nothing the failed channel's attempt left behind.
+func TestRetryOnAnotherChannelStartsFromTheClientRequest(t *testing.T) {
+	previous := common.RetryTimes
+	common.RetryTimes = 1
+	t.Cleanup(func() { common.RetryTimes = previous })
+	formType, form := multipartRequest(t, map[string]string{"model": relayTestModel, "prompt": "a cat"},
+		formFile{field: "image", filename: "cat.png", contentType: "image/png", content: []byte("png-bytes")})
+	const image = `{"created":1730000000,"data":[{"b64_json":"aW1n"}]}`
+	const audio = "ID3-audio-bytes"
+	for name, tc := range map[string]struct {
+		path, contentType, body string
+		failedType              int
+		failedKey               string
+		configure               func(failed, next *model.Channel)
+		errorType, reply        string
+		replyType               string
+		check                   func(t *testing.T, request capturedRequest)
+	}{
+		"headers of a param override": {
+			path: "/v1/chat/completions", contentType: "application/json", body: relayTestBody, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			configure: func(failed, next *model.Channel) {
+				failed.HeaderOverride = common.GetPointer(`{"User-Agent":"failed-agent"}`)
+				failed.ParamOverride = common.GetPointer(`{"temperature":0.5}`)
+				next.HeaderOverride = common.GetPointer(`{"X-Next":"1"}`)
+			},
+			reply: chatReply, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) {
+				assert.NotEqual(t, "failed-agent", request.Header.Get("User-Agent"))
+				assert.Equal(t, "1", request.Header.Get("X-Next"), "the channel's own header override")
+			},
+		},
+		"stream flag of an event-stream error": {
+			path: "/v1/chat/completions", contentType: "application/json", body: relayTestBody, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			errorType: "text/event-stream", reply: chatReply, replyType: "application/json",
+		},
+		"stream flag of a speech adaptor": {
+			path: "/v1/audio/speech", contentType: "application/json", body: `{"model":"` + relayTestModel + `","input":"hi","voice":"alloy"}`, failedType: constant.ChannelTypeVolcEngine, failedKey: "app|token",
+			reply: audio, replyType: "audio/mpeg",
+		},
+		"request path of an image adaptor": {
+			path: "/v1/images/generations", contentType: "application/json", body: `{"model":"` + relayTestModel + `","prompt":"a cat"}`, failedType: constant.ChannelTypeReplicate, failedKey: "sk-failed",
+			reply: image, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) { assert.Equal(t, "/v1/images/generations", request.URL) },
+		},
+		"boundary of a rebuilt form": {
+			path: "/v1/images/edits", contentType: formType, body: form, failedType: constant.ChannelTypeOpenAI, failedKey: "sk-failed",
+			configure: func(_, next *model.Channel) { next.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true}) },
+			reply:     image, replyType: "application/json",
+			check: func(t *testing.T, request capturedRequest) {
+				assert.Equal(t, formType, request.Header.Get("Content-Type"))
+				assert.Equal(t, form, request.Body)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness := newRelayHarness(t)
+			harness.upstream.respond = func(w http.ResponseWriter, attempt int, _ capturedRequest) {
+				if attempt == 1 {
+					w.Header().Set(common.RequestIdKey, "req-failed")
+					w.Header().Set("Content-Type", tc.errorType)
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"error":{"message":"busy"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", tc.replyType)
+				_, _ = io.WriteString(w, tc.reply)
+			}
+			failed, next := harness.newChannel(tc.failedType, tc.failedKey), harness.newChannel(constant.ChannelTypeOpenAI, "sk-next")
+			failed.Priority = common.GetPointer(int64(10))
+			if tc.configure != nil {
+				tc.configure(failed, next)
+			}
+			harness.install(t, failed)
+			require.NoError(t, next.Insert())
+			model.InitChannelCache()
+
+			outcome := harness.send(t, tc.path, tc.contentType, tc.body)
+
+			requests := harness.upstream.captured()
+			require.Len(t, requests, 2)
+			assert.Equal(t, http.StatusOK, outcome.status, outcome.body)
+			assert.Equal(t, tc.reply, outcome.body)
+			assert.NotZero(t, outcome.log.Id)
+			assert.Empty(t, outcome.log.UpstreamRequestId, "the next upstream returned no request ID")
+			if tc.check != nil {
+				tc.check(t, requests[1])
+			}
+		})
+	}
+}
+
+func TestSpeechDisconnectRetriesOnlyBeforeAudio(t *testing.T) {
+	for _, tt := range []struct {
+		name, audio string
+		retries     int
+		wantBody    string
+		wantBackup  int
+	}{
+		{"before audio", "", 1, "backup-audio", 1},
+		{"after audio", "first-chunk", 1, "first-chunk", 0},
+		{"before audio without retry", "", 0, "", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			previous := common.RetryTimes
+			common.RetryTimes = tt.retries
+			t.Cleanup(func() { common.RetryTimes = previous })
+			h := newRelayHarness(t)
+			message, err := volcengine.NewMessage(volcengine.MsgTypeAudioOnlyServer, volcengine.MsgTypeFlagNoSeq)
+			require.NoError(t, err)
+			message.Payload = []byte(tt.audio)
+			frame, err := message.Marshal()
+			require.NoError(t, err)
+			upgrader := websocket.Upgrader{}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer conn.Close() // Disconnect without a final frame.
+				_, _, err = conn.ReadMessage()
+				if assert.NoError(t, err) && tt.audio != "" {
+					assert.NoError(t, conn.WriteMessage(websocket.BinaryMessage, frame))
+				}
+			}))
+			defer upstream.Close()
+
+			// Only the default Volcengine URL selects WebSocket speech. Dial the local server instead.
+			oldDialer := websocket.DefaultDialer
+			websocket.DefaultDialer = &websocket.Dialer{NetDialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
+			}}
+			t.Cleanup(func() { websocket.DefaultDialer = oldDialer })
+			h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+				w.Header().Set("Content-Type", "audio/mpeg")
+				_, _ = io.WriteString(w, "backup-audio")
+			}
+			first := h.newChannel(constant.ChannelTypeVolcEngine, "app|token")
+			first.BaseURL = common.GetPointer(constant.GetChannelBaseURL(first.Type))
+			first.Priority = common.GetPointer(int64(10))
+			h.install(t, first)
+			require.NoError(t, h.newChannel(constant.ChannelTypeOpenAI, "sk-backup").Insert())
+			model.InitChannelCache()
+
+			out := h.post(t, "/v1/audio/speech", `{"model":"`+relayTestModel+`","input":"hi","voice":"alloy"}`)
+			assert.Len(t, h.upstream.captured(), tt.wantBackup)
+			if tt.wantBody == "" {
+				assert.Equal(t, http.StatusInternalServerError, out.status)
+				assert.Contains(t, out.header.Get("Content-Type"), "application/json")
+				assert.True(t, gjson.Get(out.body, "error.message").Exists(), out.body)
+				return
+			}
+			assert.Equal(t, http.StatusOK, out.status)
+			assert.Equal(t, "audio/mpeg", out.header.Get("Content-Type"))
+			assert.Equal(t, tt.wantBody, out.body)
+		})
+	}
+}
+
+func TestConvertingProviderRoutesBypassPassThroughAndGlobalUpgrade(t *testing.T) {
+	harness := newRelayHarness(t)
+	registerRelayPlugin(t, `export const meta = {
+  apiVersion: 1, key: "relay-siwc-like", name: "SIWC-like", version: "1.0.0", author: {name: "Test"},
+  relay: [
+    {incoming_path: "/v1/responses", upstream_path: "/v1/responses", converter: "plugin"},
+    {incoming_path: "/v1/chat/completions", upstream_path: "/v1/responses", converter: "openai_chat_completions_to_openai_responses+plugin"},
+    {incoming_path: "/v1/messages", upstream_path: "/v1/responses", converter: "claude_messages_to_openai_responses+plugin"},
+    {incoming_path: "/v1/images/generations", upstream_path: "/v1/images/generations", converter: "plugin"},
+  ],
+};
+export function convertRequest(ctx, req) {
+  if (ctx.path === "/v1/images/generations") {
+    return {body: Object.assign({}, req.body, {saw_model_field: req.body.model, saw_req_model: req.model})};
+  }
+  // All text routes must deliver a Responses body with mapped model and disabled fields removed.
+  if (!("input" in req.body) || "messages" in req.body) {
+    return {error: {status: 400, message: "expected Responses body on " + ctx.path}};
+  }
+  return {body: Object.assign({}, req.body, {store: false, saw_path: ctx.path})};
+}
+export function convertResponse(ctx, resp) { return {body: resp.body}; }
+export function convertStreamEvent() { return {}; }`)
+
+	ch := harness.pluginChannel("relay-siwc-like", "sk-static")
+	ch.SetSetting(dto.ChannelSettings{TaskPluginKey: "relay-siwc-like", PassThroughBodyEnabled: true})
+	mapping := `{"` + relayTestModel + `":"upstream-model"}`
+	ch.ModelMapping = &mapping
+	override := `{"quality":"hd"}`
+	ch.ParamOverride = &override
+	harness.install(t, ch)
+
+	globalSettings := model_setting.GetGlobalSettings()
+	prevPassThrough := globalSettings.PassThroughRequestEnabled
+	prevPolicy := globalSettings.ChatCompletionsToResponsesPolicy
+	globalSettings.PassThroughRequestEnabled = true
+	globalSettings.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{
+		Enabled:       true,
+		AllChannels:   true,
+		ModelPatterns: []string{".*"},
+	}
+	t.Cleanup(func() {
+		globalSettings.PassThroughRequestEnabled = prevPassThrough
+		globalSettings.ChatCompletionsToResponsesPolicy = prevPolicy
+	})
+
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if strings.HasSuffix(req.URL, "/v1/images/generations") {
+			_, _ = io.WriteString(w, `{"created":1730000000,"data":[{"url":"https://cdn.example/img.png"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"resp_ok","object":"response","status":"completed","model":"upstream-model","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`)
+	}
+
+	// 1. /v1/responses (converter: "plugin")
+	res := harness.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"ping","service_tier":"priority"}`)
+	require.Equal(t, http.StatusOK, res.status, res.body)
+	assert.Equal(t, "pong", gjson.Get(res.body, "output.0.content.0.text").Str)
+
+	// 2. /v1/chat/completions (converter: "openai_chat_completions_to_openai_responses+plugin")
+	chat := harness.post(t, "/v1/chat/completions", `{"model":"`+relayTestModel+`","messages":[{"role":"user","content":"ping"}],"service_tier":"priority"}`)
+	require.Equal(t, http.StatusOK, chat.status, chat.body)
+	assert.Equal(t, "pong", gjson.Get(chat.body, "choices.0.message.content").Str)
+
+	// 3. /v1/messages (converter: "claude_messages_to_openai_responses+plugin")
+	claude := harness.post(t, "/v1/messages", `{"model":"`+relayTestModel+`","max_tokens":32,"messages":[{"role":"user","content":"ping"}],"service_tier":"priority"}`)
+	require.Equal(t, http.StatusOK, claude.status, claude.body)
+	assert.Equal(t, "pong", gjson.Get(claude.body, "content.0.text").Str)
+
+	// 4. /v1/images/generations (converter: "plugin") applies model mapping and param override.
+	img := harness.post(t, "/v1/images/generations", `{"model":"`+relayTestModel+`","prompt":"a cat"}`)
+	require.Equal(t, http.StatusOK, img.status, img.body)
+	assert.Equal(t, "https://cdn.example/img.png", gjson.Get(img.body, "data.0.url").Str)
+
+	captured := harness.upstream.captured()
+	require.Len(t, captured, 4)
+	for index := range 3 {
+		req := captured[index]
+		assert.Equal(t, "upstream-model", gjson.Get(req.Body, "model").Str, "attempt %d model mapping", index)
+		assert.False(t, gjson.Get(req.Body, "service_tier").Exists(), "attempt %d disabled field removed", index)
+		assert.Equal(t, false, gjson.Get(req.Body, "store").Bool(), "attempt %d convertRequest ran", index)
+	}
+	assert.Equal(t, "upstream-model", gjson.Get(captured[3].Body, "saw_model_field").Str)
+	assert.Equal(t, "upstream-model", gjson.Get(captured[3].Body, "saw_req_model").Str)
+	assert.Equal(t, "hd", gjson.Get(captured[3].Body, "quality").Str)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -225,12 +226,12 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				dynamicTools = append(dynamicTools, messageTools...)
 			}
 		}
-		if message.Content != nil {
+		if message.Content != nil || (message.Refusal != nil && strings.TrimSpace(message.Role) == "assistant") {
 			if message.Name != nil {
 				tokenCountMeta.NameCount++
 				texts = append(texts, *message.Name)
 			}
-			arrayContent := message.ParseContent()
+			arrayContent := message.ContentWithRefusal()
 			for _, m := range arrayContent {
 				source := m.ToFileSource()
 				if source != nil {
@@ -251,6 +252,8 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					fileMeta = append(fileMeta, meta)
 				} else if m.Type == ContentTypeText {
 					texts = append(texts, m.Text)
+				} else if m.Type == ContentTypeRefusal && m.Refusal != nil {
+					texts = append(texts, *m.Refusal)
 				}
 			}
 		}
@@ -329,11 +332,12 @@ func IsOpenAIGPT5Model(modelName string) bool {
 
 // OpenAIChatCapabilities describes independent Chat Completions compatibility rules.
 type OpenAIChatCapabilities struct {
-	UseMaxCompletionTokens bool
-	UseDeveloperRole       bool
-	SupportsTemperature    bool
-	SupportsTopP           bool
-	SupportsLogProbs       bool // Also governs top_logprobs.
+	UseMaxCompletionTokens         bool
+	UseDeveloperRole               bool
+	SupportsTemperature            bool
+	SupportsTopP                   bool
+	SupportsLogProbs               bool // Also governs top_logprobs.
+	SupportsPromptCacheBreakpoints bool
 }
 
 // GetOpenAIChatCapabilities uses the mapped model and resolved reasoning effort.
@@ -361,6 +365,12 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	}
 	capabilities.UseMaxCompletionTokens = true
 	capabilities.UseDeveloperRole = true
+	// Only recognized GPT-6 models reach this point. Limit GPT-5 to the
+	// supported 5.6 variants and dated snapshots.
+	capabilities.SupportsPromptCacheBreakpoints = !isGPT5Model || slices.ContainsFunc(
+		[]string{"gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-pro"},
+		func(base string) bool { return isOpenAIModelSnapshot(modelName, base) },
+	)
 
 	// These standard GPT-5 models default to none and support sampling only
 	// without reasoning. Named variants (pro, codex, chat-latest, etc.) do not
@@ -390,6 +400,34 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	capabilities.SupportsTopP = supportsSampling
 	capabilities.SupportsLogProbs = supportsSampling
 	return capabilities
+}
+
+// RejectsOpenAIPromptCacheBreakpoints identifies known pre-breakpoint models.
+// A false SupportsPromptCacheBreakpoints also covers aliases and future models,
+// so it cannot by itself justify removing client-supplied cache hints.
+func RejectsOpenAIPromptCacheBreakpoints(modelName string) bool {
+	// Earlier releases also used MMDD and MMDD-preview identifiers.
+	switch modelName {
+	case "gpt-3.5-turbo-0613", "gpt-3.5-turbo-1106", "gpt-3.5-turbo-0125", "gpt-3.5-turbo-16k-0613",
+		"gpt-4-0613", "gpt-4-32k-0613", "gpt-4-1106-preview", "gpt-4-0125-preview":
+		return true
+	}
+	for _, base := range []string{
+		"gpt-3.5-turbo", "gpt-3.5-turbo-16k", "gpt-4", "gpt-4-32k", "gpt-4-turbo", "gpt-4o", "gpt-4o-mini",
+		"gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4.5-preview",
+		"o1", "o1-preview", "o1-mini", "o1-pro", "o3", "o3-mini", "o3-pro",
+		"o3-deep-research", "o4-mini", "o4-mini-deep-research",
+		"gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "gpt-5-codex", "gpt-5-search-api",
+		"gpt-5-chat-latest", "gpt-5.1-chat-latest", "gpt-5.2-chat-latest", "gpt-5.3-chat-latest",
+		"gpt-5.1", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1-codex-max",
+		"gpt-5.2", "gpt-5.2-pro", "gpt-5.2-codex", "gpt-5.3-codex",
+		"gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.5", "gpt-5.5-pro",
+	} {
+		if isOpenAIModelSnapshot(modelName, base) {
+			return true
+		}
+	}
+	return false
 }
 
 func isOpenAIModelSnapshot(modelName, baseModel string) bool {
@@ -426,6 +464,8 @@ type ToolCallRequest struct {
 	Type     string          `json:"type"`
 	Function FunctionRequest `json:"function"`
 	Custom   json.RawMessage `json:"custom,omitempty"`
+	// Read the Claude extension for conversion only. Strict Chat endpoints do not accept it.
+	CacheControl json.RawMessage `json:"-"`
 	// Native is a complete vendor tool object sent instead of the fields
 	// above. Function has no omitempty, so a non-function tool would
 	// otherwise carry "function":{"name":""}, which vendor schemas with
@@ -436,10 +476,15 @@ type ToolCallRequest struct {
 
 func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
 	type alias ToolCallRequest
-	var decoded alias
-	if err := kitutil.Unmarshal(data, &decoded); err != nil {
+	var wire struct {
+		alias
+		CacheControl json.RawMessage `json:"cache_control"`
+	}
+	if err := kitutil.Unmarshal(data, &wire); err != nil {
 		return err
 	}
+	decoded := wire.alias
+	decoded.CacheControl = wire.CacheControl
 	if decoded.Type != "" && decoded.Type != "function" {
 		var keys map[string]json.RawMessage
 		if err := kitutil.Unmarshal(data, &keys); err == nil {
@@ -547,6 +592,7 @@ func (r *GeneralOpenAIRequest) ParseInput() []string {
 type Message struct {
 	Role             string          `json:"role"`
 	Content          any             `json:"content"`
+	Refusal          *string         `json:"refusal,omitempty"`
 	Name             *string         `json:"name,omitempty"`
 	Prefix           *bool           `json:"prefix,omitempty"`
 	ReasoningContent *string         `json:"reasoning_content,omitempty"`
@@ -564,14 +610,15 @@ type Message struct {
 }
 
 type MediaContent struct {
-	Type       string `json:"type"`
-	Text       string `json:"text,omitempty"`
-	ImageUrl   any    `json:"image_url,omitempty"`
-	InputAudio any    `json:"input_audio,omitempty"`
-	File       any    `json:"file,omitempty"`
-	VideoUrl   any    `json:"video_url,omitempty"`
-	// OpenRouter Params
-	CacheControl json.RawMessage `json:"cache_control,omitempty"`
+	Type                  string          `json:"type"`
+	Text                  string          `json:"text,omitempty"`
+	Refusal               *string         `json:"refusal,omitempty"`
+	ImageUrl              any             `json:"image_url,omitempty"`
+	InputAudio            any             `json:"input_audio,omitempty"`
+	File                  any             `json:"file,omitempty"`
+	VideoUrl              any             `json:"video_url,omitempty"`
+	CacheControl          json.RawMessage `json:"cache_control,omitempty"`
+	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (m *MediaContent) GetImageMedia() *MessageImageUrl {
@@ -639,6 +686,16 @@ func (m *MediaContent) GetVideoUrl() *MessageVideoUrl {
 	return nil
 }
 
+// InputAudioMimeType converts an input_audio format to a MIME type. It accepts
+// both bare formats such as "mp3" and full MIME types such as "audio/mpeg".
+func InputAudioMimeType(format string) string {
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "" || strings.HasPrefix(format, "audio/") {
+		return format
+	}
+	return "audio/" + format
+}
+
 func (m *MediaContent) ToFileSource() types.FileSource {
 	switch m.Type {
 	case ContentTypeImageURL:
@@ -652,11 +709,7 @@ func (m *MediaContent) ToFileSource() types.FileSource {
 		if audio == nil || audio.Data == "" {
 			return nil
 		}
-		mimeType := ""
-		if audio.Format != "" {
-			mimeType = "audio/" + audio.Format
-		}
-		return types.NewFileSourceFromData(audio.Data, mimeType)
+		return types.NewFileSourceFromData(audio.Data, InputAudioMimeType(audio.Format))
 	case ContentTypeFile:
 		file := m.GetFile()
 		if file == nil || file.FileData == "" {
@@ -702,6 +755,7 @@ type MessageVideoUrl struct {
 
 const (
 	ContentTypeText       = "text"
+	ContentTypeRefusal    = "refusal"
 	ContentTypeImageURL   = "image_url"
 	ContentTypeInputAudio = "input_audio"
 	ContentTypeFile       = "file"
@@ -792,7 +846,36 @@ func (m *Message) IsStringContent() bool {
 	return false
 }
 
+// ContentWithRefusal normalizes the two Chat representations for consumers
+// that can carry assistant refusals, without changing the original request.
+func (m *Message) ContentWithRefusal() []MediaContent {
+	if strings.TrimSpace(m.Role) != "assistant" {
+		return m.ParseContent()
+	}
+	// Legacy adaptors forward ParseContent directly. Keep the richer view
+	// separate from their cached content even when they parsed it first.
+	view := *m
+	view.parsedContent = nil
+	parts := view.parseContent(true)
+	if m.Refusal == nil {
+		return parts
+	}
+	for _, part := range parts {
+		if part.Type == ContentTypeRefusal && part.Refusal != nil && *part.Refusal == *m.Refusal {
+			return parts
+		}
+	}
+	if m.IsStringContent() && m.StringContent() == "" {
+		parts = nil
+	}
+	return append(slices.Clip(parts), MediaContent{Type: ContentTypeRefusal, Refusal: m.Refusal})
+}
+
 func (m *Message) ParseContent() []MediaContent {
+	return m.parseContent(false)
+}
+
+func (m *Message) parseContent(includeRefusal bool) []MediaContent {
 	if m.Content == nil {
 		return nil
 	}
@@ -840,8 +923,12 @@ func (m *Message) ParseContent() []MediaContent {
 		if !ok {
 			continue
 		}
-
+		start := len(contentList)
 		switch contentType {
+		case ContentTypeRefusal:
+			if refusal, ok := contentItem["refusal"].(string); ok && includeRefusal {
+				contentList = append(contentList, MediaContent{Type: ContentTypeRefusal, Refusal: &refusal})
+			}
 		case ContentTypeText:
 			if text, ok := contentItem["text"].(string); ok {
 				contentList = append(contentList, MediaContent{
@@ -921,6 +1008,15 @@ func (m *Message) ParseContent() []MediaContent {
 					},
 				})
 			}
+		}
+		if len(contentList) == start {
+			continue
+		}
+		if hint := contentItem["cache_control"]; hint != nil {
+			contentList[start].CacheControl, _ = kitutil.Marshal(hint)
+		}
+		if point := contentItem["prompt_cache_breakpoint"]; point != nil {
+			contentList[start].PromptCacheBreakpoint, _ = kitutil.Marshal(point)
 		}
 	}
 
@@ -1184,11 +1280,21 @@ func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
+	return r.tokenCountMeta(r.ParseInput())
+}
+
+// GetTokenCountMetaNoCopy may borrow text and media strings from Input.
+// Keep Input immutable while the metadata or its file sources are in use.
+// Use GetTokenCountMeta when the result must own its data.
+func (r *OpenAIResponsesRequest) GetTokenCountMetaNoCopy() *types.TokenCountMeta {
+	return r.tokenCountMeta(r.parseInput(kitutil.UnmarshalNoCopy))
+}
+
+func (r *OpenAIResponsesRequest) tokenCountMeta(inputs []MediaInput) *types.TokenCountMeta {
 	var fileMeta = make([]*types.FileMeta, 0)
 	var texts = make([]string, 0)
 
-	if r.Input != nil {
-		inputs := r.ParseInput()
+	if len(inputs) > 0 {
 		for _, input := range inputs {
 			if input.Type == "input_image" {
 				if input.ImageUrl != "" {
@@ -1295,9 +1401,13 @@ type MediaInput struct {
 // Reference implementation mirrors Message.ParseContent:
 //   - input can be a string, treated as an input_text item
 //   - input can be an array of objects with a `type` field
-//     supported types: input_text, output_text, input_image, input_file
+//     supported types: input_text, output_text, refusal, input_image, input_file
 //   - tool-call items contribute their name, arguments or input, and output as input_text
 func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
+	return r.parseInput(kitutil.Unmarshal)
+}
+
+func (r *OpenAIResponsesRequest) parseInput(unmarshal func([]byte, any) error) []MediaInput {
 	if r.Input == nil {
 		return nil
 	}
@@ -1311,7 +1421,7 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	// }
 	if kitutil.GetJsonType(r.Input) == "string" {
 		var str string
-		_ = kitutil.Unmarshal(r.Input, &str)
+		_ = unmarshal(r.Input, &str)
 		mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
 		return mediaInputs
 	}
@@ -1319,7 +1429,7 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	// Try array of parts
 	if kitutil.GetJsonType(r.Input) == "array" {
 		var inputs []Input
-		_ = kitutil.Unmarshal(r.Input, &inputs)
+		_ = unmarshal(r.Input, &inputs)
 		for _, input := range inputs {
 			content := input.Content
 			switch input.Type {
@@ -1336,13 +1446,13 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 
 			if kitutil.GetJsonType(content) == "string" {
 				var str string
-				_ = kitutil.Unmarshal(content, &str)
+				_ = unmarshal(content, &str)
 				mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
 			}
 
 			if kitutil.GetJsonType(content) == "array" {
 				var array []any
-				_ = kitutil.Unmarshal(content, &array)
+				_ = unmarshal(content, &array)
 				for _, itemAny := range array {
 					// Already parsed MediaContent
 					if media, ok := itemAny.(MediaInput); ok {
@@ -1364,6 +1474,10 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 					case "input_text", "output_text":
 						text, _ := item["text"].(string)
 						mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: text})
+					case ContentTypeRefusal:
+						if refusal, ok := item["refusal"].(string); ok && strings.TrimSpace(input.Role) == "assistant" {
+							mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: refusal})
+						}
 					case "input_image":
 						// image_url may be string or object with url field
 						var imageUrl string

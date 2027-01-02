@@ -195,6 +195,31 @@ func TestChannelMatchesExpectedTaskPluginRejectsUnindexedLegacyChannel(t *testin
 	assert.Contains(t, setupErr.Error(), "does not match")
 }
 
+func TestSetupContextForSelectedChannelReplacesOrganizationOnRetry(t *testing.T) {
+	first, second, empty := "org-first", "org-second", ""
+	for _, tt := range []struct {
+		name         string
+		organization *string
+		want         string
+	}{
+		{"unset", nil, ""},
+		{"empty", &empty, ""},
+		{"different", &second, "org-second"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+			require.Nil(t, SetupContextForSelectedChannel(c, &model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Key: "sk-first", OpenAIOrganization: &first}, "gpt-4o"))
+			require.Equal(t, "org-first", common.GetContextKeyString(c, constant.ContextKeyChannelOrganization))
+
+			require.Nil(t, SetupContextForSelectedChannel(c, &model.Channel{Id: 2, Type: constant.ChannelTypeOpenAI, Key: "sk-second", OpenAIOrganization: tt.organization}, "gpt-4o"))
+			assert.Equal(t, "sk-second", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+			assert.Equal(t, tt.want, common.GetContextKeyString(c, constant.ContextKeyChannelOrganization))
+		})
+	}
+}
+
 func TestSharedEndpointRebindsToSelectedLegacyProvider(t *testing.T) {
 	registry := jsplugin.NewRegistry()
 	_, err := registry.Register(distributorEndpointPluginSource("gemini-shared", constant.ChannelTypeGemini), jsplugin.Options{})
@@ -618,4 +643,297 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
 	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
 	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
+}
+
+func TestGeminiModelPathParsingAndRejection(t *testing.T) {
+	tests := []struct {
+		name      string
+		target    string
+		body      string
+		wantModel string
+		wantErr   bool
+	}{
+		{
+			name:      "v1beta generateContent",
+			target:    "/v1beta/models/gemini-2.5-flash:generateContent",
+			wantModel: "gemini-2.5-flash",
+		},
+		{
+			name:      "v1beta streamGenerateContent with query",
+			target:    "/v1beta/models/gemini-2.5-pro-preview-03-25:streamGenerateContent?alt=sse",
+			wantModel: "gemini-2.5-pro-preview-03-25",
+		},
+		{
+			name:      "v1 embedContent",
+			target:    "/v1/models/gemini-embedding-001:embedContent",
+			wantModel: "gemini-embedding-001",
+		},
+		{
+			name:      "v1beta batchEmbedContents",
+			target:    "/v1beta/models/text-embedding-004:batchEmbedContents",
+			wantModel: "text-embedding-004",
+		},
+		{
+			name:      "v1beta slash-namespaced vendor/model",
+			target:    "/v1beta/models/google/gemini-2.5-flash:generateContent",
+			wantModel: "google/gemini-2.5-flash",
+		},
+		{
+			name:      "v1 slash-namespaced vendor/model streaming",
+			target:    "/v1/models/deepseek-ai/DeepSeek-R1:streamGenerateContent?alt=sse",
+			wantModel: "deepseek-ai/DeepSeek-R1",
+		},
+		{
+			name:      "legacy v1 engines embeddings",
+			target:    "/v1/engines/text-embedding-ada-002/embeddings",
+			body:      `{"input":"hi"}`,
+			wantModel: "text-embedding-ada-002",
+		},
+		{
+			name:    "dot-segment traversal to another model",
+			target:  "/v1beta/models/cheap-model:generateContent/../expensive-model:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "dot-segment traversal to another endpoint on v1",
+			target:  "/v1/models/cheap-model:generateContent/../../v1/chat/completions",
+			wantErr: true,
+		},
+		{
+			name:    "dot-segment traversal inside namespaced model",
+			target:  "/v1beta/models/google/../gemini-2.5-pro:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "single dot segment inside namespaced model",
+			target:  "/v1beta/models/google/./gemini-2.5-pro:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "empty segment double slash in model",
+			target:  "/v1beta/models/google//gemini-2.5-flash:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "leading slash before model",
+			target:  "/v1beta/models//gemini-2.5-flash:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "trailing slash before colon",
+			target:  "/v1beta/models/gemini-2.5-flash/:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "percent-encoded slash traversal",
+			target:  "/v1beta/models/cheap-model:generateContent%2f..%2fexpensive-model:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "percent-encoded dot traversal",
+			target:  "/v1beta/models/cheap-model%2e%2e:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "double-encoded query delimiter in model",
+			target:  "/v1beta/models/gpt-4-gizmo-%253fextra=1:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "triple-encoded slash in model",
+			target:  "/v1beta/models/gpt-4-gizmo-%25252f:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "backslash in model segment",
+			target:  "/v1beta/models/cheap%5cexpensive:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "matrix semicolon in model segment",
+			target:  "/v1beta/models/gemini-2.5-flash;param=1:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "trailing slash after action",
+			target:  "/v1beta/models/gemini-2.5-flash:generateContent/",
+			wantErr: true,
+		},
+		{
+			name:    "unallowlisted action",
+			target:  "/v1beta/models/gemini-2.5-flash:predict",
+			wantErr: true,
+		},
+		{
+			name:    "countTokens on v1 models path",
+			target:  "/v1/models/gemini-2.5-flash:countTokens",
+			wantErr: true,
+		},
+		{
+			name:    "missing action",
+			target:  "/v1beta/models/gemini-2.5-flash",
+			wantErr: true,
+		},
+		{
+			name:    "empty model before colon",
+			target:  "/v1beta/models/:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "control character in model",
+			target:  "/v1beta/models/gemini-2.5-flash%0d%0a:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "c1 control character in model",
+			target:  "/v1beta/models/gemini-2.5-flash%c2%85:generateContent",
+			wantErr: true,
+		},
+		{
+			name:    "legacy engines traversal with body model",
+			target:  "/v1/engines/../embeddings",
+			body:    `{"model":"allowed-model","input":"hi"}`,
+			wantErr: true,
+		},
+		{
+			name:    "legacy engines encoded slash traversal",
+			target:  "/v1/engines/..%2fchat/embeddings",
+			body:    `{"model":"allowed-model","input":"hi"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := tt.body
+			if body == "" {
+				body = `{"contents":[{"parts":[{"text":"hi"}]}]}`
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tt.target, strings.NewReader(body))
+
+			req, shouldSelect, err := getModelRequest(c)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.False(t, shouldSelect)
+				assert.Nil(t, req)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, shouldSelect)
+			require.NotNil(t, req)
+			assert.Equal(t, tt.wantModel, req.Model)
+		})
+	}
+}
+
+func TestTokenAuthStripsGeminiQueryKey(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	setupDashboardAuthMiddlewareTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
+
+	user := createMiddlewarePATUser(t, "gemini-key-owner", "gemini-key-owner-pat")
+	rawKey := "geminiquerykey1234567890"
+	require.NoError(t, model.DB.Create(&model.Token{
+		UserId:         user.Id,
+		Key:            rawKey,
+		Name:           "gemini query key",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+	}).Error)
+
+	var seenQuery, seenRequestURI string
+	var seenFlag bool
+	router := gin.New()
+	capture := func(c *gin.Context) {
+		seenQuery = c.Request.URL.RawQuery
+		seenRequestURI = c.Request.RequestURI
+		seenFlag = common.GetContextKeyBool(c, constant.ContextKeyGeminiQueryKey)
+		c.Status(http.StatusOK)
+	}
+	router.GET("/v1/models", TokenAuth(), capture)
+	router.POST("/v1beta/models/*path", TokenAuth(), capture)
+
+	tests := []struct {
+		name       string
+		method     string
+		target     string
+		authHeader string
+		wantStatus int
+		wantQuery  string
+		wantReqURI string
+		wantFlag   bool
+	}{
+		{
+			name:       "strips key while preserving alt=sse on v1beta relay",
+			method:     http.MethodPost,
+			target:     "/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=sk-" + rawKey + "&alt=sse",
+			wantStatus: http.StatusOK,
+			wantQuery:  "alt=sse",
+			wantReqURI: "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+			wantFlag:   true,
+		},
+		{
+			name:       "strips sole key on v1 models list and marks Gemini query flag",
+			method:     http.MethodGet,
+			target:     "/v1/models?key=sk-" + rawKey,
+			wantStatus: http.StatusOK,
+			wantQuery:  "",
+			wantReqURI: "/v1/models",
+			wantFlag:   true,
+		},
+		{
+			name:       "strips percent-encoded key parameter name",
+			method:     http.MethodPost,
+			target:     "/v1beta/models/gemini-2.5-flash:generateContent?%6bey=sk-" + rawKey + "&alt=sse",
+			wantStatus: http.StatusOK,
+			wantQuery:  "alt=sse",
+			wantReqURI: "/v1beta/models/gemini-2.5-flash:generateContent?alt=sse",
+			wantFlag:   true,
+		},
+		{
+			name:       "strips empty key without marking Gemini query flag",
+			method:     http.MethodPost,
+			target:     "/v1beta/models/gemini-2.5-flash:generateContent?key=&alt=sse",
+			authHeader: "Bearer sk-" + rawKey,
+			wantStatus: http.StatusOK,
+			wantQuery:  "alt=sse",
+			wantReqURI: "/v1beta/models/gemini-2.5-flash:generateContent?alt=sse",
+			wantFlag:   false,
+		},
+		{
+			name:       "strips invalid key even when authentication fails",
+			method:     http.MethodPost,
+			target:     "/v1beta/models/gemini-2.5-flash:generateContent?key=sk-invalid-secret&alt=sse",
+			wantStatus: http.StatusUnauthorized,
+			wantQuery:  "alt=sse",
+			wantReqURI: "/v1beta/models/gemini-2.5-flash:generateContent?alt=sse",
+			wantFlag:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seenQuery, seenRequestURI, seenFlag = "", "", false
+			req := httptest.NewRequest(tt.method, tt.target, nil)
+			if tt.authHeader != "" {
+				req.Header.Set("Authorization", tt.authHeader)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Equal(t, tt.wantQuery, req.URL.RawQuery)
+			assert.Equal(t, tt.wantReqURI, req.RequestURI)
+			if tt.wantStatus == http.StatusOK {
+				assert.Equal(t, tt.wantQuery, seenQuery)
+				assert.Equal(t, tt.wantReqURI, seenRequestURI)
+				assert.Equal(t, tt.wantFlag, seenFlag)
+			}
+		})
+	}
 }

@@ -190,6 +190,12 @@ func TestConvertClaudeRequestForwardsThinkingBlockBinding(t *testing.T) {
 			thinking:     `{"type":"adaptive"}`,
 			wantThinking: `{"type":"adaptive","display":"summarized"}`,
 		},
+		{
+			name:         "5.6 none suffix stays adaptive and keeps block_binding",
+			model:        "claude-sonnet-5-6-none",
+			thinking:     `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
+			wantThinking: `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

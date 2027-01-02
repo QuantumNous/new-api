@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useSearch } from '@tanstack/react-router'
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { SORT_OPTIONS } from '../constants'
@@ -168,6 +168,126 @@ test('sorts a plugin model by the token price its ordinary requests pay', () => 
     'expr-fixed',
     'expr-task',
   ])
+})
+
+test('sorts all groups by the displayed five-second price when only the premium provider has a quote', () => {
+  const schema = { seconds: { type: 'number', unit: 'second' } } as const
+  const shared = pricingModel('shared', {
+    enable_groups: ['default', 'premium'],
+    group_ratio: { default: 1, premium: 3 },
+    billing_usage_schema: schema,
+    billing_plugin_variants: [
+      {
+        plugin_key: 'standard',
+        plugin_name: 'Standard',
+        enable_groups: ['default'],
+        billing_expr: '',
+        billing_usage_schema: schema,
+      },
+      {
+        plugin_key: 'video',
+        plugin_name: 'Video',
+        enable_groups: ['premium'],
+        billing_expr: 'tier("video", u("seconds") * 0.1)',
+        billing_usage_schema: schema,
+        billing_usage_examples: [{ label: '5s', facts: { seconds: 5 } }],
+      },
+    ],
+  })
+  const lower = pricingModel('lower', { quota_type: 1, model_price: 1 })
+  const higher = pricingModel('higher', { quota_type: 1, model_price: 2 })
+  const free = pricingModel('free', {
+    quota_type: 1,
+    model_price: 3,
+    enable_groups: ['free'],
+    group_ratio: { free: 0 },
+  })
+  const catalog = [shared, higher, lower, free]
+  // Only premium has a price. Its $0.50 example is displayed as $1.50.
+  expect(
+    sortModels(catalog, SORT_OPTIONS.REQUEST_PRICE_LOW, undefined, 'all')
+  ).toEqual([free, lower, shared, higher])
+  expect(sortModels(catalog, SORT_OPTIONS.REQUEST_PRICE_HIGH)).toEqual([
+    higher,
+    shared,
+    lower,
+    free,
+  ])
+})
+
+test.each([SORT_OPTIONS.INPUT_PRICE_LOW, SORT_OPTIONS.OUTPUT_PRICE_LOW])(
+  '%s compares ordinary and provider prices after applying each group ratio once',
+  (sortBy) => {
+    const schema = {
+      inputPrice: { type: 'number', unit: 'token' },
+      outputPrice: { type: 'number', unit: 'token' },
+    } as const
+    const task = pricingModel('task', {
+      enable_groups: ['default', 'premium'],
+      group_ratio: { default: 2, premium: 3 },
+      billing_usage_schema: schema,
+      billing_plugin_variants: [
+        {
+          plugin_key: 'premium',
+          plugin_name: 'Premium',
+          enable_groups: ['premium'],
+          billing_usage_schema: schema,
+          billing_expr:
+            'tier("base", u("inputPrice") * 0.5 / 1000000 + u("outputPrice") * 0.5 / 1000000)',
+        },
+      ],
+    })
+    const ordinary = pricingModel('ordinary', {
+      enable_groups: ['default', 'premium'],
+      ordinary_pricing: true,
+      ordinary_pricing_groups: ['premium'],
+      group_ratio: { default: 1, premium: 3 },
+      model_ratio: 0.2,
+    })
+    const lower = pricingModel('lower', { model_ratio: 0.5 })
+    const higher = pricingModel('higher', { model_ratio: 1 })
+    // $1 < $0.40 × 3 < $0.50 × 3 < $2 per million tokens.
+    expect(sortModels([task, ordinary, higher, lower], sortBy)).toEqual([
+      lower,
+      ordinary,
+      task,
+      higher,
+    ])
+  }
+)
+
+test('reorders task examples by the active provider when switching groups', () => {
+  const schema = { seconds: { type: 'number', unit: 'second' } } as const
+  const shared = pricingModel('shared', {
+    enable_groups: ['default', 'premium'],
+    billing_usage_schema: schema,
+    billing_plugin_variants: [
+      { group: 'default', price: 0.1 },
+      { group: 'premium', price: 0.4 },
+    ].map(({ group, price }) => ({
+      plugin_key: group,
+      plugin_name: group,
+      enable_groups: [group],
+      billing_expr: `tier("video", u("seconds") * ${price})`,
+      billing_usage_schema: schema,
+      billing_usage_examples: [{ label: '5s', facts: { seconds: 5 } }],
+    })),
+  })
+  const fixed = pricingModel('fixed', {
+    id: 2,
+    enable_groups: ['default', 'premium'],
+    quota_type: 1,
+    model_price: 1,
+  })
+  vi.mocked(useSearch).mockReturnValue({
+    group: 'default',
+    sort: SORT_OPTIONS.REQUEST_PRICE_LOW,
+  })
+  const catalog = [shared, fixed]
+  const { result } = renderHook(() => useFilters(catalog))
+  expect(result.current.filteredModels).toEqual([shared, fixed])
+  act(() => result.current.setGroupFilter('premium'))
+  expect(result.current.filteredModels).toEqual([fixed, shared])
 })
 
 describe('model order sorting', () => {

@@ -439,4 +439,155 @@ describe('create access token dialog', () => {
     expect(postCalls('/api/user/access_tokens')).toHaveLength(0)
     expect(postCalls('/api/verify')).toHaveLength(0)
   })
+
+  it('keeps the create dialog hidden while creating the token after verification', async () => {
+    let finishCreate!: () => void
+    const pendingCreate = new Promise<void>((resolve) => {
+      finishCreate = resolve
+    })
+    vi.mocked(api.post).mockImplementation(async (url, data) => {
+      if (url === '/api/verify') {
+        return passwordProof((data as { scope: string }).scope)
+      }
+      await pendingCreate
+      return {
+        data: {
+          success: true,
+          data: { token: 'nap_after-verify', item: {} },
+        },
+      }
+    })
+
+    renderCard()
+    const user = userEvent.setup()
+    const dialog = await openCreate(user)
+    await user.type(within(dialog).getByLabelText('Token name'), 'deploy')
+    await user.click(permission(dialog, 'API keys', 'View'))
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Create access token' })
+    )
+    await verifyPassword(user)
+
+    await waitFor(() =>
+      expect(postCalls('/api/user/access_tokens')).toHaveLength(1)
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Security verification' })
+      ).not.toBeInTheDocument()
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Create access token' })
+    ).not.toBeInTheDocument()
+
+    finishCreate()
+    const shown = await screen.findByRole('dialog', { name: 'Access tokens' })
+    expect(within(shown).getByLabelText('Token')).toHaveValue(
+      'nap_after-verify'
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Create access token' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('restores the create dialog with entered fields if token creation fails after verification', async () => {
+    vi.mocked(api.post).mockImplementation(async (url, data) => {
+      if (url === '/api/verify') {
+        return passwordProof((data as { scope: string }).scope)
+      }
+      throw new Error('duplicate name')
+    })
+
+    renderCard()
+    const user = userEvent.setup()
+    const dialog = await openCreate(user)
+    await user.type(within(dialog).getByLabelText('Token name'), 'dup-ci')
+    await user.click(permission(dialog, 'API keys', 'View'))
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Create access token' })
+    )
+    await verifyPassword(user)
+
+    const restored = await screen.findByRole('dialog', {
+      name: 'Create access token',
+    })
+    expect(within(restored).getByLabelText('Token name')).toHaveValue('dup-ci')
+    expect(permission(restored, 'API keys', 'View')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+  })
+
+  it('keeps the create dialog visible during silent session verification', async () => {
+    let finishCreate!: () => void
+    const pendingCreate = new Promise<void>((resolve) => {
+      finishCreate = resolve
+    })
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url === '/api/user/access_tokens/catalog') {
+        return { data: { success: true, data: catalog } }
+      }
+      if (url === '/api/user/access_tokens') {
+        return { data: { success: true, data: { items: [], legacy: null } } }
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'access_token.generate',
+            methods: [{ method: 'session', available: true }],
+            oauth_providers: [],
+            password_encryption_enabled: false,
+          },
+        },
+      }
+    })
+    vi.mocked(api.post).mockImplementation(async (url, data) => {
+      if (url === '/api/verify') {
+        return {
+          data: {
+            success: true,
+            data: {
+              scope: (data as { scope: string }).scope,
+              method: 'session',
+              proof_token: 'session-proof-1',
+              expires_at: Math.floor(Date.now() / 1000) + 60,
+            },
+          },
+        }
+      }
+      await pendingCreate
+      return {
+        data: {
+          success: true,
+          data: { token: 'nap_silent-token', item: {} },
+        },
+      }
+    })
+
+    renderCard()
+    const user = userEvent.setup()
+    const dialog = await openCreate(user)
+    await user.type(within(dialog).getByLabelText('Token name'), 'silent')
+    await user.click(permission(dialog, 'API keys', 'View'))
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Create access token' })
+    )
+
+    await waitFor(() =>
+      expect(postCalls('/api/user/access_tokens')).toHaveLength(1)
+    )
+    const stillOpen = screen.getByRole('dialog', {
+      name: 'Create access token',
+    })
+    expect(
+      within(stillOpen).getByRole('button', { name: 'Create access token' })
+    ).toBeDisabled()
+
+    finishCreate()
+    const shown = await screen.findByRole('dialog', { name: 'Access tokens' })
+    expect(within(shown).getByLabelText('Token')).toHaveValue(
+      'nap_silent-token'
+    )
+  })
 })

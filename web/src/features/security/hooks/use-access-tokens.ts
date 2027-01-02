@@ -51,10 +51,19 @@ export function useAccessTokens() {
     sessionId: string | undefined
   } | null>(null)
   const [pending, setPending] = useState(false)
+  const [holdingDialogHidden, setHoldingDialogHidden] = useState(false)
   const currentOperation = useRef<AbortController | null>(null)
+  const verificationShown = useRef(false)
   const verification = useSecureVerification()
   const requestVerification = verification.requestVerification
   const cancelVerification = verification.cancel
+  const verificationPhase = verification.dialogProps.state.phase
+  const showVerification =
+    verificationPhase !== 'idle' && verificationPhase !== 'loading'
+
+  useEffect(() => {
+    if (showVerification) verificationShown.current = true
+  }, [showVerification])
   const list = useQuery({
     queryKey: ['security', 'access-tokens', 'list', userId],
     queryFn: listAccessTokens,
@@ -69,9 +78,11 @@ export function useAccessTokens() {
     () => () => {
       const current = currentOperation.current
       currentOperation.current = null
+      verificationShown.current = false
       current?.abort()
       cancelVerification()
       setPending(false)
+      setHoldingDialogHidden(false)
       setCreatedToken(null)
     },
     [cancelVerification, userId, sessionId]
@@ -95,10 +106,12 @@ export function useAccessTokens() {
       if (currentOperation.current) return undefined
       const controller = new AbortController()
       currentOperation.current = controller
+      verificationShown.current = false
       setPending(true)
       try {
         const proof = await requestVerification(operation)
         if (currentOperation.current !== controller || !proof) return undefined
+        if (verificationShown.current) setHoldingDialogHidden(true)
         const result = await action(proof.proof_token, controller.signal)
         if (currentOperation.current !== controller) return undefined
         void invalidateList()
@@ -112,7 +125,9 @@ export function useAccessTokens() {
       } finally {
         if (currentOperation.current === controller) {
           currentOperation.current = null
+          verificationShown.current = false
           setPending(false)
+          setHoldingDialogHidden(false)
         }
       }
     },
@@ -200,7 +215,6 @@ export function useAccessTokens() {
     [renameToken, runVerified, t]
   )
 
-  const verificationPhase = verification.dialogProps.state.phase
   return {
     list,
     catalog,
@@ -219,8 +233,7 @@ export function useAccessTokens() {
     revokeLegacy,
     update,
     updatePending: pending || rename.isPending,
-    showVerification:
-      verificationPhase !== 'idle' && verificationPhase !== 'loading',
+    hideFormDialog: showVerification || holdingDialogHidden,
     verificationDialogProps: verification.dialogProps,
   }
 }
