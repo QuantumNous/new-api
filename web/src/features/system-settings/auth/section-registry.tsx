@@ -52,9 +52,15 @@ const AUTH_SECTIONS = [
           GitHubOAuthEnabled: settings.GitHubOAuthEnabled,
           GitHubClientId: settings.GitHubClientId,
           GitHubClientSecret: settings.GitHubClientSecret,
+          'github.default_group': settings['github.default_group'],
+          'github.default_subscription_plan_id':
+            settings['github.default_subscription_plan_id'],
           'discord.enabled': settings['discord.enabled'],
           'discord.client_id': settings['discord.client_id'],
           'discord.client_secret': settings['discord.client_secret'],
+          'discord.default_group': settings['discord.default_group'],
+          'discord.default_subscription_plan_id':
+            settings['discord.default_subscription_plan_id'],
           'oidc.enabled': settings['oidc.enabled'],
           'oidc.display_name': settings['oidc.display_name'],
           'oidc.client_id': settings['oidc.client_id'],
@@ -64,6 +70,9 @@ const AUTH_SECTIONS = [
             settings['oidc.authorization_endpoint'],
           'oidc.token_endpoint': settings['oidc.token_endpoint'],
           'oidc.user_info_endpoint': settings['oidc.user_info_endpoint'],
+          'oidc.default_group': settings['oidc.default_group'],
+          'oidc.default_subscription_plan_id':
+            settings['oidc.default_subscription_plan_id'],
           TelegramOAuthEnabled: settings.TelegramOAuthEnabled,
           'telegram.client_id': settings['telegram.client_id'],
           'telegram.client_secret': settings['telegram.client_secret'],
@@ -71,10 +80,16 @@ const AUTH_SECTIONS = [
           LinuxDOClientId: settings.LinuxDOClientId,
           LinuxDOClientSecret: settings.LinuxDOClientSecret,
           LinuxDOMinimumTrustLevel: settings.LinuxDOMinimumTrustLevel,
+          'linuxdo.default_group': settings['linuxdo.default_group'],
+          'linuxdo.default_subscription_plan_id':
+            settings['linuxdo.default_subscription_plan_id'],
           WeChatAuthEnabled: settings.WeChatAuthEnabled,
           WeChatServerAddress: settings.WeChatServerAddress,
           WeChatServerToken: settings.WeChatServerToken,
           WeChatAccountQRCodeImageURL: settings.WeChatAccountQRCodeImageURL,
+          'wechat.default_group': settings['wechat.default_group'],
+          'wechat.default_subscription_plan_id':
+            settings['wechat.default_subscription_plan_id'],
         }}
       />
     ),

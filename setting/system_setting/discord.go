@@ -3,9 +3,11 @@ package system_setting
 import "github.com/QuantumNous/new-api/setting/config"
 
 type DiscordSettings struct {
-	Enabled      bool   `json:"enabled"`
-	ClientId     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
+	Enabled                   bool   `json:"enabled"`
+	ClientId                  string `json:"client_id"`
+	ClientSecret              string `json:"client_secret"`
+	DefaultGroup              string `json:"default_group"`
+	DefaultSubscriptionPlanId int    `json:"default_subscription_plan_id"`
 }
 
 // 默认配置

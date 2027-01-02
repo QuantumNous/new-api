@@ -191,9 +191,13 @@ export type AuthSettings = {
   GitHubOAuthEnabled: boolean
   GitHubClientId: string
   GitHubClientSecret: string
+  'github.default_group': string
+  'github.default_subscription_plan_id': number
   'discord.enabled': boolean
   'discord.client_id': string
   'discord.client_secret': string
+  'discord.default_group': string
+  'discord.default_subscription_plan_id': number
   'oidc.enabled': boolean
   'oidc.display_name': string
   'oidc.client_id': string
@@ -202,6 +206,8 @@ export type AuthSettings = {
   'oidc.authorization_endpoint': string
   'oidc.token_endpoint': string
   'oidc.user_info_endpoint': string
+  'oidc.default_group': string
+  'oidc.default_subscription_plan_id': number
   TelegramOAuthEnabled: boolean
   'telegram.client_id': string
   'telegram.client_secret': string
@@ -211,10 +217,14 @@ export type AuthSettings = {
   LinuxDOClientId: string
   LinuxDOClientSecret: string
   LinuxDOMinimumTrustLevel: string
+  'linuxdo.default_group': string
+  'linuxdo.default_subscription_plan_id': number
   WeChatAuthEnabled: boolean
   WeChatServerAddress: string
   WeChatServerToken: string
   WeChatAccountQRCodeImageURL: string
+  'wechat.default_group': string
+  'wechat.default_subscription_plan_id': number
   TurnstileCheckEnabled: boolean
   TurnstileSiteKey: string
   TurnstileSecretKey: string

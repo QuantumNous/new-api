@@ -14,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -86,11 +88,16 @@ func WeChatAuth(c *gin.Context) {
 			user.DisplayName = "WeChat User"
 			user.Role = common.RoleCommonUser
 			user.Status = common.UserStatusEnabled
+			regCfg := system_setting.GetOAuthRegistrationSettings("wechat")
+			if regCfg.DefaultGroup != "" && ratio_setting.ContainsGroupRatio(regCfg.DefaultGroup) {
+				user.Group = regCfg.DefaultGroup
+			}
 
 			if err := user.Insert(0); err != nil {
 				common.ApiError(c, err)
 				return
 			}
+			applyOAuthRegistrationDefaults(c, "wechat", &user, regCfg.DefaultGroup, regCfg.DefaultSubscriptionPlanId)
 		} else {
 			common.ApiErrorT(c, "New user registration has been disabled by administrator")
 			return

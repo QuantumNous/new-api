@@ -37,15 +37,20 @@ import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
+import { ProviderFormDialog } from '../custom-oauth/components/provider-form-dialog'
 import { OAuthSection } from '../oauth-section'
 
 const defaults: ComponentProps<typeof OAuthSection>['defaultValues'] = {
   GitHubOAuthEnabled: false,
   GitHubClientId: '',
   GitHubClientSecret: '',
+  'github.default_group': '',
+  'github.default_subscription_plan_id': 0,
   'discord.enabled': false,
   'discord.client_id': '',
   'discord.client_secret': '',
+  'discord.default_group': '',
+  'discord.default_subscription_plan_id': 0,
   'oidc.enabled': false,
   'oidc.display_name': '',
   'oidc.client_id': '',
@@ -54,6 +59,8 @@ const defaults: ComponentProps<typeof OAuthSection>['defaultValues'] = {
   'oidc.authorization_endpoint': '',
   'oidc.token_endpoint': '',
   'oidc.user_info_endpoint': '',
+  'oidc.default_group': '',
+  'oidc.default_subscription_plan_id': 0,
   TelegramOAuthEnabled: false,
   'telegram.client_id': '',
   'telegram.client_secret': '',
@@ -61,10 +68,14 @@ const defaults: ComponentProps<typeof OAuthSection>['defaultValues'] = {
   LinuxDOClientId: '',
   LinuxDOClientSecret: '',
   LinuxDOMinimumTrustLevel: '',
+  'linuxdo.default_group': '',
+  'linuxdo.default_subscription_plan_id': 0,
   WeChatAuthEnabled: false,
   WeChatServerAddress: '',
   WeChatServerToken: '',
   WeChatAccountQRCodeImageURL: '',
+  'wechat.default_group': '',
+  'wechat.default_subscription_plan_id': 0,
 }
 
 let testI18n: i18n
@@ -110,6 +121,24 @@ beforeEach(async () => {
     resources: { en: { translation: {} }, zh, 'zh-TW': zhTW },
     interpolation: { escapeValue: false },
   })
+  vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data:
+        path === '/api/group'
+          ? ['vip']
+          : [
+              {
+                plan: {
+                  id: 9,
+                  title: 'Gift',
+                  enabled: false,
+                  upgrade_group: 'pro',
+                },
+              },
+            ],
+    },
+  }))
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })
 
@@ -336,4 +365,127 @@ describe('OAuth settings saves', () => {
       })
     )
   })
+
+  it.each([
+    ['GitHub', 'github'],
+    ['Discord', 'discord'],
+    ['OIDC', 'oidc'],
+    ['LinuxDO', 'linuxdo'],
+    ['WeChat', 'wechat'],
+  ] as const)(
+    'saves and clears registration defaults for built-in %s provider',
+    async (tabName, keyPrefix) => {
+      const user = userEvent.setup()
+      await renderSettings({
+        [`${keyPrefix}.default_group`]: 'vip',
+        [`${keyPrefix}.default_subscription_plan_id`]: 9,
+      })
+      if (tabName !== 'GitHub') {
+        await user.click(screen.getByRole('tab', { name: tabName }))
+      }
+
+      await screen.findByDisplayValue('Gift → pro (Unlisted plan)')
+      for (const name of ['Default group', 'Registration gift plan']) {
+        await user.click(screen.getByRole('combobox', { name }))
+        await user.click(await screen.findByRole('option', { name: 'None' }))
+      }
+      await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+      await waitFor(() => {
+        expect(api.put).toHaveBeenCalledWith('/api/option/', {
+          key: `${keyPrefix}.default_group`,
+          value: '',
+        })
+        expect(api.put).toHaveBeenCalledWith('/api/option/', {
+          key: `${keyPrefix}.default_subscription_plan_id`,
+          value: 0,
+        })
+      })
+      expect(api.put).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('does not show new user registration settings on the Telegram tab', async () => {
+    const user = userEvent.setup()
+    await renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'Telegram' }))
+
+    expect(
+      screen.queryByRole('combobox', { name: 'Default group' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('combobox', { name: 'Registration gift plan' })
+    ).not.toBeInTheDocument()
+  })
+})
+
+it('shows the registration gift and clears both defaults', async () => {
+  vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data:
+        path === '/api/group'
+          ? ['vip']
+          : [
+              {
+                plan: {
+                  id: 9,
+                  title: 'Gift',
+                  enabled: false,
+                  upgrade_group: 'pro',
+                },
+              },
+            ],
+    },
+  }))
+  const user = userEvent.setup()
+  render(
+    <I18nextProvider i18n={testI18n}>
+      <QueryClientProvider client={new QueryClient()}>
+        <ProviderFormDialog
+          open
+          onOpenChange={vi.fn()}
+          serverAddress='https://example.org'
+          provider={{
+            id: 1,
+            slug: 'test',
+            name: 'Test',
+            icon: '',
+            enabled: true,
+            client_id: 'client',
+            client_secret: '',
+            authorization_endpoint: 'https://example.org/auth',
+            token_endpoint: 'https://example.org/token',
+            user_info_endpoint: 'https://example.org/user',
+            scopes: '',
+            user_id_field: 'sub',
+            username_field: '',
+            display_name_field: '',
+            email_field: '',
+            well_known: '',
+            auth_style: 0,
+            access_policy: '',
+            access_denied_message: '',
+            default_group: 'vip',
+            default_subscription_plan_id: 9,
+          }}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  await screen.findByDisplayValue('Gift → pro (Unlisted plan)')
+  for (const name of ['Default group', 'Registration gift plan']) {
+    await user.click(screen.getByRole('combobox', { name }))
+    await user.click(await screen.findByRole('option', { name: 'None' }))
+  }
+  await user.click(screen.getByRole('button', { name: 'Update Provider' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith(
+      '/api/custom-oauth-provider/1',
+      expect.objectContaining({
+        default_group: '',
+        default_subscription_plan_id: 0,
+      })
+    )
+  )
 })

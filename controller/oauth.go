@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -11,10 +12,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -518,6 +522,11 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	}
 	user.InviterId = inviterId
 
+	providerLabel, defaultGroup, defaultPlanID := oauthRegistrationDefaults(provider)
+	if defaultGroup != "" && ratio_setting.ContainsGroupRatio(defaultGroup) {
+		user.Group = defaultGroup
+	}
+
 	// Use transaction to ensure user creation and OAuth binding are atomic
 	if genericProvider, ok := provider.(*oauth.GenericOAuthProvider); ok {
 		// Custom provider: create user and binding in a transaction
@@ -542,9 +551,6 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		if err != nil {
 			return nil, nil, err
 		}
-
-		// Perform post-transaction tasks (logs, sidebar config, inviter rewards)
-		user.FinalizeOAuthUserCreation(inviterId)
 	} else {
 		// Built-in provider: create user and update provider ID in a transaction
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -571,12 +577,47 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		if err != nil {
 			return nil, nil, err
 		}
-
-		// Perform post-transaction tasks
-		user.FinalizeOAuthUserCreation(inviterId)
 	}
 
+	applyOAuthRegistrationDefaults(c, providerLabel, user, defaultGroup, defaultPlanID)
+
+	// Perform post-transaction tasks (logs, sidebar config, inviter rewards)
+	user.FinalizeOAuthUserCreation(inviterId)
+
 	return user, nil, nil
+}
+
+func oauthRegistrationDefaults(provider oauth.Provider) (label, defaultGroup string, planID int) {
+	switch p := provider.(type) {
+	case *oauth.GenericOAuthProvider:
+		cfg := p.GetConfig()
+		return fmt.Sprintf("%d", cfg.Id), cfg.DefaultGroup, cfg.DefaultSubscriptionPlanId
+	case *oauth.GitHubProvider:
+		cfg := system_setting.GetOAuthRegistrationSettings("github")
+		return "github", cfg.DefaultGroup, cfg.DefaultSubscriptionPlanId
+	case *oauth.DiscordProvider:
+		cfg := system_setting.GetOAuthRegistrationSettings("discord")
+		return "discord", cfg.DefaultGroup, cfg.DefaultSubscriptionPlanId
+	case *oauth.OIDCProvider:
+		cfg := system_setting.GetOAuthRegistrationSettings("oidc")
+		return "oidc", cfg.DefaultGroup, cfg.DefaultSubscriptionPlanId
+	case *oauth.LinuxDOProvider:
+		cfg := system_setting.GetOAuthRegistrationSettings("linuxdo")
+		return "linuxdo", cfg.DefaultGroup, cfg.DefaultSubscriptionPlanId
+	default:
+		return provider.GetName(), "", 0
+	}
+}
+
+func applyOAuthRegistrationDefaults(c *gin.Context, providerLabel string, user *model.User, defaultGroup string, planID int) {
+	if defaultGroup != "" && user.Group != defaultGroup {
+		logger.LogWarn(c, common.LogText("[OAuth] Provider %s user %d: unknown default group %q, using %q", providerLabel, user.Id, defaultGroup, user.Group))
+	}
+	if planID != 0 {
+		if err := model.GrantOAuthSubscription(user, planID); err != nil {
+			logger.LogWarn(c, common.LogText("[OAuth] Provider %s user %d: failed to grant plan %d: %v", providerLabel, user.Id, planID, err))
+		}
+	}
 }
 
 // recordLegacyGitHubBindingAudit records the outcome of a legacy GitHub binding

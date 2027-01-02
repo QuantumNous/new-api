@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"gorm.io/gorm"
 )
@@ -59,10 +60,12 @@ type CustomOAuthProvider struct {
 	EmailField       string `json:"email_field" gorm:"type:varchar(128);default:'email'"`                 // Email field path
 
 	// Advanced options
-	WellKnown           string `json:"well_known" gorm:"type:varchar(512)"`            // OIDC discovery endpoint (optional)
-	AuthStyle           int    `json:"auth_style" gorm:"default:0"`                    // 0=auto, 1=params, 2=header (Basic Auth)
-	AccessPolicy        string `json:"access_policy" gorm:"type:text"`                 // JSON policy for access control based on user info
-	AccessDeniedMessage string `json:"access_denied_message" gorm:"type:varchar(512)"` // Custom error message template when access is denied
+	WellKnown                 string `json:"well_known" gorm:"type:varchar(512)"` // OIDC discovery endpoint (optional)
+	AuthStyle                 int    `json:"auth_style" gorm:"default:0"`         // 0=auto, 1=params, 2=header (Basic Auth)
+	DefaultGroup              string `json:"default_group" gorm:"type:varchar(64);default:''"`
+	DefaultSubscriptionPlanId int    `json:"default_subscription_plan_id" gorm:"type:int;default:0"`
+	AccessPolicy              string `json:"access_policy" gorm:"type:text"`                 // JSON policy for access control based on user info
+	AccessDeniedMessage       string `json:"access_denied_message" gorm:"type:varchar(512)"` // Custom error message template when access is denied
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -215,6 +218,13 @@ func validateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if provider.Scopes == "" {
 		provider.Scopes = "openid profile email"
 	}
+	provider.DefaultGroup = strings.TrimSpace(provider.DefaultGroup)
+	if err := validateOAuthDefaultGroup(provider.DefaultGroup); err != nil {
+		return err
+	}
+	if err := validateOAuthDefaultSubscriptionPlanID(provider.DefaultSubscriptionPlanId); err != nil {
+		return err
+	}
 	if strings.TrimSpace(provider.AccessPolicy) != "" {
 		var policy accessPolicyPayload
 		if err := common.UnmarshalJsonStr(provider.AccessPolicy, &policy); err != nil {
@@ -226,6 +236,30 @@ func validateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	}
 
 	return nil
+}
+
+func validateOAuthDefaultGroup(group string) error {
+	if group == "" {
+		return nil
+	}
+	if len(group) > 64 || !ratio_setting.ContainsGroupRatio(group) {
+		return common.NewMessage("The default group does not exist")
+	}
+	return nil
+}
+
+func validateOAuthDefaultSubscriptionPlanID(planID int) error {
+	if planID == 0 {
+		return nil
+	}
+	if planID < 0 {
+		return common.NewMessage("The subscription plan does not exist")
+	}
+	err := DB.Select("id").First(&SubscriptionPlan{}, planID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.NewMessage("The subscription plan does not exist")
+	}
+	return err
 }
 
 func validateAccessPolicyPayload(policy *accessPolicyPayload) error {

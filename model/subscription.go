@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -455,7 +456,7 @@ func getUserGroupByIdTx(tx *gorm.DB, userId int) (string, error) {
 		tx = DB
 	}
 	var group string
-	if err := lockForUpdate(tx).Model(&User{}).Where("id = ?", userId).Select(commonGroupCol).Find(&group).Error; err != nil {
+	if err := lockForUpdate(tx).Model(&User{}).Where("id = ?", userId).Select("Group").Find(&group).Error; err != nil {
 		return "", err
 	}
 	return group, nil
@@ -526,7 +527,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 			return nil, common.NewMessage("Purchase limit for this plan has been reached")
 		}
 	}
-	nowUnix := GetDBTimestamp()
+	nowUnix := getDBTimestampTx(tx)
 	now := time.Unix(nowUnix, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
@@ -545,8 +546,10 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		if err != nil {
 			return nil, err
 		}
-		if currentGroup != upgradeGroup {
+		if currentGroup != upgradeGroup || source == "oauth" {
 			prevGroup = currentGroup
+		}
+		if currentGroup != upgradeGroup {
 			if err := tx.Model(&User{}).Where("id = ?", userId).
 				Update("group", upgradeGroup).Error; err != nil {
 				return nil, err
@@ -735,6 +738,36 @@ func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) err
 		order.CompleteTime = common.GetTimestamp()
 		return tx.Save(&order).Error
 	})
+}
+
+// GrantOAuthSubscription assigns a registration gift, including unlisted plans.
+// Keep this transaction independent so a failed gift cannot undo registration.
+func GrantOAuthSubscription(user *User, planId int) error {
+	var upgradeGroup string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var plan SubscriptionPlan
+		if err := tx.Where("id = ?", planId).First(&plan).Error; err != nil {
+			return err
+		}
+		plan.NormalizeDefaults()
+		upgradeGroup = strings.TrimSpace(plan.UpgradeGroup)
+		if upgradeGroup != "" && !ratio_setting.ContainsGroupRatio(upgradeGroup) {
+			return fmt.Errorf("unknown upgrade group %q", upgradeGroup)
+		}
+		if err := lockForUpdate(tx).Select("id").First(&User{}, user.Id).Error; err != nil {
+			return err
+		}
+		_, err := CreateUserSubscriptionFromPlanTx(tx, user.Id, &plan, "oauth")
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if upgradeGroup != "" {
+		user.Group = upgradeGroup
+		refreshSubscriptionUserGroupCache(user.Id, common.LogText("OAuth registration"))
+	}
+	return nil
 }
 
 // Admin bind (no payment). Creates a UserSubscription from a plan.

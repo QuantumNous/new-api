@@ -37,6 +37,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -51,6 +52,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { OAuthRegistrationFields } from './components/oauth-registration-fields'
 import {
   buildOAuthCallbackUrl,
   resolveOAuthSiteUrl,
@@ -62,14 +64,21 @@ import {
  * `discord.*` and `oidc.*` fields are modeled as nested objects here and
  * flattened back to dotted server keys only when persisting.
  */
+const registrationDefaultsSchema = {
+  default_group: z.string().max(64),
+  default_subscription_plan_id: z.number().int().nonnegative(),
+}
+
 const oauthSchema = z.object({
   GitHubOAuthEnabled: z.boolean(),
   GitHubClientId: z.string(),
   GitHubClientSecret: z.string(),
+  github: z.object(registrationDefaultsSchema),
   discord: z.object({
     enabled: z.boolean(),
     client_id: z.string(),
     client_secret: z.string(),
+    ...registrationDefaultsSchema,
   }),
   oidc: z.object({
     enabled: z.boolean(),
@@ -80,6 +89,7 @@ const oauthSchema = z.object({
     authorization_endpoint: z.string(),
     token_endpoint: z.string(),
     user_info_endpoint: z.string(),
+    ...registrationDefaultsSchema,
   }),
   TelegramOAuthEnabled: z.boolean(),
   telegram: z.object({ client_id: z.string(), client_secret: z.string() }),
@@ -87,10 +97,12 @@ const oauthSchema = z.object({
   LinuxDOClientId: z.string(),
   LinuxDOClientSecret: z.string(),
   LinuxDOMinimumTrustLevel: z.string(),
+  linuxdo: z.object(registrationDefaultsSchema),
   WeChatAuthEnabled: z.boolean(),
   WeChatServerAddress: z.string(),
   WeChatServerToken: z.string(),
   WeChatAccountQRCodeImageURL: z.string(),
+  wechat: z.object(registrationDefaultsSchema),
 })
 
 type OAuthFormValues = z.infer<typeof oauthSchema>
@@ -99,9 +111,13 @@ type FlatOAuthDefaults = {
   GitHubOAuthEnabled: boolean
   GitHubClientId: string
   GitHubClientSecret: string
+  'github.default_group': string
+  'github.default_subscription_plan_id': number
   'discord.enabled': boolean
   'discord.client_id': string
   'discord.client_secret': string
+  'discord.default_group': string
+  'discord.default_subscription_plan_id': number
   'oidc.enabled': boolean
   'oidc.display_name': string
   'oidc.client_id': string
@@ -110,6 +126,8 @@ type FlatOAuthDefaults = {
   'oidc.authorization_endpoint': string
   'oidc.token_endpoint': string
   'oidc.user_info_endpoint': string
+  'oidc.default_group': string
+  'oidc.default_subscription_plan_id': number
   TelegramOAuthEnabled: boolean
   'telegram.client_id': string
   'telegram.client_secret': string
@@ -117,10 +135,14 @@ type FlatOAuthDefaults = {
   LinuxDOClientId: string
   LinuxDOClientSecret: string
   LinuxDOMinimumTrustLevel: string
+  'linuxdo.default_group': string
+  'linuxdo.default_subscription_plan_id': number
   WeChatAuthEnabled: boolean
   WeChatServerAddress: string
   WeChatServerToken: string
   WeChatAccountQRCodeImageURL: string
+  'wechat.default_group': string
+  'wechat.default_subscription_plan_id': number
 }
 
 const oauthTabContentClassName =
@@ -179,10 +201,18 @@ const buildFormDefaults = (defaults: FlatOAuthDefaults): OAuthFormValues => ({
   GitHubOAuthEnabled: defaults.GitHubOAuthEnabled,
   GitHubClientId: defaults.GitHubClientId ?? '',
   GitHubClientSecret: defaults.GitHubClientSecret ?? '',
+  github: {
+    default_group: defaults['github.default_group'] ?? '',
+    default_subscription_plan_id:
+      defaults['github.default_subscription_plan_id'] ?? 0,
+  },
   discord: {
     enabled: defaults['discord.enabled'],
     client_id: defaults['discord.client_id'] ?? '',
     client_secret: defaults['discord.client_secret'] ?? '',
+    default_group: defaults['discord.default_group'] ?? '',
+    default_subscription_plan_id:
+      defaults['discord.default_subscription_plan_id'] ?? 0,
   },
   oidc: {
     enabled: defaults['oidc.enabled'],
@@ -193,6 +223,9 @@ const buildFormDefaults = (defaults: FlatOAuthDefaults): OAuthFormValues => ({
     authorization_endpoint: defaults['oidc.authorization_endpoint'] ?? '',
     token_endpoint: defaults['oidc.token_endpoint'] ?? '',
     user_info_endpoint: defaults['oidc.user_info_endpoint'] ?? '',
+    default_group: defaults['oidc.default_group'] ?? '',
+    default_subscription_plan_id:
+      defaults['oidc.default_subscription_plan_id'] ?? 0,
   },
   TelegramOAuthEnabled: defaults.TelegramOAuthEnabled,
   telegram: {
@@ -203,19 +236,35 @@ const buildFormDefaults = (defaults: FlatOAuthDefaults): OAuthFormValues => ({
   LinuxDOClientId: defaults.LinuxDOClientId ?? '',
   LinuxDOClientSecret: defaults.LinuxDOClientSecret ?? '',
   LinuxDOMinimumTrustLevel: defaults.LinuxDOMinimumTrustLevel ?? '',
+  linuxdo: {
+    default_group: defaults['linuxdo.default_group'] ?? '',
+    default_subscription_plan_id:
+      defaults['linuxdo.default_subscription_plan_id'] ?? 0,
+  },
   WeChatAuthEnabled: defaults.WeChatAuthEnabled,
   WeChatServerAddress: defaults.WeChatServerAddress ?? '',
   WeChatServerToken: defaults.WeChatServerToken ?? '',
   WeChatAccountQRCodeImageURL: defaults.WeChatAccountQRCodeImageURL ?? '',
+  wechat: {
+    default_group: defaults['wechat.default_group'] ?? '',
+    default_subscription_plan_id:
+      defaults['wechat.default_subscription_plan_id'] ?? 0,
+  },
 })
 
 const normalizeFormValues = (values: OAuthFormValues): FlatOAuthDefaults => ({
   GitHubOAuthEnabled: values.GitHubOAuthEnabled,
   GitHubClientId: values.GitHubClientId,
   GitHubClientSecret: values.GitHubClientSecret,
+  'github.default_group': values.github.default_group,
+  'github.default_subscription_plan_id':
+    values.github.default_subscription_plan_id,
   'discord.enabled': values.discord.enabled,
   'discord.client_id': values.discord.client_id,
   'discord.client_secret': values.discord.client_secret,
+  'discord.default_group': values.discord.default_group,
+  'discord.default_subscription_plan_id':
+    values.discord.default_subscription_plan_id,
   'oidc.enabled': values.oidc.enabled,
   'oidc.display_name': values.oidc.display_name,
   'oidc.client_id': values.oidc.client_id,
@@ -224,6 +273,8 @@ const normalizeFormValues = (values: OAuthFormValues): FlatOAuthDefaults => ({
   'oidc.authorization_endpoint': values.oidc.authorization_endpoint,
   'oidc.token_endpoint': values.oidc.token_endpoint,
   'oidc.user_info_endpoint': values.oidc.user_info_endpoint,
+  'oidc.default_group': values.oidc.default_group,
+  'oidc.default_subscription_plan_id': values.oidc.default_subscription_plan_id,
   'telegram.client_id': values.telegram.client_id,
   'telegram.client_secret': values.telegram.client_secret,
   TelegramOAuthEnabled: values.TelegramOAuthEnabled,
@@ -231,10 +282,16 @@ const normalizeFormValues = (values: OAuthFormValues): FlatOAuthDefaults => ({
   LinuxDOClientId: values.LinuxDOClientId,
   LinuxDOClientSecret: values.LinuxDOClientSecret,
   LinuxDOMinimumTrustLevel: values.LinuxDOMinimumTrustLevel,
+  'linuxdo.default_group': values.linuxdo.default_group,
+  'linuxdo.default_subscription_plan_id':
+    values.linuxdo.default_subscription_plan_id,
   WeChatAuthEnabled: values.WeChatAuthEnabled,
   WeChatServerAddress: values.WeChatServerAddress,
   WeChatServerToken: values.WeChatServerToken,
   WeChatAccountQRCodeImageURL: values.WeChatAccountQRCodeImageURL,
+  'wechat.default_group': values.wechat.default_group,
+  'wechat.default_subscription_plan_id':
+    values.wechat.default_subscription_plan_id,
 })
 
 type OAuthSectionProps = {
@@ -384,9 +441,15 @@ export function OAuthSection(props: OAuthSectionProps) {
 
       <SettingsSection title={t('OAuth Integrations')}>
         <Form {...form}>
-          <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
+          <SettingsForm
+            onSubmit={(event) => {
+              void form.handleSubmit(onSubmit)(event)
+            }}
+          >
             <SettingsPageFormActions
-              onSave={form.handleSubmit(onSubmit)}
+              onSave={() => {
+                void form.handleSubmit(onSubmit)()
+              }}
               onReset={handleReset}
               isSaving={form.formState.isSubmitting}
               isResetDisabled={!form.formState.isDirty}
@@ -492,6 +555,14 @@ export function OAuthSection(props: OAuthSectionProps) {
                     </FormItem>
                   )}
                 />
+
+                <Separator className='lg:col-span-2' />
+                <OAuthRegistrationFields
+                  control={form.control}
+                  groupName='github.default_group'
+                  planIdName='github.default_subscription_plan_id'
+                  className='lg:col-span-2'
+                />
               </TabsContent>
 
               <TabsContent value='discord' className={oauthTabContentClassName}>
@@ -582,6 +653,14 @@ export function OAuthSection(props: OAuthSectionProps) {
                       <FormMessage />
                     </FormItem>
                   )}
+                />
+
+                <Separator className='lg:col-span-2' />
+                <OAuthRegistrationFields
+                  control={form.control}
+                  groupName='discord.default_group'
+                  planIdName='discord.default_subscription_plan_id'
+                  className='lg:col-span-2'
                 />
               </TabsContent>
 
@@ -817,6 +896,14 @@ export function OAuthSection(props: OAuthSectionProps) {
                     </FormItem>
                   )}
                 />
+
+                <Separator className='lg:col-span-2' />
+                <OAuthRegistrationFields
+                  control={form.control}
+                  groupName='oidc.default_group'
+                  planIdName='oidc.default_subscription_plan_id'
+                  className='lg:col-span-2'
+                />
               </TabsContent>
 
               <TabsContent
@@ -1032,6 +1119,14 @@ export function OAuthSection(props: OAuthSectionProps) {
                     </FormItem>
                   )}
                 />
+
+                <Separator className='lg:col-span-2' />
+                <OAuthRegistrationFields
+                  control={form.control}
+                  groupName='linuxdo.default_group'
+                  planIdName='linuxdo.default_subscription_plan_id'
+                  className='lg:col-span-2'
+                />
               </TabsContent>
 
               <TabsContent value='wechat' className={oauthTabContentClassName}>
@@ -1127,6 +1222,14 @@ export function OAuthSection(props: OAuthSectionProps) {
                       <FormMessage />
                     </FormItem>
                   )}
+                />
+
+                <Separator className='lg:col-span-2' />
+                <OAuthRegistrationFields
+                  control={form.control}
+                  groupName='wechat.default_group'
+                  planIdName='wechat.default_subscription_plan_id'
+                  className='lg:col-span-2'
                 />
               </TabsContent>
             </Tabs>
