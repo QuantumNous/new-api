@@ -58,10 +58,10 @@ type LogoInfo struct {
 type imageRequestPayload struct {
 	ReqKey     string   `json:"req_key"`                      // Service identifier, fixed value: jimeng_high_aes_general_v21_L
 	Prompt     string   `json:"prompt"`                       // Prompt for image generation, supports both Chinese and English
-	Seed       int64    `json:"seed,omitempty"`               // Random seed, default -1 (random)
+	Seed       *int64   `json:"seed,omitempty"`               // Random seed, default -1 (random)
 	Width      int      `json:"width,omitempty"`              // Image width, default 512, range [256, 768]
 	Height     int      `json:"height,omitempty"`             // Image height, default 512, range [256, 768]
-	UsePreLLM  bool     `json:"use_pre_llm,omitempty"`        // Enable text expansion, default true
+	UsePreLLM  *bool    `json:"use_pre_llm,omitempty"`        // Enable text expansion, default true
 	UseSR      bool     `json:"use_sr,omitempty"`             // Enable super resolution, default true
 	ReturnURL  bool     `json:"return_url,omitempty"`         // Whether to return image URL (valid for 24 hours)
 	LogoInfo   LogoInfo `json:"logo_info,omitempty"`          // Watermark information
@@ -82,6 +82,13 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		if err := json.Unmarshal(request.ExtraFields, &payload); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal extra fields: %w", err)
 		}
+	}
+
+	if payload.Seed == nil && request.Seed != nil {
+		payload.Seed = request.Seed
+	}
+	if payload.UsePreLLM == nil && request.PromptExtend != nil {
+		payload.UsePreLLM = request.PromptExtend
 	}
 
 	return payload, nil

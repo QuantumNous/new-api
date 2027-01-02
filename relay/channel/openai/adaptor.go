@@ -537,7 +537,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	switch info.RelayMode {
 	case relayconstant.RelayModeImagesEdits:
 		if isJSONRequest(c) {
-			return request, nil
+			return imageRequestForOpenAI(info, request), nil
 		}
 
 		var requestBody bytes.Buffer
@@ -661,8 +661,18 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		return &requestBody, nil
 
 	default:
-		return request, nil
+		return imageRequestForOpenAI(info, request), nil
 	}
+}
+
+// imageRequestForOpenAI removes provider-specific image options before a
+// request is sent to a standard OpenAI channel. Dedicated channel adaptors
+// read those typed fields themselves when their upstream supports them.
+func imageRequestForOpenAI(info *relaycommon.RelayInfo, request dto.ImageRequest) dto.ImageRequest {
+	if info != nil && info.ChannelType == constant.ChannelTypeOpenAI {
+		return request.WithoutProviderFields()
+	}
+	return request
 }
 
 func isJSONRequest(c *gin.Context) bool {

@@ -238,6 +238,21 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			}
 			imageRequest.Quality = formData.Get("quality")
 			imageRequest.Size = formData.Get("size")
+			imageRequest.NegativePrompt = formData.Get("negative_prompt")
+			if seedValue := strings.TrimSpace(formData.Get("seed")); seedValue != "" {
+				seed, err := strconv.ParseInt(seedValue, 10, 64)
+				if err != nil {
+					return nil, fmt.Errorf("invalid seed value: %w", err)
+				}
+				imageRequest.Seed = &seed
+			}
+			if promptExtendValue := strings.TrimSpace(formData.Get("prompt_extend")); promptExtendValue != "" {
+				promptExtend, err := strconv.ParseBool(promptExtendValue)
+				if err != nil {
+					return nil, fmt.Errorf("invalid prompt_extend value: %w", err)
+				}
+				imageRequest.PromptExtend = &promptExtend
+			}
 			if parameters := formData.Get("parameters"); parameters != "" {
 				imageRequest.Extra = map[string]json.RawMessage{"parameters": json.RawMessage(parameters)}
 			}

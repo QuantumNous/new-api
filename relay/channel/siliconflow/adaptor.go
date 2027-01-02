@@ -49,6 +49,13 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 
 	sfRequest.Model = request.Model
 	sfRequest.Prompt = request.Prompt
+	if sfRequest.NegativePrompt == "" {
+		sfRequest.NegativePrompt = request.NegativePrompt
+	}
+	if sfRequest.Seed == nil && request.Seed != nil && *request.Seed >= 0 {
+		seed := uint64(*request.Seed)
+		sfRequest.Seed = &seed
+	}
 	// 优先使用image_size/batch_size，否则使用OpenAI标准的size/n
 	if sfRequest.ImageSize == "" {
 		sfRequest.ImageSize = request.Size
