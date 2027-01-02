@@ -185,7 +185,7 @@ func responsesRequestMessagesToChat(ctx context.Context, req *dto.OpenAIResponse
 		return messages, nil
 	case "array":
 		var items []map[string]any
-		if err := kitutil.Unmarshal(req.Input, &items); err != nil {
+		if err := kitutil.UnmarshalUseNumber(req.Input, &items); err != nil {
 			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
 		// Chat Completions requires the tool messages answering one assistant tool_calls

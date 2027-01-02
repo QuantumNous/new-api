@@ -48,7 +48,7 @@ func responsesInputItems(raw []byte) ([]map[string]any, error) {
 		}, nil
 	case "array":
 		var items []map[string]any
-		if err := kitutil.Unmarshal(raw, &items); err != nil {
+		if err := kitutil.UnmarshalUseNumber(raw, &items); err != nil {
 			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
 		return items, nil
@@ -177,11 +177,11 @@ func responsesObjectValue(value any, fallbackKey string) map[string]any {
 		return typed
 	case string:
 		var object map[string]any
-		if err := kitutil.Unmarshal([]byte(typed), &object); err == nil {
+		if err := kitutil.UnmarshalUseNumber([]byte(typed), &object); err == nil && object != nil {
 			return object
 		}
 		var array []any
-		if err := kitutil.Unmarshal([]byte(typed), &array); err == nil {
+		if err := kitutil.UnmarshalUseNumber([]byte(typed), &array); err == nil && array != nil {
 			return map[string]any{fallbackKey: array}
 		}
 		return map[string]any{fallbackKey: typed}
@@ -204,11 +204,11 @@ func responsesGeminiResponseMap(value any) map[string]any {
 		return typed
 	case string:
 		var object map[string]any
-		if err := kitutil.Unmarshal([]byte(typed), &object); err == nil {
+		if err := kitutil.UnmarshalUseNumber([]byte(typed), &object); err == nil && object != nil {
 			return object
 		}
 		var array []any
-		if err := kitutil.Unmarshal([]byte(typed), &array); err == nil {
+		if err := kitutil.UnmarshalUseNumber([]byte(typed), &array); err == nil && array != nil {
 			return map[string]any{"result": array}
 		}
 		return map[string]any{"content": typed}
